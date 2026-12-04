@@ -24,81 +24,88 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
     private IQueryService Queries => fixture.GetService<IQueryService>();
 
     [Fact]
-    public async Task Shared_definition_CRUD_is_durable_versioned_CAS_and_idempotent()
+    public async Task Shared_mcp_write_paths_are_retired_and_historical_rows_remain_readable_only()
     {
         var team = (await Admin.CreateTeamAsync(new CreateTeamCommand { Name = "Fixed shared MCP team" }, fixture.Options())).Data;
-        var command = Create();
-        var createKey = fixture.Options();
-        var created = await Admin.CreateSharedMcpAsync(team.TeamId, command, createKey);
-        var original = created.Data;
-        Assert.Equal(1, original.Version);
-        Assert.Equal($"shared-mcp-{original.McpId:N}-v1", original.ExtensionId);
-        Assert.Equal(team.TeamId, original.TeamId);
-        Assert.Equal(created.CommandId, (await Admin.CreateSharedMcpAsync(team.TeamId, command, createKey)).CommandId);
-        Assert.Equal(original.McpId, Assert.Single((await Admin.GetSharedMcpsAsync(team.TeamId)).Entries).McpId);
-        var update = new UpdateSharedMcpCommand { ExpectedVersion = 1, DisplayName = "Fixed changed MCP", Description = "Fixed description", Mcp = Http("https://example.invalid/changed") };
-        var updateKey = fixture.Options();
-        var changed = await Admin.UpdateSharedMcpAsync(original.McpId, update, updateKey);
-        Assert.Equal(2, changed.Data.Version);
-        Assert.Equal($"shared-mcp-{original.McpId:N}-v2", changed.Data.ExtensionId);
-        Assert.Equal(changed.CommandId, (await Admin.UpdateSharedMcpAsync(original.McpId, update, updateKey)).CommandId);
-        var stale = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.UpdateSharedMcpAsync(original.McpId, update, fixture.Options()));
-        Assert.Equal(BusinessErrorCodes.VersionConflict, stale.Code);
-        var deleteKey = fixture.Options();
-        var remove = new DeleteSharedMcpCommand { ExpectedVersion = 2 };
-        var deleted = await Admin.DeleteSharedMcpAsync(original.McpId, remove, deleteKey);
-        Assert.True(deleted.Data.Ok);
-        Assert.Equal(deleted.CommandId, (await Admin.DeleteSharedMcpAsync(original.McpId, remove, deleteKey)).CommandId);
+        var create = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedMcpAsync(team.TeamId, Create(), fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, create.Code);
         Assert.Empty((await Admin.GetSharedMcpsAsync(team.TeamId)).Entries);
-        var next = (await Admin.CreateSharedMcpAsync(team.TeamId, command, fixture.Options())).Data;
-        Assert.NotEqual(original.McpId, next.McpId);
-        await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
-        var historical = read.QueryNoTracking<SharedMcp>().Single(row => row.Id == original.McpId);
-        Assert.NotNull(historical.DeletedAt);
-        Assert.Equal(3, historical.Version);
+
+        // Seed a historical shared_mcps row directly to prove read-only compatibility without mutating or deleting stored rows.
+        var historical = await SeedHistoricalSharedMcpAsync(team.TeamId, "Historical shared MCP", Http("https://example.invalid/historical"));
+        var listed = Assert.Single((await Admin.GetSharedMcpsAsync(team.TeamId)).Entries);
+        Assert.Equal(historical.Id, listed.McpId);
+        Assert.Equal(1, listed.Version);
+        Assert.Equal($"shared-mcp-{historical.Id:N}-v1", listed.ExtensionId);
+        Assert.Equal("https://example.invalid/historical", listed.Mcp.Url);
+
+        var update = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.UpdateSharedMcpAsync(historical.Id,
+            new UpdateSharedMcpCommand { ExpectedVersion = 1, DisplayName = "Changed", Mcp = Http("https://example.invalid/changed") }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, update.Code);
+
+        var toggle = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.SetSharedMcpEnabledAsync(historical.Id,
+            new SetSharedMcpEnabledCommand { ExpectedVersion = 1, Enabled = false }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, toggle.Code);
+
+        var delete = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.DeleteSharedMcpAsync(historical.Id,
+            new DeleteSharedMcpCommand { ExpectedVersion = 1 }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, delete.Code);
+
+        // Historical row remains intact and readable.
+        var stillThere = Assert.Single((await Admin.GetSharedMcpsAsync(team.TeamId)).Entries);
+        Assert.Equal(historical.Id, stillThere.McpId);
+        Assert.Equal(1, stillThere.Version);
+        Assert.True(stillThere.IsEnabled);
     }
 
     [Fact]
-    public async Task Receiver_opt_in_returns_same_team_definition_to_multiple_friends_without_exposing_other_team()
+    public async Task Receiver_sync_does_not_distribute_historical_shared_definitions_and_advertises_capability_false()
     {
         var route = await RouteAsync();
-        var shared = (await Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options())).Data;
+        await SeedHistoricalSharedMcpAsync(route.TeamId, "Historical team MCP");
         var other = await RouteAsync(route.World, route.World.Lead);
         var outside = await RouteAsync();
-        var foreign = (await Admin.CreateSharedMcpAsync(outside.TeamId, Create("Foreign fixed definition"), fixture.Options())).Data;
+        await SeedHistoricalSharedMcpAsync(outside.TeamId, "Foreign historical MCP");
         var catalog = Catalog();
+
         using (var legacy = await SyncAsync(route, catalog))
         {
             Assert.True(legacy.IsSuccessStatusCode);
             using var json = JsonDocument.Parse(await legacy.Content.ReadAsStringAsync());
             Assert.False(json.RootElement.GetProperty("data").TryGetProperty("shared_mcp", out _));
         }
+
         Assert.Null((await AcceptSyncAsync(route, catalog, false)).SharedMcp);
         var first = await AcceptSyncAsync(route, catalog, true);
         var second = await AcceptSyncAsync(other, catalog, true);
-        Assert.Equal(shared.ExtensionId, Assert.Single(first.SharedMcp!).ExtensionId);
-        Assert.Equal(shared.ExtensionId, Assert.Single(second.SharedMcp!).ExtensionId);
-        Assert.DoesNotContain(first.SharedMcp!, item => item.McpId == foreign.McpId);
+        var outsideSync = await AcceptSyncAsync(outside, catalog, true);
+        Assert.NotNull(first.SharedMcp);
+        Assert.Empty(first.SharedMcp);
+        Assert.NotNull(second.SharedMcp);
+        Assert.Empty(second.SharedMcp);
+        Assert.NotNull(outsideSync.SharedMcp);
+        Assert.Empty(outsideSync.SharedMcp);
         Assert.Null((await Admin.GetReceiverExtensionsAsync(route.ConnectorId)).SharedMcp);
-        Assert.Equal(foreign.ExtensionId, Assert.Single((await AcceptSyncAsync(outside, catalog, true)).SharedMcp!).ExtensionId);
-        Assert.True(fixture.GetService<IMetaQuery>().GetMeta().Entries.ReceiverSharedMcp);
+
+        var entries = fixture.GetService<IMetaQuery>().GetMeta().Entries;
+        Assert.True(entries.ReceiverExtensions);
+        Assert.False(entries.ReceiverSharedMcp);
     }
 
     [Fact]
-    public async Task Connector_cannot_invoke_shared_administration_even_with_a_known_idempotency_key()
+    public async Task Connector_cannot_invoke_shared_administration()
     {
         var route = await RouteAsync();
-        var key = fixture.Options();
-        var command = Create();
-        var existing = (await Admin.CreateSharedMcpAsync(route.TeamId, command, key)).Data;
+        var existing = await SeedHistoricalSharedMcpAsync(route.TeamId, "Historical admin guard");
         var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route.Member.Token, CancellationToken.None);
         using (fixture.GetService<IPrincipalAccessor>().Push(principal))
         {
             foreach (var action in new Func<Task>[] {
                 async () => { _ = await Admin.GetSharedMcpsAsync(route.TeamId); },
-                async () => { _ = await Admin.CreateSharedMcpAsync(route.TeamId, command, key); },
-                async () => { _ = await Admin.UpdateSharedMcpAsync(existing.McpId, new UpdateSharedMcpCommand { ExpectedVersion = existing.Version, DisplayName = existing.DisplayName, Mcp = existing.Mcp }, fixture.Options()); },
-                async () => { _ = await Admin.DeleteSharedMcpAsync(existing.McpId, new DeleteSharedMcpCommand { ExpectedVersion = existing.Version }, fixture.Options()); }
+                async () => { _ = await Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options()); },
+                async () => { _ = await Admin.UpdateSharedMcpAsync(existing.Id, new UpdateSharedMcpCommand { ExpectedVersion = existing.Version, DisplayName = existing.DisplayName, Mcp = Http() }, fixture.Options()); },
+                async () => { _ = await Admin.SetSharedMcpEnabledAsync(existing.Id, new SetSharedMcpEnabledCommand { ExpectedVersion = existing.Version, Enabled = false }, fixture.Options()); },
+                async () => { _ = await Admin.DeleteSharedMcpAsync(existing.Id, new DeleteSharedMcpCommand { ExpectedVersion = existing.Version }, fixture.Options()); }
             })
             {
                 var denied = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(action);
@@ -109,127 +116,28 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
     }
 
     [Fact]
-    public async Task Shared_stdio_supports_portable_binding_and_credentials_are_names_only()
-    {
-        var route = await RouteAsync();
-        var configuration = new McpConfiguration { Transport = "stdio", Args = ["--stdio", "fixed-argument"], Env = new Dictionary<string, string> { ["SERVER_TOKEN"] = "FIXED_RECEIVER_SECRET" } };
-        var unbound = (await Admin.CreateSharedMcpAsync(route.TeamId, Create() with { Mcp = configuration }, fixture.Options())).Data;
-        Assert.Null(unbound.Mcp.Command);
-        foreach (var path in new[] { "/opt/fixed/mcp", "D:\\Fixed MCP\\server.exe", "\\\\fixed-machine\\tools\\server.exe" })
-        {
-            var saved = (await Admin.CreateSharedMcpAsync(route.TeamId, Create() with { Mcp = configuration with { Command = path } }, fixture.Options())).Data;
-            Assert.Equal(path, saved.Mcp.Command);
-        }
-        var response = await AcceptSyncAsync(route, Catalog(), true);
-        Assert.Equal("FIXED_RECEIVER_SECRET", response.SharedMcp!.Single(item => item.McpId == unbound.McpId).Mcp.Env["SERVER_TOKEN"]);
-    }
-
-    [Fact]
-    public async Task Invalid_configuration_and_names_are_rejected_without_echoing_values()
-    {
-        const string privateValue = "PRIVATE_LITERAL_SECRET_VALUE";
-        var route = await RouteAsync();
-        var good = Http();
-        var invalid = new McpConfiguration[] {
-            good with { Transport = "sse" }, good with { Url = "https://user:" + privateValue + "@example.invalid/mcp" },
-            good with { Url = "https://example.invalid/mcp?token=" + privateValue }, good with { Url = "https://example.invalid/mcp#" + privateValue },
-            good with { Url = "file:///fixed/mcp" }, good with { Url = "https://example.invalid/\n" },
-            good with { BearerTokenEnv = "Bearer " + privateValue }, good with { BearerTokenEnv = "FIXED_TOKEN\n" },
-            good with { HeadersEnv = new Dictionary<string, string> { ["Authorization"] = "Bearer " + privateValue } },
-            good with { HeadersEnv = new Dictionary<string, string> { ["Authorization"] = "FIXED_ONE", ["authorization"] = "FIXED_TWO" } },
-            good with { BearerTokenEnv = "FIXED_TOKEN", HeadersEnv = new Dictionary<string, string> { ["Authorization"] = "FIXED_OTHER" } },
-            good with { Command = "/opt/fixed/server" }, good with { Args = ["--stdio"] }, good with { Env = new Dictionary<string, string> { ["KEY"] = "FIXED_REF" } },
-            new() { Transport = "stdio", Command = "npx" }, new() { Transport = "stdio", Url = "https://example.invalid/mcp" },
-            new() { Transport = "stdio", Env = new Dictionary<string, string> { ["BAD NAME"] = "FIXED_REF" } },
-            new() { Transport = "stdio", Env = new Dictionary<string, string> { ["KEY"] = "literal " + privateValue } },
-            new() { Transport = "stdio", Args = ["fixed\nargument"] }, new() { Transport = "stdio", Args = ["\ud800"] },
-            new() { Transport = "stdio", Args = Enumerable.Repeat("fixed", 65).ToArray() }
-        };
-        foreach (var configuration in invalid)
-        {
-            var error = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedMcpAsync(route.TeamId, Create() with { Mcp = configuration! }, fixture.Options()));
-            Assert.Equal(BusinessErrorCodes.ValidationError, error.Code);
-            Assert.DoesNotContain(privateValue, error.Message);
-        }
-        // The strict contract serializer rejects annotated non-null fields before request hashing.
-        foreach (var malformed in new[] { Create() with { Mcp = null! }, Create() with { Mcp = good with { Args = null! } },
-            Create() with { Mcp = good with { HeadersEnv = null! } }, Create() with { Mcp = good with { Env = null! } } })
-            await Assert.ThrowsAsync<JsonException>(() => Admin.CreateSharedMcpAsync(route.TeamId, malformed, fixture.Options()));
-        foreach (var name in new[] { "", "fixed\nname", "\ud800", new string('x', 201) })
-        {
-            var error = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedMcpAsync(route.TeamId, Create(name), fixture.Options()));
-            Assert.Equal(BusinessErrorCodes.ValidationError, error.Code);
-        }
-        Assert.Empty((await Admin.GetSharedMcpsAsync(route.TeamId)).Entries);
-        Assert.DoesNotContain(fixture.Logs.Lines, line => line.Contains(privateValue, StringComparison.Ordinal));
-    }
-
-    [Fact]
     public async Task Reserved_shared_ids_reject_foreign_unknown_future_and_noncanonical_advertisements()
     {
         var route = await RouteAsync();
-        var current = (await Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options())).Data;
+        var current = await SeedHistoricalSharedMcpAsync(route.TeamId, "Historical current");
+        var currentView = Assert.Single((await Admin.GetSharedMcpsAsync(route.TeamId)).Entries);
         var other = await RouteAsync();
-        var foreign = (await Admin.CreateSharedMcpAsync(other.TeamId, Create(), fixture.Options())).Data;
-        foreach (var option in new[] { Entry(foreign), Entry(current) with { ExtensionId = $"shared-mcp-{Guid.NewGuid():N}-v1" },
-            Entry(current) with { ExtensionId = $"shared-mcp-{current.McpId:N}-v2" }, Entry(current) with { ExtensionId = $"shared-mcp-{current.McpId:N}-v01" },
-            Entry(current) with { ExtensionId = current.ExtensionId.ToUpperInvariant() }, Entry(current) with { Kind = "skill" } })
+        await SeedHistoricalSharedMcpAsync(other.TeamId, "Historical foreign");
+        var foreignView = Assert.Single((await Admin.GetSharedMcpsAsync(other.TeamId)).Entries);
+
+        foreach (var option in new[] {
+            Entry(foreignView),
+            Entry(currentView) with { ExtensionId = $"shared-mcp-{Guid.NewGuid():N}-v1" },
+            Entry(currentView) with { ExtensionId = $"shared-mcp-{current.Id:N}-v2" },
+            Entry(currentView) with { ExtensionId = $"shared-mcp-{current.Id:N}-v01" },
+            Entry(currentView) with { ExtensionId = currentView.ExtensionId.ToUpperInvariant() },
+            Entry(currentView) with { Kind = "skill" }
+        })
         {
             using var rejected = await SyncAsync(route, Catalog(option), true);
             Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
         }
-        await AcceptSyncAsync(route, Catalog(Entry(current)), true);
-    }
-
-    [Fact]
-    public async Task Stale_own_catalog_can_fetch_replacement_and_deletion_without_bootstrap_deadlock()
-    {
-        var route = await RouteAsync();
-        var current = (await Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options())).Data;
-        var oldCatalog = Catalog(Entry(current));
-        await AcceptSyncAsync(route, oldCatalog, true);
-        var changed = (await Admin.UpdateSharedMcpAsync(current.McpId,
-            new UpdateSharedMcpCommand { ExpectedVersion = current.Version, DisplayName = current.DisplayName, Mcp = Http("https://example.invalid/changed") }, fixture.Options())).Data;
-        var refresh = await AcceptSyncAsync(route, oldCatalog, true);
-        Assert.Equal(changed.ExtensionId, Assert.Single(refresh.SharedMcp!).ExtensionId);
-        var stale = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.RequestReceiverExtensionsAsync(route.ProjectId,
-            Request(route, oldCatalog, [current.ExtensionId]), fixture.Options()));
-        Assert.Equal(BusinessErrorCodes.VersionConflict, stale.Code);
-        await Admin.DeleteSharedMcpAsync(changed.McpId, new DeleteSharedMcpCommand { ExpectedVersion = changed.Version }, fixture.Options());
-        Assert.Empty((await AcceptSyncAsync(route, oldCatalog, true)).SharedMcp!);
-    }
-
-    [Fact]
-    public async Task Unselected_add_or_edit_keeps_selected_session_valid_but_selected_edit_freezes_it()
-    {
-        var route = await RouteAsync();
-        var first = (await Admin.CreateSharedMcpAsync(route.TeamId, Create("Fixed selected"), fixture.Options())).Data;
-        var catalog = Catalog(Entry(first));
-        await AcceptSyncAsync(route, catalog, true);
-        var selected = (await Admin.RequestReceiverExtensionsAsync(route.ProjectId, Request(route, catalog, [first.ExtensionId]), fixture.Options())).Data;
-        Assert.Equal(Entry(first).DefinitionVersion, selected.Extensions!.DefinitionVersions![first.ExtensionId]);
-        await AcceptReportAsync(route, Ready(selected, Report(selected.Extensions)));
-        var second = (await Admin.CreateSharedMcpAsync(route.TeamId, Create("Fixed unselected"), fixture.Options())).Data;
-        var withSecond = Catalog(Entry(first), Entry(second));
-        await AcceptSyncAsync(route, withSecond, true);
-        await AcceptReportAsync(route, Ready(selected, Report(selected.Extensions)));
-        var changedSecond = (await Admin.UpdateSharedMcpAsync(second.McpId,
-            new UpdateSharedMcpCommand { ExpectedVersion = second.Version, DisplayName = second.DisplayName, Mcp = Http("https://example.invalid/second-changed") }, fixture.Options())).Data;
-        var withChangedSecond = Catalog(Entry(first), Entry(changedSecond));
-        await AcceptSyncAsync(route, withChangedSecond, true);
-        await AcceptReportAsync(route, Ready(selected, Report(selected.Extensions)));
-        var changedFirst = (await Admin.UpdateSharedMcpAsync(first.McpId,
-            new UpdateSharedMcpCommand { ExpectedVersion = first.Version, DisplayName = first.DisplayName, Mcp = Http("https://example.invalid/first-changed") }, fixture.Options())).Data;
-        using (var invalid = await ReportAsync(route, Ready(selected, Report(selected.Extensions)))) Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
-        await AcceptReportAsync(route, Failed(selected, "catalog_changed"));
-        Assert.Equal("failed", (await WorkspaceAsync(route)).State);
-        var freshCatalog = Catalog(Entry(changedFirst), Entry(changedSecond));
-        await AcceptSyncAsync(route, freshCatalog, true);
-        var retry = (await Admin.RequestReceiverExtensionsAsync(route.ProjectId, Request(route, freshCatalog, [changedFirst.ExtensionId], selected.Generation), fixture.Options())).Data;
-        await AcceptReportAsync(route, Ready(retry, Report(retry.Extensions!)));
-        await Admin.DeleteSharedMcpAsync(changedFirst.McpId, new DeleteSharedMcpCommand { ExpectedVersion = changedFirst.Version }, fixture.Options());
-        using (var removed = await ReportAsync(route, Ready(retry, Report(retry.Extensions!)))) Assert.Equal(HttpStatusCode.UnprocessableEntity, removed.StatusCode);
-        await AcceptReportAsync(route, Failed(retry, "catalog_changed"));
+        await AcceptSyncAsync(route, Catalog(Entry(currentView)), true);
     }
 
     [Fact]
@@ -237,7 +145,8 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
     {
         var route = await RouteAsync();
         var other = await RouteAsync();
-        var foreign = (await Admin.CreateSharedMcpAsync(other.TeamId, Create(), fixture.Options())).Data;
+        await SeedHistoricalSharedMcpAsync(other.TeamId, "Foreign shared MCP");
+        var foreign = Assert.Single((await Admin.GetSharedMcpsAsync(other.TeamId)).Entries);
         var catalog = Catalog(Entry(foreign));
         // Simulate a pre-feature or externally restored catalog containing the reserved prefix.
         await AcceptSyncAsync(route, Catalog());
@@ -259,8 +168,8 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
     public async Task Legacy_selection_without_digest_snapshot_keeps_whole_catalog_semantics()
     {
         var route = await RouteAsync();
-        var first = (await Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options())).Data;
-        var catalog = Catalog(Entry(first));
+        var first = LocalMcp("local-mcp-one", "Local One", 'a');
+        var catalog = Catalog(first);
         await AcceptSyncAsync(route, catalog);
         var selected = (await Admin.RequestReceiverExtensionsAsync(route.ProjectId, Request(route, catalog, [first.ExtensionId]), fixture.Options())).Data;
         await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
@@ -271,8 +180,8 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
             await write.CommitAsync(CancellationToken.None);
         }
         await AcceptReportAsync(route, Ready(selected, Report(selected.Extensions!)));
-        var second = (await Admin.CreateSharedMcpAsync(route.TeamId, Create("Fixed other"), fixture.Options())).Data;
-        await AcceptSyncAsync(route, Catalog(Entry(first), Entry(second)));
+        var second = LocalMcp("local-mcp-two", "Local Two", 'b');
+        await AcceptSyncAsync(route, Catalog(first, second));
         using var stale = await ReportAsync(route, Ready(selected, Report(selected.Extensions!)));
         Assert.Equal(HttpStatusCode.UnprocessableEntity, stale.StatusCode);
     }
@@ -285,30 +194,21 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
         await AcceptSyncAsync(route, empty);
         var defaults = Ready() with { Extensions = new ReceiverExtensionReport { CatalogVersion = empty.Version, ExtensionIds = [], State = "applied" } };
         await AcceptReportAsync(route, defaults);
-        var shared = (await Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options())).Data;
-        var withOne = Catalog(Entry(shared));
+        var first = LocalMcp("local-mcp-one", "Local One", 'a');
+        var withOne = Catalog(first);
         await AcceptSyncAsync(route, withOne);
         await AcceptReportAsync(route, defaults);
         var explicitEmpty = (await Admin.RequestReceiverExtensionsAsync(route.ProjectId, Request(route, withOne, []), fixture.Options())).Data;
         Assert.Empty(explicitEmpty.Extensions!.DefinitionVersions!);
         await AcceptReportAsync(route, Ready(explicitEmpty, Report(explicitEmpty.Extensions!)));
-        await Admin.DeleteSharedMcpAsync(shared.McpId, new DeleteSharedMcpCommand { ExpectedVersion = shared.Version }, fixture.Options());
         await AcceptSyncAsync(route, Catalog());
         await AcceptReportAsync(route, Ready(explicitEmpty, Report(explicitEmpty.Extensions!)));
     }
 
     [Fact]
-    public async Task Team_limit_counts_only_live_definitions_and_nullable_opt_in_preserves_legacy_json()
+    public void Nullable_opt_in_and_strict_json_preserve_legacy_wire_format()
     {
-        var route = await RouteAsync();
-        var first = (await Admin.CreateSharedMcpAsync(route.TeamId, Create("Fixed 0"), fixture.Options())).Data;
-        for (var index = 1; index < 128; index++) await Admin.CreateSharedMcpAsync(route.TeamId, Create("Fixed " + index), fixture.Options());
-        var tooMany = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options()));
-        Assert.Equal(BusinessErrorCodes.ValidationError, tooMany.Code);
-        await Admin.DeleteSharedMcpAsync(first.McpId, new DeleteSharedMcpCommand { ExpectedVersion = first.Version }, fixture.Options());
-        await Admin.CreateSharedMcpAsync(route.TeamId, Create("Fixed replacement"), fixture.Options());
-        Assert.Equal(128, (await Admin.GetSharedMcpsAsync(route.TeamId)).Entries.Count);
-        var legacy = JsonSerializer.Serialize(new ReceiverExtensionsSync { ReceiverInstanceId = route.InstanceId, Catalog = Catalog() }, HarnessJson.Options);
+        var legacy = JsonSerializer.Serialize(new ReceiverExtensionsSync { ReceiverInstanceId = Guid.NewGuid(), Catalog = Catalog() }, HarnessJson.Options);
         Assert.DoesNotContain("include_shared_mcp", legacy);
         var selection = JsonSerializer.Serialize(new ReceiverExtensionSelection { CatalogVersion = new string('a', 64), ExtensionIds = [] }, HarnessJson.Options);
         Assert.DoesNotContain("definition_versions", selection);
@@ -328,11 +228,10 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
     public async Task Changed_receiver_binding_digest_invalidates_only_the_selected_definition()
     {
         var route = await RouteAsync();
-        var shared = (await Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options())).Data;
-        var option = Entry(shared);
+        var option = LocalMcp("local-mcp-one", "Local One", 'a');
         var original = Catalog(option);
         await AcceptSyncAsync(route, original);
-        var selected = (await Admin.RequestReceiverExtensionsAsync(route.ProjectId, Request(route, original, [shared.ExtensionId]), fixture.Options())).Data;
+        var selected = (await Admin.RequestReceiverExtensionsAsync(route.ProjectId, Request(route, original, [option.ExtensionId]), fixture.Options())).Data;
         await AcceptReportAsync(route, Ready(selected, Report(selected.Extensions!)));
         await AcceptSyncAsync(route, Catalog(option with { DefinitionVersion = new string('b', 64) }));
         using (var changed = await ReportAsync(route, Ready(selected, Report(selected.Extensions!))))
@@ -341,10 +240,9 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
     }
 
     [Fact]
-    public async Task Shared_definition_delivery_requires_the_current_live_authenticated_receiver()
+    public async Task Receiver_extension_sync_requires_the_current_live_authenticated_receiver()
     {
         var route = await RouteAsync();
-        await Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options());
         var command = new ReceiverExtensionsSync { ReceiverInstanceId = route.InstanceId, Catalog = Catalog(), IncludeSharedMcp = true };
         using (var anonymous = await fixture.Client.PostAsync(Endpoint, new StringContent(JsonSerializer.Serialize(command, HarnessJson.Options), Encoding.UTF8, "application/json")))
             Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
@@ -361,61 +259,27 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
         Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
     }
 
-    [Fact]
-    public async Task Reserved_receiver_references_cannot_poison_the_team_library_and_header_names_remain_literal()
-    {
-        var route = await RouteAsync();
-        var good = (await Admin.CreateSharedMcpAsync(route.TeamId, Create() with
-        { Mcp = Http() with { HeadersEnv = new Dictionary<string, string> { ["PATH"] = "FIXED_HEADER_VALUE" } } }, fixture.Options())).Data;
-        var catalog = Catalog(Entry(good));
-        await AcceptSyncAsync(route, catalog, true);
-        string[] reserved = ["HARNESSHUB_TOKEN", "HARNESSHUB_RECEIVER_CREDENTIAL", "HARNESSHUB_CODEX_TOKEN", "CODEX_HOME", "DSH_HOME", "WSLENV",
-            "PATH", "HOME", "USERPROFILE", "NODE_OPTIONS", "NODE_PATH", "SHELL", "COMSPEC", "SYSTEMROOT"];
-        foreach (var name in reserved)
-        foreach (var invalid in new[] {
-            Http() with { BearerTokenEnv = name.ToLowerInvariant() },
-            Http() with { BearerTokenEnv = null, HeadersEnv = new Dictionary<string, string> { ["X-Fixed-Header"] = name.ToLowerInvariant() } },
-            new McpConfiguration { Transport = "stdio", Env = new Dictionary<string, string> { [name.ToLowerInvariant()] = "FIXED_SOURCE" } },
-            new McpConfiguration { Transport = "stdio", Env = new Dictionary<string, string> { ["FIXED_TARGET"] = name.ToLowerInvariant() } }
-        })
-        {
-            var rejected = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedMcpAsync(route.TeamId, Create() with { Mcp = invalid }, fixture.Options()));
-            Assert.Equal(BusinessErrorCodes.ValidationError, rejected.Code);
-            Assert.DoesNotContain(name, rejected.Message, StringComparison.OrdinalIgnoreCase);
-        }
-        Assert.Equal(good.McpId, Assert.Single((await Admin.GetSharedMcpsAsync(route.TeamId)).Entries).McpId);
-        var continued = await AcceptSyncAsync(route, catalog, true);
-        Assert.Equal(good.ExtensionId, Assert.Single(continued.SharedMcp!).ExtensionId);
-        Assert.Equal("FIXED_HEADER_VALUE", continued.SharedMcp![0].Mcp.HeadersEnv["PATH"]);
-        var member = (await Queries.GetMembersAsync(route.ProjectId)).Members.Single(item => item.MembershipId == route.MembershipId);
-        Assert.Equal("ready", member.Workspace!.State);
-        Assert.Equal(0, member.Receiver!.Queue!.Unknown);
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Selected_edit_or_delete_preserves_only_the_previously_accepted_active_turn_heartbeat(bool delete)
     {
         var route = await RouteAsync();
-        var shared = (await Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options())).Data;
-        var original = Catalog(Entry(shared));
+        var option = LocalMcp("local-mcp-active", "Local Active MCP", 'a');
+        var original = Catalog(option);
         await AcceptSyncAsync(route, original);
-        var requested = (await Admin.RequestReceiverExtensionsAsync(route.ProjectId, Request(route, original, [shared.ExtensionId]), fixture.Options())).Data;
+        var requested = (await Admin.RequestReceiverExtensionsAsync(route.ProjectId, Request(route, original, [option.ExtensionId]), fixture.Options())).Data;
         var oldReady = Ready(requested, Report(requested.Extensions!));
         await AcceptReportAsync(route, oldReady);
         var active = await NewActiveTurnAsync(route);
         using (var accepted = await ReportAsync(route, oldReady, active)) Assert.True(accepted.IsSuccessStatusCode, await accepted.Content.ReadAsStringAsync());
         if (delete)
         {
-            await Admin.DeleteSharedMcpAsync(shared.McpId, new DeleteSharedMcpCommand { ExpectedVersion = shared.Version }, fixture.Options());
             await AcceptSyncAsync(route, Catalog(), true);
         }
         else
         {
-            var changed = (await Admin.UpdateSharedMcpAsync(shared.McpId, new UpdateSharedMcpCommand
-            { ExpectedVersion = shared.Version, DisplayName = shared.DisplayName, Mcp = Http("https://example.invalid/changed-during-turn") }, fixture.Options())).Data;
-            await AcceptSyncAsync(route, Catalog(Entry(changed)), true);
+            await AcceptSyncAsync(route, Catalog(option with { DefinitionVersion = new string('c', 64) }), true);
         }
         for (var count = 0; count < 2; count++)
         {
@@ -452,11 +316,10 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
     public async Task Failed_managed_generation_cannot_revive_even_if_the_selected_definition_returns()
     {
         var route = await RouteAsync();
-        var shared = (await Admin.CreateSharedMcpAsync(route.TeamId, Create(), fixture.Options())).Data;
-        var option = Entry(shared);
+        var option = LocalMcp("local-mcp-revive", "Local Revive MCP", 'a');
         var original = Catalog(option);
         await AcceptSyncAsync(route, original);
-        var selected = (await Admin.RequestReceiverExtensionsAsync(route.ProjectId, Request(route, original, [shared.ExtensionId]), fixture.Options())).Data;
+        var selected = (await Admin.RequestReceiverExtensionsAsync(route.ProjectId, Request(route, original, [option.ExtensionId]), fixture.Options())).Data;
         await AcceptReportAsync(route, Ready(selected, Report(selected.Extensions!)));
         await AcceptSyncAsync(route, Catalog(option with { DefinitionVersion = new string('b', 64) }));
         await AcceptReportAsync(route, Failed(selected, "catalog_changed"));
@@ -478,6 +341,17 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
         public Guid InstanceId { get; } = Guid.NewGuid();
         public DateTimeOffset StartedAt { get; } = DateTimeOffset.UtcNow;
         public long Seq { get; set; }
+    }
+
+    private async Task<SharedMcp> SeedHistoricalSharedMcpAsync(Guid teamId, string displayName, McpConfiguration? configuration = null, bool enabled = true)
+    {
+        var configJson = JsonSerializer.Serialize(configuration ?? Http(), HarnessJson.Options);
+        var row = SharedMcp.Create(Guid.NewGuid(), teamId, displayName, "Historical description", configJson, fixture.Clock.UtcNow, enabled);
+        await using var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None);
+        write.Add(row);
+        await write.SaveChangesAsync(CancellationToken.None);
+        await write.CommitAsync(CancellationToken.None);
+        return row;
     }
 
     private async Task<Route> RouteAsync(World? existing = null, Member? selected = null)
@@ -547,6 +421,8 @@ public sealed class SharedMcpTests(ServerTestFixture fixture) : IClassFixture<Se
     { MembershipId = route.MembershipId, ExpectedGeneration = generation, ExpectedConnectorId = route.ConnectorId, ExpectedReceiverInstanceId = route.InstanceId, ExpectedCatalogVersion = catalog.Version, ExtensionIds = ids };
     private static CreateSharedMcpCommand Create(string displayName = "Fixed shared MCP") => new() { DisplayName = displayName, Description = "Fixed description", Mcp = Http() };
     private static McpConfiguration Http(string url = "https://example.invalid/mcp") => new() { Transport = "http", Url = url, BearerTokenEnv = "FIXED_MCP_TOKEN" };
+    private static ReceiverExtensionOption LocalMcp(string id, string displayName, char digestChar) => new()
+    { ExtensionId = id, Kind = "mcp", DisplayName = displayName, Description = "Local MCP", DefinitionVersion = new string(digestChar, 64) };
     private static ReceiverExtensionOption Entry(SharedMcpView definition) => new()
     { ExtensionId = definition.ExtensionId, Kind = "mcp", DisplayName = definition.DisplayName, Description = definition.Description,
         DefinitionVersion = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(definition.Mcp, HarnessJson.Options)))) };

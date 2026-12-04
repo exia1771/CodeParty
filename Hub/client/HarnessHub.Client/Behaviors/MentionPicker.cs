@@ -474,13 +474,14 @@ public static class MentionPicker
         private void AddExtensions(List<MentionCandidate> matches, string query, int version)
         {
             if (GetBranchSource(textBox) is not { } group) return;
-            if (!group.SupportsBuiltinExtensionMentions && !group.SupportsUnifiedExtensions) return;
+            if (!group.SupportsBuiltinExtensionMentions && !group.SupportsLocalExtensionMentions) return;
 
             bool MatchesQuery(ViewModels.Chat.ExtensionReferenceViewModel ext) =>
                 query.Length == 0
                 || ext.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || ext.ExtensionId.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || (ext.Description is { Length: > 0 } desc && desc.Contains(query, StringComparison.OrdinalIgnoreCase))
+                || (ext.SourceLabel is { Length: > 0 } source && source.Contains(query, StringComparison.OrdinalIgnoreCase))
                 || ext.KindLabel.Contains(query, StringComparison.OrdinalIgnoreCase);
 
             if (group.SupportsBuiltinExtensionMentions)
@@ -493,7 +494,7 @@ public static class MentionPicker
                     matches.Add(MentionCandidate.ForExtension(builtins[index], index == 0));
             }
 
-            if (!group.SupportsUnifiedExtensions) return;
+            if (!group.SupportsLocalExtensionMentions) return;
 
             if (group.NeedsExtensionsRefresh && group.CanLoadExtensions)
             {
@@ -539,7 +540,7 @@ public static class MentionPicker
                     || !textBox.IsLoaded
                     || ChatInput.GetIsComposing(textBox)
                     || !ReferenceEquals(GetBranchSource(textBox), group)
-                    || !group.SupportsUnifiedExtensions
+                    || !group.SupportsLocalExtensionMentions
                     || !group.ExtensionsLoaded
                     || ExtensionCatalogEquals(previousItems, group.AvailableExtensions))
                 {
@@ -566,7 +567,8 @@ public static class MentionPicker
                     || !string.Equals(a.DefinitionVersion, b.DefinitionVersion, StringComparison.Ordinal)
                     || !string.Equals(a.ExtensionId, b.ExtensionId, StringComparison.Ordinal)
                     || !string.Equals(a.DisplayName, b.DisplayName, StringComparison.Ordinal)
-                    || !string.Equals(a.Description, b.Description, StringComparison.Ordinal))
+                    || !string.Equals(a.Description, b.Description, StringComparison.Ordinal)
+                    || !string.Equals(a.SourceLabel, b.SourceLabel, StringComparison.Ordinal))
                 {
                     return false;
                 }
@@ -807,7 +809,9 @@ public static class MentionPicker
             && left.IsKeyVaultShortcut == right.IsKeyVaultShortcut && (left.IsFile
                 ? string.Equals(left.RelativePath, right.RelativePath, StringComparison.OrdinalIgnoreCase)
                 : left.IsBranch ? left.Branch!.BranchId == right.Branch!.BranchId
-                : left.IsExtension ? left.Extension!.Kind == right.Extension!.Kind && left.Extension.Id == right.Extension.Id
+                : left.IsExtension ? left.Extension!.Kind == right.Extension!.Kind
+                    && left.Extension.Id == right.Extension.Id
+                    && string.Equals(left.Extension.DefinitionVersion, right.Extension.DefinitionVersion, StringComparison.Ordinal)
                 : left.IsKeyVaultShortcut ? true
                 : ReferenceEquals(left.Member, right.Member));
 

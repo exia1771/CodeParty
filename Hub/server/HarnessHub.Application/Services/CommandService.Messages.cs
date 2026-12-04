@@ -224,7 +224,8 @@ public sealed partial class CommandService
                 // Keep historical client-message replays above unchanged. Only new sends
                 // must not appear successful while omitting an explicitly addressed friend.
                 MessageAddressing.Validate(context, project, targetBranch, body, mentions, replyTarget);
-                var resolvedExtensionMentions = SharedSkillRules.ResolveMessageMentions(context.Session, project.TeamId, command.ExtensionMentions);
+                var resolvedExtensionMentions = SharedSkillRules.ResolveMessageMentions(
+                    context.Session, projectId, project.TeamId, targetBranch, command.ExtensionMentions);
 
                 var authorKind = context.Principal.AgentId is not null
                     ? Contracts.Queries.MessageAuthorKinds.Friend

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels.Preview;
 using Microsoft.Web.WebView2.Core;
@@ -30,6 +31,8 @@ public partial class WebPreviewWindow : Window
     private string? lastCompletedUri;
     private bool? lastNavigationSucceeded;
     private int navigationCompletedCount;
+    private HwndSource? frameSource;
+    private bool frameUpdatePending;
     private bool closed;
 
     static WebPreviewWindow()
@@ -61,7 +64,15 @@ public partial class WebPreviewWindow : Window
         model.PropertyChanged += OnModelPropertyChanged;
         model.PreviewReloadRequested += OnPreviewReloadRequested;
 
-        StateChanged += (_, _) => UpdateCaptionMaximizeButtons();
+        StateChanged += (_, _) =>
+        {
+            UpdateCaptionMaximizeButtons();
+            ApplyViewportChrome();
+            if (WindowState == WindowState.Maximized)
+            {
+                ScheduleWindowFrame();
+            }
+        };
         SizeChanged += (_, _) => ApplyResponsiveLayout();
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
@@ -134,9 +145,11 @@ public partial class WebPreviewWindow : Window
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
-        if (PresentationSource.FromVisual(this) is HwndSource source)
+        frameSource = PresentationSource.FromVisual(this) as HwndSource;
+        frameSource?.AddHook(WndProc);
+        if (WindowState == WindowState.Maximized)
         {
-            source.AddHook(WndProc);
+            ScheduleWindowFrame();
         }
     }
 
@@ -144,13 +157,38 @@ public partial class WebPreviewWindow : Window
     {
         if (msg is 0x0047 or 0x001A or 0x007E or 0x02E0) // WM_WINDOWPOSCHANGED, WM_SETTINGCHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED
         {
-            if (WindowState == WindowState.Maximized && HwndSource.FromHwnd(hwnd) is { } source)
+            if (WindowState == WindowState.Maximized && !closed)
             {
-                Behaviors.HubWindowChrome.SetFrameMargin(this, MaximizedWindowFrame.Fit(source));
+                ScheduleWindowFrame();
             }
         }
 
         return IntPtr.Zero;
+    }
+
+    private void ScheduleWindowFrame()
+    {
+        if (frameUpdatePending || closed) return;
+        frameUpdatePending = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            try
+            {
+                if (closed || WindowState == WindowState.Minimized) return;
+                MaximizedWindowFrame.UpdateLegacyGlassFrame(this);
+                var margin = WindowState == WindowState.Maximized && frameSource is { } source
+                    ? MaximizedWindowFrame.Fit(source)
+                    : new Thickness(0);
+                if (Behaviors.HubWindowChrome.GetFrameMargin(this) != margin)
+                {
+                    Behaviors.HubWindowChrome.SetFrameMargin(this, margin);
+                }
+            }
+            finally
+            {
+                frameUpdatePending = false;
+            }
+        });
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
@@ -408,6 +446,12 @@ public partial class WebPreviewWindow : Window
 
     private void ApplyViewportChrome()
     {
+        var normal = WindowState == WindowState.Normal;
+        WindowSurface.BorderThickness = normal ? new Thickness(1) : new Thickness(0);
+        // Keep WebView2's native HWND inset from the 6px WindowChrome resize edges in normal state so
+        // left/right/bottom border drags and corner resizes always hit the parent WPF WindowChrome.
+        PreviewSurface.Margin = normal ? new Thickness(6, 0, 6, 6) : new Thickness(0);
+
         if (model.IsNarrowViewport)
         {
             ViewportFrame.HorizontalAlignment = HorizontalAlignment.Center;
@@ -479,6 +523,8 @@ public partial class WebPreviewWindow : Window
     private void OnWindowClosed(object? sender, EventArgs args)
     {
         closed = true;
+        frameSource?.RemoveHook(WndProc);
+        frameSource = null;
         model.PropertyChanged -= OnModelPropertyChanged;
         model.PreviewReloadRequested -= OnPreviewReloadRequested;
         model.CancelPending();

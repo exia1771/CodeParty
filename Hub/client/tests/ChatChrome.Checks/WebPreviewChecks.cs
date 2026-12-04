@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -55,6 +56,7 @@ internal static class WebPreviewChecks
             var (htmlPath, hhwebPath, workspaceDir) = CheckArtifactValidationAndMaterialization(tempRoot);
             CheckExports(tempRoot, htmlPath, hhwebPath);
             CheckGalleryWebCards(tempRoot, htmlPath, hhwebPath, screenshots);
+            CheckChatViewStandaloneCollapsibleHtmlCards(htmlPath, hhwebPath, screenshots);
             CheckInlineCardFallbackRecyclingScrollAndFencedHtml(tempRoot, htmlPath, hhwebPath, screenshots);
             CheckPreviewWindowFallbackAndResponsive(hhwebPath, screenshots);
             CheckPreviewWindowLiveAndReusableEntry(hhwebPath, workspaceDir, screenshots);
@@ -382,6 +384,21 @@ internal static class WebPreviewChecks
                 ".hhweb card should offer full artifact export without exposing raw .hhweb package save");
             Assert(htmlItem.IsInlinePreviewMode && artifactItem.IsInlinePreviewMode,
                 "inline web cards must default to rendered 界面 mode");
+            Assert(htmlItem.WebKindBadgeText == "HTML 文件预览" && artifactItem.WebKindBadgeText == "HTML 文件预览",
+                $"expected unified HTML 文件预览 badge, got '{htmlItem.WebKindBadgeText}' / '{artifactItem.WebKindBadgeText}'");
+            Assert(htmlItem.IsCardExpanded && artifactItem.IsCardExpanded, "HTML preview cards must start expanded");
+
+            // Collapse and expand card via header toggle button.
+            var toggleForHtml = buttons.Single(b => b.Name == "WebCardToggleButton" && ReferenceEquals(b.DataContext, htmlItem));
+            var bodyForHtml = Descendants<Grid>(webCards).Single(g => g.Name == "WebCardBody" && ReferenceEquals(g.DataContext, htmlItem));
+            Assert(bodyForHtml.IsVisible, "expanded card body must be visible");
+            ((IInvokeProvider)new ButtonAutomationPeer(toggleForHtml).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(!htmlItem.IsCardExpanded && !bodyForHtml.IsVisible, "clicking header toggle must collapse HTML preview card body");
+            Save(window, screenshots, "web-cards-collapsed.png");
+            ((IInvokeProvider)new ButtonAutomationPeer(toggleForHtml).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(htmlItem.IsCardExpanded && bodyForHtml.IsVisible, "clicking header toggle again must expand HTML preview card body");
 
             Save(host, screenshots, "web-cards-light.png");
             SwitchPalette("Dark");
@@ -470,6 +487,111 @@ internal static class WebPreviewChecks
             WebCardPreviewRenderer.RendererOverride = null;
             WebCardPreviewRenderer.ResetForTests();
         }
+    }
+
+    private static void CheckChatViewStandaloneCollapsibleHtmlCards(string htmlPath, string hhwebPath, string? screenshots)
+    {
+        var friend = new HarnessHub.Client.ViewModels.Members.MemberViewModel(
+            "合成前端好友", "", Colors.Teal, Colors.SteelBlue,
+            HarnessHub.Client.ViewModels.Members.Presence.Idle, "", []);
+        var htmlAttachment = new MessageAttachmentViewModel("file", "demo.html", "text/html", new FileInfo(htmlPath).Length, null, null, htmlPath, null);
+        var artifactAttachment = new MessageAttachmentViewModel("file", "dashboard.hhweb", WebArtifactPackage.MediaType, new FileInfo(hhwebPath).Length, null, null, hhwebPath, null);
+        var plainFile = new MessageAttachmentViewModel("file", "notes.txt", "text/plain", 32, null, null, htmlPath, null);
+
+        var mixedMessage = new MessageItemViewModel(friend, "已生成预览，请查看下方独立卡片。", DateTimeOffset.UtcNow)
+        {
+            Attachments = [plainFile, htmlAttachment]
+        };
+        var htmlOnlyMessage = new MessageItemViewModel(friend, "", DateTimeOffset.UtcNow)
+        {
+            Attachments = [artifactAttachment]
+        };
+
+        Assert(mixedMessage.HasBubbleContent && mixedMessage.BubbleAttachments.Count == 1 && mixedMessage.WebAttachments.Count == 1,
+            "mixed message must keep regular files in BubbleAttachments and split HTML preview into WebAttachments");
+        Assert(!htmlOnlyMessage.HasBubbleContent && htmlOnlyMessage.BubbleAttachments.Count == 0 && htmlOnlyMessage.WebAttachments.Count == 1,
+            "HTML-only message must hide empty Bubble and render standalone WebAttachments card");
+
+        var group = new HarnessHub.Client.ViewModels.GroupViewModel(
+            "HTML 独立卡片验证", "", [Colors.Teal, Colors.SteelBlue], [friend], new DummyChatChannel());
+        group.Items.Add(mixedMessage);
+        group.Items.Add(htmlOnlyMessage);
+
+        var chatView = new ChatView { DataContext = new StandaloneChatHost(group) };
+        var host = new Window
+        {
+            Content = chatView,
+            Width = 960,
+            Height = 760,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Background = (Brush)Application.Current.FindResource("Brush.Surface.ReadingSolid")
+        };
+
+        try
+        {
+            host.Show();
+            Drain();
+            WaitFor(() => Descendants<ContentControl>(chatView).Count(cc => cc.Name == "StandaloneWebCardsHost" && cc.IsVisible) == 2,
+                describe: () => "StandaloneWebCardsHost did not mount for both messages in ChatView");
+
+            var hosts = Descendants<ContentControl>(chatView).Where(cc => cc.Name == "StandaloneWebCardsHost").ToArray();
+            var bubbles = Descendants<Border>(chatView).Where(b => b.Name == "Bubble").ToArray();
+            Assert(hosts.Length == 2 && bubbles.Length == 2, $"expected 2 StandaloneWebCardsHost and 2 Bubble elements, got {hosts.Length}/{bubbles.Length}");
+
+            // Verify every StandaloneWebCardsHost is strictly OUTSIDE any Bubble ancestor.
+            foreach (var cardHost in hosts)
+            {
+                for (DependencyObject? current = VisualTreeHelper.GetParent(cardHost); current is not null; current = VisualTreeHelper.GetParent(current))
+                {
+                    if (current is Border { Name: "Bubble" })
+                    {
+                        throw new InvalidOperationException("StandaloneWebCardsHost must render outside chat Bubble");
+                    }
+                }
+            }
+
+            // Mixed message keeps Bubble visible; HTML-only message collapses empty Bubble and shows compact WebCardAuthorHeader.
+            var mixedBubble = bubbles.Single(b => ReferenceEquals(b.DataContext, mixedMessage));
+            var htmlOnlyBubble = bubbles.Single(b => ReferenceEquals(b.DataContext, htmlOnlyMessage));
+            var htmlOnlyAuthorHeader = Descendants<StackPanel>(chatView).Single(sp => sp.Name == "WebCardAuthorHeader" && ReferenceEquals(sp.DataContext, htmlOnlyMessage));
+            Assert(mixedBubble.IsVisible, "mixed text + HTML message must keep text Bubble visible");
+            Assert(!htmlOnlyBubble.IsVisible && htmlOnlyAuthorHeader.IsVisible,
+                "HTML-only message must hide empty Bubble and show compact WebCardAuthorHeader");
+
+            Save(host, screenshots, "chat-standalone-html-cards-light.png");
+            SwitchPalette("Dark");
+            Drain();
+            Save(host, screenshots, "chat-standalone-html-cards-dark.png");
+            SwitchPalette("Light");
+            Drain();
+
+            host.Width = 520;
+            Drain();
+            Save(host, screenshots, "chat-standalone-html-cards-narrow.png");
+
+            // Collapse card inside ChatView and verify WebCardBody collapses.
+            var toggleBtn = Descendants<Button>(chatView).Single(b => b.Name == "WebCardToggleButton" && ReferenceEquals(b.DataContext, htmlAttachment));
+            ((IInvokeProvider)new ButtonAutomationPeer(toggleBtn).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Assert(!htmlAttachment.IsCardExpanded, "collapsing standalone HTML card in ChatView did not fold card");
+        }
+        finally
+        {
+            host.Close();
+            Drain();
+        }
+    }
+
+    private sealed class DummyChatChannel : HarnessHub.Client.ViewModels.IMessageChannel
+    {
+        public Task<HarnessHub.Client.ViewModels.SendOutcome> SendAsync(MessageItemViewModel message) =>
+            Task.FromResult(new HarnessHub.Client.ViewModels.SendOutcome(SendState.Received, Guid.NewGuid()));
+    }
+
+    private sealed class StandaloneChatHost(HarnessHub.Client.ViewModels.GroupViewModel selectedGroup)
+    {
+        public HarnessHub.Client.ViewModels.GroupViewModel SelectedGroup { get; } = selectedGroup;
     }
 
     private static void CheckInlineCardFallbackRecyclingScrollAndFencedHtml(string tempRoot, string htmlPath, string hhwebPath, string? screenshots)
@@ -835,8 +957,19 @@ internal static class WebPreviewChecks
             Drain();
 
             Assert(!HarnessHub.Client.Behaviors.HubWindowChrome.GetUseBackdrop(window), "WebPreviewWindow must disable see-through backdrop");
-            Assert(window.ViewModel.IsPreviewTab && !window.ViewModel.IsInteractiveMode, "default state must be static isolated preview");
+            Assert(window.ViewModel.IsPreviewTab && window.ViewModel.IsInteractiveMode,
+                "standalone WebPreviewWindow must default to local interactive mode");
+            Assert(window.ViewModel.SecurityModeButtonText == "交互模式", "default interactive button text mismatch");
+            Assert(window.ViewModel.SavePrimaryLabel == "另存为", $"expected SavePrimaryLabel '另存为', got '{window.ViewModel.SavePrimaryLabel}'");
+            Assert(window.ViewModel.WindowTitle.EndsWith(" - HTML 文件预览", StringComparison.Ordinal)
+                   && !window.ViewModel.WindowTitle.EndsWith(" - 网页预览", StringComparison.Ordinal),
+                $"window title must use HTML 文件预览 suffix: '{window.ViewModel.WindowTitle}'");
             Assert(window.ViewModel.IsDesktopViewport && double.IsNaN(window.ViewModel.ViewportFrameWidth), "desktop viewport should fill available width");
+            Assert(window.ResizeMode == ResizeMode.CanResize, "WebPreviewWindow must allow free resizing");
+
+            var previewSurfaceElem = (FrameworkElement)window.FindName("PreviewSurface");
+            Assert(previewSurfaceElem.Margin.Left == 6 && previewSurfaceElem.Margin.Right == 6 && previewSurfaceElem.Margin.Bottom == 6,
+                "normal WebPreviewWindow must inset WebView2 from the 6px WindowChrome resize border");
 
             if (realProbe.IsAvailable)
             {
@@ -846,9 +979,66 @@ internal static class WebPreviewChecks
                 Assert(window.LastNavigationSucceededForTest == true
                        && string.Equals(window.LastCompletedUriForTest, "https://hhpreview.invalid/index.html", StringComparison.Ordinal),
                     $"WebView2 did not navigate cleanly to isolated virtual host: {window.LastCompletedUriForTest}");
-                Assert(window.EffectiveScriptEnabledForTest == false, "static isolation must disable WebView2 script execution");
+                Assert(window.EffectiveScriptEnabledForTest == true, "standalone preview default interactive mode must enable local scripts");
+                var titleJson = WaitTask(window.ExecuteScriptForTestAsync("document.title"));
+                Assert(titleJson is not null && titleJson.Contains("多文件作品示例", StringComparison.Ordinal),
+                    $"default interactive WebView2 DOM title mismatch: {titleJson}");
             }
             Save(window, screenshots, "web-preview-desktop-light.png");
+
+            // Regression: maximize / restore cycle (including double-click TitleBar maximize path) must never crash or stack-overflow.
+            var titleBar = (FrameworkElement)window.FindName("TitleBar");
+            var maxButton = (FrameworkElement)window.FindName("MaximizeButton");
+            var restoreButton = (FrameworkElement)window.FindName("RestoreButton");
+            window.WindowState = WindowState.Maximized;
+            Drain();
+            Pause(150);
+            Assert(window.WindowState == WindowState.Maximized
+                   && !maxButton.IsVisible && restoreButton.IsVisible
+                   && previewSurfaceElem.Margin == new Thickness(0),
+                "maximizing WebPreviewWindow did not update caption buttons or remove normal resize inset");
+            window.WindowState = WindowState.Normal;
+            Drain();
+            Pause(150);
+            Assert(window.WindowState == WindowState.Normal
+                   && maxButton.IsVisible && !restoreButton.IsVisible
+                   && previewSurfaceElem.Margin.Left == 6,
+                "restoring WebPreviewWindow did not restore caption buttons or resize inset");
+
+            // Repeat rapid maximize/restore toggle via TitleBar double-click MouseLeftButtonDown simulation.
+            var clickCountProp = typeof(MouseButtonEventArgs).GetProperty(
+                nameof(MouseButtonEventArgs.ClickCount),
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)!;
+            var doubleClick = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonDownEvent,
+                Source = titleBar
+            };
+            clickCountProp.SetValue(doubleClick, 2);
+            titleBar.RaiseEvent(doubleClick);
+            Drain();
+            Pause(150);
+            Assert(window.WindowState == WindowState.Maximized, "double-clicking TitleBar did not maximize WebPreviewWindow");
+            var doubleClickRestore = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonDownEvent,
+                Source = titleBar
+            };
+            clickCountProp.SetValue(doubleClickRestore, 2);
+            titleBar.RaiseEvent(doubleClickRestore);
+            Drain();
+            Pause(150);
+            Assert(window.WindowState == WindowState.Normal, "double-clicking TitleBar while maximized did not restore WebPreviewWindow");
+
+            // Free resize width & height check.
+            window.Width = 640;
+            window.Height = 520;
+            Drain();
+            Assert(Math.Abs(window.ActualWidth - 640) < 2 && Math.Abs(window.ActualHeight - 520) < 2,
+                $"WebPreviewWindow failed to resize freely to 640x520 (actual={window.ActualWidth}x{window.ActualHeight})");
+            window.Width = 1040;
+            window.Height = 760;
+            Drain();
 
             window.ViewModel.Viewport = WebPreviewViewport.Narrow;
             Drain();
@@ -860,20 +1050,30 @@ internal static class WebPreviewChecks
             if (realProbe.IsAvailable) Pause(200);
             Save(window, screenshots, "web-preview-narrow-light.png");
 
+            // Toggle from default interactive mode -> static sandbox (scripts disabled) and back.
             var prevNavCount = window.NavigationCompletedCountForTest;
             window.ViewModel.ToggleInteractiveCommand.Execute(null);
             Drain();
-            Assert(window.ViewModel.IsInteractiveMode && window.ViewModel.SecurityModeButtonText == "交互模式",
-                "interactive toggle did not switch security mode");
+            Assert(!window.ViewModel.IsInteractiveMode && window.ViewModel.SecurityModeButtonText == "静态隔离",
+                "toggling off interactive mode did not switch to static sandbox");
             if (realProbe.IsAvailable)
             {
                 WaitFor(() => window.NavigationCompletedCountForTest > prevNavCount, timeoutMs: 8000,
-                    describe: () => $"interactive reload did not complete (navCount={window.NavigationCompletedCountForTest})");
+                    describe: () => $"static sandbox reload did not complete (navCount={window.NavigationCompletedCountForTest})");
+                Assert(window.EffectiveScriptEnabledForTest == false && window.LastNavigationSucceededForTest == true,
+                    "static sandbox mode must disable scripts and reload cleanly");
+            }
+            var prevNavCount2 = window.NavigationCompletedCountForTest;
+            window.ViewModel.ToggleInteractiveCommand.Execute(null);
+            Drain();
+            Assert(window.ViewModel.IsInteractiveMode && window.ViewModel.SecurityModeButtonText == "交互模式",
+                "toggling back to interactive mode did not restore interactive state");
+            if (realProbe.IsAvailable)
+            {
+                WaitFor(() => window.NavigationCompletedCountForTest > prevNavCount2, timeoutMs: 8000,
+                    describe: () => $"re-enabling interactive reload did not complete (navCount={window.NavigationCompletedCountForTest})");
                 Assert(window.EffectiveScriptEnabledForTest == true && window.LastNavigationSucceededForTest == true,
-                    "interactive mode must enable scripts and reload cleanly");
-                var titleJson = WaitTask(window.ExecuteScriptForTestAsync("document.title"));
-                Assert(titleJson is not null && titleJson.Contains("多文件作品示例", StringComparison.Ordinal),
-                    $"interactive WebView2 DOM title mismatch: {titleJson}");
+                    "interactive mode must re-enable scripts cleanly");
             }
 
             window.ViewModel.ReportBlockedExternalNavigation("https://example.com/external-link");
@@ -982,8 +1182,8 @@ internal static class WebPreviewChecks
                         describe: () => $"remote WebView2 nav did not complete (ready={htmlWindow.IsWebViewReadyForTest})");
                     Assert(htmlWindow.LastNavigationSucceededForTest == true
                            && string.Equals(htmlWindow.LastCompletedUriForTest, "https://hhpreview.invalid/page.html", StringComparison.Ordinal)
-                           && htmlWindow.EffectiveScriptEnabledForTest == false,
-                        $"remote HTML WebView2 must open in static isolation at virtual host: {htmlWindow.LastCompletedUriForTest}");
+                           && htmlWindow.EffectiveScriptEnabledForTest == true,
+                        $"remote HTML WebView2 must open in default interactive isolated virtual host: {htmlWindow.LastCompletedUriForTest}");
                 }
 
                 // Clicking the same node again activates without a second remote read.

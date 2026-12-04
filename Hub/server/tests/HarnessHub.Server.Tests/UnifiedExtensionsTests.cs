@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -32,126 +33,302 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
         ContentBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(content))
     };
 
-    [Fact]
-    public async Task Shared_skill_CRUD_enable_toggle_validation_and_tenant_isolation()
+    private static ReceiverExtensionCatalog BuildCatalog(params ReceiverExtensionOption[] entries)
     {
-        var teamA = (await Admin.CreateTeamAsync(new CreateTeamCommand { Name = "Unified Team A" }, fixture.Options())).Data;
+        var text = new StringBuilder("receiver-extensions-v1\n1:").Append(entries.Length.ToString(CultureInfo.InvariantCulture)).Append(':');
+        foreach (var entry in entries.OrderBy(item => item.ExtensionId, StringComparer.Ordinal))
+        {
+            Part(entry.ExtensionId);
+            Part(entry.Kind);
+            Part(entry.DefinitionVersion);
+            Part(entry.DisplayName);
+            Part(entry.Description ?? string.Empty);
+        }
+        return new ReceiverExtensionCatalog
+        {
+            Version = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()))),
+            ExclusiveSelection = true,
+            Entries = entries
+        };
+        void Part(string value) => text.Append(Encoding.UTF8.GetByteCount(value).ToString(CultureInfo.InvariantCulture)).Append(':').Append(value);
+    }
+
+    private async Task<Guid> ReportAndSyncLocalCatalogAsync(
+        Member member,
+        Guid projectId,
+        Guid membershipId,
+        ReceiverExtensionCatalog catalog,
+        Guid? existingInstanceId = null)
+    {
+        var instanceId = existingInstanceId ?? Guid.NewGuid();
+        var now = fixture.Clock.UtcNow;
+        if (existingInstanceId is null)
+        {
+            var report = new ReceiverReportCommand
+            {
+                MembershipId = membershipId,
+                InstallationId = Guid.NewGuid(),
+                ReceiverInstanceId = instanceId,
+                InstanceStartedAt = now,
+                Seq = 1,
+                TtlSeconds = 90,
+                Receiver = new ReceiverIdentity { Implementation = "local-ext-test", ImplementationVersion = "1", ProfileVersion = "1", Transport = "stdio" },
+                Capabilities = new Dictionary<string, ReceiverCapability> { [ReceiverCapabilityKeys.WorkspaceSessions] = new() { State = "supported" } },
+                Session = "ready",
+                Activity = ReceiverActivities.Idle,
+                ActivitySince = now,
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 },
+                Workspace = new ReceiverWorkspaceReport { Generation = 0, State = "ready", ActualPath = "D:\\local-ext-workspace", HostName = "local-host", PathKind = "windows" }
+            };
+            using var reportRes = await fixture.PostCommandRawAsync(member.Client, projectId, CommandOperations.ReceiversReport,
+                JsonSerializer.SerializeToElement(report, HarnessJson.Options), ReceiverKeys.Report(instanceId, 1));
+            Assert.True(reportRes.IsSuccessStatusCode, await reportRes.Content.ReadAsStringAsync());
+        }
+
+        using var syncRes = await member.Client.PostAsync("/api/v1/receiver-extensions/sync",
+            new StringContent(JsonSerializer.Serialize(new ReceiverExtensionsSync
+            {
+                ReceiverInstanceId = instanceId,
+                Catalog = catalog,
+                IncludeSharedMcp = true,
+                IncludeUnifiedExtensions = true
+            }, HarnessJson.Options), Encoding.UTF8, "application/json"));
+        Assert.True(syncRes.IsSuccessStatusCode, await syncRes.Content.ReadAsStringAsync());
+        return instanceId;
+    }
+
+    [Fact]
+    public async Task Shared_skill_write_paths_and_bundle_download_are_retired_while_historical_reads_stay_compatible()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var teamA = world.Team;
         var teamB = (await Admin.CreateTeamAsync(new CreateTeamCommand { Name = "Unified Team B" }, fixture.Options())).Data;
 
-        // Invalid bundles rejected: missing SKILL.md, path traversal, case collision.
-        await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedSkillAsync(teamA.TeamId,
-            new CreateSharedSkillCommand { DisplayName = "Missing", Files = [SkillFile("README.md", "hi")] }, fixture.Options()));
-        await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedSkillAsync(teamA.TeamId,
-            new CreateSharedSkillCommand { DisplayName = "Traversal", Files = [SkillFile("SKILL.md", "ok"), SkillFile("../escape.txt", "bad")] }, fixture.Options()));
-        await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedSkillAsync(teamA.TeamId,
-            new CreateSharedSkillCommand { DisplayName = "CaseClash", Files = [SkillFile("SKILL.md", "ok"), SkillFile("skill.md", "dup")] }, fixture.Options()));
-
-        // Reject parent directory segment case conflict and Windows reserved/invalid filenames.
-        await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedSkillAsync(teamA.TeamId, new CreateSharedSkillCommand
-        {
-            DisplayName = "Dir Case Conflict",
-            Files = [SkillFile("SKILL.md", "# Bad"), SkillFile("Ref/a.md", "1"), SkillFile("ref/b.md", "2")]
-        }, fixture.Options()));
-        await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedSkillAsync(teamA.TeamId, new CreateSharedSkillCommand
-        {
-            DisplayName = "Windows Reserved",
-            Files = [SkillFile("SKILL.md", "# Bad"), SkillFile("scripts/CON.txt", "1")]
-        }, fixture.Options()));
-        await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedSkillAsync(teamA.TeamId, new CreateSharedSkillCommand
-        {
-            DisplayName = "Windows Invalid Char",
-            Files = [SkillFile("SKILL.md", "# Bad"), SkillFile("scripts/bad<file>.txt", "1")]
-        }, fixture.Options()));
-
-        var created = (await Admin.CreateSharedSkillAsync(teamA.TeamId, new CreateSharedSkillCommand
+        var create = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedSkillAsync(teamA.TeamId, new CreateSharedSkillCommand
         {
             DisplayName = "Deploy Guide",
             Description = "Synthetic skill bundle",
             Files = [SkillFile("SKILL.md", "# Deploy"), SkillFile("scripts/check.txt", "ok")]
-        }, fixture.Options())).Data;
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, create.Code);
+        Assert.Empty((await Admin.GetSharedSkillsAsync(teamA.TeamId)).Entries);
 
-        Assert.Equal(1, created.Version);
-        Assert.True(created.Enabled);
-        Assert.Equal($"shared-skill-{created.SkillId:N}-v1", created.ExtensionId);
-        Assert.Equal(2, created.FileCount);
-        Assert.Equal(64, created.DefinitionVersion.Length);
+        // Seed a historical SharedSkill directly in storage to prove read-only compatibility and tenant isolation.
+        var skillId = Guid.NewGuid();
+        var skillMdBytes = Encoding.UTF8.GetBytes("# Historical Deploy");
+        var checkBytes = Encoding.UTF8.GetBytes("ok");
+        var defVersion = new string('d', 64);
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            write.Add(SharedSkill.Create(skillId, teamA.TeamId, "Historical Deploy Guide", "Legacy bundle", defVersion, 2, skillMdBytes.Length + checkBytes.Length, true, fixture.Clock.UtcNow));
+            write.Add(SharedSkillFile.Create(skillId, "SKILL.md", Convert.ToBase64String(skillMdBytes), skillMdBytes.Length, Convert.ToHexStringLower(SHA256.HashData(skillMdBytes))));
+            write.Add(SharedSkillFile.Create(skillId, "scripts/check.txt", Convert.ToBase64String(checkBytes), checkBytes.Length, Convert.ToHexStringLower(SHA256.HashData(checkBytes))));
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
 
-        // Toggle off keeps definition_version stable while bumping row version for CAS.
-        var disabled = (await Admin.SetSharedSkillEnabledAsync(created.SkillId,
-            new SetSharedSkillEnabledCommand { ExpectedVersion = 1, Enabled = false }, fixture.Options())).Data;
-        Assert.Equal(2, disabled.Version);
-        Assert.False(disabled.Enabled);
-        Assert.Equal(created.DefinitionVersion, disabled.DefinitionVersion);
-
-        // Team B cannot see Team A's skill.
+        // Team A reads historical skill & files; Team B cannot see Team A's historical skill.
+        var listed = Assert.Single((await Admin.GetSharedSkillsAsync(teamA.TeamId)).Entries);
+        Assert.Equal(skillId, listed.SkillId);
+        Assert.Equal(defVersion, listed.DefinitionVersion);
         Assert.Empty((await Admin.GetSharedSkillsAsync(teamB.TeamId)).Entries);
-
-        // Detail returns files.
-        var detail = await Admin.GetSharedSkillAsync(created.SkillId);
+        var detail = await Admin.GetSharedSkillAsync(skillId);
         Assert.Equal(2, detail.Files.Count);
         Assert.Contains(detail.Files, f => f.Path == "SKILL.md");
 
-        // Delete succeeds with CAS and removes from catalog.
-        var deleted = (await Admin.DeleteSharedSkillAsync(created.SkillId,
-            new DeleteSharedSkillCommand { ExpectedVersion = 2 }, fixture.Options())).Data;
-        Assert.True(deleted.Ok);
-        Assert.Empty((await Admin.GetSharedSkillsAsync(teamA.TeamId)).Entries);
+        // All write operations fail with UNSUPPORTED_CAPABILITY without mutating historical data.
+        foreach (var retiredWrite in new Func<Task>[]
+        {
+            () => Admin.UpdateSharedSkillAsync(skillId, new UpdateSharedSkillCommand { ExpectedVersion = 1, DisplayName = "Renamed", Files = [SkillFile("SKILL.md", "# Changed")] }, fixture.Options()),
+            () => Admin.SetSharedSkillEnabledAsync(skillId, new SetSharedSkillEnabledCommand { ExpectedVersion = 1, Enabled = false }, fixture.Options()),
+            () => Admin.DeleteSharedSkillAsync(skillId, new DeleteSharedSkillCommand { ExpectedVersion = 1 }, fixture.Options())
+        })
+        {
+            var error = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(retiredWrite);
+            Assert.Equal(BusinessErrorCodes.UnsupportedCapability, error.Code);
+        }
+
+        // Receiver bundle download is retired (returns UNSUPPORTED_CAPABILITY after auth + live-lease check).
+        var invited = (await Admin.InviteProjectMembersAsync(world.Project.ProjectId, new InviteProjectMembersCommand
+        {
+            Members = [new InviteMemberSelection { AgentId = world.Developer.Agent.AgentId, ConnectorId = world.Developer.Connector.ConnectorId }]
+        }, fixture.Options())).Data;
+        var membershipId = invited.Members.Single(item => item.AgentId == world.Developer.Agent.AgentId).MembershipId;
+        var instanceId = await ReportAndSyncLocalCatalogAsync(world.Developer, world.Project.ProjectId, membershipId, BuildCatalog());
+
+        using (var anonymous = await fixture.Client.GetAsync($"/api/v1/receiver-shared-skills/{skillId}/bundle?version=1&receiver_instance_id={instanceId}"))
+            Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        using (var wrongLease = await world.Developer.Client.GetAsync($"/api/v1/receiver-shared-skills/{skillId}/bundle?version=1&receiver_instance_id={Guid.NewGuid()}"))
+            Assert.Equal(HttpStatusCode.Conflict, wrongLease.StatusCode);
+        using (var retiredBundle = await world.Developer.Client.GetAsync($"/api/v1/receiver-shared-skills/{skillId}/bundle?version=1&receiver_instance_id={instanceId}"))
+        {
+            Assert.False(retiredBundle.IsSuccessStatusCode);
+            using var doc = JsonDocument.Parse(await retiredBundle.Content.ReadAsStringAsync());
+            Assert.Equal(BusinessErrorCodes.UnsupportedCapability, doc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
     }
 
     [Fact]
-    public async Task Shared_mcp_enable_toggle_preserves_definition_version()
-    {
-        var team = (await Admin.CreateTeamAsync(new CreateTeamCommand { Name = "MCP Toggle Team" }, fixture.Options())).Data;
-        var created = (await Admin.CreateSharedMcpAsync(team.TeamId, new CreateSharedMcpCommand
-        {
-            DisplayName = "Docs MCP",
-            Description = "HTTP docs",
-            Mcp = new McpConfiguration { Transport = "http", Url = "https://example.invalid/docs" }
-        }, fixture.Options())).Data;
-
-        Assert.True(created.IsEnabled);
-        Assert.NotNull(created.DefinitionVersion);
-
-        var disabled = (await Admin.SetSharedMcpEnabledAsync(created.McpId,
-            new SetSharedMcpEnabledCommand { ExpectedVersion = 1, Enabled = false }, fixture.Options())).Data;
-        Assert.Equal(2, disabled.Version);
-        Assert.False(disabled.IsEnabled);
-        Assert.Equal(created.DefinitionVersion, disabled.DefinitionVersion);
-
-        // Legacy UpdateSharedMcpCommand without Enabled must preserve disabled state.
-        var updatedWhileDisabled = (await Admin.UpdateSharedMcpAsync(created.McpId, new UpdateSharedMcpCommand
-        {
-            ExpectedVersion = 2,
-            DisplayName = "Docs MCP Renamed",
-            Description = "HTTP docs",
-            Mcp = new McpConfiguration { Transport = "http", Url = "https://example.invalid/docs" }
-        }, fixture.Options())).Data;
-        Assert.Equal(3, updatedWhileDisabled.Version);
-        Assert.False(updatedWhileDisabled.IsEnabled);
-
-        var reenabled = (await Admin.SetSharedMcpEnabledAsync(created.McpId,
-            new SetSharedMcpEnabledCommand { ExpectedVersion = 3, Enabled = true }, fixture.Options())).Data;
-        Assert.Equal(4, reenabled.Version);
-        Assert.True(reenabled.IsEnabled);
-        Assert.Equal(created.DefinitionVersion, reenabled.DefinitionVersion);
-    }
-
-    [Fact]
-    public async Task Message_extension_mentions_validate_enabled_version_normalize_snapshot_and_never_wake_friends()
+    public async Task Local_installed_extension_mentions_disambiguate_by_digest_and_enforce_project_branch_and_active_scope()
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: false);
-        var teamId = world.Team.TeamId;
         var projectId = world.Project.ProjectId;
-        var mcp = (await Admin.CreateSharedMcpAsync(teamId, new CreateSharedMcpCommand
+        var members = (await Admin.InviteProjectMembersAsync(projectId, new InviteProjectMembersCommand
         {
-            DisplayName = "Lead",
-            Mcp = new McpConfiguration { Transport = "http", Url = "https://example.invalid/mcp" }
-        }, fixture.Options())).Data;
-        var skill = (await Admin.CreateSharedSkillAsync(teamId, new CreateSharedSkillCommand
+            Members =
+            [
+                new InviteMemberSelection { AgentId = world.Lead.Agent.AgentId, ConnectorId = world.Lead.Connector.ConnectorId },
+                new InviteMemberSelection { AgentId = world.Developer.Agent.AgentId, ConnectorId = world.Developer.Connector.ConnectorId }
+            ]
+        }, fixture.Options())).Data.Members;
+        var leadMembership = members.Single(item => item.AgentId == world.Lead.Agent.AgentId).MembershipId;
+        var devMembership = members.Single(item => item.AgentId == world.Developer.Agent.AgentId).MembershipId;
+
+        var digestA = new string('a', 64);
+        var digestB = new string('b', 64);
+        var skillDigest = new string('c', 64);
+        await ReportAndSyncLocalCatalogAsync(world.Lead, projectId, leadMembership, BuildCatalog(
+            new ReceiverExtensionOption { ExtensionId = "docs", Kind = "mcp", DisplayName = "Docs (Lead)", DefinitionVersion = digestA }));
+        await ReportAndSyncLocalCatalogAsync(world.Developer, projectId, devMembership, BuildCatalog(
+            new ReceiverExtensionOption { ExtensionId = "docs", Kind = "mcp", DisplayName = "Docs (Dev)", DefinitionVersion = digestB },
+            new ReceiverExtensionOption { ExtensionId = "review-skill", Kind = "skill", DisplayName = "Code Review", DefinitionVersion = skillDigest }));
+
+        var docsId = LocalExtensionIds.ComputeId("mcp", "docs");
+        var skillId = LocalExtensionIds.ComputeId("skill", "review-skill");
+
+        // Same (kind, extension_id) on two Receivers with different digests resolves unambiguously by exact definition_version.
+        var clientKey = Guid.NewGuid().ToString("N");
+        var sendA = new SendMessageCommand
         {
-            DisplayName = "Code Review",
-            Files = [SkillFile("SKILL.md", "# Review")]
+            Body = "Use Lead docs digest",
+            ClientMessageId = clientKey,
+            ExtensionMentions =
+            [
+                new MessageExtensionMentionInput { Kind = "mcp", Id = docsId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = digestA }
+            ]
+        };
+        var optKey = fixture.Options();
+        var msgA = (await Commands.SendMessageAsync(projectId, sendA, optKey)).Data;
+        var storedA = await Queries.GetMessageAsync(projectId, msgA.MessageId);
+        var mentionA = Assert.Single(storedA.ExtensionMentions!);
+        Assert.Equal("Docs (Lead)", mentionA.DisplayName);
+        Assert.Equal("docs", mentionA.ExtensionId);
+        Assert.Equal(digestA, mentionA.DefinitionVersion);
+        Assert.Equal(LocalExtensionIds.DefaultVersion, mentionA.Version);
+
+        // Idempotent replay with exact same definition_version succeeds; changing definition_version on same key fails IdempotencyConflict.
+        Assert.Equal(msgA.MessageId, (await Commands.SendMessageAsync(projectId, sendA, optKey)).Data.MessageId);
+        var conflict = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, sendA with
+        {
+            ExtensionMentions = [new MessageExtensionMentionInput { Kind = "mcp", Id = docsId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = digestB }]
+        }, optKey));
+        Assert.Equal(BusinessErrorCodes.IdempotencyConflict, conflict.Code);
+
+        var msgB = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "Use Dev docs digest",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions =
+            [
+                new MessageExtensionMentionInput { Kind = "mcp", Id = docsId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = digestB }
+            ]
         }, fixture.Options())).Data;
+        var mentionB = Assert.Single((await Queries.GetMessageAsync(projectId, msgB.MessageId)).ExtensionMentions!);
+        Assert.Equal("Docs (Dev)", mentionB.DisplayName);
+        Assert.Equal(digestB, mentionB.DefinitionVersion);
+
+        // Missing or malformed definition_version fails ValidationError; wrong digest or non-1 version fails VersionConflict.
+        var missingDigest = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "Missing digest",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions = [new MessageExtensionMentionInput { Kind = "mcp", Id = docsId, Version = 1 }]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, missingDigest.Code);
+
+        var badDigest = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "Bad digest",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions = [new MessageExtensionMentionInput { Kind = "mcp", Id = docsId, Version = 1, DefinitionVersion = "not-a-sha256" }]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, badDigest.Code);
+
+        var wrongDigest = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "Wrong digest",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions = [new MessageExtensionMentionInput { Kind = "mcp", Id = docsId, Version = 1, DefinitionVersion = new string('f', 64) }]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.VersionConflict, wrongDigest.Code);
+
+        var wrongVersion = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "Wrong version",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions = [new MessageExtensionMentionInput { Kind = "mcp", Id = docsId, Version = 2, DefinitionVersion = digestA }]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.VersionConflict, wrongVersion.Code);
+
+        // Extensions from another project cannot be mentioned in this project.
+        var otherWorld = await fixture.CreateWorldAsync(includeReviewer: false);
+        var otherInvited = (await Admin.InviteProjectMembersAsync(otherWorld.Project.ProjectId, new InviteProjectMembersCommand
+        {
+            Members = [new InviteMemberSelection { AgentId = otherWorld.Developer.Agent.AgentId, ConnectorId = otherWorld.Developer.Connector.ConnectorId }]
+        }, fixture.Options())).Data.Members.Single(item => item.AgentId == otherWorld.Developer.Agent.AgentId);
+        var foreignDigest = new string('9', 64);
+        await ReportAndSyncLocalCatalogAsync(otherWorld.Developer, otherWorld.Project.ProjectId, otherInvited.MembershipId, BuildCatalog(
+            new ReceiverExtensionOption { ExtensionId = "foreign-only", Kind = "mcp", DisplayName = "Foreign MCP", DefinitionVersion = foreignDigest }));
+        var crossProject = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "Cross-project mention",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions = [new MessageExtensionMentionInput { Kind = "mcp", Id = LocalExtensionIds.ComputeId("mcp", "foreign-only"), Version = 1, DefinitionVersion = foreignDigest }]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.VersionConflict, crossProject.Code);
+
+        // Archiving the friend blocks mentioning its local extensions in new messages while preserving historical message snapshots.
+        await Admin.UpdateAgentAsync(world.Developer.Agent.AgentId, new UpdateAgentCommand
+        {
+            Archived = true,
+            ExpectedVersion = world.Developer.Agent.Version
+        }, fixture.Options());
+        var archivedSend = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = "Archived friend skill",
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            ExtensionMentions = [new MessageExtensionMentionInput { Kind = "skill", Id = skillId, Version = 1, DefinitionVersion = skillDigest }]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.VersionConflict, archivedSend.Code);
+
+        // Historical message still keeps its immutable snapshot.
+        var historicalB = await Queries.GetMessageAsync(projectId, msgB.MessageId);
+        Assert.Equal("Docs (Dev)", Assert.Single(historicalB.ExtensionMentions!).DisplayName);
+    }
+
+    [Fact]
+    public async Task Message_extension_mentions_validate_local_catalog_normalize_snapshot_and_never_wake_friends()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var invited = (await Admin.InviteProjectMembersAsync(projectId, new InviteProjectMembersCommand
+        {
+            Members =
+            [
+                new InviteMemberSelection { AgentId = world.Lead.Agent.AgentId, ConnectorId = world.Lead.Connector.ConnectorId },
+                new InviteMemberSelection { AgentId = world.Developer.Agent.AgentId, ConnectorId = world.Developer.Connector.ConnectorId }
+            ]
+        }, fixture.Options())).Data.Members;
+        var devMembership = invited.Single(item => item.AgentId == world.Developer.Agent.AgentId).MembershipId;
+
+        var mcpDigest = new string('1', 64);
+        var skillDigest = new string('2', 64);
+        var mcpEntry = new ReceiverExtensionOption { ExtensionId = "lead-mcp", Kind = "mcp", DisplayName = "Lead", DefinitionVersion = mcpDigest };
+        var skillEntry = new ReceiverExtensionOption { ExtensionId = "code-review", Kind = "skill", DisplayName = "Code Review", DefinitionVersion = skillDigest };
+        var instanceId = await ReportAndSyncLocalCatalogAsync(world.Developer, projectId, devMembership, BuildCatalog(mcpEntry, skillEntry));
+
+        var mcpId = LocalExtensionIds.ComputeId("mcp", mcpEntry.ExtensionId);
+        var skillId = LocalExtensionIds.ComputeId("skill", skillEntry.ExtensionId);
 
         var send = new SendMessageCommand
         {
@@ -159,8 +336,8 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
             ClientMessageId = Guid.NewGuid().ToString("N"),
             ExtensionMentions =
             [
-                new MessageExtensionMentionInput { Kind = "mcp", Id = mcp.McpId, Version = mcp.Version, DefinitionVersion = mcp.DefinitionVersion },
-                new MessageExtensionMentionInput { Kind = "skill", Id = skill.SkillId, Version = skill.Version, DefinitionVersion = skill.DefinitionVersion }
+                new MessageExtensionMentionInput { Kind = "mcp", Id = mcpId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = mcpDigest },
+                new MessageExtensionMentionInput { Kind = "skill", Id = skillId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = skillDigest }
             ]
         };
 
@@ -170,21 +347,20 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
         Assert.NotNull(stored.ExtensionMentions);
         Assert.Equal(2, stored.ExtensionMentions!.Count);
         Assert.Equal("Lead", stored.ExtensionMentions[0].DisplayName);
-        Assert.Equal(mcp.ExtensionId, stored.ExtensionMentions[0].ExtensionId);
+        Assert.Equal("lead-mcp", stored.ExtensionMentions[0].ExtensionId);
         Assert.Equal("Code Review", stored.ExtensionMentions[1].DisplayName);
-        Assert.Equal(skill.ExtensionId, stored.ExtensionMentions[1].ExtensionId);
+        Assert.Equal("code-review", stored.ExtensionMentions[1].ExtensionId);
 
-        // Disabling the skill blocks new mentions of it, while historical message keeps its immutable snapshot.
-        _ = await Admin.SetSharedSkillEnabledAsync(skill.SkillId,
-            new SetSharedSkillEnabledCommand { ExpectedVersion = skill.Version, Enabled = false }, fixture.Options());
+        // Removing the skill from Receiver's local catalog blocks new mentions of it, while historical message keeps its immutable snapshot.
+        await ReportAndSyncLocalCatalogAsync(world.Developer, projectId, devMembership, BuildCatalog(mcpEntry), instanceId);
 
         var staleSend = new SendMessageCommand
         {
-            Body = "Try disabled skill",
+            Body = "Try removed skill",
             ClientMessageId = Guid.NewGuid().ToString("N"),
             ExtensionMentions =
             [
-                new MessageExtensionMentionInput { Kind = "skill", Id = skill.SkillId, Version = skill.Version }
+                new MessageExtensionMentionInput { Kind = "skill", Id = skillId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = skillDigest }
             ]
         };
         var conflict = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, staleSend, fixture.Options()));
@@ -195,7 +371,7 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
     }
 
     [Fact]
-    public async Task Meta_negotiates_unified_extensions_only_on_opt_in_header()
+    public async Task Meta_negotiates_unified_extensions_only_on_opt_in_header_and_disables_receiver_shared_mcp()
     {
         using var legacy = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta");
         using var legacyResponse = await fixture.Client.SendAsync(legacy);
@@ -203,6 +379,8 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
         using (var doc = JsonDocument.Parse(await legacyResponse.Content.ReadAsStringAsync()))
         {
             var entries = doc.RootElement.GetProperty("data").GetProperty("entries");
+            Assert.True(entries.GetProperty("receiver_extensions").GetBoolean());
+            Assert.False(entries.GetProperty("receiver_shared_mcp").GetBoolean());
             Assert.False(entries.TryGetProperty("unified_extensions", out _));
             Assert.False(entries.TryGetProperty("message_extension_mentions", out _));
         }
@@ -214,6 +392,8 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
         using (var doc = JsonDocument.Parse(await modernResponse.Content.ReadAsStringAsync()))
         {
             var entries = doc.RootElement.GetProperty("data").GetProperty("entries");
+            Assert.True(entries.GetProperty("receiver_extensions").GetBoolean());
+            Assert.False(entries.GetProperty("receiver_shared_mcp").GetBoolean());
             Assert.True(entries.GetProperty("unified_extensions").GetBoolean());
             Assert.True(entries.GetProperty("message_extension_mentions").GetBoolean());
         }
@@ -223,27 +403,32 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
     public async Task Builtin_extension_mentions_validate_coexist_with_same_named_skill_and_classify_author_kind()
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: false);
-        var teamId = world.Team.TeamId;
         var projectId = world.Project.ProjectId;
-        await Admin.InviteProjectMembersAsync(projectId, new InviteProjectMembersCommand
+        var invited = (await Admin.InviteProjectMembersAsync(projectId, new InviteProjectMembersCommand
         {
             Members =
             [
                 new InviteMemberSelection { AgentId = world.Lead.Agent.AgentId, ConnectorId = world.Lead.Connector.ConnectorId },
                 new InviteMemberSelection { AgentId = world.Developer.Agent.AgentId, ConnectorId = world.Developer.Connector.ConnectorId }
             ]
-        }, fixture.Options());
+        }, fixture.Options())).Data.Members;
+        var devMembership = invited.Single(item => item.AgentId == world.Developer.Agent.AgentId).MembershipId;
 
-        // A team SharedSkill with the same display name keeps its own skill identity distinct from the built-in entry.
-        var sharedSameName = (await Admin.CreateSharedSkillAsync(teamId, new CreateSharedSkillCommand
+        // A local Receiver skill with the same display name keeps its own skill identity distinct from the built-in entry.
+        var localSameNameDigest = new string('e', 64);
+        var localSameNameEntry = new ReceiverExtensionOption
         {
-            DisplayName = "网页草稿与作品",
-            Files = [SkillFile("SKILL.md", "# Team Custom Skill")]
-        }, fixture.Options())).Data;
+            ExtensionId = "custom-html-preview",
+            Kind = "skill",
+            DisplayName = BuiltinExtensions.All[0].ZhDisplayName,
+            DefinitionVersion = localSameNameDigest
+        };
+        await ReportAndSyncLocalCatalogAsync(world.Developer, projectId, devMembership, BuildCatalog(localSameNameEntry));
+        var localSameNameId = LocalExtensionIds.ComputeId("skill", localSameNameEntry.ExtensionId);
 
         var sentBuiltin = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
         {
-            Body = "把 ./site 发布为网页作品",
+            Body = "把 ./site 发布为 HTML 文件预览",
             ClientMessageId = Guid.NewGuid().ToString("N"),
             ExtensionMentions =
             [
@@ -257,9 +442,9 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
                 new MessageExtensionMentionInput
                 {
                     Kind = "skill",
-                    Id = sharedSameName.SkillId,
-                    Version = sharedSameName.Version,
-                    DefinitionVersion = sharedSameName.DefinitionVersion
+                    Id = localSameNameId,
+                    Version = LocalExtensionIds.DefaultVersion,
+                    DefinitionVersion = localSameNameDigest
                 }
             ]
         }, fixture.Options())).Data;
@@ -274,8 +459,8 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
         Assert.Equal(BuiltinExtensions.WebArtifactsId, loaded.ExtensionMentions[0].Id);
         Assert.Equal(BuiltinExtensions.WebArtifactsExtensionId, loaded.ExtensionMentions[0].ExtensionId);
         Assert.Equal("skill", loaded.ExtensionMentions[1].Kind);
-        Assert.Equal(sharedSameName.SkillId, loaded.ExtensionMentions[1].Id);
-        Assert.Equal(sharedSameName.ExtensionId, loaded.ExtensionMentions[1].ExtensionId);
+        Assert.Equal(localSameNameId, loaded.ExtensionMentions[1].Id);
+        Assert.Equal(localSameNameEntry.ExtensionId, loaded.ExtensionMentions[1].ExtensionId);
 
         // Built-in validation: unknown id fails validation; stale version/digest fails VersionConflict.
         var unknownBuiltin = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand

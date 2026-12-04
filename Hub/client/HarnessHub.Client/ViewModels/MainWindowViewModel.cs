@@ -2685,8 +2685,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         group.SetIdleCloseMinutes(project.IdleCloseMinutes);
         group.SetUserCallName(project.UserCallName);
         group.SupportsUnifiedExtensions = gateway.SupportsUnifiedExtensions;
+        group.SupportsLocalExtensionMentions = gateway.SupportsLocalExtensionMentions;
         group.SupportsBuiltinExtensionMentions = gateway.SupportsBuiltinExtensionMentions;
-        group.LoadAvailableExtensions = () => FetchEnabledExtensionsAsync(project.TeamId);
+        group.LoadAvailableExtensions = () => FetchInstalledExtensionsAsync(group);
         group.Composer.ApplyLimit(gateway.AttachmentsPerMessageLimit);
         group.UserMentioned += message => UserMentioned?.Invoke(group, message);
         FollowUiState(group, project.ProjectId);
@@ -2707,59 +2708,126 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private void ApplyUnifiedExtensionsCapability()
     {
         var unified = gateway.SupportsUnifiedExtensions;
+        var local = gateway.SupportsLocalExtensionMentions;
         var builtin = gateway.SupportsBuiltinExtensionMentions;
         foreach (var group in AllTrackedGroups())
         {
             group.SupportsUnifiedExtensions = unified;
+            group.SupportsLocalExtensionMentions = local;
             group.SupportsBuiltinExtensionMentions = builtin;
-            group.InvalidateAvailableExtensions(clearItems: !unified);
+            group.InvalidateAvailableExtensions(clearItems: !local);
         }
     }
 
     private void RefreshGroupExtensionsFromSettings()
     {
-        if (!gateway.SupportsUnifiedExtensions)
+        if (!gateway.SupportsLocalExtensionMentions)
         {
             ApplyUnifiedExtensionsCapability();
             return;
         }
-        var settingsTeamId = AllSettings.Extensions.TeamId;
-        var enabled = AllSettings.Extensions.EnabledReferences();
         foreach (var group in AllTrackedGroups())
         {
-            if (settingsTeamId is { } targetTeam && group.TeamId == targetTeam)
-            {
-                group.SetAvailableExtensions(enabled);
-            }
-            else
-            {
-                group.InvalidateAvailableExtensions(clearItems: false);
-                if (ReferenceEquals(group, SelectedGroup) || live.ContainsKey(group))
-                    _ = group.EnsureExtensionsLoadedAsync(forceRefresh: true);
-            }
+            group.InvalidateAvailableExtensions(clearItems: false);
+            if (ReferenceEquals(group, SelectedGroup) || live.ContainsKey(group))
+                _ = group.EnsureExtensionsLoadedAsync(forceRefresh: true);
         }
     }
 
-    internal async Task<IReadOnlyList<ExtensionReferenceViewModel>> FetchEnabledExtensionsAsync(Guid? teamId)
+    /// <summary>
+    /// Builds @mention candidates strictly from Receiver-reported installed inventories of active
+    /// members participating in <paramref name="group"/> (and its currently viewed branch).
+    /// When two Receivers install the same (kind, extension_id) with different definition_version digests,
+    /// each digest stays a distinct disambiguated candidate rather than picking one arbitrarily.
+    /// </summary>
+    internal async Task<IReadOnlyList<ExtensionReferenceViewModel>> FetchInstalledExtensionsAsync(GroupViewModel group)
     {
-        if (!gateway.SupportsUnifiedExtensions) return [];
-        var team = teamId ?? await ResolveTeamAsync();
-        if (team is not { } id) return [];
-        var list = new List<ExtensionReferenceViewModel>();
+        if (!gateway.SupportsLocalExtensionMentions || group.ProjectId is not { } projectId) return [];
+
+        IReadOnlyList<MemberView> members;
         try
         {
-            var mcps = (await gateway.AdminAsync(admin => admin.GetSharedMcpsAsync(id))).Entries;
-            foreach (var mcp in mcps)
-                if (mcp.IsEnabled) list.Add(ExtensionReferenceViewModel.FromMcp(mcp));
+            members = (await gateway.QueryAsync((query, token) => query.GetMembersAsync(projectId, token), CancellationToken.None)).Members;
         }
-        catch { /* ignore individual read error */ }
-        try
+        catch
         {
-            var skills = (await gateway.AdminAsync(admin => admin.GetSharedSkillsAsync(id))).Entries;
-            foreach (var skill in skills)
-                if (skill.Enabled) list.Add(ExtensionReferenceViewModel.FromSkill(skill));
+            return [];
         }
-        catch { /* old Hub or unsupported */ }
+
+        var viewedBranchId = group.PinnedBranchId ?? group.Branches?.ViewedBranchId;
+        var connectors = new List<(Guid ConnectorId, string Label)>();
+        var seenConnectors = new HashSet<Guid>();
+        foreach (var member in members
+            .Where(member => !member.Archived
+                && member.ParticipationConnectorId is not null
+                && MemberVisibility.InBranch(member, viewedBranchId))
+            .OrderBy(member => member.ParticipationConnectorId!.Value))
+        {
+            var connectorId = member.ParticipationConnectorId!.Value;
+            if (seenConnectors.Add(connectorId))
+            {
+                connectors.Add((connectorId, member.Name));
+            }
+        }
+
+        if (connectors.Count == 0) return [];
+
+        var byVersion = new Dictionary<(string Kind, string ExtensionId, string Digest), (ReceiverExtensionOption Option, List<string> Receivers)>();
+        var digestsByIdentity = new Dictionary<(string Kind, string ExtensionId), HashSet<string>>();
+
+        foreach (var (connectorId, label) in connectors)
+        {
+            ReceiverExtensionsView view;
+            try
+            {
+                view = await gateway.AdminAsync(admin => admin.GetReceiverExtensionsAsync(connectorId));
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (view.Catalog?.Entries is not { Count: > 0 } entries) continue;
+            foreach (var entry in entries.OrderBy(item => item.ExtensionId, StringComparer.Ordinal))
+            {
+                if (entry.Kind is not ("mcp" or "skill") || LocalExtensionIds.IsLegacySharedId(entry.ExtensionId))
+                    continue;
+
+                var identity = (entry.Kind, entry.ExtensionId);
+                if (!digestsByIdentity.TryGetValue(identity, out var digests))
+                {
+                    digests = new HashSet<string>(StringComparer.Ordinal);
+                    digestsByIdentity[identity] = digests;
+                }
+                digests.Add(entry.DefinitionVersion);
+
+                var key = (entry.Kind, entry.ExtensionId, entry.DefinitionVersion);
+                if (!byVersion.TryGetValue(key, out var bucket))
+                {
+                    bucket = (entry, []);
+                    byVersion[key] = bucket;
+                }
+                if (!bucket.Receivers.Contains(label, StringComparer.Ordinal))
+                {
+                    bucket.Receivers.Add(label);
+                }
+            }
+        }
+
+        var list = new List<ExtensionReferenceViewModel>(byVersion.Count);
+        foreach (var ((kind, extensionId, digest), (option, receivers)) in byVersion
+            .OrderBy(item => item.Key.Kind, StringComparer.Ordinal)
+            .ThenBy(item => item.Value.Option.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.Key.ExtensionId, StringComparer.Ordinal)
+            .ThenBy(item => item.Key.Digest, StringComparer.Ordinal))
+        {
+            var multipleDigests = digestsByIdentity[(kind, extensionId)].Count > 1;
+            var receiverSummary = string.Join(" / ", receivers);
+            var shortDigest = digest.Length >= 8 ? digest[..8] : digest;
+            var sourceLabel = multipleDigests ? $"{receiverSummary} · #{shortDigest}" : receiverSummary;
+            list.Add(ExtensionReferenceViewModel.FromInstalled(option, sourceLabel));
+        }
+
         return list;
     }
 

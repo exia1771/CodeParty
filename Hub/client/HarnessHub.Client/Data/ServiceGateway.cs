@@ -115,15 +115,27 @@ public sealed class ServiceGateway
     public bool SupportsDecisionProviderDelete =>
         (connection?.Meta?.UiCapabilities ?? fixedUiCapabilities)?.Contains(Contracts.Decisions.DecisionContract.ProviderDeleteCapability, StringComparer.Ordinal) == true;
 
-    /// <summary>Unified Hub-managed MCP/Skill catalog with persistent enable switches and on-demand loading.</summary>
+    /// <summary>Unified extension protocol support (hides legacy per-session selector when true).</summary>
     public bool SupportsUnifiedExtensions => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { UnifiedExtensions: true };
+
+    /// <summary>Legacy Hub-shared MCP distribution capability (false on read-only local-extensions Hub).</summary>
+    public bool SupportsReceiverSharedMcp =>
+        (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverSharedMcp: true };
 
     /// <summary>Structured @mcp / @skill message mentions normalized by the Hub.</summary>
     public bool SupportsMessageExtensionMentions => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { MessageExtensionMentions: true };
 
-    /// <summary>Built-in receiver capability @mentions (e.g. web drafts &amp; artifacts) and verified author_kind supported by Hub.</summary>
+    /// <summary>
+    /// Local Receiver-installed @mcp / @skill mentions resolved from active conversation inventories.
+    /// False against legacy Hubs that still advertise receiver_shared_mcp=true so new Desktop never sends
+    /// local-semantic mentions to an old Hub.
+    /// </summary>
+    public bool SupportsLocalExtensionMentions => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { MessageExtensionMentions: true, ReceiverExtensions: true, ReceiverSharedMcp: false };
+
+    /// <summary>Built-in receiver capability @mentions (e.g. HTML drafts &amp; file preview) and verified author_kind supported by Hub.</summary>
     public bool SupportsBuiltinExtensionMentions => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { BuiltinExtensionMentions: true };
 

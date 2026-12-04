@@ -114,91 +114,97 @@ internal static partial class ConversationBranchChecks
     private static void CheckUnifiedExtensionMentions(TextBox composer, GroupViewModel group, BranchHub hub)
     {
         group.SupportsUnifiedExtensions = true;
-        var mcpOne = Guid.NewGuid();
-        var mcpTwo = Guid.NewGuid();
-        var skill = Guid.NewGuid();
+        group.SupportsLocalExtensionMentions = true;
+        var mcpId = LocalExtensionIds.ComputeId("mcp", "search-tool");
+        var skillId = LocalExtensionIds.ComputeId("skill", "search-skill");
+        var digestA = new string('a', 64);
+        var digestB = new string('b', 64);
+        var digestC = new string('c', 64);
         var references = new[]
         {
-            new ExtensionReferenceViewModel("mcp", mcpOne, 2, new string('a', 64), $"shared-mcp-{mcpOne:N}-v2", "合成共享检索", "Synthetic first"),
-            new ExtensionReferenceViewModel("mcp", mcpTwo, 5, new string('b', 64), $"shared-mcp-{mcpTwo:N}-v5", "合成共享检索", "Synthetic second"),
-            new ExtensionReferenceViewModel("skill", skill, 3, new string('c', 64), $"shared-skill-{skill:N}-v3", "合成共享检索", "Synthetic Skill")
+            new ExtensionReferenceViewModel("mcp", mcpId, 1, digestA, "search-tool", "合成检索工具", "Synthetic first", "Codex · #aaaaaaaa"),
+            new ExtensionReferenceViewModel("mcp", mcpId, 1, digestB, "search-tool", "合成检索工具", "Synthetic second", "Claude · #bbbbbbbb"),
+            new ExtensionReferenceViewModel("skill", skillId, 1, digestC, "search-skill", "合成检索工具", "Synthetic Skill", "Codex")
         };
         group.SetAvailableExtensions(references);
-        composer.Text = "请使用 @合成共享检索";
+        composer.Text = "请使用 @合成检索工具";
         composer.CaretIndex = composer.Text.Length;
         WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Count(item => item.IsExtension) == 3,
             "MCP and Skill candidate discovery");
         var items = PickerItems(composer).Where(item => item.IsExtension).ToArray();
         Assert(items.Count(item => item.StartsMcpGroup) == 1 && items.Count(item => item.StartsSkillGroup) == 1,
-            "unified extension candidates are not independently grouped");
+            "local installed extension candidates are not independently grouped");
         Assert(items.Where(item => item.IsMcp).All(item => item.DuplicateExtensionName)
             && items.Where(item => item.IsMcp).Select(item => item.Subtitle).Distinct().Count() == 2,
-            "same-name MCP definitions were merged or not disambiguated");
+            "same-(kind, extension_id) differing-digest MCP definitions were merged or not disambiguated");
 
-        void Pick(Guid id)
+        void Pick(Guid id, string digest)
         {
             var stateProperty = (DependencyProperty)typeof(MentionPicker).GetField("StateProperty", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
             var state = composer.GetValue(stateProperty)!;
             var list = (ListBox)state.GetType().GetField("list", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(state)!;
-            list.SelectedItem = PickerItems(composer).Single(item => item.Extension?.Id == id);
+            list.SelectedItem = PickerItems(composer).Single(item => item.Extension?.Id == id && item.Extension.DefinitionVersion == digest);
             composer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(composer), 0, Key.Tab)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent });
             Drain();
         }
 
-        Pick(mcpTwo);
-        Assert(group.ExtensionReferences.Count == 1 && group.ExtensionReferences[0].Id == mcpTwo
+        Pick(mcpId, digestB);
+        Assert(group.ExtensionReferences.Count == 1 && group.ExtensionReferences[0].Id == mcpId && group.ExtensionReferences[0].DefinitionVersion == digestB
             && !composer.Text.Contains('@'), "MCP choice did not become the exact structured chip");
-        composer.Text = "请使用 @合成共享检索";
+        composer.Text = "请使用 @合成检索工具";
         composer.CaretIndex = composer.Text.Length;
-        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.Extension?.Id == skill),
+        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.Extension?.Id == skillId),
             "Skill candidate rediscovery");
-        Pick(skill);
-        Assert(group.ExtensionReferences.Count == 2 && group.ExtensionReferences.Any(item => item.Id == skill)
+        Pick(skillId, digestC);
+        Assert(group.ExtensionReferences.Count == 2 && group.ExtensionReferences.Any(item => item.Id == skillId)
             && !composer.Text.Contains('@'), "Skill choice did not become the exact structured chip");
         var previous = hub.Sends.Count;
         group.Draft = "使用选中的两个合成扩展完成测试。";
         group.SendCommand.Execute(null);
         WaitFor(() => hub.Sends.Count == previous + 1, "structured extension send");
         var sent = hub.Sends.Last();
-        Assert(sent.ExtensionMentions is { Count: 2 } && sent.ExtensionMentions.Any(item => item.Id == mcpTwo && item.Version == 5 && item.DefinitionVersion == new string('b', 64))
-            && sent.ExtensionMentions.Any(item => item.Id == skill && item.Kind == "skill" && item.Version == 3)
+        Assert(sent.ExtensionMentions is { Count: 2 } && sent.ExtensionMentions.Any(item => item.Id == mcpId && item.Version == 1 && item.DefinitionVersion == digestB)
+            && sent.ExtensionMentions.Any(item => item.Id == skillId && item.Kind == "skill" && item.Version == 1 && item.DefinitionVersion == digestC)
             && (sent.Mentions?.Count ?? 0) == 0 && !sent.Body.Contains('@'),
-            "extension chips were not sent with exact IDs/versions or accidentally mentioned a friend");
+            "extension chips were not sent with exact IDs/digests or accidentally mentioned a friend");
         Assert(group.ExtensionReferences.Count == 0, "sent extension chips were not cleared");
 
         group.SetAvailableExtensions([references[2]]);
-        composer.Text = "@合成共享检索";
+        composer.Text = "@合成检索工具";
         composer.CaretIndex = composer.Text.Length;
-        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.Extension?.Id == skill),
-            "updated enabled extension directory");
-        Assert(PickerItems(composer).All(item => !item.IsMcp), "removed/disabled MCP still appeared in @ picker");
-        Pick(skill);
+        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.Extension?.Id == skillId),
+            "updated installed extension directory");
+        Assert(PickerItems(composer).All(item => !item.IsMcp), "removed MCP still appeared in @ picker");
+        Pick(skillId, digestC);
         var retainedDraft = "保留这条尚未发送的消息。";
         group.Draft = retainedDraft;
         var sendsBeforeBlocked = hub.Sends.Count;
         group.SetAvailableExtensions([]);
-        Assert(group.ExtensionReferences.Count == 1 && group.ExtensionReferences[0].Id == skill
+        Assert(group.ExtensionReferences.Count == 1 && group.ExtensionReferences[0].Id == skillId
             && !string.IsNullOrWhiteSpace(group.Composer.Notice),
-            "a removed or disabled directory entry silently discarded the selected chip or omitted its notice");
+            "a removed directory entry silently discarded the selected chip or omitted its notice");
         group.SendCommand.Execute(null);
         Drain();
         Assert(hub.Sends.Count == sendsBeforeBlocked && group.Draft == retainedDraft && group.ExtensionReferences.Count == 1,
             "an invalidated extension chip was sent or its draft was lost");
 
-        var updatedSkill = new ExtensionReferenceViewModel("skill", skill, 4, new string('d', 64),
-            $"shared-skill-{skill:N}-v4", references[2].DisplayName, "Synthetic updated Skill");
+        var digestD = new string('d', 64);
+        var updatedSkill = new ExtensionReferenceViewModel("skill", skillId, 1, digestD,
+            "search-skill", references[2].DisplayName, "Synthetic updated Skill", "Codex");
         group.SetAvailableExtensions([updatedSkill]);
-        Assert(group.ExtensionReferences[0].Version == 3 && !string.IsNullOrWhiteSpace(group.Composer.Notice),
-            "directory refresh silently replaced an explicit versioned reference");
-        composer.Text = "请使用 @合成共享检索";
+        Assert(group.ExtensionReferences[0].DefinitionVersion == digestC && !string.IsNullOrWhiteSpace(group.Composer.Notice),
+            "directory refresh silently replaced an explicit digest reference");
+        group.RemoveExtensionReference(group.ExtensionReferences[0]);
+        composer.Text = "请使用 @合成检索工具";
         composer.CaretIndex = composer.Text.Length;
-        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.Extension?.Version == 4),
+        WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.Extension?.DefinitionVersion == digestD),
             "updated Skill candidate");
-        Pick(skill);
-        Assert(group.ExtensionReferences.Count == 1 && group.ExtensionReferences[0].Version == 4
-            && string.IsNullOrWhiteSpace(group.Composer.Notice), "reselecting a new extension version did not resolve the stale chip");
+        Pick(skillId, digestD);
+        Assert(group.ExtensionReferences.Count == 1 && group.ExtensionReferences[0].DefinitionVersion == digestD
+            && string.IsNullOrWhiteSpace(group.Composer.Notice), "reselecting a new extension digest did not resolve the stale chip");
 
+        group.SupportsLocalExtensionMentions = false;
         group.SupportsUnifiedExtensions = false;
         group.SetAvailableExtensions(references);
         group.Draft = retainedDraft;
@@ -214,24 +220,25 @@ internal static partial class ConversationBranchChecks
         Assert((hub.Sends.Last().ExtensionMentions?.Count ?? 0) == 0, "an ordinary send contained a legacy-incompatible extension field");
         composer.Clear();
         Drain();
-        Console.WriteLine("PASS: real @ picker MCP/Skill groups, exact sends, stale/versioned chip recovery and legacy Hub draft preservation");
+        Console.WriteLine("PASS: real @ picker local MCP/Skill groups, digest disambiguation, exact sends, stale chip recovery and legacy Hub draft preservation");
     }
 
     private static void CheckBuiltinWebArtifactsMention(TextBox composer, GroupViewModel group, BranchHub hub)
     {
         group.SupportsBuiltinExtensionMentions = true;
+        group.SupportsLocalExtensionMentions = false;
         group.SupportsUnifiedExtensions = false;
         group.SetAvailableExtensions([]);
         group.ExtensionReferences.Clear();
         composer.Clear();
         Drain();
 
-        // 1) Built-in capability appears even with zero team MCP/Skill uploaded and when UnifiedExtensions is off.
-        composer.Text = "@网页";
+        // 1) Built-in capability appears even with zero Receiver MCP/Skill installed and when LocalExtensionMentions is off.
+        composer.Text = "@HTML";
         composer.CaretIndex = composer.Text.Length;
         WaitFor(() => MentionPicker.GetIsOpen(composer)
             && PickerItems(composer).Any(item => item.IsBuiltin && item.Extension!.Id == BuiltinExtensions.WebArtifactsId),
-            "built-in web-artifacts candidate discovery with @网页");
+            "built-in web-artifacts candidate discovery with @HTML");
         var builtinItem = PickerItems(composer).Single(item => item.IsBuiltin);
         Assert(builtinItem.StartsBuiltinGroup && builtinItem.Extension!.ExtensionId == BuiltinExtensions.WebArtifactsExtensionId,
             "built-in web-artifacts candidate metadata mismatch");
@@ -248,7 +255,7 @@ internal static partial class ConversationBranchChecks
         }
 
         // 2) Picking built-in web-artifacts with action text sends exact built-in identity and empty mentions.
-        composer.Text = "把 ./site 发布为网页作品 @web";
+        composer.Text = "把 ./site 发布为 HTML 文件预览 @web";
         composer.CaretIndex = composer.Text.Length;
         WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.IsBuiltin),
             "built-in web-artifacts candidate discovery with @web");
@@ -263,7 +270,7 @@ internal static partial class ConversationBranchChecks
         group.SendCommand.Execute(null);
         WaitFor(() => hub.Sends.Count == previousSends + 1, "send built-in web-artifacts action");
         var sentAction = hub.Sends.Last();
-        Assert(sentAction.Body == "把 ./site 发布为网页作品"
+        Assert(sentAction.Body == "把 ./site 发布为 HTML 文件预览"
             && sentAction.ExtensionMentions is [{ Kind: BuiltinExtensions.Kind, Version: BuiltinExtensions.WebArtifactsVersion }]
             && sentAction.ExtensionMentions[0].Id == BuiltinExtensions.WebArtifactsId
             && sentAction.ExtensionMentions[0].DefinitionVersion == BuiltinExtensions.WebArtifactsDefinitionVersion
@@ -271,21 +278,22 @@ internal static partial class ConversationBranchChecks
             && (sentAction.Mentions?.Count ?? 0) == 0,
             "built-in action message payload mismatch");
 
-        // 3) Same-name team SharedSkill coexists in a separate Skill group and retains its own Skill identity.
+        // 3) Same-name local installed Skill coexists in a separate Skill group and retains its own Skill identity.
         group.SupportsUnifiedExtensions = true;
-        var sameNameSkillId = Guid.NewGuid();
+        group.SupportsLocalExtensionMentions = true;
+        var sameNameSkillId = LocalExtensionIds.ComputeId("skill", "custom-html-skill");
         var sameNameSkill = new ExtensionReferenceViewModel("skill", sameNameSkillId, 1, new string('e', 64),
-            $"shared-skill-{sameNameSkillId:N}-v1", "网页草稿与作品", "Team custom skill");
+            "custom-html-skill", "HTML 草稿与文件预览", "Local custom skill", "Codex");
         group.SetAvailableExtensions([sameNameSkill]);
-        composer.Text = "先看看 @网页";
+        composer.Text = "先看看 @HTML";
         composer.CaretIndex = composer.Text.Length;
         WaitFor(() => MentionPicker.GetIsOpen(composer)
             && PickerItems(composer).Any(item => item.IsBuiltin)
             && PickerItems(composer).Any(item => item.IsSkill && item.Extension!.Id == sameNameSkillId),
-            "coexisting built-in and same-named SharedSkill");
+            "coexisting built-in and same-named local Skill");
         var pickerRows = PickerItems(composer);
         Assert(pickerRows.Count(item => item.StartsBuiltinGroup) == 1 && pickerRows.Count(item => item.StartsSkillGroup) == 1,
-            "built-in and same-named SharedSkill did not occupy independent groups");
+            "built-in and same-named local Skill did not occupy independent groups");
 
         // Pick built-in without action text -> sends non-action body + built-in chip cleanly.
         PickMatch(item => item.IsBuiltin);
@@ -297,33 +305,33 @@ internal static partial class ConversationBranchChecks
             && sentNoAction.ExtensionMentions[0].Id == BuiltinExtensions.WebArtifactsId,
             "built-in mention-only message mismatch");
 
-        // Pick same-named team SharedSkill -> preserves SharedSkill identity, not built-in.
-        composer.Text = "用共享技能处理 @网页";
+        // Pick same-named local Skill -> preserves local Skill identity, not built-in.
+        composer.Text = "用本地技能处理 @HTML";
         composer.CaretIndex = composer.Text.Length;
         WaitFor(() => MentionPicker.GetIsOpen(composer)
             && PickerItems(composer).Any(item => item.IsSkill && item.Extension!.Id == sameNameSkillId),
-            "same-named SharedSkill rediscovery");
+            "same-named local Skill rediscovery");
         PickMatch(item => item.IsSkill && item.Extension!.Id == sameNameSkillId);
         group.SendCommand.Execute(null);
-        WaitFor(() => hub.Sends.Count == previousSends + 3, "send same-named SharedSkill");
-        var sentSharedSkill = hub.Sends.Last();
-        Assert(sentSharedSkill.Body == "用共享技能处理"
-            && sentSharedSkill.ExtensionMentions is [{ Kind: "skill", Version: 1 }]
-            && sentSharedSkill.ExtensionMentions[0].Id == sameNameSkillId,
-            "same-named SharedSkill did not preserve its own skill identity");
+        WaitFor(() => hub.Sends.Count == previousSends + 3, "send same-named local Skill");
+        var sentLocalSkill = hub.Sends.Last();
+        Assert(sentLocalSkill.Body == "用本地技能处理"
+            && sentLocalSkill.ExtensionMentions is [{ Kind: "skill", Version: 1 }]
+            && sentLocalSkill.ExtensionMentions[0].Id == sameNameSkillId,
+            "same-named local Skill did not preserve its own skill identity");
 
         // 4) Older Hub without builtin_extension_mentions refreshes an already-open picker immediately, hides built-in candidate, blocks sending stale built-in chip, and preserves draft.
-        composer.Text = "@网页";
+        composer.Text = "@HTML";
         composer.CaretIndex = composer.Text.Length;
         WaitFor(() => MentionPicker.GetIsOpen(composer)
             && PickerItems(composer).Any(item => item.IsBuiltin)
             && PickerItems(composer).Any(item => item.IsSkill && item.Extension!.Id == sameNameSkillId),
-            "re-open built-in and same-name SharedSkill before downgrade");
+            "re-open built-in and same-name local Skill before downgrade");
         group.SupportsBuiltinExtensionMentions = false;
         WaitFor(() => MentionPicker.GetIsOpen(composer)
             && PickerItems(composer).All(item => !item.IsBuiltin)
             && PickerItems(composer).Any(item => item.IsSkill && item.Extension!.Id == sameNameSkillId),
-            "open picker refreshes immediately on capability downgrade while preserving SharedSkill");
+            "open picker refreshes immediately on capability downgrade while preserving local Skill");
         group.SupportsBuiltinExtensionMentions = true;
         WaitFor(() => MentionPicker.GetIsOpen(composer) && PickerItems(composer).Any(item => item.IsBuiltin),
             "open picker restores built-in candidate when capability is restored");
@@ -336,12 +344,12 @@ internal static partial class ConversationBranchChecks
         Drain();
         Assert(hub.Sends.Count == sendsBeforeBlock && group.Draft == "旧 Hub 保留正文" && group.ExtensionReferences.Count == 1,
             "unsupported built-in chip was sent or lost draft on older Hub");
-        composer.Text = "@网页";
+        composer.Text = "@HTML";
         composer.CaretIndex = composer.Text.Length;
         WaitFor(() => MentionPicker.GetIsOpen(composer)
             && PickerItems(composer).All(item => !item.IsBuiltin)
             && PickerItems(composer).Any(item => item.IsSkill && item.Extension!.Id == sameNameSkillId),
-            "older Hub still shows SharedSkill while hiding built-in capability");
+            "older Hub still shows local Skill while hiding built-in capability");
         group.RemoveExtensionReference(group.ExtensionReferences[0]);
         group.Draft = "旧 Hub 纯正文发送";
         group.SendCommand.Execute(null);
@@ -349,11 +357,12 @@ internal static partial class ConversationBranchChecks
         Assert((hub.Sends.Last().ExtensionMentions?.Count ?? 0) == 0, "ordinary send retained built-in chip");
 
         group.SupportsBuiltinExtensionMentions = false;
+        group.SupportsLocalExtensionMentions = false;
         group.SupportsUnifiedExtensions = false;
         group.SetAvailableExtensions([]);
         composer.Clear();
         Drain();
-        Console.WriteLine("PASS: real @ picker built-in web-artifacts selection, same-name SharedSkill separation, non-action send and older Hub downgrade");
+        Console.WriteLine("PASS: real @ picker built-in web-artifacts selection, same-name local Skill separation, non-action send and older Hub downgrade");
     }
 
     private static void CheckRemoteMentionPicker(TextBox composer, GroupViewModel group, Guid projectId)

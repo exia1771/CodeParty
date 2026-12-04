@@ -18,9 +18,6 @@ public partial class AllSettingsWindow : Window
     private readonly Action<Window> applyTitleBar;
     private readonly MainWindowViewModel viewModel;
     private readonly Dictionary<RoleEditorViewModel, RoleEditWindow> roleWindows = [];
-    private readonly Dictionary<SharedMcpEditorViewModel, SharedMcpEditWindow> mcpWindows = [];
-    private readonly Dictionary<SharedSkillEditorViewModel, SharedSkillEditWindow> sharedSkillWindows = [];
-    private readonly Dictionary<AddSkillViewModel, AddSkillWindow> skillWindows = [];
     private readonly Dictionary<DecisionProviderEditorViewModel, DecisionProviderEditWindow> decisionProviderWindows = [];
     private readonly Dictionary<DecisionRuleSetEditorViewModel, DecisionRuleSetEditWindow> decisionPresetWindows = [];
 
@@ -155,12 +152,6 @@ public partial class AllSettingsWindow : Window
         var roles = viewModel.AllSettings.Roles;
         roles.EditorRequested += ShowRoleEditor;
         Closed += (_, _) => roles.EditorRequested -= ShowRoleEditor;
-        viewModel.AllSettings.Extensions.EditorRequested += ShowMcpEditor;
-        Closed += (_, _) => viewModel.AllSettings.Extensions.EditorRequested -= ShowMcpEditor;
-        viewModel.AllSettings.Extensions.SharedSkillEditorRequested += ShowSharedSkillEditor;
-        Closed += (_, _) => viewModel.AllSettings.Extensions.SharedSkillEditorRequested -= ShowSharedSkillEditor;
-        viewModel.AllSettings.Extensions.SkillEditorRequested += ShowSkillEditor;
-        Closed += (_, _) => viewModel.AllSettings.Extensions.SkillEditorRequested -= ShowSkillEditor;
         if (viewModel.AllSettings.KeyVault is { } keyVault)
         {
             keyVault.Websites.EditorRequested += ShowWebsiteAccountEditor;
@@ -250,31 +241,6 @@ public partial class AllSettingsWindow : Window
         new KeyVaultEntryEditorWindow(keyVault) { Owner = this }.Show();
     }
 
-    private void ShowSharedSkillEditor(SharedSkillEditorViewModel model)
-    {
-        if (sharedSkillWindows.TryGetValue(model, out var existing)) { if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal; existing.Activate(); return; }
-        var window = new SharedSkillEditWindow(model) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Closed += (_, _) => sharedSkillWindows.Remove(model);
-        sharedSkillWindows.Add(model, window); window.Show();
-    }
-    private void ShowSkillEditor(AddSkillViewModel model)
-    {
-        if (skillWindows.TryGetValue(model, out var existing)) { if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal; existing.Activate(); return; }
-        var window = new AddSkillWindow(model) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Closed += (_, _) => skillWindows.Remove(model);
-        skillWindows.Add(model, window); window.Show();
-    }
-    private void ShowMcpEditor(SharedMcpEditorViewModel model)
-    {
-        if (mcpWindows.TryGetValue(model, out var existing)) { if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal; existing.Activate(); return; }
-        var window = new SharedMcpEditWindow(model) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Closed += (_, _) => mcpWindows.Remove(model);
-        mcpWindows.Add(model, window); window.Show();
-    }
-
     /// <summary>One window per role (and one for "新建角色"); asking again brings it to the front.</summary>
     private void ShowRoleEditor(RoleEditorViewModel editor)
     {
@@ -305,43 +271,5 @@ public partial class AllSettingsWindow : Window
         NavColumn.Width = new GridLength(narrow ? 156 : 206);
         NavRail.Padding = narrow ? new Thickness(8, 8, 8, 12) : new Thickness(12, 10, 12, 14);
         ContentScroll.Padding = narrow ? new Thickness(18, 8, 18, 16) : new Thickness(28, 10, 28, 22);
-    }
-
-    /// <summary>File drops are only meaningful on the unified Skill page; other pages keep normal drag behavior.</summary>
-    private bool IsSkillDropPage => viewModel.AllSettings.IsSkillsCategory &&
-        viewModel.AllSettings.Extensions.SupportsUnifiedExtensions;
-
-    private bool AcceptsSkillDrop(DragEventArgs args) =>
-        IsSkillDropPage && args.Data.GetDataPresent(DataFormats.FileDrop);
-
-    internal bool ImportSkillDrop(IReadOnlyList<string> paths) =>
-        IsSkillDropPage && viewModel.AllSettings.Extensions.ImportDroppedSkill(paths);
-
-    private void OnContentDragEnterOrOver(object sender, DragEventArgs args)
-    {
-        if (AcceptsSkillDrop(args))
-        {
-            args.Effects = DragDropEffects.Copy;
-            SkillDropHint.Visibility = Visibility.Visible;
-            args.Handled = true;
-            return;
-        }
-
-        SkillDropHint.Visibility = Visibility.Collapsed;
-        // Reject file drops outside the Skill page, but leave text drags inside settings fields alone.
-        if (!args.Data.GetDataPresent(DataFormats.FileDrop)) return;
-        args.Effects = DragDropEffects.None;
-        args.Handled = true;
-    }
-
-    private void OnContentDragLeave(object sender, DragEventArgs args) =>
-        SkillDropHint.Visibility = Visibility.Collapsed;
-
-    private void OnContentDrop(object sender, DragEventArgs args)
-    {
-        SkillDropHint.Visibility = Visibility.Collapsed;
-        if (!AcceptsSkillDrop(args)) return;
-        args.Handled = true;
-        if (args.Data.GetData(DataFormats.FileDrop) is string[] paths) ImportSkillDrop(paths);
     }
 }

@@ -405,21 +405,28 @@ public sealed class ReceiverExtensionsTests(ServerTestFixture fixture) : IClassF
     }
 
     [Fact]
-    public async Task Skill_requests_are_queued_fetched_reported_and_fenced_to_the_live_instance()
+    public async Task Skill_requests_write_is_retired_and_historical_rows_remain_readable_without_redistribution()
     {
         var route = await RouteAsync();
-        var queued = (await Admin.AddReceiverSkillAsync(route.ConnectorId, new AddReceiverSkillCommand
+        var retired = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.AddReceiverSkillAsync(route.ConnectorId, new AddReceiverSkillCommand
         {
             Path = "D:\\Skills\\review\\SKILL.md",
             DisplayName = "固定 Skill",
             Description = "Fixed skill request"
-        }, fixture.Options())).Data;
-        Assert.Equal(ReceiverSkillRequestStatuses.Pending, queued.Status);
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, retired.Code);
 
-        var pending = await PendingSkillsAsync(route);
-        var only = Assert.Single(pending.Requests);
-        Assert.Equal(queued.RequestId, only.RequestId);
-        Assert.Equal("D:\\Skills\\review\\SKILL.md", only.Path);
+        // Seed a historical pending request directly in storage to prove Hub preserves old rows without redistributing them.
+        var historical = ReceiverSkillRequest.Create(route.ConnectorId, "D:\\Skills\\review\\SKILL.md", "固定 Skill", "Historical skill request", fixture.Clock.UtcNow);
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            write.Add(historical);
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+
+        // Pending pull returns empty even when historical pending rows exist, while preserving live-lease fencing.
+        Assert.Empty((await PendingSkillsAsync(route)).Requests);
 
         using (var wrongInstance = await route.Client.GetAsync(
             $"/api/v1/receiver-skill-requests?receiver_instance_id={Guid.NewGuid()}"))
@@ -427,13 +434,14 @@ public sealed class ReceiverExtensionsTests(ServerTestFixture fixture) : IClassF
 
         using (var badStatus = await ReportSkillAsync(route, new ReceiverSkillRequestReport
         {
-            ReceiverInstanceId = route.InstanceId, RequestId = queued.RequestId, Status = ReceiverSkillRequestStatuses.Pending
+            ReceiverInstanceId = route.InstanceId, RequestId = historical.Id, Status = ReceiverSkillRequestStatuses.Pending
         }))
             Assert.Equal(HttpStatusCode.UnprocessableEntity, badStatus.StatusCode);
 
+        // Legacy in-flight report completion and read-only desktop inspection remain compatible.
         using (var report = await ReportSkillAsync(route, new ReceiverSkillRequestReport
         {
-            ReceiverInstanceId = route.InstanceId, RequestId = queued.RequestId, Status = ReceiverSkillRequestStatuses.Saved
+            ReceiverInstanceId = route.InstanceId, RequestId = historical.Id, Status = ReceiverSkillRequestStatuses.Saved
         }))
         {
             Assert.True(report.IsSuccessStatusCode, await report.Content.ReadAsStringAsync());
@@ -441,8 +449,8 @@ public sealed class ReceiverExtensionsTests(ServerTestFixture fixture) : IClassF
             Assert.Equal(ReceiverSkillRequestStatuses.Saved, json.RootElement.GetProperty("data").GetProperty("status").GetString());
         }
 
-        Assert.Empty((await PendingSkillsAsync(route)).Requests);
         var desktop = (await Admin.GetReceiverSkillRequestsAsync(route.ConnectorId)).Requests.Single();
+        Assert.Equal(historical.Id, desktop.RequestId);
         Assert.Equal(ReceiverSkillRequestStatuses.Saved, desktop.Status);
 
         using (var other = await ReportSkillAsync(route, new ReceiverSkillRequestReport
@@ -453,16 +461,16 @@ public sealed class ReceiverExtensionsTests(ServerTestFixture fixture) : IClassF
     }
 
     [Fact]
-    public async Task Skill_request_paths_are_validated_on_the_desktop_channel()
+    public async Task Skill_request_write_endpoint_is_retired_without_creating_rows()
     {
         var route = await RouteAsync();
-        var invalid = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.AddReceiverSkillAsync(
-            route.ConnectorId, new AddReceiverSkillCommand { Path = "relative/SKILL.md" }, fixture.Options()));
-        Assert.Equal(BusinessErrorCodes.ValidationError, invalid.Code);
-        Assert.Equal("path", invalid.Details?["field"]);
-        invalid = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.AddReceiverSkillAsync(
-            route.ConnectorId, new AddReceiverSkillCommand { Path = "D:\\Skills\\review\\README.md" }, fixture.Options()));
-        Assert.Equal("path", invalid.Details?["field"]);
+        foreach (var path in new[] { "relative/SKILL.md", "D:\\Skills\\review\\README.md", "D:\\Skills\\review\\SKILL.md" })
+        {
+            var retired = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.AddReceiverSkillAsync(
+                route.ConnectorId, new AddReceiverSkillCommand { Path = path }, fixture.Options()));
+            Assert.Equal(BusinessErrorCodes.UnsupportedCapability, retired.Code);
+        }
+        Assert.Empty((await Admin.GetReceiverSkillRequestsAsync(route.ConnectorId)).Requests);
     }
 
     [Fact]

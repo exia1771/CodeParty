@@ -21,10 +21,10 @@ public static class BuiltinExtensions
             WebArtifactsExtensionId,
             WebArtifactsVersion,
             WebArtifactsDefinitionVersion,
-            "网页草稿与作品",
-            "Web Drafts & Artifacts",
-            "打开/关闭网页草稿，发布/接收 .hhweb 网页作品（web-artifacts）",
-            "Open/close web drafts; publish/receive .hhweb web artifacts")
+            "HTML 草稿与文件预览",
+            "HTML Drafts & File Preview",
+            "打开/关闭 HTML 草稿，发布/接收 .hhweb HTML 文件预览（web-artifacts）",
+            "Open/close HTML drafts; publish/receive .hhweb HTML file previews (web-artifacts)")
     ];
 
     public static bool TryFind(Guid id, out BuiltinExtensionDefinition definition)

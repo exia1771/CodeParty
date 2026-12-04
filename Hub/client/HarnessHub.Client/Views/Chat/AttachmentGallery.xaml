@@ -140,6 +140,34 @@
             </Setter>
         </Style>
 
+        <Style x:Key="WebCardToggleHeaderButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="2,2,6,2" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Box" CornerRadius="6" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
+                            <ContentPresenter VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="WebCardHeaderIconButton" TargetType="Button">
             <Setter Property="Width" Value="26" />
             <Setter Property="Height" Value="26" />
@@ -275,30 +303,32 @@
             </ItemsControl>
         </DockPanel>
 
-        <!-- HTML / .hhweb 内嵌渲染预览卡片（默认显示隔离渲染界面，右上角切换界面/源码，支持下载/另存作品与独立窗口放大） -->
-        <ItemsControl x:Name="WebCards" Margin="0,6,0,0" Focusable="False" Visibility="Collapsed" AutomationProperties.Name="{loc:T Chat.0303}">
+        <!-- HTML / .hhweb 独立可折叠预览卡片（静态隔离快照 + 源码切换 + 另存为 + 独立窗口交互打开） -->
+        <ItemsControl x:Name="WebCards" Margin="0,4,0,0" Focusable="False" Visibility="Collapsed" AutomationProperties.Name="{loc:T Chat.0303}">
             <ItemsControl.ItemTemplate>
                 <DataTemplate>
-                    <Border x:Name="WebCardFrame" Margin="0,0,0,8" CornerRadius="10" MinWidth="320" MaxWidth="520"
+                    <Border x:Name="WebCardFrame" Margin="0,0,0,8" CornerRadius="12" MinWidth="260" MaxWidth="560"
                             HorizontalAlignment="Stretch" ClipToBounds="True" TextBlock.LineHeight="Auto"
-                            Background="{DynamicResource Brush.Surface.Sunken}"
+                            Background="{DynamicResource Brush.Surface.Card}"
                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
                             ContextMenu="{StaticResource WebAttachmentMenu}">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
-                                <RowDefinition Height="260" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
-                            <!-- 卡片顶栏：左侧图标 + 标题/类型，右侧 界面/源码切换 + 下载/另存作品 + 独立窗口放大 -->
-                            <Border Grid.Row="0" MinHeight="38" Padding="10,5,8,5"
+                            <!-- 卡片顶栏：左侧可点击折叠/展开（箭头 + 图标 + 标题 + 类型），右侧 界面/源码切换 + 另存为 + 独立窗口打开 -->
+                            <Border x:Name="WebCardHeaderBorder" Grid.Row="0" MinHeight="40" Padding="8,5,8,5"
+                                    Background="{DynamicResource Brush.Surface.Sunken}"
                                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
                                 <DockPanel LastChildFill="True">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-                                        <!-- 右上角「界面 / 源码」切换 -->
+                                        <!-- 右上角「界面 / 源码」切换（展开时显示） -->
                                         <Border CornerRadius="6" Padding="2" Margin="0,0,6,0"
-                                                Background="{DynamicResource Brush.Surface.Sunken}"
-                                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                                                Background="{DynamicResource Brush.Surface.Card}"
+                                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                                Visibility="{Binding IsCardExpanded, Converter={StaticResource VisibleWhen}}">
                                             <StackPanel Orientation="Horizontal">
                                                 <Button x:Name="WebCardPreviewTabButton" Content="{loc:T Chat.0541}"
                                                         Command="{Binding ShowInlinePreviewCommand}"
@@ -335,10 +365,10 @@
                                             </StackPanel>
                                         </Border>
 
-                                        <!-- 下载 / 另存完整作品（.hhweb 不暴露原始打包文件） -->
+                                        <!-- 另存为（.hhweb 导出目录，单文件另存 HTML） -->
                                         <Button x:Name="WebSaveArtifactButton" Style="{StaticResource WebCardHeaderIconButton}" Margin="0,0,2,0"
                                                 Click="OnWebSaveArtifactClick" ToolTip="{loc:T Chat.0547}"
-                                                AutomationProperties.Name="{loc:T Preview.0090}"
+                                                AutomationProperties.Name="{loc:T Ui.0014}"
                                                 Visibility="{Binding IsWebArtifact, Converter={StaticResource VisibleWhen}}">
                                             <controls:HubIcon Kind="Download" Width="13.5" Height="13.5" />
                                         </Button>
@@ -349,7 +379,7 @@
                                             <controls:HubIcon Kind="Download" Width="13.5" Height="13.5" />
                                         </Button>
 
-                                        <!-- 独立窗口放大 / 交互预览 -->
+                                        <!-- 独立窗口打开 / 交互预览 -->
                                         <Button x:Name="WebPopOutButton" Style="{StaticResource WebCardHeaderIconButton}"
                                                 Click="OnWebPopOutClick" ToolTip="{loc:T Chat.0549}"
                                                 AutomationProperties.Name="{loc:T Chat.0550}">
@@ -357,23 +387,39 @@
                                         </Button>
                                     </StackPanel>
 
-                                    <DockPanel VerticalAlignment="Center" ToolTip="{Binding Tooltip}">
-                                        <controls:HubIcon DockPanel.Dock="Left" Kind="{Binding WebKindIconKind}" Width="14" Height="14"
-                                                          Margin="0,0,7,0" VerticalAlignment="Center"
-                                                          Foreground="{DynamicResource Brush.AccentStrong}" />
-                                        <Border DockPanel.Dock="Right" CornerRadius="4" Padding="5,1" Margin="6,0,0,0" VerticalAlignment="Center"
-                                                Background="{DynamicResource Brush.Hover}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
-                                            <TextBlock Text="{Binding WebKindBadgeText}" FontSize="10" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource Brush.TextMuted}" />
-                                        </Border>
-                                        <TextBlock x:Name="WebCardTitleText" Text="{Binding WebCardTitle}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                    </DockPanel>
+                                    <Button x:Name="WebCardToggleButton" Style="{StaticResource WebCardToggleHeaderButton}"
+                                            Command="{Binding ToggleCardCommand}" ToolTip="{Binding Tooltip}"
+                                            AutomationProperties.Name="{Binding CardToggleText}"
+                                            AutomationProperties.HelpText="{Binding WebCardTitle}">
+                                        <DockPanel VerticalAlignment="Center">
+                                            <controls:HubIcon x:Name="WebCardChevron" DockPanel.Dock="Left" Kind="ChevronDown" Width="13" Height="13"
+                                                              Margin="2,0,6,0" VerticalAlignment="Center"
+                                                              Foreground="{DynamicResource Brush.TextMuted}" />
+                                            <controls:HubIcon DockPanel.Dock="Left" Kind="{Binding WebKindIconKind}" Width="14" Height="14"
+                                                              Margin="0,0,7,0" VerticalAlignment="Center"
+                                                              Foreground="{DynamicResource Brush.AccentStrong}" />
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock x:Name="WebCardTitleText" Text="{Binding WebCardTitle}" FontSize="12.5" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                                                <DockPanel Margin="0,1,0,0">
+                                                    <TextBlock DockPanel.Dock="Left" Text="{Binding WebKindBadgeText}" FontSize="10.5" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Brush.TextMuted}" />
+                                                    <TextBlock x:Name="WebCardCollapsedSubtitle" FontSize="10.5" Margin="4,0,0,0"
+                                                               Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                                                               Visibility="{Binding IsCardExpanded, Converter={StaticResource CollapsedWhen}}">
+                                                        <Run Text="· " /><Run Text="{Binding WebCardSubtitle, Mode=OneWay}" />
+                                                    </TextBlock>
+                                                </DockPanel>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Button>
                                 </DockPanel>
                             </Border>
 
-                            <!-- 卡片主体（固定 260px 高，界面与源码切换不引起聊天列表跳动） -->
-                            <Grid Grid.Row="1">
+                            <!-- 卡片主体（展开时 260px 高，折叠时完全收起） -->
+                            <Grid x:Name="WebCardBody" Grid.Row="1" Height="260"
+                                  Background="{DynamicResource Brush.Surface.Sunken}"
+                                  Visibility="{Binding IsCardExpanded, Converter={StaticResource VisibleWhen}}">
                                 <!-- A. 默认「界面」视图：直接呈现隔离静态渲染结果 -->
                                 <Grid x:Name="WebCardPreviewSurface"
                                       Visibility="{Binding IsInlinePreviewMode, Converter={StaticResource VisibleWhen}}">
@@ -519,6 +565,12 @@
                             </Grid>
                         </Grid>
                     </Border>
+                    <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding IsCardExpanded}" Value="False">
+                            <Setter TargetName="WebCardChevron" Property="Kind" Value="ChevronRight" />
+                            <Setter TargetName="WebCardHeaderBorder" Property="BorderThickness" Value="0" />
+                        </DataTrigger>
+                    </DataTemplate.Triggers>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>
