@@ -5,10 +5,10 @@ import { execFile, execFileSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadConfig, configSummary, validateMinimaxHome } from '../src/config.mjs';
 import { MINIMAX_HARNESS } from '../src/harness.mjs';
-import { buildMcodeEnv, ensureIsolatedHome } from '../src/native/environment.mjs';
+import { buildMcodeEnv, ensureIsolatedHome, validateSafeMinimaxHome } from '../src/native/environment.mjs';
 import {
   MINIMAX_LOGIN_METHODS,
   clearApiKeyConfigYaml,
@@ -772,4 +772,97 @@ if (args[0] === 'acp') {
   assert.equal(cliOut.stderr.includes('CUSTOM_AUTH_SECRET_999'), false);
   assert.equal(cliOut.stderr.includes('sk-live-secret-12345'), false);
   assert.equal(cliOut.stderr.includes('hub-secret-555'), false);
+});
+
+test('GUI supervisor child running inside buildMcodeEnv validates & mutates its own isolated home while still rejecting real OS user home and ~/.minimax*', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-sup-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const safeHome = path.join(dir, 'mm-home');
+  const hostUser = path.join(dir, 'host-alice');
+  await mkdir(hostUser, { recursive: true });
+  await ensureIsolatedHome(safeHome, { HOME: hostUser, USERPROFILE: hostUser });
+  await writeEnvRefConfigYaml(safeHome, 'MINIMAX_API_KEY', { HOME: hostUser, USERPROFILE: hostUser });
+
+  // Mixed-case duplicate host env keys must be normalized without duplicates.
+  const childEnv = buildMcodeEnv({
+    home: safeHome,
+    baseEnv: {
+      PATH: process.env.PATH,
+      Home: hostUser,
+      UserProfile: hostUser,
+      Mavis_Data_Dir: path.join(dir, 'mavis'),
+      INSTANCE_KEY: 'sk-case-test',
+    },
+    apiKeyEnv: 'INSTANCE_KEY',
+  });
+  assert.equal(childEnv.Home, undefined);
+  assert.equal(childEnv.UserProfile, undefined);
+  assert.equal(childEnv.HOME, path.resolve(safeHome));
+  assert.equal(childEnv.USERPROFILE, path.resolve(safeHome));
+
+  const signInUrl = pathToFileURL(fileURLToPath(new URL('../src/native/sign-in.mjs', import.meta.url))).href;
+  const supScript = path.join(dir, 'supervisor-child.mjs');
+  await writeFile(supScript, `
+import assert from 'node:assert/strict';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { readMinimaxAuthState, verifyAuthReady, clearApiKeyConfigYaml } from ${JSON.stringify(signInUrl)};
+
+const home = process.env.TARGET_HOME;
+const before = await readMinimaxAuthState(home, process.env);
+assert.deepEqual(before.oauthRegions, []);
+
+const authFile = path.join(home, 'auth', 'prod', 'cn', 'mcode-public', 'auth-state.json');
+await mkdir(path.dirname(authFile), { recursive: true });
+await writeFile(authFile, JSON.stringify({ status: 'authenticated' }));
+
+const after = await readMinimaxAuthState(home, process.env);
+assert.deepEqual(after.oauthRegions, ['cn']);
+assert.equal((await verifyAuthReady({ home, env: process.env })).method, 'api_key');
+
+await clearApiKeyConfigYaml(home);
+const yamlAfter = await readFile(path.join(home, 'config.yaml'), 'utf8').catch(() => '');
+assert.equal(yamlAfter.includes('minimax_api_key'), false);
+const ready = await verifyAuthReady({ home, env: process.env });
+assert.equal(ready.method, 'oauth:cn');
+
+const realOsHome = os.userInfo()?.homedir;
+if (realOsHome) {
+  await assert.rejects(
+    () => readMinimaxAuthState(path.join(realOsHome, '.minimax'), process.env),
+    err => err.code === 'MINIMAX_HOME_UNSAFE',
+  );
+  await assert.rejects(
+    () => readMinimaxAuthState(realOsHome, process.env),
+    err => err.code === 'MINIMAX_HOME_UNSAFE',
+  );
+}
+process.stdout.write('SUPERVISOR_OK\\n');
+`);
+
+  const supOut = await new Promise((resolve, reject) => {
+    execFile(process.execPath, [supScript], {
+      env: { ...childEnv, TARGET_HOME: safeHome },
+      timeout: 8000,
+    }, (err, stdout, stderr) => {
+      if (err) reject(new Error(`supervisor failed (${err.code}): ${stderr}\n${stdout}`));
+      else resolve(String(stdout));
+    });
+  });
+  assert.equal(supOut.trim(), 'SUPERVISOR_OK');
+
+  const realOsHome = os.userInfo()?.homedir;
+  if (realOsHome) {
+    const forgedDotMinimax = path.join(realOsHome, '.minimax');
+    const forgedEnv = {
+      MINIMAX_DATA_DIR: forgedDotMinimax,
+      HOME: forgedDotMinimax,
+      USERPROFILE: forgedDotMinimax,
+      XDG_DATA_HOME: path.join(forgedDotMinimax, '.xdg-data'),
+      XDG_CONFIG_HOME: path.join(forgedDotMinimax, '.xdg-config'),
+      MCODE_DISABLE_TELEMETRY: '1',
+    };
+    assert.throws(() => validateSafeMinimaxHome(forgedDotMinimax, forgedEnv), err => err.code === 'MINIMAX_HOME_UNSAFE');
+  }
 });

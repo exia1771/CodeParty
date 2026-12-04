@@ -1,30 +1,70 @@
 // Isolated environment construction for MiniMax Code (mcode) child processes.
 import { mkdir, chmod, link, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { validateMinimaxHome } from '../config.mjs';
+import { envGet, resolveRealPath, validateMinimaxHome } from '../config.mjs';
 
-function isSelfIsolatedEnv(env, resolved) {
-  return Boolean(env && typeof env === 'object'
-    && env.MINIMAX_DATA_DIR === resolved
-    && env.HOME === resolved
-    && env.USERPROFILE === resolved
-    && env.XDG_DATA_HOME === path.join(resolved, '.xdg-data')
-    && env.XDG_CONFIG_HOME === path.join(resolved, '.xdg-config'));
+const SELF_ISOLATED_KEYS = new Set([
+  'MINIMAX_DATA_DIR',
+  'HOME',
+  'USERPROFILE',
+  'XDG_DATA_HOME',
+  'XDG_CONFIG_HOME',
+]);
+
+const MANAGED_ENV_UPPER = new Set([
+  ...SELF_ISOLATED_KEYS,
+  'APPDATA',
+  'LOCALAPPDATA',
+  'MCODE_DISABLE_TELEMETRY',
+  'DO_NOT_TRACK',
+  'MAVIS_REGION',
+  'MAVIS_DATA_DIR',
+  'MCODE_PROVIDER_API_KEY',
+  'MINIMAX_API_KEY',
+]);
+
+function sameNormalizedPath(a, b) {
+  if (!a || !b) return false;
+  const norm = value => {
+    const res = path.normalize(path.resolve(String(value)));
+    return process.platform === 'win32' ? res.toLowerCase() : res;
+  };
+  return norm(a) === norm(b) || norm(resolveRealPath(a)) === norm(resolveRealPath(b));
 }
 
-/** Validates minimax.home against user/host environment without false-failing self-isolated mcode env objects. */
+function isSelfIsolatedEnv(env, resolved) {
+  if (!env || typeof env !== 'object') return false;
+  return envGet(env, 'MCODE_DISABLE_TELEMETRY') === '1'
+    && sameNormalizedPath(envGet(env, 'MINIMAX_DATA_DIR'), resolved)
+    && sameNormalizedPath(envGet(env, 'HOME'), resolved)
+    && sameNormalizedPath(envGet(env, 'USERPROFILE'), resolved)
+    && sameNormalizedPath(envGet(env, 'XDG_DATA_HOME'), path.join(resolved, '.xdg-data'))
+    && sameNormalizedPath(envGet(env, 'XDG_CONFIG_HOME'), path.join(resolved, '.xdg-config'));
+}
+
+function stripSelfIsolatedKeys(env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env ?? {})) {
+    if (!SELF_ISOLATED_KEYS.has(k.toUpperCase())) out[k] = v;
+  }
+  return out;
+}
+
+/** Validates minimax.home against real OS/host environment, allowing child supervisors running inside a buildMcodeEnv environment. */
 export function validateSafeMinimaxHome(home, environment = process.env) {
   const preResolved = path.resolve(String(home ?? ''));
-  if (isSelfIsolatedEnv(environment, preResolved)) {
-    const stripped = { ...environment };
-    delete stripped.MINIMAX_DATA_DIR;
-    delete stripped.HOME;
-    delete stripped.USERPROFILE;
-    delete stripped.XDG_DATA_HOME;
-    delete stripped.XDG_CONFIG_HOME;
-    return validateMinimaxHome(preResolved, { ...process.env, ...stripped });
+  const envIsIsolated = isSelfIsolatedEnv(environment, preResolved);
+  const procIsIsolated = isSelfIsolatedEnv(process.env, preResolved);
+  const checkOsHomedir = !procIsIsolated;
+
+  if (envIsIsolated) {
+    const stripped = stripSelfIsolatedKeys(environment);
+    const hostEnv = procIsIsolated
+      ? stripped
+      : { ...process.env, ...stripped };
+    return validateMinimaxHome(preResolved, hostEnv, { checkOsHomedir });
   }
-  return validateMinimaxHome(home, environment);
+  return validateMinimaxHome(home, environment, { checkOsHomedir });
 }
 
 /**
@@ -84,14 +124,19 @@ export function buildMcodeEnv({
       .map(name => name.trim().toUpperCase()),
   );
   for (const key of Object.keys(env)) {
-    if (/^HARNESSHUB_/i.test(key) || scrubSet.has(key.toUpperCase())) {
+    const upper = key.toUpperCase();
+    if (/^HARNESSHUB_/i.test(key) || scrubSet.has(upper) || MANAGED_ENV_UPPER.has(upper)) {
       delete env[key];
     }
   }
-  delete env.MAVIS_DATA_DIR;
-  delete env.MCODE_PROVIDER_API_KEY;
-  delete env.MINIMAX_API_KEY;
-  if (!includeApiKey && apiKeyEnv) delete env[apiKeyEnv];
+  if (!includeApiKey && apiKeyEnv) {
+    const targetUpper = apiKeyEnv.toUpperCase();
+    for (const key of Object.keys(env)) {
+      if (key === apiKeyEnv || (process.platform === 'win32' && key.toUpperCase() === targetUpper)) {
+        delete env[key];
+      }
+    }
+  }
   if (region === null || region === undefined) delete env.MAVIS_REGION;
   else env.MAVIS_REGION = region === 'global' ? 'en' : region;
 
@@ -99,8 +144,9 @@ export function buildMcodeEnv({
     && apiKeyEnv
     && !/^HARNESSHUB_/i.test(apiKeyEnv)
     && !scrubSet.has(apiKeyEnv.toUpperCase());
-  if (canForwardKey && typeof baseEnv[apiKeyEnv] === 'string' && baseEnv[apiKeyEnv].trim()) {
-    env.MINIMAX_API_KEY = baseEnv[apiKeyEnv].trim();
+  const rawApiKey = canForwardKey ? envGet(baseEnv, apiKeyEnv) : undefined;
+  if (typeof rawApiKey === 'string' && rawApiKey.trim()) {
+    env.MINIMAX_API_KEY = rawApiKey.trim();
   }
 
   Object.assign(env, {

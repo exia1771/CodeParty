@@ -40,11 +40,30 @@ export function isSubpathOrEqual(candidate, parent) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+export function envGet(environment, key) {
+  if (!environment || typeof environment !== 'object') return undefined;
+  if (Object.hasOwn(environment, key)) return environment[key];
+  if (process.platform !== 'win32') return undefined;
+  const upper = key.toUpperCase();
+  for (const [k, v] of Object.entries(environment)) {
+    if (k.toUpperCase() === upper) return v;
+  }
+  return undefined;
+}
+
+export function osRealUserHome() {
+  try {
+    return os.userInfo()?.homedir || null;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveUserPath(value, environment = process.env) {
   if (typeof value !== 'string' || !value.trim() || CONTROL.test(value) || !value.isWellFormed()) {
     throw fail('Path setting must be a non-empty string.');
   }
-  const homeDir = environment.HOME || environment.USERPROFILE || os.homedir();
+  const homeDir = envGet(environment, 'HOME') || envGet(environment, 'USERPROFILE') || os.homedir();
   const expanded = value === '~'
     ? homeDir
     : value.startsWith('~/') || value.startsWith('~\\')
@@ -79,12 +98,17 @@ function isProtectedUserNativeSegment(segment) {
 }
 
 /** Reject any path whose lexical or real identity overlaps user home, ~/.minimax*, ~/.mavis*, or inherited data roots. */
-export function validateMinimaxHome(homePath, environment = process.env) {
+export function validateMinimaxHome(homePath, environment = process.env, { checkOsHomedir = true } = {}) {
   const resolved = resolveUserPath(homePath, environment);
   const realResolved = resolveRealPath(resolved);
   const candidateTargets = [...new Set([resolved, realResolved])];
 
-  const userHomeInputs = [environment.HOME, environment.USERPROFILE, os.homedir()].filter(Boolean);
+  const userHomeInputs = [
+    envGet(environment, 'HOME'),
+    envGet(environment, 'USERPROFILE'),
+    ...(checkOsHomedir ? [os.homedir()] : []),
+    osRealUserHome(),
+  ].filter(Boolean);
   const userHomes = [...new Set(userHomeInputs.flatMap(raw => {
     const lex = path.resolve(raw);
     return [lex, resolveRealPath(lex)];
@@ -106,7 +130,7 @@ export function validateMinimaxHome(homePath, environment = process.env) {
   }
 
   for (const envVar of ['MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR']) {
-    const inherited = environment[envVar];
+    const inherited = envGet(environment, envVar);
     if (typeof inherited !== 'string' || !inherited.trim()) continue;
     const inheritedLex = path.resolve(inherited);
     const inheritedTargets = [...new Set([inheritedLex, resolveRealPath(inheritedLex)])];
