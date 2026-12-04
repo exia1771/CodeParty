@@ -5,10 +5,10 @@
 ## 1. 接收端实现要求
 
 - 每个接入在其目录提供 `program-management.mjs` 的 v1 provider，并在 `common/program-providers.mjs` 注册；公共层不按商店、某个工具或第三方列表推断新增应用。未实现/未注册的接收端不应出现下载、更新按钮。
-- Provider 标识与实际 `service.conf` / 原生 Windows integration 一致：`version: 1`、`integration`、`harness`、`display_name`、支持的平台、`update_sources`、`downloads`。更新来源声明 `{source, adapter, package_name}`（当前真正执行的 adapter 为经验证 `npm-global` 的 `npm`，将来的来源需实现自己的探测/执行/复核能力）。下载声明固定的 `{id,label,kind,package_name?,url?}`，现支持 `npm-package` 和 `official-page`，不会因描述里出现任意命令就执行。
+- Provider 标识与实际 `service.conf` / 原生 Windows integration 一致：`version: 1`、`integration`、`harness`、可选的 `settings_section`（配置段名，缺省等于 `harness`；用于 MiniMax Code 这类 section 与 harness 不同的接入）、`display_name`、支持的平台、`update_sources`、`downloads`。更新来源声明 `{source, adapter, package_name}`（当前真正执行的 adapter 为经验证 `npm-global` 的 `npm`，将来的来源需实现自己的探测/执行/复核能力）。下载声明固定的 `{id,label,kind,package_name?,url?}`，现支持 `npm-package` 和 `official-page`，不会因描述里出现任意命令就执行。
 - 多组件下载使用每一来源可选的 `component_id`（默认 `program`）、`component_label`（默认程序展示名）、`component_optional`（默认 `false`）。同组件的多个来源是互斥选择，不同组件是不同获取项；同组名称/可选性必须一致、来源 ID 不重复。管理页把可选组件显示为独立程序行并说明其不参与主程序更新；主程序一键下载仍只使用固定 CLI 来源。npm 来源可声明精确 SemVer `version`，用于接收端固定依赖；不指定则查询官方最新。下载专用依赖不因此获得主程序更新权限，更新仍只认 `update_sources`。
-- 通用 `resolveProgramExecutable(integration,config)` 从注册 provider 对应的 `config[harness].executable` 取得显式入口；如 SDK 捆绑默认入口、Codex 桌面版已替换旧版本目录等特殊情况，由该 provider 可选的 `resolve_executable(section)` 优先负责本机只读解析，返回空值时仍保留显式入口。Codex 复用原生启动时的桌面程序定位函数，不另猜安装目录、不改配置、不赋予桌面安装自动更新权限。公共管理页不再维护另一份 Harness 程序名字表。解析不到、来源未知时不伪造已安装状态。
-- `listProgramProviders(integrationNames)` 按当前 Receiver manager 实际支持的 integration 及平台过滤；已实现但没有配置任何实例的程序可以有下载行，不因此伪造已安装版本。Windows 原生仅显示 Codex / DSH / Antigravity，Claude 当前有 WSL/Linux 实现。新增接收端要实现/注册自己的来源声明和对应适配器，补实际支持的平台与测试，不能只添加一个 UI 按钮或冒用已有包名。
+- 通用 `resolveProgramExecutable(integration,config)` 从注册 provider 对应的配置段 `config[settings_section ?? harness].executable` 取得显式入口；如 SDK 捆绑默认入口、Codex 桌面版已替换旧版本目录等特殊情况，由该 provider 可选的 `resolve_executable(section)` 优先负责本机只读解析，返回空值时仍保留显式入口。Codex 复用原生启动时的桌面程序定位函数，不另猜安装目录、不改配置、不赋予桌面安装自动更新权限。公共管理页不再维护另一份 Harness 程序名字表。解析不到、来源未知时不伪造已安装状态。
+- `listProgramProviders(integrationNames)` 按当前 Receiver manager 实际支持的 integration 及平台过滤；已实现但没有配置任何实例的程序可以有下载行，不因此伪造已安装版本。Windows 原生显示 Codex / DSH / Antigravity / MiniMax Code，Claude 当前有 WSL/Linux 实现。新增接收端要实现/注册自己的来源声明和对应适配器，补实际支持的平台与测试，不能只添加一个 UI 按钮或冒用已有包名。
 
 | 已实现 Receiver | 已验证 npm 更新/下载包 | 官方其它下载途径 |
 | --- | --- | --- |
@@ -16,6 +16,7 @@
 | `dsh-acp` | `@deepseek-ai/dsh` | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) |
 | `claude-code` | `@anthropic-ai/claude-code`；可选下载接收端依赖 `@anthropic-ai/claude-agent-sdk` 的实际固定版本（见本接入 `package.json`） | [Claude Code 安装说明](https://code.claude.com/docs/en/setup)；SDK 不单独自动升级 |
 | `antigravity` | 无已验证官方 npm 包 | [官方下载](https://antigravity.google/download)、[官方 CLI 说明](https://antigravity.google/docs/getting-started?tab=cli) |
+| `minimax-code` | `@minimax-ai/code` | [MiniMax Code 官方仓库](https://github.com/MiniMax-AI/minimax-code)（官方安装脚本装到 `~/.minimax-code`；该布局不当作 npm-global 自动更新） |
 
 以上来源为 2026-11-26 核实的各项目官方下载途径，不把第三方同名 npm 包或未验证的独立程序当成可自动更新来源。
 

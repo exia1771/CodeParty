@@ -18,8 +18,9 @@ export const RUNTIME_DIRECTORIES = Object.freeze([
   'codex-app-server',
   'dsh-acp',
   'claude-code',
+  'minimax-code',
 ]);
-export const ADAPTERS = Object.freeze(['antigravity', 'codex-app-server', 'dsh-acp', 'claude-code']);
+export const ADAPTERS = Object.freeze(['antigravity', 'codex-app-server', 'dsh-acp', 'claude-code', 'minimax-code']);
 
 // Entry points that must survive packaging. `scripts/receiver-cli.mjs` is added by the runtime
 // branch and is verified as a warning until both branches are integrated.

@@ -111,13 +111,13 @@ function savedCodexSpeeds(values) {
 export function validateSettings(value, section) {
   const allowed = ['model', 'reasoning_effort', 'models', 'prices'];
   if (section === 'codex') allowed.push('service_tier', 'model_speeds', 'default_speed');
-  if (!['codex', 'dsh', 'claude', 'antigravity'].includes(section) || !value || typeof value !== 'object' || Array.isArray(value)
+  if (!['codex', 'dsh', 'claude', 'antigravity', 'minimax'].includes(section) || !value || typeof value !== 'object' || Array.isArray(value)
       || Object.keys(value).some(key => !allowed.includes(key))
       || !Object.hasOwn(value, 'model') || !Object.hasOwn(value, 'reasoning_effort')) invalid();
   const result = {};
   for (const key of ['model', 'reasoning_effort']) {
     const text = value[key];
-    const maximum = section === 'dsh' ? (key === 'model' ? 512 : 128) : (key === 'model' ? 128 : 64);
+    const maximum = ['dsh', 'minimax'].includes(section) ? (key === 'model' ? 512 : 128) : (key === 'model' ? 128 : 64);
     if (text !== null && (typeof text !== 'string' || text.length > maximum
         || /[\u0000-\u001f\u007f-\u009f]/.test(text) || !text.isWellFormed() || text !== text.trim()
         || (!text && !(section === 'dsh' && key === 'reasoning_effort')))) invalid();

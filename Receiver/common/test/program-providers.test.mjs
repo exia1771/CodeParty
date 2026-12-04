@@ -65,14 +65,17 @@ test('Codex program inventory follows the same vanished desktop build as the nat
 
 test('only explicitly allowed implemented Receiver providers are listed for the actual platform', () => {
   const windows = allProgramIntegrationNames('win32');
-  assert.deepEqual(windows, ['codex-app-server', 'dsh-acp', 'antigravity']);
-  assert.deepEqual(allProgramIntegrationNames('linux'), ['codex-app-server', 'dsh-acp', 'claude-code', 'antigravity']);
+  assert.deepEqual(windows, ['codex-app-server', 'dsh-acp', 'antigravity', 'minimax-code']);
+  assert.deepEqual(allProgramIntegrationNames('linux'), ['codex-app-server', 'dsh-acp', 'claude-code', 'antigravity', 'minimax-code']);
   assert.deepEqual(listProgramProviders([], { platform: 'linux' }), []);
   assert.deepEqual(listProgramProviders(['unknown', 'claude-code'], { platform: 'win32' }), []);
   const providers = listProgramProviders([...windows, 'claude-code'], { platform: 'win32' });
   const codex = providers.find(provider => provider.harness === 'codex');
   const dsh = providers.find(provider => provider.harness === 'dsh');
   const agy = providers.find(provider => provider.harness === 'antigravity');
+  const mcode = providers.find(provider => provider.harness === 'mcode');
+  assert.equal(mcode.downloads.find(source => source.kind === 'npm-package').package_name, '@minimax-ai/code');
+  assert.deepEqual(mcode.update_sources, [{ source: 'npm-global', adapter: 'npm', package_name: '@minimax-ai/code' }]);
   assert.equal(codex.downloads.find(source => source.kind === 'npm-package').package_name, '@openai/codex');
   assert.equal(dsh.downloads.find(source => source.kind === 'npm-package').package_name, '@deepseek-ai/dsh');
   assert.equal(agy.downloads.every(source => source.kind === 'official-page'), true);

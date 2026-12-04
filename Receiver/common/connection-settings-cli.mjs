@@ -5,9 +5,9 @@ import path from 'node:path';
 import { retainedAccessToken, validateConnectionUpdate } from './connection-settings.mjs';
 import { normalizeHubUrl } from './hub-auth-scope.mjs';
 import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
-import { programPathMismatch } from './program-providers.mjs';
+import { programPathMismatch, programProviderForSettingsSection } from './program-providers.mjs';
 
-const programNames = { codex: ['codex', 'codex.exe'], dsh: ['dsh', 'dsh.mjs', 'dsh.cjs'], antigravity: ['agy'], claude: ['claude'] };
+const programNames = { codex: ['codex', 'codex.exe'], dsh: ['dsh', 'dsh.mjs', 'dsh.cjs'], antigravity: ['agy'], claude: ['claude'], minimax: ['mcode', 'mcode.cmd'] };
 
 async function isProgram(file, section) {
   try {
@@ -27,7 +27,7 @@ async function resolveProgram(section, value) {
   const file = path.resolve(value);
   for (const candidate of [file, ...names.map(name => path.join(file, name))]) {
     if (await isProgram(candidate, section)) {
-      const mismatch = await programPathMismatch(section, candidate);
+      const mismatch = await programPathMismatch(programProviderForSettingsSection(section)?.harness ?? section, candidate);
       if (mismatch) throw new Error(mismatch);
       return candidate;
     }
