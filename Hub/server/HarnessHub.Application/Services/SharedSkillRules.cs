@@ -369,8 +369,14 @@ internal static class SharedSkillRules
                 left[i].Id != right[i].Id ||
                 left[i].Version != right[i].Version)
                 return false;
-            var requireExactDigest = !string.Equals(right[i].Kind, BuiltinExtensions.Kind, StringComparison.Ordinal)
-                || right[i].DefinitionVersion is not null;
+            // Historical legacy shared-mcp/shared-skill messages could be replayed by older clients
+            // without definition_version; keep that compatibility only for legacy shared snapshots.
+            // New local @ mentions always require an exact definition_version match.
+            var isLegacySharedOmittedDigest = LocalExtensionIds.IsLegacySharedId(left[i].ExtensionId)
+                && right[i].DefinitionVersion is null;
+            var requireExactDigest = string.Equals(right[i].Kind, BuiltinExtensions.Kind, StringComparison.Ordinal)
+                ? right[i].DefinitionVersion is not null
+                : !isLegacySharedOmittedDigest;
             if (requireExactDigest && !string.Equals(left[i].DefinitionVersion, right[i].DefinitionVersion, StringComparison.Ordinal))
                 return false;
         }

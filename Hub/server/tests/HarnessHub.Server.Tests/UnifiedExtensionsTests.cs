@@ -307,6 +307,150 @@ public sealed class UnifiedExtensionsTests(ServerTestFixture fixture) : IClassFi
     }
 
     [Fact]
+    public async Task Extension_mention_idempotency_replay_preserves_legacy_shared_omitted_digest_and_requires_exact_digest_for_local()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var invited = (await Admin.InviteProjectMembersAsync(projectId, new InviteProjectMembersCommand
+        {
+            Members = [new InviteMemberSelection { AgentId = world.Developer.Agent.AgentId, ConnectorId = world.Developer.Connector.ConnectorId }]
+        }, fixture.Options())).Data.Members;
+        var devMembership = invited.Single(item => item.AgentId == world.Developer.Agent.AgentId).MembershipId;
+
+        // 1) Historical legacy shared-mcp / shared-skill message stored before read-only retirement:
+        //    replaying the same client_message_id with a new command idempotency key and omitted definition_version
+        //    must continue returning the original message id (while a mismatched non-null digest still conflicts).
+        var legacyMcpId = Guid.NewGuid();
+        var legacySkillId = Guid.NewGuid();
+        var legacyMcpDigest = new string('1', 64);
+        var legacySkillDigest = new string('2', 64);
+        var legacyMessageId = Guid.NewGuid();
+        var legacyClientKey = $"legacy-replay-{Guid.NewGuid():N}";
+        const string legacyBody = "Historical shared extension message";
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            var project = write.Query<Project>().Single(item => item.Id == projectId);
+            var historical = Message.Create(
+                legacyMessageId, projectId, "test-admin", null, null, null, null,
+                legacyBody, [], legacyClientKey, fixture.Clock.UtcNow, authorKind: MessageAuthorKinds.User);
+            historical.PlaceInBranch(project.ActiveBranchId);
+            historical.ReferenceExtensions(JsonSerializer.Serialize(new[]
+            {
+                new MessageExtensionMentionView
+                {
+                    Kind = "mcp",
+                    Id = legacyMcpId,
+                    Version = 2,
+                    ExtensionId = $"shared-mcp-{legacyMcpId:N}-v2",
+                    DisplayName = "Legacy Shared MCP",
+                    DefinitionVersion = legacyMcpDigest
+                },
+                new MessageExtensionMentionView
+                {
+                    Kind = "skill",
+                    Id = legacySkillId,
+                    Version = 1,
+                    ExtensionId = $"shared-skill-{legacySkillId:N}-v1",
+                    DisplayName = "Legacy Shared Skill",
+                    DefinitionVersion = legacySkillDigest
+                }
+            }, HarnessJson.Options));
+            write.Add(historical);
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+
+        var legacyOmittedDigestReplay = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = legacyBody,
+            ClientMessageId = legacyClientKey,
+            ExtensionMentions =
+            [
+                new MessageExtensionMentionInput { Kind = "mcp", Id = legacyMcpId, Version = 2, DefinitionVersion = null },
+                new MessageExtensionMentionInput { Kind = "skill", Id = legacySkillId, Version = 1, DefinitionVersion = null }
+            ]
+        }, fixture.Options())).Data;
+        Assert.Equal(legacyMessageId, legacyOmittedDigestReplay.MessageId);
+
+        var legacyExactDigestReplay = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = legacyBody,
+            ClientMessageId = legacyClientKey,
+            ExtensionMentions =
+            [
+                new MessageExtensionMentionInput { Kind = "mcp", Id = legacyMcpId, Version = 2, DefinitionVersion = legacyMcpDigest },
+                new MessageExtensionMentionInput { Kind = "skill", Id = legacySkillId, Version = 1, DefinitionVersion = legacySkillDigest }
+            ]
+        }, fixture.Options())).Data;
+        Assert.Equal(legacyMessageId, legacyExactDigestReplay.MessageId);
+
+        var legacyWrongDigestReplay = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = legacyBody,
+            ClientMessageId = legacyClientKey,
+            ExtensionMentions =
+            [
+                new MessageExtensionMentionInput { Kind = "mcp", Id = legacyMcpId, Version = 2, DefinitionVersion = new string('9', 64) },
+                new MessageExtensionMentionInput { Kind = "skill", Id = legacySkillId, Version = 1, DefinitionVersion = legacySkillDigest }
+            ]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.IdempotencyConflict, legacyWrongDigestReplay.Code);
+
+        // 2) New local @ message: exact digest replay succeeds even with a fresh command idempotency key,
+        //    whereas omitting definition_version OR sending a different digest fails with IDEMPOTENCY_CONFLICT.
+        var localDigest = new string('a', 64);
+        var localOtherDigest = new string('b', 64);
+        var localEntry = new ReceiverExtensionOption { ExtensionId = "docs", Kind = "mcp", DisplayName = "Docs", DefinitionVersion = localDigest };
+        await ReportAndSyncLocalCatalogAsync(world.Developer, projectId, devMembership, BuildCatalog(localEntry));
+        var localId = LocalExtensionIds.ComputeId("mcp", localEntry.ExtensionId);
+        var localClientKey = $"local-replay-{Guid.NewGuid():N}";
+        const string localBody = "New local extension message";
+
+        var sentLocal = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = localBody,
+            ClientMessageId = localClientKey,
+            ExtensionMentions =
+            [
+                new MessageExtensionMentionInput { Kind = "mcp", Id = localId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = localDigest }
+            ]
+        }, fixture.Options())).Data;
+
+        var localExactReplay = (await Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = localBody,
+            ClientMessageId = localClientKey,
+            ExtensionMentions =
+            [
+                new MessageExtensionMentionInput { Kind = "mcp", Id = localId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = localDigest }
+            ]
+        }, fixture.Options())).Data;
+        Assert.Equal(sentLocal.MessageId, localExactReplay.MessageId);
+
+        var localOmittedDigestReplay = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = localBody,
+            ClientMessageId = localClientKey,
+            ExtensionMentions =
+            [
+                new MessageExtensionMentionInput { Kind = "mcp", Id = localId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = null }
+            ]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.IdempotencyConflict, localOmittedDigestReplay.Code);
+
+        var localWrongDigestReplay = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(projectId, new SendMessageCommand
+        {
+            Body = localBody,
+            ClientMessageId = localClientKey,
+            ExtensionMentions =
+            [
+                new MessageExtensionMentionInput { Kind = "mcp", Id = localId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = localOtherDigest }
+            ]
+        }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.IdempotencyConflict, localWrongDigestReplay.Code);
+    }
+
+    [Fact]
     public async Task Message_extension_mentions_validate_local_catalog_normalize_snapshot_and_never_wake_friends()
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: false);
