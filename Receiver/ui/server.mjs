@@ -840,11 +840,10 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
   const followingNativeHome = Boolean(follow && ['codex-app-server', 'claude-code'].includes(integration.name));
   const names = envNames(secretsText);
   const configFile = path.join(target.configDir, 'config.json');
-  const [sharedMcp, login, browseRoots, customEnvRaw] = await Promise.all([
+  const [sharedMcp, login, browseRoots] = await Promise.all([
     config ? readSharedMcpCache(config, { configFile }) : [],
     integration.login.length && !followingNativeHome ? loginStatusOf(target.target, env, serviceRunner) : null,
     config ? browseRootsOf(config, SETTINGS_SECTION[integration.name], env, { targetKey: target.target, active, mainPid, waitDiagnostics: false }) : null,
-    readCustomEnvState(configFile),
   ]);
   const extensionSecrets = extensionSecretsOf(config, sharedMcp);
   const declaredSecrets = [...new Set([

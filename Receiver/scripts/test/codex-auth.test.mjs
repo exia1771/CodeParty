@@ -14,6 +14,8 @@ const auth = path.join(home, 'auth.json');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('0.163.0'); process.exit(0); }
 if (args[0] === 'login' && args[1] === 'status') {
+  if (fs.existsSync(path.join(home, 'ghost-status'))) { console.log('Logged in using ChatGPT'); process.exit(0); }
+  if (fs.existsSync(path.join(home, 'bad-status'))) process.exit(1);
   if (fs.existsSync(auth)) { console.log('Logged in using ChatGPT'); process.exit(0); }
   process.exit(1);
 }
@@ -67,6 +69,12 @@ test('Codex login/logout only report success when the auth credential actually c
   );
 
   await writeFile(path.join(home, 'fail-logout'), '1');
+  await assert.rejects(
+    () => ctrl.logout('codex-app-server@auth', { lang: 'en' }),
+    error => error.code === 'LOGOUT_UNCONFIRMED',
+  );
+
+  await writeFile(path.join(home, 'ghost-status'), '1');
   await assert.rejects(
     () => ctrl.logout('codex-app-server@auth', { lang: 'en' }),
     error => error.code === 'LOGOUT_UNCONFIRMED',

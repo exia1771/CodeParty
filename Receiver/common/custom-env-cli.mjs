@@ -68,14 +68,14 @@ if (process.argv[1] && process.argv[1].endsWith('custom-env-cli.mjs')) {
         process.stdin.setEncoding('utf8');
         for await (const chunk of process.stdin) value += chunk;
         value = value.replace(/[\r\n]/g, '').trim();
-        const state = await readCustomEnvState(configFile);
+        const declaredSecrets = await declaredSecretsFor(configFile, integrationSecrets);
+        const state = await readCustomEnvState(configFile, { declaredSecrets });
         const entries = state.entries
           .filter(entry => entry.name !== name)
           .map(entry => (entry.secret
             ? { name: entry.name, secret: true, keep: true }
             : { name: entry.name, secret: false, value: entry.value }));
         if (value) entries.push({ name, secret: true, value });
-        const declaredSecrets = await declaredSecretsFor(configFile, integrationSecrets);
         await saveCustomEnv(configFile, state.version, { entries }, { declaredSecrets });
         const secretsFile = path.join(path.dirname(configFile), 'secrets.env');
         const text = await readFile(secretsFile, 'utf8').catch(() => '');

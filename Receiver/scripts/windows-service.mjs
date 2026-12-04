@@ -308,7 +308,7 @@ async function setSecret(instance, name, value) {
   const names = await secretNames(instance, config);
   if (!names.has(name)) throw failure('CONFIG_INVALID', msg('该接收端没有声明这个密钥。', 'This receiver does not declare that secret.'));
   // Keys are secret custom-env entries so the Keys and Environment sections edit one value.
-  const state = await readCustomEnvState(instance.configFile);
+  const state = await readCustomEnvState(instance.configFile, { declaredSecrets: [...names] });
   const entries = state.entries
     .filter(entry => entry.name !== name)
     .map(entry => (entry.secret
@@ -459,12 +459,13 @@ async function loginAction(instance, config, action, method) {
         delete env.GEMINI_API_KEY;
         delete env.GOOGLE_API_KEY;
         const args = ['acp', '--disable-telemetry', '--gemini-dir', path.join(home, '.gemini'), '--app-data-dir', 'antigravity-cli', '--login'];
-        const startedAt = Date.now();
+        const before = await Promise.all(files.map(file => stat(file).catch(() => null)));
         if (!await authenticate(executable, args, antigravityEnvironment(home, env))) {
           throw failure('AUTH_REQUIRED', msg('Antigravity 登录操作未完成。', 'Antigravity sign-in did not complete.'));
         }
-        const fresh = (await Promise.all(files.map(file => stat(file).catch(() => null))))
-          .some(info => info?.isFile() && info.size > 0 && info.mtimeMs >= startedAt - 2000);
+        const after = await Promise.all(files.map(file => stat(file).catch(() => null)));
+        const fresh = after.some((info, index) => info?.isFile() && info.size > 0
+          && (!before[index] || info.mtimeMs !== before[index].mtimeMs || info.size !== before[index].size));
         if (!fresh) {
           throw failure('AUTH_REQUIRED', msg(
             '登录命令已返回，但未确认写入新凭据；旧授权已保留，请重试或检查 Antigravity 登录状态。',
@@ -615,7 +616,7 @@ async function targetCommand(instance, action, args, defaultUrl, environment) {
         await refreshRunning(instance);
         return write(msg('环境变量已保存。', 'Custom environment variables saved.'));
       }
-      if (!args[0] || args[0] === 'show') return printJson(await readCustomEnvState(instance.configFile));
+      if (!args[0] || args[0] === 'show') return printJson(await readCustomEnvState(instance.configFile, { declaredSecrets: [...await secretNames(instance, config)] }));
       break;
     }
     case 'connection':

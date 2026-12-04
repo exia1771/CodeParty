@@ -884,7 +884,8 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
   const credMap = await readEnvFile(shared.credentialFile);
   const proxyMap = await readEnvFile(instance.proxyFile);
   const secretsMap = await readEnvFile(instance.secretsFile);
-  const customEnv = await readCustomEnvState(instance.configFile).catch(() => ({ entries: [], version: null, invalid: true }));
+  const declaredSecrets = config ? await declaredSecretsFor(instance, config).catch(() => []) : [];
+  const customEnv = await readCustomEnvState(instance.configFile, { declaredSecrets }).catch(() => ({ entries: [], version: null, invalid: true }));
   const sharedMcp = config ? await readSharedMcpCache(config, { configFile: instance.configFile }).catch(() => null) : null;
   const endpointProfile = config && stateDirOf(config)
     ? await readEndpointProfileSnapshot(stateDirOf(config)).catch(() => null)
@@ -1235,14 +1236,15 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       // The environment page and key page share one editable source: keys are stored as secret
       // custom-env entries. A legacy secrets.env value with the same name is removed so the new
       // value cannot be shadowed by a stale duplicate.
-      const state = await readCustomEnvState(instance.configFile);
+      const declaredSecrets = await declaredSecretsFor(instance);
+      const state = await readCustomEnvState(instance.configFile, { declaredSecrets });
       const entries = state.entries
         .filter(entry => entry.name !== key)
         .map(entry => (entry.secret
           ? { name: entry.name, secret: true, keep: true }
           : { name: entry.name, secret: false, value: entry.value }));
       if (cleanValue) entries.push({ name: key, secret: true, value: cleanValue });
-      await saveCustomEnv(instance.configFile, state.version, { entries }, { declaredSecrets: await declaredSecretsFor(instance) });
+      await saveCustomEnv(instance.configFile, state.version, { entries }, { declaredSecrets });
       const secretsMap = await readEnvFile(instance.secretsFile);
       if (Object.hasOwn(secretsMap, key)) {
         delete secretsMap[key];
@@ -1255,7 +1257,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
     async secretStatus(rawTarget) {
       const instance = targetInstance(shared, rawTarget);
       const secretsMap = await readEnvFile(instance.secretsFile);
-      const custom = await readCustomEnvState(instance.configFile).catch(() => ({ entries: [] }));
+      const custom = await readCustomEnvState(instance.configFile, { declaredSecrets: await declaredSecretsFor(instance).catch(() => []) }).catch(() => ({ entries: [] }));
       const fromEnv = (custom.entries ?? []).filter(entry => entry.secret).map(entry => entry.name);
       return Object.fromEntries([...Object.keys(secretsMap).filter(k => secretsMap[k]), ...fromEnv]
         .map(name => [name, true]));
@@ -1278,7 +1280,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
 
     async showCustomEnv(rawTarget) {
       const instance = targetInstance(shared, rawTarget);
-      return readCustomEnvState(instance.configFile);
+      return readCustomEnvState(instance.configFile, { declaredSecrets: await declaredSecretsFor(instance) });
     },
 
     async setCustomEnv(rawTarget, expectedVersion, input, { lang = null } = {}) {
@@ -1544,10 +1546,11 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         const res = await runNativeCliSync(executable, ['logout'], { env: nativeEnv, timeout: 10000 });
         if (res.code !== 0) throw runtimeFault('LOGOUT_FAILED', (res.stderr || res.stdout || 'Logout failed').trim());
         const after = await fileFingerprint(authFile);
-        if (before.exists && after.exists && after.hash === before.hash) {
+        const statusAfter = await runNativeCliSync(executable, ['login', 'status'], { env: nativeEnv, timeout: 10000 }).catch(() => ({ code: 1 }));
+        if (statusAfter.code === 0 || (before.exists && after.exists && after.hash === before.hash)) {
           throw runtimeFault('LOGOUT_UNCONFIRMED', msg(
-            'Codex 退出命令已返回，但本地 auth 凭据仍在；未确认退出，请检查 CODEX_HOME。',
-            'The Codex sign-out command returned but the local auth credential is still present; sign-out is unconfirmed. Check CODEX_HOME.', lang,
+            'Codex 退出命令已返回，但 CLI 仍报告已登录或本地 auth 凭据仍在；未确认退出，请检查 CODEX_HOME。',
+            'The Codex sign-out command returned but the CLI still reports signed in or the local auth credential is still present; sign-out is unconfirmed. Check CODEX_HOME.', lang,
           ), 409);
         }
         await markRestartRequired(instance, 'logout');
@@ -1623,7 +1626,6 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         }
         const args = ['acp', '--disable-telemetry', '--gemini-dir', path.join(home, '.gemini'), '--app-data-dir', 'antigravity-cli', '--login'];
         const before = await antigravityLoginFilesSnapshot(home);
-        const startedAt = Date.now();
         if (inheritStdio) {
           await spawnInherited(executable, args, nativeEnv);
         } else {
@@ -1631,9 +1633,10 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
           if (res.code !== 0) throw runtimeFault('LOGIN_FAILED', (res.stderr || res.stdout || 'Google login failed').trim());
         }
         const after = await antigravityLoginFilesSnapshot(home);
-        const freshProfile = after.files.some(item => item.exists && item.mtimeMs >= startedAt - 2000);
+        const changedProfile = after.files.some((item, index) => item.exists
+          && (item.mtimeMs !== before.files[index].mtimeMs || item.size !== before.files[index].size));
         const newSource = !before.source && Boolean(after.source);
-        if (!freshProfile && !newSource) {
+        if (!changedProfile && !newSource) {
           throw runtimeFault('LOGIN_UNCONFIRMED', msg(
             'Google 登录命令已返回，但未检测到新写入的凭据；未确认切换，旧授权已保留，请重试或检查 Antigravity 登录状态。',
             'The Google sign-in command returned but no newly written credential was detected; the switch is unconfirmed and the previous authorization was kept. Retry or check Antigravity sign-in status.', lang,
@@ -1662,7 +1665,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         const after = await fileFingerprint(authFile);
         const afterStatus = await runNativeCliSync(executable, ['login', 'status'], { env: nativeEnv, timeout: 10000 }).catch(() => ({ stdout: '', stderr: '', code: 1 }));
         const afterText = `${afterStatus.stdout ?? ''}${afterStatus.stderr ?? ''}`.trim();
-        if (!after.exists || (after.hash === before.hash && afterText === beforeText)) {
+        if (afterStatus.code !== 0 || !after.exists || (after.hash === before.hash && afterText === beforeText)) {
           throw runtimeFault('LOGIN_UNCONFIRMED', msg(
             'Codex 登录命令已返回，但没有检测到新的 auth 凭据或认证来源变化；未确认切换，请重试或检查 CODEX_HOME。',
             'The Codex sign-in command returned but no new auth credential or authentication-source change was detected; the switch is unconfirmed. Check CODEX_HOME or retry.', lang,

@@ -533,6 +533,9 @@ export async function readRuntimeCustomEnv(configFile, { declaredSecrets = [], e
   );
 
   for (const entry of inspected.entries) {
+    // Product/system/proxy names stay reserved even for hand-edited legacy files. Declared model
+    // and extension keys are not reserved and are handled as secrets below.
+    if (isReservedCustomEnvName(entry.name, [])) continue;
     const actual = inspected.dataValues[entry.name];
     values[entry.name] = actual;
     if (entry.secret || declared.has(entry.name.toUpperCase())) {
@@ -592,26 +595,23 @@ export async function readEffectiveCustomEnv({
   env = null,
 } = {}) {
   if (typeof instanceConfigFile !== 'string' || !instanceConfigFile) return emptyCustomEnv();
-  const local = await readRuntimeCustomEnv(instanceConfigFile, { env });
+  const declared = [...new Set((declaredSecrets ?? []).filter(name => typeof name === 'string' && name.trim()))];
+  const local = await readRuntimeCustomEnv(instanceConfigFile, { env, declaredSecrets: declared });
   if (!globalConfigFile) return local;
 
-  const shared = await readRuntimeCustomEnv(globalConfigFile, { env: null });
+  const shared = await readRuntimeCustomEnv(globalConfigFile, { env: null, declaredSecrets: declared });
   if (shared.names.length === 0) return local;
 
-  const allowed = new Set(
-    (declaredSecrets ?? [])
-      .filter(name => typeof name === 'string' && name.trim())
-      .map(name => name.trim().toUpperCase()),
-  );
+  const allowed = new Set(declared.map(name => name.trim().toUpperCase()));
   const sensitive = new Set(
-    [...(declaredSecrets ?? []), ...(sensitiveNames ?? [])]
+    [...declared, ...(sensitiveNames ?? [])]
       .filter(name => typeof name === 'string' && name.trim())
       .map(name => name.trim().toUpperCase()),
   );
   const sharedSecrets = new Set(shared.secretNames.map(name => name.toUpperCase()));
-  const values = {};
-  const secretNames = [];
-  const secretValues = [];
+  const localSecrets = new Set(local.secretNames.map(name => name.toUpperCase()));
+  const byUpper = new Map();
+  const secretUpper = new Set();
 
   for (const name of shared.names) {
     const upper = name.toUpperCase();
@@ -620,25 +620,36 @@ export async function readEffectiveCustomEnv({
     // suffix check keeps a plainly-typed key from leaking to another integration.
     const keyLike = /(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)$/i.test(name);
     if ((sharedSecrets.has(upper) || sensitive.has(upper) || keyLike) && !allowed.has(upper)) continue;
-    values[name] = shared.values[name];
-    if (sharedSecrets.has(upper)) {
-      secretNames.push(name);
-      secretValues.push(shared.values[name]);
-    }
+    byUpper.set(upper, { name, value: shared.values[name] });
+    if (sharedSecrets.has(upper)) secretUpper.add(upper);
   }
 
+  // Windows environment names are case-insensitive. Merge by canonical name so an instance
+  // `foo` really overrides a global `FOO` instead of exporting both.
   for (const name of local.names) {
-    values[name] = local.values[name];
-    if (local.secretNames.includes(name) && !secretNames.includes(name)) secretNames.push(name);
+    const upper = name.toUpperCase();
+    byUpper.set(upper, { name, value: local.values[name] });
+    if (localSecrets.has(upper)) secretUpper.add(upper);
+    else secretUpper.delete(upper);
+  }
+
+  const values = {};
+  const names = [];
+  const secretNames = [];
+  for (const [upper, item] of byUpper) {
+    values[item.name] = item.value;
+    names.push(item.name);
+    if (secretUpper.has(upper)) secretNames.push(item.name);
+  }
+
+  const secretValues = [];
+  for (const name of shared.names) {
+    const upper = name.toUpperCase();
+    if (byUpper.has(upper) && sharedSecrets.has(upper)) secretValues.push(shared.values[name]);
   }
   for (const value of local.secretValues) secretValues.push(value);
 
-  return {
-    values,
-    names: Object.keys(values),
-    secretNames,
-    secretValues: [...new Set(secretValues)],
-  };
+  return { values, names, secretNames, secretValues: [...new Set(secretValues)] };
 }
 
 /**

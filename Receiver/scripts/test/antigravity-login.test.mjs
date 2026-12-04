@@ -27,7 +27,8 @@ test('Google login with an old credential is unconfirmed and does not clear the 
   await writeFile(executable, FAKE_AGY, { mode: 0o700 });
   const tokenFile = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
   await writeFile(tokenFile, 'old-token', { mode: 0o600 });
-  const old = new Date('2020-01-01T00:00:00Z');
+  // Deliberately only ~0.5s old: a startedAt-2s window would falsely accept it.
+  const old = new Date(Date.now() - 500);
   await utimes(tokenFile, old, old);
   await writeFile(instance.secretsFile, 'GEMINI_API_KEY=synthetic-old-key\n', { mode: 0o600 });
   await writeFile(instance.configFile, JSON.stringify({

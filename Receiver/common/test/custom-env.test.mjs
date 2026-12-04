@@ -345,6 +345,30 @@ test('custom-env blocks reserved product/system/proxy names but allows a declare
   assert.equal(ok.length, 3);
 });
 
+test('legacy plain declared keys are redacted and instance names override global names case-insensitively', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'hh-effective-edge-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const globalFile = globalCustomEnvConfigFile(root);
+  const instanceFile = path.join(root, 'dsh-acp', 'config', 'config.json');
+  await saveCustomEnv(instanceFile, EMPTY_CUSTOM_ENV_VERSION, {
+    entries: [{ name: 'LEGACY_KEY', secret: false, value: 'legacy-plain-value' }, { name: 'mixed_case', secret: false, value: 'instance-wins' }],
+  });
+  await saveCustomEnv(globalFile, EMPTY_CUSTOM_ENV_VERSION, {
+    entries: [{ name: 'MIXED_CASE', secret: false, value: 'global-loses' }],
+  });
+  const effective = await readEffectiveCustomEnv({
+    instanceConfigFile: instanceFile,
+    globalConfigFile: globalFile,
+    declaredSecrets: ['LEGACY_KEY'],
+    sensitiveNames: ['LEGACY_KEY'],
+  });
+  assert.equal(effective.secretNames.includes('LEGACY_KEY'), true);
+  assert.equal(effective.secretValues.includes('legacy-plain-value'), true);
+  assert.equal(effective.values.mixed_case, 'instance-wins');
+  assert.equal(effective.values.MIXED_CASE, undefined);
+  assert.deepEqual(effective.names.filter(name => name.toUpperCase() === 'MIXED_CASE'), ['mixed_case']);
+});
+
 test('the shared set-secret CLI stores declared keys as secret custom-env entries and removes the legacy copy', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-set-secret-cli-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
