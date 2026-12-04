@@ -232,7 +232,7 @@ test('reconciliation only removes complete, untampered native imports', () => {
   const current = [item('native-skill-a'), item('native-skill-b')];
 
   const refreshed = reconcileNativeExtensions(current, [item('native-skill-a', { version: '2'.repeat(64) })],
-    { ids: ['native-skill-a'], removeMissing: true, complete: true });
+    { ids: ['native-skill-a'], removeMissing: true, complete: true, origin: originA });
   assert.deepEqual(refreshed.result.updated, ['native-skill-a']);
   assert.deepEqual(refreshed.result.removed, ['native-skill-b']);
 
@@ -245,7 +245,7 @@ test('reconciliation only removes complete, untampered native imports', () => {
   assert.deepEqual(otherOrigin.result.conflicts, [{ extension_id: 'native-skill-a', reason: 'source_changed' }]);
 
   const skipped = reconcileNativeExtensions(current, [], { ids: [], removeMissing: true, complete: true,
-    protectedIds: ['native-skill-a'] });
+    protectedIds: ['native-skill-a'], origin: originA });
   assert.deepEqual(skipped.result.removed, ['native-skill-b']);
 
   const incomplete = reconcileNativeExtensions(current, [], { ids: [], removeMissing: true, complete: false });
@@ -271,6 +271,21 @@ test('reconciliation only removes complete, untampered native imports', () => {
     { ids: [], removeMissing: true, complete: true, origin: originA });
   assert.deepEqual(legacyKept.result.removed, [], 'an import without a recorded digest is kept');
   assert.equal(legacyKept.result.conflicts[0].reason, 'unmanaged_import');
+
+  const noOrigin = reconcileNativeExtensions([{ ...item('native-skill-d'), import_origin: undefined }], [],
+    { ids: [], removeMissing: true, complete: true, origin: originA });
+  assert.deepEqual(noOrigin.result.removed, [], 'a missing source is not proof of deletion');
+  assert.equal(noOrigin.result.conflicts[0].reason, 'missing_origin');
+
+  const noDigest = reconcileNativeExtensions([{ ...item('native-skill-e'), definition_version: undefined }], [],
+    { ids: [], removeMissing: true, complete: true, origin: originA });
+  assert.deepEqual(noDigest.result.removed, [], 'a missing definition digest is not proof of deletion');
+  assert.equal(noDigest.result.conflicts[0].reason, 'unmanaged_import');
+
+  const noCurrentOrigin = reconcileNativeExtensions([item('native-skill-f')], [],
+    { ids: [], removeMissing: true, complete: true, origin: null });
+  assert.deepEqual(noCurrentOrigin.result.removed, [], 'a scan without an origin cannot prove deletion');
+  assert.equal(noCurrentOrigin.result.conflicts[0].reason, 'source_changed');
 });
 
 

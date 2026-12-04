@@ -313,15 +313,19 @@ export function reconcileNativeExtensions(current, discovered, { ids = [], remov
         if (entry.import_source !== 'native' || found.has(entry.extension_id) || protectedSet.has(entry.extension_id)) continue;
         // A different source, a hand-edited copy, or an old import without a recorded digest
         // is not evidence of deletion; keep it and report why.
-        if (origin && entry.import_origin && entry.import_origin !== origin) {
+        if (!entry.import_origin) {
+          result.conflicts.push({ extension_id: entry.extension_id, reason: 'missing_origin' });
+          continue;
+        }
+        if (!origin || entry.import_origin !== origin) {
           result.conflicts.push({ extension_id: entry.extension_id, reason: 'source_changed' });
           continue;
         }
-        if (!entry.import_version) {
+        if (!entry.import_version || !entry.definition_version) {
           result.conflicts.push({ extension_id: entry.extension_id, reason: 'unmanaged_import' });
           continue;
         }
-        if (entry.definition_version && entry.definition_version !== entry.import_version) {
+        if (entry.definition_version !== entry.import_version) {
           result.conflicts.push({ extension_id: entry.extension_id, reason: 'manually_edited' });
           continue;
         }
