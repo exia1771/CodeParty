@@ -1,0 +1,31 @@
+{
+  "hub": {
+    "base_url": "https://127.0.0.1:7443",
+    "token_env": "HARNESSHUB_TOKEN",
+    "credential_env": "HARNESSHUB_RECEIVER_CREDENTIAL",
+    "suggested_name": "MiniMax Code",
+    "browse_roots": []
+  },
+  "minimax": {
+    "executable": "mcode",
+    "home": "~/.config/harnesshub-minimax-code/minimax-home",
+    "workspace": "~/.local/share/harnesshub-minimax-code/workspace",
+    "region": null,
+    "api_key_env": "MINIMAX_API_KEY",
+    "model": null,
+    "reasoning_effort": null
+  },
+  "state_dir": "~/.local/share/harnesshub-minimax-code/connector-state",
+  "models": [],
+  "prices": [],
+  "poll": {
+    "inbox_ms": 2000,
+    "discovery_ms": 10000,
+    "backoff_ms": [1000, 2000, 5000, 10000, 30000],
+    "permission_timeout_ms": 600000
+  },
+  "experimental": {
+    "note": "MiniMax Code ACP receiver is experimental; verified against @minimax-ai/code@0.8.2 protocol checks. Use a dedicated home and test workspace.",
+    "accepted_at": null
+  }
+}

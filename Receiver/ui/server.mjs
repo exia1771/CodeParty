@@ -315,6 +315,11 @@ async function loadProgramProviders(integrationNames, platform = process.platfor
 const INSTANCE = /^[a-z0-9][a-z0-9-]*$/;
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SETTINGS_SECTION = { 'codex-app-server': 'codex', 'dsh-acp': 'dsh', 'claude-code': 'claude', 'antigravity': 'antigravity' };
+// The runtime-config registration owns the config section. The map above only
+// covers describe output from an older CLI that predates that metadata.
+function settingsSectionOf(name) {
+  return integrationByName(name)?.section ?? SETTINGS_SECTION[name] ?? null;
+}
 const ACTIONS = { start: ['start'], stop: ['stop'], restart: ['restart'], discover: ['discover'], uninstall: ['uninstall'], purge: ['uninstall', '--purge'], logout: ['logout'] };
 const MAX_BODY = 256 * 1024;
 // A device code is valid for 15 minutes; give up on a sign-in a little after that.
@@ -609,8 +614,9 @@ export function envNames(text) {
   return new Set(text.split('\n').map(line => line.match(/^([A-Za-z_][A-Za-z0-9_]*)=./)?.[1]).filter(Boolean));
 }
 
-export function settingsOf(config) {
-  const section = config?.codex ? 'codex' : config?.dsh ? 'dsh' : config?.claude ? 'claude' : config?.antigravity ? 'antigravity' : null;
+export function settingsOf(config, preferredSection = null) {
+  const section = preferredSection && config?.[preferredSection] ? preferredSection
+    : config?.codex ? 'codex' : config?.dsh ? 'dsh' : config?.claude ? 'claude' : config?.antigravity ? 'antigravity' : null;
   if (!section) return null;
   const version = settingsVersion(config, section);
   try { return { section, ...configuredSettings(config, section), version }; }
@@ -843,12 +849,13 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
   const supportsFollow = config && integration.native.includes('follow');
   const follow = supportsFollow ? followOf(config) : null;
   const followingNativeHome = Boolean(follow && ['codex-app-server', 'claude-code'].includes(integration.name));
+  const section = settingsSectionOf(integration.name);
   const names = envNames(secretsText);
   const configFile = path.join(target.configDir, 'config.json');
   const [sharedMcp, login, browseRoots] = await Promise.all([
     config ? readSharedMcpCache(config, { configFile }) : [],
     integration.login.length && !followingNativeHome ? loginStatusOf(target.target, env, serviceRunner) : null,
-    config ? browseRootsOf(config, SETTINGS_SECTION[integration.name], env, { targetKey: target.target, active, mainPid, waitDiagnostics: false }) : null,
+    config ? browseRootsOf(config, section, env, { targetKey: target.target, active, mainPid, waitDiagnostics: false }) : null,
   ]);
   const extensionSecrets = extensionSecretsOf(config, sharedMcp);
   const declaredSecrets = [...new Set([
@@ -856,7 +863,7 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
     ...extensionSecrets,
     ...(config?.hub?.token_env ? [config.hub.token_env] : []),
     ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
-    ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
+    ...(config?.[section]?.api_key_env ? [config[section].api_key_env] : []),
     ...(integration.name === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
   ])];
   const customEnv = await readCustomEnvState(configFile, { declaredSecrets });
@@ -867,7 +874,7 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
   const mode = hasToken ? 'token' : credentialSaved ? 'discovery' : 'none';
   const journal = summarizeJournal(journalText);
   const status = describeStatus({ active, sub, exitStatus, journal, mode, followingNativeHome });
-  const connection = connectionSettings(config, SETTINGS_SECTION[integration.name]);
+  const connection = connectionSettings(config, section);
   const provider = programProviderForIntegration(integration.name);
   const executable = await resolveProgramExecutable(integration.name, config);
   let updates = null;
@@ -958,11 +965,11 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
     customEnv,
     experimental: config?.experimental?.note ? (integration.experimental || config.experimental.note) : null,
     executable,
-    workspace: config?.codex?.workspace ?? config?.dsh?.workspace ?? config?.claude?.workspace ?? config?.antigravity?.workspace ?? null,
+    workspace: config?.[section]?.workspace ?? null,
     hubUrl: typeof config?.hub?.base_url === 'string' ? config.hub.base_url : null,
     connectionVersion: connection?.version ?? null,
     browseRoots,
-    settings: settingsOf(config),
+    settings: settingsOf(config, section),
     // The shared native_follow section (common/native-harness.mjs); detection runs on request only.
     nativeFollow: supportsFollow ? { follow: follow ?? null, invalid: follow === undefined, version: followVersion(config) } : null,
     extensions: extensionsOf(config),
@@ -994,10 +1001,15 @@ export async function collectState(env = process.env, { supervisor = null, run =
     const described = parseDescribe((await serviceRunner(['describe'], '', { env, timeoutMs: 20000 })).output);
     const credentialSaved = described.credentialFile ? await exists(described.credentialFile) : false;
     const effectivePlatform = described.platform ?? platform;
+    // The program registry carries the user-facing name; fall back to the stable
+    // integration id so an adapter without a provider entry still shows up.
+    const catalog = await loadProgramProviders(described.integrations.map(item => item.name), effectivePlatform);
+    const displayNames = new Map(catalog.map(provider => [provider.integration, provider.display_name]));
     const [hub, integrations] = await Promise.all([
       hubStatus(described.hubUrl),
       Promise.all(described.integrations.map(async integration => ({
         name: integration.name,
+        displayName: displayNames.get(integration.name) ?? null,
         description: integration.description,
         secrets: integration.secrets,
         login: integration.login,
@@ -1008,7 +1020,6 @@ export async function collectState(env = process.env, { supervisor = null, run =
       }))),
     ]);
     const updateListing = await updatesFor(env, effectivePlatform).list({ entries: [] }).catch(() => null);
-    const catalog = await loadProgramProviders(described.integrations.map(item => item.name), effectivePlatform);
     const programs = await Promise.all(catalog.map(async provider => ({
       ...provider, managed_installs: await updatesFor(env, effectivePlatform).managedPrograms(provider.integration),
     })));
@@ -1105,7 +1116,7 @@ export function createActions(options = {}) {
     const managed = programProviderForIntegration(name) ? await installedPrograms(updateManager(env, platform).stateDir, name) : [];
     const choices = new Map();
     for (const item of [...managed, ...found]) {
-      if (!choices.has(item.path) && !await programPathMismatch(SETTINGS_SECTION[name], item.path)) choices.set(item.path, item);
+      if (!choices.has(item.path) && !await programPathMismatch(programProviderForIntegration(name)?.harness ?? name, item.path)) choices.set(item.path, item);
     }
     return [...choices.values()];
   }
@@ -1720,7 +1731,7 @@ export function createActions(options = {}) {
       try { config = JSON.parse(configText); } catch { /* invalid */ }
       if (!config) return { ok: false, output: msg('无法读取配置文件。', 'Unable to read config file.') };
       const managed = await managerStatus(matched, described.manager, env);
-      const info = await browseRootsOf(config, SETTINGS_SECTION[integrationName], env, {
+      const info = await browseRootsOf(config, settingsSectionOf(integrationName), env, {
         targetKey: matched.target,
         active: managed.active,
         mainPid: managed.mainPid,
@@ -1737,7 +1748,7 @@ export function createActions(options = {}) {
 
     settings: body => serial(async () => {
       const integration = await installedTarget(body.target);
-      const section = SETTINGS_SECTION[integration.name];
+      const section = settingsSectionOf(integration.name);
       if (!section) throw badRequest(msg('这个接入还不支持模型设置。', 'This integration does not support model settings yet.'));
       const settings = validateSettings(body.settings, section);
       if (body.expectedVersion !== undefined && (typeof body.expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion))) throw badRequest(msg('模型设置版本无效，请重新载入。', 'Invalid model settings version; reload and try again.'));
@@ -1767,7 +1778,7 @@ export function createActions(options = {}) {
       const instance = integration.targets.find(item => item.target === body.target);
       const configFile = path.join(instance.configDir, 'config.json');
       const config = JSON.parse(await readFile(configFile, 'utf8'));
-      const section = SETTINGS_SECTION[integration.name];
+      const section = settingsSectionOf(integration.name);
       const discovered = await discoverNativeExtensions({ config, executable: config.codex?.executable ?? null,
         workspace: config?.[section]?.workspace ?? null });
       return { ok: true, target: body.target, ...discovered };
@@ -1786,7 +1797,7 @@ export function createActions(options = {}) {
       const instance = integration.targets.find(item => item.target === body.target);
       const configFile = path.join(instance.configDir, 'config.json');
       const config = JSON.parse(await readFile(configFile, 'utf8'));
-      const section = SETTINGS_SECTION[integration.name];
+      const section = settingsSectionOf(integration.name);
       const discovered = await discoverNativeExtensions({ config, executable: config.codex?.executable ?? null,
         workspace: config?.[section]?.workspace ?? null });
       const loaded = [];

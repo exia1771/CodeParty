@@ -77,7 +77,7 @@ export function AddReceiver() {
           {integrations.map(item => (
             <label class={`pick-card ${item.name === integration.name ? 'is-active' : ''}`}>
               <input type="radio" name="integration" value={item.name} checked={item.name === integration.name} onChange={() => chooseIntegration(item.name)} />
-              <span class="pick-title"><strong>{item.name}</strong>{item.experimental && <span class="tag tag-warn">{t('实验性', 'Experimental')}</span>}</span>
+              <span class="pick-title"><strong>{item.displayName ?? item.name}</strong>{item.displayName && item.displayName !== item.name && <span class="pick-id">{item.name}</span>}{item.experimental && <span class="tag tag-warn">{t('实验性', 'Experimental')}</span>}</span>
               <span class="pick-desc">{item.description}</span>
               <span class="pick-meta">{item.targets.length ? t(`已装 ${item.targets.length} 个`, `${item.targets.length} installed`) : t('未安装', 'Not installed')}{supportsNativeConfigDirectory(item) ? t('，可跟随本机配置', ', local config supported') : item.login.length ? t('，官方账号登录', ', official account sign-in') : ''}</span>
             </label>
@@ -117,7 +117,7 @@ export function AddReceiver() {
           {integration.login.length > 0 && <p class="field-hint"><Icon name="user" size={14} />
             {supportsNativeConfigDirectory(integration)
               ? t('装好后在「凭据与代理」查看本机配置目录或登录此实例。', 'After install, choose a local config directory or sign in under Credentials & Proxy.')
-              : t(`装好后在“凭据与代理”里用 ${integration.name} 自己的官方账号登录。`, `After install, sign in with ${integration.name}'s official account under Credentials & Proxy.`)}
+              : t(`装好后在“凭据与代理”里用 ${integration.displayName ?? integration.name} 自己的官方账号登录。`, `After install, sign in with ${integration.displayName ?? integration.name}'s official account under Credentials & Proxy.`)}
           </p>}
           {claudeCapability && !claudeCapability.available && (
             <Notice tone="warn" title={t('Claude Code 可选依赖未就绪', 'Claude Code Optional Dependency Missing')}>

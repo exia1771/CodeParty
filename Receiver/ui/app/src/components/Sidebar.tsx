@@ -51,7 +51,7 @@ export function Sidebar() {
             const active = !globalPage.value && selected.value === target.target;
             return (
               <>
-                {showKind && <li class="roster-kind" role="presentation">{integration.name}</li>}
+                {showKind && <li class="roster-kind" role="presentation">{integration.displayName ?? integration.name}</li>}
                 <li role="option" aria-selected={active} key={target.target}>
                   <button type="button" class={`roster-item ${active ? 'is-active' : ''}`}
                     onClick={() => select(target.target)} title={target.status.text}>

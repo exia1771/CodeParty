@@ -206,6 +206,7 @@ jobs:
           npm --prefix claude-code test
           npm --prefix antigravity test
           (cd dsh-acp && node --test test/*.test.mjs)
+          (cd minimax-code && node --test test/*.test.mjs)
           node --test scripts/test/*.test.mjs
 
   receiver-windows:
@@ -294,3 +295,4 @@ jobs:
           npm.cmd --prefix antigravity test
           if ($LASTEXITCODE -ne 0) { throw "antigravity tests failed with exit code $LASTEXITCODE" }
           Invoke-NodeTestSuite -Name 'dsh-acp' -Directory 'dsh-acp' -RelativePatterns @('test/*.test.mjs') -Serial
+          Invoke-NodeTestSuite -Name 'minimax-code' -Directory 'minimax-code' -RelativePatterns @('test/*.test.mjs') -Serial

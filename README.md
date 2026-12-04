@@ -46,6 +46,9 @@
 | <img src="docs/images/icon-codex.svg" alt="" width="20" /> **Codex** | [openai/codex](https://github.com/openai/codex) | [`Receiver/codex-app-server/`](Receiver/codex-app-server/README.md) | Windows、Linux / WSL2 | `device` / `browser` / `api_key` 或跟随本机配置 |
 | <img src="docs/images/icon-antigravity.svg" alt="" width="20" /> **Antigravity** | [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli) | [`Receiver/antigravity/`](Receiver/antigravity/README.md) | Windows、Linux / WSL2 | `google` / `api_key` |
 | <img src="docs/images/icon-deepseek.svg" alt="" width="20" /> **DeepSeek Harness** | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | [`Receiver/dsh-acp/`](Receiver/dsh-acp/README.md) | Windows、Linux / WSL2 | `DEEPSEEK_API_KEY` 或跟随本机配置 |
+| <img src="docs/images/icon-minimax.svg" alt="" width="20" /> **MiniMax Code** | [MiniMax-AI/minimax-code](https://github.com/MiniMax-AI/minimax-code) | [`Receiver/minimax-code/`](Receiver/minimax-code/README.md) | Windows（实验性接线，未实机验证）、Linux / WSL2（协议探测） | `cn` / `global` 账号或 `api_key`（已实现，未实机验证） |
+
+> MiniMax Code 的 Windows 平台已加入兼容 fixture，但尚未在真实 Windows 主机验证；Linux / WSL2 仅验证协议握手、`session/new` / `close`、MCP 校验、模型目录读取与假 peer 测试，真实账号 LLM 回合、`resume` / `cancel`、权限卡、图片和 OAuth 仍待验证。
 
 > [!WARNING]
 > **上游条款与账号风险**：Receiver 通过各 Coding Harness 的本机 CLI、SDK 或实验性接口驱动当前用户自己安装的程序与账号。请遵守各上游服务商条款并自行评估账号使用风险（开发过程中未遇到封号不代表未来不会发生）。本仓库自有源码采用 [MIT 许可](LICENSE)；第三方服务、外部 CLI 及依赖的条款不受 MIT 覆盖，也不随本仓库分发。

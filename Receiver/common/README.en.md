@@ -2,7 +2,7 @@
 
 [简体中文](README.md) ｜ **English** ｜ Back to Receiver Overview: [../README.en.md](../README.en.md) ｜ Root: [../../README.en.md](../../README.en.md)
 
-All four receiver adapters (Codex app-server, Claude Code, Antigravity, and DeepSeek Harness ACP) share the Hub orchestration core in [`connector.mjs`](connector.mjs) (`createConnector` / `Connector`). Run all commands below from the **`Receiver/` directory** (`cd Receiver` from the repository root first).
+All five receiver adapters (Codex app-server, Claude Code, Antigravity, DeepSeek Harness ACP, and MiniMax Code ACP) share the Hub orchestration core in [`connector.mjs`](connector.mjs) (`createConnector` / `Connector`). Run all commands below from the **`Receiver/` directory** (`cd Receiver` from the repository root first).
 
 The shared layer owns:
 

@@ -7,26 +7,29 @@
 Once installed, `codeparty-receiver` runs from any directory. Only packaging, source development, and legacy service script commands below require the **`Receiver/` directory**.
 
 > [!WARNING]
-> **Experimental Interfaces & Account Risk**: All four adapters (`codex-app-server`, `claude-code`, `antigravity`, `dsh-acp`) are marked `INTEGRATION_EXPERIMENTAL` in their `service.conf` and require explicit confirmation during installation (`--accept-experimental` or the web UI checkbox). Runtime capabilities depend on the harness version installed on your machine. Please comply with upstream terms of service and evaluate account usage risks yourself.
+> **Experimental Interfaces & Account Risk**: All five adapters (`codex-app-server`, `claude-code`, `antigravity`, `dsh-acp`, `minimax-code`) are marked `INTEGRATION_EXPERIMENTAL` in their `service.conf` and require explicit confirmation during installation (`--accept-experimental` or the web UI checkbox). Runtime capabilities depend on the harness version installed on your machine. Please comply with upstream terms of service and evaluate account usage risks yourself.
 
 ## Requirements & Platform Support
 
 - **Node.js**: [Node.js 24 LTS or later](https://nodejs.org/en/download) and `npm` (use `npm.cmd` in Windows PowerShell to avoid `npm.ps1` execution policy blocks).
 - **UI & CLI Language**: Full **English** and **简体中文** support across the web management console and CLI. The web console (**Code Party · Receiver Station**) follows your browser's preferred language by default (`zh*` locales display Simplified Chinese; all other locales display English) and lets you switch and persist your choice anytime in `localStorage['receiver-ui-lang']` via the **Language** selector at the bottom-left of the sidebar (`Follow system` / `简体中文` / `English`) or the Command Palette (`Ctrl+K` → **Switch Language**); appending `?lang=en` or `?lang=zh-CN` previews a language without overwriting your saved preference. All CLI entry points (`scripts/service.sh`, `scripts/windows-service.mjs`, `ui/server.mjs`, `scripts/harness-updates-cli.mjs`) accept `--lang auto|zh-CN|en` and `HARNESSHUB_LANG`. Otherwise, they check `LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, and `LANG` in order; Node.js entry points then consult `Intl`, while the Bash script defaults to English when no locale is set.
 - **Platform & Adapter Matrix**:
-  - **Native Windows**: Supports **Codex**, **Antigravity**, and **DeepSeek Harness** (**Claude Code is not supported on native Windows**). Use **Program Updates** with the official Windows sources, or select an existing local CLI when adding the receiver.
-  - **Linux / WSL2**: Supports all 4 adapters and can download/install CLIs directly from the web console's **Program Updates** dialog. The npm foreground supervisor does not require systemd.
+  - **Native Windows**: Supports **Codex**, **Antigravity**, and **DeepSeek Harness**; **MiniMax Code** is wired experimentally with compatibility fixtures added but no real Windows-host run (**Claude Code is not supported on native Windows**). Use **Program Updates** with the official Windows sources, or select an existing local CLI when adding the receiver.
+  - **Linux / WSL2**: All five adapters are wired, and CLIs can be downloaded/installed from the web console's **Program Updates** dialog; **MiniMax Code has only completed a protocol probe, and a live account turn is still pending**. The npm foreground supervisor does not require systemd.
 
-| Adapter Directory | Upstream Harness | Native Windows | Linux / WSL2 | Sign-In / Credentials | Follow Local Config |
+| Adapter Directory | Upstream Harness | Native Windows (verification) | Linux / WSL2 (verification) | Sign-In / Credentials | Follow Local Config |
 | --- | --- | --- | --- | --- | --- |
 | [`codex-app-server/`](codex-app-server/README.en.md) | OpenAI Codex (`codex app-server`) | Supported | Supported (can also drive Windows desktop `codex.exe` across WSL) | `device` / `browser` / `api_key` | Supported (`follow`) |
 | [`claude-code/`](claude-code/README.en.md) | Claude Code (`@anthropic-ai/claude-agent-sdk`) | **Not supported** | Supported (restore the SDK explicitly or install it globally into the same prefix) | `claudeai` / `console` / `api_key` | Supported (`follow`) |
 | [`antigravity/`](antigravity/README.en.md) | Google Antigravity (`agy acp --stdio`) | Supported | Supported | `google` / `api_key` | Native model list only (`models`) |
 | [`dsh-acp/`](dsh-acp/README.en.md) | DeepSeek Harness (`dsh` ACP) | Supported | Supported | `DEEPSEEK_API_KEY` | Supported (`follow`) |
+| [`minimax-code/`](minimax-code/README.en.md) | MiniMax Code (`mcode acp`) | Fixtures added, no real-host run | Protocol probe; live account turn pending | `cn` / `global` / `api_key` implemented; not verified with a live account | Native model list only (`models`) |
+
+Install MiniMax Code with the official installer (`~/.minimax-code`, or a directory set by `MCODE_INSTALL_DIR`) or the `@minimax-ai/code` npm package. The receiver gives every instance its own `MINIMAX_DATA_DIR` and isolates `HOME` / `APPDATA` and similar user directories, so it never reads or writes the user's default `~/.minimax`; API keys are injected through the instance environment only and are never written to `config.yaml` or logs. The data directory must sit on a filesystem that supports hard links (under WSL, use a directory on the Linux root filesystem). The official ACP interface remains experimental: against `@minimax-ai/code@0.8.2`, only the non-LLM protocol handshake, `session/new` / `close`, MCP configuration checks, `native-cli models` catalog and thinking-effort reads, and fake-peer tests are verified. Windows compatibility fixtures are present but a real Windows host is unverified. A live-account LLM reply, `session/resume` second-turn recovery, `session/cancel` live interruption, permission-card interaction on a real host, multimodal images, OAuth sign-in, and a real Windows host remain unverified. Sign-in and model capabilities follow the adapter README's measured record; upstream claims are not treated as verified adapter support.
 
 ## npm Package & Foreground Supervisor
 
-New installations use the standalone `@codeparty/receiver` npm package. It includes the common layer, four adapters, runtime resources, and a prebuilt web console. No checkout, Vite build, or system service is needed after installation. Install published versions directly from the npm registry; for unpublished versions use a locally built or existing tarball.
+New installations use the standalone `@codeparty/receiver` npm package. It includes the common layer, five adapters, runtime resources, and a prebuilt web console. No checkout, Vite build, or system service is needed after installation. Install published versions directly from the npm registry; for unpublished versions use a locally built or existing tarball.
 
 ```bash
 npm install -g @codeparty/receiver
@@ -114,6 +117,7 @@ The following names apply only to instances installed by legacy system service s
 | `codex-app-server` | `harnesshub-codex-app-server` | `harnesshub-codex-app-server.service` |
 | `claude-code` | **Linux / WSL2 only** | `harnesshub-claude-code.service` |
 | `antigravity` | `harnesshub-antigravity` | `harnesshub-antigravity.service` |
+| `minimax-code` | `harnesshub-minimax-code` | `harnesshub-minimax-code.service` |
 | Management console (one per machine) | current-user background process + sign-in entry, not an SCM service | `harnesshub-receiver-console.service` (`User=<install user>`) |
 
 - **Linux / WSL2 Service Management & In-Browser sudo Prompt**: Unit files live under `/etc/systemd/system/`. When installing, restarting, or removing a service from the web console, a **Linux Administrator Authorization** modal prompts for your Linux user password and passes it once to `sudo` over localhost (never persisted to config or logs). Under WSL2, boot autostart triggers when the WSL distribution starts.

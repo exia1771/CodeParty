@@ -1350,7 +1350,7 @@ use_instance_env() {
   local key value name
   # Ambient host keys must never leak into a status check, login, or adapter probe; custom env
   # then supplies the receiver-wide/instance values, and legacy secrets.env is a fallback.
-  for name in $INTEGRATION_SECRETS GEMINI_API_KEY GOOGLE_API_KEY; do unset "$name"; done
+  for name in $INTEGRATION_SECRETS GEMINI_API_KEY GOOGLE_API_KEY MINIMAX_API_KEY; do unset "$name"; done
   use_custom_env
   use_proxy_env
   [ -f "$SECRETS_FILE" ] || return 0

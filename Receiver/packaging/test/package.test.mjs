@@ -112,9 +112,10 @@ test('tarball keeps the runtime layout and drops non-runtime content', () => {
     'codex-app-server/service.conf', 'codex-app-server/src/connector-cli.mjs',
     'dsh-acp/service.conf', 'dsh-acp/src/connector-cli.mjs',
     'claude-code/service.conf', 'claude-code/src/connector-cli.mjs',
+    'minimax-code/service.conf', 'minimax-code/src/connector-cli.mjs', 'minimax-code/program-management.mjs',
     'claude-code/dependency-status.mjs',
     'claude-code/package-lock.json', 'common/browser-preview/package-lock.json',
-    'ui/server.mjs', 'ui/dist/index.html',
+    'ui/server.mjs', 'ui/dist/index.html', 'scripts/minimax-login-session.mjs',
   ]) assert.ok(entries.has(required), `missing ${required}`);
 
   for (const entry of entries) {
@@ -159,6 +160,8 @@ test('the positive allowlist rejects local secrets and extra files by constructi
     'skills/web-artifacts/SKILL.md',
     'skills/other/SKILL.md',
     'claude-code/src/harness.mjs',
+    'minimax-code/src/harness.mjs',
+    'minimax-code/config.json',
     'claude-code/config.json',
     'claude-code/test/fixture.mjs',
     'ui/app/src/App.tsx',
@@ -168,6 +171,7 @@ test('the positive allowlist rejects local secrets and extra files by constructi
     'README.md',
     'claude-code/src/harness.mjs',
     'common/connector.mjs',
+    'minimax-code/src/harness.mjs',
     'scripts/service.sh',
     'skills/web-artifacts/SKILL.md',
     'ui/server.mjs',

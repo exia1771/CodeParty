@@ -1,0 +1,427 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { RouteInsights } from '../../codex-app-server/src/insights.mjs';
+import { normalizeNativeModels } from '../../common/native-harness.mjs';
+import { MINIMAX_HARNESS } from '../src/harness.mjs';
+import { listMinimaxModels } from '../src/native/catalog.mjs';
+import { isChannelToolCall, isSafeWorkspaceEdit, NativeRuntime } from '../src/native/runtime.mjs';
+import { defaultMcodeCapabilities, FakeMinimaxPeer } from './fake-peer.mjs';
+
+const PERM_OPTIONS = [
+  { kind: 'allow_once', optionId: 'opt-allow-once', name: 'Allow once' },
+  { kind: 'allow_always', optionId: 'opt-allow-always', name: 'Allow always' },
+  { kind: 'reject_once', optionId: 'opt-reject-once', name: 'Reject once' },
+];
+
+test('runtime validates initialize protocolVersion and HTTP MCP support', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-init-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const badVer = new FakeMinimaxPeer({ protocolVersion: 99 });
+  await assert.rejects(
+    new NativeRuntime({ home: path.join(dir, 'h1'), workspace: dir, peer: badVer }).start(),
+    err => err.code === 'PROTOCOL_MISMATCH',
+  );
+
+  const noHttp = new FakeMinimaxPeer({ capabilities: { ...defaultMcodeCapabilities(), mcpCapabilities: { sse: true } } });
+  await assert.rejects(
+    new NativeRuntime({ home: path.join(dir, 'h2'), workspace: dir, peer: noHttp }).start(),
+    err => err.code === 'MCP_HTTP_UNSUPPORTED',
+  );
+});
+
+test('runtime maps -32000 session/new failure to AUTH_REQUIRED and pins native permissionMode to default', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-pin-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const unauthPeer = new FakeMinimaxPeer({
+    onNew: async () => { throw Object.assign(new Error('Auth needed'), { rpcCode: -32000 }); },
+  });
+  await assert.rejects(
+    new NativeRuntime({ home: path.join(dir, 'h1'), workspace: dir, peer: unauthPeer }).start(),
+    err => err.code === 'AUTH_REQUIRED',
+  );
+
+  // Even if mcode starts in bypassPermissions or auto, Receiver MUST pin process mode back to default.
+  const bypassPeer = new FakeMinimaxPeer({ initialMode: 'bypassPermissions' });
+  const runtime = new NativeRuntime({ home: path.join(dir, 'h2'), workspace: dir, peer: bypassPeer });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  assert.equal(bypassPeer.processMode, 'default');
+  assert.equal(runtime.sessionPermissionModes, false);
+  assert.ok(bypassPeer.requests.some(r => r.method === 'session/close'));
+});
+
+test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, and supports resume/fallback/branch isolation', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-mcp-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const peer = new FakeMinimaxPeer();
+  const stateDir = path.join(dir, 'state');
+  const runtime = new NativeRuntime({
+    home: path.join(dir, 'home'),
+    workspace: dir,
+    stateDir,
+    hubUrl: 'https://127.0.0.1:7443',
+    token: 'hub-secret-token',
+    peer,
+  });
+  t.after(() => runtime.stop());
+  await runtime.start();
+
+  const attachmentA = {
+    projectId: '11111111-1111-4111-8111-111111111111',
+    membershipId: '22222222-2222-4222-8222-222222222222',
+    installationId: '33333333-3333-4333-8333-333333333333',
+    hubInstanceId: '44444444-4444-4444-8444-444444444444',
+    connectorId: '55555555-5555-4555-8555-555555555555',
+    kind: 'minimax-code',
+    generation: 1,
+    branchId: '66666666-6666-4666-8666-666666666666',
+  };
+  const attachmentB = { ...attachmentA, branchId: '77777777-7777-4777-8777-777777777777', generation: 2 };
+  const s1 = await runtime.open({ cwd: path.join(dir, 'ws-a'), attachment: attachmentA, route: attachmentA });
+  const openReqA = peer.requests.findLast(r => r.method === 'session/new');
+  const httpServer = openReqA.params.mcpServers.find(s => s.type === 'http');
+  const stdioServerA = openReqA.params.mcpServers.find(s => !s.type);
+
+  assert.equal(httpServer.name, 'harnesshub');
+  assert.equal(httpServer.url, 'https://127.0.0.1:7443/mcp');
+  assert.deepEqual(httpServer.headers, [{ name: 'Authorization', value: 'Bearer hub-secret-token' }]);
+
+  assert.equal(stdioServerA.name, 'harnesshub_local');
+  assert.equal(stdioServerA.command, process.execPath);
+  assert.deepEqual(stdioServerA.env, []);
+  const cfgIdxA = stdioServerA.args.indexOf('--config');
+  assert.ok(cfgIdxA !== -1);
+  const bindingContentA = JSON.parse(await readFile(stdioServerA.args[cfgIdxA + 1], 'utf8'));
+  assert.equal(bindingContentA.HARNESSHUB_LOCAL_TOKEN, 'hub-secret-token');
+  assert.ok(bindingContentA.HARNESSHUB_LOCAL_CONTEXT.includes(attachmentA.branchId));
+
+  // Concurrent Branch B gets its own native session, cwd, and isolated attachment binding file.
+  const sBranchB = await runtime.open({ cwd: path.join(dir, 'ws-b'), attachment: attachmentB, route: attachmentB });
+  assert.notEqual(sBranchB, s1);
+  const openReqB = peer.requests.findLast(r => r.method === 'session/new');
+  const stdioServerB = openReqB.params.mcpServers.find(s => !s.type);
+  const bindingFileB = stdioServerB.args[stdioServerB.args.indexOf('--config') + 1];
+  assert.notEqual(bindingFileB, stdioServerA.args[cfgIdxA + 1]);
+  const bindingContentB = JSON.parse(await readFile(bindingFileB, 'utf8'));
+  assert.ok(bindingContentB.HARNESSHUB_LOCAL_CONTEXT.includes(attachmentB.branchId));
+
+  // Resume works and missing savedThreadId falls back cleanly.
+  const sResumed = await runtime.open({ savedThreadId: s1, cwd: path.join(dir, 'ws-a'), attachment: attachmentA, route: attachmentA });
+  assert.equal(sResumed, s1);
+  assert.equal(runtime.wasResumed(sResumed), true);
+
+  const sFallback = await runtime.open({ savedThreadId: 'missing-session-id', cwd: dir });
+  assert.notEqual(sFallback, 'missing-session-id');
+  assert.equal(runtime.wasResumed(sFallback), false);
+  assert.ok(runtime.resumeErrorFor(sFallback));
+
+  await runtime.close(s1);
+  assert.equal(peer.sessions.has(s1), false);
+  assert.equal(peer.sessions.has(sBranchB), true);
+});
+
+test('model catalog normalizes custom providers and applies model/thinkingEffort via session/set_config_option', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-models-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const peer = new FakeMinimaxPeer();
+
+  const { models } = normalizeNativeModels(await listMinimaxModels({ home: path.join(dir, 'home'), workspace: dir }, { runtimeOptions: { peer } }));
+  assert.ok(models.some(m => m.model_id === 'MiniMax-M2.7' && m.provider === 'minimax'));
+  assert.ok(models.some(m => m.model_id === 'custom/MiniMax-M2.7' && m.provider === 'custom'));
+  assert.deepEqual(MINIMAX_HARNESS.expandModel({ model_id: 'm:custom:MiniMax-M2.7:u' }), { provider: 'custom', model_id: 'MiniMax-M2.7' });
+  assert.deepEqual(MINIMAX_HARNESS.expandModel({ model_id: 'custom/MiniMax-M2.7' }), { model_id: 'MiniMax-M2.7', provider: 'custom' });
+
+  const peer2 = new FakeMinimaxPeer();
+  const runtime = new NativeRuntime({ home: path.join(dir, 'h2'), workspace: dir, peer: peer2 });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  const s1 = await runtime.open({
+    cwd: dir,
+    settings: { model: 'custom/MiniMax-M2.7', reasoning_effort: 'xhigh' },
+  });
+  assert.deepEqual(runtime.getMetadata(s1), { model: 'custom/MiniMax-M2.7', modelProvider: 'custom', reasoningEffort: 'xhigh' });
+
+  await assert.rejects(
+    runtime.reconfigure(s1, { model: 'MiniMax-M2.7', reasoning_effort: 'bogus_effort' }),
+    err => err.code === 'ACP_REQUEST_FAILED' && err.nativeStage === 'model_apply',
+  );
+});
+
+test('permissions fail honestly for unconfirmed native modes, fence stale cards, and only auto-allow channel MCP inside active turns', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-perm-'));
+  const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'mcode-out-'));
+  t.after(() => Promise.all([rm(dir, { recursive: true, force: true }), rm(outsideDir, { recursive: true, force: true })]));
+
+  const ws = path.join(dir, 'ws');
+  await mkdir(path.join(ws, 'src'), { recursive: true });
+  await mkdir(path.join(ws, '.git'), { recursive: true });
+  await writeFile(path.join(outsideDir, 'secret.txt'), 'nope');
+  // Directory junction works on Windows even without Developer Mode; file symlinks remain best-effort on win32.
+  await symlink(outsideDir, path.join(ws, 'src', 'escape-dir'), process.platform === 'win32' ? 'junction' : 'dir');
+  let hasFileSymlink = false;
+  try {
+    await symlink(path.join(outsideDir, 'secret.txt'), path.join(ws, 'src', 'escape-link.txt'));
+    hasFileSymlink = true;
+  } catch (error) {
+    if (process.platform !== 'win32' || (error?.code !== 'EPERM' && error?.code !== 'EACCES')) throw error;
+  }
+
+  const cards = [];
+  let heldApprovalReq = null;
+  const peer = new FakeMinimaxPeer({
+    onPrompt: async (p, { sessionId }) => {
+      if (p.scenario === 'channel-and-cards') {
+        const resMcp = await p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't1', kind: 'other', title: 'mcp__harnesshub_local__attachments_send' },
+          options: PERM_OPTIONS,
+        });
+        assert.deepEqual(resMcp, { outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
+
+        // Without native session sandbox confirmation, even in-cwd edits trigger explicit approval card!
+        const resEdit = await p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't2', kind: 'edit', rawInput: { file_path: path.join(ws, 'src/app.js') } },
+          options: PERM_OPTIONS,
+        });
+        assert.deepEqual(resEdit, { outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
+
+        const resCmdAccept = await p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't3', kind: 'execute', title: 'Run npm test', rawInput: { command: 'npm test tok-secret-value' } },
+          options: PERM_OPTIONS,
+        });
+        assert.deepEqual(resCmdAccept, { outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
+
+        const resReject = await p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't4', kind: 'execute', _meta: { toolName: 'deny_me' }, rawInput: { command: 'rm -rf /' } },
+          options: PERM_OPTIONS,
+        });
+        assert.deepEqual(resReject, { outcome: { outcome: 'selected', optionId: 'opt-reject-once' } });
+
+        const resNoOnce = await p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't5', kind: 'other', title: 'mcp__harnesshub__messages_send' },
+          options: [{ kind: 'allow_always', optionId: 'opt-allow-always' }],
+        });
+        assert.deepEqual(resNoOnce, { outcome: { outcome: 'cancelled' } });
+        return { stopReason: 'end_turn' };
+      }
+
+      if (p.scenario === 'stale-cancel') {
+        return p.requestPermission({
+          sessionId,
+          toolCall: { toolCallId: 't-stale', kind: 'execute', rawInput: { command: 'echo stale' } },
+          options: PERM_OPTIONS,
+        }).then(outcome => ({ stopReason: 'cancelled', permOutcome: outcome }));
+      }
+      return { stopReason: 'end_turn' };
+    },
+  });
+
+  const stateDir = path.join(dir, 'state');
+  const runtime = new NativeRuntime({
+    home: path.join(dir, 'home'),
+    workspace: ws,
+    stateDir,
+    hubUrl: 'https://127.0.0.1:7443',
+    token: 'tok-secret-value',
+    peer,
+  });
+  t.after(() => runtime.stop());
+  await runtime.start();
+
+  // Explicit permissionMode MUST fail with WORKSPACE_UNSUPPORTED rather than faking sandbox enforcement.
+  await assert.rejects(
+    runtime.open({ cwd: ws, permissionMode: 'workspace_write' }),
+    err => err.code === 'WORKSPACE_UNSUPPORTED',
+  );
+  await assert.rejects(
+    runtime.open({ cwd: ws, permissionMode: 'full_access' }),
+    err => err.code === 'WORKSPACE_UNSUPPORTED',
+  );
+
+  const s1 = await runtime.open({
+    cwd: ws,
+    attachment: { projectId: '11111111-1111-4111-8111-111111111111', membershipId: '22222222-2222-4222-8222-222222222222' },
+  });
+  assert.equal(peer.processMode, 'default');
+  await assert.rejects(runtime.setPermissionMode(s1, 'full_access'), err => err.code === 'WORKSPACE_UNSUPPORTED');
+  assert.equal(peer.processMode, 'default');
+
+  // Verify safe path validator boundaries independently.
+  assert.equal(isChannelToolCall({ title: 'mcp__harnesshub__messages_send' }, new Set(['harnesshub', 'harnesshub_local'])), true);
+  assert.equal(isChannelToolCall({ title: 'mcp__foreign__shell' }, new Set(['harnesshub', 'harnesshub_local'])), false);
+  assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, 'src/app.js') } }, ws), true);
+  assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(outsideDir, 'pwn.js') } }, ws), false);
+  assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, '.git/config') } }, ws), false);
+  assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, '.env') } }, ws), false);
+  assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, 'src/escape-dir/secret.txt') } }, ws), false);
+  if (hasFileSymlink) {
+    assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: { file_path: path.join(ws, 'src/escape-link.txt') } }, ws), false);
+  }
+  assert.equal(isSafeWorkspaceEdit({ kind: 'edit', rawInput: {} }, ws), false);
+
+  // Outside an active turn, even channel MCP permission requests are denied conservatively.
+  const outsideTurnRes = await peer.requestPermission({
+    sessionId: s1,
+    toolCall: { toolCallId: 't-outside', kind: 'other', title: 'mcp__harnesshub__messages_send' },
+    options: PERM_OPTIONS,
+  });
+  assert.deepEqual(outsideTurnRes, { outcome: { outcome: 'selected', optionId: 'opt-reject-once' } });
+
+  runtime.on('approval', req => {
+    cards.push(req);
+    if (req.toolCallId === 't-stale') {
+      heldApprovalReq = req;
+      return;
+    }
+    if (req.toolName.includes('deny')) req.respond('decline');
+    else req.respond('accept');
+  });
+
+  peer.scenario = 'channel-and-cards';
+  await runtime.prompt(s1, 'run checks');
+  assert.equal(cards.length, 3);
+  assert.deepEqual(cards[1].decisions, ['accept', 'decline']);
+  assert.equal(cards[1].command.includes('tok-secret-value'), false);
+  assert.equal(cards[1].review.summary.includes('tok-secret-value'), false);
+
+  // Cancel while an approval card is pending -> stale delayed accept MUST be rejected and return false!
+  peer.scenario = 'stale-cancel';
+  const staleTurn = runtime.prompt(s1, 'wait on card');
+  while (!heldApprovalReq) await new Promise(r => setTimeout(r, 10));
+  assert.equal(heldApprovalReq.isCurrent(), true);
+  await runtime.cancel(s1);
+  await staleTurn;
+  assert.equal(heldApprovalReq.isCurrent(), false);
+  assert.equal(heldApprovalReq.respond('accept'), false);
+});
+
+test('prompt normalizes disjoint usage for RouteInsights, projects todowrite + thoughts + diffs, redacts secrets, and cancels cleanly', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-prompt-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const peer = new FakeMinimaxPeer({
+    onPrompt: async (p, { sessionId }, cancelPromise) => {
+      if (p.nextMode === 'hang') return cancelPromise;
+      p.sendUpdate(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'think with sk-top-secret-999' } });
+      p.sendUpdate(sessionId, {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'todo-1',
+        _meta: { toolName: 'todowrite' },
+        kind: 'other',
+        status: 'completed',
+        rawInput: { todos: [{ id: '1', content: 'Run tests', status: 'in_progress' }] },
+      });
+      p.sendUpdate(sessionId, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'edit-1',
+        kind: 'edit',
+        status: 'completed',
+        title: 'Update file',
+        content: [{ type: 'diff', path: path.join(dir, 'a.js'), oldText: 'a\n', newText: 'a\nb\n' }],
+      });
+      p.sendUpdate(sessionId, { sessionUpdate: 'usage_update', used: 2400, size: 200000 });
+      p.sendUpdate(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done key=sk-top-secret-999' } });
+      return {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 200, cachedReadTokens: 700, cachedWriteTokens: 100, outputTokens: 150, thoughtTokens: 30, totalTokens: 1150 },
+        _meta: { 'minimax-code/turn': { model: 'MiniMax-M2.7-highspeed', durationMs: 420 } },
+      };
+    },
+  });
+
+  const runtime = new NativeRuntime({
+    home: path.join(dir, 'home'),
+    workspace: dir,
+    secretValues: ['sk-top-secret-999'],
+    peer,
+  });
+  t.after(() => runtime.stop());
+  runtime.configureLiveActivity({ enabled: true, showThoughts: true });
+
+  const insights = new RouteInsights({ source: 'minimax-code', freshSession: true });
+  const workEvents = [];
+  const rerouted = [];
+  runtime.on('usage', evt => insights.setUsage(evt));
+  runtime.on('native-turn-started', evt => insights.beginNativeTurn(evt));
+  runtime.on('native-turn-completed', evt => insights.finishNativeTurn(evt));
+  runtime.on('model-rerouted', evt => { rerouted.push(evt); insights.setRoutedModel(evt); });
+  runtime.on('work', evt => workEvents.push(evt));
+
+  await runtime.start();
+  const s1 = await runtime.open({ cwd: dir });
+  insights.setMetadata(runtime.getMetadata(s1));
+  insights.startTurn();
+
+  const res = await runtime.prompt(s1, 'hello');
+  insights.endTurn();
+
+  assert.equal(res.status, 'completed');
+  assert.equal(res.text.includes('sk-top-secret-999'), false);
+  assert.equal(JSON.stringify(workEvents).includes('sk-top-secret-999'), false);
+  assert.ok(workEvents.some(e => e.type === 'plan' && e.plan.items[0].label === 'Run tests'));
+  assert.ok(workEvents.some(e => e.type === 'item' && e.item.changes?.[0]?.lines?.added === 1));
+  assert.equal(rerouted[0].model, 'MiniMax-M2.7-highspeed');
+
+  const block = insights.block({ sessionUsage: true, costEstimates: true });
+  assert.equal(block.context.used_tokens.value, 2400);
+  assert.equal(block.context.window_tokens.value, 200000);
+  assert.equal(block.session_usage.input_tokens.value, 1000);
+  assert.equal(block.session_usage.cached_input_tokens.value, 700);
+  assert.equal(block.session_usage.cache_write_input_tokens.value, 100);
+  assert.equal(block.session_usage.output_tokens.value, 150);
+  assert.equal(block.session_usage.reasoning_output_tokens.value, 30);
+
+  // Subsequent context-only usage_update must not wipe previous cumulative usage totals.
+  peer.sendUpdate(s1, { sessionUpdate: 'usage_update', used: 2600, size: 200000 });
+  const later = insights.block({ sessionUsage: true, costEstimates: true });
+  assert.equal(later.context.used_tokens.value, 2600);
+  assert.equal(later.session_usage.input_tokens.value, 1000);
+
+  // Cancel test.
+  peer.nextMode = 'hang';
+  insights.startTurn();
+  const pendingPrompt = runtime.prompt(s1, 'wait');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const cancelledState = await runtime.cancel(s1);
+  assert.equal(cancelledState, 'interrupted');
+  const hangRes = await pendingPrompt;
+  assert.equal(hangRes.status, 'interrupted');
+});
+
+test('runtime rejects missing or unconfirmed native default permission mode without silently proceeding', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-defmode-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const noDefaultPeer = new FakeMinimaxPeer({
+    onNew: async p => ({
+      sessionId: `no-def-${++p.seq}`,
+      configOptions: p.configOptionsFactory(),
+      modes: { currentModeId: 'auto', availableModes: [{ id: 'auto', name: 'Auto' }] },
+    }),
+  });
+  const rtNoDefault = new NativeRuntime({ home: path.join(dir, 'h1'), workspace: dir, peer: noDefaultPeer });
+  t.after(() => rtNoDefault.stop());
+  await assert.rejects(() => rtNoDefault.start(), err => err.code === 'ACP_UNSUPPORTED');
+
+  // If `session/set_mode` reports deferred (`next_prompt`) instead of settled `default`, fail loudly.
+  const deferredPeer = new FakeMinimaxPeer({ initialMode: 'auto' });
+  const origReq = deferredPeer.request.bind(deferredPeer);
+  deferredPeer.request = async (method, params) => {
+    if (method === 'session/set_mode') {
+      return { _meta: { 'minimax-code/transition': 'next_prompt' } };
+    }
+    return origReq(method, params);
+  };
+  const rtDeferred = new NativeRuntime({ home: path.join(dir, 'h2'), workspace: dir, peer: deferredPeer });
+  t.after(() => rtDeferred.stop());
+  await assert.rejects(() => rtDeferred.start(), err => err.code === 'WORKSPACE_UNSUPPORTED');
+});

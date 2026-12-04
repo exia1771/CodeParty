@@ -44,7 +44,7 @@ node ui/app/scripts/mock-server.mjs --lang en                          # 指定�
 | `src/lib/draft.ts` | 草稿与配置版本（CAS）对账纯函数：未修改时自动跟随外部刷新，有本地修改且外部版本变化时提示冲突。 |
 | `src/lib/settings.ts` / `extensions.ts` | 模型目录、费用单价、扩展定义与共享 MCP 本机绑定的表单 ↔ JSON 转换与前端校验。 |
 | `src/lib/logs.ts` | 解析 `journalctl -o short-iso` 与接收端结构化 JSON 日志行。 |
-| `src/tabs/` | 五个实例主工作区页签：概览、模型与费用、MCP 与 Skill、凭据与代理、日志。 |
+| `src/tabs/` | 五个实例主工作区页签：概览、模型与费用、MCP 与 Skill、凭据与代理、日志。「MCP 与 Skill」里的原生扩展目录只在该接入声明支持时显示；来自 Hub 的共享 MCP 本机绑定不依赖原生扩展目录。 |
 | `src/dialogs/` | 添加接收端、接收端凭证、程序更新、Linux 管理员授权、命令面板（`Ctrl+K`）、操作确认、最近操作与快捷键帮助（`?`）。 |
 
 `src/lib/` 仅使用可擦除的 TypeScript 类型语法，便于 `ui/test/server.test.mjs` 直接由 Node.js 导入测试。

@@ -17,6 +17,7 @@ async function declaredSecretsFor(configFile, integrationSecretsArg = '') {
   if (config?.hub?.token_env) extra.push(config.hub.token_env);
   if (config?.hub?.credential_env) extra.push(config.hub.credential_env);
   if (config?.dsh?.api_key_env) extra.push(config.dsh.api_key_env);
+  if (config?.minimax?.api_key_env) extra.push(config.minimax.api_key_env);
   if (config?.antigravity) extra.push('GEMINI_API_KEY', 'GOOGLE_API_KEY');
   const fromExtensions = config ? await combinedSecretNames(config, { configFile }).catch(() => []) : [];
   return [...new Set([...base, ...extra, ...fromExtensions])];

@@ -11,7 +11,7 @@ export interface PriceEntry {
   cache_read_per_million: string | null; cache_write_per_million: string | null;
 }
 export interface Settings {
-  section: 'codex' | 'dsh' | 'claude' | 'antigravity';
+  section: 'codex' | 'dsh' | 'claude' | 'antigravity' | 'minimax';
   model: string | null; reasoning_effort: string | null;
   models?: ModelEntry[]; prices?: PriceEntry[];
   service_tier?: string | null; model_speeds?: ModelSpeed[]; default_speed?: string | null;
@@ -193,7 +193,7 @@ export interface Target {
 }
 
 export interface Integration {
-  name: string; description: string; secrets: string[]; login: string[];
+  name: string; displayName?: string | null; description: string; secrets: string[]; login: string[];
   binVar: string | null; experimental: string | null; targets: Target[];
   /** Capabilities over the Harness's own setup: 'follow' and/or 'models' (common/native-harness.mjs). */
   native?: string[];

@@ -9,8 +9,8 @@ const TAB_ICON: Record<string, string> = { overview: 'compass', models: 'chip', 
 
 export function availableTabs(integration: Integration, target: Target) {
   return TABS.filter(item => {
-    if (item.id === 'models') return Boolean(target.settings) || ['codex-app-server', 'dsh-acp', 'claude-code', 'antigravity'].includes(integration.name);
-    if (item.id === 'extensions') return Boolean(target.extensions);
+    if (item.id === 'models') return Boolean(target.settings) || ['codex-app-server', 'dsh-acp', 'claude-code', 'antigravity', 'minimax-code'].includes(integration.name);
+    if (item.id === 'extensions') return Boolean(target.extensions) || Boolean(target.sharedMcp?.entries?.length);
     return true;
   });
 }
@@ -27,7 +27,7 @@ export function Header({ integration, target }: { integration: Integration; targ
         <Beacon tone={target.status.tone} size="lg" />
         <div class="instance-title">
           <h1>
-            <span class="instance-kind">{integration.name}</span>
+            <span class="instance-kind">{integration.displayName ?? integration.name}</span>
             {target.instance ? <span class="instance-name">@{target.instance}</span> : null}
           </h1>
           <p class="instance-status">

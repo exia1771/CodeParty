@@ -309,9 +309,9 @@ function LocalCatalog({ target }: { target: Target }) {
 
 export function Extensions({ target }: { target: Target }) {
   return (
-    <div class="tab-body has-savebar">
+    <div class={`tab-body${target.extensions ? ' has-savebar' : ''}`}>
       <SharedBindings target={target} />
-      <LocalCatalog target={target} />
+      {target.extensions ? <LocalCatalog target={target} /> : null}
     </div>
   );
 }

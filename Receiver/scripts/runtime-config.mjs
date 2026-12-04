@@ -17,7 +17,7 @@ import {
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
 import { msg, normalizeLang } from '../common/locale.mjs';
 import { installedPrograms } from '../common/program-install.mjs';
-import { programPathMismatch, resolveProgramExecutable } from '../common/program-providers.mjs';
+import { programPathMismatch, providerResolvedExecutable, resolveProgramExecutable } from '../common/program-providers.mjs';
 import { receiverCredentialPattern } from '../common/receiver-credential.mjs';
 import { collectSecretValues, secretRedactor } from '../common/secret-redaction.mjs';
 import { combinedSecretNames } from '../common/shared-mcp.mjs';
@@ -116,6 +116,28 @@ const INTEGRATIONS = Object.freeze([
     native: Object.freeze(['models']),
     experimentalZh: 'Antigravity 通过 agy acp 接入；支持 Google 登录与 GEMINI_API_KEY、会话隔离、模型选择、思考级别、工作区与 MCP。Google 登录额度使用只读 CLI JSON（agy >=1.1.11，已验证1.5.5）；该 JSON 尚无独立版本契约。',
     experimentalEn: 'Antigravity connects via agy acp; supports Google sign-in and GEMINI_API_KEY, isolated sessions, model and thinking-level selection, workspaces, and MCP. Google quota reads use read-only CLI JSON (agy >=1.1.11, verified 1.5.5), which has no independent upstream versioning contract.',
+  }),
+  Object.freeze({
+    name: 'minimax-code',
+    platforms: Object.freeze(['linux', 'win32']),
+    serviceBase: 'harnesshub-minimax-code',
+    dirname: 'harnesshub-minimax-code',
+    winServiceBase: 'HarnessHubMiniMaxCode',
+    program: 'mcode',
+    section: 'minimax',
+    descriptionZh: 'MiniMax Code ACP 接收端（实验性）',
+    descriptionEn: 'MiniMax Code ACP receiver (experimental)',
+    entry: 'minimax-code/src/connector-cli.mjs',
+    nativeEntry: 'minimax-code/src/native-cli.mjs',
+    binVar: 'MCODE_BIN',
+    tokenVar: TOKEN_ENV_NAME,
+    credentialVar: CREDENTIAL_ENV_NAME,
+    secrets: Object.freeze([]),
+    secretLabels: Object.freeze({}),
+    login: Object.freeze(['cn', 'global', 'api_key']),
+    native: Object.freeze(['models']),
+    experimentalZh: 'MiniMax Code ACP 接收端处于实验阶段：仅固定 @minimax-ai/code@0.8.2 完成协议实测，尚未完成真实账号与 Windows 全链路实机验证；请使用隔离 home 与测试工作区。',
+    experimentalEn: 'MiniMax Code ACP receiver is experimental: protocol checks ran against @minimax-ai/code@0.8.2 without live account or Windows host end-to-end runs; use an isolated home and test workspace.',
   }),
   Object.freeze({
     name: 'claude-code',
@@ -644,13 +666,22 @@ export async function resolveExecutable(integration, candidate, { env = process.
     throw runtimeFault('EXECUTABLE_NOT_FOUND', msg(`找不到程序路径：${abs}`, `Program path does not exist: ${abs}`, lang));
   }
 
+  // A provider may own the native launcher layout (Codex desktop builds, MiniMax
+  // Code's official installer). Ask for that resolution before falling back to the
+  // generic file/directory conventions; only a real file from the provider counts.
+  const providerTarget = await providerResolvedExecutable(integration.name, { [integration.section]: { executable: abs } }, { platform })
+    .catch(() => null);
+  const providerEntry = providerTarget && await existsRegularFile(providerTarget) ? providerTarget : null;
+
   let resolved = abs;
   if (info.isDirectory()) {
-    const found = await resolvePackageDirEntry(abs, integration.program);
+    const found = providerEntry ?? await resolvePackageDirEntry(abs, integration.program);
     if (!found) {
       throw runtimeFault('CONFIG_INVALID', msg(`目录里没有 ${integration.program} 的可执行入口：${abs}`, `Directory has no ${integration.program} entrypoint: ${abs}`, lang));
     }
     resolved = found;
+  } else if (providerEntry) {
+    resolved = await realpath(providerEntry).catch(() => providerEntry);
   } else {
     const shimTarget = await resolveNpmShimEntry(abs);
     if (shimTarget) resolved = shimTarget;
@@ -753,6 +784,13 @@ export async function listCandidates(shared, integrationName, { env = process.en
     const home = env.HOME || homedir();
     const localAgy = path.join(home, '.local', 'bin', 'agy');
     if (existsSync(localAgy)) await push(localAgy, msg('本地 ~/.local/bin/agy', 'Local ~/.local/bin/agy', lang));
+  }
+
+  if (integration.name === 'minimax-code') {
+    const home = env.HOME || env.USERPROFILE || homedir();
+    const root = env.MCODE_INSTALL_DIR?.trim() || path.join(home, '.minimax-code');
+    const launcher = shared.platform === 'win32' ? path.join(root, 'mcode.cmd') : path.join(root, 'bin', 'mcode');
+    if (existsSync(launcher)) await push(launcher, msg('MiniMax Code 官方安装器默认位置', 'MiniMax Code official installer location', lang));
   }
 
   if (integration.name === 'codex-app-server') {
@@ -1132,6 +1170,9 @@ export async function initializeInstanceConfig(shared, instance, {
       home: nextConfig[section]?.home ?? homePath,
       workspace: nextConfig[section]?.workspace ?? workspacePath,
     };
+    if (section === 'minimax' && nextConfig.minimax) {
+      nextConfig.minimax.api_key_env ??= 'MINIMAX_API_KEY';
+    }
     if (section === 'dsh') {
       if (nextConfig.dsh.api_key_source === 'hub' || !nextConfig.dsh.api_key_source) {
         nextConfig.dsh.api_key_source = 'env';
@@ -1148,8 +1189,9 @@ export async function initializeInstanceConfig(shared, instance, {
     };
     if (section === 'codex') {
       Object.assign(baseSection, { sandbox: 'read-only', approval_policy: 'on-request' });
-    } else if (section === 'antigravity' || section === 'claude') {
+    } else if (section === 'antigravity' || section === 'claude' || section === 'minimax') {
       baseSection.reasoning_effort = null;
+      if (section === 'minimax') Object.assign(baseSection, { api_key_env: 'MINIMAX_API_KEY', region: null });
     } else if (section === 'dsh') {
       Object.assign(baseSection, {
         profile: 'acp',
@@ -1189,6 +1231,7 @@ export async function declaredSecretsFor(instance, config = null) {
   if (cfg?.hub?.token_env) extra.push(cfg.hub.token_env);
   if (cfg?.hub?.credential_env) extra.push(cfg.hub.credential_env);
   if (cfg?.dsh?.api_key_env) extra.push(cfg.dsh.api_key_env);
+  if (cfg?.minimax?.api_key_env) extra.push(cfg.minimax.api_key_env);
   if (cfg?.antigravity) extra.push('GEMINI_API_KEY', 'GOOGLE_API_KEY');
   if (cfg?.claude) extra.push('ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN');
   const fromExtensions = cfg ? await combinedSecretNames(cfg, { configFile: instance.configFile }).catch(() => []) : [];
@@ -1205,7 +1248,8 @@ export async function collectInstanceSecrets(shared, instance, hostEnv = process
     instanceConfigFile: instance.configFile,
     globalConfigFile: globalCustomEnvConfigFile(shared.sharedConfigDir),
     declaredSecrets,
-    sensitiveNames: [...(instance.integration.secrets ?? []), 'GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+    sensitiveNames: [...(instance.integration.secrets ?? []), 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
+      ...(instance.integration.section === 'minimax' ? ['MINIMAX_API_KEY'] : [])],
     env: hostEnv,
   }).catch(() => ({ secretValues: [] }));
   return collectSecretValues({
@@ -1345,6 +1389,19 @@ export async function buildNativeCommandEnvironment(shared, instance, config, ho
     env.CLAUDE_CONFIG_DIR = home;
     env.DISABLE_AUTOUPDATER = '1';
     return { env, home, executable: section.executable };
+  }
+
+  if (instance.integration.name === 'minimax-code' && home) {
+    await ensurePrivateDir(home, 0o700);
+    // The adapter owns the isolated MiniMax environment; the manager only invokes it.
+    const { buildMcodeEnv } = await import('../minimax-code/src/native/environment.mjs');
+    const apiKeyEnv = section.api_key_env ?? 'MINIMAX_API_KEY';
+    return {
+      env: buildMcodeEnv({ home, baseEnv: env, region: section.region ?? null, apiKeyEnv }),
+      home,
+      executable: section.executable,
+      apiKeyEnv,
+    };
   }
 
   return { env, home, executable: section.executable };

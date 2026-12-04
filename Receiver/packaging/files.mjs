@@ -18,8 +18,9 @@ export const RUNTIME_DIRECTORIES = Object.freeze([
   'codex-app-server',
   'dsh-acp',
   'claude-code',
+  'minimax-code',
 ]);
-export const ADAPTERS = Object.freeze(['antigravity', 'codex-app-server', 'dsh-acp', 'claude-code']);
+export const ADAPTERS = Object.freeze(['antigravity', 'codex-app-server', 'dsh-acp', 'claude-code', 'minimax-code']);
 
 // Entry points that must survive packaging. `scripts/receiver-cli.mjs` is added by the runtime
 // branch and is verified as a warning until both branches are integrated.
@@ -35,6 +36,7 @@ export const REQUIRED_FILES = Object.freeze([
   'skills/web-artifacts/SKILL.md',
   'common/program-install.mjs',
   'scripts/receiver-package-guard.mjs',
+  'scripts/minimax-login-session.mjs',
   'antigravity/managed-install.mjs',
   'antigravity/service.conf',
   'antigravity/src/connector-cli.mjs',
@@ -44,6 +46,9 @@ export const REQUIRED_FILES = Object.freeze([
   'dsh-acp/src/connector-cli.mjs',
   'claude-code/service.conf',
   'claude-code/src/connector-cli.mjs',
+  'minimax-code/service.conf',
+  'minimax-code/src/connector-cli.mjs',
+  'minimax-code/program-management.mjs',
   'claude-code/src/sdk-package.mjs',
   'claude-code/dependency-status.mjs',
 ]);

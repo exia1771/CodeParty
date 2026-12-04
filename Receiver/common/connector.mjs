@@ -36,6 +36,7 @@ import { OnDemandExtensionManager, formatExplicitExtensionPrompt } from './on-de
 import { WorkspaceResourcesControl } from './workspace-resources.mjs';
 import { workspaceIntentChanges, newerWorkspaceIntent, WorkspaceIntentSubscription } from './workspace-intents.mjs';
 import { loadExtensionDefinitions, selectExtensions } from './extensions.mjs';
+import { programProviderForSettingsSection } from './program-providers.mjs';
 import { GitWorktreeProbe, prepareWorkspaceSession, resolveWorkspace, sameWorkspace, workspaceFields, workspaceIntent, workspaceReceipt,
   writeWorkspaceSession } from './workspace.mjs';
 import { ReceiverEndpointProfileSync } from './endpoint-profile.mjs';
@@ -178,8 +179,11 @@ export class Connector {
     if (!this.harness) throw Object.assign(new Error('Missing native Harness descriptor.'), { code: 'CONFIG_INVALID' });
     // The native section (config.codex for Codex): executable, workspace, model, reasoningEffort, windows.
     this.native = config[this.harness.configKey];
+    // Program maintenance is keyed by provider harness, which can differ from the
+    // configuration section (MiniMax Code: section minimax, harness mcode).
+    const programHarness = programProviderForSettingsSection(this.harness.configKey)?.harness ?? this.harness.configKey;
     this.updateIdentity = typeof this.native?.executable === 'string' && this.native.executable
-      ? { harness: this.harness.configKey, executable: this.native.executable } : null;
+      ? { harness: programHarness, executable: this.native.executable } : null;
     // Injected runtime fixtures must never write to a real OS user's maintenance registry.
     this.maintenanceManager = this.updateIdentity ? maintenanceManager ?? (!runtime ? new HarnessUpdateManager() : null) : null;
     this.maintenanceObserveChain = Promise.resolve();

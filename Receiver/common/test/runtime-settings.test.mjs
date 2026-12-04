@@ -46,6 +46,12 @@ test('saved settings preserve null inheritance and DSH explicit provider default
   assert.throws(() => validateSettings({ model: null, reasoning_effort: '' }, 'claude'), { status: 400 });
   assert.deepEqual(validateSettings({ model: '["provider","model"]', reasoning_effort: '' }, 'dsh'),
     { model: '["provider","model"]', reasoning_effort: '' });
+  // MiniMax Code: same long model ids as DSH, but no explicit empty reasoning effort.
+  assert.deepEqual(validateSettings({ model: 'm:minimax:M2:v:high', reasoning_effort: 'high' }, 'minimax'),
+    { model: 'm:minimax:M2:v:high', reasoning_effort: 'high' });
+  assert.equal(validateSettings({ model: 'x'.repeat(512), reasoning_effort: null }, 'minimax').model.length, 512);
+  assert.throws(() => validateSettings({ model: 'x'.repeat(513), reasoning_effort: null }, 'minimax'), { status: 400 });
+  assert.throws(() => validateSettings({ model: null, reasoning_effort: '' }, 'minimax'), { status: 400 });
   for (const values of [null, [], { model: null }, { model: '', reasoning_effort: null },
     { model: 'x', reasoning_effort: '' }, { model: 'x', reasoning_effort: 'high\n' },
     { model: 'x', reasoning_effort: 'high', api_key: 'fixed-fake-key' }, { model: {}, reasoning_effort: null }]) {

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
 import { msg } from '../common/locale.mjs';
 import { CUSTOM_ENV_DATA_FILE, CUSTOM_ENV_META_FILE, RESTART_REQUIRED_FILE, globalCustomEnvConfigFile, readEffectiveCustomEnv } from '../common/custom-env.mjs';
-import { programPathMismatch } from '../common/program-providers.mjs';
+import { programPathMismatch, programProviderForSettingsSection, providerResolvedExecutable } from '../common/program-providers.mjs';
 import { combinedSecretNames } from '../common/shared-mcp.mjs';
 
 export const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -74,6 +74,7 @@ export async function integrationsOf() {
     { name: 'codex-app-server', program: 'codex', binVar: 'CODEX_BIN' },
     { name: 'dsh-acp', program: 'dsh', binVar: 'DSH_BIN' },
     { name: 'antigravity', program: 'agy', binVar: 'ANTIGRAVITY_BIN' },
+    { name: 'minimax-code', program: 'mcode', binVar: 'MCODE_BIN' },
   ];
   return Promise.all(items.map(async item => {
     const conf = await readFile(path.join(repo, item.name, 'service.conf'), 'utf8');
@@ -173,6 +174,7 @@ export async function writeEnvironment(file, env) {
 export async function secretNames(instance, config) {
   const base = [...instance.integration.secrets];
   if (instance.integration.section === 'antigravity') base.push('GEMINI_API_KEY');
+  if (instance.integration.section === 'minimax') base.push(config?.minimax?.api_key_env ?? 'MINIMAX_API_KEY');
   const additional = config ? await combinedSecretNames(config, { configFile: instance.configFile }) : [];
   return new Set([...base, ...additional].filter(name => !systemNames.has(name.toUpperCase())
     && !proxyNames.has(name.toUpperCase()) && !/^HARNESSHUB_|^NODE_OPTIONS$|^NODE_PATH$/i.test(name)));
@@ -187,6 +189,7 @@ export async function instanceEnvironment(instance, config, input = process.env)
     ...(config?.hub?.token_env ? [config.hub.token_env] : []),
     ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
     ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
+    ...(config?.minimax?.api_key_env ? [config.minimax.api_key_env] : []),
     ...(instance.integration.section === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
   ];
   // custom-env.env is a plaintext runtime file protected by the instance directory's NTFS ACLs
@@ -195,7 +198,8 @@ export async function instanceEnvironment(instance, config, input = process.env)
     instanceConfigFile: instance.configFile,
     globalConfigFile: globalCustomEnvConfigFile(instance.root),
     declaredSecrets: declared,
-    sensitiveNames: [...instance.integration.secrets, 'GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+    sensitiveNames: [...instance.integration.secrets, 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
+      ...(config?.minimax?.api_key_env ? [config.minimax.api_key_env] : [])],
   });
   return { ...Object.fromEntries(Object.entries(input).filter(([name]) => systemNames.has(name.toUpperCase()))),
     ...custom.values,
@@ -295,18 +299,28 @@ export async function candidates(integration, env = process.env) {
     }));
     directories.unshift(...builds.filter(Boolean).sort((left, right) => right.modified - left.modified).map(item => item.directory));
   }
+  const official = integration.name === 'minimax-code'
+    ? await providerResolvedExecutable('minimax-code', { [integration.section]: { executable: path.join(
+      environmentValue(env, 'MCODE_INSTALL_DIR')?.trim()
+        || path.join(environmentValue(env, 'USERPROFILE') ?? os.homedir(), '.minimax-code'), 'mcode.cmd') } }).catch(() => null)
+    : null;
+  const officialEntry = official && await exists(official) ? official : null;
   const resolved = await Promise.all([...new Set(directories)].map(directory => fromProgramPath(directory, integration.program)));
   const matching = [];
-  for (const file of new Set(resolved.filter(Boolean))) {
-    if (!await programPathMismatch(integration.section, file)) matching.push(file);
+  for (const file of new Set([...(officialEntry ? [officialEntry] : []), ...resolved.filter(Boolean)])) {
+    if (!await programPathMismatch(programProviderForSettingsSection(integration.section)?.harness ?? integration.section, file)) matching.push(file);
   }
   return matching;
 }
 
 export async function resolveExecutable(integration, supplied, env = process.env) {
-  const executable = supplied ? await fromProgramPath(supplied, integration.program) : (await candidates(integration, env))[0];
+  const providerTarget = supplied
+    ? await providerResolvedExecutable(integration.name, { [integration.section]: { executable: path.resolve(supplied) } }).catch(() => null)
+    : null;
+  const providerEntry = providerTarget && await exists(providerTarget) ? providerTarget : null;
+  const executable = providerEntry ?? (supplied ? await fromProgramPath(supplied, integration.program) : (await candidates(integration, env))[0]);
   if (!executable) throw failure('CONFIG_INVALID', msg('找不到可用的 Harness 程序，请选择 .exe、npm 程序或安装目录。', 'Could not find a valid Harness executable; select an .exe, npm shim, or installation directory.'));
-  const mismatch = await programPathMismatch(integration.section, executable);
+  const mismatch = await programPathMismatch(programProviderForSettingsSection(integration.section)?.harness ?? integration.section, executable);
   if (mismatch) throw failure('CONFIG_INVALID', mismatch);
   return executable;
 }
@@ -340,6 +354,7 @@ export async function initializeConfig(instance, url, executable) {
   }
   if (section === 'dsh') Object.assign(native, { profile: 'acp', api_key_source: 'env',
     api_key_env: 'DEEPSEEK_API_KEY', stdout_guard: 'tagged', guard_tags: ['[llm-deepseek-account]'] });
+  if (section === 'minimax') Object.assign(native, { api_key_env: 'MINIMAX_API_KEY', region: null });
   // A new instance starts with the receiver's own configuration. Following a local Harness
   // setup remains an explicit user action, so an existing native_follow is never replaced here.
   return { hub: { base_url: url, token_env: tokenName, credential_env: credentialName }, [section]: native,
