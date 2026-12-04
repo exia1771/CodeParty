@@ -68,6 +68,7 @@ test('official POSIX installer layout resolves to the release cli.js', async t =
   t.after(() => rm(f.root, { recursive: true, force: true }));
   assert.equal(await resolveOfficialExecutable({}, { platform: 'linux', root: f.root }), f.cli);
   assert.equal(await resolveOfficialExecutable({ executable: f.launcher }, { platform: 'linux', root: f.root }), f.cli);
+  assert.equal(await resolveOfficialExecutable({ executable: f.root }, { platform: 'linux', root: f.root }), f.cli);
   assert.equal(await resolveOfficialExecutable({ executable: f.cli }, { platform: 'linux', root: f.root }), null);
 });
 

@@ -12,12 +12,17 @@ import path from 'node:path';
 const PACKAGE_NAME = '@minimax-ai/code';
 const RELEASE = /^[0-9A-Za-z][0-9A-Za-z._-]*$/;
 
-async function isFile(file) {
+async function fileType(file) {
   try {
-    return (await stat(file)).isFile();
+    const info = await stat(file);
+    return info.isFile() ? 'file' : info.isDirectory() ? 'directory' : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+async function isFile(file) {
+  return await fileType(file) === 'file';
 }
 
 function installRoot() {
@@ -54,7 +59,9 @@ async function releaseEntry(root, platform) {
 export async function resolveOfficialExecutable(section, { platform = process.platform, root = installRoot() } = {}) {
   const configured = typeof section?.executable === 'string' && section.executable ? path.resolve(section.executable) : null;
   if (configured) {
-    const inferred = officialRootFor(configured, platform);
+    // A launcher defines the root; the install directory itself is also accepted.
+    const inferred = officialRootFor(configured, platform)
+      ?? (await fileType(configured) === 'directory' ? configured : null);
     return inferred ? releaseEntry(inferred, platform) : null;
   }
   const launcher = platform === 'win32' ? path.join(path.resolve(root), 'mcode.cmd') : path.join(path.resolve(root), 'bin', 'mcode');
