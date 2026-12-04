@@ -10,6 +10,7 @@ import { listNativeModels } from './native-models.mjs';
 
 const MESSAGES = {
   CONFIG_INVALID: () => msg('接收端配置无法读取或不完整。', 'Receiver configuration is unreadable or incomplete.'),
+  AUTH_MISSING: () => msg('没有可用的 DEEPSEEK_API_KEY：请在「环境变量」或「密钥」中填写 Key，或启用在跟随的本机 DSH 配置里保存 Key。', 'No usable DEEPSEEK_API_KEY: set it under Environment Variables or Keys, or save it in the local DSH setup you follow.'),
   NATIVE_FOLLOW_UNSUPPORTED: () => msg('这个 DSH 安装里找不到它的配置解析器，无法读取本机 DSH 配置。', 'This DSH installation does not expose its config parser; unable to read local DSH settings.'),
   NATIVE_FOLLOW_UNREADABLE: () => msg('跟随的 DSH 配置文件无法解析（cordis.patch.yml）。', 'Followed DSH configuration file could not be parsed (cordis.patch.yml).'),
   NATIVE_FOLLOW_CREDENTIALS_INSECURE: () => msg('跟随的 DSH 的 .credentials.yaml 权限过宽，DSH 要求 0600：chmod 600 后重试。', 'Followed DSH .credentials.yaml permissions are too open; DSH requires 0600 (chmod 600 and retry).'),

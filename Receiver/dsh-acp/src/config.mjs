@@ -10,7 +10,7 @@ import { normalizeSharedBindings } from '../../common/shared-mcp.mjs';
 import { normalizeFollow } from '../../common/native-harness.mjs';
 import { requireManagedHubScope } from '../../common/hub-auth-scope.mjs';
 import { normalizeConfiguredBrowseRoots } from '../../common/endpoint-profile.mjs';
-import { readRuntimeCustomEnv } from '../../common/custom-env.mjs';
+import { globalCustomEnvConfigFileForInstance, readEffectiveCustomEnv } from '../../common/custom-env.mjs';
 
 const POLL_DEFAULTS = { inbox_ms: 2000, discovery_ms: 10000, backoff_ms: [1000, 2000, 5000, 10000, 30000] };
 
@@ -107,7 +107,12 @@ export function dshSection(raw, environment = process.env) {
   let follow;
   try { follow = normalizeFollow(raw.native_follow); } catch { fail('native_follow must be null or { "home": <absolute path>, "profile": <profile name> }.'); }
   if (!environment[apiKeyEnv] && !follow) {
-    fail(`dsh.api_key_env names ${apiKeyEnv}, which is not set in this environment.`);
+    const error = new Error(
+      `未配置 ${apiKeyEnv}，也未启用跟随本机 DSH 配置。请在接收端的「环境变量」或「密钥」中填写 ${apiKeyEnv}，或启用跟随本机配置。`,
+    );
+    error.code = 'AUTH_MISSING';
+    error.detail = `No ${apiKeyEnv} in the launch environment and native_follow is off. Set ${apiKeyEnv} under Environment Variables or Keys, or enable following the local DSH setup.`;
+    throw error;
   }
   const extraEnv = dsh.extra_env ?? {};
   if (typeof extraEnv !== 'object' || Array.isArray(extraEnv)) fail('dsh.extra_env must be an object.');
@@ -215,8 +220,11 @@ export async function loadConfig(file, environment = process.env, { cloneSourceC
   }
 
   // The clone inherits the instance's environment and uses the same secret metadata for redaction.
-  const customEnv = await readRuntimeCustomEnv(cloneSourceConfig ?? file, {
+  const customEnv = await readEffectiveCustomEnv({
+    instanceConfigFile: cloneSourceConfig ?? file,
+    globalConfigFile: globalCustomEnvConfigFileForInstance(cloneSourceConfig ?? file, environment),
     declaredSecrets: [tokenEnv, credentialEnv, dshLaunch.apiKeyEnv, ...extensionSecretNames(extensions, [tokenEnv, credentialEnv])],
+    sensitiveNames: [dshLaunch.apiKeyEnv],
     env: environment,
   });
 

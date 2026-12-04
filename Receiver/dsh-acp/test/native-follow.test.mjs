@@ -91,7 +91,7 @@ test('following relaxes the receiver key requirement and rejects malformed sourc
   const home = path.join(os.tmpdir(), 'hh-receiver-home');
   const sourceHome = path.join(os.tmpdir(), 'hh-native-source');
   const base = { dsh: { executable: path.join(os.tmpdir(), 'dsh'), home } };
-  assert.throws(() => dshSection(base, {}), { code: 'CONFIG_INVALID' });
+  assert.throws(() => dshSection(base, {}), { code: 'AUTH_MISSING' });
   const followed = dshSection({ ...base, native_follow: { home: sourceHome, profile: 'web' } }, {});
   assert.deepEqual(followed.dsh.follow, { home: sourceHome, profile: 'web' });
   assert.equal(followed.dsh.apiKeyOptional, true);

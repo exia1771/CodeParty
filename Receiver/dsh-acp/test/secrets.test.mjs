@@ -28,7 +28,7 @@ test('the model key must be set in the environment', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'dsh-env-key-config-'));
   const file = await configFile(dir, { api_key_source: 'env' });
   await assert.rejects(() => loadConfig(file, { TOKEN_OK: 'synthetic-token' }),
-    error => error.code === 'CONFIG_INVALID' && /DEEPSEEK_API_KEY/.test(error.message));
+    error => error.code === 'AUTH_MISSING' && /DEEPSEEK_API_KEY/.test(error.message));
   const config = await loadConfig(file, { TOKEN_OK: 'synthetic-token', DEEPSEEK_API_KEY: 'sk-synthetic' });
   assert.equal(config.dsh.apiKeyEnv, 'DEEPSEEK_API_KEY');
   assert.equal('apiKeySource' in config.dsh, false);

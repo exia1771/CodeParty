@@ -168,6 +168,8 @@ export interface Target {
   login: { state: 'signed_in' | 'signed_out' | 'unknown'; summary: string } | null;
   proxy: { url: string; noProxy: string } | null; proxyReady: boolean;
   customEnv?: CustomEnvState | null;
+  configDir?: string | null; dataDir?: string | null;
+  restartRequired?: boolean; restartReason?: string | null;
   experimental: string | null; executable: string | null;
   workspace?: string | null; hubUrl?: string | null;
   connectionVersion?: string | null;
@@ -234,6 +236,7 @@ export interface State {
   runtimeMode?: string | null;
   capabilities?: OptionalCapabilities;
   terminalProxy: { url: string; fill: string | null } | null;
+  globalEnv?: CustomEnvState | null;
   integrations: Integration[];
 }
 

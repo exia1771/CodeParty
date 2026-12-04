@@ -2,8 +2,9 @@
 // control plane shared by scripts/receiver-cli.mjs and ui/server.mjs.
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -11,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { saveBrowseRoots } from '../common/browse-roots-cli.mjs';
 import { connectionSettings, retainedAccessToken, validateConnectionUpdate } from '../common/connection-settings.mjs';
-import { readCustomEnvState, saveCustomEnv } from '../common/custom-env.mjs';
+import { globalCustomEnvConfigFile, readCustomEnvState, readRuntimeCustomEnv, saveCustomEnv } from '../common/custom-env.mjs';
 import { inspectBrowseRoots, readEndpointProfileSnapshot } from '../common/endpoint-profile.mjs';
 import { extensionConfigVersion, normalizeExtensions, saveExtensions } from '../common/extensions.mjs';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
@@ -20,7 +21,7 @@ import { followOf, followVersion, normalizeFollow, normalizeNativeModels, normal
 import { configuredSettings, saveSettings, settingsVersion, validateSettings } from '../common/runtime-settings.mjs';
 import { secretRedactor } from '../common/secret-redaction.mjs';
 import { combinedSecretNames, normalizeSharedBindings, readSharedMcpCache, saveSharedBindings, sharedBindingsVersion, stateDirOf } from '../common/shared-mcp.mjs';
-import { antigravityGoogleSignInSource, antigravityLoginFiles, hasAntigravityWindowsSignIn } from '../antigravity/src/native/sign-in.mjs';
+import { antigravityGoogleSignInSource, antigravityLoginFiles, antigravityLoginFilesSnapshot, hasAntigravityWindowsSignIn } from '../antigravity/src/native/sign-in.mjs';
 import {
   CREDENTIAL_ENV_NAME,
   NON_RESTART_EXIT_CODES,
@@ -46,6 +47,7 @@ import {
   isProcessAlive,
   listCandidates,
   listIntegrations,
+  markRestartRequired,
   normalizeProxyInput,
   parseTargetName,
   readConsoleConfig,
@@ -53,6 +55,7 @@ import {
   readExitRecord,
   readInstanceLogs,
   readJsonSafe,
+  readRestartRequired,
   readScopedEnvValue,
   readUnitMetadata,
   recordExit,
@@ -73,6 +76,13 @@ import {
 const execFileAsync = promisify(execFile);
 const BACKOFF_MS = [2000, 5000, 10000, 30000];
 const SAFE_SECRET_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+async function fileFingerprint(file) {
+  const info = await stat(file).catch(() => null);
+  if (!info?.isFile()) return { exists: false, hash: null, mtimeMs: 0 };
+  const text = await readFile(file).catch(() => Buffer.alloc(0));
+  return { exists: true, hash: createHash('sha256').update(text).digest('hex'), mtimeMs: info.mtimeMs };
+}
 
 async function runCmdSilent(cmd, args, { timeout = 1500, env } = {}) {
   try {
@@ -874,7 +884,8 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
   const credMap = await readEnvFile(shared.credentialFile);
   const proxyMap = await readEnvFile(instance.proxyFile);
   const secretsMap = await readEnvFile(instance.secretsFile);
-  const customEnv = await readCustomEnvState(instance.configFile).catch(() => ({ entries: [], version: null, invalid: true }));
+  const declaredSecrets = config ? await declaredSecretsFor(instance, config).catch(() => []) : [];
+  const customEnv = await readCustomEnvState(instance.configFile, { declaredSecrets }).catch(() => ({ entries: [], version: null, invalid: true }));
   const sharedMcp = config ? await readSharedMcpCache(config, { configFile: instance.configFile }).catch(() => null) : null;
   const endpointProfile = config && stateDirOf(config)
     ? await readEndpointProfileSnapshot(stateDirOf(config)).catch(() => null)
@@ -883,6 +894,10 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
   const autostart = unit ? Boolean(unit.enabled) : false;
 
   const summary = summarizeStatusFromLogs(logsText, exitRecord, active, legacy);
+  const restart = await readRestartRequired(instance);
+  const startedAtMs = since ? Date.parse(since) : null;
+  const restartRequired = active === 'active' && Boolean(restart)
+    && (startedAtMs === null || restart.at > startedAtMs + 1000);
 
   return {
     target: instance.target,
@@ -902,6 +917,10 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
     controllable: !externalManaged,
     managementHint,
     since,
+    configDir: instance.configDir,
+    dataDir: instance.dataDir,
+    restartRequired,
+    restartReason: restartRequired ? restart.reason : null,
     hubUrl: config?.hub?.base_url ?? null,
     executable: section.executable ?? null,
     home: section.home ?? null,
@@ -1164,16 +1183,16 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       const cleanHub = validateHubUrl(hubUrl || await inferHubUrl(shared, null, env), lang);
       await writeEnvFile(shared.credentialFile, scopedValue(CREDENTIAL_ENV_NAME, cleanCred, cleanHub), 0o600);
       const restarted = [];
-      if (!noRestart) {
-        const targets = await discoverTargets(shared);
-        for (const item of targets) {
-          const tokenMap = await readEnvFile(item.tokenFile);
-          if (!tokenMap[TOKEN_ENV_NAME]) {
-            const st = await inspectTargetStatus(shared, item, { supervisor, env, lang });
-            if (st.active === 'active' && (supervisor || await readActiveControl(shared))) {
-              await ctrl.restart(item.target, { lang }).catch(() => {});
-              restarted.push(item.target);
-            }
+      const targets = await discoverTargets(shared);
+      for (const item of targets) {
+        const tokenMap = await readEnvFile(item.tokenFile);
+        if (tokenMap[TOKEN_ENV_NAME]) continue;
+        await markRestartRequired(item, 'credential');
+        if (!noRestart) {
+          const st = await inspectTargetStatus(shared, item, { supervisor, env, lang });
+          if (st.active === 'active' && (supervisor || await readActiveControl(shared))) {
+            await ctrl.restart(item.target, { lang }).catch(() => {});
+            restarted.push(item.target);
           }
         }
       }
@@ -1191,6 +1210,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       const cfg = await readJsonSafe(instance.configFile, null);
       const cleanHub = validateHubUrl(cfg?.hub?.base_url || await inferHubUrl(shared, null, env), lang);
       await writeEnvFile(instance.tokenFile, scopedValue(cfg?.hub?.token_env || TOKEN_ENV_NAME, cleanToken, cleanHub), 0o600);
+      await markRestartRequired(instance, 'token');
       return { ok: true, target: instance.target, hubUrl: cleanHub };
     },
 
@@ -1213,17 +1233,34 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       const key = String(keyName ?? '').trim();
       if (!SAFE_SECRET_KEY.test(key)) throw runtimeFault('INVALID_ARGUMENT', msg(`密钥名称不合法：${key}`, `Invalid secret name: ${key}`, lang));
       const cleanValue = String(rawValue ?? '').replace(/[\r\n]/g, '').trim();
+      // The environment page and key page share one editable source: keys are stored as secret
+      // custom-env entries. A legacy secrets.env value with the same name is removed so the new
+      // value cannot be shadowed by a stale duplicate.
+      const declaredSecrets = await declaredSecretsFor(instance);
+      const state = await readCustomEnvState(instance.configFile, { declaredSecrets });
+      const entries = state.entries
+        .filter(entry => entry.name !== key)
+        .map(entry => (entry.secret
+          ? { name: entry.name, secret: true, keep: true }
+          : { name: entry.name, secret: false, value: entry.value }));
+      if (cleanValue) entries.push({ name: key, secret: true, value: cleanValue });
+      await saveCustomEnv(instance.configFile, state.version, { entries }, { declaredSecrets });
       const secretsMap = await readEnvFile(instance.secretsFile);
-      if (!cleanValue) delete secretsMap[key];
-      else secretsMap[key] = cleanValue;
-      await writeEnvFile(instance.secretsFile, secretsMap, 0o600);
+      if (Object.hasOwn(secretsMap, key)) {
+        delete secretsMap[key];
+        await writeEnvFile(instance.secretsFile, secretsMap, 0o600);
+      }
+      await markRestartRequired(instance, 'secret');
       return { ok: true, target: instance.target, key, saved: Boolean(cleanValue) };
     },
 
     async secretStatus(rawTarget) {
       const instance = targetInstance(shared, rawTarget);
       const secretsMap = await readEnvFile(instance.secretsFile);
-      return Object.fromEntries(Object.keys(secretsMap).filter(k => secretsMap[k]).map(k => [k, true]));
+      const custom = await readCustomEnvState(instance.configFile, { declaredSecrets: await declaredSecretsFor(instance).catch(() => []) }).catch(() => ({ entries: [] }));
+      const fromEnv = (custom.entries ?? []).filter(entry => entry.secret).map(entry => entry.name);
+      return Object.fromEntries([...Object.keys(secretsMap).filter(k => secretsMap[k]), ...fromEnv]
+        .map(name => [name, true]));
     },
 
     async showProxy(rawTarget) {
@@ -1237,18 +1274,29 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       const config = await readJsonSafe(instance.configFile, null).catch(() => null);
       const normalized = normalizeProxyInput(input, lang, { hubUrl: config?.hub?.base_url ?? null });
       await writeEnvFile(instance.proxyFile, normalized.entries, 0o600);
+      await markRestartRequired(instance, 'proxy');
       return { ok: true, target: instance.target, empty: normalized.empty, proxy: redactProxyEntries(normalized.entries) };
     },
 
     async showCustomEnv(rawTarget) {
       const instance = targetInstance(shared, rawTarget);
-      return readCustomEnvState(instance.configFile);
+      return readCustomEnvState(instance.configFile, { declaredSecrets: await declaredSecretsFor(instance) });
     },
 
     async setCustomEnv(rawTarget, expectedVersion, input, { lang = null } = {}) {
       const instance = targetInstance(shared, rawTarget);
       const declaredSecrets = await declaredSecretsFor(instance);
       const result = await saveCustomEnv(instance.configFile, expectedVersion, input, { declaredSecrets });
+      // An env entry that shadows a declared key is now the single source; drop the old key-file
+      // copy so runtime precedence cannot resurrect a stale value.
+      const names = new Set((input?.entries ?? []).map(entry => String(entry?.name ?? '').trim()).filter(Boolean));
+      const secretsMap = await readEnvFile(instance.secretsFile);
+      let changed = false;
+      for (const name of Object.keys(secretsMap)) {
+        if (names.has(name)) { delete secretsMap[name]; changed = true; }
+      }
+      if (changed) await writeEnvFile(instance.secretsFile, secretsMap, 0o600);
+      await markRestartRequired(instance, 'env');
       return { ok: true, target: instance.target, ...result };
     },
 
@@ -1407,7 +1455,9 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         throw runtimeFault('UNSUPPORTED', `${instance.integration.name} does not support native follow.`, 400);
       }
       const normalized = input === null ? null : normalizeFollow(input);
-      return saveFollow(instance.configFile, normalized, expectedVersion);
+      const saved = await saveFollow(instance.configFile, normalized, expectedVersion);
+      await markRestartRequired(instance, 'follow');
+      return saved;
     },
 
     async nativeModels(rawTarget, { lang = null } = {}) {
@@ -1442,8 +1492,10 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       }
 
       if (instance.integration.name === 'antigravity') {
-        const secretsMap = await readEnvFile(instance.secretsFile);
-        if (secretsMap.GEMINI_API_KEY) return { state: 'signed_in', label: 'Gemini API Key' };
+        // Status must reflect the environment a fresh process would receive: global env, instance
+        // env, and secrets.env. Reading only secrets.env hid keys saved from the environment page.
+        const { env: launchEnv } = await buildInstanceEnvironment(shared, instance, config, env, { hubAuth: 'optional', lang });
+        if (launchEnv.GEMINI_API_KEY || launchEnv.GOOGLE_API_KEY) return { state: 'signed_in', label: 'Gemini API Key' };
         const source = await antigravityGoogleSignInSource(home);
         if (source === 'windows_credential_manager') {
           return { state: 'signed_in', label: msg('Google 账号（Windows 凭据管理器）', 'Google account (Windows Credential Manager)', lang) };
@@ -1489,20 +1541,40 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
       }
       const { env: nativeEnv, home, executable } = await buildNativeCommandEnvironment(shared, instance, config, env, { lang });
       if (instance.integration.name === 'codex-app-server') {
+        const authFile = path.join(home, 'auth.json');
+        const before = await fileFingerprint(authFile);
         const res = await runNativeCliSync(executable, ['logout'], { env: nativeEnv, timeout: 10000 });
         if (res.code !== 0) throw runtimeFault('LOGOUT_FAILED', (res.stderr || res.stdout || 'Logout failed').trim());
+        const after = await fileFingerprint(authFile);
+        const statusAfter = await runNativeCliSync(executable, ['login', 'status'], { env: nativeEnv, timeout: 10000 }).catch(() => ({ code: 1 }));
+        if (statusAfter.code === 0 || (before.exists && after.exists && after.hash === before.hash)) {
+          throw runtimeFault('LOGOUT_UNCONFIRMED', msg(
+            'Codex 退出命令已返回，但 CLI 仍报告已登录或本地 auth 凭据仍在；未确认退出，请检查 CODEX_HOME。',
+            'The Codex sign-out command returned but the CLI still reports signed in or the local auth credential is still present; sign-out is unconfirmed. Check CODEX_HOME.', lang,
+          ), 409);
+        }
+        await markRestartRequired(instance, 'logout');
         return { ok: true };
       }
       if (instance.integration.name === 'antigravity') {
-        const secretsMap = await readEnvFile(instance.secretsFile);
-        if (!secretsMap.GEMINI_API_KEY && await hasAntigravityWindowsSignIn()) {
+        if (await hasAntigravityWindowsSignIn()) {
           throw runtimeFault('SHARED_SIGN_IN', msg(
             '此 Google 登录由 Windows 凭据管理器共享。请在 Antigravity CLI 内运行 /logout。',
             'This Google sign-in is shared through Windows Credential Manager. Run /logout in the Antigravity CLI.', lang,
           ), 409);
         }
+        // A receiver-wide GEMINI_API_KEY cannot be removed for just one instance.
+        const globalEnv = await readRuntimeCustomEnv(globalCustomEnvConfigFile(shared.sharedConfigDir)).catch(() => ({ names: [] }));
+        if (globalEnv.names.some(name => /^(GEMINI|GOOGLE)_API_KEY$/i.test(name))) {
+          throw runtimeFault('SHARED_ENV_KEY', msg(
+            'GEMINI_API_KEY 仍由 Receiver 全局环境变量提供；请先在全局环境变量中删除，再退出此实例。',
+            'GEMINI_API_KEY is still supplied by the receiver-wide environment; remove it from the global environment before signing out this instance.', lang,
+          ), 409);
+        }
         await Promise.all(antigravityLoginFiles(home).map(file => rm(file, { force: true })));
         await ctrl.setSecret(rawTarget, 'GEMINI_API_KEY', '', { lang });
+        await ctrl.setSecret(rawTarget, 'GOOGLE_API_KEY', '', { lang });
+        await markRestartRequired(instance, 'logout');
         return { ok: true };
       }
       if (instance.integration.name === 'claude-code') {
@@ -1515,6 +1587,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
           delete settings.apiKeyHelper;
           await writePrivateFileAtomic(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 0o600);
         }
+        await markRestartRequired(instance, 'logout');
         return { ok: true };
       }
       throw runtimeFault('UNSUPPORTED', `${instance.integration.name} does not support logout.`);
@@ -1539,34 +1612,67 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
           const cleanKey = String(stdinText ?? '').replace(/\s+/g, '');
           if (!cleanKey) throw runtimeFault('INVALID_ARGUMENT', msg('没有读到 GEMINI_API_KEY。', 'No GEMINI_API_KEY received.', lang));
           await ctrl.setSecret(rawTarget, 'GEMINI_API_KEY', cleanKey, { lang });
+          await ctrl.setSecret(rawTarget, 'GOOGLE_API_KEY', '', { lang });
           await Promise.all(antigravityLoginFiles(home).map(file => rm(file, { force: true })));
+          await markRestartRequired(instance, 'login');
           return { ok: true, output: msg('已保存 GEMINI_API_KEY。', 'Saved GEMINI_API_KEY.', lang) };
         }
+        const globalEnv = await readRuntimeCustomEnv(globalCustomEnvConfigFile(shared.sharedConfigDir)).catch(() => ({ names: [] }));
+        if (globalEnv.names.some(name => /^(GEMINI|GOOGLE)_API_KEY$/i.test(name))) {
+          throw runtimeFault('SHARED_ENV_KEY', msg(
+            'GEMINI_API_KEY 仍由 Receiver 全局环境变量提供；请先在全局环境变量中删除，再用 Google 账号登录。',
+            'GEMINI_API_KEY is still supplied by the receiver-wide environment; remove it from the global environment before signing in with Google.', lang,
+          ), 409);
+        }
         const args = ['acp', '--disable-telemetry', '--gemini-dir', path.join(home, '.gemini'), '--app-data-dir', 'antigravity-cli', '--login'];
+        const before = await antigravityLoginFilesSnapshot(home);
         if (inheritStdio) {
           await spawnInherited(executable, args, nativeEnv);
         } else {
           const res = await runNativeCliSync(executable, args, { env: nativeEnv, stdinText, timeout: 120000 });
           if (res.code !== 0) throw runtimeFault('LOGIN_FAILED', (res.stderr || res.stdout || 'Google login failed').trim());
         }
-        if (!await antigravityGoogleSignInSource(home)) {
-          throw runtimeFault('LOGIN_FAILED', msg('没有检测到 Google 登录凭据。', 'No Google sign-in credentials detected.', lang));
+        const after = await antigravityLoginFilesSnapshot(home);
+        const changedProfile = after.files.some((item, index) => item.exists
+          && (item.mtimeMs !== before.files[index].mtimeMs || item.size !== before.files[index].size));
+        const newSource = !before.source && Boolean(after.source);
+        if (!changedProfile && !newSource) {
+          throw runtimeFault('LOGIN_UNCONFIRMED', msg(
+            'Google 登录命令已返回，但未检测到新写入的凭据；未确认切换，旧授权已保留，请重试或检查 Antigravity 登录状态。',
+            'The Google sign-in command returned but no newly written credential was detected; the switch is unconfirmed and the previous authorization was kept. Retry or check Antigravity sign-in status.', lang,
+          ), 409);
         }
         await ctrl.setSecret(rawTarget, 'GEMINI_API_KEY', '', { lang });
+        await ctrl.setSecret(rawTarget, 'GOOGLE_API_KEY', '', { lang });
+        await markRestartRequired(instance, 'login');
         return { ok: true, output: msg('Google 登录成功。', 'Google sign-in completed.', lang) };
       }
 
       if (instance.integration.name === 'codex-app-server') {
+        const authFile = path.join(home, 'auth.json');
+        const before = await fileFingerprint(authFile);
+        const beforeStatus = await runNativeCliSync(executable, ['login', 'status'], { env: nativeEnv, timeout: 10000 }).catch(() => ({ stdout: '', stderr: '', code: 1 }));
+        const beforeText = `${beforeStatus.stdout ?? ''}${beforeStatus.stderr ?? ''}`.trim();
         const args = chosen === 'device' ? ['login', '--device-auth']
           : chosen === 'api_key' ? ['login', '--with-api-key']
             : ['login'];
         if (inheritStdio && chosen !== 'api_key') {
           await spawnInherited(executable, args, nativeEnv);
-          return { ok: true, output: '' };
+        } else {
+          const res = await runNativeCliSync(executable, args, { env: nativeEnv, stdinText, timeout: 120000 });
+          if (res.code !== 0) throw runtimeFault('LOGIN_FAILED', (res.stderr || res.stdout || 'Codex sign-in failed').trim());
         }
-        const res = await runNativeCliSync(executable, args, { env: nativeEnv, stdinText, timeout: 120000 });
-        if (res.code !== 0) throw runtimeFault('LOGIN_FAILED', (res.stderr || res.stdout || 'Codex sign-in failed').trim());
-        return { ok: true, output: (res.stdout || res.stderr).trim() };
+        const after = await fileFingerprint(authFile);
+        const afterStatus = await runNativeCliSync(executable, ['login', 'status'], { env: nativeEnv, timeout: 10000 }).catch(() => ({ stdout: '', stderr: '', code: 1 }));
+        const afterText = `${afterStatus.stdout ?? ''}${afterStatus.stderr ?? ''}`.trim();
+        if (afterStatus.code !== 0 || !after.exists || (after.hash === before.hash && afterText === beforeText)) {
+          throw runtimeFault('LOGIN_UNCONFIRMED', msg(
+            'Codex 登录命令已返回，但没有检测到新的 auth 凭据或认证来源变化；未确认切换，请重试或检查 CODEX_HOME。',
+            'The Codex sign-in command returned but no new auth credential or authentication-source change was detected; the switch is unconfirmed. Check CODEX_HOME or retry.', lang,
+          ), 409);
+        }
+        await markRestartRequired(instance, 'login');
+        return { ok: true, output: msg('登录完成；重启接收端后生效。', 'Sign-in completed; restart the receiver to apply.', lang) };
       }
 
       if (instance.integration.name === 'claude-code') {
@@ -1582,16 +1688,19 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
           const settings = (await readJsonSafe(settingsFile, {})) || {};
           settings.apiKeyHelper = `cat ${JSON.stringify(keyFile)}`;
           await writePrivateFileAtomic(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 0o600);
+          await markRestartRequired(instance, 'login');
           return { ok: true, output: msg('已保存 Anthropic API Key。', 'Saved Anthropic API key.', lang) };
         }
         const exe = executable || await ensureClaudeDependencies({ env, lang });
         const args = ['auth', 'login', chosen === 'console' ? '--console' : '--claudeai'];
         if (inheritStdio) {
           await spawnInherited(exe, args, nativeEnv);
+          await markRestartRequired(instance, 'login');
           return { ok: true, output: '' };
         }
         const res = await runNativeCliSync(exe, args, { env: nativeEnv, stdinText, timeout: 120000 });
         if (res.code !== 0) throw runtimeFault('LOGIN_FAILED', (res.stderr || res.stdout || 'Claude sign-in failed').trim());
+        await markRestartRequired(instance, 'login');
         return { ok: true, output: (res.stdout || res.stderr).trim() };
       }
 

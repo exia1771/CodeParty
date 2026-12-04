@@ -39,11 +39,26 @@ is_reserved_custom_env() {
   return 1
 }
 
+# Shared/global environment lives beside the receiver credential. Storage layouts put an
+# instance at <shared>/<target>/config (Windows storage root) or at <shared>/<slug> (XDG).
+receiver_shared_dir() {
+  local instance_dir="$1"
+  if [ -n "${HARNESSHUB_RECEIVER_HOME:-}" ]; then printf '%s' "$HARNESSHUB_RECEIVER_HOME"; return 0; fi
+  if [ "$(basename "$instance_dir")" = "config" ]; then dirname "$(dirname "$instance_dir")"; else printf '%s' "$(dirname "$instance_dir")/harnesshub"; fi
+}
+
 if [ -n "${3:-}" ]; then
   config_dir="$(dirname "$3")"
   custom_meta_file="$config_dir/custom-env.json"
   custom_env_file="$config_dir/custom-env.env"
-  if [ -e "$custom_meta_file" ] || [ -L "$custom_meta_file" ] || [ -e "$custom_env_file" ] || [ -L "$custom_env_file" ]; then
+  # Receiver-wide defaults live beside the receiver credential; the instance directory is
+  # <shared>/<target>/config on both the XDG and Windows-storage layouts.
+  shared_dir="$(receiver_shared_dir "$config_dir")"
+  global_config_file="$shared_dir/receiver.json"
+  global_meta_file="$shared_dir/custom-env.json"
+  global_env_file="$shared_dir/custom-env.env"
+  if [ -e "$custom_meta_file" ] || [ -L "$custom_meta_file" ] || [ -e "$custom_env_file" ] || [ -L "$custom_env_file" ] \
+    || [ -e "$global_meta_file" ] || [ -L "$global_meta_file" ] || [ -e "$global_env_file" ] || [ -L "$global_env_file" ]; then
     script_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
     exporter="$script_dir/../common/custom-env-cli.mjs"
     node_bin=""
@@ -59,7 +74,7 @@ if [ -n "${3:-}" ]; then
     # Consume NUL-delimited KEY=value records from the single validated in-memory snapshot;
     # never re-open custom-env.env from disk after validation.
     custom_records=()
-    exec 3< <("$node_bin" "$exporter" export "$config_dir/config.json" 2>/dev/null)
+    exec 3< <("$node_bin" "$exporter" export "$config_dir/config.json" "" "" "$global_config_file" 2>/dev/null)
     export_pid=$!
     while IFS= read -r -d '' entry <&3; do
       custom_records+=("$entry")

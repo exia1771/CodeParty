@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile, spawn } from 'node:child_process';
-import { readdir, realpath, stat, unlink } from 'node:fs/promises';
+import { mkdir, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -11,7 +11,7 @@ import { extensionConfigVersion, normalizeExtensions, saveExtensions } from '../
 import { configuredSettings, saveSettings, settingsVersion } from '../common/runtime-settings.mjs';
 import { saveSharedBindings } from '../common/shared-mcp.mjs';
 import { saveBrowseRoots } from '../common/browse-roots-cli.mjs';
-import { readCustomEnvState, saveCustomEnv } from '../common/custom-env.mjs';
+import { globalCustomEnvConfigFile, readCustomEnvState, saveCustomEnv } from '../common/custom-env.mjs';
 import { configuredBrowseRootsState } from '../common/endpoint-profile.mjs';
 import { followOf, followVersion, normalizeNativeModels, normalizeSources, saveFollow } from '../common/native-harness.mjs';
 import { antigravityEnvironment } from '../antigravity/src/native/environment.mjs';
@@ -253,8 +253,19 @@ async function manageAll(root, integrations, action, environment) {
   }
 }
 
-async function refreshRunning(instance) {
-  if ((await status(instance)).active === 'active') await restart(instance);
+async function markRestart(instance, reason = 'config') {
+  await mkdir(instance.configDir, { recursive: true, mode: 0o700 });
+  await writeFile(instance.restartFile, JSON.stringify({ at: Date.now(), reason }) + '\n', { mode: 0o600 }).catch(() => {});
+}
+
+/** Applies a change now, or keeps the old process and records that a manual restart is needed. */
+async function refreshRunning(instance, reason = 'config') {
+  if ((await status(instance)).active !== 'active') return;
+  if (process.env.HARNESSHUB_NO_RESTART === '1') {
+    await markRestart(instance, process.env.HARNESSHUB_RESTART_REASON || reason);
+    return;
+  }
+  await restart(instance);
 }
 
 async function saveToken(instance, token) {
@@ -296,8 +307,25 @@ async function setSecret(instance, name, value) {
   const config = await readJson(instance.configFile);
   const names = await secretNames(instance, config);
   if (!names.has(name)) throw failure('CONFIG_INVALID', msg('该接收端没有声明这个密钥。', 'This receiver does not declare that secret.'));
+  // Keys are secret custom-env entries so the Keys and Environment sections edit one value.
+  const state = await readCustomEnvState(instance.configFile, { declaredSecrets: [...names] });
+  const entries = state.entries
+    .filter(entry => entry.name !== name)
+    .map(entry => (entry.secret
+      ? { name: entry.name, secret: true, keep: true }
+      : { name: entry.name, secret: false, value: entry.value }));
+  if (value) entries.push({ name, secret: true, value });
+  await saveCustomEnv(instance.configFile, state.version, { entries }, {
+    declaredSecrets: [...names, ...(config?.hub?.token_env ? [config.hub.token_env] : []),
+      ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
+      ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : [])],
+  });
   const values = await readEnvironment(instance.secretsFile);
-  await writeEnvironment(instance.secretsFile, { ...values, [name]: value });
+  if (Object.hasOwn(values, name)) {
+    delete values[name];
+    await writeEnvironment(instance.secretsFile, values);
+  }
+  await markRestart(instance, 'secret');
 }
 
 async function configureProxy(instance, action) {
@@ -372,45 +400,86 @@ async function loginAction(instance, config, action, method) {
       const result = await run(command.file, command.args, { env, timeout: 8000, windowsHide: true }).catch(() => null);
       return write(result ? msg('signed_in\t已登录', 'signed_in\tSigned in') : 'signed_out\t');
     }
+    const statusCommand = nativeCommand(file, ['login', 'status']);
+    const signedIn = () => run(statusCommand.file, statusCommand.args, { env, timeout: 8000, windowsHide: true }).then(() => true).catch(() => false);
+    const authFile = path.join(home, 'auth.json');
+    const authBefore = await stat(authFile).catch(() => null);
     const args = action === 'logout' ? ['logout'] : ['login'];
     if (method === 'device') args.push('--device-auth');
     if (method === 'api_key') args.push('--with-api-key');
     const input = method === 'api_key' ? await secretInput() : null;
     if (!await authenticate(file, args, env, input)) throw failure('AUTH_REQUIRED', msg('Codex 登录操作未完成。', 'Codex sign-in did not complete.'));
+    if (action === 'login') {
+      const authAfter = await stat(authFile).catch(() => null);
+      const changed = Boolean(authAfter) && (!authBefore || authAfter.mtimeMs !== authBefore.mtimeMs || authAfter.size !== authBefore.size);
+      if (!await signedIn() || !changed) {
+        throw failure('AUTH_REQUIRED', msg('登录命令已返回，但未确认 Codex 新凭据；请重试或检查 CODEX_HOME。', 'The sign-in command returned but the new Codex credential could not be confirmed; retry or check CODEX_HOME.'));
+      }
+    }
+    if (action === 'logout' && await signedIn()) {
+      throw failure('AUTH_REQUIRED', msg('退出命令已返回，但 Codex 仍显示已登录；未确认退出。', 'The sign-out command returned but Codex still reports signed in; sign-out is unconfirmed.'));
+    }
   } else {
     const files = antigravityLoginFiles(home);
     if (action === 'login-status') {
-      if (env.GEMINI_API_KEY) return write('signed_in\tGemini API Key');
+      if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) return write('signed_in\tGemini API Key');
       const source = await antigravityGoogleSignInSource(home);
       if (source === 'windows_credential_manager') {
         return write(msg('signed_in\tGoogle 账号（Windows 凭据管理器）', 'signed_in\tGoogle account (Windows Credential Manager)'));
       }
       return write(source === 'profile' ? msg('signed_in\tGoogle 账号', 'signed_in\tGoogle account') : 'signed_out\t');
     }
-    if (action === 'logout' && !env.GEMINI_API_KEY && await hasAntigravityWindowsSignIn()) {
+    if (action === 'logout' && !env.GEMINI_API_KEY && !env.GOOGLE_API_KEY && await hasAntigravityWindowsSignIn()) {
       throw failure('SHARED_SIGN_IN', msg(
         '此 Google 登录由 Windows 凭据管理器共享。请在 Antigravity CLI 内运行 /logout。',
         'This Google sign-in is shared through Windows Credential Manager. Run /logout in the Antigravity CLI.',
       ));
     }
+    if (action === 'logout') {
+      const globalEnv = await readCustomEnvState(globalCustomEnvConfigFile(instance.root)).catch(() => ({ entries: [] }));
+      if ((globalEnv.entries ?? []).some(entry => /^(GEMINI|GOOGLE)_API_KEY$/i.test(entry.name))) {
+        throw failure('SHARED_ENV_KEY', msg(
+          'GEMINI_API_KEY 仍由 Receiver 全局环境变量提供；请先在全局环境变量中删除，再退出此实例。',
+          'GEMINI_API_KEY is still supplied by the receiver-wide environment; remove it from the global environment before signing out this instance.',
+        ));
+      }
+    }
     if (action === 'login' && method === 'api_key') {
       await setSecret(instance, 'GEMINI_API_KEY', await secretInput());
+      await setSecret(instance, 'GOOGLE_API_KEY', '');
     } else {
       if (action !== 'logout') {
+        const globalEnv = await readCustomEnvState(globalCustomEnvConfigFile(instance.root)).catch(() => ({ entries: [] }));
+        if ((globalEnv.entries ?? []).some(entry => /^(GEMINI|GOOGLE)_API_KEY$/i.test(entry.name))) {
+          throw failure('SHARED_ENV_KEY', msg(
+            'GEMINI_API_KEY 仍由 Receiver 全局环境变量提供；请先在全局环境变量中删除，再用 Google 账号登录。',
+            'GEMINI_API_KEY is still supplied by the receiver-wide environment; remove it from the global environment before signing in with Google.',
+          ));
+        }
         delete env.GEMINI_API_KEY;
+        delete env.GOOGLE_API_KEY;
         const args = ['acp', '--disable-telemetry', '--gemini-dir', path.join(home, '.gemini'), '--app-data-dir', 'antigravity-cli', '--login'];
-        if (!await authenticate(executable, args, antigravityEnvironment(home, env)) || !await antigravityGoogleSignInSource(home)) {
+        const before = await Promise.all(files.map(file => stat(file).catch(() => null)));
+        if (!await authenticate(executable, args, antigravityEnvironment(home, env))) {
           throw failure('AUTH_REQUIRED', msg('Antigravity 登录操作未完成。', 'Antigravity sign-in did not complete.'));
         }
+        const after = await Promise.all(files.map(file => stat(file).catch(() => null)));
+        const fresh = after.some((info, index) => info?.isFile() && info.size > 0
+          && (!before[index] || info.mtimeMs !== before[index].mtimeMs || info.size !== before[index].size));
+        if (!fresh) {
+          throw failure('AUTH_REQUIRED', msg(
+            '登录命令已返回，但未确认写入新凭据；旧授权已保留，请重试或检查 Antigravity 登录状态。',
+            'The sign-in command returned but a newly written credential could not be confirmed; the previous authorization was kept. Retry or check Antigravity sign-in status.',
+          ));
+        }
       }
-      const values = await readEnvironment(instance.secretsFile);
-      delete values.GEMINI_API_KEY;
-      await writeEnvironment(instance.secretsFile, values);
+      await setSecret(instance, 'GEMINI_API_KEY', '');
+      await setSecret(instance, 'GOOGLE_API_KEY', '');
     }
     if (action === 'logout' || method === 'api_key') await Promise.all(files.map(removeFile));
   }
-  if (action === 'login') await restart(instance);
-  if (action === 'logout') await refreshRunning(instance);
+  if (action === 'login') await refreshRunning(instance, 'login');
+  if (action === 'logout') await refreshRunning(instance, 'logout');
   write(action === 'logout' ? msg('已退出登录。', 'Signed out.') : msg('登录已完成。', 'Sign-in completed.'));
 }
 
@@ -477,7 +546,7 @@ async function targetCommand(instance, action, args, defaultUrl, environment) {
   }
   if (action === 'secret') {
     await setSecret(instance, args[0], await secretInput());
-    await refreshRunning(instance);
+    await refreshRunning(instance, 'secret');
     return write(msg('密钥已保存。', 'Secret saved.'));
   }
   if (action === 'run-service') {
@@ -547,7 +616,7 @@ async function targetCommand(instance, action, args, defaultUrl, environment) {
         await refreshRunning(instance);
         return write(msg('环境变量已保存。', 'Custom environment variables saved.'));
       }
-      if (!args[0] || args[0] === 'show') return printJson(await readCustomEnvState(instance.configFile));
+      if (!args[0] || args[0] === 'show') return printJson(await readCustomEnvState(instance.configFile, { declaredSecrets: [...await secretNames(instance, config)] }));
       break;
     }
     case 'connection':

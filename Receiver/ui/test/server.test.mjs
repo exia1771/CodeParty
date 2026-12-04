@@ -15,6 +15,7 @@ import { configuredBrowseRootsState, writeEndpointProfileSnapshot } from '../../
 import { validateSettings } from '../../common/runtime-settings.mjs';
 import { extensionConfigVersion, loadExtensionDefinitions, normalizeExtensions } from '../../common/extensions.mjs';
 import { reconcileNativeExtensions, settleImportedDefinitions } from '../../common/native-extensions.mjs';
+import { readCustomEnvState } from '../../common/custom-env.mjs';
 import { currentLang, msg, runWithLang } from '../../common/locale.mjs';
 // The page's pure editor logic (TypeScript with erasable syntax only; node strips the types).
 import * as browseRootsUi from '../app/src/lib/browse-roots.ts';
@@ -161,13 +162,15 @@ test('migration stores the key then reinstalls; uninstall --purge maps from purg
   ]);
 });
 
-test('saving the credential restarts only instances without a token', async () => {
+test('saving the credential marks discovery instances for a manual restart instead of restarting them', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'ui-actions-'));
   const fake = recorder(dir);
   const actions = createActions({ run: fake.run });
-  await actions.credential({ credential: 'hhr_x' });
-  assert.deepEqual(fake.calls.filter(call => call.args[0] !== 'describe').map(call => call.args), [['credential'], ['dsh-acp', 'restart']]);
+  const first = await actions.credential({ credential: 'hhr_x' });
+  assert.deepEqual(fake.calls.filter(call => call.args[0] !== 'describe').map(call => call.args), [['credential']]);
   assert.equal(fake.calls[0].input, 'hhr_x\n');
+  assert.match(first.output, /待重启|marked for restart/);
+  assert.deepEqual(JSON.parse(await readFile(path.join(dir, 'restart-required.json'), 'utf8')).reason, 'credential');
   fake.calls.length = 0;
   await writeFile(path.join(dir, 'token.env'), 'HARNESSHUB_TOKEN=t\n');
   await actions.credential({ credential: 'hhr_x' });
@@ -591,11 +594,46 @@ test('only registered extension credential references can use the local secret a
   const result = await actions.secret({ target: 'dsh-acp', name: 'FIXTURE_MCP_KEY', value: 'SYNTHETIC_EXTENSION_SECRET' });
   assert.equal(result.ok, true);
   assert.equal(result.output.includes('SYNTHETIC_EXTENSION_SECRET'), false);
-  assert.equal(fake.calls.at(-1).input, 'SYNTHETIC_EXTENSION_SECRET\n');
+  const stored = await readFile(path.join(dir, 'custom-env.env'), 'utf8');
+  assert.match(stored, /FIXTURE_MCP_KEY=SYNTHETIC_EXTENSION_SECRET/);
+  assert.equal(fake.calls.some(call => call.args[1] === 'secret'), false, 'the key is saved through the shared env source, not service stdin');
   await assert.rejects(actions.secret({ target: 'dsh-acp', name: 'UNREGISTERED_KEY', value: 'SYNTHETIC_EXTENSION_SECRET' }), { status: 400 });
   await assert.rejects(actions.secret({ target: 'dsh-acp', name: 'HARNESSHUB_TOKEN', value: 'SYNTHETIC_EXTENSION_SECRET' }), { status: 400 });
   await writeFile(path.join(dir, 'config.json'), JSON.stringify({ codex: {}, extensions: [] }));
   await assert.rejects(actions.secret({ target: 'dsh-acp', name: 'FIXTURE_MCP_KEY', value: 'SYNTHETIC_EXTENSION_SECRET' }), { status: 400 });
+});
+
+test('global environment saves once at the receiver root and marks every instance for a manual restart', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ui-global-env-'));
+  const configDir = path.join(root, 'dsh-acp', 'config');
+  const calls = [];
+  const actions = createActions({
+    env: { ...process.env, HARNESSHUB_RECEIVER_HOME: root },
+    platform: 'linux',
+    run: async (args, input) => {
+      calls.push({ args, input });
+      if (args[0] === 'describe') {
+        return { ok: true, output: [
+          'hub\thttp://127.0.0.1:5617',
+          'credential\t' + path.join(root, 'receiver-credential.env'),
+          'systemd\tno',
+          'integration\tdsh-acp\tDSH\tDEEPSEEK_API_KEY\t\t\t\t',
+          `target\tdsh-acp\tharnesshub-dsh\t${configDir}\t${path.join(root, 'dsh-acp', 'data')}\t`,
+        ].join('\n') };
+      }
+      return { ok: true, output: 'ok' };
+    },
+  });
+  const saved = await actions.customEnv({
+    scope: 'global',
+    target: 'dsh-acp',
+    expectedVersion: '0'.repeat(64),
+    entries: [{ name: 'GLOBAL_FLAG', secret: false, value: '1' }],
+  });
+  assert.equal(saved.ok, true);
+  assert.match(await readFile(path.join(root, 'custom-env.env'), 'utf8'), /GLOBAL_FLAG=1/);
+  assert.equal(JSON.parse(await readFile(path.join(configDir, 'restart-required.json'), 'utf8')).reason, 'env');
+  assert.equal(calls.some(call => call.args[1] === 'env'), false, 'global saves do not go through per-instance stdin');
 });
 
 test('shared MCP binding edits only send local commands through the existing CLI with a CAS version', async () => {
@@ -907,9 +945,10 @@ test('the console CLI persists port and Hub URL and keeps the old environment de
   }
 });
 
-test('customEnv UI helper and createActions/custom-env validate reserved names, preserve secrets, and pass payload on stdin', async () => {
+test('customEnv UI helper and createActions allow key names, preserve secrets, and write the shared env files', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'ui-custom-env-'));
+  await writeFile(path.join(dir, 'config.json'), JSON.stringify({ hub: { base_url: 'http://127.0.0.1:5617' }, dsh: { api_key_env: 'DEEPSEEK_API_KEY' } }));
   const customEnvUi = await import('../app/src/lib/custom-env.ts');
-  const version = 'a'.repeat(64);
   const calls = [];
   const actions = createActions({
     run: async (args, input) => {
@@ -922,11 +961,11 @@ test('customEnv UI helper and createActions/custom-env validate reserved names, 
             'credential\t/tmp/cred.env',
             'systemd\tyes',
             'integration\tdsh-acp\tDSH\tDEEPSEEK_API_KEY\t\t\t\t',
-            'target\tdsh-acp\tharnesshub-dsh\t/tmp/nonexistent-cfg\t/tmp/nonexistent-data\t/tmp/unit.service',
+            `target\tdsh-acp\tharnesshub-dsh\t${dir}\t${path.join(dir, 'data')}\t/tmp/unit.service`,
           ].join('\n'),
         };
       }
-      return { ok: true, output: '环境变量已保存。' };
+      return { ok: true, output: 'ok' };
     },
   });
 
@@ -956,17 +995,16 @@ test('customEnv UI helper and createActions/custom-env validate reserved names, 
   assert.equal(reservedCheck.ok, false);
   assert.ok(reservedCheck.rowErrors['1']);
   assert.ok(reservedCheck.rowErrors['2']);
-  assert.ok(reservedCheck.rowErrors['3']);
+  assert.equal(reservedCheck.rowErrors['3'], undefined, 'a declared key is one editable source, not a conflict');
+  const declaredPlain = customEnvUi.validateCustomEnvForm([
+    { key: '4', name: 'DEEPSEEK_API_KEY', secret: false, value: 'plain-echo', savedSecret: false, savedName: null, savedHasValue: false },
+  ], ['DEEPSEEK_API_KEY'], 'en');
+  assert.equal(declaredPlain.ok, false);
+  assert.match(declaredPlain.rowErrors['4'], /secret/i);
 
-  // 2. Backend action rejects reserved / declared names without leaking secret value.
-  await assert.rejects(
-    () => actions.customEnv({
-      target: 'dsh-acp',
-      expectedVersion: version,
-      entries: [{ name: 'DEEPSEEK_API_KEY', secret: true, value: 'never-echo-secret-42' }],
-    }),
-    error => error.status === 400 && !error.message.includes('never-echo-secret-42'),
-  );
+  // 2. Backend action rejects product-reserved names and accepts the declared key.
+  const configFile = path.join(dir, 'config.json');
+  let version = (await readCustomEnvState(configFile)).version;
   await assert.rejects(
     () => actions.customEnv({
       target: 'dsh-acp',
@@ -975,26 +1013,31 @@ test('customEnv UI helper and createActions/custom-env validate reserved names, 
     }),
     error => error.status === 400,
   );
+  const keySaved = await actions.customEnv({
+    target: 'dsh-acp',
+    expectedVersion: version,
+    entries: [{ name: 'DEEPSEEK_API_KEY', secret: true, value: 'never-echo-secret-42' }],
+  });
+  assert.equal(keySaved.ok, true);
+  assert.equal(keySaved.output.includes('never-echo-secret-42'), false);
+  assert.match(await readFile(path.join(dir, 'custom-env.env'), 'utf8'), /DEEPSEEK_API_KEY=never-echo-secret-42/);
 
-  // 3. Valid customEnv save passes entries strictly via stdin (never argv).
+  // 3. A normal save writes the same pair and caches no value in argv or output.
+  version = (await readCustomEnvState(configFile)).version;
   calls.length = 0;
   const saved = await actions.customEnv({
     target: 'dsh-acp',
     expectedVersion: version,
     entries: [
       { name: 'DO_NOT_TRACK', secret: false, value: '1' },
-      { name: 'MY_SECRET_HEADER', secret: true, keep: true },
+      { name: 'DEEPSEEK_API_KEY', secret: true, keep: true },
     ],
   });
   assert.equal(saved.ok, true);
-  const envCall = calls.find(call => call.args[1] === 'env');
-  assert.deepEqual(envCall.args, ['dsh-acp', 'env', 'set', version]);
-  assert.deepEqual(JSON.parse(envCall.input), {
-    entries: [
-      { name: 'DO_NOT_TRACK', secret: false, keep: false, value: '1' },
-      { name: 'MY_SECRET_HEADER', secret: true, keep: true },
-    ],
-  });
+  const data = await readFile(path.join(dir, 'custom-env.env'), 'utf8');
+  assert.match(data, /DO_NOT_TRACK=1/);
+  assert.match(data, /DEEPSEEK_API_KEY=never-echo-secret-42/);
+  assert.equal(calls.some(call => call.args[1] === 'env'), false, 'environment saves no longer go through service stdin');
 });
 
 test('extension discovery and import use their registered API paths', async t => {
@@ -1046,6 +1089,13 @@ test('extension import through the real actions discovers, imports, refreshes, a
   assert.ok(skill, 'the followed Skill is discovered');
 
   const emptyVersion = extensionConfigVersion([]);
+  const restartFile = path.join(configDir, 'restart-required.json');
+  const savedCatalog = await request(port, '/api/extensions', { method: 'POST', token: 'test-token',
+    type: 'application/json', body: JSON.stringify({ target, definitions: [], expectedVersion: emptyVersion }) });
+  assert.equal(savedCatalog.status, 200);
+  assert.equal(JSON.parse(await readFile(restartFile, 'utf8')).reason, 'extension');
+  await rm(restartFile, { force: true });
+
   const imported = await request(port, '/api/extensions/import', { method: 'POST', token: 'test-token',
     type: 'application/json', body: JSON.stringify({ target, ids: [skill.extension_id], expectedVersion: emptyVersion }) });
   assert.equal(imported.status, 200);
@@ -1053,6 +1103,7 @@ test('extension import through the real actions discovers, imports, refreshes, a
   const saved = JSON.parse(await readFile(configFile, 'utf8'));
   assert.equal(saved.extensions[0].import_source, 'native');
   assert.equal(saved.extensions[0].import_origin.length, 16);
+  assert.equal(JSON.parse(await readFile(restartFile, 'utf8')).reason, 'extension');
 
   await writeFile(path.join(home, 'skills', 'demo', 'SKILL.md'), '# Demo changed\n');
   const stale = await request(port, '/api/extensions/import', { method: 'POST', token: 'test-token',

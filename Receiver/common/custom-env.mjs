@@ -22,7 +22,8 @@
 //    - readCustomEnvState (UI) exposes ZERO values (`entries: [], invalid: true`) with an
 //      opaque stat-only CAS version so the user can overwrite cleanly.
 //    - readRuntimeCustomEnv (startup/adapters) throws CONFIG_INVALID instead of silently
-//      degrading a secret variable to plain or dropping redaction.
+//      degrading a secret variable to plain or dropping redaction. Declared model/extension keys
+//      are allowed here; saveCustomEnv forces them to secret metadata.
 // 4. Write lock (`custom-env.json.lock`) records owner PID + timestamp + token and safely
 //    recovers stale/dead-PID locks left behind by a crashed writer.
 
@@ -34,6 +35,10 @@ import { msg } from './locale.mjs';
 
 export const CUSTOM_ENV_META_FILE = 'custom-env.json';
 export const CUSTOM_ENV_DATA_FILE = 'custom-env.env';
+// Shared/global environment lives beside the receiver credential (`console.json` etc.), not in an
+// instance config directory. The anchor file name is only used to derive that directory.
+export const GLOBAL_CUSTOM_ENV_CONFIG_FILE = 'receiver.json';
+export const RESTART_REQUIRED_FILE = 'restart-required.json';
 export const CUSTOM_ENV_LIMIT = 64;
 export const CUSTOM_ENV_NAME_MAX = 128;
 export const CUSTOM_ENV_VALUE_MAX = 8192;
@@ -146,17 +151,6 @@ export function reservedCustomEnvReason(name, declaredSecrets = []) {
     return msg(
       `代理环境变量 ${name} 由本页「代理」统一管理，请勿在自定义环境变量中覆盖。`,
       `Proxy variable ${name} is managed under Proxy on this tab and cannot be overridden here.`,
-    );
-  }
-  const declared = new Set(
-    (declaredSecrets ?? [])
-      .filter(item => typeof item === 'string' && item.trim())
-      .map(item => item.trim().toUpperCase()),
-  );
-  if (declared.has(upper)) {
-    return msg(
-      `${name} 是当前实例已声明的密钥变量，请在本页「密钥」或登录设置中管理。`,
-      `${name} is already declared as a managed key for this instance; manage it under Keys or Sign-In instead.`,
     );
   }
   if (RESERVED_PREFIXES.some(prefix => upper.startsWith(prefix)) || SYSTEM_AND_SECURITY_RESERVED_NAMES.has(upper)) {
@@ -486,9 +480,22 @@ export function buildCustomEnvState(metaText, dataText) {
  * Read safe custom environment state for UI/CLI display.
  * Secret entries ALWAYS return `value: null`. Inconsistent/corrupt files expose ZERO values.
  */
-export async function readCustomEnvState(configFile) {
+export async function readCustomEnvState(configFile, { declaredSecrets = [] } = {}) {
   const { inspected } = await readConsistentPair(configFile);
-  return inspected.state;
+  const state = inspected.state;
+  if (state.invalid || state.entries.length === 0) return state;
+  const declared = new Set(
+    (declaredSecrets ?? [])
+      .filter(name => typeof name === 'string' && name.trim())
+      .map(name => name.trim().toUpperCase()),
+  );
+  if (declared.size === 0) return state;
+  return {
+    ...state,
+    entries: state.entries.map(entry => (declared.has(entry.name.toUpperCase())
+      ? { name: entry.name, secret: true, value: null, hasValue: entry.hasValue }
+      : entry)),
+  };
 }
 
 /**
@@ -519,12 +526,19 @@ export async function readRuntimeCustomEnv(configFile, { declaredSecrets = [], e
   const values = {};
   const secretNames = [];
   const secretValues = [];
+  const declared = new Set(
+    (declaredSecrets ?? [])
+      .filter(name => typeof name === 'string' && name.trim())
+      .map(name => name.trim().toUpperCase()),
+  );
 
   for (const entry of inspected.entries) {
-    if (isReservedCustomEnvName(entry.name, declaredSecrets)) continue;
+    // Product/system/proxy names stay reserved even for hand-edited legacy files. Declared model
+    // and extension keys are not reserved and are handled as secrets below.
+    if (isReservedCustomEnvName(entry.name, [])) continue;
     const actual = inspected.dataValues[entry.name];
     values[entry.name] = actual;
-    if (entry.secret) {
+    if (entry.secret || declared.has(entry.name.toUpperCase())) {
       secretNames.push(entry.name);
       const live = typeof env?.[entry.name] === 'string' && env[entry.name].length > 0
         ? env[entry.name]
@@ -541,6 +555,103 @@ export async function readRuntimeCustomEnv(configFile, { declaredSecrets = [], e
   };
 }
 
+/** Anchor config path for the receiver-wide custom environment files. */
+export function globalCustomEnvConfigFile(sharedConfigDir) {
+  return path.join(sharedConfigDir, GLOBAL_CUSTOM_ENV_CONFIG_FILE);
+}
+
+/**
+ * Locate the receiver-wide anchor from any instance config path. Layouts are
+ * <shared>/<target>/config/config.json (storage root) or <shared>/<slug>/config.json (XDG).
+ * An explicit HARNESSHUB_RECEIVER_HOME always wins.
+ */
+export function globalCustomEnvConfigFileForInstance(instanceConfigFile, env = process.env) {
+  if (env?.HARNESSHUB_RECEIVER_HOME) {
+    return path.join(path.resolve(env.HARNESSHUB_RECEIVER_HOME), GLOBAL_CUSTOM_ENV_CONFIG_FILE);
+  }
+  const configDir = path.dirname(path.resolve(instanceConfigFile));
+  if (path.basename(configDir) === 'config') {
+    return path.join(path.dirname(path.dirname(configDir)), GLOBAL_CUSTOM_ENV_CONFIG_FILE);
+  }
+  return path.join(path.dirname(configDir), 'harnesshub', GLOBAL_CUSTOM_ENV_CONFIG_FILE);
+}
+
+const emptyCustomEnv = () => ({ values: {}, names: [], secretNames: [], secretValues: [] });
+
+/**
+ * Merge the receiver-wide environment (defaults) with one instance's environment (override).
+ *
+ * Precedence, lowest to highest: receiver-wide custom env, instance custom env. Product credential
+ * files, token, proxy and reserved names are applied by the caller on top. A receiver-wide secret
+ * is only exported to an instance that declares that name as its own secret; a global plain value
+ * whose name is a declared secret is also limited to declaring instances, so a shared page cannot
+ * accidentally hand a model key to an unrelated receiver.
+ */
+export async function readEffectiveCustomEnv({
+  instanceConfigFile,
+  globalConfigFile = null,
+  declaredSecrets = [],
+  sensitiveNames = [],
+  env = null,
+} = {}) {
+  if (typeof instanceConfigFile !== 'string' || !instanceConfigFile) return emptyCustomEnv();
+  const declared = [...new Set((declaredSecrets ?? []).filter(name => typeof name === 'string' && name.trim()))];
+  const local = await readRuntimeCustomEnv(instanceConfigFile, { env, declaredSecrets: declared });
+  if (!globalConfigFile) return local;
+
+  const shared = await readRuntimeCustomEnv(globalConfigFile, { env: null, declaredSecrets: declared });
+  if (shared.names.length === 0) return local;
+
+  const allowed = new Set(declared.map(name => name.trim().toUpperCase()));
+  const sensitive = new Set(
+    [...declared, ...(sensitiveNames ?? [])]
+      .filter(name => typeof name === 'string' && name.trim())
+      .map(name => name.trim().toUpperCase()),
+  );
+  const sharedSecrets = new Set(shared.secretNames.map(name => name.toUpperCase()));
+  const localSecrets = new Set(local.secretNames.map(name => name.toUpperCase()));
+  const byUpper = new Map();
+  const secretUpper = new Set();
+
+  for (const name of shared.names) {
+    const upper = name.toUpperCase();
+    // Receiver-wide defaults apply to everyone, except names that belong to a specific receiver's
+    // key set: those reach only an instance that declares the name (and thereby owns it). The
+    // suffix check keeps a plainly-typed key from leaking to another integration.
+    const keyLike = /(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)$/i.test(name);
+    if ((sharedSecrets.has(upper) || sensitive.has(upper) || keyLike) && !allowed.has(upper)) continue;
+    byUpper.set(upper, { name, value: shared.values[name] });
+    if (sharedSecrets.has(upper)) secretUpper.add(upper);
+  }
+
+  // Windows environment names are case-insensitive. Merge by canonical name so an instance
+  // `foo` really overrides a global `FOO` instead of exporting both.
+  for (const name of local.names) {
+    const upper = name.toUpperCase();
+    byUpper.set(upper, { name, value: local.values[name] });
+    if (localSecrets.has(upper)) secretUpper.add(upper);
+    else secretUpper.delete(upper);
+  }
+
+  const values = {};
+  const names = [];
+  const secretNames = [];
+  for (const [upper, item] of byUpper) {
+    values[item.name] = item.value;
+    names.push(item.name);
+    if (secretUpper.has(upper)) secretNames.push(item.name);
+  }
+
+  const secretValues = [];
+  for (const name of shared.names) {
+    const upper = name.toUpperCase();
+    if (byUpper.has(upper) && sharedSecrets.has(upper)) secretValues.push(shared.values[name]);
+  }
+  for (const value of local.secretValues) secretValues.push(value);
+
+  return { values, names, secretNames, secretValues: [...new Set(secretValues)] };
+}
+
 /**
  * Validate a custom-env save request payload before invoking service CLI.
  * Never echoes any secret value in error messages.
@@ -555,6 +666,11 @@ export function validateCustomEnvInput(input, { declaredSecrets = [] } = {}) {
       `At most ${CUSTOM_ENV_LIMIT} custom environment variables are supported.`,
     ));
   }
+  const declared = new Set(
+    (declaredSecrets ?? [])
+      .filter(name => typeof name === 'string' && name.trim())
+      .map(name => name.trim().toUpperCase()),
+  );
   const seen = new Set();
   const normalized = [];
   for (const item of input.entries) {
@@ -582,6 +698,14 @@ export function validateCustomEnvInput(input, { declaredSecrets = [] } = {}) {
     if (reason) throw fault('CONFIG_INVALID', reason);
     seen.add(upper);
 
+    // A declared model/extension key is always sensitive metadata. Reject a plain value instead of
+    // storing it in custom-env.json, where the UI would echo it.
+    if (declared.has(upper) && item.secret !== true) {
+      throw fault('CONFIG_INVALID', msg(
+        `${name} 是已声明的密钥，必须按敏感值保存。`,
+        `${name} is a declared key and must be stored as a secret.`,
+      ));
+    }
     if (typeof item.secret !== 'boolean') {
       throw fault('CONFIG_INVALID', msg(`${name} 必须明确区分普通值或敏感值。`, `${name} must specify plain or secret mode.`));
     }
