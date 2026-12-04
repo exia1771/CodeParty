@@ -14,11 +14,12 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configuredSettings, settingsVersion, validateSettings } from '../common/runtime-settings.mjs';
-import { normalizeExtensions, extensionConfigVersion, extensionSecretNames } from '../common/extensions.mjs';
+import { loadExtensionDefinitions, normalizeExtensions, extensionConfigVersion, extensionSecretNames, saveExtensions } from '../common/extensions.mjs';
+import { asNativeCandidate, discoverNativeExtensions, reconcileNativeExtensions, settleImportedDefinitions } from '../common/native-extensions.mjs';
 import { readSharedMcpCache, sharedDefinitions, normalizeSharedBindings, sharedBindingsVersion, stateDirOf } from '../common/shared-mcp.mjs';
 import { followOf, followVersion, normalizeFollow } from '../common/native-harness.mjs';
 import { accessToken, connectionSettings } from '../common/connection-settings.mjs';
-import { readCustomEnvState, validateCustomEnvInput } from '../common/custom-env.mjs';
+import { globalCustomEnvConfigFile, readCustomEnvState, saveCustomEnv, validateCustomEnvInput } from '../common/custom-env.mjs';
 import { configuredBrowseRootsState, inspectBrowseRoots, normalizeConfiguredBrowseRoots, PROFILE_ROOTS_MAX, readEndpointProfileSnapshot } from '../common/endpoint-profile.mjs';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
 import { HarnessUpdateManager } from '../common/harness-updates.mjs';
@@ -31,8 +32,14 @@ import {
   DEFAULT_HUB_URL,
   inspectOptionalCapabilities,
   integrationByName,
+  markRestartRequired,
+  processStartedAtIso,
+  readEnvFile,
+  readRestartRequired,
+  restartRequiredFor,
   resolveSharedPaths,
   targetInstance,
+  writeEnvFile,
 } from '../scripts/runtime-config.mjs';
 import {
   createRuntimeController,
@@ -114,6 +121,7 @@ function createNodeRuntimeBridge({ shared = null, supervisor = null, env = proce
             exitStatus: st.exitRecord?.exitStatus != null ? String(st.exitRecord.exitStatus) : null,
             autostart: st.autostart,
             pid: st.pid,
+            since: st.since ?? null,
             managedBy: st.managedBy,
             externalManaged: Boolean(st.externalManaged),
             controllable: st.controllable !== false,
@@ -793,6 +801,7 @@ async function managerStatus(target, manager, env, serviceRunner = runService) {
       exitStatus: value.exitStatus,
       autostart: value.autostart,
       mainPid,
+      since: value.startedAt ?? value.since ?? null,
       unit: '',
       journalText: log.ok ? log.output : '',
       managedBy: value.managedBy ?? null,
@@ -802,14 +811,18 @@ async function managerStatus(target, manager, env, serviceRunner = runService) {
     };
   }
   const [show, journalText, unit] = await Promise.all([
-    capture('systemctl', ['show', `${target.service}.service`, '-p', 'ActiveState', '-p', 'SubState', '-p', 'ExecMainStatus', '-p', 'MainPID']),
+    capture('systemctl', ['show', `${target.service}.service`, '-p', 'ActiveState', '-p', 'SubState', '-p', 'ExecMainStatus', '-p', 'MainPID', '-p', 'ActiveEnterTimestamp']),
     capture('journalctl', ['-u', `${target.service}.service`, '-n', '400', '--no-pager', '-o', 'cat']),
     readFile(target.unitFile, 'utf8').catch(() => ''),
   ]);
   const props = Object.fromEntries(show.split('\n').filter(Boolean).map(line => line.split(/=(.*)/s).slice(0, 2)));
   const parsedPid = Number.parseInt(props.MainPID ?? '', 10);
   const mainPid = Number.isSafeInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
-  return { active: props.ActiveState, sub: props.SubState, exitStatus: props.ExecMainStatus, mainPid, unit, journalText, managedBy: 'systemd', legacyService: null };
+  const sinceMs = Date.parse(props.ActiveEnterTimestamp ?? '');
+  const procSince = await processStartedAtIso(mainPid);
+  return { active: props.ActiveState, sub: props.SubState, exitStatus: props.ExecMainStatus, mainPid,
+    since: procSince ?? (Number.isFinite(sinceMs) ? new Date(sinceMs).toISOString() : null),
+    unit, journalText, managedBy: 'systemd', legacyService: null };
 }
 
 async function inspectTarget(target, integration, credentialSaved, env, manager, serviceRunner = runService, platform = process.platform, updatesFor = harnessUpdates) {
@@ -821,6 +834,8 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
     readFile(path.join(target.configDir, 'proxy.env'), 'utf8').catch(() => ''),
   ]);
   const { active, sub, exitStatus, autostart, mainPid, unit, journalText, managedBy, externalManaged, managementHint, legacyService } = managed;
+  const procSince = await processStartedAtIso(mainPid);
+  const since = manager === 'systemd' ? (procSince ?? managed.since ?? null) : (managed.since ?? procSince ?? null);
   let config = null;
   try {
     config = JSON.parse(configText);
@@ -830,13 +845,25 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
   const followingNativeHome = Boolean(follow && ['codex-app-server', 'claude-code'].includes(integration.name));
   const names = envNames(secretsText);
   const configFile = path.join(target.configDir, 'config.json');
-  const [sharedMcp, login, browseRoots, customEnv] = await Promise.all([
+  const [sharedMcp, login, browseRoots] = await Promise.all([
     config ? readSharedMcpCache(config, { configFile }) : [],
     integration.login.length && !followingNativeHome ? loginStatusOf(target.target, env, serviceRunner) : null,
     config ? browseRootsOf(config, SETTINGS_SECTION[integration.name], env, { targetKey: target.target, active, mainPid, waitDiagnostics: false }) : null,
-    readCustomEnvState(configFile),
   ]);
   const extensionSecrets = extensionSecretsOf(config, sharedMcp);
+  const declaredSecrets = [...new Set([
+    ...integration.secrets,
+    ...extensionSecrets,
+    ...(config?.hub?.token_env ? [config.hub.token_env] : []),
+    ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
+    ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
+    ...(integration.name === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
+  ])];
+  const customEnv = await readCustomEnvState(configFile, { declaredSecrets });
+  const envSecretNames = new Set((customEnv?.entries ?? []).filter(entry => entry.secret).map(entry => entry.name));
+  const secretNames = [...new Set([...integration.secrets, ...extensionSecrets])];
+  const restart = await readRestartRequired(path.join(target.configDir, 'restart-required.json'));
+  const restartRequired = restartRequiredFor(restart, since, active);
   const mode = hasToken ? 'token' : credentialSaved ? 'discovery' : 'none';
   const journal = summarizeJournal(journalText);
   const status = describeStatus({ active, sub, exitStatus, journal, mode, followingNativeHome });
@@ -916,8 +943,12 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
     mainPid: mainPid ?? null,
     autostart,
     mode,
-    secrets: Object.fromEntries([...new Set([...integration.secrets, ...extensionSecrets])].map(name => [name, names.has(name)])),
+    secrets: Object.fromEntries(secretNames.map(name => [name, names.has(name) || envSecretNames.has(name)])),
     extensionSecrets,
+    configDir: target.configDir,
+    dataDir: target.dataDir,
+    restartRequired,
+    restartReason: restartRequired ? restart.reason : null,
     // Installs from before 2026-10-24: the model key came from the Hub and the unit only read token.env.
     needsMigration: config?.dsh?.api_key_source === 'hub' || (unit !== '' && !unit.includes('service-env.sh') && !unit.includes('EnvironmentFile=-')),
     login,
@@ -984,9 +1015,15 @@ export async function collectState(env = process.env, { supervisor = null, run =
     const capabilities = described.manager === 'node'
       ? await inspectOptionalCapabilities({ env, platform: effectivePlatform })
       : null;
+    const sharedPaths = resolveSharedPaths(env, { platform: effectivePlatform });
+    const globalDeclared = [...new Set(integrations.flatMap(item => item.targets.flatMap(target => [
+      ...Object.keys(target.secrets ?? {}),
+      ...(target.extensionSecrets ?? []),
+    ])))];
+    const globalEnv = await readCustomEnvState(globalCustomEnvConfigFile(sharedPaths.sharedConfigDir), { declaredSecrets: globalDeclared });
     return {
       hub: { url: described.hubUrl, ...hub }, credentialSaved, systemd: described.systemd, manager: described.manager,
-      platform: effectivePlatform, runtimeMode: supervisor?.mode ?? null,
+      platform: effectivePlatform, runtimeMode: supervisor?.mode ?? null, globalEnv,
       ...(capabilities ? { capabilities } : {}),
       terminalProxy: terminalProxyOf(env), integrations,
       updates: updateListing
@@ -1035,6 +1072,7 @@ export function createActions(options = {}) {
     return result;
   };
   const exec = (args, input, extra) => run(args, input, { env: extra ? { ...env, ...extra } : env });
+  const sharedPaths = resolveSharedPaths(env, { platform });
   // Sign-ins in progress, one per target. Their output (a sign-in link and one-time code) lives
   // here only, for the page that started it; it is never logged or written anywhere.
   const logins = new Map();
@@ -1075,7 +1113,7 @@ export function createActions(options = {}) {
   async function startLogin(target, method) {
     const activeLang = currentLang(null, env);
     const id = randomBytes(12).toString('base64url');
-    const child = await start([target, 'login', method], env);
+    const child = await start([target, 'login', method], { ...env, HARNESSHUB_NO_RESTART: '1', HARNESSHUB_RESTART_REASON: 'login' });
     const job = { id, target, done: false, closed: false, ok: false, output: '', child };
     child.stdin?.on('error', () => {});
     const append = chunk => {
@@ -1121,6 +1159,54 @@ export function createActions(options = {}) {
       if (!result.ok) return { ok: false, output: outputs.join('\n') };
     }
     return { ok: true, output: outputs.join('\n') };
+  }
+
+  /** All key names this instance may edit, including extension references. */
+  async function declaredSecretNamesFor(target, integration) {
+    const configFile = path.join(target.configDir, 'config.json');
+    let config = null;
+    try { config = JSON.parse(await readFile(configFile, 'utf8')); } catch { /* defaults */ }
+    const shared = config ? await readSharedMcpCache(config, { configFile }) : [];
+    return [
+      ...new Set([
+        ...integration.secrets,
+        ...extensionSecretsOf(config, shared),
+        ...(config?.hub?.token_env ? [config.hub.token_env] : []),
+        ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
+        ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
+        ...(integration.name === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
+      ]),
+    ];
+  }
+
+  /**
+   * Keys and secret environment entries share one editable source. Saving a key from the Keys
+   * section updates the instance's secret custom-env entries and removes the legacy secrets.env
+   * copy, so a stale duplicate can never shadow the value the page just showed as saved.
+   */
+  async function saveInstanceKey(target, integration, name, value) {
+    const allowed = new Set([...integration.secrets, ...await declaredSecretNamesFor(target, integration)]);
+    if (!allowed.has(name)) {
+      throw badRequest(msg(`${integration.name} 没有声明密钥 ${name}。`, `${integration.name} does not declare key ${name}.`));
+    }
+    const configFile = path.join(target.configDir, 'config.json');
+    const state = await readCustomEnvState(configFile);
+    const entries = state.entries
+      .filter(entry => entry.name !== name)
+      .map(entry => (entry.secret
+        ? { name: entry.name, secret: true, keep: true }
+        : { name: entry.name, secret: false, value: entry.value }));
+    if (value) entries.push({ name, secret: true, value });
+    const declaredSecrets = await declaredSecretNamesFor(target, integration);
+    await saveCustomEnv(configFile, state.version, { entries }, { declaredSecrets });
+    const secretsFile = path.join(target.configDir, 'secrets.env');
+    const secretsMap = await readEnvFile(secretsFile);
+    if (Object.hasOwn(secretsMap, name)) {
+      delete secretsMap[name];
+      await writeEnvFile(secretsFile, secretsMap, 0o600);
+    }
+    await markRestartRequired(path.join(target.configDir, 'restart-required.json'), 'secret');
+    return { ok: true, target: target.target, key: name, saved: Boolean(value) };
   }
 
   function secretSteps(target, integration, secrets) {
@@ -1540,14 +1626,15 @@ export function createActions(options = {}) {
       const credential = oneLine(body.credential, msg('接收端凭证', 'Receiver credential'));
       const saved = await exec(['credential'], `${credential}\n`);
       if (!saved.ok) return saved;
-      // Instances without a token announce with the credential: restart them so they use the new one.
+      // Instances without a token announce with the credential. Keep running processes on the old
+      // value and mark them for a manual restart so the page never claims the new credential is live.
       const state = parseDescribe((await exec(['describe'], '')).output);
       const outputs = [saved.output];
       for (const integration of state.integrations) {
         for (const target of integration.targets) {
           if (await exists(path.join(target.configDir, 'token.env'))) continue;
-          const restarted = await exec([target.target, 'restart'], '');
-          outputs.push(restarted.output);
+          await markRestartRequired(path.join(target.configDir, 'restart-required.json'), 'credential');
+          outputs.push(msg(`${target.target} 已标记为待重启。`, `${target.target} marked for restart.`));
         }
       }
       return { ok: true, output: outputs.filter(Boolean).join('\n') };
@@ -1660,9 +1747,71 @@ export function createActions(options = {}) {
     extensions: body => serial(async () => {
       const integration = await installedTarget(body.target);
       if (!['codex-app-server', 'dsh-acp', 'claude-code'].includes(integration.name)) throw badRequest(msg('这个接入还不支持扩展目录。', 'This integration does not support an extension catalog yet.'));
-      const definitions = normalizeExtensions(body.definitions);
+      const normalized = normalizeExtensions(body.definitions);
       if (typeof body.expectedVersion !== 'string' || body.expectedVersion.length !== 64 || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) throw badRequest(msg('请重新载入扩展目录后保存。', 'Reload extension catalog before saving.'));
-      return steps([[[body.target, 'extensions', 'set', body.expectedVersion], JSON.stringify(definitions) + '\n']]);
+      // Editing an imported row drops its import claim; an unchanged row gets its digest rewritten.
+      const instance = integration.targets.find(item => item.target === body.target);
+      const definitions = await settleImportedDefinitions(normalized);
+      const result = await steps([[[body.target, 'extensions', 'set', body.expectedVersion], JSON.stringify(definitions) + '\n']]);
+      if (result.ok !== false) {
+        await markRestartRequired(path.join(instance.configDir, 'restart-required.json'), 'extension');
+      }
+      return result;
+    }),
+
+    extensionsDiscover: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      if (!['codex-app-server', 'claude-code', 'dsh-acp'].includes(integration.name)) {
+        throw badRequest(msg('这个接入还不支持扩展发现。', 'This integration does not support extension discovery yet.'));
+      }
+      const instance = integration.targets.find(item => item.target === body.target);
+      const configFile = path.join(instance.configDir, 'config.json');
+      const config = JSON.parse(await readFile(configFile, 'utf8'));
+      const section = SETTINGS_SECTION[integration.name];
+      const discovered = await discoverNativeExtensions({ config, executable: config.codex?.executable ?? null,
+        workspace: config?.[section]?.workspace ?? null });
+      return { ok: true, target: body.target, ...discovered };
+    }),
+
+    extensionsImport: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      if (!['codex-app-server', 'claude-code', 'dsh-acp'].includes(integration.name)) {
+        throw badRequest(msg('这个接入还不支持扩展导入。', 'This integration does not support extension import yet.'));
+      }
+      if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.length > 128
+        || body.ids.some(id => typeof id !== 'string')) throw badRequest(msg('导入项无效。', 'Invalid import selection.'));
+      if (typeof body.expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) {
+        throw badRequest(msg('请重新载入扩展目录后导入。', 'Reload the extension catalog before importing.'));
+      }
+      const instance = integration.targets.find(item => item.target === body.target);
+      const configFile = path.join(instance.configDir, 'config.json');
+      const config = JSON.parse(await readFile(configFile, 'utf8'));
+      const section = SETTINGS_SECTION[integration.name];
+      const discovered = await discoverNativeExtensions({ config, executable: config.codex?.executable ?? null,
+        workspace: config?.[section]?.workspace ?? null });
+      const loaded = [];
+      const skipped = [...discovered.skipped];
+      for (const item of discovered.definitions) {
+        try { loaded.push(asNativeCandidate((await loadExtensionDefinitions([item]))[0], discovered.origin)); }
+        catch (error) { skipped.push({ kind: item.kind, name: item.display_name, extension_id: item.extension_id,
+          reason: error?.code ?? 'unavailable' }); }
+      }
+      const protectedIds = skipped.map(item => item.extension_id).filter(Boolean);
+      const { definitions, result } = reconcileNativeExtensions(config.extensions ?? [], loaded,
+        { ids: body.ids, removeMissing: body.remove_missing === true, complete: discovered.complete, protectedIds, origin: discovered.origin });
+      let saved;
+      try { saved = await saveExtensions(configFile, definitions, body.expectedVersion); }
+      catch (error) {
+        if (error?.code === 'EXTENSIONS_CONFLICT') {
+          throw Object.assign(new Error(msg('扩展目录已在别处更新，请重新载入后再导入。',
+            'The extension catalog changed elsewhere; reload before importing.')), { status: 409 });
+        }
+        throw error;
+      }
+      // Imports take effect after a receiver restart; never restart from the page.
+      await markRestartRequired(path.join(instance.configDir, 'restart-required.json'), 'extension');
+      return { ok: true, target: body.target, ...result, skipped, pending: true,
+        definitions: saved.map(item => item.extension_id) };
     }),
 
     sharedBindings: body => serial(async () => {
@@ -1674,10 +1823,11 @@ export function createActions(options = {}) {
 
     proxy: body => serial(async () => {
       await installedTarget(body.target);
-      if (body.clear === true) return steps([[[body.target, 'proxy', 'clear'], '']]);
+      const extra = { HARNESSHUB_NO_RESTART: '1', HARNESSHUB_RESTART_REASON: 'proxy' };
+      if (body.clear === true) return steps([[[body.target, 'proxy', 'clear'], '', extra]]);
       const url = oneLine(body.url, msg('代理地址', 'Proxy URL'));
       const noProxy = body.noProxy === undefined || body.noProxy === null || body.noProxy === '' ? '' : oneLine(body.noProxy, msg('不走代理的地址', 'Bypass proxy addresses'));
-      return steps([[[body.target, 'proxy', 'set'], `${url}\n${noProxy}\n`]]);
+      return steps([[[body.target, 'proxy', 'set'], `${url}\n${noProxy}\n`, extra]]);
     }),
 
     customEnv: body => serial(async () => {
@@ -1686,25 +1836,42 @@ export function createActions(options = {}) {
         throw badRequest(msg('请重新载入环境变量配置后保存。', 'Reload custom environment variables before saving.'));
       }
       const target = integration.targets.find(item => item.target === body.target);
-      const configFile = path.join(target.configDir, 'config.json');
-      let config = null;
-      try { config = JSON.parse(await readFile(configFile, 'utf8')); } catch { /* default keys only */ }
-      const shared = config ? await readSharedMcpCache(config, { configFile }) : [];
-      const declaredSecrets = [
-        ...integration.secrets,
-        ...extensionSecretsOf(config, shared),
-        ...(config?.hub?.token_env ? [config.hub.token_env] : []),
-        ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
-        ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
-        ...(integration.name === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
-      ];
+      let declaredSecrets = await declaredSecretNamesFor(target, integration);
+      let described = null;
+      if (body.scope === 'global') {
+        described = parseDescribe((await exec(['describe'], '', { HARNESSHUB_LANG: currentLang(null, env) })).output);
+        const all = [];
+        for (const item of described.integrations) {
+          for (const t of item.targets) all.push(...await declaredSecretNamesFor(t, item));
+        }
+        declaredSecrets = [...new Set(all)];
+      }
       let entries;
       try {
         entries = validateCustomEnvInput({ entries: body.entries }, { declaredSecrets });
       } catch (error) {
         throw badRequest(error.message);
       }
-      return steps([[[body.target, 'env', 'set', body.expectedVersion], JSON.stringify({ entries }) + '\n']]);
+      if (body.scope === 'global') {
+        await saveCustomEnv(globalCustomEnvConfigFile(sharedPaths.sharedConfigDir), body.expectedVersion, { entries }, { declaredSecrets });
+        for (const item of described.integrations) {
+          for (const t of item.targets) await markRestartRequired(path.join(t.configDir, 'restart-required.json'), 'env');
+        }
+        return { ok: true, output: msg('已保存全局环境变量；各接收端手动重启后生效。', 'Global environment saved; each receiver applies it after a manual restart.') };
+      }
+      const configFile = path.join(target.configDir, 'config.json');
+      await saveCustomEnv(configFile, body.expectedVersion, { entries }, { declaredSecrets });
+      // Remove same-name legacy key entries so the environment page is the single source.
+      const secretsFile = path.join(target.configDir, 'secrets.env');
+      const secretsMap = await readEnvFile(secretsFile);
+      let changed = false;
+      const names = new Set(entries.map(entry => entry.name));
+      for (const name of Object.keys(secretsMap)) {
+        if (names.has(name)) { delete secretsMap[name]; changed = true; }
+      }
+      if (changed) await writeEnvFile(secretsFile, secretsMap, 0o600);
+      await markRestartRequired(path.join(target.configDir, 'restart-required.json'), 'env');
+      return { ok: true, output: msg('已保存环境变量；手动重启后生效。', 'Environment saved; effective after a manual restart.') };
     }),
 
     /** api_key runs to completion; device and browser start a sign-in the page follows. */
@@ -1719,7 +1886,8 @@ export function createActions(options = {}) {
       if (running && body.method === 'api_key') throw badRequest(msg('这个实例正在登录，先取消或等它结束。', 'This instance is currently signing in; cancel or wait for it to finish.'));
       if (body.method === 'api_key') {
         const key = oneLine(body.key, 'API Key');
-        return serial(() => steps([[[body.target, 'login', 'api_key'], `${key}\n`]]));
+        return serial(() => steps([[[body.target, 'login', 'api_key'], `${key}\n`,
+          { HARNESSHUB_NO_RESTART: '1', HARNESSHUB_RESTART_REASON: 'login' }]]));
       }
       if (running) return { ok: true, job: running.id, output: msg('这个实例已经在登录中。', 'This instance is already signing in.') };
       return { ok: true, job: (await startLogin(body.target, body.method)).id, output: '' };
@@ -1762,18 +1930,17 @@ export function createActions(options = {}) {
     secret: body => serial(async () => {
       const integration = await installedTarget(body.target);
       const target = integration.targets.find(item => item.target === body.target);
-      let config = null;
-      try { config = JSON.parse(await readFile(path.join(target.configDir, 'config.json'), 'utf8')); } catch { /* default keys only */ }
-      const shared = config ? await readSharedMcpCache(config, { configFile: path.join(target.configDir, 'config.json') }) : [];
-      const permitted = { ...integration, secrets: [...new Set([...integration.secrets, ...extensionSecretsOf(config, shared)])] };
-      const list = secretSteps(body.target, permitted, { [body.name]: body.value });
-      if (list.length === 0) throw badRequest(msg('没有收到密钥。', 'No key provided.'));
-      return steps(list);
+      const name = oneLine(body.name, msg('密钥名称', 'Key name'));
+      if (typeof body.value !== 'string') throw badRequest(msg('没有收到密钥。', 'No key provided.'));
+      const value = body.value.trim();
+      const saved = await saveInstanceKey(target, integration, name, value);
+      return { ok: true, output: saved.saved ? msg(`已保存密钥 ${name}；重启后生效。`, `Saved key ${name}; effective after restart.`) : msg(`已删除密钥 ${name}。`, `Removed key ${name}.`) };
     }),
 
     token: body => serial(async () => {
       await installedTarget(body.target);
-      return steps([[[body.target, 'token'], `${oneLine(body.token, msg('接入 Token', 'Access Token'))}\n`]]);
+      return steps([[[body.target, 'token'], `${oneLine(body.token, msg('接入 Token', 'Access Token'))}\n`,
+        { HARNESSHUB_NO_RESTART: '1', HARNESSHUB_RESTART_REASON: 'token' }]]);
     }),
 
     action: body => serial(async () => {
@@ -1788,7 +1955,15 @@ export function createActions(options = {}) {
       const args = ACTIONS[body.action];
       if (!args) throw badRequest(msg('不支持的操作。', 'Unsupported action.'));
       if (body.action === 'logout') forgetLoginStatus(body.target);
-      return steps([[[body.target, ...args], '']]);
+      const extra = ['logout', 'discover'].includes(body.action)
+        ? { HARNESSHUB_NO_RESTART: '1', HARNESSHUB_RESTART_REASON: body.action }
+        : undefined;
+      const result = await steps([[[body.target, ...args], '', extra]]);
+      if (result.ok && body.action === 'discover') {
+        const target = integration.targets.find(item => item.target === body.target);
+        await markRestartRequired(path.join(target.configDir, 'restart-required.json'), 'credential');
+      }
+      return result;
     }),
 
     /** What the Harness offers (service.sh native-models): starts it briefly, may take a while. */
@@ -1819,7 +1994,12 @@ export function createActions(options = {}) {
       let follow;
       try { follow = normalizeFollow(body.follow); } catch { throw badRequest(msg('跟随设置无效：需要绝对路径和简单的 profile 名。', 'Invalid follow setting: absolute home path and simple profile name required.')); }
       if (typeof body.expectedVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) throw badRequest(msg('请重新载入跟随设置后保存。', 'Reload local follow settings before saving.'));
-      return steps([[[body.target, 'follow', 'set', body.expectedVersion], JSON.stringify(follow) + '\n']]);
+      const result = await steps([[[body.target, 'follow', 'set', body.expectedVersion], JSON.stringify(follow) + '\n']]);
+      if (result.ok) {
+        const target = integration.targets.find(item => item.target === body.target);
+        await markRestartRequired(path.join(target.configDir, 'restart-required.json'), 'follow');
+      }
+      return result;
     }),
 
     logs: async target => {
@@ -1952,6 +2132,7 @@ export function createServer({
         if (request.method === 'GET' && url.pathname === '/api/candidates') return send(response, 200, await actions.candidates(url.searchParams.get('integration')));
         if (request.method === 'GET' && url.pathname === '/api/login') return send(response, 200, actions.loginProgress(url.searchParams.get('job')));
         if (request.method === 'GET' && url.pathname === '/api/native-models') return send(response, 200, await actions.nativeModels(url.searchParams.get('target')));
+        if (request.method === 'GET' && url.pathname === '/api/extensions/discover') return send(response, 200, await actions.extensionsDiscover({ target: url.searchParams.get('target') }));
         if (request.method === 'GET' && url.pathname === '/api/native-follow') return send(response, 200, await actions.nativeFollowInfo(url.searchParams.get('target')));
         if (request.method === 'GET' && url.pathname === '/api/browse-roots-diagnostics') return send(response, 200, await actions.browseRootsDiagnostics(url.searchParams.get('target')));
         if (request.method === 'POST') {
@@ -1960,6 +2141,7 @@ export function createServer({
             credential: 'credential', install: 'install', connection: 'connection', 'browse-roots': 'browseRoots',
             migrate: 'migrate', secret: 'secret', token: 'token', action: 'action', proxy: 'proxy', 'custom-env': 'customEnv',
             settings: 'settings', extensions: 'extensions', 'shared-bindings': 'sharedBindings',
+            'extensions/discover': 'extensionsDiscover', 'extensions/import': 'extensionsImport',
             login: 'login', 'login-code': 'loginCode', 'login-cancel': 'loginCancel', 'native-follow': 'nativeFollow',
             'harness-update-check': 'harnessUpdateCheck', 'harness-update-check-all': 'harnessUpdateCheckAll',
             'harness-update-allow': 'harnessUpdateAllow', 'harness-update-maintenance': 'harnessUpdateMaintenance',

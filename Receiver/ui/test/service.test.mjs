@@ -158,15 +158,17 @@ test('registered extension secrets use stdin and private local storage, reject w
   const result = await sh(['secret', 'FIXTURE_MCP_KEY'], 'SYNTHETIC_EXTENSION_SECRET\n');
   assert.equal(result.ok, true, result.output);
   assert.equal(result.output.includes('SYNTHETIC_EXTENSION_SECRET'), false);
-  const secretFile = path.join(env.CONFIG_DIR, 'secrets.env');
-  assert.equal(await readFile(secretFile, 'utf8'), 'FIXTURE_MCP_KEY=SYNTHETIC_EXTENSION_SECRET\n');
+  const secretFile = path.join(env.CONFIG_DIR, 'custom-env.env');
+  assert.equal(await readFile(secretFile, 'utf8').then(text => text.split('\n').filter(line => line && !line.startsWith('#')).join('\n')), 'FIXTURE_MCP_KEY=SYNTHETIC_EXTENSION_SECRET');
   assert.equal((await stat(secretFile)).mode & 0o777, 0o600);
+  const secretMeta = JSON.parse(await readFile(path.join(env.CONFIG_DIR, 'custom-env.json'), 'utf8'));
+  assert.deepEqual(secretMeta.entries, [{ name: 'FIXTURE_MCP_KEY', secret: true }]);
   assert.equal((await sh(['secret', 'UNREGISTERED_KEY'], 'SYNTHETIC_EXTENSION_SECRET\n')).ok, false);
   assert.equal((await sh(['secret', 'HARNESSHUB_TOKEN'], 'SYNTHETIC_EXTENSION_SECRET\n')).ok, false);
   config.extensions = [];
   await writeFile(file, JSON.stringify(config));
   assert.equal((await sh(['secret', 'FIXTURE_MCP_KEY'], 'SYNTHETIC_EXTENSION_SECRET\n')).ok, false);
-  assert.equal(await readFile(secretFile, 'utf8'), 'FIXTURE_MCP_KEY=SYNTHETIC_EXTENSION_SECRET\n');
+  assert.match(await readFile(secretFile, 'utf8'), /FIXTURE_MCP_KEY=SYNTHETIC_EXTENSION_SECRET/);
 });
 
 test('Hub-shared HTTP credentials need no local MCP registration and remain private to the receiver', async () => {
@@ -187,8 +189,8 @@ test('Hub-shared HTTP credentials need no local MCP registration and remain priv
   const saved = await sh(['secret', 'FIXTURE_SHARED_KEY'], 'SYNTHETIC_SHARED_SECRET\n');
   assert.equal(saved.ok, true, saved.output);
   assert.equal(saved.output.includes('SYNTHETIC_SHARED_SECRET'), false);
-  assert.equal(await readFile(path.join(env.CONFIG_DIR, 'secrets.env'), 'utf8'), 'FIXTURE_SHARED_KEY=SYNTHETIC_SHARED_SECRET\n');
-  assert.equal((await stat(path.join(env.CONFIG_DIR, 'secrets.env'))).mode & 0o777, 0o600);
+  assert.match(await readFile(path.join(env.CONFIG_DIR, 'custom-env.env'), 'utf8'), /FIXTURE_SHARED_KEY=SYNTHETIC_SHARED_SECRET/);
+  assert.equal((await stat(path.join(env.CONFIG_DIR, 'custom-env.env'))).mode & 0o777, 0o600);
   const updated = JSON.parse(await readFile(file, 'utf8'));
   updated.hub.base_url = 'http://127.0.0.1:45618';
   await writeFile(file, JSON.stringify(updated));
@@ -508,8 +510,9 @@ process.exit(2);
   const googleAgain = await sh(['login', 'google'], '4/0AeanAuthCodeOnly\n');
   assert.equal(googleAgain.ok, true, googleAgain.output);
   assert.equal((await sh(['login-status'])).output, msg('signed_in\tGoogle 账号', 'signed_in\tGoogle account'));
-  const secretsText = await readFile(path.join(env.CONFIG_DIR, 'secrets.env'), 'utf8');
-  assert.doesNotMatch(secretsText, /^GEMINI_API_KEY=/m);
+  const envText = await readFile(path.join(env.CONFIG_DIR, 'custom-env.env'), 'utf8').catch(() => '');
+  assert.doesNotMatch(envText, /^GEMINI_API_KEY=/m);
+  assert.doesNotMatch(await readFile(path.join(env.CONFIG_DIR, 'secrets.env'), 'utf8').catch(() => ''), /^GEMINI_API_KEY=/m);
 
   // 4. Logout clears credentials and reports signed_out
   const loggedOut = await sh(['logout']);

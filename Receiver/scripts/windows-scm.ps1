@@ -21,7 +21,11 @@ if ($Action -eq 'status') {
   $active = switch ($service.State) {
     'Running' { 'active' } 'Start Pending' { 'activating' } 'Stop Pending' { 'deactivating' } 'Stopped' { 'inactive' } default { 'unknown' }
   }
-  @{ active=$active; sub=$service.State; autostart=($service.StartMode -eq 'Auto'); pid=$service.ProcessId } | ConvertTo-Json -Compress
+  $startedAt = $null
+  if ($service.ProcessId) {
+    try { $startedAt = (Get-Process -Id $service.ProcessId -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o') } catch { $startedAt = $null }
+  }
+  @{ active=$active; sub=$service.State; autostart=($service.StartMode -eq 'Auto'); pid=$service.ProcessId; startedAt=$startedAt } | ConvertTo-Json -Compress
   return
 }
 if ($Action -in 'remove','stop' -and !$service) { return }

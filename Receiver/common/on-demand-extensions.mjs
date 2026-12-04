@@ -292,6 +292,25 @@ export class OnDemandExtensionManager {
         needsNativeUpdate = true;
         results.push({ kind, id, display_name: target.item.display_name, status: 'pending_mount', reusedCache: prepared.reusedCache, nativeName: prepared.nativeName });
       } else if (kind === 'skill') {
+        if (target.local) {
+          // A locally installed Skill already lives on this machine; nothing to fetch or stage.
+          const localId = target.item.skill_id;
+          const existing = nextSkills.get(localId);
+          if (nativeSupported && applyNativeSelection) {
+            if (existing && existing.definitionVersion === target.item.definition_version && existing.mode === 'native') {
+              results.push({ kind, id, display_name: target.item.display_name, status: 'registered', mode: 'native', reusedSession: true });
+              continue;
+            }
+            nextSkills.set(localId, { kind: 'skill', id: localId, version: 1, extension_id: target.item.extension_id,
+              definitionVersion: target.item.definition_version, definition: target.definition, local: true, mode: 'native' });
+            needsNativeUpdate = true;
+            results.push({ kind, id, display_name: target.item.display_name, status: 'pending_mount', mode: 'native', local: true });
+          } else {
+            results.push({ kind, id, display_name: target.item.display_name, status: 'unsupported', code: 'unsupported',
+              reason: '当前 Harness 不支持该本地 Skill 的原生注册' });
+          }
+          continue;
+        }
         const prepared = await this.prepareSkillLocally({ hub, instanceId, hubInstanceId, connectorId, target });
         if (!prepared.ok) {
           results.push({ kind, id, display_name: target.item.display_name, status: 'failed', code: prepared.code, reason: prepared.reason });

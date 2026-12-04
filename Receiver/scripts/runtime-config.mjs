@@ -11,7 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { antigravityEnvironment } from '../antigravity/src/native/environment.mjs';
 import {
-  CUSTOM_ENV_DATA_FILE, CUSTOM_ENV_META_FILE, readRuntimeCustomEnv,
+  CUSTOM_ENV_DATA_FILE, CUSTOM_ENV_META_FILE, RESTART_REQUIRED_FILE,
+  globalCustomEnvConfigFile, readEffectiveCustomEnv,
 } from '../common/custom-env.mjs';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
 import { msg, normalizeLang } from '../common/locale.mjs';
@@ -296,6 +297,7 @@ export function targetInstance(shared, rawTarget, options = {}) {
     proxyFile: path.join(configDir, 'proxy.env'),
     customEnvMetaFile: path.join(configDir, CUSTOM_ENV_META_FILE),
     customEnvDataFile: path.join(configDir, CUSTOM_ENV_DATA_FILE),
+    restartFile: path.join(configDir, RESTART_REQUIRED_FILE),
     unitFile: path.join(configDir, 'service-unit.json'),
     logFile: path.join(dataDir, 'receiver.log'),
     previousLogFile: path.join(dataDir, 'receiver.log.previous'),
@@ -354,6 +356,43 @@ export async function readJsonSafe(file, fallback = null) {
   } catch {
     return fallback;
   }
+}
+
+/**
+ * Record that a saved change needs a manual restart. The running process keeps serving with the
+ * previous environment; the page derives `restartRequired` by comparing this timestamp with the
+ * process start time, so a real restart clears it without deleting anything.
+ */
+export async function markRestartRequired(instanceOrFile, reason = 'config') {
+  const file = typeof instanceOrFile === 'string' ? instanceOrFile : instanceOrFile?.restartFile;
+  if (!file) return;
+  await writePrivateFileAtomic(file, `${JSON.stringify({ at: Date.now(), reason })}\n`, 0o600).catch(() => {});
+}
+
+export async function readRestartRequired(instanceOrFile) {
+  const file = typeof instanceOrFile === 'string' ? instanceOrFile : instanceOrFile?.restartFile;
+  if (!file) return null;
+  const record = await readJsonSafe(file, null);
+  return record && Number.isFinite(Number(record.at))
+    ? { at: Number(record.at), reason: typeof record.reason === 'string' ? record.reason : 'config' }
+    : null;
+}
+
+/** Best-effort process start time from /proc; Windows/SCM supplies its own value instead. */
+export async function processStartedAtIso(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  return stat(`/proc/${pid}`).then(info => info.mtime.toISOString()).catch(() => null);
+}
+
+/**
+ * A saved-but-not-yet-live marker is pending until the current process actually started after it.
+ * There is deliberately no grace window: an immediate save after start must still show the banner.
+ * If no start time can be established, an active marker is treated as pending rather than hidden.
+ */
+export function restartRequiredFor(restart, since, active) {
+  if ((active !== 'active' && active !== 'activating') || !restart) return false;
+  const startedAtMs = since ? Date.parse(since) : NaN;
+  return !Number.isFinite(startedAtMs) || Number(restart.at) > startedAtMs;
 }
 
 export async function ensurePrivateDir(dir, mode = 0o700) {
@@ -1162,8 +1201,12 @@ export async function collectInstanceSecrets(shared, instance, hostEnv = process
   const proxyMap = await readEnvFile(instance.proxyFile);
   const credMap = await readEnvFile(shared.credentialFile);
   const declaredSecrets = await declaredSecretsFor(instance);
-  const customEnv = await readRuntimeCustomEnv(instance.configFile, {
+  const customEnv = await readEffectiveCustomEnv({
+    instanceConfigFile: instance.configFile,
+    globalConfigFile: globalCustomEnvConfigFile(shared.sharedConfigDir),
     declaredSecrets,
+    sensitiveNames: [...(instance.integration.secrets ?? []), 'GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+    env: hostEnv,
   }).catch(() => ({ secretValues: [] }));
   return collectSecretValues({
     values: [
@@ -1198,9 +1241,19 @@ export async function buildInstanceEnvironment(shared, instance, config, hostEnv
   const effectiveLang = normalizeLang(lang) || normalizeLang(hostEnv.HARNESSHUB_LANG);
   if (effectiveLang) env.HARNESSHUB_LANG = effectiveLang;
 
-  // Custom per-instance env (validated fail-closed; loads BEFORE Hub/secret/proxy files).
+  // Custom per-instance env (validated fail-closed): receiver-wide defaults first, then the
+  // instance's overrides. Declared secret names are allowed here and are scoped per instance.
   const declaredSecrets = await declaredSecretsFor(instance, config);
-  const custom = await readRuntimeCustomEnv(instance.configFile, { declaredSecrets });
+  const custom = await readEffectiveCustomEnv({
+    instanceConfigFile: instance.configFile,
+    globalConfigFile: globalCustomEnvConfigFile(shared.sharedConfigDir),
+    declaredSecrets,
+    sensitiveNames: [
+      ...(instance.integration.secrets ?? []),
+      ...(instance.integration.optionalApiKeyEnv ? [instance.integration.optionalApiKeyEnv] : []),
+      'GEMINI_API_KEY', 'GOOGLE_API_KEY',
+    ],
+  });
   const customNames = [...(custom.names ?? [])];
   for (const [key, value] of Object.entries(custom.values ?? {})) {
     env[key] = value;

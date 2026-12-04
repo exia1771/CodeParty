@@ -13,7 +13,14 @@ export interface ExtensionRow {
   url: string; bearer_token_env: string; headers: Pair[];
   command: string; args: string[]; env: Pair[];
   skillPath: string;
+  // Local-only import provenance, preserved so editing another row does not drop the claim.
+  importSource: 'native' | '';
+  importOrigin: string;
+  importVersion: string;
 }
+export type ImportedDefinition = ExtensionDefinition & {
+  import_source?: 'native'; import_origin?: string; import_version?: string;
+};
 export interface ExtensionsForm { rows: ExtensionRow[] }
 
 const pairs = (record: Record<string, string> | undefined): Pair[] =>
@@ -22,14 +29,18 @@ const record = (list: Pair[]) => Object.fromEntries(list.filter(pair => pair.nam
 
 export function newExtensionRow(kind: 'mcp' | 'skill' = 'skill'): ExtensionRow {
   return { key: rowKey(), extension_id: '', display_name: '', description: '', kind, transport: 'http',
-    url: '', bearer_token_env: '', headers: [], command: '', args: [], env: [], skillPath: '' };
+    url: '', bearer_token_env: '', headers: [], command: '', args: [], env: [], skillPath: '',
+    importSource: '', importOrigin: '', importVersion: '' };
 }
 
-export function definitionToRow(definition: ExtensionDefinition): ExtensionRow {
+export function definitionToRow(definition: ImportedDefinition): ExtensionRow {
   const row = newExtensionRow(definition.kind);
   row.extension_id = definition.extension_id;
   row.display_name = definition.display_name;
   row.description = definition.description ?? '';
+  row.importSource = definition.import_source === 'native' ? 'native' : '';
+  row.importOrigin = definition.import_origin ?? '';
+  row.importVersion = definition.import_version ?? '';
   if (definition.kind === 'skill') row.skillPath = definition.skill?.path ?? '';
   const mcp = definition.mcp;
   if (mcp?.transport === 'http') {
@@ -46,10 +57,13 @@ export function definitionToRow(definition: ExtensionDefinition): ExtensionRow {
   return row;
 }
 
-export function rowToDefinition(row: ExtensionRow): ExtensionDefinition {
-  const base = {
+export function rowToDefinition(row: ExtensionRow): ImportedDefinition {
+  const base: ImportedDefinition = {
     extension_id: row.extension_id.trim(), display_name: row.display_name.trim(), kind: row.kind,
     ...(row.description.trim() ? { description: row.description.trim() } : {}),
+    ...(row.importSource === 'native' ? { import_source: 'native' as const,
+      ...(row.importOrigin ? { import_origin: row.importOrigin } : {}),
+      ...(row.importVersion ? { import_version: row.importVersion } : {}) } : {}),
   };
   if (row.kind === 'skill') return { ...base, skill: { path: row.skillPath.trim() } };
   if (row.transport === 'http') {
@@ -85,7 +99,7 @@ export function extensionProblems(form: ExtensionsForm, lang: Lang = 'zh-CN'): M
     seen.add(id);
     if (!row.display_name.trim()) list.push(langMsg('名称不能为空', 'Name cannot be empty', lang));
     if (row.kind === 'skill') {
-      if (!absolute(row.skillPath.trim()) || !/(^|[\\/])SKILL\.md$/.test(row.skillPath.trim())) list.push(langMsg('Skill 文件要写 SKILL.md 的绝对路径', 'Skill file must be an absolute path ending in SKILL.md', lang));
+      if (!absolute(row.skillPath.trim())) list.push(langMsg('Skill 目录或 SKILL.md 要写绝对路径', 'Skill directory or SKILL.md must be an absolute path', lang));
     } else if (row.transport === 'http') {
       try {
         const url = new URL(row.url.trim());

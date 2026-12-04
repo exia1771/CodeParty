@@ -10,6 +10,17 @@ const text = (value, max, empty = false) => typeof value === 'string' && value.l
   && value.isWellFormed() && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
 const envName = value => text(value, 128) && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(value);
 const absolute = value => text(value, 4096) && (path.isAbsolute(value) || path.win32.isAbsolute(value));
+// Accept either the SKILL.md file (old configs) or its directory; both normalize to the file.
+const skillFile = value => {
+  // A receiver can only read its own OS path shape: reject a foreign Windows path on POSIX.
+  if (!(process.platform === 'win32' ? path.win32.isAbsolute(value ?? '') : path.isAbsolute(value ?? ''))) return null;
+  const slashed = value.replaceAll('\\', '/');
+  if (path.posix.basename(slashed) === 'SKILL.md') return value;
+  // path.win32.isAbsolute('/x') is true, so only drive/UNC forms use the Windows join.
+  const joined = /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')
+    ? path.win32.join(value, 'SKILL.md') : path.posix.join(slashed, 'SKILL.md');
+  return joined;
+};
 const invalid = () => { throw extensionFault(); };
 const reservedReferences = new Set(['HARNESSHUB_TOKEN', 'HARNESSHUB_RECEIVER_CREDENTIAL', 'HARNESSHUB_CODEX_TOKEN',
   'HARNESSHUB_CLAUDE_TOKEN', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_HOME', 'DSH_HOME', 'WSLENV', 'PATH', 'HOME', 'USERPROFILE', 'NODE_OPTIONS', 'NODE_PATH', 'SHELL', 'COMSPEC', 'SYSTEMROOT']);
@@ -30,14 +41,21 @@ export function normalizeExtensions(items = []) {
   if (!Array.isArray(items) || items.length > 128) invalid();
   const seen = new Set();
   return items.map(item => {
-    if (!keys(item, ['extension_id', 'kind', 'display_name', 'description', 'mcp', 'skill', 'definition_version', 'shared_mcp_id', 'shared_team_id', 'shared_version'])
+    if (!keys(item, ['extension_id', 'kind', 'display_name', 'description', 'mcp', 'skill', 'definition_version', 'shared_mcp_id', 'shared_team_id', 'shared_version', 'import_source', 'import_origin', 'import_version'])
       || !text(item.extension_id, 128) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(item.extension_id) || /^(harnesshub|hub)$/i.test(item.extension_id) || seen.has(item.extension_id)
       || !['mcp', 'skill'].includes(item.kind) || !text(item.display_name, 200)
       || item.description != null && !text(item.description, 1000, true)) invalid();
     seen.add(item.extension_id);
+    // Import provenance is local-only bookkeeping: never part of the Hub catalog.
+    if (item.import_source !== undefined && item.import_source !== 'native') invalid();
+    if (item.import_origin !== undefined && (typeof item.import_origin !== 'string' || !/^[a-f0-9]{16}$/.test(item.import_origin))) invalid();
+    if (item.import_version !== undefined && (typeof item.import_version !== 'string' || !/^[a-f0-9]{64}$/.test(item.import_version))) invalid();
     const result = { extension_id: item.extension_id, kind: item.kind, display_name: item.display_name,
       ...(item.description ? { description: item.description } : {}),
-      ...(item.definition_version ? { definition_version: item.definition_version } : {}) };
+      ...(item.definition_version ? { definition_version: item.definition_version } : {}),
+      ...(item.import_source === 'native' ? { import_source: 'native',
+        ...(item.import_origin ? { import_origin: item.import_origin } : {}),
+        ...(item.import_version ? { import_version: item.import_version } : {}) } : {}) };
     if (item.definition_version !== undefined && (!text(item.definition_version, 64) || !/^[a-f0-9]{64}$/.test(item.definition_version))) invalid();
     if (item.shared_mcp_id !== undefined) {
       if (item.kind !== 'mcp' || !text(item.shared_mcp_id, 36) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(item.shared_mcp_id)
@@ -47,9 +65,9 @@ export function normalizeExtensions(items = []) {
       Object.assign(result, { shared_mcp_id: item.shared_mcp_id.toLowerCase(), shared_team_id: item.shared_team_id.toLowerCase(), shared_version: item.shared_version });
     } else if (item.shared_team_id !== undefined || item.shared_version !== undefined || /^shared-mcp-/i.test(item.extension_id)) invalid();
     if (item.kind === 'skill') {
-      if (item.mcp !== undefined || !keys(item.skill, ['path']) || !text(item.skill.path, 4096) || !path.isAbsolute(item.skill.path)
-        || path.basename(item.skill.path.replaceAll('\\', '/')) !== 'SKILL.md') invalid();
-      result.skill = { path: item.skill.path };
+      const skillPath = item.skill && keys(item.skill, ['path']) ? skillFile(item.skill.path) : null;
+      if (item.mcp !== undefined || !skillPath) invalid();
+      result.skill = { path: skillPath };
     } else {
       if (item.skill !== undefined || !keys(item.mcp, ['transport', 'url', 'bearer_token_env', 'headers_env', 'command', 'args', 'env'])) invalid();
       const mcp = item.mcp;
@@ -146,6 +164,20 @@ export function extensionCatalog(items, exclusiveSelection = false) {
 
 export function nativeExtensionName(id) {
   return `hhx_${createHash('sha256').update(id).digest('hex').slice(0, 24)}`;
+}
+
+/**
+ * Deterministic chat-mention identity for a locally installed MCP/Skill, shared with Hub:
+ * SHA-256("harnesshub:local-extension:v1:<kind>:<extension_id>"), first 16 bytes with RFC 4122
+ * version 5 / variant bits set, big-endian. No local path or definition content is derivable.
+ */
+export function localExtensionMentionId(kind, extensionId) {
+  const bytes = Buffer.from(createHash('sha256')
+    .update(`harnesshub:local-extension:v1:${kind}:${extensionId}`).digest().subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export function selectExtensions(items, intent, version) {

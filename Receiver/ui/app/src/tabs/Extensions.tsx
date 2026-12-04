@@ -8,8 +8,9 @@ import {
 import { Icon } from '../components/icons.tsx';
 import { Button, Field, JsonEditor, ListEditor, Notice, PairsEditor, SaveBar, Section, Segmented } from '../components/ui.tsx';
 import { resolvedLang, t } from '../i18n.ts';
+import { api } from '../api.ts';
 import { run, selectTab } from '../store.ts';
-import type { Target } from '../types.ts';
+import type { Result, Target } from '../types.ts';
 
 function SharedBindings({ target }: { target: Target }) {
   const shared = target.sharedMcp;
@@ -89,8 +90,8 @@ function RowEditor({ row, problems, onChange, onRemove }: { row: ExtensionRow; p
         </Field>
       </div>
       {row.kind === 'skill' ? (
-        <Field label={t('Skill 文件', 'Skill file')} hint={t('接收端本机 SKILL.md 的绝对路径（WSL 用 /mnt/…）', 'Absolute path to SKILL.md on the receiver (/mnt/… in WSL)')} wide>
-          <input class="input mono" value={row.skillPath} spellcheck={false} placeholder="/home/you/skills/docs/SKILL.md" onInput={text('skillPath')} />
+        <Field label={t('Skill 目录或 SKILL.md', 'Skill directory or SKILL.md')} hint={t('接收端本机绝对路径；填目录时自动使用其中的 SKILL.md，资源随目录一起版本化（WSL 用 /mnt/…）', 'Absolute path on the receiver; a directory resolves to its SKILL.md and versions its resources with it (/mnt/… in WSL)')} wide>
+          <input class="input mono" value={row.skillPath} spellcheck={false} placeholder="/home/you/skills/docs" onInput={text('skillPath')} />
         </Field>
       ) : (
         <>
@@ -121,6 +122,89 @@ function RowEditor({ row, problems, onChange, onRemove }: { row: ExtensionRow; p
             </div>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+
+function NativeImport({ target, version, onImported }: { target: Target; version: string; onImported: () => void }) {
+  type Candidate = { id: string; kind: string; name: string };
+  type Skipped = { kind?: string; name?: string; reason?: string };
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [skipped, setSkipped] = useState<Skipped[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [removeMissing, setRemoveMissing] = useState(false);
+
+  const discover = async () => {
+    setBusy(true); setError(null); setNote(null);
+    try {
+      const result = await api<{ definitions?: Array<{ extension_id: string; kind: string; display_name: string }>; skipped?: Skipped[] }>(
+        `/api/extensions/discover?target=${encodeURIComponent(target.target)}`);
+      const list = result.definitions ?? [];
+      setCandidates(list.map(item => ({ id: item.extension_id, kind: item.kind, name: item.display_name })));
+      setSelected(Object.fromEntries(list.map(item => [item.extension_id, true])));
+      setSkipped(result.skipped ?? []);
+      if (!list.length) setNote(t('没有发现可导入的本机扩展。', 'No native extensions found to import.'));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally { setBusy(false); }
+  };
+
+  const importSelected = async () => {
+    const ids = Object.entries(selected).filter(([, on]) => on).map(([id]) => id);
+    if (!ids.length || !version) return;
+    setBusy(true); setError(null);
+    const result = await run(t(`${target.target} 导入本机扩展`, `Import native extensions for ${target.target}`),
+      '/api/extensions/import', { target: target.target, ids, expectedVersion: version, remove_missing: removeMissing }) as
+      (Result & { added?: string[]; updated?: string[]; removed?: string[]; conflicts?: Array<{ reason?: string }>;
+        removalBlocked?: string; pending?: boolean }) | null;
+    setBusy(false);
+    if (!result?.ok) { setError(result?.output ?? t('导入失败', 'Import failed')); return; }
+    const changes = [result.added?.length ? t(`新增 ${result.added.length}`, `${result.added.length} added`) : null,
+      result.updated?.length ? t(`更新 ${result.updated.length}`, `${result.updated.length} updated`) : null,
+      result.removed?.length ? t(`移除 ${result.removed.length}`, `${result.removed.length} removed`) : null,
+      result.conflicts?.length ? t(`冲突 ${result.conflicts.length}`, `${result.conflicts.length} conflicts`) : null].filter(Boolean);
+    if (result.conflicts?.length) setError(t('有导入项与手工修改或来源变化冲突，已保留原项。', 'Some imports conflict with manual edits or a changed source; the existing entries were kept.'));
+    if (result.removalBlocked) setError(t('本机扫描不完整，未移除任何项。', 'The native scan was incomplete; nothing was removed.'));
+    setNote(t(`已导入${changes.length ? `（${changes.join('，')}）` : ''}；重启接收端后生效。`,
+      `Imported${changes.length ? ` (${changes.join(', ')})` : ''}; restart the receiver to apply.`));
+    setCandidates([]);
+    onImported();
+  };
+
+  return (
+    <div class="form-stack native-import">
+      <div class="row-actions">
+        <Button size="sm" variant="ghost" busy={busy} disabled={!version} onClick={discover}>
+          {t('从本机发现并导入', 'Discover & import from this machine')}
+        </Button>
+        {candidates.length > 0 && <Button size="sm" variant="primary" busy={busy} onClick={importSelected}>{t('导入所选', 'Import selected')}</Button>}
+        {skipped.length > 0 && <span class="muted" title={skipped.map(item => `${item.name ?? item.kind ?? ''}: ${item.reason ?? ''}`).join('\n')}>
+          {t(`跳过 ${skipped.length} 项`, `${skipped.length} skipped`)}
+        </span>}
+      </div>
+      {error && <Notice tone="error">{error}</Notice>}
+      {note && <Notice tone="info">{note}</Notice>}
+      {candidates.length > 0 && (
+        <div class="form-stack">
+          {candidates.map(item => (
+            <label class="field-hint" key={item.id}>
+              <input type="checkbox" checked={selected[item.id] === true}
+                onChange={event => setSelected({ ...selected, [item.id]: (event.currentTarget as HTMLInputElement).checked })} />
+              {' '}<strong>{item.name}</strong>{' '}<span class="mono muted">{item.kind} · {item.id}</span>
+            </label>
+          ))}
+          <label class="field-hint">
+            <input type="checkbox" checked={removeMissing}
+              onChange={event => setRemoveMissing((event.currentTarget as HTMLInputElement).checked)} />
+            {' '}{t('同时移除源中已不存在的导入项（手工修改或来源变化的项不会删除）',
+              'Also remove imported entries no longer present in the source (hand-edited or changed-source entries are kept)')}
+          </label>
+        </div>
       )}
     </div>
   );
@@ -169,14 +253,16 @@ function LocalCatalog({ target }: { target: Target }) {
   const current = form.rows.find(row => row.key === active) ?? null;
 
   return (
-    <Section title={t('本机 Skill 与兼容 MCP', 'Local Skills & Compatible MCPs')} icon="puzzle"
-      description={t('共享 MCP 不必在这里重复登记。凭据只填环境变量名。保存后空闲时重启，再到 Hub 的目标会话里导入。', 'Do not duplicate shared MCPs here. Enter env variable names only for credentials. Restart idle receiver after saving, then import inside Hub chats.')}
+    <Section title={t('本机 Skill 与 MCP', 'Local Skills & MCPs')} icon="puzzle"
+      description={t('这里登记的目标机扩展会作为本机目录上报。新 Hub 可在聊天里直接 @ 使用；旧 Hub 仍按目标会话导入。凭据只填环境变量名。', 'Extensions registered here are reported as this machine’s catalog. A new Hub can @ them in chat; an old Hub still imports per session. Enter env variable names only for credentials.')}
       actions={<>
         <Segmented label={t('编辑方式', 'Editor view')} value={mode} onChange={next => {
           if (next === 'json') { setJsonText(JSON.stringify(formToDefinitions(form), null, 2)); setJsonError(null); lastFromJson.current = null; }
           setMode(next);
         }} options={[{ value: 'list', label: t('列表', 'List'), icon: 'table' }, { value: 'json', label: 'JSON', icon: 'braces' }]} />
       </>}>
+      <NativeImport target={target} version={draft.baseline ?? ''}
+        onImported={() => { draftSignal.value = reloadDraft(extensionsKind, draftSignal.value); markDirty(); }} />
       {target.extensions?.exclusive === false && <Notice tone="warn">{t('这个接收端暂不支持会话扩展隔离：目录可以保存，但 Hub 不会开放导入。', 'This receiver does not support per-session extension isolation yet: catalog saves work, but Hub disables importing.')}</Notice>}
       {target.extensions?.invalid ? (
         <Notice tone="error" title={t('已保存的扩展目录无法读取', 'Saved extension catalog cannot be read')}>{t('配置文件里的 extensions 不合规，修正后刷新。', 'The extensions field in config.json is invalid; fix it and refresh.')}</Notice>
@@ -207,7 +293,7 @@ function LocalCatalog({ target }: { target: Target }) {
               ? <RowEditor key={current.key} row={current} problems={problems.get(current.key) ?? []}
                   onChange={row => update({ rows: form.rows.map(item => item.key === row.key ? row : item) })}
                   onRemove={() => update({ rows: form.rows.filter(item => item.key !== current.key) })} />
-              : <div class="empty-block"><Icon name="puzzle" size={28} /><p>{t('还没有本机扩展。添加一个 Skill（SKILL.md）或兼容的本地 MCP。', 'No local extensions yet. Add a Skill (SKILL.md) or a compatible local MCP.')}</p></div>}
+              : <div class="empty-block"><Icon name="puzzle" size={28} /><p>{t('还没有本机扩展。添加一个 Skill（目录或 SKILL.md）或本地 MCP。', 'No local extensions yet. Add a Skill (directory or SKILL.md) or a local MCP.')}</p></div>}
           </div>
         </div>
       )}
@@ -216,7 +302,7 @@ function LocalCatalog({ target }: { target: Target }) {
           <button type="button" class="linkish" onClick={() => selectTab('access')}>{t('去保存值', 'Set values')}</button></p>
       )}
       <SaveBar dirty={draft.dirty} conflict={draft.conflict} saving={draft.saving} problems={flat}
-        onSave={save} onDiscard={reload} onReload={reload} note={t('保存后空闲时重启生效', 'Restart idle receiver after saving')} saveLabel={t('保存目录', 'Save Catalog')} />
+        onSave={save} onDiscard={reload} onReload={reload} note={t('保存后重启接收端刷新目录', 'Restart the receiver after saving to refresh the catalog')} saveLabel={t('保存目录', 'Save Catalog')} />
     </Section>
   );
 }

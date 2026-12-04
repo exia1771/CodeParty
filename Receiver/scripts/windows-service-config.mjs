@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
 import { msg } from '../common/locale.mjs';
-import { CUSTOM_ENV_DATA_FILE, CUSTOM_ENV_META_FILE, readRuntimeCustomEnv } from '../common/custom-env.mjs';
+import { CUSTOM_ENV_DATA_FILE, CUSTOM_ENV_META_FILE, RESTART_REQUIRED_FILE, globalCustomEnvConfigFile, readEffectiveCustomEnv } from '../common/custom-env.mjs';
 import { programPathMismatch } from '../common/program-providers.mjs';
 import { combinedSecretNames } from '../common/shared-mcp.mjs';
 
@@ -63,6 +63,7 @@ export function targetInstance(root, integrations, target) {
     proxyFile: path.join(configDir, 'proxy.env'),
     customEnvFile: path.join(configDir, CUSTOM_ENV_META_FILE),
     customEnvDataFile: path.join(configDir, CUSTOM_ENV_DATA_FILE),
+    restartFile: path.join(configDir, RESTART_REQUIRED_FILE),
     controlFile: path.join(configDir, 'control.json'),
     exitFile: path.join(dataDir, 'exit.json'),
     logFile: path.join(dataDir, 'receiver.log') };
@@ -190,7 +191,12 @@ export async function instanceEnvironment(instance, config, input = process.env)
   ];
   // custom-env.env is a plaintext runtime file protected by the instance directory's NTFS ACLs
   // (read-only to the instance's NT SERVICE\<name> SID); POSIX mode bits do not enforce Windows ACLs.
-  const custom = await readRuntimeCustomEnv(instance.configFile, { declaredSecrets: declared });
+  const custom = await readEffectiveCustomEnv({
+    instanceConfigFile: instance.configFile,
+    globalConfigFile: globalCustomEnvConfigFile(instance.root),
+    declaredSecrets: declared,
+    sensitiveNames: [...instance.integration.secrets, 'GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+  });
   return { ...Object.fromEntries(Object.entries(input).filter(([name]) => systemNames.has(name.toUpperCase()))),
     ...custom.values,
     ...Object.fromEntries(Object.entries(secrets).filter(([name]) => allowed.has(name))),

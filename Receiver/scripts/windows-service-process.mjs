@@ -8,7 +8,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { msg } from '../common/locale.mjs';
-import { readRuntimeCustomEnv } from '../common/custom-env.mjs';
+import { globalCustomEnvConfigFile, readEffectiveCustomEnv } from '../common/custom-env.mjs';
 import { collectSecretValues, secretRedactor } from '../common/secret-redaction.mjs';
 import { failure, manager, privateDirectory, readJson, receiverEnvironment, writeJson } from './windows-service-config.mjs';
 
@@ -127,7 +127,19 @@ export async function supervise(instance) {
       try {
         const config = await readJson(instance.configFile);
         env = await receiverEnvironment(instance, config);
-        customSecretValues = (await readRuntimeCustomEnv(instance.configFile, { env })).secretValues;
+        customSecretValues = (await readEffectiveCustomEnv({
+          instanceConfigFile: instance.configFile,
+          globalConfigFile: globalCustomEnvConfigFile(instance.root),
+          declaredSecrets: [
+            ...(instance.integration.secrets ?? []),
+            ...(config?.hub?.token_env ? [config.hub.token_env] : []),
+            ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
+            ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
+            ...(instance.integration.section === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
+          ],
+          sensitiveNames: [...(instance.integration.secrets ?? []), 'GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+          env,
+        })).secretValues;
       } catch (error) {
         const code = error.code === 'AUTH_MISSING' ? 'AUTH_MISSING' : 'CONFIG_INVALID';
         log(instance, 'startup-failed', code, 'error');

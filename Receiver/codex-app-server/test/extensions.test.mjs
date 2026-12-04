@@ -144,15 +144,27 @@ test('Codex 0.172.0 is admitted while unknown versions stay rejected, and dynami
     { path: f.selected, name: 'chosen-skill', enabled: true },
     { path: skillB, name: 'second-skill', enabled: true },
   ];
+  const versionOf = id => dynamicExt.catalog.entries.find(e => e.extension_id === id).definition_version;
   const stateA = await dynamicExt.prepare(f.request, f.root, {
     catalog_version: dynamicExt.catalog.version,
     extension_ids: ['chosen-skill'],
-    definition_versions: { 'chosen-skill': dynamicExt.catalog.entries.find(e => e.extension_id === 'chosen-skill').definition_version },
+    definition_versions: { 'chosen-skill': versionOf('chosen-skill') },
   }, '0.172.0', { allowDynamicExtensions: true });
-  const rootsCall = f.rpc.calls.filter(call => call.method === 'skills/extraRoots/set').at(-1);
-  assert.deepEqual(rootsCall.params.extraRoots, [f.root, rootB].sort());
+  const rootsCallA = f.rpc.calls.filter(call => call.method === 'skills/extraRoots/set').at(-1);
+  // An unselected Skill never adds its root; only mounted threads extend the global list.
+  assert.deepEqual(rootsCallA.params.extraRoots, [f.root]);
   assert.equal(stateA.config.skills.config.find(s => s.path === f.selected).enabled, true);
   assert.equal(stateA.config.skills.config.find(s => s.path === skillB).enabled, false);
+
+  dynamicExt.noteMounted('thread-a', stateA.selectedSkillPaths);
+  const stateB = await dynamicExt.prepare(f.request, f.root, {
+    catalog_version: dynamicExt.catalog.version,
+    extension_ids: ['second-skill'],
+    definition_versions: { 'second-skill': versionOf('second-skill') },
+  }, '0.172.0', { allowDynamicExtensions: true, mountedSkillPaths: dynamicExt.mountedSkillPathsExcept('thread-b') });
+  const rootsCallB = f.rpc.calls.filter(call => call.method === 'skills/extraRoots/set').at(-1);
+  assert.deepEqual(rootsCallB.params.extraRoots, [f.root, rootB].sort());
+  assert.equal(stateB.config.skills.config.find(s => s.path === skillB).enabled, true);
   // Another thread adding a third root to global skills/list does not invalidate Thread A's verify as long as chosen-skill stays present
   f.rpc.status = [f.rpc.status[0], f.rpc.status[1], { name: 'ambient', tools: {} }];
   f.rpc.skills.push({ path: path.join(rootB, 'third', 'SKILL.md'), name: 'third-skill', enabled: true });
@@ -160,4 +172,36 @@ test('Codex 0.172.0 is admitted while unknown versions stay rejected, and dynami
   // Removing Thread A's own selected skill DOES fail with EXTENSIONS_CHANGED
   f.rpc.skills = f.rpc.skills.filter(s => s.path !== f.selected);
   await assert.rejects(dynamicExt.verify(f.request, 'thread-a', stateA), { code: 'EXTENSIONS_CHANGED' });
+});
+
+test('mount tracking survives manager rebuilds and stays shared across threads', async t => {
+  const f = await fixture(t);
+  const versionOf = native => id => native.catalog.entries.find(entry => entry.extension_id === id).definition_version;
+  const shared = new Map();
+  const first = new CodexExtensions(f.definitions, false, shared);
+  const versionA = versionOf(first);
+  const stateA = await first.prepare(f.request, f.root, {
+    catalog_version: first.catalog.version,
+    extension_ids: ['chosen-skill'],
+    definition_versions: { 'chosen-skill': versionA('chosen-skill') },
+  }, '0.172.0', { allowDynamicExtensions: true });
+  first.noteMounted('thread-a', stateA.selectedSkillPaths);
+  assert.equal(shared.get('thread-a').size, 1);
+
+  // A later turn rebuilds the manager for another thread; the runtime-owned map must survive.
+  const second = new CodexExtensions(f.definitions, false, shared);
+  const versionB = versionOf(second);
+  const stateB = await second.prepare(f.request, f.root, {
+    catalog_version: second.catalog.version,
+    extension_ids: ['chosen-mcp'],
+    definition_versions: { 'chosen-mcp': versionB('chosen-mcp') },
+  }, '0.172.0', { allowDynamicExtensions: true,
+    mountedSkillPaths: second.mountedSkillPathsExcept('thread-b') });
+  const rootsCall = f.rpc.calls.filter(call => call.method === 'skills/extraRoots/set').at(-1);
+  assert.deepEqual(rootsCall.params.extraRoots, [f.root], 'another thread MCP selection keeps thread-a Skill root');
+  assert.equal(stateB.config.skills.config.find(item => item.path === f.selected).enabled, false);
+
+  second.forgetMounted('thread-a');
+  assert.deepEqual(second.mountedSkillPathsExcept('thread-b'), []);
+  assert.deepEqual(first.mountedSkillPathsExcept('thread-b'), [], 'close through the rebuilt manager clears the shared map');
 });

@@ -446,7 +446,8 @@ export class NativeRuntime extends EventEmitter {
     this.closedIdleThreads = new Set();
     this.liveActivity = { enabled: false, showThoughts: () => false };
     this.liveActivityConfigured = false;
-    this.extensions = new CodexExtensions(extensions, Boolean(windows));
+    this.mountedSkills = new Map();
+    this.extensions = new CodexExtensions(extensions, Boolean(windows), this.mountedSkills);
     this.options.extensionEnvNames = [...new Set(this.extensions.definitions.filter(item => item.kind === 'mcp')
       .flatMap(item => [item.mcp.bearer_token_env, ...Object.values(item.mcp.headers_env ?? {}), ...Object.values(item.mcp.env ?? {})]).filter(Boolean))];
   }
@@ -641,7 +642,8 @@ export class NativeRuntime extends EventEmitter {
         ...Object.values(item.mcp.headers_env ?? {}), ...Object.values(item.mcp.env ?? {})]).filter(Boolean);
       if (references.some(name => !this.forwardedExtensionEnvNames?.has(name))) throw extensionFault('EXTENSIONS_UNAVAILABLE');
     }
-    const extensionState = extensions ? await stage('extensions_prepare', () => extensionManager.prepare(this._request.bind(this), effectiveCwd, extensions, this.version, { allowDynamicExtensions })) : null;
+    const extensionState = extensions ? await stage('extensions_prepare', () => extensionManager.prepare(this._request.bind(this), effectiveCwd, extensions, this.version,
+      { allowDynamicExtensions, mountedSkillPaths: extensionManager.mountedSkillPathsExcept?.(priorThread) ?? [] })) : null;
     const attachmentPermissionState = await createAttachmentPermissionState(o.stateDir, 'workspace_write');
     const localServer = codexAttachmentServer({
       baseUrl: o.hubUrl, token: o.token, projectId: attachment?.projectId, membershipId: attachment?.membershipId,
@@ -742,6 +744,7 @@ export class NativeRuntime extends EventEmitter {
     if (extensionState) {
       try { this.threads.get(id).extensionReceipt = await stage('extensions_verify', () => this.verifyExtensions(id)); }
       catch (error) { await this.close(id).catch(() => {}); throw error; }
+      extensionManager.noteMounted?.(id, extensionState.selectedSkillPaths ?? []);
     }
     if (permission && !this.threads.get(id)?.permissionConfirmed) {
       await this.close(id);
@@ -1183,7 +1186,8 @@ export class NativeRuntime extends EventEmitter {
   }
 
   updateExtensions(definitions) {
-    this.extensions = new CodexExtensions(definitions, Boolean(this.options.windows));
+    // CodexExtensions is rebuilt per turn; thread mounts must survive that rebuild.
+    this.extensions = new CodexExtensions(definitions, Boolean(this.options.windows), this.mountedSkills);
     this.options.extensionEnvNames = [...new Set(this.extensions.definitions.filter(item => item.kind === 'mcp')
       .flatMap(item => [item.mcp.bearer_token_env, ...Object.values(item.mcp.headers_env ?? {}), ...Object.values(item.mcp.env ?? {})]).filter(Boolean))];
   }
@@ -1459,6 +1463,7 @@ export class NativeRuntime extends EventEmitter {
     thread.permissionUpdate?.evidence.reject(this._permissionChangeError(threadId));
     if (this._normalExit()) {
       this.backgroundCommands.forget(threadId);
+      thread.extensionManager?.forgetMounted?.(threadId);
       this.threads.delete(threadId);
       this.metadata.delete(threadId);
       this._recordClosedIdleThread(threadId, wasActive);
@@ -1473,6 +1478,7 @@ export class NativeRuntime extends EventEmitter {
         throw nativeError('CLEANUP_FAILED', 'Codex did not confirm thread unsubscribe');
       }
       this.backgroundCommands.forget(threadId);
+      thread.extensionManager?.forgetMounted?.(threadId);
       this.threads.delete(threadId);
       this.metadata.delete(threadId);
       this._recordClosedIdleThread(threadId, wasActive);
@@ -1482,6 +1488,7 @@ export class NativeRuntime extends EventEmitter {
       thread.closing = null;
       if (await this._transportExitedNormally(error)) {
         this.backgroundCommands.forget(threadId);
+        thread.extensionManager?.forgetMounted?.(threadId);
         this.threads.delete(threadId);
         this.metadata.delete(threadId);
         return 0;

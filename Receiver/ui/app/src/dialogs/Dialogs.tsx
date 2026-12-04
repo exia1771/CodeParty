@@ -49,7 +49,7 @@ function Credential() {
         <Button variant="ghost" onClick={() => { dialog.value = null; }}>{t('取消', 'Cancel')}</Button>
         <Button variant="primary" disabled={!valid} onClick={save}>{saved ? t('更换凭证', 'Replace Credential') : t('保存凭证', 'Save Credential')}</Button>
       </>}>
-      <p class="muted">{t('在 Hub 生成接收端凭证后粘贴到这里。本机所有接收端共用；保存后会自动重启正在用它报到的接收端。', 'Paste the receiver credential generated on Hub. Shared across all receivers on this machine; saving automatically restarts announcing instances.')}</p>
+      <p class="muted">{t('在 Hub 生成接收端凭证后粘贴到这里。本机所有接收端共用；保存后需在各实例手动重启，正在用它报到的接收端才会换用新凭证。', 'Paste the receiver credential generated on Hub. Shared across all receivers on this machine; restart each announcing instance manually to apply it.')}</p>
       <div class={`cred-state ${saved ? 'is-saved' : ''}`}><Icon name={saved ? 'check' : 'info'} size={16} />{saved ? t('已保存一份凭证。粘贴新的会替换它。', 'A credential is saved. Pasting a new one replaces it.') : t('还没有保存凭证。', 'No credential saved yet.')}</div>
       <label class="field">
         <span class="field-label">{t('凭证', 'Credential')}</span>

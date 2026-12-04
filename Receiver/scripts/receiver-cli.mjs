@@ -10,6 +10,8 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { msg, normalizeLang, parseCliLangArgs, runWithLang } from '../common/locale.mjs';
+import { extensionConfigVersion, loadExtensionDefinitions, saveExtensions } from '../common/extensions.mjs';
+import { asNativeCandidate, discoverNativeExtensions, reconcileNativeExtensions } from '../common/native-extensions.mjs';
 import { startConsoleHost } from '../ui/server.mjs';
 import { probeConsole } from './console-handoff.mjs';
 import {
@@ -715,6 +717,40 @@ async function handleTargetCommand(ctrl, rawTarget, action, args, parsed, lang) 
         const input = await readJsonFromStdin(lang);
         const res = await ctrl.setExtensions(target, expectedVersion, input);
         process.stdout.write(asJson ? `${JSON.stringify(res, null, 2)}\n` : msg('扩展配置已保存。\n', 'Extensions saved.\n', lang));
+        return 0;
+      }
+      if (sub === 'discover') {
+        const instance = targetInstance(ctrl.shared, target);
+        const config = JSON.parse(await readFile(instance.configFile, 'utf8'));
+        const res = await discoverNativeExtensions({ config, executable: config.codex?.executable ?? null,
+          workspace: typeof instance.workspace === 'string' ? instance.workspace : null });
+        process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        return 0;
+      }
+      if (sub === 'import') {
+        const instance = targetInstance(ctrl.shared, target);
+        const input = await readJsonFromStdin(lang);
+        const ids = Array.isArray(input) ? input : input?.ids;
+        if (!Array.isArray(ids) || ids.length === 0 || ids.length > 128 || ids.some(item => typeof item !== 'string')) {
+          throw runtimeFault('INVALID_ARGUMENT', 'Usage: extensions import < { ids, remove_missing?, expectedVersion? }');
+        }
+        const config = JSON.parse(await readFile(instance.configFile, 'utf8'));
+        const discovered = await discoverNativeExtensions({ config, executable: config.codex?.executable ?? null,
+          workspace: typeof instance.workspace === 'string' ? instance.workspace : null });
+        const loaded = [];
+        const skipped = [...discovered.skipped];
+        for (const item of discovered.definitions) {
+          try { loaded.push(asNativeCandidate((await loadExtensionDefinitions([item]))[0], discovered.origin)); }
+          catch (error) { skipped.push({ kind: item.kind, name: item.display_name, extension_id: item.extension_id,
+            reason: error?.code ?? 'unavailable' }); }
+        }
+        const protectedIds = skipped.map(item => item.extension_id).filter(Boolean);
+        const { definitions, result } = reconcileNativeExtensions(config.extensions ?? [], loaded, { ids,
+          removeMissing: input?.remove_missing === true, complete: discovered.complete, protectedIds, origin: discovered.origin });
+        const expectedVersion = input?.expectedVersion ?? extensionConfigVersion(config.extensions ?? []);
+        const saved = await saveExtensions(instance.configFile, definitions, expectedVersion);
+        process.stdout.write(`${JSON.stringify({ ok: true, target, ...result, skipped, pending: true,
+          definitions: saved.map(item => item.extension_id) })}\n`);
         return 0;
       }
       if (sub === 'set-shared') {

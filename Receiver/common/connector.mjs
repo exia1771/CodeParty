@@ -35,7 +35,7 @@ import { ExtensionControl, failedExtensionReceipt } from './extension-control.mj
 import { OnDemandExtensionManager, formatExplicitExtensionPrompt } from './on-demand-extensions.mjs';
 import { WorkspaceResourcesControl } from './workspace-resources.mjs';
 import { workspaceIntentChanges, newerWorkspaceIntent, WorkspaceIntentSubscription } from './workspace-intents.mjs';
-import { selectExtensions } from './extensions.mjs';
+import { loadExtensionDefinitions, selectExtensions } from './extensions.mjs';
 import { GitWorktreeProbe, prepareWorkspaceSession, resolveWorkspace, sameWorkspace, workspaceFields, workspaceIntent, workspaceReceipt,
   writeWorkspaceSession } from './workspace.mjs';
 import { ReceiverEndpointProfileSync } from './endpoint-profile.mjs';
@@ -4718,7 +4718,8 @@ export class Connector {
         void this.stop().then(() => { process.exitCode = 3; });
       } else if (reconcilingOutputs && error.code !== 'OUTPUT_RECONCILIATION_CANCELLED') route.error = 'internal';
       else if (submitted && error.code !== 'OUTPUT_RECONCILIATION_CANCELLED') route.error = 'agent_exited';
-      if (!staleRetry) this.log.warn('event-failed', { eventId: item.eventId, code: safeCode(error) });
+      if (!staleRetry) this.log.warn('event-failed', { eventId: item.eventId, code: safeCode(error),
+        ...(typeof error?.nativeStage === 'string' ? { stage: error.nativeStage } : {}) });
       if (error.status === 401) await this.handleFailure(error);
       if (!reconcilingOutputs && [403, 404].includes(error.status)) await this.dropRoute(route);
     } finally {
@@ -5158,6 +5159,9 @@ export class Connector {
 }
 
 export async function createConnector({ config, log, hub, store, onAuthFailed, runtime, maintenanceManager }) {
+  // Resolve definition_versions (a Skill's digest needs its directory) before any native
+  // runtime builds a catalog; an unversioned local Skill would otherwise be unconfirmed.
+  config.extensions = await loadExtensionDefinitions(config.extensions ?? []);
   const instance = new Connector({ config, log, hub, store: store ?? await Store.open(config.stateDir), onAuthFailed, runtime, maintenanceManager });
   try { return await instance.start(); }
   catch (error) {
