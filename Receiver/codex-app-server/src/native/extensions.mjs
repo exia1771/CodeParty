@@ -24,6 +24,18 @@ export class CodexExtensions {
     this.catalog = extensionCatalog(definitions, true);
     this.appliedExtraRootsKey = null;
     this.rootOperation = null;
+    // threadId -> selected SKILL.md paths. extraRoots is process-global, so mounted
+    // threads must keep their roots even when the current thread selects none.
+    this.mountedSkills = new Map();
+  }
+  noteMounted(threadId, skillPaths) {
+    if (typeof threadId === 'string' && threadId) this.mountedSkills.set(threadId, new Set(skillPaths ?? []));
+  }
+  forgetMounted(threadId) { this.mountedSkills.delete(threadId); }
+  mountedSkillPathsExcept(threadId) {
+    const paths = [];
+    for (const [id, set] of this.mountedSkills) if (id !== threadId) paths.push(...set);
+    return paths;
   }
   supported(version) { return knownVersions.has(version); }
   async inventory(request, cwd) {
@@ -36,19 +48,26 @@ export class CodexExtensions {
       .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     return { skills, fingerprint: createHash('sha256').update(JSON.stringify(identity)).digest('hex') };
   }
-  async prepare(request, cwd, intent, version, { allowDynamicExtensions = false } = {}) {
+  async prepare(request, cwd, intent, version, { allowDynamicExtensions = false, mountedSkillPaths = [] } = {}) {
     if (!this.supported(version)) throw extensionFault('EXTENSIONS_UNSUPPORTED');
     const selected = selectExtensions(this.definitions, intent, this.catalog.version);
     await this.checkDefinitions();
     const selectedSkills = selected.filter(item => item.kind === 'skill');
-    // Codex's skills/extraRoots/set is process-global across threads.
-    // In unified dynamic mode, `this.definitions` carries the managed union of active mounted
-    // central skills across live threads, so setting extraRoots from that union preserves other
-    // threads' mounted skills while each thread's skills.config enables only its own selectedSkills.
-    const rootSource = allowDynamicExtensions
-      ? this.definitions.filter(item => item.kind === 'skill')
-      : selectedSkills;
-    const desiredExtraRoots = [...new Set(rootSource.map(item => parent(nativePath(item.skill.path, this.windows))))].sort();
+    // Codex's skills/extraRoots/set is process-global across threads: keep the roots of the
+    // currently selected skills plus roots already mounted by other live threads. Unselected
+    // local definitions must not leak into a session (a shallow /tmp root would scan unrelated
+    // directories and freeze skills_inventory).
+    const rootSource = [...new Set([
+      ...selectedSkills.map(item => item.skill.path),
+      ...(allowDynamicExtensions ? mountedSkillPaths : []),
+    ])];
+    const desiredExtraRoots = [...new Set(rootSource.map(value => parent(nativePath(value, this.windows))))].sort();
+    for (const root of desiredExtraRoots) {
+      // Refuse OS-level shallow roots such as /, /tmp, /home, or a drive root: scanning them
+      // is neither scoped nor safe, and Codex reports unrelated directory errors.
+      const depth = root.split(/[\\/]+/).filter(Boolean).length;
+      if (depth < 2) throw extensionFault('EXTENSIONS_UNSUPPORTED');
+    }
     const rootsKey = JSON.stringify(desiredExtraRoots);
     if (this.appliedExtraRootsKey !== rootsKey) {
       const op = request('skills/extraRoots/set', { extraRoots: desiredExtraRoots })
