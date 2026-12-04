@@ -1,0 +1,94 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createRuntimeController, spawnLoginProcess } from '../runtime-control.mjs';
+import { resolveSharedPaths, targetInstance } from '../runtime-config.mjs';
+
+const FAKE_MCODE = `#!/usr/bin/env node
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { existsSync } from 'node:fs';
+const args = process.argv.slice(2);
+const home = process.env.MINIMAX_DATA_DIR;
+const auth = (region) => path.join(home, 'auth', 'prod', region, 'mcode-public', 'auth-state.json');
+if (args[0] === 'login') {
+  if (existsSync(path.join(home, '.fail-login'))) process.exit(0);
+  const region = args.at(-1) === 'global' ? 'en' : 'cn';
+  await mkdir(path.dirname(auth(region)), { recursive: true });
+  await writeFile(auth(region), JSON.stringify({ status: 'authenticated' }));
+  process.exit(0);
+}
+if (args[0] === 'logout') {
+  await rm(path.join(home, 'auth'), { recursive: true, force: true });
+  process.exit(0);
+}
+if (args[0] === 'provider' && args[1] === 'list') {
+  process.stdout.write('[]\\n');
+  process.exit(0);
+}
+process.exit(2);
+`;
+
+// Group B only wires the manager around group A's native auth helpers; run this
+// once the adapter lands in the merged tree.
+const adapterReady = await access(new URL('../../minimax-code/src/native/sign-in.mjs', import.meta.url))
+  .then(() => true, () => false);
+
+test('MiniMax sign-in, sign-out, API key mode, and unconfirmed failures stay isolated',
+  { skip: adapterReady ? false : 'requires the minimax-code adapter from group A' }, async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'hh-mcode-login-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const shared = resolveSharedPaths(process.env, { root: path.join(root, 'receiver') });
+  const instance = targetInstance(shared, 'minimax-code@auth');
+  const home = path.join(instance.dataDir, 'minimax-home');
+  const executable = path.join(root, 'fake-mcode.mjs');
+  await mkdir(instance.configDir, { recursive: true });
+  await mkdir(home, { recursive: true });
+  await writeFile(executable, FAKE_MCODE, { mode: 0o700 });
+  await writeFile(instance.configFile, JSON.stringify({
+    hub: { base_url: 'http://127.0.0.1:1' },
+    minimax: {
+      executable, home, workspace: path.join(instance.dataDir, 'workspace'),
+      api_key_env: 'MINIMAX_API_KEY', region: null,
+    },
+    state_dir: path.join(instance.dataDir, 'state'),
+  }));
+  const ctrl = createRuntimeController({ shared, env: { PATH: process.env.PATH } });
+
+  assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_out');
+
+  await ctrl.login('minimax-code@auth', 'global', { lang: 'en' });
+  assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_in');
+  assert.match((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, /Global/);
+
+  await ctrl.logout('minimax-code@auth', { lang: 'en' });
+  assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_out');
+
+  // The management page follows an interactive child process instead of ctrl.login.
+  const config = JSON.parse(await readFile(instance.configFile, 'utf8'));
+  const child = await spawnLoginProcess(shared, instance, config, 'cn', process.env);
+  await new Promise(resolve => child.once('close', resolve));
+  assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_in');
+  assert.match((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, /CN/);
+
+  await ctrl.login('minimax-code@auth', 'api_key', { stdinText: '  sk-synthetic-mcode  ', lang: 'en' });
+  assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, 'API Key');
+  const configYaml = await readFile(path.join(home, 'config.yaml'), 'utf8');
+  assert.match(configYaml, /minimaxModelSource: minimax_api_key/);
+  assert.match(configYaml, /\$\{MINIMAX_API_KEY\}/);
+  assert.ok(!configYaml.includes('sk-synthetic-mcode'));
+
+  await ctrl.logout('minimax-code@auth', { lang: 'en' });
+  assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_out');
+  const cleared = await readFile(path.join(home, 'config.yaml'), 'utf8').catch(() => '');
+  assert.ok(!cleared.includes('minimax_api'));
+
+  await writeFile(path.join(home, '.fail-login'), '');
+  await assert.rejects(
+    () => ctrl.login('minimax-code@auth', 'cn', { lang: 'en' }),
+    error => error.code === 'LOGIN_UNCONFIRMED',
+  );
+  await ctrl.logout('minimax-code@auth', { lang: 'en' }).catch(() => null);
+});

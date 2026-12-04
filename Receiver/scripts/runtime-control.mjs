@@ -1526,6 +1526,23 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         return { state: 'signed_in', label: labels[parsed.authMethod] ?? msg('已登录', 'Signed in', lang) };
       }
 
+      if (instance.integration.name === 'minimax-code') {
+        const apiKeyEnv = config?.minimax?.api_key_env ?? 'MINIMAX_API_KEY';
+        try {
+          const { verifyAuthReady } = await import('../minimax-code/src/native/sign-in.mjs');
+          const readiness = await verifyAuthReady({
+            home, env: nativeEnv, apiKeyEnv, region: config?.minimax?.region ?? null, executable,
+          });
+          if (readiness.method === 'oauth:cn') return { state: 'signed_in', label: msg('MiniMax 中国版账号', 'MiniMax CN account', lang) };
+          if (readiness.method === 'oauth:en') return { state: 'signed_in', label: msg('MiniMax Global 账号', 'MiniMax Global account', lang) };
+          if (readiness.method === 'api_key' || readiness.method === 'api_key_env') return { state: 'signed_in', label: 'API Key' };
+          if (readiness.method.startsWith('provider:')) return { state: 'signed_in', label: msg('自定义模型来源', 'Custom provider', lang) };
+          return { state: 'signed_in', label: msg('已登录', 'Signed in', lang) };
+        } catch {
+          return { state: 'signed_out', label: msg('未登录', 'Not signed in', lang) };
+        }
+      }
+
       return { state: 'unknown', label: msg('未知', 'Unknown', lang) };
     },
 
@@ -1591,6 +1608,32 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         await markRestartRequired(instance, 'logout');
         return { ok: true };
       }
+      if (instance.integration.name === 'minimax-code') {
+        const apiKeyEnv = config?.minimax?.api_key_env ?? 'MINIMAX_API_KEY';
+        const { readMinimaxAuthState, clearIsolatedAuth } = await import('../minimax-code/src/native/sign-in.mjs');
+        const globalEnv = await readRuntimeCustomEnv(globalCustomEnvConfigFile(shared.sharedConfigDir)).catch(() => ({ names: [] }));
+        if (globalEnv.names.includes(apiKeyEnv)) {
+          throw runtimeFault('SHARED_ENV_KEY', msg(
+            `${apiKeyEnv} 仍由 Receiver 全局环境变量提供；请先在全局环境变量中删除，再退出此实例。`,
+            `${apiKeyEnv} is still supplied by the receiver-wide environment; remove it from the global environment before signing out this instance.`,
+            lang,
+          ), 409);
+        }
+        await runNativeCliSync(executable, ['logout'], { env: nativeEnv, timeout: 20000 }).catch(() => null);
+        await ctrl.setSecret(rawTarget, apiKeyEnv, '', { lang });
+        await clearIsolatedAuth(home);
+        const after = await readMinimaxAuthState(home, nativeEnv);
+        if (after.oauthRegions.length) {
+          throw runtimeFault('LOGOUT_UNCONFIRMED', msg(
+            'MiniMax 退出命令已返回，但隔离 home 中仍检测到账号授权；未确认退出，请重试。',
+            'The MiniMax sign-out command returned but account authorization is still present in the isolated home; sign-out is unconfirmed. Retry.',
+            lang,
+          ), 409);
+        }
+        await markRestartRequired(instance, 'logout');
+        return { ok: true };
+      }
+
       throw runtimeFault('UNSUPPORTED', `${instance.integration.name} does not support logout.`);
     },
 
@@ -1705,6 +1748,50 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         return { ok: true, output: (res.stdout || res.stderr).trim() };
       }
 
+      if (instance.integration.name === 'minimax-code') {
+        const apiKeyEnv = config?.minimax?.api_key_env ?? 'MINIMAX_API_KEY';
+        const region = config?.minimax?.region ?? null;
+        const { readMinimaxAuthState, verifyAuthReady, writeEnvRefConfigYaml, clearApiKeyConfigYaml } = await import('../minimax-code/src/native/sign-in.mjs');
+        if (chosen === 'api_key') {
+          const key = String(stdinText ?? '').replace(/\s+/g, '');
+          if (!key) throw runtimeFault('INVALID_ARGUMENT', msg('没有收到 MiniMax API Key。', 'No MiniMax API key received.', lang));
+          await ctrl.setSecret(rawTarget, apiKeyEnv, key, { lang });
+          // Keep the key out of config.yaml: reference the env var instead, as the adapter expects.
+          await writeEnvRefConfigYaml(home, apiKeyEnv);
+          const readiness = await verifyAuthReady({
+            home, env: { ...nativeEnv, [apiKeyEnv]: key, MINIMAX_API_KEY: key }, apiKeyEnv, region, executable,
+          }).catch(() => null);
+          if (!readiness) {
+            throw runtimeFault('LOGIN_UNCONFIRMED', msg(
+              'API Key 已保存，但隔离环境未通过认证校验；请检查 home 与密钥名。',
+              'The API key was saved but the isolated environment did not validate it; check the home and key name.',
+              lang,
+            ), 409);
+          }
+          await markRestartRequired(instance, 'login');
+          return { ok: true, output: msg('已保存 API Key；重启接收端后生效。', 'Saved API key; restart the receiver to apply.', lang) };
+        }
+        await clearApiKeyConfigYaml(home);
+        const args = ['login', '--region', chosen === 'global' ? 'global' : 'cn'];
+        if (inheritStdio) {
+          await spawnInherited(executable, args, nativeEnv);
+        } else {
+          const res = await runNativeCliSync(executable, args, { env: nativeEnv, stdinText, timeout: 180000 });
+          if (res.code !== 0) throw runtimeFault('LOGIN_FAILED', (res.stderr || res.stdout || 'MiniMax sign-in failed').trim());
+        }
+        const after = await readMinimaxAuthState(home, nativeEnv);
+        const wanted = chosen === 'global' ? 'en' : 'cn';
+        if (!after.oauthRegions.includes(wanted)) {
+          throw runtimeFault('LOGIN_UNCONFIRMED', msg(
+            'MiniMax 登录命令已返回，但隔离 home 中未检测到对应区域的新授权；未确认登录，请重试。',
+            'The MiniMax sign-in command returned but no authorization for the selected region was detected in the isolated home; sign-in is unconfirmed. Retry.',
+            lang,
+          ), 409);
+        }
+        await markRestartRequired(instance, 'login');
+        return { ok: true, output: msg('登录完成；重启接收端后生效。', 'Sign-in completed; restart the receiver to apply.', lang) };
+      }
+
       throw runtimeFault('UNSUPPORTED', `${instance.integration.name} does not support login.`);
     },
 
@@ -1756,6 +1843,8 @@ export function spawnLoginProcess(shared, instance, config, method, hostEnv, { l
     } else if (instance.integration.name === 'claude-code') {
       exe = exe || await ensureClaudeDependencies({ env: hostEnv, lang });
       args = ['auth', 'login', method === 'console' ? '--console' : '--claudeai'];
+    } else if (instance.integration.name === 'minimax-code') {
+      args = ['login', '--region', method === 'global' ? 'global' : 'cn'];
     } else {
       throw runtimeFault('UNSUPPORTED', `${instance.integration.name} does not support interactive login.`);
     }

@@ -155,6 +155,14 @@ export function allProgramIntegrationNames(platform = process.platform) {
   return providers.filter(provider => provider.platforms.includes(platform)).map(provider => provider.integration);
 }
 
+/** Provider-owned read-only resolution only; never falls back to the configured string. */
+export async function providerResolvedExecutable(integration, config, options) {
+  const provider = programProviderForIntegration(integration, options);
+  if (!provider) return null;
+  const section = config?.[provider.settings_section ?? provider.harness];
+  return await provider.resolve_executable?.(section) ?? null;
+}
+
 /** The Receiver owns any special fallback for its native program. No app names in the UI. */
 export async function resolveProgramExecutable(integration, config, options) {
   const provider = programProviderForIntegration(integration, options);

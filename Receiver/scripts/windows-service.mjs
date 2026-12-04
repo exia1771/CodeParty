@@ -318,7 +318,8 @@ async function setSecret(instance, name, value) {
   await saveCustomEnv(instance.configFile, state.version, { entries }, {
     declaredSecrets: [...names, ...(config?.hub?.token_env ? [config.hub.token_env] : []),
       ...(config?.hub?.credential_env ? [config.hub.credential_env] : []),
-      ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : [])],
+      ...(config?.dsh?.api_key_env ? [config.dsh.api_key_env] : []),
+      ...(config?.minimax?.api_key_env ? [config.minimax.api_key_env] : [])],
   });
   const values = await readEnvironment(instance.secretsFile);
   if (Object.hasOwn(values, name)) {
@@ -391,7 +392,59 @@ async function loginAction(instance, config, action, method) {
   const home = await dedicatedHome(instance, config);
   const env = await instanceEnvironment(instance, config);
   const executable = config[section].executable;
-  if (section === 'codex') {
+  if (section === 'minimax') {
+    const apiKeyEnv = config.minimax?.api_key_env ?? 'MINIMAX_API_KEY';
+    const region = config.minimax?.region ?? null;
+    const { buildMcodeEnv, ensureIsolatedHome } = await import('../minimax-code/src/native/environment.mjs');
+    const { readMinimaxAuthState, verifyAuthReady, writeEnvRefConfigYaml, clearApiKeyConfigYaml, clearIsolatedAuth } = await import('../minimax-code/src/native/sign-in.mjs');
+    await ensureIsolatedHome(home);
+    const mcodeEnv = buildMcodeEnv({ home, baseEnv: env, region, apiKeyEnv });
+    if (action === 'login-status') {
+      try {
+        const readiness = await verifyAuthReady({ home, env: mcodeEnv, apiKeyEnv, region, executable });
+        if (readiness.method === 'oauth:cn') return write(msg('signed_in	MiniMax 中国版账号', 'signed_in	MiniMax CN account'));
+        if (readiness.method === 'oauth:en') return write(msg('signed_in	MiniMax Global 账号', 'signed_in	MiniMax Global account'));
+        if (readiness.method === 'api_key' || readiness.method === 'api_key_env') return write('signed_in	API Key');
+        if (readiness.method.startsWith('provider:')) return write(msg('signed_in	自定义模型来源', 'signed_in	Custom provider'));
+        return write(msg('signed_in	已登录', 'signed_in	Signed in'));
+      } catch {
+        return write('signed_out	');
+      }
+    }
+    if (action === 'logout') {
+      const globalEnv = await readCustomEnvState(globalCustomEnvConfigFile(instance.root)).catch(() => ({ entries: [] }));
+      if ((globalEnv.entries ?? []).some(entry => entry.name === apiKeyEnv)) {
+        throw failure('SHARED_ENV_KEY', msg(
+          `${apiKeyEnv} 仍由 Receiver 全局环境变量提供；请先在全局环境变量中删除，再退出此实例。`,
+          `${apiKeyEnv} is still supplied by the receiver-wide environment; remove it from the global environment before signing out this instance.`,
+        ));
+      }
+      await authenticate(executable, ['logout'], mcodeEnv).catch(() => false);
+      await setSecret(instance, apiKeyEnv, '');
+      await clearIsolatedAuth(home);
+      const after = await readMinimaxAuthState(home, mcodeEnv);
+      if (after.oauthRegions.length) {
+        throw failure('AUTH_REQUIRED', msg('MiniMax 退出命令已返回，但隔离 home 中仍检测到账号授权；未确认退出，请重试。', 'The MiniMax sign-out command returned but account authorization is still present in the isolated home; sign-out is unconfirmed. Retry.'));
+      }
+    } else if (method === 'api_key') {
+      const key = (await secretInput()).replace(/\s+/g, '');
+      if (!key) throw failure('CONFIG_INVALID', msg('没有收到 MiniMax API Key。', 'No MiniMax API key received.'));
+      await setSecret(instance, apiKeyEnv, key);
+      await writeEnvRefConfigYaml(home, apiKeyEnv);
+      const ready = await verifyAuthReady({ home, env: { ...mcodeEnv, [apiKeyEnv]: key, MINIMAX_API_KEY: key }, apiKeyEnv, region, executable }).catch(() => null);
+      if (!ready) throw failure('AUTH_REQUIRED', msg('API Key 已保存，但隔离环境未通过认证校验；请检查 home 与密钥名。', 'The API key was saved but the isolated environment did not validate it; check the home and key name.'));
+    } else {
+      await clearApiKeyConfigYaml(home);
+      if (!await authenticate(executable, ['login', '--region', method === 'global' ? 'global' : 'cn'], mcodeEnv)) {
+        throw failure('AUTH_REQUIRED', msg('MiniMax 登录操作未完成。', 'MiniMax sign-in did not complete.'));
+      }
+      const after = await readMinimaxAuthState(home, mcodeEnv);
+      const wanted = method === 'global' ? 'en' : 'cn';
+      if (!after.oauthRegions.includes(wanted)) {
+        throw failure('AUTH_REQUIRED', msg('MiniMax 登录命令已返回，但隔离 home 中未检测到对应区域的新授权；未确认登录，请重试。', 'The MiniMax sign-in command returned but no authorization for the selected region was detected in the isolated home; sign-in is unconfirmed. Retry.'));
+      }
+    }
+  } else if (section === 'codex') {
     const file = (await desktopExecutable(executable)).executable;
     await prepareCodexHome(home);
     env.CODEX_HOME = home;
