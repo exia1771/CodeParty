@@ -1,11 +1,20 @@
 // Separate entrypoint avoids a top-level-await cycle between definitions and shared cache IO.
 import { readFile } from 'node:fs/promises';
-import { extensionFault, normalizeExtensions, extensionConfigVersion, saveExtensions } from './extensions.mjs';
+import { extensionFault, normalizeExtensions, extensionConfigVersion, loadExtensionDefinitions, saveExtensions } from './extensions.mjs';
 import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
 import { combinedSecretNames, saveSharedBindings } from './shared-mcp.mjs';
+import { discoverNativeExtensions } from './native-extensions.mjs';
 
 const parsed = parseCliLangArgs(process.argv.slice(2));
 const [action, file, expectedVersion] = parsed.args;
+
+async function readStdin(limit = 256 * 1024) {
+  let body = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) { body += chunk; if (Buffer.byteLength(body) > limit) throw extensionFault(); }
+  return body;
+}
+
 await runWithLang(parsed.lang, async () => {
   try {
     if (parsed.invalid !== null) throw extensionFault();
@@ -15,10 +24,23 @@ await runWithLang(parsed.lang, async () => {
     } else if (action === 'show') {
       const config = JSON.parse(await readFile(file, 'utf8'));
       process.stdout.write(JSON.stringify({ definitions: normalizeExtensions(config.extensions ?? []), version: extensionConfigVersion(config.extensions ?? []) }) + '\n');
+    } else if (action === 'discover') {
+      // Read-only: report definitions already present in the followed Harness home.
+      const config = JSON.parse(await readFile(file, 'utf8'));
+      const result = await discoverNativeExtensions({ config });
+      process.stdout.write(JSON.stringify(result) + '\n');
+    } else if (action === 'import') {
+      const ids = JSON.parse(parsed.args[3] ?? 'null');
+      if (!Array.isArray(ids) || ids.length === 0 || ids.length > 128 || ids.some(id => typeof id !== 'string')) throw extensionFault();
+      const config = JSON.parse(await readFile(file, 'utf8'));
+      const existing = new Set((config.extensions ?? []).map(item => item?.extension_id));
+      const { definitions } = await discoverNativeExtensions({ config });
+      const loaded = await loadExtensionDefinitions(definitions.filter(item => ids.includes(item.extension_id) && !existing.has(item.extension_id)));
+      const saved = await saveExtensions(file, [...(config.extensions ?? []), ...loaded], expectedVersion);
+      process.stdout.write(JSON.stringify({ imported: loaded.map(item => item.extension_id),
+        definitions: saved.map(item => item.extension_id) }) + '\n');
     } else if (action === 'bindings-set' || action === 'set') {
-      let body = '';
-      process.stdin.setEncoding('utf8');
-      for await (const chunk of process.stdin) { body += chunk; if (Buffer.byteLength(body) > 256 * 1024) throw extensionFault(); }
+      const body = await readStdin();
       if (action === 'bindings-set') {
         await saveSharedBindings(file, JSON.parse(body), expectedVersion);
         process.stdout.write(msg(
@@ -28,8 +50,8 @@ await runWithLang(parsed.lang, async () => {
       } else {
         await saveExtensions(file, JSON.parse(body), expectedVersion);
         process.stdout.write(msg(
-          '本机扩展已保存。空闲时重启接收端刷新本机目录，再在 Hub 为目标会话选择扩展并新开原生会话。\n',
-          'Local extensions saved. Restart the receiver when idle to refresh the local catalog, then select extensions for the target session in Hub and start a fresh native session.\n',
+          '本机扩展已保存。重启接收端刷新目录；新 Hub 可直接在聊天里 @ 使用，旧 Hub 仍按目标会话导入。\n',
+          'Local extensions saved. Restart the receiver to refresh the catalog; a new Hub can @ them in chat while an old Hub still imports per session.\n',
         ));
       }
     } else throw extensionFault();
