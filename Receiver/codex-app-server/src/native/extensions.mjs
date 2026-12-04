@@ -18,15 +18,15 @@ const parent = value => /^[a-z]:/i.test(value) ? path.win32.dirname(path.win32.d
 
 // A selection is applied to thread config, never to the instance's config.toml.
 export class CodexExtensions {
-  constructor(definitions = [], windows = false) {
+  constructor(definitions = [], windows = false, mountedSkills = null) {
     this.definitions = normalizeExtensions(definitions);
     this.windows = windows;
     this.catalog = extensionCatalog(definitions, true);
     this.appliedExtraRootsKey = null;
     this.rootOperation = null;
-    // threadId -> selected SKILL.md paths. extraRoots is process-global, so mounted
-    // threads must keep their roots even when the current thread selects none.
-    this.mountedSkills = new Map();
+    // threadId -> selected SKILL.md paths. extraRoots is process-global and this map is
+    // owned by NativeRuntime, so rebuilding the manager for another thread keeps mounts.
+    this.mountedSkills = mountedSkills instanceof Map ? mountedSkills : new Map();
   }
   noteMounted(threadId, skillPaths) {
     if (typeof threadId === 'string' && threadId) this.mountedSkills.set(threadId, new Set(skillPaths ?? []));

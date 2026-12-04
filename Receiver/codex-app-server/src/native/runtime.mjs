@@ -446,7 +446,8 @@ export class NativeRuntime extends EventEmitter {
     this.closedIdleThreads = new Set();
     this.liveActivity = { enabled: false, showThoughts: () => false };
     this.liveActivityConfigured = false;
-    this.extensions = new CodexExtensions(extensions, Boolean(windows));
+    this.mountedSkills = new Map();
+    this.extensions = new CodexExtensions(extensions, Boolean(windows), this.mountedSkills);
     this.options.extensionEnvNames = [...new Set(this.extensions.definitions.filter(item => item.kind === 'mcp')
       .flatMap(item => [item.mcp.bearer_token_env, ...Object.values(item.mcp.headers_env ?? {}), ...Object.values(item.mcp.env ?? {})]).filter(Boolean))];
   }
@@ -1185,7 +1186,8 @@ export class NativeRuntime extends EventEmitter {
   }
 
   updateExtensions(definitions) {
-    this.extensions = new CodexExtensions(definitions, Boolean(this.options.windows));
+    // CodexExtensions is rebuilt per turn; thread mounts must survive that rebuild.
+    this.extensions = new CodexExtensions(definitions, Boolean(this.options.windows), this.mountedSkills);
     this.options.extensionEnvNames = [...new Set(this.extensions.definitions.filter(item => item.kind === 'mcp')
       .flatMap(item => [item.mcp.bearer_token_env, ...Object.values(item.mcp.headers_env ?? {}), ...Object.values(item.mcp.env ?? {})]).filter(Boolean))];
   }
