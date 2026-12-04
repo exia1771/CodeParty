@@ -3141,6 +3141,37 @@ test('a route that stops being current mid-turn does not leave its event in flig
   assert.equal(f.store.event(eventId).reason, 'route_changed');
 });
 
+test('a route_changed input that was provably not submitted is requeued for the replacement route', async t => {
+  const f = await setup(t);
+  f.runtime.prompt = async (thread, text) => {
+    f.runtime.prompts.push({ thread, text });
+    // The route disappears after the item was claimed but before this runtime
+    // acknowledges a native submission; the input must stay processable.
+    f.instance.routes.get(projectId).closed = true;
+    throw Object.assign(new Error('synthetic pre-submit failure'), { code: 'TEST_FAILURE', nativeInputNotSubmitted: true });
+  };
+  f.hub.message();
+  await until(() => f.runtime.prompts.length === 1);
+  await until(() => f.store.event(eventId)?.state === 'queued');
+  assert.equal(f.store.event(eventId).reason, 'route_changed');
+});
+
+test('a route_changed input with ambiguous submission state stays unknown instead of replaying', async t => {
+  const f = await setup(t);
+  // A runtime without submission acknowledgement cannot prove the input never
+  // reached the old native turn, so the safer terminal state is unknown.
+  f.runtime.inputSubmissionNotifications = false;
+  f.runtime.prompt = async (thread, text) => {
+    f.runtime.prompts.push({ thread, text });
+    f.instance.routes.get(projectId).closed = true;
+    throw Object.assign(new Error('synthetic ambiguous failure'), { code: 'TEST_FAILURE' });
+  };
+  f.hub.message();
+  await until(() => f.runtime.prompts.length === 1);
+  await until(() => f.store.event(eventId)?.state === 'unknown');
+  assert.equal(f.store.event(eventId).reason, 'route_changed');
+});
+
 // A receiver retry is a continuation of native history, never a replay of Inbox input.
 const upstreamFailure = () => ({ status: 'failed', upstreamFailure: { code: 'responseStreamDisconnected', httpStatusCode: null } });
 const recoveryPrefix = '上一轮模型服务暂时出错';

@@ -1788,7 +1788,17 @@ test('CB2 rebind during a serialized wait never submits the queued turn with the
   // and assuming that the base route acquires the shared prompt slot first.
   await until(async () => (await f.frames()).some(frame => frame.method === 'session/prompt' && frame.sessionId === 'native-1'));
   send(2, B);
-  await until(() => f.store.event(ids[4])?.state === 'in_flight' && f.store.event(ids[5])?.state === 'queued');
+  const branchB = () => f.hub.reports.at(-1)?.branch_sessions?.find(session => session.branch_id === B);
+  // Wait until B has actually been claimed by the route (store in_flight) but is
+  // still parked behind A's native turn (branch activity=queued, no submitted
+  // marker). Rebind then lands after the claim and before any native submission,
+  // which is exactly the finally branch this fix covers; waiting only for the
+  // branch report could rebind before B was claimed.
+  await until(() => f.store.event(ids[4])?.state === 'in_flight'
+    && f.store.event(ids[5])?.state === 'in_flight'
+    && branchB()?.activity === 'queued'
+    && f.store.event(ids[5])?.nativeInputSubmitted !== true);
+  assert.notEqual(f.store.event(ids[5])?.nativeInputSubmitted, true, 'waiting B must not have been submitted');
   f.hub.routeMembership = ids[14];
   await until(() => f.store.binding(`${projectId}:${B}`)?.membershipId === ids[14]);
   await f.control({ holdFirstPrompt: true, releaseFirstPrompt: true });

@@ -4106,6 +4106,7 @@ export class Connector {
     let delivered = false;
     let sourceAttempt = null;
     let nativeInputSubmitted = false;
+    let definitelyNotSubmitted = false;
     // Keep deferred work pending until the native submission boundary. An
     // unmarked failure is uncertain and consumes it too, rather than replaying it.
     const noteInputSubmitted = threadId => {
@@ -4690,8 +4691,10 @@ export class Connector {
         outcome: replied ? 'replied' : state === 'completed' ? 'no_public_reply' : 'unknown', at: new Date().toISOString() };
       this.log.info('turn-done', { eventId: item.eventId, outcome: route.outcome.outcome, status: result.status, retried: retried !== null, nudged });
     } catch (error) {
+      if (error?.nativeInputNotSubmitted === true && !nativeInputSubmitted) definitelyNotSubmitted = true;
       if (!this.current(route)) return;
       const submitted = delivered && !(error.nativeInputNotSubmitted === true && !nativeInputSubmitted);
+      if (error?.nativeInputNotSubmitted === true && !nativeInputSubmitted) definitelyNotSubmitted = true;
       // A pre-submit failure may have prepared a new index without ever showing
       // it to the native model. The next attempt must not skip that index.
       if (!submitted) { route.memoryContextThread = null; route.memoryContextSignature = null; }
@@ -4733,9 +4736,21 @@ export class Connector {
       route.followupActive = false;
       route.steerCancelledOperation = false;
       // A route that stopped being current must not pin the ACK watermark with an in_flight event.
-      if (!followup && this.store.event(item.eventId)?.state === 'in_flight'
-        && this.store.event(item.eventId)?.attempts === sourceAttempt) {
-        await this.store.updateEvent(item.eventId, { state: 'unknown', reason: 'route_changed' });
+      const unfinished = this.store.event(item.eventId);
+      if (!followup && unfinished?.state === 'in_flight' && unfinished.attempts === sourceAttempt) {
+        // A membership rebind can replace the route after the item was claimed but
+        // before its native input was submitted. Keep it queued so a replacement
+        // route can process it; marking it unknown would lose an input that never
+        // reached the old native turn. Require positive evidence of "not submitted":
+        // either the runtime acknowledges submissions (so a missing flag is proof)
+        // or this attempt failed with an explicit nativeInputNotSubmitted marker.
+        // An unrecorded flag on a runtime without that acknowledgement is ambiguous.
+        const recorded = unfinished.nativeInputSubmitted === true || nativeInputSubmitted === true;
+        const requeue = !recorded
+          && (this.runtime.inputSubmissionNotifications === true || definitelyNotSubmitted);
+        await this.store.updateEvent(item.eventId, requeue
+          ? { state: 'queued', attempts: item.attempts, reason: 'route_changed' }
+          : { state: 'unknown', reason: 'route_changed' });
       }
       await this.advance(id, this.store.lastReceivedSeq(id));
       await this.observeProgramInstance();
