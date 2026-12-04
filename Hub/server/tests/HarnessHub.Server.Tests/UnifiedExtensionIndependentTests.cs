@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -15,6 +16,7 @@ using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
+using HarnessHub.Domain;
 using HarnessHub.Infrastructure.Storage;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -24,7 +26,7 @@ using Xunit;
 
 namespace HarnessHub.Server.Tests;
 
-/// <summary>Behavioral tests for the Hub-owned, versioned directory and structured extension references.</summary>
+/// <summary>Behavioral tests for read-only Hub extension inventory, retired shared distribution, and structured local extension references.</summary>
 public sealed class UnifiedExtensionTests(ServerTestFixture fixture) : IClassFixture<ServerTestFixture>
 {
     private IAdminService Admin => fixture.GetService<IAdminService>();
@@ -32,142 +34,79 @@ public sealed class UnifiedExtensionTests(ServerTestFixture fixture) : IClassFix
     private IQueryService Queries => fixture.GetService<IQueryService>();
 
     [Fact]
-    public async Task Skill_bundle_is_central_versioned_and_enable_does_not_change_content_identity()
+    public async Task Shared_extension_writes_are_retired_and_historical_rows_are_not_distributed_on_sync()
     {
-        var team = (await Admin.CreateTeamAsync(new CreateTeamCommand { Name = "Unified skill fixture" }, fixture.Options())).Data;
-        var input = Skill("Review fixture");
-        var key = fixture.Options();
-        var created = await Admin.CreateSharedSkillAsync(team.TeamId, input, key);
-        var row = created.Data;
-        Assert.Equal(team.TeamId, row.TeamId);
-        Assert.Equal(1, row.Version);
-        Assert.True(row.Enabled);
-        Assert.Equal($"shared-skill-{row.SkillId:N}-v1", row.ExtensionId);
-        AssertDigest(row.DefinitionVersion);
-        // Fixed cross-platform digest over exact UTF-8 paths and file hashes.
-        Assert.Equal("090894702053d34d9eb7f8fe5a28e08ede74b5096ede695e30fddbdcbfbefb05", row.DefinitionVersion);
-        Assert.Equal(2, row.FileCount);
-        Assert.Equal(created.CommandId, (await Admin.CreateSharedSkillAsync(team.TeamId, input, key)).CommandId);
-        Assert.Equal(row.SkillId, Assert.Single((await Admin.GetSharedSkillsAsync(team.TeamId)).Entries).SkillId);
+        var route = await RouteAsync();
+        var teamId = route.World.Team.TeamId;
 
-        var detail = await Admin.GetSharedSkillAsync(row.SkillId);
-        Assert.Equal(row.DefinitionVersion, detail.Skill.DefinitionVersion);
-        Assert.Equal(input.Files.Count, detail.Files.Count);
-        foreach (var expected in input.Files)
+        var mcpErr = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedMcpAsync(teamId, Mcp("Retired MCP"), fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, mcpErr.Code);
+        var skillErr = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedSkillAsync(teamId, Skill("Retired Skill"), fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, skillErr.Code);
+
+        // Seed historical SharedMcp and SharedSkill rows directly to prove Hub preserves DB data without auto-distributing them.
+        var skillId = Guid.NewGuid();
+        var skillBytes = Encoding.UTF8.GetBytes("# Historical Skill");
+        var mcpRow = SharedMcp.Create(Guid.NewGuid(), teamId, "Historical MCP", null,
+            JsonSerializer.Serialize(new McpConfiguration { Transport = "http", Url = "https://example.invalid/mcp" }, HarnessJson.Options),
+            fixture.Clock.UtcNow, enabled: true);
+        var skillRow = SharedSkill.Create(skillId, teamId, "Historical Skill", null, new string('d', 64), 1, skillBytes.Length, enabled: true, fixture.Clock.UtcNow);
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
         {
-            var file = Assert.Single(detail.Files, item => item.Path == expected.Path);
-            var bytes = Convert.FromBase64String(expected.ContentBase64);
-            Assert.Equal(bytes, Convert.FromBase64String(file.ContentBase64));
-            Assert.Equal(bytes.Length, file.ByteSize);
-            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), file.Sha256);
+            write.Add(mcpRow);
+            write.Add(skillRow);
+            write.Add(SharedSkillFile.Create(skillId, "SKILL.md", Convert.ToBase64String(skillBytes), skillBytes.Length, Convert.ToHexStringLower(SHA256.HashData(skillBytes))));
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
         }
-        Assert.Equal(detail.Files.Sum(file => file.ByteSize), row.TotalBytes);
 
-        var disabled = (await Admin.SetSharedSkillEnabledAsync(row.SkillId,
-            new SetSharedSkillEnabledCommand { ExpectedVersion = row.Version, Enabled = false }, fixture.Options())).Data;
-        Assert.False(disabled.Enabled);
-        Assert.Equal(row.Version + 1, disabled.Version);
-        Assert.Equal(row.DefinitionVersion, disabled.DefinitionVersion);
-        var conflict = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.SetSharedSkillEnabledAsync(row.SkillId,
-            new SetSharedSkillEnabledCommand { ExpectedVersion = row.Version, Enabled = true }, fixture.Options()));
-        Assert.Equal(BusinessErrorCodes.VersionConflict, conflict.Code);
+        Assert.Single((await Admin.GetSharedMcpsAsync(teamId)).Entries);
+        Assert.Single((await Admin.GetSharedSkillsAsync(teamId)).Entries);
 
-        // Changing file order does not change the canonical bundle. A changed filename or content does.
-        var reordered = (await Admin.UpdateSharedSkillAsync(row.SkillId, new UpdateSharedSkillCommand
+        using (var old = await SyncAsync(route, unified: null))
         {
-            ExpectedVersion = disabled.Version, DisplayName = disabled.DisplayName, Description = disabled.Description,
-            Files = input.Files.Reverse().ToArray()
-        }, fixture.Options())).Data;
-        Assert.False(reordered.Enabled);
-        Assert.Equal(row.DefinitionVersion, reordered.DefinitionVersion);
-        var changed = (await Admin.UpdateSharedSkillAsync(row.SkillId, new UpdateSharedSkillCommand
-        {
-            ExpectedVersion = reordered.Version, DisplayName = reordered.DisplayName,
-            Files = [File("SKILL.md", "# Updated synthetic guidance\nUse the fixture only."), input.Files[1]]
-        }, fixture.Options())).Data;
-        Assert.False(changed.Enabled);
-        Assert.NotEqual(row.DefinitionVersion, changed.DefinitionVersion);
-        var enabled = (await Admin.SetSharedSkillEnabledAsync(row.SkillId,
-            new SetSharedSkillEnabledCommand { ExpectedVersion = changed.Version, Enabled = true }, fixture.Options())).Data;
-        Assert.True(enabled.Enabled);
-        Assert.Equal(changed.DefinitionVersion, enabled.DefinitionVersion);
-        await Admin.DeleteSharedSkillAsync(row.SkillId, new DeleteSharedSkillCommand { ExpectedVersion = enabled.Version }, fixture.Options());
-        Assert.Empty((await Admin.GetSharedSkillsAsync(team.TeamId)).Entries);
-    }
-
-    [Fact]
-    public async Task Skill_import_requires_a_safe_unique_relative_bundle_with_root_skill_file()
-    {
-        var team = (await Admin.CreateTeamAsync(new CreateTeamCommand { Name = "Skill path fixture" }, fixture.Options())).Data;
-        var valid = File("SKILL.md", "# Safe synthetic file");
-        IReadOnlyList<SharedSkillFileInput>[] invalid =
-        [
-            [File("references/SKILL.md", "No root file")],
-            [valid, File("../outside.md", "Synthetic")],
-            [valid, File("/absolute.md", "Synthetic")],
-            [valid, File("D:/absolute.md", "Synthetic")],
-            [valid, File("references/../outside.md", "Synthetic")],
-            [valid, File("references\\outside.md", "Synthetic")],
-            [valid, File("SKILL.md", "Duplicate")],
-            [valid, File("skill.md", "Case collision")],
-            [valid, File("references/one.md", "One"), File("References/two.md", "Two")],
-            [valid, File("references/CON.txt", "Non-portable reserved name")],
-            [valid, File("references/invalid?.md", "Non-portable character")],
-            [valid, new SharedSkillFileInput { Path = "references/invalid.md", ContentBase64 = "not base64!" }]
-        ];
-        foreach (var files in invalid)
-        {
-            var error = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Admin.CreateSharedSkillAsync(team.TeamId,
-                Skill("Invalid bundle") with { Files = files }, fixture.Options()));
-            Assert.Equal(BusinessErrorCodes.ValidationError, error.Code);
+            var data = await DataAsync(old);
+            Assert.False(data.TryGetProperty("shared_skills", out _));
+            Assert.Empty(data.GetProperty("shared_mcp").EnumerateArray());
         }
-        Assert.Empty((await Admin.GetSharedSkillsAsync(team.TeamId)).Entries);
-    }
+        using (var modern = await SyncAsync(route, unified: true))
+        {
+            var data = await DataAsync(modern);
+            Assert.Empty(data.GetProperty("shared_skills").EnumerateArray());
+            Assert.Empty(data.GetProperty("shared_mcp").EnumerateArray());
+        }
 
-    [Fact]
-    public async Task Mcp_enable_is_a_versioned_state_change_and_legacy_edit_does_not_reenable()
-    {
-        var team = (await Admin.CreateTeamAsync(new CreateTeamCommand { Name = "MCP enabled fixture" }, fixture.Options())).Data;
-        var create = Mcp("Shared MCP");
-        var row = (await Admin.CreateSharedMcpAsync(team.TeamId, create, fixture.Options())).Data;
-        Assert.True(row.IsEnabled);
-        AssertDigest(row.DefinitionVersion);
-        var disabled = (await Admin.SetSharedMcpEnabledAsync(row.McpId,
-            new SetSharedMcpEnabledCommand { ExpectedVersion = row.Version, Enabled = false }, fixture.Options())).Data;
-        Assert.False(disabled.IsEnabled);
-        Assert.Equal(row.DefinitionVersion, disabled.DefinitionVersion);
-        Assert.Equal(row.Version + 1, disabled.Version);
-        var current = (await Admin.UpdateSharedMcpAsync(row.McpId, new UpdateSharedMcpCommand
+        using (var wrongInstance = await BundleAsync(route, skillId, 1, Guid.NewGuid()))
+            Assert.Equal(HttpStatusCode.Conflict, wrongInstance.StatusCode);
+        using (var anonymous = await fixture.Client.GetAsync(BundlePath(skillId, 1, route.InstanceId)))
+            Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        using (var retired = await BundleAsync(route, skillId, 1))
         {
-            ExpectedVersion = disabled.Version, DisplayName = "Legacy edited name", Mcp = disabled.Mcp
-        }, fixture.Options())).Data;
-        Assert.False(current.IsEnabled); // Legacy command omitted the new Enabled field.
-        Assert.Equal(disabled.DefinitionVersion, current.DefinitionVersion);
-        var changed = (await Admin.UpdateSharedMcpAsync(row.McpId, new UpdateSharedMcpCommand
-        {
-            ExpectedVersion = current.Version, DisplayName = current.DisplayName,
-            Mcp = current.Mcp with { Url = "https://example.invalid/updated" }
-        }, fixture.Options())).Data;
-        Assert.False(changed.IsEnabled);
-        Assert.NotEqual(current.DefinitionVersion, changed.DefinitionVersion);
-        var reenabled = (await Admin.SetSharedMcpEnabledAsync(row.McpId,
-            new SetSharedMcpEnabledCommand { ExpectedVersion = changed.Version, Enabled = true }, fixture.Options())).Data;
-        Assert.True(reenabled.IsEnabled);
-        Assert.Equal(changed.DefinitionVersion, reenabled.DefinitionVersion);
+            Assert.False(retired.IsSuccessStatusCode);
+            using var doc = JsonDocument.Parse(await retired.Content.ReadAsStringAsync());
+            Assert.Equal(BusinessErrorCodes.UnsupportedCapability, doc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
     }
 
     [Fact]
     public async Task Extension_mentions_store_immutable_identity_without_waking_same_named_friend()
     {
-        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var route = await RouteAsync();
+        var world = route.World;
         await Admin.InviteProjectMembersAsync(world.Project.ProjectId, new InviteProjectMembersCommand
         {
-            Members = [new() { AgentId = world.Lead.Agent.AgentId, ConnectorId = world.Lead.Connector.ConnectorId },
-                new() { AgentId = world.Developer.Agent.AgentId, ConnectorId = world.Developer.Connector.ConnectorId }]
+            Members = [new() { AgentId = world.Lead.Agent.AgentId, ConnectorId = world.Lead.Connector.ConnectorId }]
         }, fixture.Options());
         var name = world.Lead.Agent.Name;
-        var skill = (await Admin.CreateSharedSkillAsync(world.Team.TeamId, Skill(name), fixture.Options())).Data;
-        var mcp = (await Admin.CreateSharedMcpAsync(world.Team.TeamId, Mcp(name), fixture.Options())).Data;
+        var skillDigest = new string('a', 64);
+        var mcpDigest = new string('b', 64);
+        var skillEntry = new ReceiverExtensionOption { ExtensionId = "local-skill", Kind = "skill", DisplayName = name, DefinitionVersion = skillDigest };
+        var mcpEntry = new ReceiverExtensionOption { ExtensionId = "local-mcp", Kind = "mcp", DisplayName = name, DefinitionVersion = mcpDigest };
+        using (var sync = await SyncAsync(route, unified: true, Catalog(skillEntry, mcpEntry)))
+            Assert.True(sync.IsSuccessStatusCode, await sync.Content.ReadAsStringAsync());
+
+        var skillId = LocalExtensionIds.ComputeId("skill", skillEntry.ExtensionId);
+        var mcpId = LocalExtensionIds.ComputeId("mcp", mcpEntry.ExtensionId);
         var legacy = new SendMessageCommand { Body = "Ordinary reference-free synthetic input", ClientMessageId = Guid.NewGuid().ToString("N") };
         Assert.False(JsonSerializer.SerializeToElement(legacy, HarnessJson.Options).TryGetProperty("extension_mentions", out _));
         var command = legacy with
@@ -176,8 +115,8 @@ public sealed class UnifiedExtensionTests(ServerTestFixture fixture) : IClassFix
             Mentions = [world.Developer.Agent.AgentId],
             ExtensionMentions =
             [
-                new() { Kind = "skill", Id = skill.SkillId, Version = skill.Version, DefinitionVersion = skill.DefinitionVersion },
-                new() { Kind = "mcp", Id = mcp.McpId, Version = mcp.Version, DefinitionVersion = mcp.DefinitionVersion }
+                new() { Kind = "skill", Id = skillId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = skillDigest },
+                new() { Kind = "mcp", Id = mcpId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = mcpDigest }
             ]
         };
         var key = fixture.Options();
@@ -186,78 +125,20 @@ public sealed class UnifiedExtensionTests(ServerTestFixture fixture) : IClassFix
         var message = (await Queries.GetMessagesAsync(world.Project.ProjectId, null, null)).Items.Single(item => item.MessageId == sent.Data.MessageId);
         Assert.NotNull(message.ExtensionMentions);
         Assert.Equal(2, message.ExtensionMentions.Count);
-        Assert.Equal(skill.SkillId, Assert.Single(message.ExtensionMentions, item => item.Kind == "skill").Id);
-        Assert.Equal(mcp.McpId, Assert.Single(message.ExtensionMentions, item => item.Kind == "mcp").Id);
+        Assert.Equal(skillId, Assert.Single(message.ExtensionMentions, item => item.Kind == "skill").Id);
+        Assert.Equal(mcpId, Assert.Single(message.ExtensionMentions, item => item.Kind == "mcp").Id);
         Assert.All(message.ExtensionMentions, item => Assert.Equal(name, item.DisplayName));
         Assert.Equal([world.Developer.Agent.AgentId], message.Mentions);
         Assert.Equal(0, await InboxCountAsync(world.Lead, world.Project.ProjectId, sent.Data.MessageId));
         Assert.Equal(1, await InboxCountAsync(world.Developer, world.Project.ProjectId, sent.Data.MessageId));
 
-        await Admin.SetSharedSkillEnabledAsync(skill.SkillId, new SetSharedSkillEnabledCommand
-        { ExpectedVersion = skill.Version, Enabled = false }, fixture.Options());
+        // Removing the local skill from Receiver catalog blocks new mentions, while historical snapshot stays intact.
+        using (var removed = await SyncAsync(route, unified: true, Catalog(mcpEntry)))
+            Assert.True(removed.IsSuccessStatusCode, await removed.Content.ReadAsStringAsync());
         await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => Commands.SendMessageAsync(world.Project.ProjectId,
             command with { ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options()));
         var historical = (await Queries.GetMessagesAsync(world.Project.ProjectId, null, null)).Items.Single(item => item.MessageId == sent.Data.MessageId);
-        Assert.Equal(skill.Version, Assert.Single(historical.ExtensionMentions!, item => item.Kind == "skill").Version);
-    }
-
-    [Fact]
-    public async Task Unified_sync_is_metadata_only_and_bundle_download_requires_enabled_current_team_and_live_lease()
-    {
-        var route = await RouteAsync();
-        var outside = await RouteAsync();
-        var teamId = route.World.Team.TeamId;
-        var local = (await Admin.CreateSharedSkillAsync(teamId, Skill("Synthetic local"), fixture.Options())).Data;
-        var foreign = (await Admin.CreateSharedSkillAsync(outside.World.Team.TeamId, Skill("Synthetic foreign"), fixture.Options())).Data;
-        var mcp = (await Admin.CreateSharedMcpAsync(teamId, Mcp("Enabled MCP"), fixture.Options())).Data;
-        var disabledMcp = (await Admin.CreateSharedMcpAsync(teamId, Mcp("Disabled MCP"), fixture.Options())).Data;
-        await Admin.SetSharedMcpEnabledAsync(disabledMcp.McpId, new SetSharedMcpEnabledCommand
-        { ExpectedVersion = disabledMcp.Version, Enabled = false }, fixture.Options());
-
-        using (var old = await SyncAsync(route, unified: null))
-        {
-            var data = await DataAsync(old);
-            Assert.False(data.TryGetProperty("shared_skills", out _));
-            var item = Assert.Single(data.GetProperty("shared_mcp").EnumerateArray());
-            Assert.Equal(mcp.McpId, item.GetProperty("mcp_id").GetGuid());
-            Assert.False(item.TryGetProperty("enabled", out _));
-            Assert.False(item.TryGetProperty("definition_version", out _));
-        }
-        using (var modern = await SyncAsync(route, unified: true))
-        {
-            var data = await DataAsync(modern);
-            var skills = data.GetProperty("shared_skills").EnumerateArray().ToArray();
-            var item = Assert.Single(skills);
-            Assert.Equal(local.SkillId, item.GetProperty("skill_id").GetGuid());
-            Assert.False(item.TryGetProperty("files", out _));
-            Assert.False(item.TryGetProperty("content_base64", out _));
-            Assert.Equal(local.DefinitionVersion, item.GetProperty("definition_version").GetString());
-            var mcpRows = data.GetProperty("shared_mcp").EnumerateArray().ToArray();
-            Assert.Equal(2, mcpRows.Length);
-            Assert.True(mcpRows.Single(row => row.GetProperty("mcp_id").GetGuid() == mcp.McpId).GetProperty("enabled").GetBoolean());
-            Assert.False(mcpRows.Single(row => row.GetProperty("mcp_id").GetGuid() == disabledMcp.McpId).GetProperty("enabled").GetBoolean());
-        }
-
-        using (var success = await BundleAsync(route, local.SkillId, local.Version))
-        {
-            var data = await DataAsync(success);
-            var detail = data.Deserialize<SharedSkillDetailView>(HarnessJson.Options)!;
-            Assert.Equal(local.DefinitionVersion, detail.Skill.DefinitionVersion);
-            Assert.Equal(2, detail.Files.Count);
-        }
-        using (var wrongInstance = await BundleAsync(route, local.SkillId, local.Version, Guid.NewGuid()))
-            Assert.False(wrongInstance.IsSuccessStatusCode);
-        using (var differentTeam = await BundleAsync(route, foreign.SkillId, foreign.Version))
-            Assert.False(differentTeam.IsSuccessStatusCode);
-        using (var wrongVersion = await BundleAsync(route, local.SkillId, local.Version + 1))
-            Assert.False(wrongVersion.IsSuccessStatusCode);
-        using (var anonymous = await fixture.Client.GetAsync(BundlePath(local.SkillId, local.Version, route.InstanceId)))
-            Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
-
-        var disabled = (await Admin.SetSharedSkillEnabledAsync(local.SkillId, new SetSharedSkillEnabledCommand
-        { ExpectedVersion = local.Version, Enabled = false }, fixture.Options())).Data;
-        using (var denied = await BundleAsync(route, local.SkillId, disabled.Version))
-            Assert.False(denied.IsSuccessStatusCode);
+        Assert.Equal(LocalExtensionIds.DefaultVersion, Assert.Single(historical.ExtensionMentions!, item => item.Kind == "skill").Version);
     }
 
     [Theory]
@@ -265,12 +146,17 @@ public sealed class UnifiedExtensionTests(ServerTestFixture fixture) : IClassFix
     [InlineData(true)]
     public async Task Legacy_desktop_context_omits_new_fields_even_inside_nested_message_dtos(bool receiverGroupWorkflowHeader)
     {
-        var world = await fixture.CreateWorldAsync(includeReviewer: false);
-        var skill = (await Admin.CreateSharedSkillAsync(world.Team.TeamId, Skill("Synthetic context skill"), fixture.Options())).Data;
+        var route = await RouteAsync();
+        var world = route.World;
+        var skillDigest = new string('c', 64);
+        var skillEntry = new ReceiverExtensionOption { ExtensionId = "context-skill", Kind = "skill", DisplayName = "Synthetic context skill", DefinitionVersion = skillDigest };
+        using (var sync = await SyncAsync(route, unified: true, Catalog(skillEntry)))
+            Assert.True(sync.IsSuccessStatusCode, await sync.Content.ReadAsStringAsync());
+        var skillId = LocalExtensionIds.ComputeId("skill", skillEntry.ExtensionId);
         var message = (await Commands.SendMessageAsync(world.Project.ProjectId, new SendMessageCommand
         {
             Body = "Synthetic nested context reference", ClientMessageId = Guid.NewGuid().ToString("N"),
-            ExtensionMentions = [new() { Kind = "skill", Id = skill.SkillId, Version = skill.Version, DefinitionVersion = skill.DefinitionVersion }]
+            ExtensionMentions = [new() { Kind = "skill", Id = skillId, Version = LocalExtensionIds.DefaultVersion, DefinitionVersion = skillDigest }]
         }, fixture.Options())).Data;
         var method = typeof(IQueryService).GetMethod(nameof(IQueryService.GetMessageContextAsync))!;
         foreach (var modern in new[] { false, true })
@@ -331,15 +217,29 @@ public sealed class UnifiedExtensionTests(ServerTestFixture fixture) : IClassFix
         return new Route(world, member, membership, instance);
     }
 
-    private static ReceiverExtensionCatalog EmptyCatalog() => new()
+    private static ReceiverExtensionCatalog Catalog(params ReceiverExtensionOption[] entries)
     {
-        Version = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("receiver-extensions-v1\n1:0:"))),
-        ExclusiveSelection = true, Entries = []
-    };
+        var text = new StringBuilder("receiver-extensions-v1\n1:").Append(entries.Length.ToString(CultureInfo.InvariantCulture)).Append(':');
+        foreach (var entry in entries.OrderBy(item => item.ExtensionId, StringComparer.Ordinal))
+        {
+            Part(entry.ExtensionId);
+            Part(entry.Kind);
+            Part(entry.DefinitionVersion);
+            Part(entry.DisplayName);
+            Part(entry.Description ?? string.Empty);
+        }
+        return new ReceiverExtensionCatalog
+        {
+            Version = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()))),
+            ExclusiveSelection = true,
+            Entries = entries
+        };
+        void Part(string value) => text.Append(Encoding.UTF8.GetByteCount(value).ToString(CultureInfo.InvariantCulture)).Append(':').Append(value);
+    }
 
-    private static Task<HttpResponseMessage> SyncAsync(Route route, bool? unified) => route.Member.Client.PostAsync("/api/v1/receiver-extensions/sync",
+    private static Task<HttpResponseMessage> SyncAsync(Route route, bool? unified, ReceiverExtensionCatalog? catalog = null) => route.Member.Client.PostAsync("/api/v1/receiver-extensions/sync",
         new StringContent(JsonSerializer.Serialize(new ReceiverExtensionsSync
-        { ReceiverInstanceId = route.InstanceId, Catalog = EmptyCatalog(), IncludeSharedMcp = true, IncludeUnifiedExtensions = unified }, HarnessJson.Options), Encoding.UTF8, "application/json"));
+        { ReceiverInstanceId = route.InstanceId, Catalog = catalog ?? Catalog(), IncludeSharedMcp = true, IncludeUnifiedExtensions = unified }, HarnessJson.Options), Encoding.UTF8, "application/json"));
 
     private static string BundlePath(Guid skill, int version, Guid instance) =>
         $"/api/v1/receiver-shared-skills/{skill}/bundle?version={version}&receiver_instance_id={instance}";
@@ -361,12 +261,6 @@ public sealed class UnifiedExtensionTests(ServerTestFixture fixture) : IClassFix
             return (await Queries.GetInboxAsync(projectId, 0)).Items.Count(item => item.EventType == "message.created" && item.EntityId == messageId);
     }
 
-    private static void AssertDigest(string? digest)
-    {
-        Assert.NotNull(digest);
-        Assert.Matches("^[0-9a-f]{64}$", digest);
-    }
-
     private static SharedSkillFileInput File(string path, string content) => new()
     { Path = path, ContentBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(content)) };
     private static CreateSharedSkillCommand Skill(string name) => new()
@@ -385,11 +279,16 @@ public sealed class UnifiedExtensionMigrationTests(ServerTestFixture fixture) : 
         var admin = fixture.GetService<IAdminService>();
         var commands = fixture.GetService<ICommandService>();
         var queries = fixture.GetService<IQueryService>();
-        var mcp = (await admin.CreateSharedMcpAsync(world.Team.TeamId, new CreateSharedMcpCommand
+        var mcpConfig = new McpConfiguration { Transport = "http", Url = "https://example.invalid/legacy" };
+        var seeded = SharedMcp.Create(Guid.NewGuid(), world.Team.TeamId, "Existing synthetic MCP", null,
+            JsonSerializer.Serialize(mcpConfig, HarnessJson.Options), fixture.Clock.UtcNow, enabled: true);
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
         {
-            DisplayName = "Existing synthetic MCP",
-            Mcp = new() { Transport = "http", Url = "https://example.invalid/legacy" }
-        }, fixture.Options())).Data;
+            write.Add(seeded);
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+        var mcp = Assert.Single((await admin.GetSharedMcpsAsync(world.Team.TeamId)).Entries);
         var existing = (await commands.SendMessageAsync(world.Project.ProjectId, new SendMessageCommand
         {
             Body = "Synthetic pre-migration message", ClientMessageId = Guid.NewGuid().ToString("N")

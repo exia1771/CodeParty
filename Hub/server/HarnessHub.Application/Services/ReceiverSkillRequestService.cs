@@ -23,15 +23,12 @@ public sealed class ReceiverSkillRequestService(
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         var now = clock.UtcNow;
         var connectorId = RequireReceiver(session, receiverInstanceId, now);
-        var rows = session.QueryNoTracking<ReceiverSkillRequest>()
-            .Where(row => row.ConnectorId == connectorId && row.Status == ReceiverSkillRequestStatuses.Pending)
-            .OrderBy(row => row.CreatedAt)
-            .ThenBy(row => row.Id)
-            .ToList();
+        // Hub-driven remote Skill installation requests are retired; keep historical rows in storage
+        // and stop distributing pending requests to Receivers.
         return new ReceiverSkillRequestsView
         {
             ConnectorId = connectorId,
-            Requests = rows.Select(View).ToArray()
+            Requests = []
         };
     }
 

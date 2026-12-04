@@ -99,3 +99,17 @@ Receiver 创建/恢复前解析当前本地定义，关闭自动加载的未选 
 3. **消息来源分类 `author_kind`**：
    - `MessageView` 与 `message.created` 事件负载新增可空 `author_kind`（`"user"` | `"friend"` | `"system"`；未知或历史未记录行保持 `null` 并省略 JSON 字段），持久化于 `messages.author_kind` 并仅由实际创建消息的入口与认证身份决定：`messages.send` 按已认证主体写入（`author_agent_id` 非空写 `"friend"`，管理员发送写 `"user"`，含任务会话中自动附带 `task_id` 的真实用户消息），调用方填写的合法或特殊前缀 `client_message_id`（如 `resume-stop:...`）不改变来源；服务端合成入口（`ResumeReceiverTurnAsync`、`CommandService.Proposals` 引介消息及 `TaskConversations` 任务通知）显式写入 `"system"`；未由入口明确记录的历史库存行升级后保持 `author_kind = NULL`（未知），绝不按 `client_message_id` 猜测回填。
    - Receiver 请求 `/api/v1/meta` 与 `/api/v1/projects/{projectId}/messages*` 时须显式携带 `X-HarnessHub-Builtin-Extensions: 1` 才能读取 `author_kind`（未携带该头、对接旧 Hub 或遇历史缺字段行时，Receiver 按普通消息照常投递且不建立网页能力执行授权）。接收端消费 `extension_mentions` 时，仅当存在可信 `author_kind == "user"` 时放行，且内置能力不混入团队 `SharedMcp` / `SharedSkill` 目录校验流程。
+
+
+## Hub 只读扩展管理与本机已安装扩展显式 `@`（2026-12-04）
+
+1. **Hub 转为只读查看各 Receiver 已安装扩展**：
+   - Hub 桌面端与服务端移除共享 MCP/Skill 新增、编辑、启停、删除与远程 `SKILL.md` 添加入口及新共享写入路径（`Create/Update/SetEnabled/DeleteSharedMcpAsync`、`Create/Update/SetEnabled/DeleteSharedSkillAsync`、`AddReceiverSkillAsync` 与 `GET /api/v1/receiver-shared-skills/{skillId}/bundle` 统一返回 `UNSUPPORTED_CAPABILITY`）。
+   - 数据库表与历史行、历史消息的 `extension_mentions_json` 及各 Receiver 私有配置文件均保留不删；旧共享读接口（`GetSharedMcpsAsync` / `GetSharedSkillsAsync` / `GetReceiverSkillRequestsAsync`）保持只读兼容。
+   - `/api/v1/meta` 宣告 `receiver_shared_mcp = false`，保持 `receiver_extensions = true`、`unified_extensions = true`、`message_extension_mentions = true`、`builtin_extension_mentions = true`。
+   - `POST /api/v1/receiver-extensions/sync` 继续沿用既有 `catalog.entries`（`extension_id`, `kind`, `definition_version`, `display_name`, `description`，不上传本地路径/命令/env/Skill 正文）；当调用方携带 `include_shared_mcp` 或 `include_unified_extensions` 时返回空数组 `shared_mcp: []`（及 unified 时 `shared_skills: []`），不再读取旧共享表下发，亦不触发旧 Receiver `EXTENSIONS_UNCONFIRMED`。`GET /api/v1/receiver-skill-requests` 同样返回空队列 `requests: []`。
+2. **显式 `@` 本机已安装扩展（零新增 wire 字段）**：
+   - 保持 `MessageExtensionMentionInput`（4 字段）与 `MessageExtensionMentionView`（6 字段）wire 结构不变，完全兼容旧客户端/旧 Receiver 的 `UnmappedMemberHandling.Disallow`。
+   - Receiver 已安装扩展的确定性 `id` 为：`SHA-256("harnesshub:local-extension:v1:" + kind + ":" + extension_id)` 前 16 字节置 RFC 4122 v5 位（`bytes[6] = (bytes[6] & 0x0F) | 0x50`、`bytes[8] = (bytes[8] & 0x3F) | 0x80`）按 big-endian 构 UUID，`version = 1`。
+   - 发送本机 `mcp` / `skill` 显式 `@` 时，`MessageExtensionMentionInput` 必须携带明确小写 64-hex `definition_version`；服务端仅在当前会话与目标分支的活跃成员、未归档 Agent、未吊销 Connector 已上报的 `catalog.entries` 中按 `(kind, id, definition_version)` 精确匹配（排除遗留 `shared-mcp-*`/`shared-skill-*`、不按名称匹配、不跨会话/租户、不随机选版）；幂等重放 `SameMentions` 同步校验 `definition_version`。
+   - 同一 `(kind, extension_id)` 在不同 Receiver 存在不同 `definition_version` 时，桌面 `@` 面板以接收端名与摘要前缀区分并作为独立候选项呈现；连接旧 Hub（`receiver_shared_mcp == true`）时桌面不发送新语义本地 `@`。`kind = "builtin"`（`builtin-web-artifacts`）路径保持不变。

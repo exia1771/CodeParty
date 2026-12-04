@@ -52,27 +52,9 @@ internal static class ConversationExtensionChecks
         CheckUnrelatedCatalogChanges();
         CheckSelectedDefinitionChanges(screenshots);
         SharedMcpChecks.Run(screenshots);
-        CheckJsonArgsLossless();
         CheckPartialCatalogFailure();
         CheckArchivedAndRevokedFiltering();
-        Console.WriteLine("PASS: extension session selection, CAS identity, pending/actual receipt, busy and unsupported gates, late target isolation, archived/revoked filtering, UIA");
-    }
-    private static void CheckJsonArgsLossless()
-    {
-        // P2: ["--name", "", "--mode", "strict"] must survive JSON -> form text -> save.
-        var args = new[] { "--name", "", "--mode", "strict" };
-        var text = SharedMcpEditorViewModel.JoinArgs(args);
-        Assert(SharedMcpEditorViewModel.SplitArgs(text).SequenceEqual(args), "empty MCP argument was lost in the form round-trip");
-        Assert(SharedMcpEditorViewModel.SplitArgs("--name\n\n--mode\nstrict").SequenceEqual(args), "an empty middle line was not read as an empty argument");
-        var trailing = new[] { "--name", "" };
-        Assert(SharedMcpEditorViewModel.SplitArgs(SharedMcpEditorViewModel.JoinArgs(trailing)).SequenceEqual(trailing), "a trailing empty MCP argument was lost");
-        Assert(SharedMcpEditorViewModel.SplitArgs("--name\n").SequenceEqual(["--name"]), "one ordinary trailing newline became an empty argument");
-        var supported = new SkillTarget(Guid.NewGuid(), "DSH", "dsh-acp", isOnline: true, hasActiveConnector: true, supportsSkillRequests: true);
-        var unsupported = new SkillTarget(Guid.NewGuid(), "Codex", "codex-app-server", isOnline: true, hasActiveConnector: true, supportsSkillRequests: false);
-        Assert(supported.IsSelectable && supported.OnlineText.Contains("支持 Skill", StringComparison.Ordinal),
-            "a supported Skill receiver was not selectable");
-        Assert(!unsupported.IsSelectable && unsupported.OnlineText.Contains("不支持 Skill", StringComparison.Ordinal),
-            "an online receiver without a Skill consumer was treated as supported");
+        Console.WriteLine("PASS: extension session selection, read-only Receiver catalog, CAS identity, pending/actual receipt, busy and unsupported gates, late target isolation, archived/revoked filtering, UIA");
     }
     private static void CheckPartialCatalogFailure()
     {
@@ -110,12 +92,6 @@ internal static class ConversationExtensionChecks
         Assert(catalog.Error is null && catalog.HasRefreshed && catalog.Sources.Count == 1
             && catalog.Sources[0].ConnectorId == f.Connector,
             "concurrent TokenRevoked was not cleanly filtered from active sources");
-
-        // AddSkillViewModel also excludes archived friends and retired connectors.
-        var addSkill = new AddSkillViewModel(f.Gateway, f.Team, _ => { });
-        Wait(addSkill.LoadAsync());
-        Assert(addSkill.Targets.All(target => target.ConnectorId != f.ArchivedConnector && target.ConnectorId != f.OtherConnector),
-            "AddSkillViewModel kept archived friend or concurrently revoked connector");
         catalog.Close();
     }
 
@@ -123,12 +99,23 @@ internal static class ConversationExtensionChecks
     {
         using var f = new Fixture();
         var main = new MainWindowViewModel(new Info(), f.Queries, f.Commands, f.Admin, f.Events, new AvatarStore(Path.Combine(Path.GetTempPath(), "HarnessHub-extension-avatars-" + Guid.NewGuid().ToString("N"))));
-        // Exercise the actual settings template without starting a Host or touching a database.
+        // Exercise the actual read-only MCP & Skill settings templates without starting a Host or touching a database.
         main.AllSettings.Category = SettingsCategory.Extensions;
         var window = new AllSettingsWindow(main, _ => { }) { ShowActivated = false, ShowInTaskbar = false };
         window.Show(); Until(() => main.AllSettings.Extensions.Sources.Count == 2 && !main.AllSettings.Extensions.IsLoading);
-        Assert(main.AllSettings.Extensions.Sources[0].Entries.Count == 2 && main.AllSettings.Extensions.Sources[1].Status.Contains("尚未提供"), "unified catalog omitted real metadata or guessed old receiver capability");
-        Save(window, screenshots, "extensions-settings-catalog.png"); window.Close();
+        Assert(main.AllSettings.Extensions.McpCount == 1 && main.AllSettings.Extensions.SkillCount == 1
+            && main.AllSettings.Extensions.Sources[0].Entries.Count == 2
+            && main.AllSettings.Extensions.Sources[1].Status.Contains("尚未提供"),
+            "read-only Receiver catalog omitted real metadata or guessed old receiver capability");
+        Assert(window.FindName("NewMcpButton") is null && window.FindName("AddSkillButton") is null
+            && window.FindName("SharedMcpList") is null && window.FindName("SharedSkillList") is null
+            && window.FindName("SkillDropHint") is null,
+            "retired shared MCP/Skill create/edit/import elements still exist in AllSettingsWindow");
+        Save(window, screenshots, "extensions-settings-catalog.png");
+        main.AllSettings.Category = SettingsCategory.Skills;
+        Drain();
+        Save(window, screenshots, "extensions-settings-skills.png");
+        window.Close();
     }
     private sealed class Info : IApplicationInfoQuery { public ApplicationInfo GetApplicationInfo() => new("Synthetic", "1.0"); }
     private static void CheckLateRead()

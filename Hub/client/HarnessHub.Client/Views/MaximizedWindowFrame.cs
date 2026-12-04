@@ -12,6 +12,7 @@ internal static class MaximizedWindowFrame
     private const int RevealPixels = 2;
     private const uint KeepZOrderAndActivation = 0x0004 | 0x0010 | 0x0200;
     private static readonly Thickness ShadowFrame = new(0, 0, 0, 1);
+    [ThreadStatic] private static bool fitting;
 
     internal static Thickness SolidGlassFrame(WindowState state) =>
         state == WindowState.Maximized && !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
@@ -53,13 +54,22 @@ internal static class MaximizedWindowFrame
         if (work.Right == info.Monitor.Right && HasAutoHideBar(info.Monitor, 2)) work.Right -= RevealPixels;
         if (work.Bottom == info.Monitor.Bottom && HasAutoHideBar(info.Monitor, 3)) work.Bottom -= RevealPixels;
 
-        if (GetWindowRect(hwnd, out var frame) && (frame.Left != work.Left || frame.Top != work.Top ||
+        if (!fitting && GetWindowRect(hwnd, out var frame) && (frame.Left != work.Left || frame.Top != work.Top ||
             frame.Right != work.Right || frame.Bottom != work.Bottom))
         {
             // Constrain the actual HWND as well as its content so the shell can
-            // receive a pointer at the auto-hidden taskbar edge.
-            _ = SetWindowPos(hwnd, IntPtr.Zero, work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top,
-                KeepZOrderAndActivation);
+            // receive a pointer at the auto-hidden taskbar edge. Guard against
+            // synchronous WM_WINDOWPOSCHANGED re-entrancy into Fit().
+            fitting = true;
+            try
+            {
+                _ = SetWindowPos(hwnd, IntPtr.Zero, work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top,
+                    KeepZOrderAndActivation);
+            }
+            finally
+            {
+                fitting = false;
+            }
         }
 
         var origin = new NativePoint();

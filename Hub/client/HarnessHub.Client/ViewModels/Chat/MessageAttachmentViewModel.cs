@@ -42,6 +42,7 @@ public sealed class MessageAttachmentViewModel : ObservableObject
     private readonly HashSet<object> inlineOwners = new(ReferenceEqualityComparer.Instance);
     private CancellationTokenSource? inlineCts;
     private bool isInlineSourceMode;
+    private bool isCardExpanded = true;
     private ImageSource? inlinePreviewImage;
     private bool isInlinePreviewLoading;
     private string? inlinePreviewNotice;
@@ -97,6 +98,7 @@ public sealed class MessageAttachmentViewModel : ObservableObject
         ShowInlineSourceCommand = new RelayCommand(SwitchToInlineSource, () => IsWebPreviewable);
         CopyInlineSourceCommand = new RelayCommand(CopyInlineSource, () => !string.IsNullOrEmpty(InlineSourceText));
         RetryInlinePreviewCommand = new RelayCommand(RetryInlinePreview, () => IsWebPreviewable && HasContentSource);
+        ToggleCardCommand = new RelayCommand(() => IsCardExpanded = !IsCardExpanded, () => IsWebPreviewable);
     }
 
     /// <summary>Creates an in-memory web card ViewModel for a complete fenced <c>```html</c> document (no disk IO at construct time).</summary>
@@ -162,9 +164,25 @@ public sealed class MessageAttachmentViewModel : ObservableObject
 
     public string Detail => Width is { } w && Height is { } h ? $"{w} × {h} · {SizeText}" : SizeText;
 
-    public string WebKindBadgeText => IsWebArtifact ? Loc.T("Chat.0303") : "HTML";
+    public string WebKindBadgeText => Loc.T("Chat.0303");
 
     public string WebKindIconKind => IsWebArtifact ? "Globe" : "Code";
+
+    public bool IsCardExpanded
+    {
+        get => isCardExpanded;
+        set
+        {
+            if (SetProperty(ref isCardExpanded, value))
+            {
+                OnPropertyChanged(nameof(CardToggleText));
+            }
+        }
+    }
+
+    public string CardToggleText => IsCardExpanded ? Loc.T("Chat.0324") : Loc.T("Work.0164");
+
+    public ICommand ToggleCardCommand { get; }
 
     public bool IsInlineAttached => inlineOwners.Count > 0;
 

@@ -196,7 +196,12 @@ public sealed class ExtensionChoice(ReceiverExtensionOption option, bool selecte
     private bool isSelected = selected;
     public string Id => option.ExtensionId;
     public string Name => option.DisplayName;
-    public string Kind => option.Kind == "mcp" ? "MCP" : "Skill";
+    public string RawKind => option.Kind;
+    public bool IsMcp => string.Equals(option.Kind, "mcp", StringComparison.Ordinal);
+    public bool IsSkill => string.Equals(option.Kind, "skill", StringComparison.Ordinal);
+    public string Kind => IsMcp ? "MCP" : "Skill";
+    public string DefinitionVersion => option.DefinitionVersion;
+    public string ShortDigest => option.DefinitionVersion is { Length: >= 8 } ? $"#{option.DefinitionVersion[..8]}" : option.DefinitionVersion;
     public string? Description => option.Description;
     public bool IsSelected { get => isSelected; set => SetProperty(ref isSelected, value); }
 }

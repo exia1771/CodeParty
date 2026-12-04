@@ -37,7 +37,7 @@ public sealed record WebPreviewSourceFile(
 public sealed record WebPreviewOpenOptions(
     WebPreviewTab InitialTab = WebPreviewTab.Preview,
     WebPreviewViewport InitialViewport = WebPreviewViewport.Desktop,
-    bool Interactive = false);
+    bool Interactive = true);
 
 /// <summary>
 /// Reusable descriptor for static/interactive web content hosted by <c>WebPreviewWindow</c>:

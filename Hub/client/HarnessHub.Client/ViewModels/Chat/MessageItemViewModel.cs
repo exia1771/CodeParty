@@ -216,10 +216,29 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     /// <summary>False for an image-only message, so the bubble shows no empty text line.</summary>
     public bool HasBody => Body.Length > 0;
 
+    private IReadOnlyList<MessageAttachmentViewModel>? bubbleAttachments;
+    private IReadOnlyList<MessageAttachmentViewModel>? webAttachments;
+
     /// <summary>Images and files the service stored with the message, in order (acp-participation §16).</summary>
     public IReadOnlyList<MessageAttachmentViewModel> Attachments { get; init; } = [];
 
     public bool HasAttachments => Attachments.Count > 0;
+
+    /// <summary>Non-web attachments (images and ordinary files) rendered inside the chat bubble.</summary>
+    public IReadOnlyList<MessageAttachmentViewModel> BubbleAttachments =>
+        bubbleAttachments ??= Attachments.Where(item => !item.IsWebPreviewable).ToArray();
+
+    /// <summary>HTML and .hhweb preview attachments rendered outside the bubble as standalone collapsible cards.</summary>
+    public IReadOnlyList<MessageAttachmentViewModel> WebAttachments =>
+        webAttachments ??= Attachments.Where(item => item.IsWebPreviewable).ToArray();
+
+    public bool HasBubbleAttachments => BubbleAttachments.Count > 0;
+
+    public bool HasWebAttachments => WebAttachments.Count > 0;
+
+    /// <summary>False when a message only carries standalone HTML preview cards so no empty bubble frame is rendered.</summary>
+    public bool HasBubbleContent => HasBody || HasCode || HasBubbleAttachments
+        || !string.IsNullOrEmpty(ReplyToText) || !string.IsNullOrEmpty(ContextBranchText) || HasExtensionReferences;
 
     /// <summary>
     /// The user's snapshots, kept for retries with the same ids until the service confirms the message.
@@ -248,6 +267,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
             if (contextBranchText == value) return;
             contextBranchText = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(HasBubbleContent));
         }
     }
 
@@ -263,6 +283,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
             OnPropertyChanged();
             OnPropertyChanged(nameof(HasExtensionReferences));
             OnPropertyChanged(nameof(ExtensionMentionsText));
+            OnPropertyChanged(nameof(HasBubbleContent));
         }
     }
 
@@ -283,7 +304,13 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     public string? ReplyToText
     {
         get => replyToText;
-        set => SetProperty(ref replyToText, value);
+        set
+        {
+            if (SetProperty(ref replyToText, value))
+            {
+                OnPropertyChanged(nameof(HasBubbleContent));
+            }
+        }
     }
 
     /// <summary>Legacy historical thought metadata; chat no longer renders or loads it.</summary>

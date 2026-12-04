@@ -1701,6 +1701,7 @@ public sealed partial class GroupViewModel : ObservableObject
         if (args.PropertyName == nameof(ConversationBranchesViewModel.ViewedBranchId))
         {
             ReconcileBranchReferences();
+            InvalidateAvailableExtensions(clearItems: false);
             RaiseRailBranches();
             RaiseFolderLock();
             RaiseViewedWorkspacePath();
@@ -1937,6 +1938,7 @@ public sealed partial class GroupViewModel : ObservableObject
     private bool extensionsLoaded;
     private DateTimeOffset extensionsLoadedAt;
     private bool supportsUnifiedExtensions;
+    private bool supportsLocalExtensionMentions;
     private bool supportsBuiltinExtensionMentions;
     private string? activeExtensionNotice;
     private string? activeLocalShortcutNotice;
@@ -1949,7 +1951,7 @@ public sealed partial class GroupViewModel : ObservableObject
     public IReadOnlyList<ExtensionReferenceViewModel> AvailableExtensions => availableExtensions;
     public bool ExtensionsLoaded => extensionsLoaded;
     public bool NeedsExtensionsRefresh => !extensionsLoaded || (clock.GetUtcNow() - extensionsLoadedAt) >= ExtensionsCacheTtl;
-    internal bool CanLoadExtensions => SupportsUnifiedExtensions && loadAvailableExtensions is not null;
+    internal bool CanLoadExtensions => SupportsLocalExtensionMentions && loadAvailableExtensions is not null;
 
     public Func<Task<IReadOnlyList<ExtensionReferenceViewModel>>>? LoadAvailableExtensions
     {
@@ -1964,7 +1966,7 @@ public sealed partial class GroupViewModel : ObservableObject
         }
     }
 
-    /// <summary>True when connected to a Hub supporting unified MCP/Skill catalog; hides legacy per-session button.</summary>
+    /// <summary>True when connected to a Hub supporting unified extensions; hides legacy per-session button.</summary>
     public bool SupportsUnifiedExtensions
     {
         get => supportsUnifiedExtensions;
@@ -1973,6 +1975,19 @@ public sealed partial class GroupViewModel : ObservableObject
             if (SetProperty(ref supportsUnifiedExtensions, value))
             {
                 OnPropertyChanged(nameof(ShowsLegacySessionExtensions));
+                UpdateExtensionSelectionNotice();
+            }
+        }
+    }
+
+    /// <summary>True when connected to a read-only local-extensions Hub supporting @ mentions of Receiver-installed extensions.</summary>
+    public bool SupportsLocalExtensionMentions
+    {
+        get => supportsLocalExtensionMentions;
+        set
+        {
+            if (SetProperty(ref supportsLocalExtensionMentions, value))
+            {
                 if (!value) InvalidateAvailableExtensions(clearItems: true);
                 UpdateExtensionSelectionNotice();
             }
@@ -2018,11 +2033,11 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private void ApplyAvailableExtensionsCore(IReadOnlyList<ExtensionReferenceViewModel>? items, long generation)
     {
-        availableExtensions = SupportsUnifiedExtensions ? (items ?? []) : [];
-        extensionsLoaded = SupportsUnifiedExtensions;
+        availableExtensions = SupportsLocalExtensionMentions ? (items ?? []) : [];
+        extensionsLoaded = SupportsLocalExtensionMentions;
         extensionsLoadedAt = extensionsLoaded ? clock.GetUtcNow() : default;
         appliedExtensionsGeneration = extensionsLoaded ? generation : 0;
-        // Keep user-selected chips and draft intact; warn and block sending if any chip is stale/disabled.
+        // Keep user-selected chips and draft intact; warn and block sending if any chip is stale/unavailable.
         UpdateExtensionSelectionNotice();
         OnPropertyChanged(nameof(AvailableExtensions));
     }
@@ -2032,7 +2047,7 @@ public sealed partial class GroupViewModel : ObservableObject
 
     internal Task<bool> RefreshExtensionsIfNeededAsync(bool forceRefresh = false)
     {
-        if (!SupportsUnifiedExtensions)
+        if (!SupportsLocalExtensionMentions)
         {
             InvalidateAvailableExtensions(clearItems: true);
             return Task.FromResult(false);
@@ -2071,7 +2086,7 @@ public sealed partial class GroupViewModel : ObservableObject
         try
         {
             var items = await loader();
-            if (generation != extensionsGeneration || !SupportsUnifiedExtensions)
+            if (generation != extensionsGeneration || !SupportsLocalExtensionMentions)
             {
                 return await FollowSupersededExtensionsLoadAsync(generation);
             }
@@ -2096,14 +2111,14 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private async Task<bool> FollowSupersededExtensionsLoadAsync(long generation)
     {
-        if (SupportsUnifiedExtensions
+        if (SupportsLocalExtensionMentions
             && inFlightExtensionsLoad is { IsCompleted: false } newer
             && inFlightExtensionsGeneration > generation)
         {
             return await newer;
         }
 
-        return SupportsUnifiedExtensions && extensionsLoaded && appliedExtensionsGeneration > generation;
+        return SupportsLocalExtensionMentions && extensionsLoaded && appliedExtensionsGeneration > generation;
     }
 
     public bool AddExtensionReference(ExtensionReferenceViewModel reference)
@@ -2111,7 +2126,9 @@ public sealed partial class GroupViewModel : ObservableObject
         var existingIndex = -1;
         for (var i = 0; i < ExtensionReferences.Count; i++)
         {
-            if (ExtensionReferences[i].Kind == reference.Kind && ExtensionReferences[i].Id == reference.Id)
+            if (ExtensionReferences[i].Kind == reference.Kind
+                && ExtensionReferences[i].Id == reference.Id
+                && (reference.IsBuiltin || string.Equals(ExtensionReferences[i].DefinitionVersion, reference.DefinitionVersion, StringComparison.Ordinal)))
             {
                 existingIndex = i;
                 break;
@@ -2148,7 +2165,7 @@ public sealed partial class GroupViewModel : ObservableObject
         if (ExtensionReferences.Count == 0) return null;
         if (ExtensionReferences.Any(item => item.IsBuiltin) && !SupportsBuiltinExtensionMentions)
             return Loc.T("Conn.0106");
-        if (ExtensionReferences.Any(item => !item.IsBuiltin) && !SupportsUnifiedExtensions)
+        if (ExtensionReferences.Any(item => !item.IsBuiltin) && !SupportsLocalExtensionMentions)
             return Loc.T("Conn.0008");
         var stale = FindStaleExtensionReferences();
         if (stale.Count == 0) return null;

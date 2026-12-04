@@ -76,3 +76,9 @@
 - **外站配置同步与回环开关**：
   - 外站交互预览复用 `kind = "browser"`，扩展 `BrowserPreviewReport.entry` 允许规范 `https://...`（生产默认禁回环/私网，仅显式配置测试开关 `HarnessHubServerOptions.AllowLoopbackBrowserOrigins=true` 时允许回环 HTTP），`web-draft` 仍严格仅限本地 `.html`/`.htm`。
   - 桌面 RPC `IAdminService.GetBrowserSitesAsync` / `SetBrowserSitesAsync` 维护每条路由（`ProjectMember` / `BranchSession`）最多 16 站、每站最多 32 个 `resource_origins`；Receiver 可通过 `GET /api/v1/projects/{project_id}/browser-sites` 拉取，或在携带 `X-HarnessHub-Browser-Interactive: 1` 时由 `GET /api/v1/receiver-workspaces` 与工作区 SSE `GET /api/v1/receiver-workspaces/events`（`event: workspace_intents`）按路由推送最新 `browser_sites` 快照（含单调 `revision`）；未携带该头的老端自动省略 `browser_sites`。
+
+## 7. HTML 文件预览独立卡片与默认交互窗口（2026-12-04）
+
+- **界面术语统一**：桌面界面统一使用“HTML 文件预览”（英文 `HTML File Preview`），移除面向用户的“作品 / 网页作品”表述，导出按钮统一为“另存为”（英文 `Save As`）。`.hhweb` 线协议格式（`harnesshub.web-artifact/1`、`artifact_id`）及内置工具/扩展标识保持兼容不变。
+- **独立可折叠预览卡片**：聊天中的 HTML / `.hhweb` 附件移出聊天气泡（不承接气泡背景与 `Palette.Mine`），以独立可折叠卡片展示；默认展开显示离屏静态隔离快照并可折叠为单行标题条，支持切换「界面 / 源码」、另存为与独立窗口打开。聊天消息流中仍绝不运行常驻活动浏览器。
+- **独立预览窗口默认交互与窗口生命周期**：独立非模态 `WebPreviewWindow` 默认以本地交互模式打开（允许预览内本地脚本，继续严格隔离用户数据目录、虚拟主机并拦截外部网络请求、外部导航与新窗口，可随时切回静态隔离）；支持自由拖拽四边/四角调整宽高、标题栏双击最大化/恢复。窗口最大化边框调整通过异步调度与 `MaximizedWindowFrame.Fit` 重入保护执行，避免 `WM_WINDOWPOSCHANGED` 同步重入崩溃，并在普通态为 `WebView2` 留出缩放边距避免 HWND 空域遮挡。

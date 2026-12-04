@@ -363,9 +363,38 @@
                 <Border x:Name="ReplyRail" Width="2" HorizontalAlignment="Left" Margin="20,0,0,0" CornerRadius="1"
                         IsHitTestVisible="False" Background="{DynamicResource Brush.Accent}" Opacity="0.55" Visibility="Collapsed" />
                 <StackPanel x:Name="Body" HorizontalAlignment="Stretch">
+                    <!-- 仅包含 HTML 预览卡片、无气泡正文时显示的轻量作者头 -->
+                    <StackPanel x:Name="WebCardAuthorHeader" Orientation="Horizontal" HorizontalAlignment="Left" Margin="2,0,2,4"
+                                Visibility="Collapsed">
+                        <Button x:Name="WebCardAuthorAvatar" Style="{StaticResource AvatarButton}" VerticalAlignment="Center" Margin="0,0,8,0"
+                                ContextMenu="{StaticResource AvatarMenu}" Tag="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                CommandParameter="{Binding Author}" ToolTip="{Binding AuthorName}" AutomationProperties.Name="{Binding Author.AccessibleSummary}">
+                            <Button.Command>
+                                <PriorityBinding>
+                                    <Binding Path="DataContext.OpenMemberCommand" RelativeSource="{RelativeSource AncestorType=ListBox}" />
+                                    <Binding Path="DataContext.SelectedGroup.OpenMemberCommand" RelativeSource="{RelativeSource AncestorType=ListBox}" />
+                                </PriorityBinding>
+                            </Button.Command>
+                            <controls:Avatar Size="32" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
+                                             EndColor="{Binding Author.EndColor}" ImageSource="{Binding Author.AvatarImage}" />
+                        </Button>
+                        <Border x:Name="WebCardMineAvatar" Width="32" Height="32" CornerRadius="16" Margin="0,0,8,0" VerticalAlignment="Center"
+                                Background="{DynamicResource Brush.Hover}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Visibility="Collapsed" IsHitTestVisible="False">
+                            <TextBlock Text="{loc:T Shell.0003}" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock x:Name="WebCardAuthorText" Text="{Binding AuthorName}" FontFamily="{StaticResource Font.Display}" FontWeight="Bold" FontSize="13.5" MaxWidth="200"
+                                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding AuthorConnectorName}" ToolTip="{Binding AuthorConnectorName}"
+                                   FontSize="11.5" Margin="8,1,0,0" MaxWidth="132" TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
+                                   Visibility="{Binding AuthorConnectorName, Converter={StaticResource VisibleWhen}}" />
+                        <TextBlock Text="{Binding TimeText}" FontSize="11.5" Margin="8,1,0,0" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                    </StackPanel>
+
                     <!-- 2026-11-16 定稿：气泡上限是居中阅读列（ChatView.ChatColumnWidth，聊天内容区的 50%），短气泡按内容收缩并在列内居中，
                          文字仍左对齐；“我”的气泡同样居中。话题里的回复跟随缩进靠左。 -->
                     <Border x:Name="Bubble" HorizontalAlignment="Left" CornerRadius="4,18,18,18" BorderThickness="1"
+                            Visibility="{Binding HasBubbleContent, Converter={StaticResource VisibleWhen}}"
                             MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
                             Background="{DynamicResource Brush.Bubble.Other}" BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}"
                             ContextMenu="{StaticResource BubbleMenu}"
@@ -465,10 +494,10 @@
                                                    behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                    behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                    Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
-                                        <!-- 好友发来的图片 / 文件（2026-11-10 一期 R5）：图片 5 个一批的小方块网格，文件为限高列表；悬停不再弹信息 -->
-                                        <ContentControl Content="{Binding Attachments}" ContentTemplate="{StaticResource AttachmentGalleryTemplate}"
+                                        <!-- 好友发来的图片 / 普通文件（HTML 文件预览已移出气泡为下方独立可折叠卡片） -->
+                                        <ContentControl Content="{Binding BubbleAttachments}" ContentTemplate="{StaticResource AttachmentGalleryTemplate}"
                                                         HorizontalContentAlignment="Stretch"
-                                                        Visibility="{Binding HasAttachments, Converter={StaticResource VisibleWhen}}" />
+                                                        Visibility="{Binding HasBubbleAttachments, Converter={StaticResource VisibleWhen}}" />
                                         <!-- 代码块模板延迟实例化：没有代码的消息不创建一个隐藏的 RichTextBox。
                                              折叠的 ContentControl 不参与 measure，模板内容不会生成。 -->
                                         <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CodeBlockTemplate}"
@@ -478,6 +507,13 @@
                             </StackPanel>
                         </Grid>
                     </Border>
+
+                    <!-- HTML / .hhweb 独立可折叠预览卡片：移出聊天气泡，不承接气泡底色/Palette.Mine -->
+                    <ContentControl x:Name="StandaloneWebCardsHost" Content="{Binding WebAttachments}"
+                                    ContentTemplate="{StaticResource AttachmentGalleryTemplate}"
+                                    HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" Margin="0,4,0,0"
+                                    MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
+                                    Visibility="{Binding HasWebAttachments, Converter={StaticResource VisibleWhen}}" />
 
                     <StackPanel x:Name="Status" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,4,4,0"
                                 Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}">
@@ -522,6 +558,15 @@
                     <Setter TargetName="Bubble" Property="CornerRadius" Value="18" />
                     <Setter TargetName="Wash" Property="CornerRadius" Value="17" />
                 </DataTrigger>
+                <!-- 仅包含独立 HTML 预览卡片时显示轻量作者头 -->
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding HasBubbleContent}" Value="False" />
+                        <Condition Binding="{Binding HasWebAttachments}" Value="True" />
+                        <Condition Binding="{Binding IsGroupStart}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="WebCardAuthorHeader" Property="Visibility" Value="Visible" />
+                </MultiDataTrigger>
                 <!-- 话题里的回复：小一号，可以用 Tab 聚焦（菜单键打开同一个右键菜单） -->
                 <DataTrigger Binding="{Binding IsReply}" Value="True">
                     <Setter TargetName="Row" Property="Margin" Value="0" />
@@ -529,11 +574,15 @@
                     <Setter TargetName="Body" Property="Margin" Value="34,6,0,0" />
                     <Setter TargetName="Bubble" Property="Focusable" Value="True" />
                     <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Left" />
+                    <Setter TargetName="StandaloneWebCardsHost" Property="HorizontalAlignment" Value="Left" />
+                    <Setter TargetName="WebCardAuthorHeader" Property="HorizontalAlignment" Value="Left" />
                     <Setter TargetName="Status" Property="HorizontalAlignment" Value="Left" />
                     <Setter TargetName="ThreadArea" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsMine}" Value="True">
                     <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Right" />
+                    <Setter TargetName="StandaloneWebCardsHost" Property="HorizontalAlignment" Value="Right" />
+                    <Setter TargetName="WebCardAuthorHeader" Property="HorizontalAlignment" Value="Right" />
                     <Setter TargetName="Status" Property="HorizontalAlignment" Value="Right" />
                     <Setter TargetName="Bubble" Property="Background" Value="{DynamicResource Brush.Bubble.MineFill}" />
                     <Setter TargetName="Bubble" Property="BorderBrush" Value="Transparent" />
@@ -542,13 +591,17 @@
                     <Setter TargetName="Spine" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="Avatar" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="MineAvatar" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="WebCardAuthorAvatar" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="WebCardMineAvatar" Property="Visibility" Value="Visible" />
                     <!-- 圆片上已经写着“我”，不再重复名字 -->
                     <Setter TargetName="AuthorText" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="WebCardAuthorText" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
                 <!-- 单 Harness 历史任务会话：只有一位好友，不重复好友的头像和名字 -->
                 <DataTrigger Binding="{Binding DataContext.SelectedGroup.HideTaskAuthors, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True">
                     <Setter TargetName="Header" Property="Visibility" Value="Collapsed"/>
                     <Setter TargetName="Avatar" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="WebCardAuthorHeader" Property="Visibility" Value="Collapsed"/>
                 </DataTrigger>
                 <!-- ……但“我”的气泡仍标出“我”（同一段连续发言只标第一条） -->
                 <MultiDataTrigger>

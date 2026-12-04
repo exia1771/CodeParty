@@ -104,9 +104,11 @@ public sealed class MentionCandidate
                     return string.IsNullOrWhiteSpace(ext.Description) ? ext.ExtensionId : $"{ext.Description} · {ext.ExtensionId}";
                 }
 
-                var shortId = ext.Id.ToString("N")[..6];
-                var disambiguator = DuplicateExtensionName ? $"v{ext.Version} · #{shortId}" : $"v{ext.Version}";
-                return string.IsNullOrWhiteSpace(ext.Description) ? disambiguator : $"{ext.Description} · {disambiguator}";
+                var shortDigest = ext.DefinitionVersion is { Length: >= 8 } ? ext.DefinitionVersion[..8] : ext.Id.ToString("N")[..6];
+                var meta = !string.IsNullOrWhiteSpace(ext.SourceLabel)
+                    ? (DuplicateExtensionName ? $"{ext.SourceLabel} · #{shortDigest}" : ext.SourceLabel)
+                    : (DuplicateExtensionName ? $"{ext.ExtensionId} · #{shortDigest}" : ext.ExtensionId);
+                return string.IsNullOrWhiteSpace(ext.Description) ? meta : $"{ext.Description} · {meta}";
             }
             if (Branch is not null) return Branch.ReferenceSubtitle;
             return Path.GetDirectoryName(RelativePath!.TrimEnd('/')) is { Length: > 0 } directory ? directory.Replace('\\', '/') : Loc.T("Member.0335");

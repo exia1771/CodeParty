@@ -129,6 +129,7 @@ internal static class MentionPickerRefreshChecks
         var disabled = Pending();
         f.Group.LoadAvailableExtensions = () => disabled.Task;
         var pending = f.Group.EnsureExtensionsLoadedAsync(forceRefresh: true);
+        f.Group.SupportsLocalExtensionMentions = false;
         f.Group.SupportsUnifiedExtensions = false;
         disabled.SetResult([Item("旧 Hub 不应显示", 3)]);
         WaitFor(() => pending.IsCompleted, "disabled catalog completion");
@@ -169,7 +170,7 @@ internal static class MentionPickerRefreshChecks
             var friend = new MemberViewModel("普通好友", "", Colors.Teal, Colors.SteelBlue, Presence.Idle, "", [])
                 { AgentId = Guid.NewGuid() };
             Group = new GroupViewModel("合成检查", "", [Colors.Teal, Colors.SteelBlue], [friend], new Channel(), Clock)
-                { SupportsUnifiedExtensions = true };
+                { SupportsUnifiedExtensions = true, SupportsLocalExtensionMentions = true };
             MentionPicker.SetBranchSource(Composer, Group);
             MentionPicker.SetMembers(Composer, Group.MentionMembers);
             Window = new Window { Content = Composer, Width = 560, Height = 360, ShowInTaskbar = false, ShowActivated = false };

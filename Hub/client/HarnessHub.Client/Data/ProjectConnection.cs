@@ -47,7 +47,10 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
         {
             var result = await gateway.MessageSendAsync<CommandResult<SendMessageResult>?>(async (commands, remote, meta) =>
             {
-                if (extensionMentions.Any(e => !e.IsBuiltin) && !(meta?.Entries.MessageExtensionMentions ?? gateway.SupportsMessageExtensionMentions))
+                var supportsLocalMentions = meta is null
+                    ? gateway.SupportsLocalExtensionMentions
+                    : meta.Entries is { MessageExtensionMentions: true, ReceiverExtensions: true, ReceiverSharedMcp: false };
+                if (extensionMentions.Any(e => !e.IsBuiltin) && !supportsLocalMentions)
                     throw new ComposerAttachmentException(Loc.T("Conn.0008"));
                 if (extensionMentions.Any(e => e.IsBuiltin) && !(meta?.Entries.BuiltinExtensionMentions ?? gateway.SupportsBuiltinExtensionMentions))
                     throw new ComposerAttachmentException(Loc.T("Conn.0106"));

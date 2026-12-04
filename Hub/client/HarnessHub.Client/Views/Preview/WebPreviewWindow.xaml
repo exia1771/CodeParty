@@ -160,6 +160,7 @@
     </Window.Resources>
 
     <Border x:Name="WindowSurface" Background="{DynamicResource Brush.Surface.ReadingSolid}"
+            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
             Padding="{Binding (behaviors:HubWindowChrome.FrameMargin), RelativeSource={RelativeSource AncestorType=Window}}">
         <Grid>
             <DockPanel>

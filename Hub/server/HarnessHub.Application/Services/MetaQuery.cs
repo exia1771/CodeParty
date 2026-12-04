@@ -79,7 +79,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverWorkFileWorktrees = true,
                 ConversationBranches = true,
                 ReceiverExtensions = true,
-                ReceiverSharedMcp = true,
+                ReceiverSharedMcp = false,
                 UnifiedExtensions = true,
                 MessageExtensionMentions = true,
                 BuiltinExtensionMentions = true,

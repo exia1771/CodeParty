@@ -204,69 +204,51 @@ internal static class SharedSkillRules
     }
 
     /// <summary>
-    /// Validates and resolves structured message @extension references against the project's team,
-    /// returning immutable server-normalized snapshots. Throws if disabled, deleted, cross-team, or stale version.
+    /// Validates and resolves structured message @extension references against the conversation's active
+    /// Receiver-reported local extension inventories (plus reserved built-in capabilities), returning
+    /// immutable server-normalized 6-field snapshots. Local mcp/skill mentions require an explicit 64-hex
+    /// definition_version and never match by display_name or fall back to retired Hub-shared items.
     /// </summary>
     internal static IReadOnlyList<MessageExtensionMentionView>? ResolveMessageMentions(
         IDataSession session,
+        Guid projectId,
         Guid teamId,
+        Guid targetBranchId,
         IReadOnlyList<MessageExtensionMentionInput>? inputs)
     {
         if (inputs is null || inputs.Count == 0) return null;
         if (inputs.Count > MaxMentionsPerMessage)
             throw Fail.Validation($"At most {MaxMentionsPerMessage} extension mentions are allowed per message.", "extension_mentions");
 
-        var seen = new HashSet<(string Kind, Guid Id)>();
-        var mcpIds = new List<Guid>();
-        var skillIds = new List<Guid>();
+        var seen = new HashSet<(string Kind, Guid Id, string Digest)>();
+        var needsLocalInventory = false;
         for (var index = 0; index < inputs.Count; index++)
         {
             var item = inputs[index];
             if (item is null || item.Kind is not ("mcp" or "skill" or BuiltinExtensions.Kind) || item.Id == Guid.Empty || item.Version < 1)
                 throw Fail.Validation("Each extension mention requires kind (mcp|skill|builtin), id, and positive version.", $"extension_mentions[{index}]");
-            if (!seen.Add((item.Kind, item.Id)))
+            if (item.Kind != BuiltinExtensions.Kind)
+            {
+                if (!IsValidDigest(item.DefinitionVersion))
+                    throw Fail.Validation("Local extension mentions require an explicit lowercase SHA-256 definition_version.", $"extension_mentions[{index}].definition_version");
+                needsLocalInventory = true;
+            }
+            var digestKey = item.Kind == BuiltinExtensions.Kind ? string.Empty : item.DefinitionVersion!;
+            if (!seen.Add((item.Kind, item.Id, digestKey)))
                 throw Fail.Validation("Duplicate extension mentions are not allowed in one message.", $"extension_mentions[{index}]");
-            if (item.Kind == "mcp") mcpIds.Add(item.Id);
-            else if (item.Kind == "skill") skillIds.Add(item.Id);
         }
 
-        var mcps = mcpIds.Count == 0
-            ? new Dictionary<Guid, SharedMcp>()
-            : session.QueryNoTracking<SharedMcp>()
-                .Where(row => row.TeamId == teamId && mcpIds.Contains(row.Id))
-                .ToDictionary(row => row.Id);
-        var skills = skillIds.Count == 0
-            ? new Dictionary<Guid, SharedSkill>()
-            : session.QueryNoTracking<SharedSkill>()
-                .Where(row => row.TeamId == teamId && skillIds.Contains(row.Id))
-                .ToDictionary(row => row.Id);
+        Dictionary<(string Kind, Guid Id, string Digest), ReceiverExtensionOption>? localInventory = null;
+        if (needsLocalInventory)
+        {
+            localInventory = LoadConversationInstalledExtensions(session, projectId, teamId, targetBranchId);
+        }
 
         var resolved = new List<MessageExtensionMentionView>(inputs.Count);
         for (var index = 0; index < inputs.Count; index++)
         {
             var item = inputs[index];
-            if (item.Kind == "mcp")
-            {
-                if (!mcps.TryGetValue(item.Id, out var row) || row.DeletedAt is not null || !row.Enabled)
-                    throw new BusinessException(BusinessErrorCodes.VersionConflict,
-                        "Referenced MCP extension is disabled, deleted, or unavailable in this team.",
-                        new Dictionary<string, object?> { ["field"] = $"extension_mentions[{index}]" });
-                var defVersion = SharedMcpRules.DefinitionVersion(ReceiverModelSettingsRules.Read<McpConfiguration>(row.ConfigurationJson)!);
-                if (row.Version != item.Version || (item.DefinitionVersion is not null && !string.Equals(item.DefinitionVersion, defVersion, StringComparison.Ordinal)))
-                    throw new BusinessException(BusinessErrorCodes.VersionConflict,
-                        "Referenced MCP extension changed; refresh before sending.",
-                        new Dictionary<string, object?> { ["field"] = $"extension_mentions[{index}]" });
-                resolved.Add(new MessageExtensionMentionView
-                {
-                    Kind = "mcp",
-                    Id = row.Id,
-                    Version = row.Version,
-                    DefinitionVersion = defVersion,
-                    ExtensionId = SharedMcpRules.ExtensionId(row),
-                    DisplayName = row.DisplayName
-                });
-            }
-            else if (item.Kind == BuiltinExtensions.Kind)
+            if (item.Kind == BuiltinExtensions.Kind)
             {
                 if (!BuiltinExtensions.TryFind(item.Id, out var builtin))
                     throw Fail.Validation("Referenced built-in extension is unavailable.", $"extension_mentions[{index}]");
@@ -286,28 +268,92 @@ internal static class SharedSkillRules
             }
             else
             {
-                if (!skills.TryGetValue(item.Id, out var row) || row.DeletedAt is not null || !row.Enabled)
+                if (item.Version != LocalExtensionIds.DefaultVersion ||
+                    localInventory is null ||
+                    !localInventory.TryGetValue((item.Kind, item.Id, item.DefinitionVersion!), out var entry))
+                {
                     throw new BusinessException(BusinessErrorCodes.VersionConflict,
-                        "Referenced Skill extension is disabled, deleted, or unavailable in this team.",
+                        "Referenced extension is not installed or changed on active Receivers in this conversation; refresh before sending.",
                         new Dictionary<string, object?> { ["field"] = $"extension_mentions[{index}]" });
-                if (row.Version != item.Version || (item.DefinitionVersion is not null && !string.Equals(item.DefinitionVersion, row.DefinitionVersion, StringComparison.Ordinal)))
-                    throw new BusinessException(BusinessErrorCodes.VersionConflict,
-                        "Referenced Skill extension changed; refresh before sending.",
-                        new Dictionary<string, object?> { ["field"] = $"extension_mentions[{index}]" });
+                }
+
                 resolved.Add(new MessageExtensionMentionView
                 {
-                    Kind = "skill",
-                    Id = row.Id,
-                    Version = row.Version,
-                    DefinitionVersion = row.DefinitionVersion,
-                    ExtensionId = ExtensionId(row),
-                    DisplayName = row.DisplayName
+                    Kind = entry.Kind,
+                    Id = item.Id,
+                    Version = LocalExtensionIds.DefaultVersion,
+                    DefinitionVersion = entry.DefinitionVersion,
+                    ExtensionId = entry.ExtensionId,
+                    DisplayName = entry.DisplayName
                 });
             }
         }
 
         return resolved;
     }
+
+    private static Dictionary<(string Kind, Guid Id, string Digest), ReceiverExtensionOption> LoadConversationInstalledExtensions(
+        IDataSession session,
+        Guid projectId,
+        Guid teamId,
+        Guid targetBranchId)
+    {
+        var memberConnectorIds = session.QueryNoTracking<ProjectMember>()
+            .Where(member => member.ProjectId == projectId
+                && member.ParticipationConnectorId != null
+                && (member.ScopeBranchId == null || member.ScopeBranchId == targetBranchId))
+            .Select(member => new { member.AgentId, ConnectorId = member.ParticipationConnectorId!.Value })
+            .ToList();
+        if (memberConnectorIds.Count == 0)
+            return new Dictionary<(string, Guid, string), ReceiverExtensionOption>();
+
+        var agentIds = memberConnectorIds.Select(item => item.AgentId).Distinct().ToArray();
+        var activeAgentIds = session.QueryNoTracking<Agent>()
+            .Where(agent => agent.TeamId == teamId && !agent.Archived && agentIds.Contains(agent.Id))
+            .Select(agent => agent.Id)
+            .ToHashSet();
+        if (activeAgentIds.Count == 0)
+            return new Dictionary<(string, Guid, string), ReceiverExtensionOption>();
+
+        var candidateConnectorIds = memberConnectorIds
+            .Where(item => activeAgentIds.Contains(item.AgentId))
+            .Select(item => item.ConnectorId)
+            .Distinct()
+            .ToArray();
+        if (candidateConnectorIds.Length == 0)
+            return new Dictionary<(string, Guid, string), ReceiverExtensionOption>();
+
+        var activeConnectorIds = session.QueryNoTracking<Connector>()
+            .Where(connector => connector.RevokedAt == null && candidateConnectorIds.Contains(connector.Id) && activeAgentIds.Contains(connector.AgentId))
+            .Select(connector => connector.Id)
+            .ToArray();
+        if (activeConnectorIds.Length == 0)
+            return new Dictionary<(string, Guid, string), ReceiverExtensionOption>();
+
+        var catalogs = session.QueryNoTracking<ReceiverExtensionCatalogState>()
+            .Where(state => activeConnectorIds.Contains(state.ConnectorId))
+            .OrderBy(state => state.ConnectorId)
+            .ToList();
+
+        var index = new Dictionary<(string Kind, Guid Id, string Digest), ReceiverExtensionOption>();
+        foreach (var state in catalogs)
+        {
+            var catalog = ReceiverModelSettingsRules.Read<ReceiverExtensionCatalog>(state.CatalogJson);
+            if (catalog?.Entries is null) continue;
+            foreach (var entry in catalog.Entries.OrderBy(item => item.ExtensionId, StringComparer.Ordinal))
+            {
+                if (entry.Kind is not ("mcp" or "skill") || LocalExtensionIds.IsLegacySharedId(entry.ExtensionId))
+                    continue;
+                var key = (entry.Kind, LocalExtensionIds.ComputeId(entry.Kind, entry.ExtensionId), entry.DefinitionVersion);
+                index.TryAdd(key, entry);
+            }
+        }
+
+        return index;
+    }
+
+    private static bool IsValidDigest(string? value) =>
+        value is { Length: 64 } && value.All(character => character is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
     internal static IReadOnlyList<MessageExtensionMentionView>? ReadMessageMentions(string? json) =>
         ReceiverModelSettingsRules.Read<IReadOnlyList<MessageExtensionMentionView>>(json);
@@ -321,8 +367,17 @@ internal static class SharedSkillRules
         {
             if (!string.Equals(left[i].Kind, right[i].Kind, StringComparison.Ordinal) ||
                 left[i].Id != right[i].Id ||
-                left[i].Version != right[i].Version ||
-                (right[i].DefinitionVersion is not null && !string.Equals(left[i].DefinitionVersion, right[i].DefinitionVersion, StringComparison.Ordinal)))
+                left[i].Version != right[i].Version)
+                return false;
+            // Historical legacy shared-mcp/shared-skill messages could be replayed by older clients
+            // without definition_version; keep that compatibility only for legacy shared snapshots.
+            // New local @ mentions always require an exact definition_version match.
+            var isLegacySharedOmittedDigest = LocalExtensionIds.IsLegacySharedId(left[i].ExtensionId)
+                && right[i].DefinitionVersion is null;
+            var requireExactDigest = string.Equals(right[i].Kind, BuiltinExtensions.Kind, StringComparison.Ordinal)
+                ? right[i].DefinitionVersion is not null
+                : !isLegacySharedOmittedDigest;
+            if (requireExactDigest && !string.Equals(left[i].DefinitionVersion, right[i].DefinitionVersion, StringComparison.Ordinal))
                 return false;
         }
         return true;

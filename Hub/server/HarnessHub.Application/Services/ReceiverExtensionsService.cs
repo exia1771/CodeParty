@@ -27,18 +27,14 @@ public sealed class ReceiverExtensionsService(IDataSessionFactory sessions, IPri
             catalog.Version, ReceiverModelSettingsRules.Json(catalog), command.SkillRequestsSupported, now);
         await session.SaveChangesAsync(cancellationToken);
         var result = ReceiverExtensionsRules.View(session, connectorId, row, now);
-        var teamId = SharedMcpRules.ConnectorTeam(session, connectorId);
         var unified = command.IncludeUnifiedExtensions == true;
+        // Hub shared MCP/Skill distribution is retired: keep historical rows intact in storage,
+        // stop auto-distributing them, and return empty arrays when legacy opt-in flags are set so
+        // older Receivers never fail with EXTENSIONS_UNCONFIRMED.
         if (command.IncludeSharedMcp == true || unified)
-            result = result with
-            {
-                SharedMcp = SharedMcpRules.Catalog(session, teamId, enabledOnly: !unified, includeUnifiedMetadata: unified)
-            };
+            result = result with { SharedMcp = [] };
         if (unified)
-            result = result with
-            {
-                SharedSkills = SharedSkillRules.Catalog(session, teamId, enabledOnly: false)
-            };
+            result = result with { SharedSkills = [] };
         await session.CommitAsync(cancellationToken);
         return result;
     }
@@ -54,14 +50,7 @@ public sealed class ReceiverExtensionsService(IDataSessionFactory sessions, IPri
         var lease = session.QueryNoTracking<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == connectorId);
         if (lease?.IsHeldBy(receiverInstanceId, now) != true)
             throw new BusinessException(BusinessErrorCodes.ReceiverConflict, "Skill bundle download requires the current live receiver lease.");
-        var teamId = SharedMcpRules.ConnectorTeam(session, connectorId);
-        var row = session.QueryNoTracking<SharedSkill>()
-            .SingleOrDefault(item => item.Id == skillId && item.TeamId == teamId && item.DeletedAt == null);
-        if (row is null || !row.Enabled)
-            throw Fail.NotFound("Shared Skill");
-        if (row.Version != version)
-            throw new BusinessException(BusinessErrorCodes.VersionConflict, "The requested Skill version is no longer current.");
-        var files = session.QueryNoTracking<SharedSkillFile>().Where(item => item.SkillId == skillId).ToList();
-        return SharedSkillRules.Detail(row, files);
+        throw new BusinessException(BusinessErrorCodes.UnsupportedCapability,
+            "Hub shared Skill distribution is retired; install Skills locally on each Receiver.");
     }
 }
