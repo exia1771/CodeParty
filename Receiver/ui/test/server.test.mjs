@@ -13,7 +13,8 @@ import {
 import { saveBrowseRoots } from '../../common/browse-roots-cli.mjs';
 import { configuredBrowseRootsState, writeEndpointProfileSnapshot } from '../../common/endpoint-profile.mjs';
 import { validateSettings } from '../../common/runtime-settings.mjs';
-import { extensionConfigVersion, normalizeExtensions } from '../../common/extensions.mjs';
+import { extensionConfigVersion, loadExtensionDefinitions, normalizeExtensions } from '../../common/extensions.mjs';
+import { reconcileNativeExtensions, settleImportedDefinitions } from '../../common/native-extensions.mjs';
 import { currentLang, msg, runWithLang } from '../../common/locale.mjs';
 // The page's pure editor logic (TypeScript with erasable syntax only; node strips the types).
 import * as browseRootsUi from '../app/src/lib/browse-roots.ts';
@@ -1064,4 +1065,27 @@ test('extension import through the real actions discovers, imports, refreshes, a
       expectedVersion: extensionConfigVersion(current.extensions) }) });
   assert.equal(refreshed.status, 200);
   assert.deepEqual(JSON.parse(refreshed.text).updated, [skill.extension_id]);
+});
+
+
+test('editing an imported row through the form drops its claim instead of being deleted', async () => {
+  const [loaded] = await loadExtensionDefinitions([{ extension_id: 'native-x', kind: 'mcp', display_name: 'X',
+    mcp: { transport: 'http', url: 'https://a.example/mcp', headers_env: {} },
+    import_source: 'native', import_origin: 'a'.repeat(16) }]);
+  loaded.import_version = loaded.definition_version;
+
+  const untouched = await settleImportedDefinitions([extensionsUi.rowToDefinition(extensionsUi.definitionToRow(loaded))]);
+  assert.equal(untouched[0].import_source, 'native');
+  assert.equal(untouched[0].definition_version, loaded.import_version, 'an unchanged save rewrites the digest');
+
+  const row = extensionsUi.definitionToRow(loaded);
+  row.url = 'https://b.example/mcp';
+  const edited = extensionsUi.rowToDefinition(row);
+  assert.equal(edited.definition_version, undefined, 'the form does not carry a digest');
+  const settled = await settleImportedDefinitions([edited]);
+  assert.equal(settled[0].import_source, undefined, 'a changed definition drops native management');
+  const { definitions, result } = reconcileNativeExtensions(settled, [],
+    { ids: [], removeMissing: true, complete: true, origin: 'a'.repeat(16) });
+  assert.deepEqual(result.removed, []);
+  assert.equal(definitions.length, 1, 'the edited extension itself is kept');
 });

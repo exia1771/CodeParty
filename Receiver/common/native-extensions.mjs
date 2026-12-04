@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { followOf } from './native-harness.mjs';
 import { resolveFollowedHome } from './native-home.mjs';
-import { normalizeExtensions } from './extensions.mjs';
+import { loadExtensionDefinitions, normalizeExtensions } from './extensions.mjs';
 
 const run = promisify(execFile);
 const HASH = name => createHash('sha256').update(name).digest('hex').slice(0, 16);
@@ -34,17 +34,25 @@ function skillDirectories(section, home, workspace) {
 
 async function discoverSkills(section, home, workspace) {
   const definitions = [];
+  let complete = true;
   for (const root of skillDirectories(section, home, workspace)) {
     let entries;
     try { entries = await readdir(root, { withFileTypes: true }); }
-    catch { continue; }
+    catch (error) {
+      // A missing root is a normal empty catalog; an unreadable one makes the scan incomplete.
+      if (error?.code !== 'ENOENT') complete = false;
+      continue;
+    }
     for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       if (!entry.isDirectory()) continue;
       const file = path.join(root, entry.name, 'SKILL.md');
       try {
         const info = await stat(file);
         if (!info.isFile() || info.size > 1024 * 1024) continue;
-      } catch { continue; }
+      } catch (error) {
+        if (error?.code !== 'ENOENT') complete = false;
+        continue;
+      }
       definitions.push({
         extension_id: `native-skill-${HASH(path.join(root, entry.name))}`,
         kind: 'skill',
@@ -53,7 +61,7 @@ async function discoverSkills(section, home, workspace) {
       });
     }
   }
-  return definitions;
+  return { definitions, complete };
 }
 
 const serverName = (name, prefix) => `native-${prefix}-mcp-${HASH(name)}`;
@@ -239,14 +247,14 @@ export async function discoverNativeExtensions({ config, workspace = null, execu
     ? await discoverCodexMcp(home, executable ?? config?.codex?.executable ?? 'codex', runList)
     : await discoverClaudeMcp(home);
   const seen = new Set();
-  const unique = [...skills, ...mcp.definitions].filter(item => {
+  const unique = [...skills.definitions, ...mcp.definitions].filter(item => {
     const key = item.kind === 'skill' ? `skill:${item.skill.path}` : `${item.kind}:${item.extension_id}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
-  return { definitions: unique, skipped: mcp.skipped, complete: mcp.complete !== false,
-    source: section, origin };
+  return { definitions: unique, skipped: mcp.skipped,
+    complete: skills.complete && mcp.complete !== false, source: section, origin };
 }
 
 /** Tags a loaded definition with local-only provenance (never uploaded in the catalog). */
@@ -323,4 +331,29 @@ export function reconcileNativeExtensions(current, discovered, { ids = [], remov
     }
   }
   return { definitions: next, result };
+}
+
+
+/**
+ * Runs at the save boundary (management page or CLI) for a catalog that still carries import
+ * provenance: recompute the real digest. If the user edited the definition, the import claim is
+ * dropped (the item becomes a normal local extension and is never auto-removed); if it did not
+ * change, the freshly computed definition_version is persisted.
+ */
+export async function settleImportedDefinitions(items) {
+  const normalized = normalizeExtensions(items);
+  const settled = [];
+  for (const item of normalized) {
+    if (item.import_source !== 'native') { settled.push(item); continue; }
+    let loaded;
+    try { [loaded] = await loadExtensionDefinitions([item]); }
+    catch { settled.push(item); continue; }
+    if (!item.import_version || loaded.definition_version !== item.import_version) {
+      const { import_source, import_origin, import_version, ...rest } = item;
+      settled.push({ ...rest, definition_version: loaded.definition_version });
+    } else {
+      settled.push({ ...item, definition_version: loaded.definition_version });
+    }
+  }
+  return settled;
 }

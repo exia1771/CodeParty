@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { extensionFault, normalizeExtensions, extensionConfigVersion, loadExtensionDefinitions, saveExtensions } from './extensions.mjs';
 import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
 import { combinedSecretNames, saveSharedBindings } from './shared-mcp.mjs';
-import { asNativeCandidate, discoverNativeExtensions, reconcileNativeExtensions } from './native-extensions.mjs';
+import { asNativeCandidate, discoverNativeExtensions, reconcileNativeExtensions, settleImportedDefinitions } from './native-extensions.mjs';
 
 const parsed = parseCliLangArgs(process.argv.slice(2));
 const [action, file, expectedVersion] = parsed.args;
@@ -58,7 +58,7 @@ await runWithLang(parsed.lang, async () => {
           'Shared MCP host bindings saved. Open a new target session in Hub to use them.\n',
         ));
       } else {
-        await saveExtensions(file, JSON.parse(body), expectedVersion);
+        await saveExtensions(file, await settleImportedDefinitions(JSON.parse(body)), expectedVersion);
         process.stdout.write(msg(
           '本机扩展已保存。重启接收端刷新目录；新 Hub 可直接在聊天里 @ 使用，旧 Hub 仍按目标会话导入。\n',
           'Local extensions saved. Restart the receiver to refresh the catalog; a new Hub can @ them in chat while an old Hub still imports per session.\n',

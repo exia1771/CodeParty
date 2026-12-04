@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configuredSettings, settingsVersion, validateSettings } from '../common/runtime-settings.mjs';
 import { loadExtensionDefinitions, normalizeExtensions, extensionConfigVersion, extensionSecretNames, saveExtensions } from '../common/extensions.mjs';
-import { asNativeCandidate, discoverNativeExtensions, reconcileNativeExtensions } from '../common/native-extensions.mjs';
+import { asNativeCandidate, discoverNativeExtensions, reconcileNativeExtensions, settleImportedDefinitions } from '../common/native-extensions.mjs';
 import { readSharedMcpCache, sharedDefinitions, normalizeSharedBindings, sharedBindingsVersion, stateDirOf } from '../common/shared-mcp.mjs';
 import { followOf, followVersion, normalizeFollow } from '../common/native-harness.mjs';
 import { accessToken, connectionSettings } from '../common/connection-settings.mjs';
@@ -1661,8 +1661,10 @@ export function createActions(options = {}) {
     extensions: body => serial(async () => {
       const integration = await installedTarget(body.target);
       if (!['codex-app-server', 'dsh-acp', 'claude-code'].includes(integration.name)) throw badRequest(msg('这个接入还不支持扩展目录。', 'This integration does not support an extension catalog yet.'));
-      const definitions = normalizeExtensions(body.definitions);
+      const normalized = normalizeExtensions(body.definitions);
       if (typeof body.expectedVersion !== 'string' || body.expectedVersion.length !== 64 || !/^[a-f0-9]{64}$/.test(body.expectedVersion)) throw badRequest(msg('请重新载入扩展目录后保存。', 'Reload extension catalog before saving.'));
+      // Editing an imported row drops its import claim; an unchanged row gets its digest rewritten.
+      const definitions = await settleImportedDefinitions(normalized);
       return steps([[[body.target, 'extensions', 'set', body.expectedVersion], JSON.stringify(definitions) + '\n']]);
     }),
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -271,4 +271,21 @@ test('reconciliation only removes complete, untampered native imports', () => {
     { ids: [], removeMissing: true, complete: true, origin: originA });
   assert.deepEqual(legacyKept.result.removed, [], 'an import without a recorded digest is kept');
   assert.equal(legacyKept.result.conflicts[0].reason, 'unmanaged_import');
+});
+
+
+test('an unreadable native Skill root marks discovery incomplete', async t => {
+  if (process.platform === 'win32') { t.skip('POSIX directory permissions'); return; }
+  const home = await mkdtemp(path.join(os.tmpdir(), 'hhx-unreadable-'));
+  const locked = path.join(home, 'skills', 'locked');
+  await mkdir(locked, { recursive: true });
+  await chmod(path.join(home, 'skills'), 0o000);
+  t.after(async () => {
+    await chmod(path.join(home, 'skills'), 0o755).catch(() => {});
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+  });
+  const result = await discoverNativeExtensions({ config: { harness: { kind: 'claude-code' },
+    native_follow: { home }, claude: {} } });
+  assert.equal(result.complete, false, 'a read failure is not an empty catalog');
+  assert.deepEqual(result.definitions, []);
 });
