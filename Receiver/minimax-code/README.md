@@ -113,7 +113,7 @@ node .\scripts\windows-service.mjs minimax-code status
 npm --prefix minimax-code test
 ```
 
-当前最终合并树为 **31/31** 适配器/程序管理测试通过（A 核心 26 + B 程序管理 5），覆盖配置隔离与真实路径校验、环境变量剥离、认证门禁、`service.conf` 元数据、native models、ACP 握手与杂讯、超时墓碑、MCP 头/环境格式、权限失败诚实上报与过期审批围栏、审批卡接受/拒绝、取消、用量与思考投影等。
+当前最终合并树为 **32/32** 适配器/程序管理测试通过（A 核心 27 + B 程序管理 5），覆盖配置隔离与真实路径校验、环境变量剥离、认证门禁、`service.conf` 元数据、native models、ACP 握手与杂讯、超时墓碑、MCP 头/环境格式、权限失败诚实上报与过期审批围栏、审批卡接受/拒绝、取消、用量与思考投影等。
 
 仍未实机验证：
 

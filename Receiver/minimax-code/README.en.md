@@ -113,7 +113,7 @@ From `Receiver/`:
 npm --prefix minimax-code test
 ```
 
-The final combined tree passes **31/31** adapter/program-management tests (A core 26 + B program-management 5), covering configuration isolation and real-path checks, environment-variable scrubbing, auth gating, `service.conf` metadata, native models, ACP handshake and noise, timeout tombstones, MCP header/environment formats, honest permission-failure reporting and stale-approval fencing, approval accept/decline, cancellation, and usage/thought projection.
+The final combined tree passes **32/32** adapter/program-management tests (A core 27 + B program-management 5), covering configuration isolation and real-path checks, environment-variable scrubbing, auth gating, `service.conf` metadata, native models, ACP handshake and noise, timeout tombstones, MCP header/environment formats, honest permission-failure reporting and stale-approval fencing, approval accept/decline, cancellation, and usage/thought projection.
 
 Still unverified on a real host:
 
