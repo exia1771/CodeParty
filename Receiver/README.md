@@ -14,7 +14,7 @@
 - **Node.js**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download) 及 `npm`（Windows PowerShell 下建议使用 `npm.cmd`，避免被 PowerShell 执行策略拦截 `npm.ps1`）。
 - **界面与 CLI 语言**：管理页与命令行完整支持**简体中文**与 **English**。管理页（**Code Party · 接收端驿站** / **Receiver Station**）默认根据浏览器首选语言自动选择（`zh*` 使用中文，其余使用英文），也可在侧边栏左下角的 **「显示语言」**（**Language**：`跟随系统` / `简体中文` / `English`）或命令面板（`Ctrl+K` → 切换语言）中随时切换并持久化至 `localStorage['receiver-ui-lang']`（支持通过 `?lang=en` 或 `?lang=zh-CN` 临时预览而不改写已存偏好）。各 CLI 脚本（`scripts/service.sh`、`scripts/windows-service.mjs`、`ui/server.mjs`、`scripts/harness-updates-cli.mjs`）均支持 `--lang auto|zh-CN|en` 与环境变量 `HARNESSHUB_LANG`。未指定时依次检查 `LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 和 `LANG`；Node.js 入口随后参考系统 `Intl`，Bash 脚本无可用 locale 时回退英文。
 - **平台与适配器范围**：
-  - **原生 Windows**：支持 **Codex**、**Antigravity**、**DeepSeek Harness**；**MiniMax Code** 为实验性接线，尚未实机验证（**不支持 Claude Code**）。可在管理页「程序更新」按官方 Windows 来源下载并安装，也可沿用本机已安装的 CLI。
+  - **原生 Windows**：支持 **Codex**、**Antigravity**、**DeepSeek Harness**；**MiniMax Code** 为实验性接线，兼容 fixture 已加入但尚未在真实 Windows 宿主运行（**不支持 Claude Code**）。可在管理页「程序更新」按官方 Windows 来源下载并安装，也可沿用本机已安装的 CLI。
   - **Linux / WSL2**：五个适配器均已接线，可在管理页「程序更新」一键下载安装 CLI；**MiniMax Code 仅完成协议探测，真实账号回合待验证**。npm 前台总控无需 systemd。
 
 | 接收端目录 | 上游 Harness | 原生 Windows（验证状态） | Linux / WSL2（验证状态） | 登录 / 凭据方式 | 跟随本机已有配置 |
@@ -23,9 +23,9 @@
 | [`claude-code/`](claude-code/README.md) | Claude Code (`@anthropic-ai/claude-agent-sdk`) | **不支持** | 支持（SDK 需显式还原或同 prefix 全局安装） | `claudeai` / `console` / `api_key` | 支持（`follow`） |
 | [`antigravity/`](antigravity/README.md) | Google Antigravity (`agy acp --stdio`) | 支持 | 支持 | `google` / `api_key` | 仅原生模型列表（`models`） |
 | [`dsh-acp/`](dsh-acp/README.md) | DeepSeek Harness (`dsh` ACP) | 支持 | 支持 | `DEEPSEEK_API_KEY` | 支持（`follow`） |
-| [`minimax-code/`](minimax-code/README.md) | MiniMax Code (`mcode acp`) | 实验性接线，未实机验证 | 协议探测，真实账号回合待验证 | 已实现 `cn` / `global` / `api_key`；未实机验证 | 仅原生模型列表（`models`） |
+| [`minimax-code/`](minimax-code/README.md) | MiniMax Code (`mcode acp`) | fixture 已加入，未实机验证 | 协议探测，真实账号回合待验证 | 已实现 `cn` / `global` / `api_key`；未实机验证 | 仅原生模型列表（`models`） |
 
-MiniMax Code 可用官方安装器（`~/.minimax-code`，或 `MCODE_INSTALL_DIR` 指定目录）或 npm 包 `@minimax-ai/code` 安装。接收端为每个实例设置独立的 `MINIMAX_DATA_DIR` 并隔离 `HOME` / `APPDATA` 等用户目录，不读写用户默认的 `~/.minimax`；API Key 只通过实例环境注入，不写进 `config.yaml` 或日志。数据目录需位于支持硬链接的文件系统（WSL 下请用 Linux 根文件系统目录）。官方 ACP 接口仍属实验性：已在 `@minimax-ai/code@0.8.2` 上验证非 LLM 协议握手、`session/new` / `close`、MCP 配置校验、`native-cli models` 的模型与思考档位读取，以及 21/21 假 peer 测试；未实机验证真实账号 LLM 回复、`session/resume` 二轮恢复、`session/cancel` 真机中断、权限卡真机交互、多模态图片、OAuth 登录和 Windows 宿主。登录与模型能力以适配器 README 的实测记录为准，不把上游声明当作接入后的已验证能力。
+MiniMax Code 可用官方安装器（`~/.minimax-code`，或 `MCODE_INSTALL_DIR` 指定目录）或 npm 包 `@minimax-ai/code` 安装。接收端为每个实例设置独立的 `MINIMAX_DATA_DIR` 并隔离 `HOME` / `APPDATA` 等用户目录，不读写用户默认的 `~/.minimax`；API Key 只通过实例环境注入，不写进 `config.yaml` 或日志。数据目录需位于支持硬链接的文件系统（WSL 下请用 Linux 根文件系统目录）。官方 ACP 接口仍属实验性：已在 `@minimax-ai/code@0.8.2` 上验证非 LLM 协议握手、`session/new` / `close`、MCP 配置校验、`native-cli models` 的模型与思考档位读取，以及假 peer 测试；Windows 兼容 fixture 已加入但真实宿主未验证。未实机验证真实账号 LLM 回复、`session/resume` 二轮恢复、`session/cancel` 真机中断、权限卡真机交互、多模态图片、OAuth 登录和 Windows 宿主。登录与模型能力以适配器 README 的实测记录为准，不把上游声明当作接入后的已验证能力。
 
 ## npm 包与前台总控
 

@@ -13,7 +13,7 @@ Connect a local [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) insta
 - **Measured version**: `@minimax-ai/code@0.8.2` (`mcode 0.8.2`). Other versions may change the ACP handshake, configuration, or permission behavior; treat them as experimental until verified.
 - **Platforms**:
   - **Linux / WSL2**: ACP handshake, `session/new` / `close`, MCP configuration checks, model-catalog reads, and fake-peer tests are complete. A live-account turn is not verified.
-  - **Native Windows**: Wired through the official `mcode.cmd` / `.exe`, but never run on a real Windows host. Install, sign-in, launch, and cleanup are unverified.
+  - **Native Windows**: Wired through the official `mcode.cmd` / `.exe`, with Windows fixture/compatibility tests added, but never run on a real Windows host. Install, sign-in, launch, cleanup, and file permissions are unverified.
 - **Filesystem**: `minimax.home` (the instance `MINIMAX_DATA_DIR`) must be on a filesystem that supports hard links. Under WSL, use a directory on the Linux root filesystem, not `/mnt/c` or another location that may not support hard links. A startup probe reports `HOME_HARDLINK_UNSUPPORTED` on failure.
 
 ## Installation & Sign-In
@@ -28,27 +28,31 @@ Connect a local [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) insta
 
 ### 2. CLI
 
-From the `Receiver/` directory on Linux / WSL2:
+Use the npm supervisor by default after installing `@codeparty/receiver` (use `codeparty-receiver.cmd` in Windows PowerShell):
 
 ```bash
-bash scripts/service.sh credential
-bash scripts/service.sh minimax-code install --accept-experimental
-bash scripts/service.sh minimax-code login cn          # China account
-bash scripts/service.sh minimax-code login global      # Global account
-bash scripts/service.sh minimax-code login api_key     # read the key from stdin
-bash scripts/service.sh minimax-code login-status
-bash scripts/service.sh minimax-code status
+codeparty-receiver minimax-code install --accept-experimental
+codeparty-receiver minimax-code login cn          # China account
+codeparty-receiver minimax-code login global      # Global account
+codeparty-receiver minimax-code login api_key     # read the key from stdin
+codeparty-receiver minimax-code login-status
+codeparty-receiver minimax-code status
 ```
 
-Windows PowerShell (Administrator; not verified on a real host):
+`codeparty-receiver up` is the default foreground supervisor. The old `scripts/service.sh` / `windows-service.mjs` commands are only for maintaining legacy system-service installs, not for new installs:
 
-```powershell
+```bash
+# Legacy Linux / WSL2 service entry (maintenance only)
+bash scripts/service.sh minimax-code install --accept-experimental
+bash scripts/service.sh minimax-code login cn
+bash scripts/service.sh minimax-code status
+
+# Legacy Windows service entry (maintenance only; not verified on a real host)
 node .\scripts\windows-service.mjs minimax-code install --accept-experimental
-node .\scripts\windows-service.mjs minimax-code login cn
 node .\scripts\windows-service.mjs minimax-code status
 ```
 
-With the npm supervisor, the same operations are available as `codeparty-receiver minimax-code install --accept-experimental`, `login`, `login-status`, and `status`. Set `MCODE_BIN=/absolute/path/mcode` to choose the program; otherwise PATH, the official installer, and common npm global locations are searched.
+Set `MCODE_BIN=/absolute/path/mcode` to choose the program; otherwise PATH, the official installer, and common npm global locations are searched.
 
 ### 3. Sign-In Methods & State
 
@@ -60,8 +64,8 @@ Signing out clears the isolated home's OAuth state and the API-key reference in 
 
 ## Isolation & Credentials
 
-- Every instance gets its own `MINIMAX_DATA_DIR`, with `HOME`, `USERPROFILE`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `APPDATA`, and `LOCALAPPDATA` isolated alongside it. Inherited `MAVIS_DATA_DIR` and `MCODE_PROVIDER_API_KEY` are cleared, and `MCODE_DISABLE_TELEMETRY=1` / `DO_NOT_TRACK=1` are set.
-- `minimax.home` may not equal the user home, point at `~/.minimax`, `~/.minimax-*`, `~/.mavis`, or `~/.mavis-*`, or overlap inherited `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR`. Configuration loading rejects these paths.
+- Every instance gets its own `MINIMAX_DATA_DIR`, with `HOME`, `USERPROFILE`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `APPDATA`, and `LOCALAPPDATA` isolated alongside it. Inherited `MAVIS_DATA_DIR` and `MCODE_PROVIDER_API_KEY` are cleared, `HARNESSHUB_*` and Hub token/credential environment variables are scrubbed, only the configured `api_key_env` is forwarded, and `MCODE_DISABLE_TELEMETRY=1` / `DO_NOT_TRACK=1` are set.
+- `minimax.home` may not equal the user home, point at `~/.minimax`, `~/.minimax-*`, `~/.mavis`, or `~/.mavis-*`, or overlap inherited `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR`. Both lexical paths and `realpath` are checked, so symlink escapes are rejected during configuration loading.
 - API keys are injected through the instance environment only. ACP `authenticate` writes the plaintext key into the native `config.yaml`, so this receiver does not call it; it writes an environment reference instead.
 - Windows file permissions cannot be judged by POSIX `0600` alone; private directory and log permissions on a real Windows host are unverified.
 
@@ -75,7 +79,7 @@ Signing out clears the isolated home's OAuth state and the API-key reference in 
 | Hub HTTP MCP + local stdio MCP | Verified (fake peer) | HTTP `headers` use `{name,value}[]`; stdio `env` is an array; `harnesshub_local_<22 chars>` maps to `mcp__<server>__<tool>` |
 | Model catalog & thinking effort | Verified against the real CLI catalog | `native-cli.mjs models` reads `model` and `thinkingEffort`; `session/set_config_option` switches them |
 | Usage & cost estimates | Partially verified | Reads disjoint `usage` from `session/prompt` and `_meta["minimax-code/turn"]`; real billing is unverified and costs come from local `prices` |
-| Permission modes | Verified with a fake peer | Process-level `permissionMode` is pinned to `default`; per-route `workspace_write` / `full_access`; approval cards expose accept/decline only (accept maps to `allow_once`, decline prefers `reject_once`), never `allow_always` |
+| Permission modes / approvals | Limited; no native session-permission claim | Native `permissionMode` is process-scoped and `sessionPermissionModes = false`. Startup accepts and verifies native `default` only; the receiver does not claim `session_permission_modes` / `live_permission_modes` supported, and treats approval cards as tool approvals rather than a complete workspace sandbox. Channel MCP tools are auto-allowed; other tools that actually raise a permission request use accept/decline (accept → `allow_once`, decline → `reject_once` preferred), never `allow_always`. Native policy may auto-allow some tools without a callback; the receiver only constrains calls that actually request approval |
 | Tasks / plan | Verified with a fake peer | Parses `todowrite` and ACP `plan` into the work panel |
 | Native extension catalog | Not supported | `extensionsSupported() = false`; no extension store or global catalog. Shared MCP bindings are not the native extension catalog |
 | Standalone quota query | Not supported | `readQuotaSnapshot` is not implemented; no quota entry |
@@ -109,16 +113,17 @@ From `Receiver/`:
 npm --prefix minimax-code test
 ```
 
-The pinned version passes **21/21** adapter unit/integration tests covering configuration isolation, auth gating, `service.conf` metadata, native models, ACP handshake and noise, timeout tombstones, MCP header/environment formats, permission modes, approval accept/decline, cancellation, and usage/thought projection.
+The final combined tree passes **31/31** adapter/program-management tests (A core 26 + B program-management 5), covering configuration isolation and real-path checks, environment-variable scrubbing, auth gating, `service.conf` metadata, native models, ACP handshake and noise, timeout tombstones, MCP header/environment formats, honest permission-failure reporting and stale-approval fencing, approval accept/decline, cancellation, and usage/thought projection.
 
 Still unverified on a real host:
 
 - Live MiniMax account LLM replies, token counts, and billing;
 - `session/resume` second turn and `session/cancel` live interruption;
 - Permission-card accept/decline inside a real model turn;
+- Native `session_permission_modes` / `live_permission_modes`: not claimed as supported; approval cards are not a complete workspace sandbox, and live permission behavior is unverified;
 - Multimodal image input;
 - `cn` / `global` OAuth browser sign-in and a real `MINIMAX_API_KEY` turn;
 - Windows install, launch, sign-in, cleanup, and file permissions;
-- The console's real provider display, add/install, credentials, model import, and shared-MCP interaction (requires A/B integration and a separate acceptance pass).
+- The final merged tree's real provider display, add/install, credentials, model import, and shared-MCP interaction (the fixed-tree smoke does not replace final acceptance).
 
 Unverified capabilities are not reported as `supported` in the console or documentation. If the ACP protocol changes, re-test against a pinned version and update this page.
