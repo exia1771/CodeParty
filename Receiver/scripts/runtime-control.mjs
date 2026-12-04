@@ -2,7 +2,7 @@
 // control plane shared by scripts/receiver-cli.mjs and ui/server.mjs.
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readFile, rm, stat } from 'node:fs/promises';
+import { open, readFile, rm, stat, unlink } from 'node:fs/promises';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -1791,8 +1791,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
         // Only a confirmed account switch replaces the previous API-key mode and
         // makes the selected region explicit for status and the next launch.
         try {
-          await clearApiKeyConfigYaml(home);
-          await setMinimaxRegion(instance, config, chosen);
+          await switchMinimaxAccount(instance, config, chosen, () => clearApiKeyConfigYaml(home));
         } catch (error) {
           throw runtimeFault('LOGIN_UNCONFIRMED', msg(
             `MiniMax 授权已确认，但切换活动账号配置失败：${error.message}`,
@@ -1831,9 +1830,39 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
   return ctrl;
 }
 
-async function setMinimaxRegion(instance, config, region) {
-  const next = { ...config, minimax: { ...(config.minimax ?? {}), region } };
-  await writePrivateFileAtomic(instance.configFile, `${JSON.stringify(next, null, 2)}\n`, 0o600);
+/** Switch only minimax.region under the shared settings lock; never write a stale config. */
+async function switchMinimaxAccount(instance, loginConfig, region, clearApiKey) {
+  const lockFile = `${instance.configFile}.settings.lock`;
+  let lock;
+  try {
+    lock = await open(lockFile, 'wx', 0o600);
+  } catch (error) {
+    if (error.code === 'EEXIST') throw runtimeFault('SETTINGS_CONFLICT', msg('配置正在保存，请稍后重试。', 'Configuration save is in progress; retry later.'));
+    throw error;
+  }
+  try {
+    const current = await readJsonSafe(instance.configFile, null);
+    if (!current || typeof current.minimax !== 'object') throw runtimeFault('CONFIG_INVALID', 'Instance configuration is missing minimax settings.');
+    if (current.minimax.home !== loginConfig.minimax?.home || current.minimax.executable !== loginConfig.minimax?.executable) {
+      throw runtimeFault('SETTINGS_CONFLICT', msg('登录期间实例 home 或程序已变更，请重新登录。', 'The instance home or program changed during sign-in; sign in again.'));
+    }
+    const previous = current.minimax.region ?? null;
+    const writeRegion = async value => {
+      const next = { ...current, minimax: { ...current.minimax, region: value } };
+      await writePrivateFileAtomic(instance.configFile, `${JSON.stringify(next, null, 2)}\n`, 0o600);
+    };
+    await writeRegion(region);
+    try {
+      await clearApiKey();
+    } catch (error) {
+      // Keep the previous active mode when the API-key part of the switch fails.
+      await writeRegion(previous).catch(() => {});
+      throw error;
+    }
+  } finally {
+    await lock.close();
+    await unlink(lockFile).catch(() => {});
+  }
 }
 
 async function followShowSafe(instance, config) {

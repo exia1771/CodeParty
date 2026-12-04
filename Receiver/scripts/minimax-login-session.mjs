@@ -6,7 +6,7 @@
 // was written, so the supervisor verifies the isolated home before it exits 0 and
 // keeps the previous API-key mode when an account switch is not confirmed.
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { msg, normalizeLang } from '../common/locale.mjs';
 import { nativeCommand } from '../common/native-command.mjs';
@@ -54,20 +54,53 @@ child.on('close', async code => {
       'The MiniMax sign-in command returned but no authorization for the selected region was detected in the isolated home; sign-in is unconfirmed. Retry.');
   }
   // Only a confirmed account switch replaces the previous API-key mode and the
-  // active region. A failed switch must not look like a successful sign-in.
+  // active region. Re-read under the shared settings lock so a model/connection
+  // save made while the browser sign-in was open is never overwritten.
   const restartFile = path.join(path.dirname(configFile), 'restart-required.json');
+  const lockFile = `${configFile}.settings.lock`;
+  let lock;
+  let switchError = null;
   try {
-    await clearApiKeyConfigYaml(section.home);
-    const next = { ...config, minimax: { ...section, region: method } };
-    const temporary = `${configFile}.${process.pid}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-    await chmod(temporary, 0o600).catch(() => {});
-    await rename(temporary, configFile);
+    lock = await open(lockFile, 'wx', 0o600);
+  } catch (error) {
+    fail(error.code === 'EEXIST'
+      ? '配置正在保存，未切换活动账号；请稍后重试。'
+      : '无法锁定配置，未切换活动账号。',
+    error.code === 'EEXIST'
+      ? 'Configuration is being saved; the active account was not switched. Retry later.'
+      : 'Could not lock the configuration; the active account was not switched.', 4);
+  }
+  try {
+    const current = JSON.parse(await readFile(configFile, 'utf8'));
+    if (current?.minimax?.home !== section.home || current?.minimax?.executable !== section.executable) {
+      throw new Error(msg('登录期间实例 home 或程序已变更。', 'The instance home or program changed during sign-in.', normalizeLang(process.env.HARNESSHUB_LANG)));
+    }
+    const previous = current.minimax?.region ?? null;
+    const writeRegion = async value => {
+      const next = { ...current, minimax: { ...current.minimax, region: value } };
+      const temporary = `${configFile}.${process.pid}.tmp`;
+      await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+      await chmod(temporary, 0o600).catch(() => {});
+      await rename(temporary, configFile);
+    };
+    await writeRegion(method);
+    try {
+      await clearApiKeyConfigYaml(section.home);
+    } catch (error) {
+      await writeRegion(previous).catch(() => {});
+      throw error;
+    }
     await mkdir(path.dirname(restartFile), { recursive: true, mode: 0o700 });
     await writeFile(restartFile, `${JSON.stringify({ at: Date.now(), reason: 'login' })}\n`, { mode: 0o600 });
     await chmod(restartFile, 0o600).catch(() => {});
   } catch (error) {
-    fail(`登录已确认，但切换活动账号配置失败：${error.message}`, `Sign-in was confirmed but switching the active account configuration failed: ${error.message}`, 4);
+    switchError = error.message;
+  } finally {
+    await lock.close().catch(() => {});
+    await unlink(lockFile).catch(() => {});
+  }
+  if (switchError) {
+    fail(`登录已确认，但切换活动账号配置失败：${switchError}`, `Sign-in was confirmed but switching the active account configuration failed: ${switchError}`, 4);
   }
   if (!before.oauthRegions?.includes(wanted)) {
     // New authorization for the selected region.

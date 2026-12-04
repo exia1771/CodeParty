@@ -21,7 +21,7 @@ import {
   candidates, changeConfig, credentialFile, credentialName, defaultHubUrl, environmentValue, exists, failure, hubUrl,
   initializeConfig, instanceEnvironment, integrationsOf, prepareCodexHome, readEnvironment, readJson,
   receiverEnvironment, receiverRoot, repo, resolveExecutable, scopedValue, secretNames, targetInstance, tokenName,
-  stateDirectory, writeEnvironment, writeJson,
+  stateDirectory, writeEnvironment,
 } from './windows-service-config.mjs';
 import { recentLogs, registerService, removeService, restart, serviceName, setAutostart, start, status, stop, supervise } from './windows-service-process.mjs';
 import { consoleCommand, consolePort, consoleRunKey, consoleRunPath, consoleUpdateNeeded, parseConsoleCommand } from './windows-console.mjs';
@@ -444,9 +444,25 @@ async function loginAction(instance, config, action, method) {
       }
       // Only a confirmed account switch replaces the previous API-key mode and
       // makes the selected region explicit for status and the next launch.
+      // Re-read under the settings lock so a save made during the browser
+      // sign-in is not overwritten.
+      let previousRegion = null;
       try {
-        await clearApiKeyConfigYaml(home);
-        await writeJson(instance.configFile, { ...config, minimax: { ...(config.minimax ?? {}), region: method } });
+        await changeConfig(instance, async current => {
+          if (current?.minimax?.home !== config.minimax?.home || current?.minimax?.executable !== config.minimax?.executable) {
+            throw new Error(msg('登录期间实例 home 或程序已变更。', 'The instance home or program changed during sign-in.'));
+          }
+          previousRegion = current.minimax?.region ?? null;
+          return { ...current, minimax: { ...current.minimax, region: method } };
+        });
+        try {
+          await clearApiKeyConfigYaml(home);
+        } catch (error) {
+          await changeConfig(instance, async current => ({
+            ...current, minimax: { ...current.minimax, region: previousRegion },
+          })).catch(() => {});
+          throw error;
+        }
       } catch (error) {
         throw failure('AUTH_REQUIRED', msg(`MiniMax 授权已确认，但切换活动账号配置失败：${error.message}`, `MiniMax authorization was confirmed but switching the active account configuration failed: ${error.message}`));
       }

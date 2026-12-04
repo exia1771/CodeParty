@@ -7,7 +7,7 @@ import { createRuntimeController, spawnLoginProcess } from '../runtime-control.m
 import { resolveSharedPaths, targetInstance } from '../runtime-config.mjs';
 
 const FAKE_MCODE = `#!/usr/bin/env node
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 const args = process.argv.slice(2);
@@ -15,6 +15,13 @@ const home = process.env.MINIMAX_DATA_DIR;
 const auth = (region) => path.join(home, 'auth', 'prod', region, 'mcode-public', 'auth-state.json');
 if (args[0] === 'login') {
   if (existsSync(path.join(home, '.fail-login'))) process.exit(0);
+  const mutate = path.join(home, '.mutate-config');
+  if (existsSync(mutate)) {
+    const target = (await readFile(mutate, 'utf8')).trim();
+    const current = JSON.parse(await readFile(target, 'utf8'));
+    current.models = [{ provider: 'fixture', model_id: 'kept-model' }];
+    await writeFile(target, JSON.stringify(current));
+  }
   const region = args.at(-1) === 'global' ? 'en' : 'cn';
   await mkdir(path.dirname(auth(region)), { recursive: true });
   await writeFile(auth(region), JSON.stringify({ status: 'authenticated' }));
@@ -114,7 +121,13 @@ test('MiniMax sign-in, sign-out, API key mode, and unconfirmed failures stay iso
 
   // A confirmed switch that cannot update the active configuration is reported as
   // a failure instead of a success, and the previous active region is preserved.
+  await writeFile(path.join(home, '.mutate-config'), `${instance.configFile}\n`);
   await ctrl.login('minimax-code@auth', 'cn', { lang: 'en' });
+  const afterConcurrentSave = JSON.parse(await readFile(instance.configFile, 'utf8'));
+  assert.deepEqual(afterConcurrentSave.models, [{ provider: 'fixture', model_id: 'kept-model' }]);
+  assert.equal(afterConcurrentSave.minimax.region, 'cn');
+  await rm(path.join(home, '.mutate-config'), { force: true });
+
   if (process.platform === 'linux') {
     await rm(path.join(home, 'config.yaml'), { force: true });
     await symlink('/proc/self/cmdline', path.join(home, 'config.yaml'));
