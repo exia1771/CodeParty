@@ -50,12 +50,14 @@ import {
   markRestartRequired,
   normalizeProxyInput,
   parseTargetName,
+  processStartedAtIso,
   readConsoleConfig,
   readEnvFile,
   readExitRecord,
   readInstanceLogs,
   readJsonSafe,
   readRestartRequired,
+  restartRequiredFor,
   readScopedEnvValue,
   readUnitMetadata,
   recordExit,
@@ -895,9 +897,8 @@ export async function inspectTargetStatus(shared, instance, { supervisor = null,
 
   const summary = summarizeStatusFromLogs(logsText, exitRecord, active, legacy);
   const restart = await readRestartRequired(instance);
-  const startedAtMs = since ? Date.parse(since) : null;
-  const restartRequired = active === 'active' && Boolean(restart)
-    && (startedAtMs === null || restart.at > startedAtMs + 1000);
+  if (!since && pid) since = await processStartedAtIso(pid);
+  const restartRequired = restartRequiredFor(restart, since, active);
 
   return {
     target: instance.target,

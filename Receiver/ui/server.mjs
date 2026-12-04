@@ -9,7 +9,7 @@
 // Secrets reach service.sh on stdin and are never logged, stored here or sent back.
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { access, readFile, stat } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,8 +32,10 @@ import {
   inspectOptionalCapabilities,
   integrationByName,
   markRestartRequired,
+  processStartedAtIso,
   readEnvFile,
   readRestartRequired,
+  restartRequiredFor,
   resolveSharedPaths,
   targetInstance,
   writeEnvFile,
@@ -816,8 +818,9 @@ async function managerStatus(target, manager, env, serviceRunner = runService) {
   const parsedPid = Number.parseInt(props.MainPID ?? '', 10);
   const mainPid = Number.isSafeInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
   const sinceMs = Date.parse(props.ActiveEnterTimestamp ?? '');
+  const procSince = await processStartedAtIso(mainPid);
   return { active: props.ActiveState, sub: props.SubState, exitStatus: props.ExecMainStatus, mainPid,
-    since: Number.isFinite(sinceMs) ? new Date(sinceMs).toISOString() : null,
+    since: procSince ?? (Number.isFinite(sinceMs) ? new Date(sinceMs).toISOString() : null),
     unit, journalText, managedBy: 'systemd', legacyService: null };
 }
 
@@ -830,7 +833,8 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
     readFile(path.join(target.configDir, 'proxy.env'), 'utf8').catch(() => ''),
   ]);
   const { active, sub, exitStatus, autostart, mainPid, unit, journalText, managedBy, externalManaged, managementHint, legacyService } = managed;
-  const since = managed.since ?? (mainPid ? await stat(`/proc/${mainPid}`).then(info => info.mtime.toISOString()).catch(() => null) : null);
+  const procSince = await processStartedAtIso(mainPid);
+  const since = manager === 'systemd' ? (procSince ?? managed.since ?? null) : (managed.since ?? procSince ?? null);
   let config = null;
   try {
     config = JSON.parse(configText);
@@ -858,9 +862,7 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
   const envSecretNames = new Set((customEnv?.entries ?? []).filter(entry => entry.secret).map(entry => entry.name));
   const secretNames = [...new Set([...integration.secrets, ...extensionSecrets])];
   const restart = await readRestartRequired(path.join(target.configDir, 'restart-required.json'));
-  const startedAtMs = Date.parse(since ?? '');
-  const restartRequired = (active === 'active' || active === 'activating') && Boolean(restart)
-    && (!Number.isFinite(startedAtMs) || restart.at > startedAtMs + 1000);
+  const restartRequired = restartRequiredFor(restart, since, active);
   const mode = hasToken ? 'token' : credentialSaved ? 'discovery' : 'none';
   const journal = summarizeJournal(journalText);
   const status = describeStatus({ active, sub, exitStatus, journal, mode, followingNativeHome });
