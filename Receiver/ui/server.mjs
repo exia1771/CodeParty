@@ -1705,7 +1705,7 @@ export function createActions(options = {}) {
       }
       const protectedIds = skipped.map(item => item.extension_id).filter(Boolean);
       const { definitions, result } = reconcileNativeExtensions(config.extensions ?? [], loaded,
-        { ids: body.ids, removeMissing: body.remove_missing === true, complete: discovered.complete, protectedIds });
+        { ids: body.ids, removeMissing: body.remove_missing === true, complete: discovered.complete, protectedIds, origin: discovered.origin });
       let saved;
       try { saved = await saveExtensions(configFile, definitions, body.expectedVersion); }
       catch (error) {

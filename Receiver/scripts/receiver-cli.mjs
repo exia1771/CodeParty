@@ -746,7 +746,7 @@ async function handleTargetCommand(ctrl, rawTarget, action, args, parsed, lang) 
         }
         const protectedIds = skipped.map(item => item.extension_id).filter(Boolean);
         const { definitions, result } = reconcileNativeExtensions(config.extensions ?? [], loaded, { ids,
-          removeMissing: input?.remove_missing === true, complete: discovered.complete, protectedIds });
+          removeMissing: input?.remove_missing === true, complete: discovered.complete, protectedIds, origin: discovered.origin });
         const expectedVersion = input?.expectedVersion ?? extensionConfigVersion(config.extensions ?? []);
         const saved = await saveExtensions(instance.configFile, definitions, expectedVersion);
         process.stdout.write(`${JSON.stringify({ ok: true, target, ...result, skipped, pending: true,

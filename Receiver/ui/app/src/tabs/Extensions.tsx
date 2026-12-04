@@ -137,6 +137,7 @@ function NativeImport({ target, version, onImported }: { target: Target; version
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [removeMissing, setRemoveMissing] = useState(false);
 
   const discover = async () => {
     setBusy(true); setError(null); setNote(null);
@@ -158,7 +159,7 @@ function NativeImport({ target, version, onImported }: { target: Target; version
     if (!ids.length || !version) return;
     setBusy(true); setError(null);
     const result = await run(t(`${target.target} 导入本机扩展`, `Import native extensions for ${target.target}`),
-      '/api/extensions/import', { target: target.target, ids, expectedVersion: version, remove_missing: false }) as
+      '/api/extensions/import', { target: target.target, ids, expectedVersion: version, remove_missing: removeMissing }) as
       (Result & { added?: string[]; updated?: string[]; removed?: string[]; conflicts?: Array<{ reason?: string }>;
         removalBlocked?: string; pending?: boolean }) | null;
     setBusy(false);
@@ -197,6 +198,12 @@ function NativeImport({ target, version, onImported }: { target: Target; version
               {' '}<strong>{item.name}</strong>{' '}<span class="mono muted">{item.kind} · {item.id}</span>
             </label>
           ))}
+          <label class="field-hint">
+            <input type="checkbox" checked={removeMissing}
+              onChange={event => setRemoveMissing((event.currentTarget as HTMLInputElement).checked)} />
+            {' '}{t('同时移除源中已不存在的导入项（手工修改或来源变化的项不会删除）',
+              'Also remove imported entries no longer present in the source (hand-edited or changed-source entries are kept)')}
+          </label>
         </div>
       )}
     </div>

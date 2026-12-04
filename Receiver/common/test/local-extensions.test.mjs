@@ -255,4 +255,20 @@ test('reconciliation only removes complete, untampered native imports', () => {
   const manual = reconcileNativeExtensions([{ ...item('native-skill-a'), import_source: undefined }],
     [item('native-skill-a', { version: '6'.repeat(64) })], { ids: ['native-skill-a'] });
   assert.equal(manual.result.conflicts[0].reason, 'id_owned_by_user');
+
+  const editedKept = reconcileNativeExtensions(
+    [item('native-skill-a', { version: '7'.repeat(64), importVersion: '1'.repeat(64) })], [],
+    { ids: [], removeMissing: true, complete: true, origin: originA });
+  assert.deepEqual(editedKept.result.removed, [], 'a hand-edited import is not deleted');
+  assert.deepEqual(editedKept.result.conflicts, [{ extension_id: 'native-skill-a', reason: 'manually_edited' }]);
+
+  const otherOriginKept = reconcileNativeExtensions([item('native-skill-b', { origin: originB })], [],
+    { ids: [], removeMissing: true, complete: true, origin: originA });
+  assert.deepEqual(otherOriginKept.result.removed, [], 'another source is not deleted');
+  assert.deepEqual(otherOriginKept.result.conflicts, [{ extension_id: 'native-skill-b', reason: 'source_changed' }]);
+
+  const legacyKept = reconcileNativeExtensions([{ ...item('native-skill-c'), import_version: undefined }], [],
+    { ids: [], removeMissing: true, complete: true, origin: originA });
+  assert.deepEqual(legacyKept.result.removed, [], 'an import without a recorded digest is kept');
+  assert.equal(legacyKept.result.conflicts[0].reason, 'unmanaged_import');
 });

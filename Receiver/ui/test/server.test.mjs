@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -13,7 +13,7 @@ import {
 import { saveBrowseRoots } from '../../common/browse-roots-cli.mjs';
 import { configuredBrowseRootsState, writeEndpointProfileSnapshot } from '../../common/endpoint-profile.mjs';
 import { validateSettings } from '../../common/runtime-settings.mjs';
-import { normalizeExtensions } from '../../common/extensions.mjs';
+import { extensionConfigVersion, normalizeExtensions } from '../../common/extensions.mjs';
 import { currentLang, msg, runWithLang } from '../../common/locale.mjs';
 // The page's pure editor logic (TypeScript with erasable syntax only; node strips the types).
 import * as browseRootsUi from '../app/src/lib/browse-roots.ts';
@@ -1011,4 +1011,57 @@ test('extension discovery and import use their registered API paths', async t =>
   assert.equal(imported.status, 200);
   assert.equal(JSON.parse(imported.text).pending, true);
   assert.deepEqual(calls, [['discover', 'dsh-acp@local'], ['import', 'dsh-acp@local', ['native-x']]]);
+});
+
+
+test('extension import through the real actions discovers, imports, refreshes, and rejects stale CAS', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'hhx-ui-home-'));
+  const configDir = await mkdtemp(path.join(tmpdir(), 'hhx-ui-config-'));
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'hhx-ui-data-'));
+  t.after(() => Promise.all([home, configDir, dataDir].map(dir => rm(dir, { recursive: true, force: true }))));
+  await mkdir(path.join(home, 'skills', 'demo'), { recursive: true });
+  await writeFile(path.join(home, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
+  const configFile = path.join(configDir, 'config.json');
+  await writeFile(configFile, JSON.stringify({ harness: { kind: 'claude-code' }, native_follow: { home }, extensions: [] }, null, 2) + '\n');
+  const target = 'claude-code@local';
+  const describe = [
+    'hub\thttp://127.0.0.1:5617', 'systemd\tno',
+    'integration\tclaude-code\tClaude Code\tCLAUDE_TOKEN',
+    `target\t${target}\t${target}\t${configDir}\t${dataDir}\t/tmp/claude.service`, '',
+  ].join('\n');
+  const actions = createActions({ env: { ...process.env }, run: async args => ({ ok: true, output: args[0] === 'describe' ? describe : '' }) });
+  const probe = await listen();
+  const port = probe.port;
+  probe.server.close();
+  const { server } = createServer({ port, token: 'test-token', state: async () => ({}), actions });
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+
+  const discovered = await request(port, `/api/extensions/discover?target=${encodeURIComponent(target)}`, { token: 'test-token' });
+  assert.equal(discovered.status, 200);
+  const discovery = JSON.parse(discovered.text);
+  const skill = discovery.definitions.find(item => item.kind === 'skill');
+  assert.ok(skill, 'the followed Skill is discovered');
+
+  const emptyVersion = extensionConfigVersion([]);
+  const imported = await request(port, '/api/extensions/import', { method: 'POST', token: 'test-token',
+    type: 'application/json', body: JSON.stringify({ target, ids: [skill.extension_id], expectedVersion: emptyVersion }) });
+  assert.equal(imported.status, 200);
+  assert.equal(JSON.parse(imported.text).pending, true);
+  const saved = JSON.parse(await readFile(configFile, 'utf8'));
+  assert.equal(saved.extensions[0].import_source, 'native');
+  assert.equal(saved.extensions[0].import_origin.length, 16);
+
+  await writeFile(path.join(home, 'skills', 'demo', 'SKILL.md'), '# Demo changed\n');
+  const stale = await request(port, '/api/extensions/import', { method: 'POST', token: 'test-token',
+    type: 'application/json', body: JSON.stringify({ target, ids: [skill.extension_id], expectedVersion: emptyVersion }) });
+  assert.equal(stale.status, 409);
+
+  const current = JSON.parse(await readFile(configFile, 'utf8'));
+  const refreshed = await request(port, '/api/extensions/import', { method: 'POST', token: 'test-token',
+    type: 'application/json', body: JSON.stringify({ target, ids: [skill.extension_id],
+      expectedVersion: extensionConfigVersion(current.extensions) }) });
+  assert.equal(refreshed.status, 200);
+  assert.deepEqual(JSON.parse(refreshed.text).updated, [skill.extension_id]);
 });

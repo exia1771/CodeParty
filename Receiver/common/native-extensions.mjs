@@ -269,7 +269,7 @@ const contentOf = item => {
  * imported, only after a complete scan, and never to entries skipped for credentials/format.
  */
 export function reconcileNativeExtensions(current, discovered, { ids = [], removeMissing = false,
-  complete = false, protectedIds = [] } = {}) {
+  complete = false, protectedIds = [], origin = null } = {}) {
   const wanted = new Set(ids);
   const protectedSet = new Set(protectedIds);
   const byId = new Map(current.map(item => [item.extension_id, item]));
@@ -303,6 +303,20 @@ export function reconcileNativeExtensions(current, discovered, { ids = [], remov
     } else {
       for (const entry of current) {
         if (entry.import_source !== 'native' || found.has(entry.extension_id) || protectedSet.has(entry.extension_id)) continue;
+        // A different source, a hand-edited copy, or an old import without a recorded digest
+        // is not evidence of deletion; keep it and report why.
+        if (origin && entry.import_origin && entry.import_origin !== origin) {
+          result.conflicts.push({ extension_id: entry.extension_id, reason: 'source_changed' });
+          continue;
+        }
+        if (!entry.import_version) {
+          result.conflicts.push({ extension_id: entry.extension_id, reason: 'unmanaged_import' });
+          continue;
+        }
+        if (entry.definition_version && entry.definition_version !== entry.import_version) {
+          result.conflicts.push({ extension_id: entry.extension_id, reason: 'manually_edited' });
+          continue;
+        }
         const index = next.findIndex(item => item.extension_id === entry.extension_id);
         if (index >= 0) { next.splice(index, 1); result.removed.push(entry.extension_id); }
       }

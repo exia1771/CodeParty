@@ -45,7 +45,7 @@ await runWithLang(parsed.lang, async () => {
       }
       const protectedIds = skipped.map(item => item.extension_id).filter(Boolean);
       const { definitions, result } = reconcileNativeExtensions(config.extensions ?? [], loaded,
-        { ids, removeMissing, complete: discovered.complete, protectedIds });
+        { ids, removeMissing, complete: discovered.complete, protectedIds, origin: discovered.origin });
       const saved = await saveExtensions(file, definitions, expectedVersion);
       process.stdout.write(JSON.stringify({ ...result, skipped,
         definitions: saved.map(item => item.extension_id) }) + '\n');
