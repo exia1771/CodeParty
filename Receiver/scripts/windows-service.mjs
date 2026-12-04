@@ -21,7 +21,7 @@ import {
   candidates, changeConfig, credentialFile, credentialName, defaultHubUrl, environmentValue, exists, failure, hubUrl,
   initializeConfig, instanceEnvironment, integrationsOf, prepareCodexHome, readEnvironment, readJson,
   receiverEnvironment, receiverRoot, repo, resolveExecutable, scopedValue, secretNames, targetInstance, tokenName,
-  stateDirectory, writeEnvironment,
+  stateDirectory, writeEnvironment, writeJson,
 } from './windows-service-config.mjs';
 import { recentLogs, registerService, removeService, restart, serviceName, setAutostart, start, status, stop, supervise } from './windows-service-process.mjs';
 import { consoleCommand, consolePort, consoleRunKey, consoleRunPath, consoleUpdateNeeded, parseConsoleCommand } from './windows-console.mjs';
@@ -442,8 +442,14 @@ async function loginAction(instance, config, action, method) {
       if (!after.oauthRegions.includes(wanted)) {
         throw failure('AUTH_REQUIRED', msg('MiniMax 登录命令已返回，但隔离 home 中未检测到对应区域的新授权；未确认登录，请重试。', 'The MiniMax sign-in command returned but no authorization for the selected region was detected in the isolated home; sign-in is unconfirmed. Retry.'));
       }
-      // Only a confirmed account switch replaces the previous API-key mode.
-      await clearApiKeyConfigYaml(home);
+      // Only a confirmed account switch replaces the previous API-key mode and
+      // makes the selected region explicit for status and the next launch.
+      try {
+        await clearApiKeyConfigYaml(home);
+        await writeJson(instance.configFile, { ...config, minimax: { ...(config.minimax ?? {}), region: method } });
+      } catch (error) {
+        throw failure('AUTH_REQUIRED', msg(`MiniMax 授权已确认，但切换活动账号配置失败：${error.message}`, `MiniMax authorization was confirmed but switching the active account configuration failed: ${error.message}`));
+      }
     }
   } else if (section === 'codex') {
     const file = (await desktopExecutable(executable)).executable;

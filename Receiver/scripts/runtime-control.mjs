@@ -1771,6 +1771,7 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
           await markRestartRequired(instance, 'login');
           return { ok: true, output: msg('已保存 API Key；重启接收端后生效。', 'Saved API key; restart the receiver to apply.', lang) };
         }
+        const before = await readMinimaxAuthState(home, nativeEnv);
         const args = ['login', '--region', chosen === 'global' ? 'global' : 'cn'];
         if (inheritStdio) {
           await spawnInherited(executable, args, nativeEnv);
@@ -1787,10 +1788,25 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
             lang,
           ), 409);
         }
-        // Only a confirmed account switch replaces the previous API-key mode.
-        await clearApiKeyConfigYaml(home);
+        // Only a confirmed account switch replaces the previous API-key mode and
+        // makes the selected region explicit for status and the next launch.
+        try {
+          await clearApiKeyConfigYaml(home);
+          await setMinimaxRegion(instance, config, chosen);
+        } catch (error) {
+          throw runtimeFault('LOGIN_UNCONFIRMED', msg(
+            `MiniMax 授权已确认，但切换活动账号配置失败：${error.message}`,
+            `MiniMax authorization was confirmed but switching the active account configuration failed: ${error.message}`,
+            lang,
+          ), 409);
+        }
         await markRestartRequired(instance, 'login');
-        return { ok: true, output: msg('登录完成；重启接收端后生效。', 'Sign-in completed; restart the receiver to apply.', lang) };
+        const fresh = !before.oauthRegions.includes(wanted);
+        return { ok: true, output: msg(
+          fresh ? '登录完成；重启接收端后生效。' : '该区域已有授权，未检测到新的登录；已设为当前账号，重启接收端后生效。',
+          fresh ? 'Sign-in completed; restart the receiver to apply.' : 'This region was already authorized; no new sign-in was observed. It is now the active account; restart the receiver to apply.',
+          lang,
+        ) };
       }
 
       throw runtimeFault('UNSUPPORTED', `${instance.integration.name} does not support login.`);
@@ -1813,6 +1829,11 @@ export function createRuntimeController({ shared, env = process.env, supervisor 
   };
 
   return ctrl;
+}
+
+async function setMinimaxRegion(instance, config, region) {
+  const next = { ...config, minimax: { ...(config.minimax ?? {}), region } };
+  await writePrivateFileAtomic(instance.configFile, `${JSON.stringify(next, null, 2)}\n`, 0o600);
 }
 
 async function followShowSafe(instance, config) {

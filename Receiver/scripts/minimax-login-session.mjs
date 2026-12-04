@@ -6,7 +6,7 @@
 // was written, so the supervisor verifies the isolated home before it exits 0 and
 // keeps the previous API-key mode when an account switch is not confirmed.
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { msg, normalizeLang } from '../common/locale.mjs';
 import { nativeCommand } from '../common/native-command.mjs';
@@ -30,6 +30,7 @@ const section = config?.minimax ?? {};
 if (!section.home || !section.executable) fail('MiniMax 配置缺少 home 或 executable。', 'MiniMax configuration is missing home or executable.', 2);
 
 const { readMinimaxAuthState, clearApiKeyConfigYaml } = await import('../minimax-code/src/native/sign-in.mjs');
+const before = await readMinimaxAuthState(section.home, process.env).catch(() => ({ oauthRegions: [] }));
 const command = nativeCommand(section.executable, ['login', '--region', method]);
 const batch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(command.file);
 const child = spawn(command.file, command.args, {
@@ -52,11 +53,26 @@ child.on('close', async code => {
     fail('MiniMax 登录命令已返回，但隔离 home 中未检测到对应区域的新授权；未确认登录，请重试。',
       'The MiniMax sign-in command returned but no authorization for the selected region was detected in the isolated home; sign-in is unconfirmed. Retry.');
   }
-  // Only a confirmed account switch replaces the previous API-key mode.
-  await clearApiKeyConfigYaml(section.home).catch(() => {});
+  // Only a confirmed account switch replaces the previous API-key mode and the
+  // active region. A failed switch must not look like a successful sign-in.
   const restartFile = path.join(path.dirname(configFile), 'restart-required.json');
-  await mkdir(path.dirname(restartFile), { recursive: true, mode: 0o700 }).catch(() => {});
-  await writeFile(restartFile, `${JSON.stringify({ at: Date.now(), reason: 'login' })}\n`, { mode: 0o600 }).catch(() => {});
-  await chmod(restartFile, 0o600).catch(() => {});
+  try {
+    await clearApiKeyConfigYaml(section.home);
+    const next = { ...config, minimax: { ...section, region: method } };
+    const temporary = `${configFile}.${process.pid}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+    await chmod(temporary, 0o600).catch(() => {});
+    await rename(temporary, configFile);
+    await mkdir(path.dirname(restartFile), { recursive: true, mode: 0o700 });
+    await writeFile(restartFile, `${JSON.stringify({ at: Date.now(), reason: 'login' })}\n`, { mode: 0o600 });
+    await chmod(restartFile, 0o600).catch(() => {});
+  } catch (error) {
+    fail(`登录已确认，但切换活动账号配置失败：${error.message}`, `Sign-in was confirmed but switching the active account configuration failed: ${error.message}`, 4);
+  }
+  if (!before.oauthRegions?.includes(wanted)) {
+    // New authorization for the selected region.
+  } else {
+    process.stdout.write(`${msg('该区域已有授权，未检测到新的登录；已设为当前账号。', 'This region was already authorized; no new sign-in was observed. It is now the active account.', normalizeLang(process.env.HARNESSHUB_LANG))}\n`);
+  }
   process.exit(0);
 });

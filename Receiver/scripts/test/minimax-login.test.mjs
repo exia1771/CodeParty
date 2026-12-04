@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRuntimeController, spawnLoginProcess } from '../runtime-control.mjs';
@@ -59,13 +59,26 @@ test('MiniMax sign-in, sign-out, API key mode, and unconfirmed failures stay iso
 
   assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_out');
 
-  await ctrl.login('minimax-code@auth', 'global', { lang: 'en' });
+  // ① Existing authorization is not reported as a fresh sign-in.
+  await ctrl.login('minimax-code@auth', 'cn', { lang: 'en' });
   assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_in');
+  assert.match((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, /CN/);
+  const repeated = await ctrl.login('minimax-code@auth', 'cn', { lang: 'en' });
+  assert.match(repeated.output, /already authorized/i);
+
+  // ② CN -> Global with both region files present: the explicit selection wins.
+  await ctrl.login('minimax-code@auth', 'global', { lang: 'en' });
   assert.match((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, /Global/);
+  assert.equal(JSON.parse(await readFile(instance.configFile, 'utf8')).minimax.region, 'global');
   assert.ok((await readFile(instance.restartFile, 'utf8')).includes('login'));
 
   await ctrl.logout('minimax-code@auth', { lang: 'en' });
   assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_out');
+
+  // A confirmed CN switch becomes the explicit region even if Global files remain.
+  await ctrl.login('minimax-code@auth', 'cn', { lang: 'en' });
+  assert.match((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, /CN/);
+  assert.equal(JSON.parse(await readFile(instance.configFile, 'utf8')).minimax.region, 'cn');
 
   // The management page follows this child and reports success only when the
   // supervisor has verified a new authorization.
@@ -99,6 +112,20 @@ test('MiniMax sign-in, sign-out, API key mode, and unconfirmed failures stay iso
   const cleared = await readFile(path.join(home, 'config.yaml'), 'utf8').catch(() => '');
   assert.ok(!cleared.includes('minimax_api'));
 
+  // A confirmed switch that cannot update the active configuration is reported as
+  // a failure instead of a success, and the previous active region is preserved.
+  await ctrl.login('minimax-code@auth', 'cn', { lang: 'en' });
+  if (process.platform === 'linux') {
+    await rm(path.join(home, 'config.yaml'), { force: true });
+    await symlink('/proc/self/cmdline', path.join(home, 'config.yaml'));
+    const failedSwitch = await spawnLoginProcess(shared, instance, JSON.parse(await readFile(instance.configFile, 'utf8')), 'global', process.env);
+    assert.equal(await new Promise(resolve => failedSwitch.once('close', resolve)), 4);
+    assert.match((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).label, /CN/);
+    await rm(path.join(home, 'config.yaml'), { force: true });
+  }
+
+  await ctrl.logout('minimax-code@auth', { lang: 'en' });
+  assert.equal((await ctrl.loginStatus('minimax-code@auth', { lang: 'en' })).state, 'signed_out');
   await writeFile(path.join(home, '.fail-login'), '');
   await assert.rejects(
     () => ctrl.login('minimax-code@auth', 'cn', { lang: 'en' }),
