@@ -116,7 +116,9 @@ public sealed class HubIcon : Control
             // Decision API 群聊调度规则入口（2026-11-26）
             ["Decision"] = "M 12 3 L 19 10 L 12 17 L 5 10 Z M 12 17 V 21 M 8 21 H 16",
             // 工作区/状态异常统一警告三角图标
-            ["Warning"] = "M 12 3 L 21 19 H 3 Z M 12 9.5 V 13.5 M 12 16.5 H 12.1"
+            ["Warning"] = "M 12 3 L 21 19 H 3 Z M 12 9.5 V 13.5 M 12 16.5 H 12.1",
+            // 独立待发引用预览条图标
+            ["Quote"] = "M 4.5 13.5 V 9.5 C 4.5 7.5 6 6 8.5 5.5 M 4.5 13.5 H 9.5 V 18 H 4.5 Z M 14.5 13.5 V 9.5 C 14.5 7.5 16 6 18.5 5.5 M 14.5 13.5 H 19.5 V 18 H 14.5 Z"
         };
         return paths.ToDictionary(pair => pair.Key, pair =>
         {

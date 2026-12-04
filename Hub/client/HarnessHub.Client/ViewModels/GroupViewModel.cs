@@ -104,7 +104,7 @@ public sealed partial class GroupViewModel : ObservableObject
             Draft = string.IsNullOrEmpty(Draft) ? text : Draft + (Draft.EndsWith('\n') ? string.Empty : "\n") + text;
             ComposerFocusRequested?.Invoke();
         });
-        sendCommand = new LocalCommand(() => Send(), () => CanSend && Composer.IsSendable && (!string.IsNullOrWhiteSpace(Draft) || Composer.HasReady));
+        sendCommand = new LocalCommand(() => Send(), () => CanSend && Composer.IsSendable && (!string.IsNullOrWhiteSpace(Draft) || Composer.HasReady || HasPendingQuotes));
         SendCommand = sendCommand;
         Composer.PropertyChanged += (_, changed) =>
         {
@@ -224,6 +224,10 @@ public sealed partial class GroupViewModel : ObservableObject
         {
             if (parameter is ExtensionReferenceViewModel reference) RemoveExtensionReference(reference);
         });
+        RemoveQuoteCommand = new RelayCommand(parameter =>
+        {
+            if (parameter is ComposerQuoteViewModel quote) RemoveQuote(quote);
+        });
         DismissBranchNoticeCommand = new RelayCommand(() => BranchNotice = null);
         RetryDetachedAttachmentSendsCommand = new RelayCommand(() => _ = RetryDetachedAttachmentSendsAsync(),
             () => CanSend && HasDetachedAttachmentSends && !retryingDetachedAttachmentSends);
@@ -233,6 +237,11 @@ public sealed partial class GroupViewModel : ObservableObject
             RefreshBranchReferenceWarning();
         };
         ExtensionReferences.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasExtensionReferences));
+        PendingQuotes.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasPendingQuotes));
+            sendCommand?.RaiseCanExecuteChanged();
+        };
         CopyCommand = new RelayCommand(parameter =>
         {
             if (parameter is MessageItemViewModel message)
@@ -1437,6 +1446,15 @@ public sealed partial class GroupViewModel : ObservableObject
         }
     }
 
+    /// <summary>Independent quote cards queued above the composer; formatted into Markdown only when sent.</summary>
+    public ObservableCollection<ComposerQuoteViewModel> PendingQuotes { get; } = [];
+
+    public bool HasPendingQuotes => PendingQuotes.Count > 0;
+
+    public ICommand RemoveQuoteCommand { get; }
+
+    public void RemoveQuote(ComposerQuoteViewModel quote) => PendingQuotes.Remove(quote);
+
     private void InsertQuote(MessageItemViewModel message)
     {
         var quote = FormatQuote(message);
@@ -1445,10 +1463,32 @@ public sealed partial class GroupViewModel : ObservableObject
             return;
         }
 
-        Draft = string.IsNullOrWhiteSpace(Draft)
-            ? quote
-            : Draft.TrimEnd('\r', '\n') + "\n\n" + quote;
+        PendingQuotes.Add(new ComposerQuoteViewModel(message.MessageId, message.AuthorName, message.Body, quote));
         ComposerQuoteInserted?.Invoke();
+    }
+
+    internal static string ComposeQuotedBody(IReadOnlyList<ComposerQuoteViewModel> quotes, string userDraft)
+    {
+        if (quotes.Count == 0)
+        {
+            return userDraft;
+        }
+
+        var quotedBlock = string.Join("\n\n", quotes.Select(item => item.FormattedMarkdown.TrimEnd('\n')));
+        return string.IsNullOrEmpty(userDraft)
+            ? quotedBlock
+            : quotedBlock + "\n\n" + userDraft;
+    }
+
+    private void RestorePendingQuotes(IReadOnlyList<ComposerQuoteViewModel> quotes)
+    {
+        if (quotes.Count == 0) return;
+        var insertAt = 0;
+        foreach (var quote in quotes)
+        {
+            if (PendingQuotes.Any(existing => existing.QuoteId == quote.QuoteId)) continue;
+            PendingQuotes.Insert(insertAt++, quote);
+        }
     }
 
     internal static string FormatQuote(MessageItemViewModel message)
@@ -1916,8 +1956,10 @@ public sealed partial class GroupViewModel : ObservableObject
         if (message.IsRecoveredToComposer) return;
         message.IsRecoveredToComposer = true;
         Items.Remove(message);
-        if (!string.IsNullOrWhiteSpace(message.Body))
-            Draft = string.IsNullOrWhiteSpace(Draft) ? message.Body : message.Body + Environment.NewLine + Draft;
+        var bodyToRestore = message.ComposerQuotes.Count > 0 ? message.ComposerDraftBody : message.Body;
+        if (!string.IsNullOrWhiteSpace(bodyToRestore))
+            Draft = string.IsNullOrWhiteSpace(Draft) ? bodyToRestore : bodyToRestore + Environment.NewLine + Draft;
+        RestorePendingQuotes(message.ComposerQuotes);
         foreach (var reference in message.ContextBranchReferences)
             if (BranchReferences.All(item => item.BranchId != reference.BranchId) && Branches?.ViewedBranchId != reference.BranchId
                 && !deletedBranchReferences.Contains(reference.BranchId)
@@ -2195,7 +2237,8 @@ public sealed partial class GroupViewModel : ObservableObject
     /// <summary>Pictures and files waiting in this conversation's composer; sent with the next message.</summary>
     public ComposerAttachmentsViewModel Composer { get; }
 
-    private sealed record PendingThreadReply(MessageItemViewModel Target, string Text,
+    private sealed record PendingThreadReply(MessageItemViewModel Target, string Text, string UserDraft,
+        IReadOnlyList<ComposerQuoteViewModel> Quotes,
         IReadOnlyList<OutgoingAttachment> Outgoing, IReadOnlyList<MessageAttachmentViewModel> Shown,
         IReadOnlyList<Branches.BranchReferenceViewModel> References,
         IReadOnlyList<ExtensionReferenceViewModel> Extensions, ComposerMessageSent? OnSent);
@@ -2221,7 +2264,8 @@ public sealed partial class GroupViewModel : ObservableObject
         if (ReferenceEquals(ReplyTarget, target) && ThreadFor(target) is { CanSendNow: true } open)
         {
             open.ReplyTarget = ReferenceEquals(target, open.Root) ? null : target;
-            open.Send(pending.Text, pending.Outgoing, pending.Shown, pending.References, pending.OnSent, pending.Extensions);
+            open.Send(pending.Text, pending.Outgoing, pending.Shown, pending.References, pending.OnSent, pending.Extensions,
+                pending.UserDraft, pending.Quotes);
             ReplyTarget = null;
             Composer.Notice = null;
             return;
@@ -2238,8 +2282,10 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private void RestorePendingThreadReply(PendingThreadReply pending, string? notice)
     {
-        if (!string.IsNullOrWhiteSpace(pending.Text))
-            Draft = string.IsNullOrWhiteSpace(Draft) ? pending.Text : pending.Text + Environment.NewLine + Draft;
+        var bodyToRestore = pending.Quotes.Count > 0 ? pending.UserDraft : pending.Text;
+        if (!string.IsNullOrWhiteSpace(bodyToRestore))
+            Draft = string.IsNullOrWhiteSpace(Draft) ? bodyToRestore : bodyToRestore + Environment.NewLine + Draft;
+        RestorePendingQuotes(pending.Quotes);
         foreach (var reference in pending.References)
             if (BranchReferences.All(item => item.BranchId != reference.BranchId) && Branches?.ViewedBranchId != reference.BranchId
                 && !deletedBranchReferences.Contains(reference.BranchId)
@@ -2255,7 +2301,7 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private void Send(ComposerMessageSent? onSent = null)
     {
-        if (!CanSend || (string.IsNullOrWhiteSpace(Draft) && !Composer.HasReady)) return;
+        if (!CanSend || (string.IsNullOrWhiteSpace(Draft) && !Composer.HasReady && !HasPendingQuotes)) return;
         if (!Composer.IsSendable)
         {
             Composer.ExplainBlockedSend();
@@ -2274,7 +2320,9 @@ public sealed partial class GroupViewModel : ObservableObject
             return;
         }
 
-        var text = Draft.Trim();
+        var userDraft = Draft.Trim();
+        var quotes = PendingQuotes.ToArray();
+        var text = ComposeQuotedBody(quotes, userDraft);
         // Answering into a thread: the open thread's own pipeline sends it as a reply (with the reply it answers,
         // if any), and it appears as an indented bubble under the root.
         if (ReplyTarget is { } target && ThreadFor(target) is { } open)
@@ -2282,9 +2330,11 @@ public sealed partial class GroupViewModel : ObservableObject
             open.ReplyTarget = ReferenceEquals(target, open.Root) ? null : target;
             if (open.CanSendNow && Composer.Take() is var forThread)
             {
-                open.Send(text, forThread?.Outgoing ?? [], forThread?.Shown ?? [], BranchReferences.ToArray(), onSent, ExtensionReferences.ToArray());
+                open.Send(text, forThread?.Outgoing ?? [], forThread?.Shown ?? [], BranchReferences.ToArray(), onSent, ExtensionReferences.ToArray(),
+                    userDraft, quotes);
                 BranchReferences.Clear();
                 ExtensionReferences.Clear();
+                PendingQuotes.Clear();
                 Draft = string.Empty;
                 ReplyTarget = null;
             }
@@ -2298,10 +2348,11 @@ public sealed partial class GroupViewModel : ObservableObject
         {
             if (pendingThreadReply is null && Composer.Take() is var queued)
             {
-                pendingThreadReply = new PendingThreadReply(pendingTarget, text,
+                pendingThreadReply = new PendingThreadReply(pendingTarget, text, userDraft, quotes,
                     queued?.Outgoing ?? [], queued?.Shown ?? [], BranchReferences.ToArray(), ExtensionReferences.ToArray(), onSent);
                 BranchReferences.Clear();
                 ExtensionReferences.Clear();
+                PendingQuotes.Clear();
                 Draft = string.Empty;
                 Composer.Notice = Loc.T("Shell.0068");
                 if (!ReferenceEquals(openingThreadTarget, pendingTarget)) _ = OpenReplyThreadAsync(opener, pendingTarget);
@@ -2318,11 +2369,14 @@ public sealed partial class GroupViewModel : ObservableObject
             Outgoing = taken?.Outgoing ?? [],
             ContextBranchReferences = BranchReferences.ToArray(),
             ExtensionReferences = ExtensionReferences.ToArray(),
+            ComposerDraftBody = userDraft,
+            ComposerQuotes = quotes,
             // branch-sessions.md §4.1: the branch on screen is the target; captured once so a retry targets the same one.
             ExpectedBranchId = Branches is { IsSupported: true } shown ? shown.ViewedBranchId : null
         };
         BranchReferences.Clear();
         ExtensionReferences.Clear();
+        PendingQuotes.Clear();
         BranchNotice = null;
         message.RetryCommand = new RelayCommand(parameter =>
         {

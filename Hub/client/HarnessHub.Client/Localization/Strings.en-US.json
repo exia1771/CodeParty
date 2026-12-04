@@ -4443,5 +4443,9 @@
   "Member.MenuDeleteFriendGlobal": "Delete Friend (Global)",
   "Work.WorkspaceLoadingTree": "Loading folder contents…",
   "Work.WorkspaceErrorRetryHint": "Click icon to retry",
-  "Work.WorkspaceStatusIconName": "Workspace status: {0}"
+  "Work.WorkspaceStatusIconName": "Workspace status: {0}",
+  "Chat.ComposerQuoteListName": "Pending quotes",
+  "Chat.ComposerQuoteRemoveTip": "Remove quote",
+  "Chat.ComposerQuoteRemoveName": "Remove quote from {0}",
+  "Chat.ComposerQuoteAccessible": "Quote {0}: {1}"
 }

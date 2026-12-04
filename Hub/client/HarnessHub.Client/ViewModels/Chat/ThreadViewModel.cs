@@ -348,7 +348,8 @@ public sealed class ThreadViewModel : ObservableObject
     /// <summary>Sends a reply with the main composer's text and its pictures / files.</summary>
     internal void Send(string text, IReadOnlyList<OutgoingAttachment> outgoing, IReadOnlyList<MessageAttachmentViewModel> shown,
         IReadOnlyList<Branches.BranchReferenceViewModel>? references = null, ComposerMessageSent? onSent = null,
-        IReadOnlyList<ExtensionReferenceViewModel>? extensionReferences = null)
+        IReadOnlyList<ExtensionReferenceViewModel>? extensionReferences = null,
+        string? composerDraftBody = null, IReadOnlyList<ComposerQuoteViewModel>? composerQuotes = null)
     {
         if (!canSend() || (string.IsNullOrWhiteSpace(text) && outgoing.Count == 0)) return;
         var reply = new MessageItemViewModel(null, text, DateTimeOffset.Now, SendState.Pending)
@@ -361,7 +362,9 @@ public sealed class ThreadViewModel : ObservableObject
             Attachments = shown,
             Outgoing = outgoing,
             ContextBranchReferences = references ?? [],
-            ExtensionReferences = extensionReferences ?? []
+            ExtensionReferences = extensionReferences ?? [],
+            ComposerDraftBody = composerDraftBody,
+            ComposerQuotes = composerQuotes ?? []
         };
         reply.RetryCommand = new RelayCommand(parameter =>
         {

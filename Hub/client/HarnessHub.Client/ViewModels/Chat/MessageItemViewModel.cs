@@ -245,6 +245,12 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     /// </summary>
     public IReadOnlyList<OutgoingAttachment> Outgoing { get; set; } = [];
 
+    /// <summary>Local-only draft text typed by the user (without formatted quote prefixes), kept for failure/conflict recovery.</summary>
+    internal string? ComposerDraftBody { get; init; }
+
+    /// <summary>Local-only pending quote cards attached when sending, kept for failure/conflict recovery; never sent on the wire.</summary>
+    internal IReadOnlyList<ComposerQuoteViewModel> ComposerQuotes { get; init; } = [];
+
     /// <summary>The user's @branch chips sent with this message (context_branch_ids, in order); kept for retries and conflicts.</summary>
     public IReadOnlyList<Branches.BranchReferenceViewModel> ContextBranchReferences { get; init; } = [];
 

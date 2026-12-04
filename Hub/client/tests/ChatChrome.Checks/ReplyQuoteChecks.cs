@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Automation.Peers;
@@ -8,9 +9,11 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
+using HarnessHub.Client.Appearance;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
@@ -19,18 +22,18 @@ using HarnessHub.Contracts.Queries;
 
 internal static class ReplyQuoteChecks
 {
-    public static void Run()
+    public static void Run(string? screenshots = null)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var frame = new DispatcherFrame();
-        var task = RunAsync();
+        var task = RunAsync(screenshots);
         _ = task.ContinueWith(_ => Dispatcher.CurrentDispatcher.BeginInvoke(() => frame.Continue = false),
             TaskScheduler.FromCurrentSynchronizationContext());
         Dispatcher.PushFrame(frame);
         task.GetAwaiter().GetResult();
     }
 
-    private static async Task RunAsync()
+    private static async Task RunAsync(string? screenshots)
     {
         var alice = new MemberViewModel("Alice", "dev", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = Guid.NewGuid() };
         var bob = new MemberViewModel("Bob", "review", Colors.Olive, Colors.DarkOliveGreen, Presence.Idle, "", []) { AgentId = Guid.NewGuid() };
@@ -65,10 +68,11 @@ internal static class ReplyQuoteChecks
         };
         group.AppendTimeline(mineQuoted, mineQuoted.CreatedAt);
 
-        // Include an attachment-only style message (HasBody == false) to verify 引用 is omitted when Body is empty.
+        // Include an attachment-only message (HasBody == false) to verify 引用 is omitted when Body is empty.
         var emptyBody = new MessageItemViewModel(alice, "", rootTime.AddDays(31))
         {
-            MessageId = Guid.NewGuid()
+            MessageId = Guid.NewGuid(),
+            Attachments = [new MessageAttachmentViewModel("file", "report.txt", "text/plain", 128, null, null, null, null)]
         };
         group.AppendTimeline(emptyBody, emptyBody.CreatedAt);
 
@@ -121,6 +125,9 @@ internal static class ReplyQuoteChecks
         {
             var history = (ChatHistoryHost)view.FindName("MessageHistory");
             var composer = (TextBox)view.FindName("Composer");
+            var composerReply = (FrameworkElement)view.FindName("ComposerReply");
+            var composerQuotesScroller = (ScrollViewer)view.FindName("ComposerQuotesScroller");
+            var composerQuotes = (ItemsControl)view.FindName("ComposerQuotes");
             await Until(() => !history.IsPreparing && history.ActiveList?.IsLoaded == true);
             var list = history.ActiveList!;
 
@@ -223,9 +230,15 @@ internal static class ReplyQuoteChecks
             emptyMenu.IsOpen = false;
             Drain();
 
-            // 5. Verify 「引用」 flow from indented reply r1 (selected & unselected): pure quote, no reply/thread/implicit mention!
+            // 5. Verify 「引用」 flow uses independent quote preview cards (never pasting Markdown into Draft),
+            // preserves existing draft & caret, returns focus to Composer, supports multiple quotes + individual removal,
+            // and never opens a thread or sets ReplyTarget.
             group.CancelReplyCommand.Execute(null);
-            group.Draft = string.Empty;
+            group.PendingQuotes.Clear();
+            group.Draft = "先写好的草稿";
+            composer.Focus();
+            composer.CaretIndex = 3;
+            Drain();
             await ScrollToAsync(list, r1);
             r1Row = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(r1);
             r1Body = Descendants<SelectableMessage>(r1Row).Single(b => b.Name == "BodyText");
@@ -236,37 +249,81 @@ internal static class ReplyQuoteChecks
             InvokeMenuItem(quoteMenuItem);
             Drain();
 
-            var expectedQuote = "> Alice：\n> 第一行 @Bob\n> 第二行内容\n\n";
-            Assert(group.Draft == expectedQuote, $"unexpected quote draft: [{group.Draft}]");
+            var expectedQuote = "> Alice：\n> 第一行 @Bob\n> 第二行内容";
+            Assert(group.Draft == "先写好的草稿", $"引用 must keep Draft untouched, got: [{group.Draft}]");
+            Assert(composer.Text == "先写好的草稿", $"Composer.Text was unexpectedly mutated: [{composer.Text}]");
             Assert(group.ReplyTarget is null, "引用 must not set ReplyTarget");
-            Assert(composer.Text == expectedQuote, "Composer.Text did not match Draft");
-            Assert(composer.CaretIndex == expectedQuote.Length, $"expected caret at {expectedQuote.Length}, got {composer.CaretIndex}");
-            Assert(group.ResolveMentions(group.Draft).Count == 0, "quoted @Bob must not resolve as MentionId");
-            Assert(!SelfMention.Matches(group.Draft, "Bob"), "SelfMention.Matches matched inside quote");
-            Assert(!MentionText.Find(group.Draft, ["Alice", "Bob", "Charlie"], fallback: false).Any(), "MentionText.Find matched inside quote");
+            Assert(group.PendingQuotes.Count == 1, $"expected 1 pending quote, got {group.PendingQuotes.Count}");
+            Assert(group.PendingQuotes[0].AuthorName == "Alice", $"unexpected quote author: {group.PendingQuotes[0].AuthorName}");
+            Assert(group.PendingQuotes[0].PreviewText == "第一行 @Bob 第二行内容", $"unexpected one-line preview: {group.PendingQuotes[0].PreviewText}");
+            Assert(composerQuotesScroller.Visibility == Visibility.Visible, "ComposerQuotesScroller did not become visible");
+            Assert(composerReply.Visibility == Visibility.Collapsed, "ComposerReply must stay collapsed for pure quote");
+            Assert(composer.IsKeyboardFocused, "clicking 引用 must return focus to Composer");
 
-            // Check live MentionPicker ignores @ inside > lines, yet opens on @ outside > lines.
+            // Verify quote card renders its own Quote icon, label, distinct Info accent bar, and close button.
+            composerQuotes.UpdateLayout();
+            Drain();
+            var quoteIcons = Descendants<HubIcon>(composerQuotes).Where(icon => string.Equals(icon.Kind, "Quote", StringComparison.Ordinal)).ToList();
+            Assert(quoteIcons.Count == 1, $"expected 1 Quote HubIcon in ComposerQuotes, got {quoteIcons.Count}");
+            var quoteAccentBrush = Descendants<Border>(composerQuotes).FirstOrDefault(b => Math.Abs(b.Width - 3.5) < 0.1)?.Background;
+            var replyAccentBrush = Descendants<Border>(composerReply).FirstOrDefault(b => Math.Abs(b.Width - 3.5) < 0.1)?.Background;
+            Assert(quoteAccentBrush is not null && replyAccentBrush is not null && !Equals(quoteAccentBrush, replyAccentBrush),
+                "quote preview card accent brush must be distinct from reply preview bar");
+
+            // Check live MentionPicker still ignores @ inside manually typed > lines, yet opens on @ outside > lines.
             composer.Focus();
             Drain();
             composer.Text = "> @Al";
             composer.CaretIndex = composer.Text.Length;
             Drain();
             Assert(!MentionPicker.GetIsOpen(composer), "MentionPicker opened on @ inside quoted > line");
-
-            group.Draft = expectedQuote + "@Char";
+            group.Draft = "@Char";
             composer.CaretIndex = composer.Text.Length;
             await Until(() => MentionPicker.GetIsOpen(composer));
-            composer.Text = expectedQuote + "@Charlie 请跟进";
-            composer.CaretIndex = composer.Text.Length;
+            group.Draft = string.Empty;
             Drain();
 
-            // Appending a second quote keeps existing draft and adds blank separator.
-            var existingDraft = composer.Text;
+            // Queue multiple quotes (including a long multi-line message) and individually remove the middle one via UI button.
+            var longMsg = new MessageItemViewModel(bob,
+                "第一段超长引用内容用于在窄窗口下验证单行截断效果并且确保发送时保留全部原文不丢字 @Alice\n第二行详细说明包含代码 `var x = 1;` 与完整上下文\n第三行结尾确认",
+                rootTime.AddDays(32))
+            {
+                MessageId = Guid.NewGuid()
+            };
+            group.AppendTimeline(longMsg, longMsg.CreatedAt);
             group.QuoteCommand.Execute(r2);
+            group.QuoteCommand.Execute(longMsg);
             Drain();
-            Assert(group.Draft == existingDraft.TrimEnd('\r', '\n') + "\n\n> 我：\n> 我方缩进回复 #2\n\n"
-                || group.Draft.EndsWith("\n\n> 我方缩进回复 #2\n\n", StringComparison.Ordinal),
-                $"unexpected appended quote draft: [{group.Draft}]");
+            Assert(group.PendingQuotes.Count == 3, $"expected 3 pending quotes, got {group.PendingQuotes.Count}");
+            Assert(group.Draft.Length == 0, "multi-quote must keep Draft empty");
+            var removeButtons = Descendants<Button>(composerQuotes).Where(b => b.Command is not null).ToList();
+            Assert(removeButtons.Count == 3, $"expected 3 quote remove buttons, got {removeButtons.Count}");
+            InvokeButton(removeButtons[1]);
+            Drain();
+            Assert(group.PendingQuotes.Count == 2 && group.PendingQuotes[0].SourceMessageId == r1.MessageId
+                && group.PendingQuotes[1].SourceMessageId == longMsg.MessageId,
+                "removing middle quote card did not keep the first and third quotes in order");
+            Assert(composer.IsKeyboardFocused, "removing a quote card must return focus to Composer");
+
+            // Quote-only send (empty Draft, non-empty PendingQuotes) must be enabled and format full un-truncated Markdown.
+            channel.Sent.Clear();
+            group.PendingQuotes.RemoveAt(1);
+            Drain();
+            Assert(group.Draft.Length == 0 && group.PendingQuotes.Count == 1, "setup for quote-only send failed");
+            Assert(group.SendCommand.CanExecute(null), "SendCommand must be enabled for quote-only send");
+            Assert(view.ComposerSendCommand.CanExecute(null), "ComposerSendCommand must be enabled for quote-only send");
+            group.SendCommand.Execute(null);
+            Drain();
+            Assert(channel.Sent.Count == 1, $"expected 1 quote-only sent message, got {channel.Sent.Count}");
+            Assert(channel.Sent[0].Body == expectedQuote, $"unexpected quote-only sent body: [{channel.Sent[0].Body}]");
+            Assert(channel.Sent[0].ParentMessageId is null && channel.Sent[0].ReplyToMessageId is null,
+                "quote-only message must not carry ParentMessageId or ReplyToMessageId");
+            Assert(channel.Sent[0].MentionIds.Count == 0, "quoted @Bob in quote-only send must not resolve as MentionId");
+            Assert(group.PendingQuotes.Count == 0 && composerQuotesScroller.Visibility == Visibility.Collapsed,
+                "PendingQuotes did not clear after quote-only send");
+            Assert(!SelfMention.Matches(channel.Sent[0].Body, "Bob"), "SelfMention.Matches matched inside sent quote");
+            Assert(!MentionText.Find(channel.Sent[0].Body, ["Alice", "Bob", "Charlie"], fallback: false).Any(),
+                "MentionText.Find matched inside sent quote");
 
             // Also verify SelectionMenu 引用 invocation directly on indented reply r1, then fold & re-expand thread1.
             group.CancelReplyCommand.Execute(null);
@@ -281,7 +338,8 @@ internal static class ReplyQuoteChecks
             Assert(r1SelectionMenu is { IsOpen: true } && HasMenuHeader(r1SelectionMenu, "引用"), "SelectionMenu on r1 missing 引用");
             InvokeMenuItem(r1SelectionMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "引用")));
             Drain();
-            Assert(group.Draft == expectedQuote && group.ReplyTarget is null, "SelectionMenu 引用 did not produce pure quote draft");
+            Assert(group.Draft.Length == 0 && group.PendingQuotes.Count == 1 && group.ReplyTarget is null,
+                "SelectionMenu 引用 did not queue an independent quote card");
 
             group.ToggleThreadCommand.Execute(root);
             Drain();
@@ -298,26 +356,34 @@ internal static class ReplyQuoteChecks
             r1Bubble.ContextMenu!.IsOpen = false;
             Drain();
 
-            // End-to-end quote flow from BubbleMenu -> explicit @Charlie -> Send (verifying no ReplyTarget or ParentMessageId).
+            // End-to-end multi-quote + draft send from BubbleMenu -> explicit @Charlie -> Send (full body, no ReplyTarget).
             group.CancelReplyCommand.Execute(null);
+            group.PendingQuotes.Clear();
             group.Draft = string.Empty;
             channel.Sent.Clear();
             InvokePopupControlService(r1Body);
             InvokeMenuItem(r1Bubble.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "引用")));
             Drain();
-            Assert(group.ReplyTarget is null && group.Draft == expectedQuote, "BubbleMenu 引用 did not reset cleanly to pure quote draft");
-            group.Draft = expectedQuote + "@Charlie 请跟进";
+            group.QuoteCommand.Execute(longMsg);
+            Drain();
+            Assert(group.ReplyTarget is null && group.Draft.Length == 0 && group.PendingQuotes.Count == 2,
+                "BubbleMenu 引用 + second quote did not queue 2 independent quotes cleanly");
+            group.Draft = "@Charlie 请跟进";
             group.SendCommand.Execute(null);
             Drain();
             Assert(channel.Sent.Count == 1, $"expected 1 sent message, got {channel.Sent.Count}");
             var sentQuote = channel.Sent[0];
+            var expectedCombined = GroupViewModel.FormatQuote(r1).TrimEnd('\n') + "\n\n"
+                + GroupViewModel.FormatQuote(longMsg).TrimEnd('\n') + "\n\n@Charlie 请跟进";
+            Assert(sentQuote.Body == expectedCombined, $"multi-quote sent body truncated or malformed: [{sentQuote.Body}]");
             Assert(sentQuote.ParentMessageId is null && sentQuote.ReplyToMessageId is null, "引用 message must not carry ParentMessageId or ReplyToMessageId");
             Assert(sentQuote.MentionIds.Count == 1 && sentQuote.MentionIds[0] == charlie.AgentId,
                 $"expected only Charlie mention id, got [{string.Join(",", sentQuote.MentionIds)}]");
 
-            // 6. Verify true 「回复」 sets ReplyTarget & ParentMessageId, and appending a 「引用」 of another message
-            // preserves that selected ReplyTarget instead of silently replacing or clearing it.
+            // 6. Verify true 「回复」 + 「引用」 coexistence: separate bars, distinct accents, narrow & light/dark layout,
+            // and sending preserves ParentMessageId + full Markdown quotes + isolated mentions.
             channel.Sent.Clear();
+            group.PendingQuotes.Clear();
             group.Draft = string.Empty;
             group.ReplyCommand.Execute(root);
             Drain();
@@ -328,23 +394,174 @@ internal static class ReplyQuoteChecks
             InvokePopupControlService(r1Body);
             InvokeMenuItem(r1Bubble.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "引用")));
             Drain();
+            group.QuoteCommand.Execute(longMsg);
+            Drain();
             Assert(ReferenceEquals(group.ReplyTarget, root), "引用 silently altered an existing selected ReplyTarget");
-            group.Draft += "@Alice 正式回复";
+            Assert(composerReply.Visibility == Visibility.Visible && composerQuotesScroller.Visibility == Visibility.Visible,
+                "ComposerReply and ComposerQuotesScroller must coexist visibly");
+            group.Draft = "@Alice 正式回复";
+            Drain();
+
+            // Verify geometry and capture real Light, Narrow Light, and Dark screenshots when requested.
+            var appearance = new AppearanceManager(window);
+            try
+            {
+                appearance.Apply(ThemeChoice.Light, false);
+                window.Width = 900;
+                window.Height = 560;
+                VerifyReplyQuoteLayout(window, composerReply, composerQuotesScroller, "Light-900");
+                if (screenshots is not null) Capture(window, Path.Combine(screenshots, "quote-composer-light-900.png"));
+
+                window.Width = 480;
+                window.Height = 560;
+                VerifyReplyQuoteLayout(window, composerReply, composerQuotesScroller, "Light-480-Narrow");
+                if (screenshots is not null) Capture(window, Path.Combine(screenshots, "quote-composer-light-480.png"));
+
+                appearance.Apply(ThemeChoice.Dark, false);
+                window.Width = 900;
+                window.Height = 560;
+                VerifyReplyQuoteLayout(window, composerReply, composerQuotesScroller, "Dark-900");
+                if (screenshots is not null) Capture(window, Path.Combine(screenshots, "quote-composer-dark-900.png"));
+            }
+            finally
+            {
+                appearance.Apply(ThemeChoice.Light, false);
+            }
+
             group.SendCommand.Execute(null);
             Drain();
             Assert(channel.Sent.Count == 1, $"expected 1 sent reply, got {channel.Sent.Count}");
             var sentReply = channel.Sent[0];
             Assert(sentReply.ParentMessageId == root.MessageId, "true 回复 did not preserve ParentMessageId");
+            Assert(sentReply.Body.StartsWith(expectedQuote + "\n\n", StringComparison.Ordinal)
+                && sentReply.Body.EndsWith("\n\n@Alice 正式回复", StringComparison.Ordinal),
+                $"coexisting reply+quote body malformed: [{sentReply.Body}]");
             Assert(sentReply.MentionIds.Count == 1 && sentReply.MentionIds[0] == alice.AgentId, "true 回复 lost @Alice mention");
             Assert(!sentReply.MentionIds.Contains(bob.AgentId!.Value), "quoted @Bob inside reply must not become MentionId");
+            Assert(group.ReplyTarget is null && group.PendingQuotes.Count == 0, "reply+quote did not clear after send");
+
+            // 7. Verify recovery & isolation: BranchConflict, detached failed send, canceled upload, PendingThreadReply cancel,
+            // and cross-conversation isolation never lose Draft or PendingQuotes and never dump raw Markdown into Draft.
+            await VerifyRecoveryAndIsolationAsync(alice, bob, r1, longMsg);
+
             // Suppress unused rootReplacement analyzer notice while documenting its instance check
             _ = rootReplacement;
-            Console.WriteLine("PASS: bubble reply/quote context menus across recycling/thread switches, pure quote formatting, caret focus, and mention isolation");
+            Console.WriteLine("PASS: independent quote preview cards, multi-quote removal, quote-only send, reply coexistence, recovery/isolation, and mention isolation");
         }
         finally
         {
             window.Close();
         }
+    }
+
+    private static async Task VerifyRecoveryAndIsolationAsync(
+        MemberViewModel alice,
+        MemberViewModel bob,
+        MessageItemViewModel q1Source,
+        MessageItemViewModel q2Source)
+    {
+        var channel = new ProgrammableChannel();
+        var group = new GroupViewModel("恢复校验群", "失败与取消恢复", [Colors.CadetBlue], [alice, bob], channel);
+        var otherGroup = new GroupViewModel("隔离对照群", "跨会话不串引用", [Colors.SteelBlue], [alice], channel);
+
+        // 7a. BranchConflict restores both original Draft (not raw Markdown) and both PendingQuotes in order.
+        channel.NextOutcome = new SendOutcome(SendState.Failed, Error: "branch conflict", BranchConflict: true);
+        group.QuoteCommand.Execute(q1Source);
+        group.QuoteCommand.Execute(q2Source);
+        group.Draft = "冲突后应保留正文";
+        Assert(otherGroup.PendingQuotes.Count == 0, "PendingQuotes leaked into another GroupViewModel");
+        group.SendCommand.Execute(null);
+        await Until(() => group.PendingQuotes.Count == 2 && group.Draft == "冲突后应保留正文");
+        Assert(!group.Draft.Contains("> Alice", StringComparison.Ordinal), "BranchConflict recovery leaked raw Markdown quote into Draft");
+        Assert(group.PendingQuotes[0].SourceMessageId == q1Source.MessageId && group.PendingQuotes[1].SourceMessageId == q2Source.MessageId,
+            "BranchConflict recovery altered PendingQuotes order");
+
+        // 7b. Canceled upload (RestoreDraft) on a quote-only send restores PendingQuotes while keeping Draft empty.
+        group.PendingQuotes.Clear();
+        group.Draft = string.Empty;
+        channel.NextOutcome = new SendOutcome(SendState.Failed, Error: "上传已取消", RestoreDraft: true);
+        group.QuoteCommand.Execute(q1Source);
+        group.SendCommand.Execute(null);
+        await Until(() => group.PendingQuotes.Count == 1 && group.Composer.Notice == "上传已取消");
+        Assert(group.Draft.Length == 0, $"quote-only RestoreDraft leaked text into Draft: [{group.Draft}]");
+
+        // 7c. Detached failed send (e.g. branch switch) restores original Draft + PendingQuotes without raw Markdown.
+        group.PendingQuotes.Clear();
+        group.Draft = string.Empty;
+        channel.NextOutcome = new SendOutcome(SendState.Failed, Error: "network failed");
+        group.QuoteCommand.Execute(q2Source);
+        group.Draft = "切分支前未发出正文";
+        group.SendCommand.Execute(null);
+        await Until(() => group.Items.OfType<MessageItemViewModel>().Any(m => m.IsFailed));
+        var failed = group.Items.OfType<MessageItemViewModel>().Last(m => m.IsFailed);
+        group.RestoreDetachedSend(failed);
+        Assert(group.Draft == "切分支前未发出正文", $"RestoreDetachedSend lost or corrupted Draft: [{group.Draft}]");
+        Assert(group.PendingQuotes.Count == 1 && group.PendingQuotes[0].SourceMessageId == q2Source.MessageId,
+            "RestoreDetachedSend failed to restore PendingQuotes");
+
+        // 7d. PendingThreadReply canceled while thread is opening restores Draft + PendingQuotes and does not send later.
+        group.PendingQuotes.Clear();
+        group.Draft = string.Empty;
+        channel.Sent.Clear();
+        channel.NextOutcome = new SendOutcome(SendState.Received, MessageId: Guid.NewGuid());
+        var root = new MessageItemViewModel(alice, "待展开根消息", DateTimeOffset.UtcNow) { MessageId = Guid.NewGuid() };
+        var openGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        group.ThreadOpener = async target =>
+        {
+            await openGate.Task;
+            var opened = new ThreadViewModel(target, group.Name, channel, group.ResolveMentions) { IsLoading = false };
+            group.Thread = opened;
+        };
+        group.ReplyCommand.Execute(root);
+        group.QuoteCommand.Execute(q1Source);
+        group.Draft = "排队中的线程回复";
+        group.SendCommand.Execute(null);
+        Assert(group.Draft.Length == 0 && group.PendingQuotes.Count == 0, "PendingThreadReply did not snapshot Draft and PendingQuotes");
+        group.CancelReplyCommand.Execute(null);
+        Assert(group.Draft == "排队中的线程回复" && group.PendingQuotes.Count == 1
+            && group.PendingQuotes[0].SourceMessageId == q1Source.MessageId,
+            "canceling PendingThreadReply did not restore Draft and PendingQuotes cleanly");
+        openGate.TrySetResult();
+        Drain();
+        Assert(channel.Sent.Count == 0, "canceled PendingThreadReply still sent after thread opened");
+    }
+
+    private static void VerifyReplyQuoteLayout(Window window, FrameworkElement replyBar, ScrollViewer quotesScroller, string label)
+    {
+        window.UpdateLayout();
+        Drain();
+        Assert(replyBar.ActualHeight > 20 && quotesScroller.ActualHeight > 20,
+            $"[{label}] reply or quote preview collapsed: reply={replyBar.ActualHeight:0.#}, quotes={quotesScroller.ActualHeight:0.#}");
+        Assert(quotesScroller.ActualHeight <= quotesScroller.MaxHeight + 1,
+            $"[{label}] quotes scroller exceeded MaxHeight: {quotesScroller.ActualHeight:0.#}");
+        var replyRect = replyBar.TransformToVisual(window).TransformBounds(new Rect(0, 0, replyBar.ActualWidth, replyBar.ActualHeight));
+        var quotesRect = quotesScroller.TransformToVisual(window).TransformBounds(new Rect(0, 0, quotesScroller.ActualWidth, quotesScroller.ActualHeight));
+        Assert(replyRect.Bottom <= quotesRect.Top + 1,
+            $"[{label}] ComposerReply overlapped ComposerQuotesScroller: replyBottom={replyRect.Bottom:0.#}, quotesTop={quotesRect.Top:0.#}");
+        Assert(quotesRect.Right <= window.ActualWidth + 1,
+            $"[{label}] ComposerQuotesScroller overflowed window width: right={quotesRect.Right:0.#}, win={window.ActualWidth:0.#}");
+    }
+
+    private static void InvokeButton(Button button)
+    {
+        var peer = new ButtonAutomationPeer(button);
+        ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+    }
+
+    private static void Capture(Window window, string path)
+    {
+        window.UpdateLayout();
+        Drain();
+        var root = (FrameworkElement)window.Content;
+        var width = Math.Max(1, (int)Math.Ceiling(root.ActualWidth));
+        var height = Math.Max(1, (int)Math.Ceiling(root.ActualHeight));
+        var rtb = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(root);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(rtb));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var stream = File.Create(path);
+        encoder.Save(stream);
     }
 
     private static void CheckMenuReplyAndQuote(ContextMenu? menu, GroupViewModel group, MessageItemViewModel expected, string step)
@@ -520,6 +737,18 @@ internal static class ReplyQuoteChecks
         {
             Sent.Add(message);
             return Task.FromResult(new SendOutcome(SendState.Received));
+        }
+    }
+
+    private sealed class ProgrammableChannel : IMessageChannel
+    {
+        public List<MessageItemViewModel> Sent { get; } = [];
+        public SendOutcome NextOutcome { get; set; } = new(SendState.Received);
+
+        public Task<SendOutcome> SendAsync(MessageItemViewModel message)
+        {
+            Sent.Add(message);
+            return Task.FromResult(NextOutcome);
         }
     }
 }

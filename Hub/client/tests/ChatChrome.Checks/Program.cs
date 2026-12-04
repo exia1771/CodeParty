@@ -50,7 +50,7 @@ internal static class Program
         {
             if (args.Contains("--reply-quote-only"))
             {
-                ReplyQuoteChecks.Run();
+                ReplyQuoteChecks.Run(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
@@ -109,7 +109,7 @@ internal static class Program
             {
                 CheckThread(output);
                 MarkdownChatChecks.Run(output);
-                ReplyQuoteChecks.Run();
+                ReplyQuoteChecks.Run(output);
                 ChatHistoryHostChecks.Run();
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;

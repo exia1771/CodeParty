@@ -651,13 +651,12 @@ public partial class ChatView : UserControl
     private void OnComposerQuoteInserted()
     {
         if (Composer is null) return;
-        Composer.CaretIndex = Composer.Text.Length;
-        Composer.ScrollToEnd();
+        ComposerQuotesScroller?.ScrollToEnd();
+        Composer.Focus();
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
+            ComposerQuotesScroller?.ScrollToEnd();
             Composer.Focus();
-            Composer.CaretIndex = Composer.Text.Length;
-            Composer.ScrollToEnd();
         });
     }
 

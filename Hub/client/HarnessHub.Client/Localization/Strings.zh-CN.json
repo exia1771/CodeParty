@@ -4443,5 +4443,9 @@
   "Member.MenuDeleteFriendGlobal": "全局删除好友",
   "Work.WorkspaceLoadingTree": "正在读取文件夹内容…",
   "Work.WorkspaceErrorRetryHint": "点击图标重试读取",
-  "Work.WorkspaceStatusIconName": "工作区状态：{0}"
+  "Work.WorkspaceStatusIconName": "工作区状态：{0}",
+  "Chat.ComposerQuoteListName": "待发送引用",
+  "Chat.ComposerQuoteRemoveTip": "移除引用",
+  "Chat.ComposerQuoteRemoveName": "移除对 {0} 的引用",
+  "Chat.ComposerQuoteAccessible": "引用 {0}：{1}"
 }

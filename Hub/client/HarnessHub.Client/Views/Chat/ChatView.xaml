@@ -2106,22 +2106,70 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <!-- 正在回复：始终是输入框内第一行（右键“回复”进入），有回复目标才占位；发出后作为缩进气泡跟在它下面 -->
-                            <Grid x:Name="ComposerReply" Grid.Row="0" Grid.ColumnSpan="2" Margin="2,2,2,4" behaviors:Motion.RevealOffsetY="6"
-                                  Visibility="{Binding SelectedGroup.ReplyPreview, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                <Border CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
-                                <Border Width="3.5" HorizontalAlignment="Left" CornerRadius="8,0,0,8" Background="{DynamicResource Brush.Hero.Accent}" />
-                                <DockPanel Margin="10,4,4,4">
-                                    <Button x:Name="CancelReplyButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26" VerticalAlignment="Center"
-                                            Click="OnComposerActionClick" LostKeyboardFocus="OnComposerActionLostFocus"
-                                            Command="{Binding SelectedGroup.CancelReplyCommand}" ToolTip="{loc:T Chat.0677}" AutomationProperties.Name="{loc:T Chat.0678}">
-                                        <controls:HubIcon Kind="Close" Width="14" Height="14" />
-                                    </Button>
-                                    <TextBlock Text="&#xE97A;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                    <TextBlock Text="{Binding SelectedGroup.ReplyPreview}" FontSize="12.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                               Foreground="{DynamicResource Brush.Text}" behaviors:LiveRegion.IsLive="True" />
-                                </DockPanel>
-                            </Grid>
+                            <!-- 正在回复与待发送引用：各自独立展示与配色，回复用绿色主题条、引用用信息蓝条与独立标签 -->
+                            <StackPanel Grid.Row="0" Grid.ColumnSpan="2">
+                                <!-- 正在回复：右键“回复”进入，有回复目标才占位；发出后作为缩进气泡跟在它下面 -->
+                                <Grid x:Name="ComposerReply" Margin="2,2,2,4" behaviors:Motion.RevealOffsetY="6"
+                                      Visibility="{Binding SelectedGroup.ReplyPreview, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <Border CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
+                                    <Border Width="3.5" HorizontalAlignment="Left" CornerRadius="8,0,0,8" Background="{DynamicResource Brush.Hero.Accent}" />
+                                    <DockPanel Margin="10,4,4,4">
+                                        <Button x:Name="CancelReplyButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26" VerticalAlignment="Center"
+                                                Click="OnComposerActionClick" LostKeyboardFocus="OnComposerActionLostFocus"
+                                                Command="{Binding SelectedGroup.CancelReplyCommand}" ToolTip="{loc:T Chat.0677}" AutomationProperties.Name="{loc:T Chat.0678}">
+                                            <controls:HubIcon Kind="Close" Width="14" Height="14" />
+                                        </Button>
+                                        <TextBlock Text="&#xE97A;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                        <TextBlock Text="{Binding SelectedGroup.ReplyPreview}" FontSize="12.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                   Foreground="{DynamicResource Brush.Text}" behaviors:LiveRegion.IsLive="True" />
+                                    </DockPanel>
+                                </Grid>
+                                <!-- 待发送引用：不把 Markdown 粘进草稿，支持多条叠放与单独关闭；发送时复用 FormatQuote 拼入完整原文 -->
+                                <ScrollViewer x:Name="ComposerQuotesScroller" MaxHeight="116" Margin="2,0,2,4"
+                                              HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                              Focusable="False"
+                                              Visibility="{Binding SelectedGroup.HasPendingQuotes, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <ItemsControl x:Name="ComposerQuotes" Focusable="False" ItemsSource="{Binding SelectedGroup.PendingQuotes}"
+                                                  KeyboardNavigation.TabNavigation="Local" AutomationProperties.Name="{loc:T Chat.ComposerQuoteListName}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,2,0,2" ToolTip="{Binding ToolTipText}" AutomationProperties.Name="{Binding AccessibleName}">
+                                                    <Border CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}"
+                                                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
+                                                    <Border Width="3.5" HorizontalAlignment="Left" CornerRadius="8,0,0,8"
+                                                            Background="{DynamicResource Brush.Hero.Info}" />
+                                                    <DockPanel Margin="10,4,4,4">
+                                                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26" VerticalAlignment="Center"
+                                                                Click="OnComposerActionClick" LostKeyboardFocus="OnComposerActionLostFocus"
+                                                                Command="{Binding DataContext.SelectedGroup.RemoveQuoteCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                CommandParameter="{Binding}"
+                                                                ToolTip="{loc:T Chat.ComposerQuoteRemoveTip}"
+                                                                AutomationProperties.Name="{Binding RemoveAccessibleName}">
+                                                            <controls:HubIcon Kind="Close" Width="13" Height="13" />
+                                                        </Button>
+                                                        <Border DockPanel.Dock="Left" CornerRadius="4" Padding="5,1.5,6,1.5" Margin="0,0,7,0" VerticalAlignment="Center"
+                                                                Background="{DynamicResource Brush.InfoSoft}">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <controls:HubIcon Kind="Quote" Width="11" Height="11" Margin="0,0,4,0" VerticalAlignment="Center"
+                                                                                  Foreground="{DynamicResource Brush.Info}" />
+                                                                <TextBlock Text="{loc:T Chat.0809}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                                           Foreground="{DynamicResource Brush.Info}" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                        <TextBlock DockPanel.Dock="Left" Text="{Binding AuthorName}" FontSize="12" FontWeight="SemiBold"
+                                                                   MaxWidth="110" Margin="0,0,6,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource Brush.Text}"
+                                                                   Visibility="{Binding HasAuthor, Converter={StaticResource VisibleWhen}}" />
+                                                        <TextBlock Text="{Binding PreviewText}" FontSize="12.5" VerticalAlignment="Center"
+                                                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource Brush.TextSubtle}" />
+                                                    </DockPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </StackPanel>
                             <!-- @分支引用（2026-11-04）：在“@”列表里选中的会话分支作为小卡片内联在输入框里，发送时作为 context_branch_ids；
                                  Delete / Backspace 或 × 移除。发送被分支冲突退回时，这里说明原因并把内容放回。 -->
                             <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="8,2,0,2">
