@@ -378,6 +378,23 @@ export async function readRestartRequired(instanceOrFile) {
     : null;
 }
 
+/** Best-effort process start time from /proc; Windows/SCM supplies its own value instead. */
+export async function processStartedAtIso(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  return stat(`/proc/${pid}`).then(info => info.mtime.toISOString()).catch(() => null);
+}
+
+/**
+ * A saved-but-not-yet-live marker is pending until the current process actually started after it.
+ * There is deliberately no grace window: an immediate save after start must still show the banner.
+ * If no start time can be established, an active marker is treated as pending rather than hidden.
+ */
+export function restartRequiredFor(restart, since, active) {
+  if ((active !== 'active' && active !== 'activating') || !restart) return false;
+  const startedAtMs = since ? Date.parse(since) : NaN;
+  return !Number.isFinite(startedAtMs) || Number(restart.at) > startedAtMs;
+}
+
 export async function ensurePrivateDir(dir, mode = 0o700) {
   await mkdir(dir, { recursive: true, mode });
   if (process.platform !== 'win32') await chmod(dir, mode).catch(() => {});
