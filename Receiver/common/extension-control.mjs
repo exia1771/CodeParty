@@ -1,5 +1,6 @@
 import { readFile, unlink } from 'node:fs/promises';
-import { extensionCatalog, extensionFault, extensionConfigVersion, loadExtensionDefinitions, extensionSecretNames } from './extensions.mjs';
+import { extensionCatalog, extensionFault, extensionConfigVersion, loadExtensionDefinitions, extensionSecretNames,
+  localExtensionMentionId } from './extensions.mjs';
 import { normalizeSharedMcp, sharedDefinitions, writeSharedMcpCache, readSharedMcpAuthStamp, sharedCacheFile } from './shared-mcp.mjs';
 import { normalizeSharedSkills } from './shared-skills.mjs';
 
@@ -23,8 +24,42 @@ export class ExtensionControl {
     this.synced = false;
     this.epoch = 0;
     this.syncing = null;
+    this.hydrated = false;
   }
   get catalog() { return extensionCatalog(this.definitions, this.exclusive); }
+  /**
+   * Local definitions are stored without a definition_version, but a Skill's version can only be
+   * derived by reading its directory. Do that once before the first catalog upload; otherwise a
+   * locally added Skill can never leave EXTENSIONS_UNCONFIRMED.
+   */
+  async hydrateLocalDefinitions() {
+    if (this.hydrated) return;
+    this.localDefinitions = await loadExtensionDefinitions(this.localDefinitions);
+    if (!this.sharedMcp.length) this.definitions = this.localDefinitions;
+    this.hydrated = true;
+    this.options.onChange?.(this.definitions);
+  }
+  /** A locally installed definition is addressable only under the new (non-shared) Hub semantics. */
+  localTarget(kind, id, { version = null, definitionVersion = null } = {}) {
+    if (!this.unifiedEnabled || this.sharedEnabled || typeof id !== 'string') return null;
+    const normalized = id.toLowerCase();
+    const item = this.localDefinitions.find(entry => entry.kind === kind
+      && localExtensionMentionId(entry.kind, entry.extension_id) === normalized);
+    if (!item) return null;
+    if (version != null && version !== 1) return { ok: false, code: 'version_mismatch', item };
+    if (!item.definition_version) return { ok: false, code: 'unconfirmed', item };
+    if (definitionVersion && item.definition_version !== definitionVersion) {
+      return { ok: false, code: 'version_mismatch', item };
+    }
+    return {
+      ok: true,
+      kind,
+      local: true,
+      item: { ...item, id: normalized, version: 1,
+        ...(kind === 'mcp' ? { mcp_id: normalized } : { skill_id: normalized }) },
+      definition: item,
+    };
+  }
   /**
    * A locally discovered definition (for example a Skill request saved to config) replaces the
    * same extension_id and becomes the next catalog revision. Shared-MCP definitions stay intact.
@@ -82,11 +117,27 @@ export class ExtensionControl {
       display_name: item.display_name,
       ...(item.description ? { description: item.description } : {}),
     }));
-    return [...mcps, ...skills];
+    // Locally installed extensions use a deterministic mention id so Hub/desktop can address
+    // them without uploading paths, commands, or definition content.
+    const locals = this.unifiedEnabled && !this.sharedEnabled
+      ? this.localDefinitions.filter(item => item.definition_version).map(item => ({
+        kind: item.kind,
+        id: localExtensionMentionId(item.kind, item.extension_id),
+        version: 1,
+        extension_id: item.extension_id,
+        definition_version: item.definition_version,
+        display_name: item.display_name,
+        ...(item.description ? { description: item.description } : {}),
+        local: true,
+      }))
+      : [];
+    return [...mcps, ...skills, ...locals];
   }
   /** Resolves one unified MCP/Skill target by stable id + optional version/definition_version; refuses disabled/stale items. */
   resolveUnifiedTarget(kind, id, { version = null, definitionVersion = null } = {}) {
     if (!this.unifiedEnabled || typeof id !== 'string') return { ok: false, code: 'unsupported' };
+    const local = this.localTarget(kind, id, { version, definitionVersion });
+    if (local) return local;
     const normalizedId = id.toLowerCase();
     if (kind === 'mcp') {
       const item = this.sharedMcp.find(entry => entry.mcp_id === normalizedId);
@@ -115,6 +166,7 @@ export class ExtensionControl {
   async sync({ hub, instanceId, renew }) {
     if (!this.sharedEnabled && this.options.stateDir) await unlink(sharedCacheFile(this.options.stateDir)).catch(() => {});
     if (!this.enabled) return;
+    await this.hydrateLocalDefinitions();
     if (this.syncing) return this.syncing;
     const epoch = this.epoch;
     const operation = (async () => {

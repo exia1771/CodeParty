@@ -169,8 +169,8 @@ function LocalCatalog({ target }: { target: Target }) {
   const current = form.rows.find(row => row.key === active) ?? null;
 
   return (
-    <Section title={t('本机 Skill 与兼容 MCP', 'Local Skills & Compatible MCPs')} icon="puzzle"
-      description={t('共享 MCP 不必在这里重复登记。凭据只填环境变量名。保存后空闲时重启，再到 Hub 的目标会话里导入。', 'Do not duplicate shared MCPs here. Enter env variable names only for credentials. Restart idle receiver after saving, then import inside Hub chats.')}
+    <Section title={t('本机 Skill 与 MCP', 'Local Skills & MCPs')} icon="puzzle"
+      description={t('这里登记的目标机扩展会作为本机目录上报。新 Hub 可在聊天里直接 @ 使用；旧 Hub 仍按目标会话导入。凭据只填环境变量名。', 'Extensions registered here are reported as this machine’s catalog. A new Hub can @ them in chat; an old Hub still imports per session. Enter env variable names only for credentials.')}
       actions={<>
         <Segmented label={t('编辑方式', 'Editor view')} value={mode} onChange={next => {
           if (next === 'json') { setJsonText(JSON.stringify(formToDefinitions(form), null, 2)); setJsonError(null); lastFromJson.current = null; }
@@ -216,7 +216,7 @@ function LocalCatalog({ target }: { target: Target }) {
           <button type="button" class="linkish" onClick={() => selectTab('access')}>{t('去保存值', 'Set values')}</button></p>
       )}
       <SaveBar dirty={draft.dirty} conflict={draft.conflict} saving={draft.saving} problems={flat}
-        onSave={save} onDiscard={reload} onReload={reload} note={t('保存后空闲时重启生效', 'Restart idle receiver after saving')} saveLabel={t('保存目录', 'Save Catalog')} />
+        onSave={save} onDiscard={reload} onReload={reload} note={t('保存后重启接收端刷新目录', 'Restart the receiver after saving to refresh the catalog')} saveLabel={t('保存目录', 'Save Catalog')} />
     </Section>
   );
 }

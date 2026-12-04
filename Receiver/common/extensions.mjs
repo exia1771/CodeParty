@@ -148,6 +148,20 @@ export function nativeExtensionName(id) {
   return `hhx_${createHash('sha256').update(id).digest('hex').slice(0, 24)}`;
 }
 
+/**
+ * Deterministic chat-mention identity for a locally installed MCP/Skill, shared with Hub:
+ * SHA-256("harnesshub:local-extension:v1:<kind>:<extension_id>"), first 16 bytes with RFC 4122
+ * version 5 / variant bits set, big-endian. No local path or definition content is derivable.
+ */
+export function localExtensionMentionId(kind, extensionId) {
+  const bytes = Buffer.from(createHash('sha256')
+    .update(`harnesshub:local-extension:v1:${kind}:${extensionId}`).digest().subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function selectExtensions(items, intent, version) {
   const normalized = normalizeExtensions(items);
   if (!plain(intent) || typeof intent.catalog_version !== 'string' || intent.catalog_version.length !== 64 || !/^[a-f0-9]{64}$/.test(intent.catalog_version)

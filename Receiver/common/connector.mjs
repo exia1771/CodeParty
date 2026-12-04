@@ -35,7 +35,7 @@ import { ExtensionControl, failedExtensionReceipt } from './extension-control.mj
 import { OnDemandExtensionManager, formatExplicitExtensionPrompt } from './on-demand-extensions.mjs';
 import { WorkspaceResourcesControl } from './workspace-resources.mjs';
 import { workspaceIntentChanges, newerWorkspaceIntent, WorkspaceIntentSubscription } from './workspace-intents.mjs';
-import { selectExtensions } from './extensions.mjs';
+import { loadExtensionDefinitions, selectExtensions } from './extensions.mjs';
 import { GitWorktreeProbe, prepareWorkspaceSession, resolveWorkspace, sameWorkspace, workspaceFields, workspaceIntent, workspaceReceipt,
   writeWorkspaceSession } from './workspace.mjs';
 import { ReceiverEndpointProfileSync } from './endpoint-profile.mjs';
@@ -5143,6 +5143,9 @@ export class Connector {
 }
 
 export async function createConnector({ config, log, hub, store, onAuthFailed, runtime, maintenanceManager }) {
+  // Resolve definition_versions (a Skill's digest needs its directory) before any native
+  // runtime builds a catalog; an unversioned local Skill would otherwise be unconfirmed.
+  config.extensions = await loadExtensionDefinitions(config.extensions ?? []);
   const instance = new Connector({ config, log, hub, store: store ?? await Store.open(config.stateDir), onAuthFailed, runtime, maintenanceManager });
   try { return await instance.start(); }
   catch (error) {
