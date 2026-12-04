@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
 import { msg } from '../common/locale.mjs';
 import { CUSTOM_ENV_DATA_FILE, CUSTOM_ENV_META_FILE, RESTART_REQUIRED_FILE, globalCustomEnvConfigFile, readEffectiveCustomEnv } from '../common/custom-env.mjs';
-import { programPathMismatch } from '../common/program-providers.mjs';
+import { programPathMismatch, programProviderForSettingsSection, resolveProgramExecutable } from '../common/program-providers.mjs';
 import { combinedSecretNames } from '../common/shared-mcp.mjs';
 
 export const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -74,6 +74,7 @@ export async function integrationsOf() {
     { name: 'codex-app-server', program: 'codex', binVar: 'CODEX_BIN' },
     { name: 'dsh-acp', program: 'dsh', binVar: 'DSH_BIN' },
     { name: 'antigravity', program: 'agy', binVar: 'ANTIGRAVITY_BIN' },
+    { name: 'minimax-code', program: 'mcode', binVar: 'MCODE_BIN' },
   ];
   return Promise.all(items.map(async item => {
     const conf = await readFile(path.join(repo, item.name, 'service.conf'), 'utf8');
@@ -295,18 +296,26 @@ export async function candidates(integration, env = process.env) {
     }));
     directories.unshift(...builds.filter(Boolean).sort((left, right) => right.modified - left.modified).map(item => item.directory));
   }
+  const official = integration.name === 'minimax-code'
+    ? await resolveProgramExecutable('minimax-code', { [integration.section]: { executable: path.join(
+      environmentValue(env, 'MCODE_INSTALL_DIR')?.trim()
+        || path.join(environmentValue(env, 'USERPROFILE') ?? os.homedir(), '.minimax-code'), 'mcode.cmd') } }).catch(() => null)
+    : null;
   const resolved = await Promise.all([...new Set(directories)].map(directory => fromProgramPath(directory, integration.program)));
   const matching = [];
-  for (const file of new Set(resolved.filter(Boolean))) {
-    if (!await programPathMismatch(integration.section, file)) matching.push(file);
+  for (const file of new Set([...(official ? [official] : []), ...resolved.filter(Boolean)])) {
+    if (!await programPathMismatch(programProviderForSettingsSection(integration.section)?.harness ?? integration.section, file)) matching.push(file);
   }
   return matching;
 }
 
 export async function resolveExecutable(integration, supplied, env = process.env) {
-  const executable = supplied ? await fromProgramPath(supplied, integration.program) : (await candidates(integration, env))[0];
+  const providerTarget = supplied
+    ? await resolveProgramExecutable(integration.name, { [integration.section]: { executable: path.resolve(supplied) } }).catch(() => null)
+    : null;
+  const executable = providerTarget ?? (supplied ? await fromProgramPath(supplied, integration.program) : (await candidates(integration, env))[0]);
   if (!executable) throw failure('CONFIG_INVALID', msg('找不到可用的 Harness 程序，请选择 .exe、npm 程序或安装目录。', 'Could not find a valid Harness executable; select an .exe, npm shim, or installation directory.'));
-  const mismatch = await programPathMismatch(integration.section, executable);
+  const mismatch = await programPathMismatch(programProviderForSettingsSection(integration.section)?.harness ?? integration.section, executable);
   if (mismatch) throw failure('CONFIG_INVALID', mismatch);
   return executable;
 }

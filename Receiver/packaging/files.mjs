@@ -45,6 +45,9 @@ export const REQUIRED_FILES = Object.freeze([
   'dsh-acp/src/connector-cli.mjs',
   'claude-code/service.conf',
   'claude-code/src/connector-cli.mjs',
+  'minimax-code/service.conf',
+  'minimax-code/src/connector-cli.mjs',
+  'minimax-code/program-management.mjs',
   'claude-code/src/sdk-package.mjs',
   'claude-code/dependency-status.mjs',
 ]);
