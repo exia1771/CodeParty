@@ -1,0 +1,124 @@
+# MiniMax Code 接收端（实验性接入）
+
+**简体中文** ｜ [English](README.en.md) ｜ 返回接收端总览：[../README.md](../README.md) ｜ 返回总入口：[../../README.md](../../README.md)
+
+通过 [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) 的 Agent Client Protocol（`mcode acp`）把本机 MiniMax Code 作为好友接入 Hub。接收端负责会话、工作区、MCP、权限审批与用量上报；模型调用仍由本机 `mcode` 和用户自己的 MiniMax 账号或 API Key 完成。
+
+> [!WARNING]
+> 本接收端依赖实验性 ACP 接口与固定实测版本 `@minimax-ai/code@0.8.2`。安装时需传入 `--accept-experimental`，或在管理页勾选实验性确认。当前只完成协议、隔离配置、模型目录与假 peer 测试；真实账号 LLM 回合、`session/resume` 二轮、`session/cancel` 真机中断、权限卡真机交互、多模态图片、OAuth 登录和 Windows 宿主均未实机验证。
+
+## 环境要求与平台支持
+
+- **运行环境**：[Node.js 24 LTS 或更高版本](https://nodejs.org/en/download)；`mcode` 由官方安装器或 npm 安装。上游 `@minimax-ai/code` 要求 Node.js `22.19+`（22.x）、`24.2+`（24.x）、25 或 26，并由安装器准备兼容运行时。
+- **实测版本**：`@minimax-ai/code@0.8.2`（`mcode 0.8.2`）。其他版本可能改变 ACP 握手、配置项或权限行为，未验证前按实验性处理。
+- **平台**：
+  - **Linux / WSL2**：已完成 ACP 协议握手、`session/new` / `close`、MCP 配置校验、模型目录读取与假 peer 测试；真实账号回合未验证。
+  - **原生 Windows**：已按官方 `mcode.cmd` / `.exe` 接线，但尚未在真实 Windows 宿主运行；安装、登录、启动与清理均未实机验证。
+- **文件系统**：`minimax.home`（即实例的 `MINIMAX_DATA_DIR`）必须位于支持硬链接的文件系统。WSL 下请使用 Linux 根文件系统目录，不要指向 `/mnt/c` 等可能不支持硬链接的位置；启动前会做硬链接探测，失败时报 `HOME_HARDLINK_UNSUPPORTED`。
+
+## 安装与登录
+
+### 1. 通过管理页
+
+1. 在 Receiver 管理页左下角保存 **「接收端凭证」**（`hhr_`）或准备接入 Token。
+2. 打开 **「程序更新」**，下载/选择 `mcode`：支持官方安装器布局（默认 `~/.minimax-code`，可用 `MCODE_INSTALL_DIR` 指定）和 npm 全局包 `@minimax-ai/code`。也可跳过下载，在添加实例时选择本机 `mcode`。
+3. 点击 **「添加接收端」**，选择 **MiniMax Code**，勾选实验性确认并安装。Linux / WSL2 默认实例服务名为 `harnesshub-minimax-code`；命名实例追加 `-<实例名>`。
+4. 在实例 **「凭据与代理」** 中按需配置代理，再选择登录方式：`cn`、`global` 或 `api_key`。
+5. 登录完成后回到 Hub 的 **「发现好友」** 加为好友。
+
+### 2. 命令行
+
+在 `Receiver/` 目录下执行（Linux / WSL2）：
+
+```bash
+bash scripts/service.sh credential
+bash scripts/service.sh minimax-code install --accept-experimental
+bash scripts/service.sh minimax-code login cn          # 中国区账号
+bash scripts/service.sh minimax-code login global      # Global 账号
+bash scripts/service.sh minimax-code login api_key     # 从 stdin 读取 API Key
+bash scripts/service.sh minimax-code login-status
+bash scripts/service.sh minimax-code status
+```
+
+Windows PowerShell（管理员权限；尚未实机验证）：
+
+```powershell
+node .\scripts\windows-service.mjs minimax-code install --accept-experimental
+node .\scripts\windows-service.mjs minimax-code login cn
+node .\scripts\windows-service.mjs minimax-code status
+```
+
+npm 总控安装后也可用 `codeparty-receiver minimax-code install --accept-experimental`、`login`、`login-status`、`status`。可用 `MCODE_BIN=/绝对路径/mcode` 指定程序；未指定时依次查找 PATH、官方安装器和常见 npm 全局路径。
+
+### 3. 登录方式与状态
+
+- `cn`：在隔离 home 中运行 `mcode login --region cn`；`global` 对应 `--region global`。两者都走官方浏览器授权，**未做真实账号 OAuth 验证**。
+- `api_key`：从 stdin 读取 Key，保存到实例的受控环境变量（默认 `MINIMAX_API_KEY`），并只在隔离 `config.yaml` 写入 `${MINIMAX_API_KEY}` 引用；不写明文到 `config.yaml`、`config.json`、日志或页面回显。
+- 登录状态由 `login-status` 读取隔离 home：识别中国版 / Global OAuth 状态和 API Key 是否存在。缺少授权时接收端以退出码 `3` 停止并提示登录；未确认授权为 `3`，授权已确认但切换账号配置失败为 `4`，两者都不会被管理页当作成功。
+
+退出登录会清理隔离 home 的 OAuth 状态和 `config.yaml` 中的 API Key 引用，不影响用户默认的 `~/.minimax`。
+
+## 隔离与凭据
+
+- 每个实例使用独立的 `MINIMAX_DATA_DIR`，并同步隔离 `HOME`、`USERPROFILE`、`XDG_DATA_HOME`、`XDG_CONFIG_HOME`、`APPDATA`、`LOCALAPPDATA`；清空 `MAVIS_DATA_DIR`、`MCODE_PROVIDER_API_KEY` 的继承值，设置 `MCODE_DISABLE_TELEMETRY=1`、`DO_NOT_TRACK=1`。
+- `minimax.home` 不能等于用户主目录，不能指向 `~/.minimax`、`~/.minimax-*`、`~/.mavis`、`~/.mavis-*`，也不能与继承的 `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR` 重叠；配置加载阶段直接拒绝。
+- API Key 只通过实例环境注入；ACP `authenticate` 会把明文写进原生 `config.yaml`，本接收端不调用它。编写 `config.yaml` 时只写 env 引用。
+- Windows 的文件权限不能仅凭 POSIX `0600` 判断；真实 Windows 上的私有目录与日志权限尚未实机验证。
+
+## 能力与边界
+
+| 能力 | 状态 | 说明 |
+| --- | --- | --- |
+| ACP 握手 / `session/new` / `close` | 已验证（假 peer） | `protocolVersion: 1`；不匹配时报 `PROTOCOL_MISMATCH` |
+| `session/resume` 二轮恢复 | 未实机验证 | 协议声明 `resume`；不存在时会回退新会话，未跑真实账号二轮 |
+| `session/cancel` | 未实机验证 | 停止会发送 `session/cancel`；真机中断未验证 |
+| Hub HTTP MCP + 本机 stdio MCP | 已验证（假 peer） | HTTP `headers` 为 `{name,value}[]`，stdio `env` 为数组；`harnesshub_local_<22位>` 映射到 `mcp__<server>__<tool>` |
+| 模型目录与思考档位 | 已验证（真实 CLI 目录） | `native-cli.mjs models` 读取 `model` 与 `thinkingEffort`；支持 `session/set_config_option` 切换 |
+| 用量与成本估算 | 部分验证 | 读取 `session/prompt` 的 disjoint `usage` 与 `_meta["minimax-code/turn"]`；真实账单未验证，费用来自本地 `prices` 配置 |
+| 权限模式 | 假 peer 已验证 | 进程级 `permissionMode` 锁定 `default`；按 route 应用 `workspace_write` / `full_access`；审批卡只提供接受/拒绝（接受映射 `allow_once`，拒绝优先 `reject_once`），绝不提供 `allow_always` |
+| 任务清单 / 计划 | 假 peer 已验证 | 解析 `todowrite` 与 ACP `plan` 到工作面板 |
+| 原生扩展目录 | 不支持 | `extensionsSupported() = false`；不提供扩展商店或全局扩展目录。共享 MCP 本机绑定不属于原生扩展目录 |
+| 独立配额查询 | 不支持 | `readQuotaSnapshot` 未实现，无配额入口 |
+| `structured_question` | 不支持 | 未声明 |
+| Steering | 不支持 | `steeringUnsupported = true`，未把扩展元数据当作已验证能力 |
+| 图片 / 多模态 | 未实机验证 | 协议声明 `image: true`，未跑真实图片回合 |
+| 跟随本机 `~/.minimax` 配置 | 不支持 | 不读取或复用用户原生配置；没有 `follow` 入口 |
+
+## 配置
+
+`config.json` 的 `minimax` 段由安装脚本生成，常用字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `executable` | `mcode` 命令名或绝对路径；也可用 `MCODE_BIN` |
+| `home` | 实例专用 `MINIMAX_DATA_DIR`，必须是支持硬链接的隔离目录 |
+| `workspace` | 实例工作区，默认在数据目录下 |
+| `region` | `cn`、`en` / `global` 或 `null`；登录后由管理流程持久化，未指定时不覆盖 |
+| `api_key_env` | 引用 Key 的环境变量名，默认 `MINIMAX_API_KEY` |
+| `model` / `reasoning_effort` | 初始模型与思考档位；`null` 表示由模型目录/Hub 选择 |
+| `models` / `prices` | 可选模型目录与费用单价，供 Hub 同步和成本估算 |
+| `state_dir` | 连接器状态目录，默认在实例数据目录下 |
+
+`hub.token_env`、`hub.credential_env` 只保存环境变量名，不保存 Token 或凭证值。
+
+## 测试与未验证事项
+
+在 `Receiver/` 目录下执行：
+
+```bash
+npm --prefix minimax-code test
+```
+
+当前固定版本上为 **21/21** 适配器单元/集成测试通过，覆盖配置隔离、认证门禁、`service.conf` 元数据、native models、ACP 握手与杂讯、超时墓碑、MCP 头/环境格式、权限模式、审批卡接受/拒绝、取消、用量与思考投影等。
+
+仍未实机验证：
+
+- 真实 MiniMax 账号的 LLM 回复、Token/费用账单；
+- `session/resume` 二轮恢复与 `session/cancel` 真机中断；
+- 权限卡在真实模型回合中的接受/拒绝；
+- 多模态图片输入；
+- `cn` / `global` OAuth 浏览器登录与真实 `MINIMAX_API_KEY` 回合；
+- Windows 上的安装、启动、登录、清理与文件权限；
+- 管理页的真实 provider 显示、添加/安装、凭据、模型导入与共享 MCP 交互（需 A/B 集成后单独验收）。
+
+未验证能力不会在管理页或文档中声称为 `supported`。若遇到 ACP 协议变化，先以固定版本复测并更新本页。
