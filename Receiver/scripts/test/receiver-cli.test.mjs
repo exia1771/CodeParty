@@ -256,6 +256,26 @@ test('per-instance credential, custom env, proxy, and secrets stay strictly isol
   assert.equal(builtB.env.INSTANCE_ONLY_SECRET, undefined);
 });
 
+test('native model import builds its own key environment without a Hub token or the host key', async t => {
+  const root = await makeTempRoot(t);
+  const shared = resolveSharedPaths(process.env, { root });
+  const instance = targetInstance(shared, 'dsh-acp@models');
+  const config = {
+    hub: { base_url: 'http://127.0.0.1:5617', token_env: 'HARNESSHUB_TOKEN', credential_env: 'HARNESSHUB_RECEIVER_CREDENTIAL' },
+    dsh: { executable: process.execPath, home: path.join(instance.dataDir, 'dsh-home'), workspace: path.join(instance.dataDir, 'workspace'), api_key_env: 'DEEPSEEK_API_KEY' },
+    state_dir: path.join(instance.dataDir, 'connector-state'),
+  };
+  await mkdir(instance.configDir, { recursive: true });
+  await writeFile(instance.configFile, JSON.stringify(config));
+  await writeFile(instance.secretsFile, 'DEEPSEEK_API_KEY=instance-only-model-key\n', { mode: 0o600 });
+  const host = { PATH: process.env.PATH, DEEPSEEK_API_KEY: undefined };
+  const built = await buildInstanceEnvironment(shared, instance, config, host, { hubAuth: 'omit' });
+  assert.equal(built.env.DEEPSEEK_API_KEY, 'instance-only-model-key');
+  assert.equal(built.env.HARNESSHUB_TOKEN, undefined);
+  const withGlobal = await buildInstanceEnvironment(shared, instance, config, host, { hubAuth: 'omit' });
+  assert.equal(withGlobal.env.HARNESSHUB_RECEIVER_CREDENTIAL, undefined);
+});
+
 test('`up` hosts loopback UI, supervises enabled instances, handles external CLI stop/start/restart, and drains on SIGINT', async t => {
   const root = await makeTempRoot(t);
   const shared = resolveSharedPaths(process.env, { root });

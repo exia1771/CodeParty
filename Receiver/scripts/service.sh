@@ -790,10 +790,29 @@ resolve_runtime() {
   fi
 }
 
+# Records that the running service is still using old configuration. The page compares this
+# timestamp with the process start time, so a manual restart clears the warning without deleting it.
+mark_restart_required() {
+  [ -d "$CONFIG_DIR" ] || return 0
+  local at
+  at="$(date +%s%3N 2>/dev/null || date +%s000)"
+  (
+    umask 077
+    printf '{"at":%s,"reason":"%s"}\n' "$at" "${1:-config}" > "$CONFIG_DIR/restart-required.json.tmp"
+  ) && mv "$CONFIG_DIR/restart-required.json.tmp" "$CONFIG_DIR/restart-required.json"
+}
+
 # Restarts an installed instance so it picks up a change; nothing to do before install. A service
 # the user stopped stays stopped; one that failed (e.g. waiting for this sign-in) is started.
+# The management page sets HARNESSHUB_NO_RESTART=1 for configuration saves: keep the old process and
+# let the page show the pending restart explicitly.
 restart_if_installed() {
   [ -f "$UNIT_FILE" ] || return 0
+  if [ "${HARNESSHUB_NO_RESTART:-}" = 1 ]; then
+    mark_restart_required "${HARNESSHUB_RESTART_REASON:-config}"
+    say "$(t_msg "已保存；当前服务仍在用旧配置，请在管理页手动重启后生效。" "Saved; the running service still uses the old configuration. Restart it from the management page to apply.")"
+    return 0
+  fi
   local state
   state="$(systemctl is-active "$SERVICE_NAME.service" 2>/dev/null || true)"
   if [ "$state" = inactive ]; then
@@ -873,9 +892,20 @@ is_reserved_custom_env() {
 
 CUSTOM_ENV_EXPORTED_NAMES=()
 
+receiver_shared_dir() {
+  local instance_dir="$1"
+  if [ -n "${HARNESSHUB_RECEIVER_HOME:-}" ]; then printf '%s' "$HARNESSHUB_RECEIVER_HOME"; return 0; fi
+  if [ "$(basename "$instance_dir")" = "config" ]; then dirname "$(dirname "$instance_dir")"; else printf '%s' "$(dirname "$instance_dir")/harnesshub"; fi
+}
+
 use_custom_env() {
   CUSTOM_ENV_EXPORTED_NAMES=()
-  if [ ! -e "$CUSTOM_ENV_FILE" ] && [ ! -L "$CUSTOM_ENV_FILE" ] && [ ! -e "$CUSTOM_ENV_DATA_FILE" ] && [ ! -L "$CUSTOM_ENV_DATA_FILE" ]; then
+  local shared_dir global_meta_file global_env_file
+  shared_dir="$(receiver_shared_dir "$CONFIG_DIR")"
+  global_meta_file="$shared_dir/custom-env.json"
+  global_env_file="$shared_dir/custom-env.env"
+  if [ ! -e "$CUSTOM_ENV_FILE" ] && [ ! -L "$CUSTOM_ENV_FILE" ] && [ ! -e "$CUSTOM_ENV_DATA_FILE" ] && [ ! -L "$CUSTOM_ENV_DATA_FILE" ] \
+    && [ ! -e "$global_meta_file" ] && [ ! -L "$global_meta_file" ] && [ ! -e "$global_env_file" ] && [ ! -L "$global_env_file" ]; then
     return 0
   fi
   local node_bin="${RUNTIME_BIN:-$(command -v node 2>/dev/null || true)}"
@@ -884,8 +914,9 @@ use_custom_env() {
   fi
   # Validate and stream NUL-delimited KEY=value records from ONE in-memory snapshot (no second disk read).
   local -a custom_records=()
-  local entry export_pid
-  exec 3< <("$node_bin" "$ROOT/common/custom-env-cli.mjs" export "$CONFIG_FILE" "$INTEGRATION_SECRETS" 2>/dev/null)
+  local entry export_pid global_config_file
+  global_config_file="$(receiver_shared_dir "$CONFIG_DIR")/receiver.json"
+  exec 3< <("$node_bin" "$ROOT/common/custom-env-cli.mjs" export "$CONFIG_FILE" "" "$INTEGRATION_SECRETS" "$global_config_file" 2>/dev/null)
   export_pid=$!
   while IFS= read -r -d '' entry <&3; do
     custom_records+=("$entry")
@@ -1086,6 +1117,7 @@ cmd_logout() {
   use_custom_env
   use_proxy_env
   integration_logout || die "$(t_msg "退出登录失败。" "Sign-out failed.")"
+  if [ "${HARNESSHUB_NO_RESTART:-}" = 1 ]; then mark_restart_required logout; fi
   say "$(t_msg "已退出登录；服务下次启动会提示需要登录。" "Signed out; the service will ask for sign-in on next start.")"
 }
 
@@ -1179,17 +1211,12 @@ cmd_secret() {
   names="${1:-$allowed}"
   for name in $names; do ask_secret "$name"; done
   say "$(t_msg "已保存到 $SECRETS_FILE（0600）。" "Saved to $SECRETS_FILE (0600).")"
-  [ -f "$UNIT_FILE" ] || return 0
-  start_system_service restart
-  say "$(t_msg "已重启服务。" "Service restarted.")"
+  restart_if_installed
 }
 
 cmd_token() {
   ask_token
-  if [ -f "$UNIT_FILE" ]; then
-    start_system_service restart
-    say "$(t_msg "已重启服务。" "Service restarted.")"
-  fi
+  restart_if_installed
 }
 
 cmd_discover() {
@@ -1207,9 +1234,7 @@ cmd_discover() {
   else
     say "$(t_msg "已经在用接收端凭证报到。" "Already announcing with receiver credential.")"
   fi
-  [ -f "$UNIT_FILE" ] || return 0
-  start_system_service restart
-  say "$(t_msg "已重启：到 Hub 的「发现好友」里把它加为好友。" "Restarted: add this instance under Hub \"Discover Friends\".")"
+  restart_if_installed
 }
 
 # Machine-readable state for ui/server.mjs, one tab-separated record per line. Paths and names

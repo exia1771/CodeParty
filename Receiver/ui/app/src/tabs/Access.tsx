@@ -1,5 +1,5 @@
 import { signal } from '@preact/signals';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { api, post } from '../api.ts';
 import { logout, switchToDiscovery } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
@@ -54,7 +54,7 @@ async function pollLogin(target: string, job: string) {
     if (loginJobs.value[target]?.job !== job) return;
     if (progress && typeof progress.output === 'string') setJob(target, { job, output: progress.output, done: progress.done !== false, ok: Boolean(progress.ok) });
     if (!progress || progress.done !== false) {
-      notify(Boolean(progress?.ok), t(`${target} 登录`, `${target} sign-in`), progress?.ok ? t('登录完成，服务已重启。', 'Sign-in finished; service restarted.') : t('登录没有完成，详情见登录面板。', 'Sign-in did not finish; check the sign-in panel for details.'));
+      notify(Boolean(progress?.ok), t(`${target} 登录`, `${target} sign-in`), progress?.ok ? t('登录完成；重启接收端后生效。', 'Sign-in finished; restart the receiver to apply it.') : t('登录没有完成，详情见登录面板。', 'Sign-in did not finish; check the sign-in panel for details.'));
       refresh();
       return;
     }
@@ -176,8 +176,8 @@ function Proxy({ target }: { target: Target }) {
   return (
     <Section title={t('代理', 'Proxy')} icon="globe"
       description={t(
-        '代理只给这个实例用（服务和登录都用），不沿用终端里的代理变量；本机地址和 Hub 自动不走代理。保存后重启服务。端口填错是最常见的问题：Hub 上会一直显示“思考中”。',
-        'Applies only to this instance (runtime and sign-in); ignores terminal proxy env vars. Loopback and Hub bypass automatically. Restarts on save. A wrong proxy port commonly shows as permanent “Thinking” on Hub.',
+        '代理只给这个实例用（服务和登录都用），不沿用终端里的代理变量；本机地址和 Hub 自动不走代理。保存后需手动重启接收端。端口填错是最常见的问题：Hub 上会一直显示“思考中”。',
+        'Applies only to this instance (runtime and sign-in); ignores terminal proxy env vars. Loopback and Hub bypass automatically. Restart the receiver manually to apply. A wrong proxy port commonly shows as permanent “Thinking” on Hub.',
       )}
       actions={target.proxy ? <Button size="sm" variant="ghost" onClick={() => run(t(`${target.target} 清除代理`, `Clear proxy for ${target.target}`), '/api/proxy', { target: target.target, clear: true })}>{t('清除代理', 'Clear Proxy')}</Button> : null}>
       <div class="kv-line"><span>{t('当前', 'Current')}</span><strong class="mono">{target.proxy ? target.proxy.url : t('没有设置', 'Not set')}</strong></div>
@@ -199,7 +199,7 @@ function Proxy({ target }: { target: Target }) {
             onInput={event => setNoProxy((event.currentTarget as HTMLInputElement).value)} onKeyDown={event => { if (event.key === 'Enter') save(); }} />
         </Field>
       </div>
-      <div class="row-actions"><Button variant="primary" onClick={save} busy={busy.value === setProxyLabel}>{t('保存代理并重启', 'Save Proxy & Restart')}</Button></div>
+      <div class="row-actions"><Button variant="primary" onClick={save} busy={busy.value === setProxyLabel}>{t('保存代理', 'Save Proxy')}</Button></div>
     </Section>
   );
 }
@@ -221,7 +221,7 @@ function SecretRow({ target, name, saved }: { target: Target; name: string; save
       <input class="input" type="password" autocomplete="off" spellcheck={false} value={value} aria-label={t(`${secretLabel(name)} 新的值`, `New value for ${secretLabel(name)}`)}
         placeholder={saved ? t('输入新值以更换', 'Enter new value to replace') : t('输入值', 'Enter value')} onInput={event => setValue((event.currentTarget as HTMLInputElement).value)}
         onKeyDown={event => { if (event.key === 'Enter') save(); }} />
-      <Button variant={value.trim() ? 'primary' : 'soft'} disabled={!value.trim()} busy={busy.value === label} onClick={save}>{t('保存并重启', 'Save & Restart')}</Button>
+      <Button variant={value.trim() ? 'primary' : 'soft'} disabled={!value.trim()} busy={busy.value === label} onClick={save}>{t('保存', 'Save')}</Button>
     </div>
   );
 }
@@ -245,7 +245,7 @@ function Token({ target }: { target: Target }) {
           <input class="input" type="password" autocomplete="off" spellcheck={false} value={token}
             onInput={event => setToken((event.currentTarget as HTMLInputElement).value)} onKeyDown={event => { if (event.key === 'Enter') save(); }} />
         </Field>
-        <Button variant={token.trim() ? 'primary' : 'soft'} disabled={!token.trim()} onClick={save}>{t('保存并重启', 'Save & Restart')}</Button>
+        <Button variant={token.trim() ? 'primary' : 'soft'} disabled={!token.trim()} onClick={save}>{t('保存', 'Save')}</Button>
       </div>
     </Section>
   );
@@ -273,6 +273,243 @@ const savedCustomEnv = (target: Target): SavedCustomEnv => ({
   entries: target.customEnv?.entries ?? [],
   version: target.customEnv?.version ?? null,
 });
+
+const toCustomEnvRows = (entries: CustomEnvEntry[]): CustomEnvRow[] => entries.map(entry => ({
+  key: rowKey(),
+  name: entry.name,
+  secret: entry.secret,
+  value: entry.secret ? '' : (entry.value ?? ''),
+  savedSecret: entry.secret,
+  savedName: entry.name,
+  savedHasValue: entry.hasValue,
+}));
+
+const restartReasonText = (reason: string | null | undefined) => {
+  switch (reason) {
+    case 'env': return t('环境变量已保存。', 'Environment variables were saved.');
+    case 'secret': case 'login': return t('凭据或登录状态已更新。', 'Credentials or sign-in state changed.');
+    case 'logout': return t('已退出登录。', 'Sign-out was saved.');
+    case 'proxy': return t('代理设置已保存。', 'Proxy settings were saved.');
+    case 'token': case 'credential': return t('接入凭据已保存。', 'Connection credentials were saved.');
+    case 'follow': return t('跟随本机配置已更新。', 'Local follow settings changed.');
+    default: return t('配置已保存。', 'Configuration was saved.');
+  }
+};
+
+/** One banner for every saved-but-not-yet-live change; a manual restart clears it. */
+function RestartNotice({ target }: { target: Target }) {
+  if (!target.restartRequired) return null;
+  const label = t(`重启 ${target.target}`, `Restart ${target.target}`);
+  return (
+    <Notice tone="warn" title={t('有配置等待重启后生效', 'Saved changes are waiting for a restart')}>
+      <div class="restart-notice">
+        <span>{restartReasonText(target.restartReason)}{t('当前接收端仍在用旧配置；确认后手动重启。', 'The running receiver still uses the previous configuration. Restart it when ready.')}</span>
+        <Button size="sm" variant="primary" icon="restart" busy={busy.value === label} onClick={() => run(label, '/api/action', { target: target.target, action: 'restart' })}>
+          {t('立即重启', 'Restart Now')}
+        </Button>
+      </div>
+    </Notice>
+  );
+}
+
+function EnvRows({ rows, disabled, validation, onPatch, onRemove }: {
+  rows: CustomEnvRow[];
+  disabled: boolean;
+  validation: ReturnType<typeof validateCustomEnvForm>;
+  onPatch: (key: string, patch: Partial<CustomEnvRow>) => void;
+  onRemove: (key: string) => void;
+}) {
+  return (
+    <>
+      {rows.map((row, index) => {
+        const error = validation.rowErrors[row.key];
+        const keepingSecret = canKeepSavedSecret(row);
+        const valuePlaceholder = keepingSecret
+          ? t('已保存（留空保持不变，或输入新值覆盖）', 'Saved (leave blank to keep, or enter new value)')
+          : row.secret
+            ? t('输入敏感值', 'Enter secret value')
+            : t('输入值', 'Enter value');
+        return (
+          <div class={`custom-env-row ${error ? 'has-error' : ''}`} key={row.key}>
+            <div class="custom-env-row-main">
+              <input
+                class="input mono custom-env-name"
+                value={row.name}
+                placeholder="CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+                aria-label={t(`环境变量名 ${index + 1}`, `Environment variable name ${index + 1}`)}
+                autocomplete="off"
+                spellcheck={false}
+                disabled={disabled}
+                onInput={event => onPatch(row.key, { name: (event.currentTarget as HTMLInputElement).value })}
+              />
+              <Segmented
+                label={t(`${row.name || `变量 ${index + 1}`} 类型`, `Type for ${row.name || `variable ${index + 1}`}`)}
+                value={row.secret ? 'secret' : 'plain'}
+                onChange={mode => {
+                  const nextSecret = mode === 'secret';
+                  onPatch(row.key, {
+                    secret: nextSecret,
+                    value: !nextSecret && row.savedSecret && row.secret ? '' : row.value,
+                  });
+                }}
+                options={[
+                  { value: 'plain', label: t('普通', 'Plain') },
+                  { value: 'secret', label: t('敏感', 'Secret') },
+                ]}
+              />
+              {row.secret ? (
+                <input
+                  class="input custom-env-value"
+                  type="password"
+                  value={row.value}
+                  placeholder={valuePlaceholder}
+                  aria-label={t(`${row.name || `变量 ${index + 1}`} 的值`, `Value for ${row.name || `variable ${index + 1}`}`)}
+                  autocomplete="off"
+                  spellcheck={false}
+                  disabled={disabled}
+                  onInput={event => onPatch(row.key, { value: (event.currentTarget as HTMLInputElement).value })}
+                />
+              ) : (
+                <input
+                  class="input mono custom-env-value"
+                  type="text"
+                  value={row.value}
+                  placeholder={valuePlaceholder}
+                  aria-label={t(`${row.name || `变量 ${index + 1}`} 的值`, `Value for ${row.name || `variable ${index + 1}`}`)}
+                  autocomplete="off"
+                  spellcheck={false}
+                  disabled={disabled}
+                  onInput={event => onPatch(row.key, { value: (event.currentTarget as HTMLInputElement).value })}
+                />
+              )}
+              <IconButton
+                icon="trash"
+                size="sm"
+                label={t(`删除环境变量 ${row.name || index + 1}`, `Delete environment variable ${row.name || index + 1}`)}
+                disabled={disabled}
+                onClick={() => onRemove(row.key)}
+              />
+            </div>
+            {error && <p class="custom-env-error">{error}</p>}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+/**
+ * Receiver-wide defaults, edited from any instance. Secrets here are scoped by name: only an
+ * instance that declares the same key receives the value. The instance editor overrides this page.
+ */
+function GlobalEnv({ target }: { target: Target }) {
+  const saved = state.value?.globalEnv ?? { entries: [], version: null as string | null, invalid: false };
+  const lang = resolvedLang.value;
+  const [rows, setRows] = useState<CustomEnvRow[]>(() => toCustomEnvRows(saved.entries ?? []));
+  const [baseline, setBaseline] = useState<string | null>(saved.version ?? null);
+  const [dirty, setDirty] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const latestVersion = saved.version ?? null;
+  const declaredSecrets = [...new Set((state.value?.integrations ?? []).flatMap(item => [
+    ...item.secrets,
+    ...(item.name === 'antigravity' ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] : []),
+  ]))];
+  const validation = validateCustomEnvForm(rows, declaredSecrets, lang);
+  const saveLabel = t('保存全局环境变量', 'Save global environment');
+
+  useEffect(() => {
+    if (!latestVersion || latestVersion === baseline) return;
+    if (saving) return;
+    if (dirty) { setConflict(true); return; }
+    const current = state.value?.globalEnv;
+    setRows(toCustomEnvRows(current?.entries ?? []));
+    setBaseline(latestVersion);
+  }, [latestVersion, saving]);
+
+  const update = (next: CustomEnvRow[]) => {
+    setRows(next);
+    setDirty(true);
+    markDirty();
+  };
+  const addRow = () => {
+    if (rows.length >= CUSTOM_ENV_LIMIT || saving) return;
+    update([...rows, { key: rowKey(), name: '', secret: false, value: '', savedSecret: false, savedName: null, savedHasValue: false }]);
+  };
+  const patchRow = (key: string, patch: Partial<CustomEnvRow>) => update(rows.map(row => row.key === key ? { ...row, ...patch } : row));
+  const removeRow = (key: string) => update(rows.filter(row => row.key !== key));
+  const reload = () => {
+    const current = state.value?.globalEnv;
+    setRows(toCustomEnvRows(current?.entries ?? []));
+    setBaseline(current?.version ?? null);
+    setDirty(false);
+    setConflict(false);
+  };
+  const save = async () => {
+    if (!dirty || !baseline || !validation.ok || saving || busy.value) return;
+    setSaving(true);
+    const result = await run(saveLabel, '/api/custom-env', {
+      scope: 'global',
+      target: target.target,
+      expectedVersion: baseline,
+      entries: validation.entries,
+    });
+    setSaving(false);
+    if (!result?.ok) return;
+    const current = state.value?.globalEnv;
+    if (current) {
+      setRows(toCustomEnvRows(current.entries ?? []));
+      setBaseline(current.version);
+    }
+    setDirty(false);
+    setConflict(false);
+  };
+
+  return (
+    <Section
+      title={t('全局环境变量', 'Global Environment')}
+      icon="globe"
+      description={t(
+        '对所有接收端生效的默认值。优先级从低到高：全局环境变量 → 实例环境变量 → 实例密钥文件 → 接入 Token/接收端凭据 → 实例代理；保留的系统变量不可覆盖。敏感值只注入声明了该名称的接收端（例如 DEEPSEEK_API_KEY 只给 DSH），不会串到其他实例。保存后各接收端需手动重启。',
+        'Defaults for every receiver. Precedence, low to high: global environment → instance environment → instance key file → access token/receiver credential → instance proxy; reserved product/system names cannot be overridden. A secret is only injected into receivers that declare that name (for example DEEPSEEK_API_KEY reaches only DSH), never into unrelated instances. Restart each receiver manually to apply.',
+      )}
+      actions={(
+        <Button size="sm" variant="soft" icon="plus" disabled={saving || rows.length >= CUSTOM_ENV_LIMIT} onClick={addRow}>
+          {t('添加变量', 'Add Variable')}
+        </Button>
+      )}
+    >
+      {saved.invalid && (
+        <Notice tone="warn" title={t('全局环境变量配置文件损坏', 'Corrupted global environment file')}>
+          {t('保存新列表将覆盖无效配置。', 'Saving a new list overwrites the invalid file.')}
+        </Notice>
+      )}
+      {conflict && (
+        <Notice tone="warn" title={t('全局环境变量已在别处更新', 'Global environment updated elsewhere')}>
+          {t('重新载入当前配置后再保存。', 'Reload the saved configuration before saving.')}
+          <Button size="sm" onClick={reload}>{t('重新载入', 'Reload')}</Button>
+        </Notice>
+      )}
+      {validation.formError && <Notice tone="warn" title={validation.formError} />}
+      {rows.length === 0 ? (
+        <p class="field-hint">{t('未设置全局环境变量。', 'No global environment variables configured.')}</p>
+      ) : (
+        <div class="custom-env-list">
+          <EnvRows rows={rows} disabled={saving} validation={validation} onPatch={patchRow} onRemove={removeRow} />
+        </div>
+      )}
+      {(dirty || rows.length > 0) && (
+        <div class="row-actions custom-env-footer">
+          <Button variant="primary" disabled={!dirty || !validation.ok || saving || !baseline} busy={saving} onClick={save}>
+            {t('保存', 'Save')}
+          </Button>
+          {dirty && <Button variant="ghost" disabled={saving} onClick={reload}>{t('放弃修改', 'Discard')}</Button>}
+          <span class="custom-env-count mono">{rows.length}/{CUSTOM_ENV_LIMIT}</span>
+        </div>
+      )}
+    </Section>
+  );
+}
 
 function CustomEnv({ integration, target }: { integration: Integration; target: Target }) {
   const info = target.customEnv;
@@ -342,8 +579,8 @@ function CustomEnv({ integration, target }: { integration: Integration; target: 
       title={t('环境变量', 'Environment Variables')}
       icon="terminal"
       description={t(
-        '仅作用于此接收端及其 Harness 子进程（如上游隐私/遥测选项）。区分普通值与敏感值；敏感值仅存于本机实例私有配置文件（Linux 0600 / Windows 目录权限，非保险库加密），不回显、不进日志。保存后重启运行中的服务。',
-        'Applies only to this receiver and its Harness child processes (e.g. upstream telemetry options). Supports plain and secret values; secrets are stored in the instance’s local private env file (Linux 0600 / Windows directory ACLs, not vault-encrypted) and are never displayed or logged. Restarts running services on save.',
+        '作用于此接收端及其 Harness 子进程，同名变量会覆盖「全局环境变量」。密钥名也可在这里保存，保存后会同步移除旧密钥文件中的同名副本。区分普通值与敏感值；敏感值仅存于本机私有配置文件（Linux 0600 / Windows 目录权限，非保险库加密），不回显、不进日志。保存后需手动重启接收端。',
+        'Applies to this receiver and its Harness child processes; same-name entries override Global Environment. Key names can be saved here too and the old key-file copy is removed. Supports plain and secret values; secrets stay in the local private env file (Linux 0600 / Windows directory ACLs, not vault-encrypted) and are never displayed or logged. Restart the receiver manually to apply.',
       )}
       actions={(
         <Button size="sm" variant="soft" icon="plus" disabled={disabled || draft.form.length >= CUSTOM_ENV_LIMIT} onClick={addRow}>
@@ -368,88 +605,15 @@ function CustomEnv({ integration, target }: { integration: Integration; target: 
         <p class="field-hint">{t('未设置自定义环境变量。', 'No custom environment variables configured.')}</p>
       ) : (
         <div class="custom-env-list">
-          {draft.form.map((row, index) => {
-            const error = validation.rowErrors[row.key];
-            const keepingSecret = canKeepSavedSecret(row);
-            const valuePlaceholder = keepingSecret
-              ? t('已保存（留空保持不变，或输入新值覆盖）', 'Saved (leave blank to keep, or enter new value)')
-              : row.secret
-                ? t('输入敏感值', 'Enter secret value')
-                : t('输入值', 'Enter value');
-            return (
-              <div class={`custom-env-row ${error ? 'has-error' : ''}`} key={row.key}>
-                <div class="custom-env-row-main">
-                  <input
-                    class="input mono custom-env-name"
-                    value={row.name}
-                    placeholder="CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
-                    aria-label={t(`环境变量名 ${index + 1}`, `Environment variable name ${index + 1}`)}
-                    autocomplete="off"
-                    spellcheck={false}
-                    disabled={disabled}
-                    onInput={event => patchRow(row.key, { name: (event.currentTarget as HTMLInputElement).value })}
-                  />
-                  <Segmented
-                    label={t(`${row.name || `变量 ${index + 1}`} 类型`, `Type for ${row.name || `variable ${index + 1}`}`)}
-                    value={row.secret ? 'secret' : 'plain'}
-                    onChange={mode => {
-                      const nextSecret = mode === 'secret';
-                      patchRow(row.key, {
-                        secret: nextSecret,
-                        value: !nextSecret && row.savedSecret && row.secret ? '' : row.value,
-                      });
-                    }}
-                    options={[
-                      { value: 'plain', label: t('普通', 'Plain') },
-                      { value: 'secret', label: t('敏感', 'Secret') },
-                    ]}
-                  />
-                  {row.secret ? (
-                    <input
-                      class="input custom-env-value"
-                      type="password"
-                      value={row.value}
-                      placeholder={valuePlaceholder}
-                      aria-label={t(`${row.name || `变量 ${index + 1}`} 的值`, `Value for ${row.name || `variable ${index + 1}`}`)}
-                      autocomplete="off"
-                      spellcheck={false}
-                      disabled={disabled}
-                      onInput={event => patchRow(row.key, { value: (event.currentTarget as HTMLInputElement).value })}
-                      onKeyDown={event => { if (event.key === 'Enter' && canSubmit) void save(); }}
-                    />
-                  ) : (
-                    <input
-                      class="input mono custom-env-value"
-                      type="text"
-                      value={row.value}
-                      placeholder={valuePlaceholder}
-                      aria-label={t(`${row.name || `变量 ${index + 1}`} 的值`, `Value for ${row.name || `variable ${index + 1}`}`)}
-                      autocomplete="off"
-                      spellcheck={false}
-                      disabled={disabled}
-                      onInput={event => patchRow(row.key, { value: (event.currentTarget as HTMLInputElement).value })}
-                      onKeyDown={event => { if (event.key === 'Enter' && canSubmit) void save(); }}
-                    />
-                  )}
-                  <IconButton
-                    icon="trash"
-                    size="sm"
-                    label={t(`删除环境变量 ${row.name || index + 1}`, `Delete environment variable ${row.name || index + 1}`)}
-                    disabled={disabled}
-                    onClick={() => removeRow(row.key)}
-                  />
-                </div>
-                {error && <p class="custom-env-error">{error}</p>}
-              </div>
-            );
-          })}
+          <EnvRows rows={draft.form} disabled={disabled} validation={validation}
+            onPatch={patchRow} onRemove={removeRow} />
         </div>
       )}
 
       {(draft.dirty || draft.form.length > 0) && (
         <div class="row-actions custom-env-footer">
           <Button variant="primary" disabled={!canSubmit} busy={draft.saving || busy.value === saveLabel} onClick={save}>
-            {t('保存并重启', 'Save & Restart')}
+            {t('保存', 'Save')}
           </Button>
           {draft.dirty && (
             <Button variant="ghost" disabled={draft.saving} onClick={reload}>
@@ -469,13 +633,15 @@ export function Access({ integration, target }: { integration: Integration; targ
   return (
     // Keyed per target so half-typed secrets never carry over to another instance's form.
     <div class="tab-body" key={target.target}>
+      <RestartNotice target={target} />
       {!target.proxyReady && <Notice tone="warn" title={t('服务定义是旧版', 'Legacy service definition')}>{t('它还不读取代理设置；保存一次代理会顺带重写服务定义。', 'This service definition ignores proxy settings; saving any proxy updates the definition.')}</Notice>}
       {integration.native?.includes('follow') && <NativeFollow integration={integration} target={target} />}
+      <GlobalEnv target={target} />
       <div class="access-grid">
         <div class="access-stack">
           {integration.login.length > 0 && !followsDirectory && <Login integration={integration} target={target} />}
           {names.length > 0 && (
-            <Section title={t('密钥', 'Keys')} icon="key" description={t('只经标准输入保存至本机（0600），不显示、不回传 Hub。保存后重启生效。', 'Passed on stdin only, stored locally (0600), and never displayed or sent to Hub. Restarts on save.')}>
+            <Section title={t('密钥', 'Keys')} icon="key" description={t('保存到本机（0600），不显示、不回传 Hub；与「环境变量」中的同名敏感项是同一份值。保存后需手动重启接收端。', 'Stored locally (0600), never displayed or sent to Hub; the same value as a same-name secret under Environment Variables. Restart the receiver manually to apply.')}>
               <div class="secret-list">{names.map(name => <SecretRow target={target} name={name} saved={target.secrets[name]} />)}</div>
             </Section>
           )}
@@ -484,6 +650,14 @@ export function Access({ integration, target }: { integration: Integration; targ
         </div>
         <CustomEnv integration={integration} target={target} />
       </div>
+      {(target.configDir || target.dataDir) && (
+        <Section title={t('实例目录', 'Instance Directories')} icon="folder"
+          description={t('专用配置和数据目录；排查配置、密钥或登录状态时按这里的实际路径查看。', 'Dedicated configuration and data locations; use these actual paths when checking settings, keys, or sign-in state.')}>
+          {target.configDir && <div class="kv-line"><span>{t('配置目录', 'Config directory')}</span><code class="mono">{target.configDir}</code></div>}
+          {target.dataDir && <div class="kv-line"><span>{t('数据目录', 'Data directory')}</span><code class="mono">{target.dataDir}</code></div>}
+          {target.workspace && <div class="kv-line"><span>{t('工作区', 'Workspace')}</span><code class="mono">{target.workspace}</code></div>}
+        </Section>
+      )}
     </div>
   );
 }

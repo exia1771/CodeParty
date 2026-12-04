@@ -1,9 +1,21 @@
 // CLI entrypoint shared by scripts/service.sh and scripts/windows-service.mjs
 // for reading and saving per-instance custom environment variables (0600, CAS-locked).
 import { readFile } from 'node:fs/promises';
-import { readCustomEnvState, readRuntimeCustomEnv, saveCustomEnv } from './custom-env.mjs';
+import path from 'node:path';
+import { readCustomEnvState, readEffectiveCustomEnv, saveCustomEnv } from './custom-env.mjs';
 import { msg, parseCliLangArgs, runWithLang } from './locale.mjs';
 import { combinedSecretNames } from './shared-mcp.mjs';
+
+function globalConfigFileFor(configFile) {
+  if (process.env.HARNESSHUB_RECEIVER_HOME) {
+    return path.join(path.resolve(process.env.HARNESSHUB_RECEIVER_HOME), 'receiver.json');
+  }
+  const configDir = path.dirname(configFile);
+  if (path.basename(configDir) === 'config') {
+    return path.join(path.dirname(path.dirname(configDir)), 'receiver.json');
+  }
+  return path.join(path.dirname(configDir), 'harnesshub', 'receiver.json');
+}
 
 async function declaredSecretsFor(configFile, integrationSecretsArg = '') {
   const base = String(integrationSecretsArg ?? '').split(/\s+/).filter(Boolean);
@@ -27,14 +39,19 @@ if (process.argv[1] && process.argv[1].endsWith('custom-env-cli.mjs')) {
       if (parsed.invalid !== null) {
         throw Object.assign(new Error(msg('用法：env show|set <version>', 'Usage: env show|set <version>')), { code: 'CONFIG_INVALID' });
       }
-      const [action, configFile, expectedVersion, integrationSecrets] = parsed.args;
+      const [action, configFile, expectedVersion, integrationSecrets, globalConfigFile] = parsed.args;
       if (!configFile || !['show', 'set', 'verify', 'export'].includes(action)) {
         throw Object.assign(new Error(msg('用法：env show|set <version>', 'Usage: env show|set <version>')), { code: 'CONFIG_INVALID' });
       }
       if (action === 'verify' || action === 'export') {
         try {
           const declaredSecrets = await declaredSecretsFor(configFile, expectedVersion);
-          const loaded = await readRuntimeCustomEnv(configFile, { declaredSecrets });
+          const loaded = await readEffectiveCustomEnv({
+            instanceConfigFile: configFile,
+            globalConfigFile: globalConfigFile || globalConfigFileFor(configFile),
+            declaredSecrets,
+            sensitiveNames: declaredSecrets,
+          });
           if (action === 'export') {
             for (const [name, value] of Object.entries(loaded.values)) {
               process.stdout.write(`${name}=${value}\0`);

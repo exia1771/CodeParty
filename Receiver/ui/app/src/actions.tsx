@@ -31,7 +31,7 @@ export async function logout(target: Target) {
   const answer = await ask({
     title: t('退出 Harness 登录', 'Sign Out of Harness'),
     body: t(
-      <p>退出 <code>{target.target}</code> 的 Harness 账号。之后它会停在“需要登录”，直到重新登录。</p>,
+      <p>清除 <code>{target.target}</code> 的 Harness 登录。保存后需手动重启接收端才生效；重启前运行中的服务可能仍使用旧会话。</p>,
       <p>Sign out of the Harness account for <code>{target.target}</code>. It will stay at sign-in required until you sign in again.</p>,
     ),
     confirm: t('退出登录', 'Sign Out'),

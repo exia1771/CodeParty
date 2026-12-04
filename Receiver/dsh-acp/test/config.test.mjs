@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { loadConfig } from '../src/config.mjs';
+import { dshSection, loadConfig } from '../src/config.mjs';
 
 async function configFile(hub = {}, extra = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'dsh-config-'));
@@ -71,6 +71,19 @@ test('a broken file still reports CONFIG_INVALID without any credential', async 
 test('suggested_name is bounded', async () => {
   await assert.rejects(async () => loadConfig(await configFile({ suggested_name: 'x'.repeat(65) }), { ...KEY, HARNESSHUB_RECEIVER_CREDENTIAL: 'hhr_synthetic' }),
     error => error.code === 'CONFIG_INVALID');
+});
+
+test('a missing model key is reported as a credential problem, not a generic configuration error', async () => {
+  const file = await configFile();
+  const raw = JSON.parse(await readFile(file, 'utf8'));
+  assert.throws(
+    () => dshSection(raw, { HARNESSHUB_TOKEN: 'synthetic-token' }),
+    error => error.code === 'AUTH_MISSING' && /DEEPSEEK_API_KEY/.test(error.message),
+  );
+  raw.native_follow = { home: '/tmp/synthetic-dsh-home', profile: 'web' };
+  assert.doesNotThrow(() => dshSection(raw, { HARNESSHUB_TOKEN: 'synthetic-token' }));
+  raw.native_follow = null;
+  assert.doesNotThrow(() => dshSection(raw, { HARNESSHUB_TOKEN: 'synthetic-token', DEEPSEEK_API_KEY: 'sk-synthetic' }));
 });
 
 test('DSH native model and effort preserve value IDs, empty effort means provider default', async () => {

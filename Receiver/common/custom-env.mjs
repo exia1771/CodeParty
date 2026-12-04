@@ -34,6 +34,10 @@ import { msg } from './locale.mjs';
 
 export const CUSTOM_ENV_META_FILE = 'custom-env.json';
 export const CUSTOM_ENV_DATA_FILE = 'custom-env.env';
+// Shared/global environment lives beside the receiver credential (`console.json` etc.), not in an
+// instance config directory. The anchor file name is only used to derive that directory.
+export const GLOBAL_CUSTOM_ENV_CONFIG_FILE = 'receiver.json';
+export const RESTART_REQUIRED_FILE = 'restart-required.json';
 export const CUSTOM_ENV_LIMIT = 64;
 export const CUSTOM_ENV_NAME_MAX = 128;
 export const CUSTOM_ENV_VALUE_MAX = 8192;
@@ -146,17 +150,6 @@ export function reservedCustomEnvReason(name, declaredSecrets = []) {
     return msg(
       `代理环境变量 ${name} 由本页「代理」统一管理，请勿在自定义环境变量中覆盖。`,
       `Proxy variable ${name} is managed under Proxy on this tab and cannot be overridden here.`,
-    );
-  }
-  const declared = new Set(
-    (declaredSecrets ?? [])
-      .filter(item => typeof item === 'string' && item.trim())
-      .map(item => item.trim().toUpperCase()),
-  );
-  if (declared.has(upper)) {
-    return msg(
-      `${name} 是当前实例已声明的密钥变量，请在本页「密钥」或登录设置中管理。`,
-      `${name} is already declared as a managed key for this instance; manage it under Keys or Sign-In instead.`,
     );
   }
   if (RESERVED_PREFIXES.some(prefix => upper.startsWith(prefix)) || SYSTEM_AND_SECURITY_RESERVED_NAMES.has(upper)) {
@@ -521,7 +514,6 @@ export async function readRuntimeCustomEnv(configFile, { declaredSecrets = [], e
   const secretValues = [];
 
   for (const entry of inspected.entries) {
-    if (isReservedCustomEnvName(entry.name, declaredSecrets)) continue;
     const actual = inspected.dataValues[entry.name];
     values[entry.name] = actual;
     if (entry.secret) {
@@ -532,6 +524,79 @@ export async function readRuntimeCustomEnv(configFile, { declaredSecrets = [], e
       if (typeof live === 'string' && live.length > 0) secretValues.push(live);
     }
   }
+
+  return {
+    values,
+    names: Object.keys(values),
+    secretNames,
+    secretValues: [...new Set(secretValues)],
+  };
+}
+
+/** Anchor config path for the receiver-wide custom environment files. */
+export function globalCustomEnvConfigFile(sharedConfigDir) {
+  return path.join(sharedConfigDir, GLOBAL_CUSTOM_ENV_CONFIG_FILE);
+}
+
+const emptyCustomEnv = () => ({ values: {}, names: [], secretNames: [], secretValues: [] });
+
+/**
+ * Merge the receiver-wide environment (defaults) with one instance's environment (override).
+ *
+ * Precedence, lowest to highest: receiver-wide custom env, instance custom env. Product credential
+ * files, token, proxy and reserved names are applied by the caller on top. A receiver-wide secret
+ * is only exported to an instance that declares that name as its own secret; a global plain value
+ * whose name is a declared secret is also limited to declaring instances, so a shared page cannot
+ * accidentally hand a model key to an unrelated receiver.
+ */
+export async function readEffectiveCustomEnv({
+  instanceConfigFile,
+  globalConfigFile = null,
+  declaredSecrets = [],
+  sensitiveNames = [],
+  env = null,
+} = {}) {
+  if (typeof instanceConfigFile !== 'string' || !instanceConfigFile) return emptyCustomEnv();
+  const local = await readRuntimeCustomEnv(instanceConfigFile, { env });
+  if (!globalConfigFile) return local;
+
+  const shared = await readRuntimeCustomEnv(globalConfigFile, { env: null });
+  if (shared.names.length === 0) return local;
+
+  const allowed = new Set(
+    (declaredSecrets ?? [])
+      .filter(name => typeof name === 'string' && name.trim())
+      .map(name => name.trim().toUpperCase()),
+  );
+  const sensitive = new Set(
+    [...(declaredSecrets ?? []), ...(sensitiveNames ?? [])]
+      .filter(name => typeof name === 'string' && name.trim())
+      .map(name => name.trim().toUpperCase()),
+  );
+  const sharedSecrets = new Set(shared.secretNames.map(name => name.toUpperCase()));
+  const values = {};
+  const secretNames = [];
+  const secretValues = [];
+
+  for (const name of shared.names) {
+    const upper = name.toUpperCase();
+    // Receiver-wide defaults apply to everyone, except names that belong to a specific receiver's
+    // key set: those reach only an instance that declares the name (and thereby owns it). The
+    // suffix check keeps a plainly-typed key from leaking to another integration.
+    const keyLike = /(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)$/i.test(name);
+    if ((sharedSecrets.has(upper) || sensitive.has(upper) || keyLike) && !allowed.has(upper)) continue;
+    values[name] = shared.values[name];
+    if (sharedSecrets.has(upper)) {
+      secretNames.push(name);
+      secretValues.push(shared.values[name]);
+    }
+  }
+
+  for (const name of local.names) {
+    values[name] = local.values[name];
+    if (local.secretNames.includes(name) && !secretNames.includes(name)) secretNames.push(name);
+  }
+  for (const value of local.secretValues) secretValues.push(value);
 
   return {
     values,

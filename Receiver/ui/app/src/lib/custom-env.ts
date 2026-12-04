@@ -88,14 +88,9 @@ export function customEnvReservedReason(name: string, declaredSecrets: string[] 
       'Manage proxy variables under Proxy on this tab.',
     );
   }
-  const declared = new Set(declaredSecrets.map(item => item.trim().toUpperCase()).filter(Boolean));
-  if (declared.has(upper)) {
-    return pick(
-      lang,
-      '该变量已由本页「密钥」或登录设置管理。',
-      'Already managed under Keys or Sign-In on this tab.',
-    );
-  }
+  // Declared key names are allowed here on purpose: this editor and the Keys section write the
+  // same secret custom-env entry, so the same name is one editable source rather than a conflict.
+  void declaredSecrets;
   if (RESERVED_PREFIXES.some(prefix => upper.startsWith(prefix)) || RESERVED_NAMES.has(upper)) {
     return pick(
       lang,
