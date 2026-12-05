@@ -142,6 +142,7 @@ test('editor tabs share inline save failures, pending-restart state and program 
   const models = await read('tabs/Models.tsx');
   const extensions = await read('tabs/Extensions.tsx');
   const access = await read('tabs/Access.tsx');
+  const programs = await read('tabs/GlobalUpdates.tsx');
   assert.match(ui, /error\?: string \| null/);
   assert.match(ui, /savebar-error/);
   assert.match(ui, /重试保存/);
@@ -152,6 +153,10 @@ test('editor tabs share inline save failures, pending-restart state and program 
   }
   assert.match(access, /<RestartNotice target={target} \/>/);
   assert.match(access, /saveError/);
+  assert.match(programs, /rowFailure/);
+  assert.match(programs, /program-attention/);
+  assert.match(programs, /program-failure/);
+  assert.match(programs, /查看日志/);
 });
 
 test('a receiver without a native extension catalog still exposes shared MCP and uses the registered display name', async () => {

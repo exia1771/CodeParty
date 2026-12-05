@@ -50,6 +50,25 @@ function buildState(lang) {
   return {
     hub: { url: 'http://127.0.0.1:5617', reachable: true, discovery: true, version: '2026-11-05' },
     credentialSaved: !empty, systemd: true,
+    updates: {
+      allow_execute: true, state_dir: '/home/demo/.local/state/harnesshub/updates',
+      programs: [
+        { integration: 'codex-app-server', harness: 'codex', display_name: 'Codex',
+          downloads: [{ id: 'program', label: pick(lang, 'npm 官方包', 'Official npm package'), kind: 'npm-package' }] },
+        { integration: 'dsh-acp', harness: 'dsh', display_name: 'DSH',
+          downloads: [{ id: 'program', label: pick(lang, 'npm 官方包', 'Official npm package'), kind: 'npm-package' }] },
+      ],
+      jobs: { active: [], recent: [] },
+    },
+    program_downloads: [
+      { request_id: '11111111-1111-4111-8111-111111111111', integration: 'codex-app-server', source_id: 'program',
+        state: 'failed', updated_at: ago(12), version: '0.9.0',
+        error: { code: 'CHECKSUM_MISMATCH', message: pick(lang, '下载包校验失败，请重试。', 'Downloaded archive checksum does not match; download again.') } },
+      { request_id: '22222222-2222-4222-8222-222222222222', integration: 'dsh-acp', source_id: 'program',
+        state: 'downloading', kind: 'npm-package', updated_at: ago(1), version: '1.4.0',
+        progress: { phase: 'download', bytes_received: 7340032, bytes_per_second: 1048576, total_bytes: 20971520,
+          metric: 'bytes', observed_at: ago(0) } },
+    ],
     terminalProxy: { url: 'http://127.0.0.1:7890', fill: 'http://127.0.0.1:7890' },
     integrations: [
       {

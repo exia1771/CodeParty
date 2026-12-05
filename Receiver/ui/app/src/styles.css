@@ -1068,6 +1068,22 @@ body:has(.savebar) .toasts { bottom: 104px; }
 .program-row-actions { flex: none; justify-content: flex-end; }
 .program-action { min-width: 78px; }
 .program-empty { padding: 20px 18px; }
+.program-attention {
+  display: flex; align-items: center; gap: 10px; margin: 12px 18px 4px; padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--error) 30%, transparent); border-radius: 12px;
+  background: var(--error-soft); color: var(--error); font-size: 12.5px;
+}
+.program-attention > div { flex: 1; min-width: 0; }
+.program-attention strong { display: block; font-size: 13px; }
+.program-attention span { display: block; color: var(--ink-2); overflow-wrap: anywhere; }
+.program-failure {
+  display: flex; align-items: center; gap: 7px; margin-top: 5px;
+  color: var(--error); font-size: 12px; line-height: 1.5;
+}
+.program-failure > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.program-failure .btn { flex: none; }
+
+
 .program-log-running { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .program-log {
   min-height: 100px; max-height: min(52vh, 440px); overflow: auto; padding: 10px 12px;

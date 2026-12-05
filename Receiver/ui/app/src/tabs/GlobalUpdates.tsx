@@ -2,6 +2,7 @@ import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, Offline } from '../api.ts';
 import { isRunning } from '../actions.tsx';
+import { Icon } from '../components/icons.tsx';
 import { Button, IconButton, Modal } from '../components/ui.tsx';
 import { langMsg, resolvedLang, t, type Lang } from '../i18n.ts';
 import { intlLocale } from '../lib/i18n.ts';
@@ -752,6 +753,16 @@ function OptionalDependencyRows({ capabilities, lang }: { capabilities: Optional
   );
 }
 
+function rowFailure(row: ProgramRow, lang: Lang): string | null {
+  const job = row.latestJob;
+  if (job && (['failed', 'blocked', 'cancelled'].includes(job.state)
+    || job.restoration?.state === 'failed'
+    || (job.restore_targets?.length && job.restoration?.state === 'skipped'))) return jobStateMessage(job, lang) || jobLabel(job.state, lang);
+  const download = downloadsForRow(row)[0];
+  if (download?.state === 'failed') return [download.error?.code, download.error?.message].filter(Boolean).join(langMsg('：', ': ', lang)) || langMsg('下载失败。', 'Download failed.', lang);
+  return null;
+}
+
 function rowStatus(row: ProgramRow, lang: Lang, download = activeDownloadForRow(row)): string | null {
   const colon = langMsg('：', ': ', lang);
   if (download) return download.phase === 'installing' ? langMsg('安装中', 'Installing', lang) : langMsg('下载中', 'Downloading', lang);
@@ -797,6 +808,7 @@ export function GlobalUpdates() {
   const rows = programRows(state.value?.updates?.programs ?? [], state.value?.integrations ?? [], allJobs());
   const capabilities = state.value?.capabilities;
   const updateable = rows.filter(row => row.action === 'update');
+  const failedRows = rows.filter(row => rowFailure(row, lang) != null);
   const disabled = locked();
 
   return (
@@ -816,11 +828,20 @@ export function GlobalUpdates() {
         </div>
       </header>
       {!rows.length && <p class="program-empty muted">{t('当前环境没有已接入的程序。', 'No integrated programs found in this environment.')}</p>}
+      {failedRows.length > 0 && (
+        <div class="program-attention" role="alert">
+          <Icon name="alert" />
+          <div><strong>{t(`${failedRows.length} 个程序上次未完成`, `${failedRows.length} program(s) did not finish`)}</strong>
+            <span>{rowFailure(failedRows[0], lang)}</span></div>
+          <Button size="sm" onClick={() => setLogRow(failedRows[0])}>{t('查看日志', 'View Logs')}</Button>
+        </div>
+      )}
       <ul class="program-list" aria-label={t('程序列表', 'Program list')}>
         {rows.map(row => {
           const install = row.card?.install;
           const download = activeDownloadForRow(row);
           const status = rowStatus(row, lang, download);
+          const failure = rowFailure(row, lang);
           const running = operation.value?.key === row.key || Boolean(row.activeJob) || Boolean(download);
           const progress = progressForRow(row, download);
           const downloading = Boolean(download) || (operation.value?.key === row.key && operation.value.kind === 'download');
@@ -837,6 +858,7 @@ export function GlobalUpdates() {
                     title={[install ? installStatus(install, lang).text : status, row.latestJob ? jobStateMessage(row.latestJob, lang) : ''].filter(Boolean).join(t('；', '; '))}>{status}</span>}
                 </div>
                 {row.path && <div class="program-path mono" title={row.path}>{row.path}</div>}
+                {failure && <div class="program-failure" role="alert"><Icon name="alert" size={14} /><span>{failure}</span>{!running && <Button size="sm" variant="plain" onClick={() => setLogRow(row)}>{t('查看日志', 'View Logs')}</Button>}</div>}
                 {row.optional && <div class="program-note">{t('可选依赖，不参与主程序更新；这里只下载官方程序包，不自动安装。', 'Optional dependency, not part of main-program updates; this only downloads the official package and does not install it.')}</div>}
                 {progress.active && <ProgramProgress progress={progress.progress} lang={lang} />}
               </div>
