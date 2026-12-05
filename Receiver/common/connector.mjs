@@ -895,6 +895,7 @@ export class Connector {
         }
         route.signature = null;
         await this.report(route).catch(error => this.handleFailure(error));
+        this.wakeAfterControl(route);
       },
     });
   }
@@ -1122,7 +1123,10 @@ export class Connector {
     const operation = Promise.resolve().then(() => this.applyWorkspaceInner(route));
     route.workspaceApplyActive = operation;
     try { await operation; }
-    finally { if (route.workspaceApplyActive === operation) route.workspaceApplyActive = null; }
+    finally {
+      if (route.workspaceApplyActive === operation) route.workspaceApplyActive = null;
+      this.wakeAfterControl(route);
+    }
   }
 
   async applyWorkspaceInner(route) {
@@ -2160,13 +2164,34 @@ export class Connector {
     this.workSync.poll();
   }
 
+  wakeAfterControl(route) {
+    if (!route?.controlWakePending || !this.current(route) || route.frozen || !this.nativeReady) return;
+    route.controlWakePending = false;
+    this.scheduleRoute(route, 0, { skipInboxPull: true });
+  }
+
+  syncModelNotice() {
+    const seq = this.workspaceSubscription?.modelNoticeSequence ?? 0;
+    if (seq > (this.noticedModelSequence ?? 0)) {
+      this.noticedModelSequence = seq;
+      this.modelSettings.noticeIntentChanged();
+    }
+    return seq;
+  }
+
+  hasPendingModelNotice() {
+    this.syncModelNotice();
+    return Boolean(this.modelSettings.awaitingLatestIntent
+      || (this.workspaceSubscription?.modelNoticeSequence ?? 0) > (this.syncedModelSequence ?? 0));
+  }
+
   configureWorkspaceSubscription() {
     const enabled = !this.stopped && this.nativeReady && this.workspaceReports && this.interactionEntries.receiver_workspace_events === true;
     this.workspaceSubscription ??= new WorkspaceIntentSubscription({ hub: this.hub, instanceId: this.instanceId,
       onSnapshotQueued: (snapshot, sequence) => this.markWorkspaceControlPending(snapshot, sequence),
       onSnapshotSettled: (_snapshot, sequence) => this.settleWorkspaceControl(sequence),
       onSnapshot: (snapshot, sequence) => this.receiveWorkspaceSnapshot(snapshot, sequence), onModelSettingsChange: refreshId => {
-        this.modelSettings.noticeIntentChanged();
+        this.syncModelNotice();
         if (refreshId) return this.track(this.syncSavedModelCatalog(refreshId)
           .catch(error => this.handleFailure(error)).finally(() => this.requestModelSettingsSync()));
         this.requestModelSettingsSync();
@@ -2328,6 +2353,7 @@ export class Connector {
       route.signature = null;
       await this.applyWorkspace(route);
     }
+    this.wakeAfterControl(route);
   }
 
   configureEndpointProfile(meta) {
@@ -2541,7 +2567,8 @@ export class Connector {
       catch { throw fault('MODEL_SETTINGS_DEFERRED'); }
       check();
     }
-    return await this.applyModelSettings(route, selected);
+    try { return await this.applyModelSettings(route, selected); }
+    finally { this.track(Promise.resolve().then(() => this.wakeAfterControl(route))); }
   }
 
   async applyModelSettings(route, selected) {
@@ -2939,6 +2966,7 @@ export class Connector {
   }
 
   async syncModelSettings() {
+    const noticeBefore = this.syncModelNotice();
     if (this.modelSettings.serviceTiers && this.nativeReady && !this.modelSettings.syncing) {
       const epoch = this.modelSettings.epoch;
       const evidence = await this.runtime.readModelServiceTiers?.();
@@ -2949,6 +2977,9 @@ export class Connector {
     // extra command round trip on the path from an intent notification to native apply.
     await this.modelSettings.sync({ hub: this.hub, instanceId: this.instanceId, renew: () => this.leaseValid() || this.renew(),
       routes: () => this.modelRoutes(), apply: (record, selected) => this.applyModelSettingsWhenIdle(record.key, selected) });
+    if (this.modelSettings.synced && !this.modelSettings.awaitingLatestIntent) {
+      this.syncedModelSequence = Math.max(this.syncedModelSequence ?? 0, noticeBefore);
+    }
     for (const key of [...this.modelSettings.states.keys()]) {
       if (!this.current(key)) this.forgetModelSession(key);
     }
@@ -3130,7 +3161,7 @@ export class Connector {
       && this.nativeReady
       && route.signature != null
       && this.modelSessionConfigured(route)
-      && !this.modelSettings.awaitingLatestIntent
+      && !this.hasPendingModelNotice()
       && this.nextQueued(route),
     );
     if (!deferredReport) {
@@ -3150,11 +3181,13 @@ export class Connector {
       if (deferredReport) await this.report(route);
       if (!skipInboxPull) await this.pullInbox(route);
       await this.retireWorkspaceCutoff(route);
+      route.controlWakePending = true;
       return;
     }
     if (!await this.ensureLivePermissions(route)) {
       if (deferredReport) await this.report(route);
       if (!skipInboxPull) await this.pullInbox(route);
+      route.controlWakePending = true;
       return;
     }
     if (!skipInboxPull) {
@@ -3182,13 +3215,15 @@ export class Connector {
       return;
     }
     this.syncModelEpoch();
-    if (this.modelSettings.enabled && !this.modelSessionConfigured(route)
+    if (this.modelSettings.enabled && (!this.modelSessionConfigured(route) || this.hasPendingModelNotice())
       && this.modelSettings.states.get(route)?.state !== 'failed') await this.syncModelSettings();
     if (!this.current(route)) return;
     if (!await this.ensureModelSettings(route)) {
       if (deferredReport) await this.report(route);
+      route.controlWakePending = true;
       return;
     }
+    route.controlWakePending = false;
     if (this.harness.preopenSession && !this.workspaceReports && !route.threadId) await this.preopenSession(route);
     if (!this.current(route)) return;
     if (route.retryAt && performance.now() < route.retryAt) {
@@ -4190,22 +4225,26 @@ export class Connector {
     if (!this.workspaceReady(route)) return;
     // Refresh durable intent at the input boundary, with queued overrides kept
     // pending until the already admitted work finishes. On SSE model-version Hubs,
-    // an already synced+configured route relies on model_settings_version wakeups.
+    // an already synced+configured route relies on model_settings_version wakeups
+    // (including versions already received on the stream ahead of slow snapshotChain work).
     if (!this.workspaceSubscription?.hasModelVersion || !this.modelSettings.synced
-      || this.modelSettings.awaitingLatestIntent || !this.modelSessionConfigured(route)) {
+      || this.hasPendingModelNotice() || !this.modelSessionConfigured(route)) {
       await this.syncModelSettings();
     }
-    if (!await this.ensureModelSettings(route)) return;
+    if (!await this.ensureModelSettings(route)) { route.controlWakePending = true; return; }
     if (this.modelSettings.applying.has(route) || [...this.modelSettings.applying.keys()].some(key =>
-      this.modelSessionConfigured(key) && this.modelSettings.states.get(key)?.target?.source === 'override')) return;
+      this.modelSessionConfigured(key) && this.modelSettings.states.get(key)?.target?.source === 'override')) {
+      route.controlWakePending = true;
+      return;
+    }
     const modelRevision = this.modelSettings.runningSignature(route, route.threadId);
     const modelIdentity = this.modelIdentity(route);
     const desiredRevision = this.modelSettings.signature(modelIdentity);
     const admittedFollowup = followup !== null || this.hasBackgroundContinuation(route);
     const sameRunningModel = () => modelRevision === this.modelSettings.runningSignature(route, route.threadId)
-      && (route.modelFirstInputPending !== true || !this.modelSettings.enabled || !this.modelSettings.awaitingLatestIntent)
+      && (route.modelFirstInputPending !== true || !this.modelSettings.enabled || !this.hasPendingModelNotice())
       && (admittedFollowup || (route.modelFirstInputPending !== true && this.modelSettings.selectionFor(modelIdentity).source === 'override')
-        || desiredRevision === this.modelSettings.signature(modelIdentity));
+        || (!this.hasPendingModelNotice() && desiredRevision === this.modelSettings.signature(modelIdentity)));
     route.executing = true;
     await this.observeProgramInstance();
     if (!followup && await this.programMaintenanceActive()) {
