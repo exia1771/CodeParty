@@ -501,6 +501,133 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
                 $"\nbaseOnlyRuntime({historicalRows.Count}hist): sqlSel={baseOnlySample.SqlSelect} inLockSel={baseOnlySample.SqlSelectInWriteLock} snapSel={baseOnlySample.SnapshotSelectCount} materializedRows={baseOnlySample.SnapshotMaterializedRows} materializedBytes={baseOnlySample.SnapshotMaterializedBytes}"));
     }
 
+    [Fact]
+    public async Task Measure_query_read_scale_across_runs_and_generations()
+    {
+        await using var harness = await BenchHarness.CreateAsync();
+        var setup = await harness.SetupBranchWorldAsync(branchCount: 1, seedPrimaryMessages: 0);
+
+        using var desktopHttp = harness.CreateTaggedHttpClient();
+        using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
+        {
+            ServerUrl = "http://localhost",
+            AccessToken = ServerTestFixture.DesktopToken
+        }, desktopHttp);
+        var queries = remote.Create<IQueryService>();
+        var admin = harness.Fixture.GetService<IAdminService>();
+
+        // 1. Seed mixed user + agent messages + attachments on base branch (52 total -> exceeds limit=50)
+        // to measure gen=0 vs gen=1 participation/context with real author/attachment tables populated.
+        await using (var write = await harness.Fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            var t0 = harness.Fixture.Clock.UtcNow;
+            for (var i = 0; i < 52; i++)
+            {
+                var isUser = i % 2 == 0;
+                var msg = Message.Create(
+                    Guid.NewGuid(),
+                    setup.ProjectId,
+                    isUser ? "desktop-user" : setup.World.Lead.Agent.AgentId.ToString("D"),
+                    isUser ? null : setup.World.Lead.Agent.AgentId,
+                    null,
+                    null,
+                    null,
+                    $"query-bench-msg-{i:D2}",
+                    [],
+                    $"qb-msg-{i:D2}",
+                    t0.AddSeconds(i),
+                    authorKind: isUser ? "user" : "friend");
+                msg.PlaceInBranch(setup.BaseBranchId);
+                write.Add(msg);
+                write.Add(MessageAttachment.Create(
+                    Guid.NewGuid(), msg.Id, setup.ProjectId, 0, "file", $"f-{i:D2}.txt",
+                    "text/plain", 16, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "attachments/qb.txt", null, null, t0.AddSeconds(i)));
+            }
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+
+        var baseCtxUrl = $"/api/v1/projects/{setup.ProjectId}/participation/context?membership_id={setup.MembershipId:D}&branch_id={setup.BaseBranchId:D}";
+        await harness.GetSuccessAsync(setup.DeveloperTaggedClient, baseCtxUrl);
+        var ctxGen0Sample = await harness.MeasureCallAsync(() => harness.GetSuccessAsync(setup.DeveloperTaggedClient, baseCtxUrl));
+
+        // SetupBranchWorldAsync ends with an active responding report; transition to steady idle before RequestReceiverSessionAsync.
+        await harness.SendAggregateReportAsync(setup, includeRuntime: false);
+        _ = await admin.RequestReceiverSessionAsync(setup.ProjectId,
+            new RequestReceiverSessionCommand { MembershipId = setup.MembershipId }, harness.Fixture.Options());
+        await harness.GetSuccessAsync(setup.DeveloperTaggedClient, baseCtxUrl);
+        var ctxGen1Sample = await harness.MeasureCallAsync(() => harness.GetSuccessAsync(setup.DeveloperTaggedClient, baseCtxUrl));
+        Assert.True(ctxGen1Sample.SqlSelect < ctxGen0Sample.SqlSelect,
+            $"Expected gen>0 participation/context SELECT count ({ctxGen1Sample.SqlSelect}) < gen=0 ({ctxGen0Sample.SqlSelect}).");
+
+        // 2. Measure BuildUsage & GetSnapshotAsync across 0 -> 1 -> 10 -> 50 runs.
+        int[] stages = [0, 1, 10, 50];
+        var seededSoFar = 0;
+        var stageResults = new List<(int Runs, CallSample UsageSample, CallSample SnapSample, long? InputTokens, long? OutputTokens)>();
+
+        foreach (var targetRuns in stages)
+        {
+            var toSeed = targetRuns - seededSoFar;
+            if (toSeed > 0)
+            {
+                await harness.SeedCompletedHistoricalRunsAsync(setup.World, toSeed);
+                seededSoFar = targetRuns;
+            }
+
+            // Warm query plan & capture clean measurement.
+            _ = await queries.GetUsageAsync(setup.ProjectId, UsageScopes.Project, null, activeOnly: false);
+            UsageSummaryView? measuredUsage = null;
+            var usageSample = await harness.MeasureCallAsync(async () =>
+            {
+                measuredUsage = await queries.GetUsageAsync(setup.ProjectId, UsageScopes.Project, null, activeOnly: false);
+            });
+
+            _ = await queries.GetSnapshotAsync(setup.ProjectId);
+            ProjectSnapshotView? measuredSnap = null;
+            var snapSample = await harness.MeasureCallAsync(async () =>
+            {
+                measuredSnap = await queries.GetSnapshotAsync(setup.ProjectId);
+            });
+
+            Assert.NotNull(measuredUsage);
+            Assert.NotNull(measuredSnap);
+            Assert.Equal(measuredUsage!.InputTokens, measuredSnap!.Usage.InputTokens);
+            Assert.Equal(measuredUsage.OutputTokens, measuredSnap.Usage.OutputTokens);
+            Assert.Equal(measuredUsage.TotalTokens, measuredSnap.Usage.TotalTokens);
+            Assert.Equal(measuredUsage.AsOf, measuredSnap.Usage.AsOf);
+
+            if (targetRuns == 0)
+            {
+                Assert.Null(measuredUsage.InputTokens.Value);
+                Assert.Equal("unknown", measuredUsage.TotalTokens.Quality);
+            }
+            else
+            {
+                Assert.Equal(targetRuns * 300L, measuredUsage.InputTokens.Value);
+                Assert.Equal(targetRuns * 30L, measuredUsage.OutputTokens.Value);
+            }
+
+            stageResults.Add((targetRuns, usageSample, snapSample, measuredUsage.InputTokens.Value, measuredUsage.OutputTokens.Value));
+        }
+
+        // Across 1 / 10 / 50 runs, SQL SELECT counts must stay O(1) instead of scaling by 2 * N runs.
+        Assert.Equal(stageResults[2].UsageSample.SqlSelect, stageResults[3].UsageSample.SqlSelect);
+        Assert.Equal(stageResults[2].SnapSample.SqlSelect, stageResults[3].SnapSample.SqlSelect);
+
+        output.WriteLine(
+            $"=== UX-04.05 QUERY SCALE & PARTICIPATION GEN==0/GEN>0 ===\n" +
+            $"participation/context(base,gen=0,52msgs+att): sqlSel={ctxGen0Sample.SqlSelect} http={ctxGen0Sample.ElapsedMs:F2}ms wireResp={ctxGen0Sample.ResponseBytes}B\n" +
+            $"participation/context(base,gen=1,52msgs+att): sqlSel={ctxGen1Sample.SqlSelect} http={ctxGen1Sample.ElapsedMs:F2}ms wireResp={ctxGen1Sample.ResponseBytes}B");
+        foreach (var item in stageResults)
+        {
+            output.WriteLine(
+                $"runs={item.Runs}: GetUsage(sqlSel={item.UsageSample.SqlSelect} http={item.UsageSample.ElapsedMs:F2}ms) | " +
+                $"GetSnapshot(sqlSel={item.SnapSample.SqlSelect} http={item.SnapSample.ElapsedMs:F2}ms) | " +
+                $"tokens=({item.InputTokens?.ToString(CultureInfo.InvariantCulture) ?? "null"}/{item.OutputTokens?.ToString(CultureInfo.InvariantCulture) ?? "null"})");
+        }
+    }
+
     private static async Task<string?> ReadNextSseEventNameAsync(StreamReader reader, CancellationToken ct)
     {
         string? currentEvent = null;
