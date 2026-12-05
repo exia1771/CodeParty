@@ -1530,6 +1530,37 @@ export class Connector {
     return counts;
   }
 
+  /**
+   * Count the branches of one report from one local queue projection. This is
+   * intentionally scoped to the current report: no result is cached across
+   * reports, and the ownership/cutoff rules remain the same as queueCounts().
+   */
+  queueCountsForRoutes(routes) {
+    const projectId = routes[0].binding.project.project_id;
+    const counts = new Map(routes.map(route => [route, { queued: 0, in_flight: 0, waiting_user: 0, failed: 0, unknown: 0 }]));
+    const base = routes.find(route => !route.extraBranch) ?? null;
+    const byKey = new Map(routes.map(route => [this.routeKey(route), route]));
+    const byBranch = new Map();
+    for (const route of routes) {
+      const branch = route.binding.workspace?.branch_id;
+      if (branch) byBranch.set(branch, route);
+    }
+    const superseded = (route, item) => {
+      const workspace = route.binding.workspace;
+      return item.state === 'unknown' && this.workspaceReports && workspace?.generation > 0
+        && Number.isSafeInteger(workspace.history_after_event_seq) && item.seq <= workspace.history_after_event_seq;
+    };
+    for (const item of this.store.queueItems({ projectId, states: ['queued', 'in_flight', 'waiting_user', 'failed', 'unknown'] })) {
+      const sessionKey = item.payload?.session_key;
+      const branch = item.branchId ?? item.payload?.branch_id;
+      const owner = sessionKey ? byKey.get(sessionKey) : branch ? byBranch.get(branch) : base;
+      if (!owner || !(item.state in counts.get(owner)) || superseded(owner, item)) continue;
+      counts.get(owner)[item.state]++;
+    }
+    for (const route of routes) if (route.followupActive) counts.get(route).in_flight++;
+    return counts;
+  }
+
   activityFor(route, queue) {
     if (route.waiting.size) return 'waiting_user';
     if (route.error) return 'blocked';
@@ -1546,14 +1577,14 @@ export class Connector {
     return 'idle';
   }
 
-  branchReport(route) {
-    const queue = this.queueCounts(route);
-    const activity = this.activityFor(route, queue);
+  branchReport(route, queue = null) {
+    const counts = queue ?? this.queueCounts(route);
+    const activity = this.activityFor(route, counts);
     if (activity !== route.activity) { route.activity = activity; route.since = new Date().toISOString(); }
     const report = { branch_id: route.binding.workspace.branch_id, generation: route.binding.workspace.generation,
       request_id: route.binding.workspace.request_id,
       session: route.error === 'auth_required' ? 'needs_auth' : route.frozen ? 'failed' : route.threadId ? 'ready' : 'starting',
-      activity, activity_since: route.since, queue, waiting_interaction_ids: [...route.waiting],
+      activity, activity_since: route.since, queue: counts, waiting_interaction_ids: [...route.waiting],
       last_outcome: route.outcome, error: route.error ? { code: route.error, at: route.since }
         : this.upstreamErrors && route.upstream && activity === 'responding' ? { code: 'agent_upstream_unavailable', at: route.upstream.at } : null };
     const steered = this.steeringReceipt(route);
@@ -1783,7 +1814,8 @@ export class Connector {
         // write, so another route's updated confirmation cannot slip into this report.
         await Promise.all(writes);
       }
-      const queue = this.queueCounts(route);
+      const branchQueues = this.branchSessionsOn() ? this.queueCountsForRoutes([route, ...branchRoutes]) : null;
+      const queue = branchQueues?.get(route) ?? this.queueCounts(route);
       const activity = this.activityFor(route, queue);
       if (activity !== route.activity) { route.activity = activity; route.since = new Date().toISOString(); }
       const unverified = { state: 'unverified', reason: 'untested' };
@@ -1845,7 +1877,7 @@ export class Connector {
       }
       if (this.branchSessionsOn()) {
         payload.capabilities.branch_sessions = { state: 'supported' };
-        payload.branch_sessions = branchRoutes.map(item => this.branchReport(item));
+        payload.branch_sessions = branchRoutes.map(item => this.branchReport(item, branchQueues?.get(item)));
       }
       this.harness.reportPayload?.(payload, { connector: this, route });
       const signature = JSON.stringify(payload);
