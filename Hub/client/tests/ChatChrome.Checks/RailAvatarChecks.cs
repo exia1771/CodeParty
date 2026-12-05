@@ -182,6 +182,21 @@ internal static class RailAvatarChecks
             var rows = Descendants<Button>(details).Where(button => button.Name == "BranchMain").ToArray();
             Assert(rows.Length == 3 && rows.All(row => row.ActualWidth > 150 && row.Focusable),
                 $"GroupRailDetails showed {rows.Length} branch rows or lost focusable rows");
+            var busyBranch = group.RailBranchesShown.Single(item => item.Title.Contains("界面重绘", StringComparison.Ordinal));
+            busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1));
+            Drain();
+            var busyStatus = Descendants<TextBlock>(details).Single(text => text.Name == "BranchStatus" && ReferenceEquals(text.DataContext, busyBranch));
+            var busyTime = Descendants<TextBlock>(details).Single(text => text.Name == "BranchTime" && ReferenceEquals(text.DataContext, busyBranch));
+            Assert(busyStatus.IsVisible && busyStatus.Text.Contains("思考中", StringComparison.Ordinal) && !busyTime.IsVisible,
+                "a running branch did not replace the secondary time with its live status");
+            var waitingBranch = group.RailBranchesShown.Single(item => item.Title.Contains("需求梳理", StringComparison.Ordinal));
+            waitingBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Waiting: 1));
+            Drain();
+            var waitingStatus = Descendants<TextBlock>(details).Single(text => text.Name == "BranchStatus" && ReferenceEquals(text.DataContext, waitingBranch));
+            Assert(waitingStatus.IsVisible && waitingStatus.Text.Contains("等你决定", StringComparison.Ordinal),
+                $"a waiting branch did not surface its pending status: '{waitingStatus.Text}'");
+            var firstBranch = Descendants<Button>(details).First(button => button.Name == "BranchMain");
+            Assert(ReferenceEquals(firstBranch.DataContext, waitingBranch), "a waiting branch was not prioritized in the visible rail list");
             var title = Descendants<TextBlock>(details).Single(text => text.Name == "BranchTitle" && text.Text.Contains("很长", StringComparison.Ordinal));
             Assert(title.TextTrimming == TextTrimming.CharacterEllipsis && Bounds(title, details).Right <= details.ActualWidth,
                 "a long branch title overflowed the details column");
@@ -194,13 +209,22 @@ internal static class RailAvatarChecks
             var groupName = Descendants<TextBlock>(groupItem).Single(text => text.Text == group.Name);
             Assert(groupName.FontSize >= 12 && groupName.FontSize <= 13, $"avatar name font is {groupName.FontSize}, expected 12–13");
             Assert(groupItem.ActualHeight >= 80, $"avatar row is {groupItem.ActualHeight} high, expected a readable two-line row");
-            var newBranch = Descendants<Button>(details).Single(button => AutomationProperties.GetName(button) == "新建会话");
+            var newBranch = Descendants<Button>(details).Single(button => button.IsVisible && AutomationProperties.GetName(button) == "新建会话");
             var editGroup = Descendants<Button>(details).Single(button => AutomationProperties.GetName(button) == "编辑群信息");
             Assert(newBranch.IsVisible, "the details title lost 新建会话");
             Assert(Bounds(newBranch, details).Left >= Bounds(editGroup, details).Right - 1,
                 "新建会话 is not to the right of 编辑群信息");
             Assert(Descendants<TextBlock>(details).All(text => text.Text != "查看资料"), "the obsolete 查看资料 row is still present");
             Save(host, output, "rail-avatars.png");
+            foreach (var palette in new[] { "Dark", "HighContrast" })
+            {
+                var dictionary = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml") };
+                Application.Current.Resources.MergedDictionaries.Add(dictionary);
+                Drain();
+                Save(host, output, $"rail-avatars-{palette.ToLowerInvariant()}.png");
+                Application.Current.Resources.MergedDictionaries.Remove(dictionary);
+                Drain();
+            }
         }
         finally { window.Close(); Drain(); }
     }

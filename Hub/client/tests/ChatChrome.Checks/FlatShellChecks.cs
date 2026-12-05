@@ -80,6 +80,30 @@ internal static class FlatShellChecks
             var navigation = (HarnessHub.Client.Views.Shell.GroupRail)rail;
             Assert(navigation.FindName("WindowMenuButton") is null, "obsolete bottom window menu remains");
 
+            // UX-03.02/03: the second-level list does not repeat the chat title at display size, the
+            // empty list is a compact action instead of a blank column, and it has a direct collapse path.
+            var detailsPane = (HarnessHub.Client.Views.Shell.GroupRailDetails)window.FindName("RailDetails");
+            var detailsTitle = (TextBlock)detailsPane.FindName("DetailsTitle");
+            Assert(detailsTitle.FontSize <= 13 && Equals(detailsTitle.Foreground, detailsTitle.FindResource("Brush.TextMuted")),
+                $"rail details still repeats the chat title at {detailsTitle.FontSize} DIP or primary emphasis");
+            var emptyBranches = (FrameworkElement)detailsPane.FindName("EmptyBranches");
+            var emptyCreate = (Button)detailsPane.FindName("EmptyCreateBranchButton");
+            Assert(emptyBranches.IsVisible && emptyBranches.ActualHeight <= 110 && emptyCreate.IsVisible
+                && Equals(emptyCreate.Content, "新建会话"),
+                $"the empty branch list is not a compact action (height={emptyBranches.ActualHeight:0}, create={emptyCreate.IsVisible})");
+            emptyCreate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            var composer = (TextBox?)chat.FindName("Composer");
+            Assert(composer is not null && ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, composer),
+                "creating from the empty branch list did not return focus to the composer");
+            var collapse = (Button)detailsPane.FindName("CollapseDetailsButton");
+            Assert(collapse.IsVisible, "the second-level list has no direct collapse action");
+            collapse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(!model.IsRailExpanded && !detailsPane.IsVisible, "the collapse action did not close the second-level list");
+            model.IsRailExpanded = true;
+            Drain();
+
             // 2026-11-02: titleless, but minimize / maximize / close live in the top-right corner and never cover pane controls.
             var caption = (FrameworkElement)window.FindName("CaptionButtons");
             var maximizeButton = (Button)window.FindName("MaximizeButton");

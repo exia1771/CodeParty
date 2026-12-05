@@ -259,11 +259,12 @@ internal static class UiPhase1Checks
             Assert(rows.All(row => row.ActualWidth > 150 && row.Focusable)
                 && AutomationProperties.GetName(rows[0]) == ((ConversationBranchItemViewModel)rows[0].DataContext).AccessibleName,
                 "details branch rows are narrow, unfocusable or unnamed");
-            var tokens = Descendants<TextBlock>(details).Where(text => text.Name == "BranchTokens").ToArray();
-            Assert(tokens.Count(text => text.IsVisible) == 2
-                && tokens.Any(text => text.IsVisible && text.Text.StartsWith("≈", StringComparison.Ordinal))
-                && !tokens.Any(text => text.IsVisible && text.Text is "0" or "≈0"),
-                "details lost token estimates or fabricated unknown totals as zero");
+            var tokenItems = rows.Select(row => (ConversationBranchItemViewModel)row.DataContext).ToArray();
+            Assert(tokenItems.Count(item => item.TokenText is not null) == 2
+                && tokenItems.Where(item => item.TokenText is not null).All(item =>
+                    item.TokenText!.StartsWith("≈", StringComparison.Ordinal) && item.TokenText != "≈0"
+                    && Equals(rows.Single(row => ReferenceEquals(row.DataContext, item)).ToolTip, item.TokenTip)),
+                "details lost token estimates, fabricated unknown totals as zero, or dropped the hover detail");
             Assert(Descendants<TextBlock>(details).Count(text => text.Name == "BranchTime" && text.IsVisible && text.Text.Length > 0) == 3,
                 "details lost branch activity times");
             Assert(Descendants<Ellipse>(details).Count(shape => shape.Name == "StatusRing") == 3,

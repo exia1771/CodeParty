@@ -183,8 +183,9 @@ public sealed partial class MainWindowViewModel
     /// <summary>Row pop-out button / menu: the branch in its own window (CB-C2).</summary>
     public void OpenRailBranchWindow(GroupViewModel group, ConversationBranchItemViewModel item) => OpenBranchWindow(group, item.BranchId);
 
-    /// <summary>“新建分支” at the end of the conversation row.</summary>
-    public void CreateRailBranch(GroupViewModel group) => _ = WithRailBranchesAsync(group, branches => branches.CreateAndViewAsync());
+    /// <summary>“新建分支” at the end of the conversation row; completes after the new branch is shown.</summary>
+    public Task CreateRailBranchAsync(GroupViewModel group) =>
+        WithRailBranchesAsync(group, branches => branches.CreateAndViewAsync());
 
     /// <summary>Right-click “分叉”: a new branch that references the source branch (friends read it as background).</summary>
     public void ForkRailBranch(GroupViewModel group, ConversationBranchItemViewModel item) =>
