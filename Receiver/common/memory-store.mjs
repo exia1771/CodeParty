@@ -111,9 +111,10 @@ const nextRevision = state => {
 async function statIfPresent(file) {
   return retryTransient(() => lstat(file, { bigint: true })).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
 }
-async function secureDirectory(directory) {
-  const info = await statIfPresent(directory);
+async function secureDirectory(directory, existingInfo = null) {
+  const info = existingInfo ?? await statIfPresent(directory);
   if (!info?.isDirectory() || info.isSymbolicLink() || !samePath(await retryTransient(() => realpath(directory)), directory)) throw unavailable();
+  return info;
 }
 async function secureFile(file) {
   const info = await statIfPresent(file);
@@ -127,13 +128,13 @@ async function secureFile(file) {
 }
 
 async function ensureDirectory(directory, create) {
-  if (await statIfPresent(directory)) { await secureDirectory(directory); return true; }
-  if (!create) return false;
+  const existing = await statIfPresent(directory);
+  if (existing) return secureDirectory(directory, existing);
+  if (!create) return null;
   const parent = path.dirname(directory);
   if (parent === directory || !await ensureDirectory(parent, true)) throw unavailable();
   await retryTransient(() => mkdir(directory, { mode: 0o700 })).catch(error => { if (error.code !== 'EEXIST') throw error; });
-  await secureDirectory(directory);
-  return true;
+  return secureDirectory(directory);
 }
 
 // Recheck every private component (including junctions on Windows) instead of
@@ -141,12 +142,12 @@ async function ensureDirectory(directory, create) {
 // until a note (or a compatible legacy import) actually needs to be persisted.
 async function locateFile(root, parts, name, create = false, sharedRoot = false) {
   if (sharedRoot) {
-    if (!await ensureDirectory(root, create)) return null;
+    const info = await ensureDirectory(root, create);
+    if (!info) return null;
     // This root may contain explicitly global notes. On POSIX it must be a
     // dedicated private directory of the Receiver's OS user. Do not chmod an
     // existing user-selected directory or trust a broadly accessible root.
     if (process.platform !== 'win32') {
-      const info = await lstat(root, { bigint: true });
       if ((info.mode & 0o077n) !== 0n || typeof process.getuid === 'function' && info.uid !== BigInt(process.getuid())) throw unavailable();
     }
   } else await secureDirectory(root);
@@ -154,8 +155,15 @@ async function locateFile(root, parts, name, create = false, sharedRoot = false)
   for (const part of parts) {
     folder = path.join(folder, part);
     if (create) await retryTransient(() => mkdir(folder, { mode: 0o700 })).catch(error => { if (error.code !== 'EEXIST') throw error; });
-    else if (!await statIfPresent(folder)) return null;
-    await secureDirectory(folder);
+    const info = await statIfPresent(folder);
+    if (!info) {
+      if (!create) return null;
+      throw unavailable();
+    }
+    if (!info.isDirectory() || info.isSymbolicLink()) throw unavailable();
+    // On Linux, after realpath(root) === root and checking lstat(!symlink) on every
+    // validated single segment, realpath(folder) adds redundant syscalls per hop.
+    if (process.platform !== 'linux' && !samePath(await retryTransient(() => realpath(folder)), folder)) throw unavailable();
   }
   const file = path.join(folder, name);
   return { folder, file, lock: `${file}.lock` };

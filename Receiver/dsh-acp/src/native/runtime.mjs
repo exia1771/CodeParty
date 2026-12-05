@@ -960,20 +960,29 @@ export class DshNativeRuntime extends EventEmitter {
   }
   getExtensionsReceipt(threadId) { return this.sessions.get(threadId)?.extensions?.receipt ?? null; }
   extensionsSupported() { return this.extensionsCompatible; }
-  updateExtensions(definitions) { this.config.extensions = definitions; }
+  updateExtensions(definitions) {
+    for (const session of this.sessions.values()) session.lastInventory = null;
+    this.config.extensions = definitions;
+  }
 
   /** Read-only check of the live native inventory; never mutates the active tool list. */
   async hasTool(threadId, serverName, toolName) {
     if (typeof threadId !== 'string' || typeof serverName !== 'string' || typeof toolName !== 'string') return false;
     const session = this.#sessionFor(threadId);
     if (!session?.process?.inventory) return false;
+    session.lastInventory = null;
     const inventory = await session.process.inventory(threadId);
-    return dshInventoryHasTool(inventory, serverName, toolName);
+    const has = dshInventoryHasTool(inventory, serverName, toolName);
+    if (has && session.extensions) {
+      session.lastInventory = { process: session.process, inventory, extensions: session.extensions, at: performance.now() };
+    }
+    return has;
   }
 
   async reconfigure(threadId, settings, cwd = null, permissionMode = null) {
     await this.#waitForRecovery(threadId);
     const session = this.#sessionFor(threadId);
+    session.lastInventory = null;
     const options = await applySessionSettings(session.peer, threadId, session.configOptions, this.#nativeSettings(settings),
       { skipUnchanged: true });
     if (permissionMode) {
@@ -1054,9 +1063,16 @@ export class DshNativeRuntime extends EventEmitter {
       }
       failureBaseline = await session.process.turnFailure(threadId).catch(() => null);
       if (session.extensions && typeof session.process?.inventory === 'function') {
+        const snap = session.lastInventory;
+        session.lastInventory = null;
+        const prefetchedInventory = snap && snap.process === session.process
+          && snap.extensions === session.extensions
+          && performance.now() - snap.at <= 250
+          ? snap.inventory : null;
         try {
           session.extensions.receipt = await new DshExtensions(this.config.extensions ?? []).verify(
-            session.process, threadId, session.extensions, null, session.builtinServerNames ?? ['HarnessHub']);
+            session.process, threadId, session.extensions, null, session.builtinServerNames ?? ['HarnessHub'],
+            prefetchedInventory ? { prefetchedInventory } : undefined);
         } catch (error) {
           throw Object.assign(error, { nativeInputNotSubmitted: true });
         }
