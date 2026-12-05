@@ -1649,18 +1649,85 @@ public sealed partial class GroupViewModel : ObservableObject
         Items.Add(item);
     }
 
-    /// <summary>Appends a dated item, inserting a day label ("今天" / "昨天" / date) when the day changes.</summary>
+    /// <summary>Appends a dated item (or inserts chronologically when recovering an earlier gap), inserting a day label ("今天" / "昨天" / date) when needed.</summary>
     public void AppendTimeline(ChatItemViewModel item, DateTimeOffset at)
     {
         var date = at.ToLocalTime().Date;
-        if (lastItemDate != date)
+        var lastAt = LastDatedItemAt();
+        if (lastAt is null || at >= lastAt.Value)
         {
-            Items.Add(new DayDividerViewModel(date));
-            lastItemDate = date;
+            if (lastItemDate != date)
+            {
+                Items.Add(new DayDividerViewModel(date));
+                lastItemDate = date;
+            }
+
+            Append(item);
+            return;
         }
 
-        Append(item);
+        var insertAt = Items.Count;
+        while (insertAt > 0)
+        {
+            var previous = Items[insertAt - 1];
+            if (previous is HistoryEdgeViewModel) break;
+            if (CreatedAtOf(previous) is { } prevAt)
+            {
+                if (prevAt <= at) break;
+                insertAt--;
+                continue;
+            }
+            if (previous is DayDividerViewModel divider && divider.Date > date)
+            {
+                insertAt--;
+                continue;
+            }
+            break;
+        }
+
+        DayDividerViewModel? precedingDivider = null;
+        for (var i = insertAt - 1; i >= 0; i--)
+        {
+            if (Items[i] is DayDividerViewModel existingDivider)
+            {
+                precedingDivider = existingDivider;
+                break;
+            }
+        }
+        if (precedingDivider is null || precedingDivider.Date != date)
+        {
+            Items.Insert(insertAt++, new DayDividerViewModel(date));
+        }
+
+        var before = insertAt > 0 ? Items[insertAt - 1] : null;
+        if (item is MessageItemViewModel message)
+        {
+            message.IsGroupStart = StartsGroup(before, message);
+        }
+        Items.Insert(insertAt, item);
+        if (insertAt + 1 < Items.Count && Items[insertAt + 1] is MessageItemViewModel after)
+        {
+            after.IsGroupStart = StartsGroup(item, after);
+        }
     }
+
+    private DateTimeOffset? LastDatedItemAt()
+    {
+        for (var i = Items.Count - 1; i >= 0; i--)
+        {
+            if (CreatedAtOf(Items[i]) is { } at) return at;
+        }
+        return null;
+    }
+
+    private static DateTimeOffset? CreatedAtOf(ChatItemViewModel item) => item switch
+    {
+        MessageItemViewModel message => message.CreatedAt,
+        InteractionCardViewModel interaction => interaction.CreatedAt,
+        DecisionCardViewModel decision => decision.CreatedAt,
+        TaskCardViewModel task => task.CreatedAt,
+        _ => null
+    };
 
     /// <summary>
     /// Inserts older history (oldest first) right after <paramref name="afterIndex"/>, keeping day labels

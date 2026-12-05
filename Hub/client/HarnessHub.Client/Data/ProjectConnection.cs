@@ -238,6 +238,12 @@ public sealed partial class ProjectConnection : IDisposable
     private DateTimeOffset? timelineOldestCreatedAt;
     private bool timelineHasOlderCursor;
     private bool timelineHasExactCursor;
+    // Per-branch message page cursors avoid advancing global SSE or another branch's unread watermark from a single-branch page read.
+    private readonly Dictionary<Guid, long> branchPageCursors = [];
+    private readonly HashSet<Guid> contiguousRootIds = [];
+    private bool rootGapOpen;
+    private Guid? timelineRebuildBranchKey;
+    private readonly List<(ProjectEventView Event, long Generation)> stagedRebuildEvents = [];
     // Consuming an event is not the same as applying its queried message to the timeline; keep sets per-branch so
     // background-branch traffic never pins the shown branch cursor or triggers cross-branch page queries.
     private readonly Dictionary<Guid, Dictionary<long, Guid>> unappliedByBranch = [];
@@ -462,6 +468,7 @@ public sealed partial class ProjectConnection : IDisposable
             runtimeEventCursor = snapshot.EventCursor;
             eventCursor = baselineCursor;
             unreadReplayThrough = baselineCursor;
+            branchPageCursors[BranchBucketKey(ShownBranchId)] = baselineCursor;
             var pageCompletedAt = Volatile.Read(ref pageCompletedTicks);
             legacyRootGapCheckAfter = exactPageCursor is null && snapshot.EventCursor > 0
                 && pageCompletedAt > 0 && pageCompletedAt <= snapshotCompletedTicks
@@ -712,6 +719,48 @@ public sealed partial class ProjectConnection : IDisposable
         ClearPendingFastFetch();
     }
 
+    private void BeginTimelineRebuildStaging(Guid branchKey)
+    {
+        if (timelineRebuildBranchKey == branchKey) return;
+        if (timelineRebuildBranchKey is not null) FlushAbandonedStagedEvents();
+        else stagedRebuildEvents.Clear();
+        timelineRebuildBranchKey = branchKey;
+    }
+
+    private void FlushAbandonedStagedEvents()
+    {
+        if (stagedRebuildEvents.Count == 0) return;
+        foreach (var (ev, _) in stagedRebuildEvents)
+        {
+            if (ev.Type == "message.created" && !IsRetriedEvent(ev) && AuthorOf(ev) is not null
+                && BranchOfEvent(ev) is { } branch)
+            {
+                group.NoteBranchMessage(branch, ev.Seq, isRead: branches.IsForeground(branch));
+            }
+        }
+        stagedRebuildEvents.Clear();
+    }
+
+    private IReadOnlyList<(ProjectEventView Event, long Generation)> CompleteTimelineRebuildStaging(Guid branchKey, long? exactCursor)
+    {
+        if (timelineRebuildBranchKey != branchKey) return [];
+        var replayed = stagedRebuildEvents
+            .Where(entry => exactCursor is null || entry.Event.Seq > exactCursor.Value)
+            .ToList();
+        stagedRebuildEvents.Clear();
+        timelineRebuildBranchKey = null;
+        return replayed;
+    }
+
+    private void AbortTimelineRebuildStaging()
+    {
+        FlushAbandonedStagedEvents();
+        timelineRebuildBranchKey = null;
+    }
+
+    private bool HasUnappliedRootsOnShownBranch() =>
+        unappliedByBranch.TryGetValue(BranchBucketKey(ShownBranchId), out var bucket) && bucket.Count > 0;
+
     /// <summary>Rows built per pass before the first screen yields to layout and input.</summary>
     private const int TimelineChunkSize = 32;
 
@@ -743,6 +792,8 @@ public sealed partial class ProjectConnection : IDisposable
             timelineBranchId = ShownBranchId;
 
             group.ResetTimeline(timelineBranchId);
+            contiguousRootIds.Clear();
+            rootGapOpen = false;
             interactionCards.Clear();
             interactionReads.Clear();
             proposalCards.Clear();
@@ -775,6 +826,7 @@ public sealed partial class ProjectConnection : IDisposable
             }
 
             NoteFriendMessages(page.Items);
+            contiguousRootIds.UnionWith(page.Items.Where(InShownBranch).Select(m => m.MessageId));
             PruneAppliedMessages();
             LoadUnloadedDecisionCards();
             group.RebindOpenThreadRoots();
@@ -836,6 +888,7 @@ public sealed partial class ProjectConnection : IDisposable
                 .Where(message => !IsShown(message.MessageId) && InShownBranch(message))
                 .Select(message => (Item: (ChatItemViewModel)ToRoot(message), At: message.CreatedAt))
                 .ToList();
+            contiguousRootIds.UnionWith(page.Items.Where(InShownBranch).Select(m => m.MessageId));
             group.PrependTimeline(older.OrderBy(entry => entry.At).ToList(), group.Items.IndexOf(edge));
             group.RebindOpenThreadRoots();
             edge.HasMore = olderCursor is not null;
@@ -972,6 +1025,18 @@ public sealed partial class ProjectConnection : IDisposable
         {
             return;
         }
+        var batch = new List<(ProjectEventView Event, long Generation)>();
+        while (pendingEvents.TryDequeue(out var pendingEvent)) batch.Add(pendingEvent);
+        if (batch.Count == 0) return;
+        await ProcessEventsAsync(batch);
+    }
+
+    private async Task ProcessEventsAsync(IEnumerable<(ProjectEventView Event, long Generation)> events)
+    {
+        if (suspended || Lifetime.IsCancellationRequested)
+        {
+            return;
+        }
         var messages = false;
         var runtime = false;
         var fastRootQueued = false;
@@ -984,7 +1049,7 @@ public sealed partial class ProjectConnection : IDisposable
         var receiverReported = false;
         var branchMembersDirty = false;
         var modelSettingsChanged = false;
-        while (pendingEvents.TryDequeue(out var pendingEvent))
+        foreach (var pendingEvent in events)
         {
             var projectEvent = pendingEvent.Event;
             eventCursor = Math.Max(eventCursor, projectEvent.Seq);
@@ -1029,16 +1094,41 @@ public sealed partial class ProjectConnection : IDisposable
             unreadReplayAfter = null;
             if (projectEvent.Type == "message.created")
             {
+                var eventBranch = BranchOfEvent(projectEvent);
+                var eventBranchKey = BranchBucketKey(eventBranch);
+                var inViewedBranch = eventBranch is null || eventBranch == ShownBranchId;
+                if (branchPageCursors.TryGetValue(eventBranchKey, out var branchWatermark) && projectEvent.Seq <= branchWatermark)
+                {
+                    // That branch's own message page already covers up through branchWatermark; keep global stream
+                    // progression intact for other branches while avoiding duplicate fast-fetch/reply counting on this one.
+                    if (!IsRetriedEvent(projectEvent) && AuthorOf(projectEvent) is not null && eventBranch is { } b
+                        && inViewedBranch && !inBackground && !suspended)
+                    {
+                        group.NoteBranchMessage(b, projectEvent.Seq, isRead: true);
+                    }
+                    continue;
+                }
+                if (inViewedBranch && timelineRebuildBranchKey is { } rebuildingKey && rebuildingKey == BranchBucketKey(ShownBranchId))
+                {
+                    // Stage live messages while the viewed branch's timeline page is rebuilding so BuildTimelineAsync's reset
+                    // never wipes out concurrently committed items or marks them applied prematurely.
+                    if (AuthorOf(projectEvent) is { } stagedAuthor && branches.IsActive(eventBranch))
+                        group.Thinking.MessageArrived(stagedAuthor, projectEvent.CreatedAt);
+                    if (ReplyOf(projectEvent) is null && !IsShown(projectEvent.EntityId))
+                        UnappliedFor(ShownBranchId)[projectEvent.Seq] = projectEvent.EntityId;
+                    stagedRebuildEvents.Add(pendingEvent);
+                    continue;
+                }
                 if (AuthorOf(projectEvent) is { } author)
                 {
-                    if (branches.IsActive(BranchOfEvent(projectEvent))) group.Thinking.MessageArrived(author, projectEvent.CreatedAt);
+                    if (branches.IsActive(eventBranch)) group.Thinking.MessageArrived(author, projectEvent.CreatedAt);
                     // Rule 7: only a branch no foreground window shows receives an unread mark.
                     if (!IsRetriedEvent(projectEvent))
                     {
                         incomingMention?.Invoke(group, projectEvent, pendingEvent.Generation);
                         var foreground = !inBackground && !suspended;
                         var readReady = ReplyOf(projectEvent) is not null || IsShown(projectEvent.EntityId);
-                        if (BranchOfEvent(projectEvent) is { } branch)
+                        if (eventBranch is { } branch)
                         {
                             if (!foreground || branch != ShownBranchId || readReady)
                                 group.NoteBranchMessage(branch, projectEvent.Seq, isRead: branch == ShownBranchId
@@ -1049,8 +1139,6 @@ public sealed partial class ProjectConnection : IDisposable
                 }
 
                 // Replies stay out of the main timeline; they count toward their root and refresh an open thread on the shown branch only.
-                var eventBranch = BranchOfEvent(projectEvent);
-                var inViewedBranch = eventBranch is null || eventBranch == ShownBranchId;
                 if (ReplyOf(projectEvent) is { } reply)
                 {
                     if (inViewedBranch)
@@ -1267,10 +1355,15 @@ public sealed partial class ProjectConnection : IDisposable
             {
                 fastFetchDirty = false;
                 var batchIds = new List<Guid>(MaxFastBatchIds);
+                var batchRootIds = new List<Guid>(MaxFastBatchIds);
+                var batchReplyPairs = new List<(Guid ReplyId, Guid ThreadId)>();
                 var batchReplyThreadIds = new HashSet<Guid>();
                 var overflowToFullSync = pendingFastRootIds.Count > MaxFastBatchIds * MaxGapPages;
                 if (overflowToFullSync)
                 {
+                    if (pendingFastRootIds.Count > 0) rootGapOpen = true;
+                    foreach (var openThreadId in pendingFastReplyThreads.Values)
+                        if (group.FindInlineThread(openThreadId) is { } t) t.HasGap = true;
                     ClearPendingFastFetch();
                     _ = RefreshGatedAsync(messages: true, runtime: false);
                     _ = RefreshThreadAsync();
@@ -1282,7 +1375,11 @@ public sealed partial class ProjectConnection : IDisposable
                     var id = pendingFastRootIds[0];
                     pendingFastRootIds.RemoveAt(0);
                     pendingFastIdSet.Remove(id);
-                    if (!IsShown(id)) batchIds.Add(id);
+                    if (!IsShown(id))
+                    {
+                        batchIds.Add(id);
+                        batchRootIds.Add(id);
+                    }
                 }
 
                 if (batchIds.Count < MaxFastBatchIds && pendingFastReplyThreads.Count > 0)
@@ -1295,6 +1392,7 @@ public sealed partial class ProjectConnection : IDisposable
                         if (group.FindInlineThread(pair.Value) is { Root.IsThreadFolded: false } open && !open.IsShown(pair.Key))
                         {
                             batchIds.Add(pair.Key);
+                            batchReplyPairs.Add((pair.Key, pair.Value));
                             batchReplyThreadIds.Add(pair.Value);
                         }
                     }
@@ -1309,11 +1407,12 @@ public sealed partial class ProjectConnection : IDisposable
 
                 if (!pointFetchSupported)
                 {
+                    if (batchRootIds.Count > 0) rootGapOpen = true;
                     _ = RefreshGatedAsync(messages: true, runtime: false);
                     if (batchReplyThreadIds.Count > 0)
                     {
                         foreach (var tid in batchReplyThreadIds)
-                            if (group.FindInlineThread(tid) is { } t) pendingThreadRefresh.Add(t);
+                            if (group.FindInlineThread(tid) is { } t) { t.HasGap = true; pendingThreadRefresh.Add(t); }
                         _ = DrainThreadRefreshesAsync();
                     }
                     continue;
@@ -1324,9 +1423,10 @@ public sealed partial class ProjectConnection : IDisposable
                 var branch = ShownBranchId;
                 var generation = gateway.Generation;
                 IReadOnlyList<MessageView> fetched;
+                IReadOnlySet<Guid> missingIds;
                 try
                 {
-                    fetched = await FetchMessagesByIdsWithFallbackAsync(batchIds, generation);
+                    (fetched, missingIds) = await FetchMessagesByIdsWithFallbackAsync(batchIds, generation);
                 }
                 catch (OperationCanceledException)
                 {
@@ -1335,11 +1435,12 @@ public sealed partial class ProjectConnection : IDisposable
                 catch (NotSupportedException)
                 {
                     pointFetchSupported = false;
+                    if (batchRootIds.Count > 0) rootGapOpen = true;
                     if (!inBackground && !suspended && version == activationVersion && branch == ShownBranchId)
                     {
                         _ = RefreshGatedAsync(messages: true, runtime: false);
                         foreach (var tid in batchReplyThreadIds)
-                            if (group.FindInlineThread(tid) is { } t) pendingThreadRefresh.Add(t);
+                            if (group.FindInlineThread(tid) is { } t) { t.HasGap = true; pendingThreadRefresh.Add(t); }
                         if (pendingThreadRefresh.Count > 0) _ = DrainThreadRefreshesAsync();
                     }
                     continue;
@@ -1350,10 +1451,12 @@ public sealed partial class ProjectConnection : IDisposable
                         && visibility == refreshVisibilityVersion && branch == ShownBranchId
                         && !Lifetime.IsCancellationRequested)
                     {
+                        if (batchRootIds.Count > 0) rootGapOpen = true;
                         foreach (var tid in batchReplyThreadIds)
                         {
                             if (group.FindInlineThread(tid) is { } affected)
                             {
+                                affected.HasGap = true;
                                 affected.Error = UiError.From(exception).Message;
                                 affected.NeedsRefresh = true;
                                 pendingThreadRefresh.Add(affected);
@@ -1370,6 +1473,31 @@ public sealed partial class ProjectConnection : IDisposable
                     || branch != ShownBranchId)
                 {
                     return;
+                }
+
+                if (timelineRebuildBranchKey is { } activeRebuild && activeRebuild == BranchBucketKey(ShownBranchId))
+                {
+                    // Timeline is resetting on another task; defer fast-path updates until rebuild completes cleanly.
+                    return;
+                }
+
+                var settledIds = new HashSet<Guid>(missingIds);
+                foreach (var item in fetched) settledIds.Add(item.MessageId);
+                var hadUnsettledRoot = batchRootIds.Any(id => !settledIds.Contains(id));
+                if (hadUnsettledRoot)
+                {
+                    rootGapOpen = true;
+                    ScheduleRecovery();
+                }
+                foreach (var (replyId, threadId) in batchReplyPairs)
+                {
+                    if (!settledIds.Contains(replyId) && group.FindInlineThread(threadId) is { } affected)
+                    {
+                        affected.HasGap = true;
+                        affected.NeedsRefresh = true;
+                        pendingThreadRefresh.Add(affected);
+                        ScheduleRecovery();
+                    }
                 }
 
                 var ordered = fetched.Where(InShownBranch).OrderBy(m => m.CreatedAt).ThenBy(m => m.MessageId).ToList();
@@ -1408,6 +1536,8 @@ public sealed partial class ProjectConnection : IDisposable
                     var item = ToReply(reply);
                     item.IsNew = true;
                     open.Append(item);
+                    if (!open.HasGap && !pendingFastReplyThreads.Values.Contains(open.RootId))
+                        open.MarkContiguous([reply.MessageId]);
                 }
 
                 reportStatus(null);
@@ -1424,19 +1554,20 @@ public sealed partial class ProjectConnection : IDisposable
         }
     }
 
-    private async Task<IReadOnlyList<MessageView>> FetchMessagesByIdsWithFallbackAsync(IReadOnlyList<Guid> ids, long generation)
+    private async Task<(IReadOnlyList<MessageView> Items, IReadOnlySet<Guid> MissingIds)> FetchMessagesByIdsWithFallbackAsync(IReadOnlyList<Guid> ids, long generation)
     {
         if (ids.Count == 1)
         {
             try
             {
                 var single = await gateway.QueryAsync((queries, ct) => queries.GetMessageAsync(projectId, ids[0], ct), Lifetime);
-                return [single];
+                return ([single], new HashSet<Guid>());
             }
             catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.NotFound)
             {
-                RemoveMissingUnappliedId(ids[0]);
-                return [];
+                var missing = new HashSet<Guid> { ids[0] };
+                await RunOnDispatcherAsync(() => RemoveMissingUnappliedId(ids[0]));
+                return ([], missing);
             }
             catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.UnsupportedCapability)
             {
@@ -1449,9 +1580,9 @@ public sealed partial class ProjectConnection : IDisposable
             try
             {
                 var page = await gateway.QueryAsync((queries, ct) => queries.GetMessagesByIdsAsync(projectId, ids, ct), Lifetime);
-                return page.Items;
+                return (page.Items, new HashSet<Guid>());
             }
-            catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.UnsupportedCapability)
+            catch (HarnessHubBusinessException exception) when (exception.Code is BusinessErrorCodes.UnsupportedCapability or BusinessErrorCodes.UnsupportedContractVersion)
             {
                 batchLookupUnavailableGeneration = generation;
             }
@@ -1462,27 +1593,52 @@ public sealed partial class ProjectConnection : IDisposable
         }
 
         var results = new ConcurrentBag<MessageView>();
-        await Parallel.ForEachAsync(ids, new ParallelOptions
+        var missingIds = new ConcurrentBag<Guid>();
+        try
         {
-            MaxDegreeOfParallelism = 4,
-            CancellationToken = Lifetime
-        }, async (id, token) =>
+            await Parallel.ForEachAsync(ids, new ParallelOptions
+            {
+                MaxDegreeOfParallelism = 4,
+                CancellationToken = Lifetime
+            }, async (id, token) =>
+            {
+                try
+                {
+                    var item = await gateway.QueryAsync((queries, ct) => queries.GetMessageAsync(projectId, id, ct), token);
+                    results.Add(item);
+                }
+                catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.NotFound)
+                {
+                    missingIds.Add(id);
+                }
+                catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.UnsupportedCapability)
+                {
+                    throw new NotSupportedException("GetMessageAsync is unavailable.", exception);
+                }
+            });
+        }
+        finally
         {
-            try
+            if (!missingIds.IsEmpty)
             {
-                var item = await gateway.QueryAsync((queries, ct) => queries.GetMessageAsync(projectId, id, ct), token);
-                results.Add(item);
+                var snapshot = missingIds.ToArray();
+                await RunOnDispatcherAsync(() =>
+                {
+                    foreach (var id in snapshot) RemoveMissingUnappliedId(id);
+                });
             }
-            catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.NotFound)
-            {
-                RemoveMissingUnappliedId(id);
-            }
-            catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.UnsupportedCapability)
-            {
-                throw new NotSupportedException("GetMessageAsync is unavailable.", exception);
-            }
-        });
-        return results.ToList();
+        }
+        return (results.ToList(), missingIds.ToHashSet());
+    }
+
+    private Task RunOnDispatcherAsync(Action action)
+    {
+        if (dispatcher.CheckAccess())
+        {
+            action();
+            return Task.CompletedTask;
+        }
+        return dispatcher.InvokeAsync(action).Task;
     }
 
     private void RemoveMissingUnappliedId(Guid messageId)
@@ -1543,7 +1699,6 @@ public sealed partial class ProjectConnection : IDisposable
         {
             tally.BaselineNeedsVerify = false;
             _ = VerifyBaselineReplyCountAsync(threadId, tally);
-            return;
         }
 
         if (tally.Total is { } total)
@@ -1564,16 +1719,34 @@ public sealed partial class ProjectConnection : IDisposable
         var branch = ShownBranchId;
         try
         {
-            MessageView root;
             for (var attempt = 0; ; attempt++)
             {
                 var seenAtStart = tally.Seen.Count;
-                root = await gateway.QueryAsync((queries, token) => queries.GetMessageAsync(projectId, threadId, token), Lifetime);
+                var page = await ReadShownMessagesAsync(null, threadId, Lifetime);
                 if (Lifetime.IsCancellationRequested || version != activationVersion || branch != ShownBranchId) return;
                 if (!replyTallies.TryGetValue(threadId, out var current) || !ReferenceEquals(current, tally) || current.Total is null) return;
+                var rootOnPage = page.Items.FirstOrDefault(m => m.MessageId == threadId);
+                MessageView? root = rootOnPage;
+                if (page.NextCursor is not null && root is null)
+                {
+                    root = await gateway.QueryAsync((queries, token) => queries.GetMessageAsync(projectId, threadId, token), Lifetime);
+                    if (Lifetime.IsCancellationRequested || version != activationVersion || branch != ShownBranchId) return;
+                    if (!replyTallies.TryGetValue(threadId, out current) || !ReferenceEquals(current, tally) || current.Total is null) return;
+                }
                 if (current.Seen.Count == seenAtStart || attempt >= 2)
                 {
-                    current.Total = Math.Max(root.ReplyCount, current.Seen.Count);
+                    if (page.NextCursor is null || rootOnPage is not null)
+                    {
+                        current.Seen.UnionWith(Replies(page).Select(r => r.MessageId));
+                        current.Total = page.NextCursor is null
+                            ? current.Seen.Count
+                            : Math.Max(rootOnPage!.ReplyCount, current.Seen.Count);
+                    }
+                    else
+                    {
+                        // Large page where root fell off and unread future SSE replies may still arrive: cap naive overcount without jumping forward.
+                        current.Total = Math.Min(current.Total.Value, Math.Max(root!.ReplyCount, current.Seen.Count));
+                    }
                     ShowTally(threadId);
                     return;
                 }
@@ -1949,6 +2122,7 @@ public sealed partial class ProjectConnection : IDisposable
             var replies = Replies(page);
             foreach (var reply in replies) ConfirmLocalMessage(thread.UnconfirmedReplies, reply);
             thread.Reset(edge, replies.Select(ToReply), beforeRead);
+            thread.MarkContiguous(replies.Select(r => r.MessageId));
             thread.NeedsRefresh = false;
             var tally = Tally(rootId);
             tally.Seen.UnionWith(thread.Replies.OfType<MessageItemViewModel>().Select(reply => reply.MessageId).OfType<Guid>());
@@ -1963,6 +2137,10 @@ public sealed partial class ProjectConnection : IDisposable
             {
                 tally.Total = rootMessage.ReplyCount;
                 tally.Fresh = 0;
+                tally.BaselineNeedsVerify = false;
+            }
+            else if (tally.Total is { } knownTotal && tally.Seen.Count >= knownTotal)
+            {
                 tally.BaselineNeedsVerify = false;
             }
 
@@ -2013,6 +2191,7 @@ public sealed partial class ProjectConnection : IDisposable
                 throw new InvalidOperationException(Loc.T("Conn.0005"));
             thread.OlderCursor = page.NextCursor;
             var older = Replies(page).Where(reply => !thread.IsShown(reply.MessageId)).ToList();
+            thread.MarkContiguous(older.Select(r => r.MessageId));
             Tally(rootId).Seen.UnionWith(older.Select(reply => reply.MessageId));
             var olderItems = older.Select(ToReply).ToList();
             thread.Prepend(olderItems);
@@ -2108,6 +2287,7 @@ public sealed partial class ProjectConnection : IDisposable
         var collected = new List<MessageView>();
         PageResult<MessageView>? latestPage = null;
         string? cursor = null;
+        var hasContiguousAnchor = thread.HasContiguousReplies;
         var anyShown = thread.HasStoredReplies;
         var stitched = false;
 
@@ -2122,7 +2302,10 @@ public sealed partial class ProjectConnection : IDisposable
             collected.InsertRange(0, pageReplies);
             cursor = page.NextCursor;
 
-            if (!anyShown || cursor is null || pageReplies.Any(reply => thread.IsShown(reply.MessageId)))
+            var reachedAnchor = hasContiguousAnchor
+                ? pageReplies.Any(reply => thread.IsContiguous(reply.MessageId))
+                : !anyShown;
+            if (cursor is null || reachedAnchor)
             {
                 stitched = true;
                 break;
@@ -2144,6 +2327,8 @@ public sealed partial class ProjectConnection : IDisposable
                 item.IsNew = true;
                 thread.Append(item);
             }
+            thread.MarkContiguous(collected.Select(r => r.MessageId));
+            if (!pendingFastReplyThreads.Values.Contains(thread.RootId)) thread.HasGap = false;
 
             if (latestPage?.Items.FirstOrDefault(message => message.MessageId == thread.RootId) is { } rootMsg
                 && thread.OlderCursor is null)
@@ -2169,6 +2354,7 @@ public sealed partial class ProjectConnection : IDisposable
         var latestReplies = Replies(latest);
         foreach (var reply in latestReplies) ConfirmLocalMessage(thread.UnconfirmedReplies, reply);
         thread.Reset(edge, latestReplies.Select(ToReply), beforeRead: null);
+        thread.SetContiguous(latestReplies.Select(r => r.MessageId));
         var resetTally = Tally(thread.RootId);
         resetTally.Seen.Clear();
         resetTally.Seen.UnionWith(thread.Replies.OfType<MessageItemViewModel>().Select(reply => reply.MessageId).OfType<Guid>());
@@ -2329,6 +2515,7 @@ public sealed partial class ProjectConnection : IDisposable
     {
         var collected = new List<MessageView>();
         string? cursor = null;
+        var hasContiguousAnchor = contiguousRootIds.Count > 0;
         var anyShown = group.HasTimelineMessages;
         for (var pageIndex = 0; pageIndex < MaxGapPages; pageIndex++)
         {
@@ -2341,41 +2528,77 @@ public sealed partial class ProjectConnection : IDisposable
 
             collected.InsertRange(0, page.Items);
             cursor = page.NextCursor;
-            if (!anyShown || cursor is null || page.Items.Any(message => IsShown(message.MessageId)))
+            var reachedAnchor = hasContiguousAnchor
+                ? page.Items.Any(message => contiguousRootIds.Contains(message.MessageId))
+                : !anyShown;
+            if (cursor is null || reachedAnchor)
             {
-                AppendNewMessages(collected);
+                AppendNewMessages(collected.OrderBy(m => m.CreatedAt).ThenBy(m => m.MessageId).ToList(), fromContiguousCatchUp: true);
                 return;
             }
         }
 
         // Too far behind to stitch: start over from a fresh first screen (unsent messages are kept).
-        var (snapshot, snapshotReadOrder) = await ReadRuntimeSnapshotAsync();
-        if (!IsCurrent(batch)) return;
-        var latest = await ReadShownMessagesAsync(null, null, Lifetime);
-        if (IsCurrent(batch))
+        var rebuildKey = BranchBucketKey(ShownBranchId);
+        BeginTimelineRebuildStaging(rebuildKey);
+        try
         {
-            ApplyRuntime(snapshot, snapshotReadOrder);
-            replyTallies.Clear();
-            if (!await BuildTimelineAsync(snapshot.Tasks, latest, expectedVersion: batch.Version)) return;
-            var latestCursor = latest.EventCursor ?? snapshot.EventCursor;
-            eventCursor = Math.Max(eventCursor, latestCursor);
-            unreadReplayThrough = Math.Max(unreadReplayThrough, latestCursor);
-            // The explicit gap fallback replaced the shown reading window with a consistent latest page.
-            if (unappliedByBranch.TryGetValue(BranchBucketKey(ShownBranchId), out var shownBucket))
+            var snapshotTask = ReadRuntimeSnapshotAsync();
+            var latestTask = ReadShownMessagesAsync(null, null, Lifetime);
+            PageResult<MessageView> latest;
+            try
             {
-                foreach (var seq in shownBucket.Keys.Where(seq => seq <= latestCursor).ToList())
-                    shownBucket.Remove(seq);
+                // Build timeline and complete live-event replay before waiting on slow runtime snapshot.
+                latest = await latestTask;
             }
+            catch
+            {
+                _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                throw;
+            }
+            if (!IsCurrent(batch))
+            {
+                _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                return;
+            }
+            replyTallies.Clear();
+            if (!await BuildTimelineAsync(lastSnapshot?.Tasks ?? [], latest, expectedVersion: batch.Version))
+            {
+                _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                return;
+            }
+            var latestKey = BranchBucketKey(ShownBranchId);
+            if (latest.EventCursor is { } exactLatest)
+            {
+                branchPageCursors[latestKey] = Math.Max(branchPageCursors.GetValueOrDefault(latestKey), exactLatest);
+                // The explicit gap fallback replaced the shown reading window with a consistent latest page.
+                if (unappliedByBranch.TryGetValue(latestKey, out var shownBucket))
+                {
+                    foreach (var seq in shownBucket.Keys.Where(seq => seq <= exactLatest).ToList())
+                        shownBucket.Remove(seq);
+                }
+            }
+            var replayed = CompleteTimelineRebuildStaging(latestKey, latest.EventCursor);
             foreach (var open in group.InlineThreads)
             {
                 open.NeedsRefresh = true;
                 if (!open.Root.IsThreadFolded) pendingThreadRefresh.Add(open);
             }
             if (pendingThreadRefresh.Count > 0) _ = DrainThreadRefreshesAsync();
+            if (replayed.Count > 0) await ProcessEventsAsync(replayed);
+
+            var (snapshot, snapshotReadOrder) = await snapshotTask;
+            if (IsCurrent(batch))
+                ApplyRuntime(snapshot, snapshotReadOrder);
+        }
+        finally
+        {
+            if (timelineRebuildBranchKey == rebuildKey && !branchReloadAgain)
+                AbortTimelineRebuildStaging();
         }
     }
 
-    private void AppendNewMessages(IReadOnlyList<MessageView> newest)
+    private void AppendNewMessages(IReadOnlyList<MessageView> newest, bool fromContiguousCatchUp = false)
     {
         foreach (var message in newest)
         {
@@ -2397,6 +2620,16 @@ public sealed partial class ProjectConnection : IDisposable
 
         NoteFriendMessages(newest);
         PruneAppliedMessages();
+        var branchHasUnapplied = HasUnappliedRootsOnShownBranch();
+        if (fromContiguousCatchUp)
+        {
+            contiguousRootIds.UnionWith(newest.Where(InShownBranch).Select(m => m.MessageId));
+            if (pendingFastRootIds.Count == 0 && !branchHasUnapplied) rootGapOpen = false;
+        }
+        else if (!rootGapOpen && pendingFastRootIds.Count == 0 && !branchHasUnapplied)
+        {
+            contiguousRootIds.UnionWith(newest.Where(InShownBranch).Select(m => m.MessageId));
+        }
         _ = LoadInteractionsAsync(UnloadedInteractions());
         LoadUnloadedDecisionCards();
     }

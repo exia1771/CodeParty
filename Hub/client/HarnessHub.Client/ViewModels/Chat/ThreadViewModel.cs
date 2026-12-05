@@ -30,6 +30,7 @@ public sealed class ThreadViewModel : ObservableObject
     private readonly HashSet<MessageItemViewModel> failedReplies = [];
     private readonly Dictionary<Guid, MessageItemViewModel> replyById = [];
     private readonly HashSet<MessageItemViewModel> unconfirmedReplies = [];
+    private readonly HashSet<Guid> contiguousReplyIds = [];
 
     public ThreadViewModel(MessageItemViewModel root, string groupName, IMessageChannel channel, Func<string, IReadOnlyList<Guid>> resolveMentions, Func<bool>? canSend = null,
         Action<Guid, Guid?, string?>? onWorkspaceSelectionRequired = null, Action<Guid, Guid?>? onWorkspaceDeliverySucceeded = null)
@@ -58,6 +59,7 @@ public sealed class ThreadViewModel : ObservableObject
                 failedReplies.Clear();
                 replyById.Clear();
                 unconfirmedReplies.Clear();
+                contiguousReplyIds.Clear();
             }
             if (args.OldItems is not null)
                 foreach (var message in args.OldItems.OfType<MessageItemViewModel>())
@@ -115,7 +117,26 @@ public sealed class ThreadViewModel : ObservableObject
     /// <summary>True when replies arrived while folded or after a refresh failure and must catch up on unfold.</summary>
     internal bool NeedsRefresh { get; set; }
 
+    /// <summary>True when an out-of-order point lookup failed so later fast replies must not act as contiguous catchup anchors.</summary>
+    internal bool HasGap { get; set; }
+
     internal bool HasStoredReplies => replyById.Count > 0;
+
+    internal bool HasContiguousReplies => contiguousReplyIds.Count > 0;
+
+    internal bool IsContiguous(Guid? messageId) => messageId is { } id && contiguousReplyIds.Contains(id);
+
+    internal void SetContiguous(IEnumerable<Guid> messageIds)
+    {
+        contiguousReplyIds.Clear();
+        contiguousReplyIds.UnionWith(messageIds);
+        HasGap = false;
+    }
+
+    internal void MarkContiguous(IEnumerable<Guid> messageIds)
+    {
+        contiguousReplyIds.UnionWith(messageIds);
+    }
 
     internal IReadOnlyCollection<MessageItemViewModel> UnconfirmedReplies => unconfirmedReplies;
 

@@ -43,7 +43,11 @@ internal static class MessagePipelineBaselineChecks
             LogOutcome(await RunRepro2c_ConcurrentThreadOpenVsFriendReplyAsync()),
             LogOutcome(await RunRepro3_FastpathAndSlowRuntimeAsync()),
             LogOutcome(await RunRepro4_ReconnectGapAndReplyTallyAsync()),
-            LogOutcome(await RunRepro5_BranchCursorIsolationAsync())
+            LogOutcome(await RunRepro5_BranchCursorIsolationAsync()),
+            LogOutcome(await RunRepro6_BranchSwitchHeldPageVsLiveFastpathAsync()),
+            LogOutcome(await RunRepro7_CrossBranchWatermarkIsolationAsync()),
+            LogOutcome(await RunRepro8_PointFailureMidGapRootsAndRepliesAsync()),
+            LogOutcome(await RunRepro9_OldHubParallelPoint404AndUiSerializationAsync())
         };
 
         Console.WriteLine();
@@ -146,7 +150,7 @@ internal static class MessagePipelineBaselineChecks
         var unique = shown.Distinct().Count();
         var inOrder = shown.SequenceEqual(expectedIds);
         var detail = $"shown={shown.Count}/8 unique={unique} missing={missing} in_order={inOrder} root_reply_count={rootVm.ReplyCount}";
-        return new ScenarioOutcome("Repro2a_ReplyBurstCrossPage", missing == 0 && shown.Count == 8 && unique == 8 && inOrder, detail);
+        return new ScenarioOutcome("Repro2a_ReplyBurstCrossPage", missing == 0 && shown.Count == 8 && unique == 8 && inOrder && rootVm.ReplyCount == 8, detail);
     }
 
     private static async Task<ScenarioOutcome> RunRepro2b_ReplyFailureAndFoldedBurstAsync()
@@ -523,6 +527,299 @@ internal static class MessagePipelineBaselineChecks
         return new ScenarioOutcome("Repro5_BranchCursorIsolation", passed, detail);
     }
 
+    private static async Task<ScenarioOutcome> RunRepro6_BranchSwitchHeldPageVsLiveFastpathAsync()
+    {
+        using var fixture = new PipelineFixture(pageSize: 3) { IncludePageEventCursor = true };
+        var b1Init = fixture.CommitRoot(fixture.B1, fromFriend: true, "b1-init");
+        var b2Init = fixture.CommitRoot(fixture.B2, fromFriend: true, "b2-init");
+
+        var group = fixture.CreateGroup();
+        using var connection = new ProjectConnection(fixture.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        await connection.StartAsync();
+        await WaitUntilAsync(() => connection.IsLoaded && connection.ShownBranch == fixture.B1
+            && group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == b1Init.MessageId)
+            && fixture.Streams.Starts(fixture.ProjectId) == 1, 5000);
+
+        var pageStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdPage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdSnap = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.OnPageReadStarted = () => pageStarted.TrySetResult();
+        fixture.HoldPage = holdPage;
+        fixture.HoldSnapshot = holdSnap;
+
+        var switchTask = group.Branches!.RequestSwitchToAsync(fixture.B2);
+        await pageStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        fixture.OnPageReadStarted = null;
+
+        var b2Live = fixture.CommitRoot(fixture.B2, fromFriend: true, "b2-live-during-switch");
+        await WaitUntilAsync(() => fixture.Streams.GetYieldTicks(b2Live.MessageId) > 0, 5000);
+        await Task.Delay(80);
+
+        // Release the stale B2 switch page while slow runtime snapshot is still held.
+        holdPage.SetResult();
+        var shownWhileSnapHeld = false;
+        var deadline = Stopwatch.GetTimestamp() + (long)(1.5 * Stopwatch.Frequency);
+        while (Stopwatch.GetTimestamp() < deadline)
+        {
+            var ids = group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).ToList();
+            if (ids.Contains(b2Init.MessageId) && ids.Contains(b2Live.MessageId))
+            {
+                shownWhileSnapHeld = true;
+                break;
+            }
+            await Task.Delay(10);
+        }
+
+        holdSnap.SetResult();
+        await switchTask;
+        await Task.Delay(80);
+
+        var postSwitchIds = group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>().ToList();
+        var shownAfterRelease = postSwitchIds.SequenceEqual([b2Init.MessageId, b2Live.MessageId]);
+
+        // Part 2: gap-fallback rebuild holds a page while an even newer SSE message arrives in flight.
+        var reconnectGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.HoldNextStreamStart = reconnectGate;
+        fixture.FailNextEventRead = true;
+        await WaitUntilAsync(() => fixture.Streams.Active(fixture.ProjectId) == 0, 5000);
+
+        var gapRoots = new List<Guid>(14);
+        for (var i = 1; i <= 14; i++)
+            gapRoots.Add(fixture.CommitRoot(fixture.B2, fromFriend: true, $"b2-gap-{i}").MessageId);
+
+        var gapPageStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdGapPage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.OnPageReadStarted = () => gapPageStarted.TrySetResult();
+        fixture.HoldPage = holdGapPage;
+
+        var resyncTask = connection.ResyncAsync();
+        await gapPageStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        fixture.OnPageReadStarted = null;
+
+        var b2GapLive = fixture.CommitRoot(fixture.B2, fromFriend: true, "b2-live-during-gap-rebuild");
+        reconnectGate.SetResult();
+        await WaitUntilAsync(() => fixture.Streams.GetYieldTicks(b2GapLive.MessageId) > 0, 5000);
+        await Task.Delay(80);
+
+        holdGapPage.SetResult();
+        await resyncTask;
+        await WaitUntilAsync(() => group.Items.OfType<MessageItemViewModel>().Count() == 17, 5000);
+
+        var finalIds = group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>().ToList();
+        var expectedFinalIds = new List<Guid> { b2Init.MessageId, b2Live.MessageId };
+        expectedFinalIds.AddRange(gapRoots);
+        expectedFinalIds.Add(b2GapLive.MessageId);
+        var gapRebuildOk = finalIds.SequenceEqual(expectedFinalIds) && connection.ShownBranch == fixture.B2;
+
+        var passed = shownWhileSnapHeld && shownAfterRelease && gapRebuildOk;
+        var detail = $"shown_while_snap_held={shownWhileSnapHeld} shown_after_release={shownAfterRelease} switch_count={postSwitchIds.Count}/2 gap_rebuild_ok={gapRebuildOk} final_count={finalIds.Count}/17";
+        return new ScenarioOutcome("Repro6_BranchSwitchHeldPageVsLiveFastpath", passed, detail);
+    }
+
+    private static async Task<ScenarioOutcome> RunRepro7_CrossBranchWatermarkIsolationAsync()
+    {
+        using var fixture = new PipelineFixture(pageSize: 3) { IncludePageEventCursor = true };
+        var b1Seed = fixture.CommitRoot(fixture.B1, fromFriend: true, "b1-seed");
+        var b2Seed = fixture.CommitRoot(fixture.B2, fromFriend: true, "b2-seed");
+
+        var group = fixture.CreateGroup();
+        group.PreferredBranchId = fixture.B2;
+        using var connection = new ProjectConnection(fixture.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        await connection.StartAsync();
+        await WaitUntilAsync(() => connection.IsLoaded && connection.ShownBranch == fixture.B2
+            && group.Branches is { Branches.Count: 2 }
+            && group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == b2Seed.MessageId)
+            && fixture.Streams.Starts(fixture.ProjectId) == 1
+            && connection.LastEventSeq >= b2Seed.Seq, 5000);
+
+        var b2Branch = group.Branches!.Branches.Single(b => b.BranchId == fixture.B2);
+
+        // Phase 1: SSE paused; background B2 receives unseen message seq 3 while switching to B1 gets page cursor 4.
+        var reconnectGate1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.HoldNextStreamStart = reconnectGate1;
+        fixture.FailNextEventRead = true;
+        await WaitUntilAsync(() => fixture.Streams.Active(fixture.ProjectId) == 0, 5000);
+
+        var b2Unseen1 = fixture.CommitRoot(fixture.B2, fromFriend: true, "b2-bg-unseen-1");
+        var b1SwitchRoot = fixture.CommitRoot(fixture.B1, fromFriend: true, "b1-switch-root");
+
+        await group.Branches.RequestSwitchToAsync(fixture.B1);
+        await WaitUntilAsync(() => connection.ShownBranch == fixture.B1 && !group.IsHistoryLoading
+            && group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == b1SwitchRoot.MessageId), 5000);
+
+        var seenBeforeReplay1 = connection.SeenCursor;
+        var lookupsBeforeReplay = fixture.PointReads + fixture.BatchReads;
+        reconnectGate1.SetResult();
+        await WaitUntilAsync(() => connection.LastEventSeq >= b1SwitchRoot.Seq && b2Branch.UnreadCount == 1, 5000);
+        var lookupsAfterSwitchReplay = fixture.PointReads + fixture.BatchReads - lookupsBeforeReplay;
+        var unreadAfterSwitch = b2Branch.UnreadCount;
+
+        // Phase 2: SSE paused again; background B2 receives seq 5 before 14 B1 roots push gap-fallback page cursor to 19.
+        var reconnectGate2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.HoldNextStreamStart = reconnectGate2;
+        fixture.FailNextEventRead = true;
+        await WaitUntilAsync(() => fixture.Streams.Active(fixture.ProjectId) == 0, 5000);
+
+        var b2Unseen2 = fixture.CommitRoot(fixture.B2, fromFriend: true, "b2-bg-unseen-2");
+        for (var i = 1; i <= 14; i++)
+            _ = fixture.CommitRoot(fixture.B1, fromFriend: true, $"b1-gap-{i}");
+
+        await connection.ResyncAsync();
+        await WaitUntilAsync(() => group.Items.OfType<MessageItemViewModel>().Count() == 16, 5000);
+        var lookupsBeforeGapReplay = fixture.PointReads + fixture.BatchReads;
+
+        var b2ReadsBefore = fixture.BranchPageReads(fixture.B2);
+        reconnectGate2.SetResult();
+        await WaitUntilAsync(() => connection.LastEventSeq >= fixture.LatestEventSeq && b2Branch.UnreadCount == 2, 5000);
+        var lookupsAfterGapReplay = fixture.PointReads + fixture.BatchReads - lookupsBeforeGapReplay;
+        var unreadAfterGap = b2Branch.UnreadCount;
+        var b2ReadsDuringB1 = fixture.BranchPageReads(fixture.B2) - b2ReadsBefore;
+
+        await group.Branches.RequestSwitchToAsync(fixture.B2);
+        await WaitUntilAsync(() => connection.ShownBranch == fixture.B2 && !group.IsHistoryLoading
+            && group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>().SequenceEqual(
+                [b2Seed.MessageId, b2Unseen1.MessageId, b2Unseen2.MessageId]), 5000);
+
+        var b1HasExpectedSeed = b1Seed.MessageId != Guid.Empty && lookupsAfterSwitchReplay == 0 && lookupsAfterGapReplay == 0;
+        var passed = unreadAfterSwitch == 1 && unreadAfterGap == 2 && b2ReadsDuringB1 == 0
+            && b1HasExpectedSeed && seenBeforeReplay1 <= b2Seed.Seq && b2Branch.UnreadCount == 0;
+        var detail = $"seen_before_switch_replay={seenBeforeReplay1} (b2Seed={b2Seed.Seq}) unread_switch={unreadAfterSwitch}/1 unread_gap={unreadAfterGap}/2 extra_lookups=({lookupsAfterSwitchReplay},{lookupsAfterGapReplay}) b2_reads_on_b1={b2ReadsDuringB1} final_b2_unread={b2Branch.UnreadCount}";
+        return new ScenarioOutcome("Repro7_CrossBranchWatermarkIsolation", passed, detail);
+    }
+
+    private static async Task<ScenarioOutcome> RunRepro8_PointFailureMidGapRootsAndRepliesAsync()
+    {
+        using var fixture = new PipelineFixture(pageSize: 2) { IncludePageEventCursor = true };
+        var seed1 = fixture.CommitRoot(fixture.B1, fromFriend: true, "seed-1");
+        var seed2 = fixture.CommitRoot(fixture.B1, fromFriend: true, "seed-2");
+        var rSeed1 = fixture.CommitReply(fixture.B1, seed2.MessageId, fromFriend: true, "r-seed-1");
+        var rSeed2 = fixture.CommitReply(fixture.B1, seed2.MessageId, fromFriend: true, "r-seed-2");
+
+        var group = fixture.CreateGroup();
+        using var connection = new ProjectConnection(fixture.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        await connection.StartAsync();
+        await WaitUntilAsync(() => connection.IsLoaded && connection.ShownBranch == fixture.B1
+            && group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>().SequenceEqual([seed1.MessageId, seed2.MessageId])
+            && fixture.Streams.Starts(fixture.ProjectId) == 1, 5000);
+
+        // Part A: root point lookup failure for m1, followed by newer m2/m3 succeeding before Resync catch-up.
+        fixture.FailNextCommitLookup = true;
+        var m1 = fixture.CommitRoot(fixture.B1, fromFriend: true, "m1-dropped");
+        await WaitUntilAsync(() => fixture.FailedLookups >= 1, 5000);
+        await Task.Delay(50);
+        var m1MissingInitially = !group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == m1.MessageId);
+
+        var m2 = fixture.CommitRoot(fixture.B1, fromFriend: true, "m2-after-gap");
+        var m3 = fixture.CommitRoot(fixture.B1, fromFriend: true, "m3-newest");
+        await WaitUntilAsync(() =>
+        {
+            var ids = group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).ToList();
+            return ids.Contains(m2.MessageId) && ids.Contains(m3.MessageId);
+        }, 5000);
+
+        var rootPagesBeforeCatchUp = fixture.PageReads;
+        await connection.ResyncAsync();
+        await WaitUntilAsync(() => group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == m1.MessageId), 5000);
+        await connection.ResyncAsync();
+
+        var rootCatchUpPages = fixture.PageReads - rootPagesBeforeCatchUp;
+        var finalRootIds = group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>().ToList();
+        var rootsOrdered = finalRootIds.SequenceEqual([seed1.MessageId, seed2.MessageId, m1.MessageId, m2.MessageId, m3.MessageId]);
+
+        // Part B: open thread reply point failure for r1, followed by newer r2/r3 succeeding before Resync catch-up.
+        var seed2Vm = group.Items.OfType<MessageItemViewModel>().Single(m => m.MessageId == seed2.MessageId);
+        await group.ThreadOpener!(seed2Vm);
+        var thread = seed2Vm.InlineThread!;
+        await WaitUntilAsync(() => !thread.IsLoading && thread.Replies.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>().SequenceEqual([rSeed1.MessageId, rSeed2.MessageId]), 5000);
+
+        fixture.FailNextCommitLookup = true;
+        var r1 = fixture.CommitReply(fixture.B1, seed2.MessageId, fromFriend: true, "r1-dropped");
+        await WaitUntilAsync(() => fixture.FailedLookups >= 2, 5000);
+        await Task.Delay(50);
+        var r1MissingInitially = !thread.IsShown(r1.MessageId);
+
+        var r2 = fixture.CommitReply(fixture.B1, seed2.MessageId, fromFriend: true, "r2-after-gap");
+        var r3 = fixture.CommitReply(fixture.B1, seed2.MessageId, fromFriend: true, "r3-newest");
+        await WaitUntilAsync(() => thread.IsShown(r2.MessageId) && thread.IsShown(r3.MessageId), 5000);
+
+        await connection.ResyncAsync();
+        await WaitUntilAsync(() => thread.IsShown(r1.MessageId), 5000);
+        await connection.ResyncAsync();
+
+        var finalReplyIds = thread.Replies.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>().ToList();
+        var repliesOrdered = finalReplyIds.SequenceEqual([rSeed1.MessageId, rSeed2.MessageId, r1.MessageId, r2.MessageId, r3.MessageId]);
+
+        var passed = m1MissingInitially && rootsOrdered && rootCatchUpPages >= 2
+            && r1MissingInitially && repliesOrdered && seed2Vm.ReplyCount == 5;
+        var detail = $"m1_dropped={m1MissingInitially} roots_ordered={rootsOrdered}({finalRootIds.Count}/5) root_catchup_pages={rootCatchUpPages} r1_dropped={r1MissingInitially} replies_ordered={repliesOrdered}({finalReplyIds.Count}/5) tally={seed2Vm.ReplyCount}";
+        return new ScenarioOutcome("Repro8_PointFailureMidGapRootsAndReplies", passed, detail);
+    }
+
+    private static async Task<ScenarioOutcome> RunRepro9_OldHubParallelPoint404AndUiSerializationAsync()
+    {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        Exception? dispatcherError = null;
+        void OnDispatcherError(object sender, DispatcherUnhandledExceptionEventArgs e)
+        {
+            dispatcherError ??= e.Exception;
+            e.Handled = true;
+        }
+        dispatcher.UnhandledException += OnDispatcherError;
+        try
+        {
+            using var fixture = new PipelineFixture(pageSize: 10)
+            {
+                UnsupportedBatchLookup = true,
+                SlowSingleReadMs = 8,
+                DispatcherThreadId = Environment.CurrentManagedThreadId
+            };
+            var seed = fixture.CommitRoot(fixture.B1, fromFriend: true, "seed");
+
+            var group = fixture.CreateGroup();
+            using var connection = new ProjectConnection(fixture.Gateway, group, dispatcher, err => { if (err is not null) fixture.LastStatus = err.Message; });
+            await connection.StartAsync();
+            await WaitUntilAsync(() => connection.IsLoaded
+                && group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == seed.MessageId)
+                && fixture.Streams.Starts(fixture.ProjectId) == 1, 5000);
+
+            var expectedValid = new List<Guid> { seed.MessageId };
+            for (var i = 0; i < 24; i++)
+            {
+                var committed = fixture.CommitRoot(fixture.B1, fromFriend: true, $"burst-{i}");
+                if ((i & 1) == 0)
+                    fixture.MarkSingleMissing(committed.MessageId);
+                else
+                    expectedValid.Add(committed.MessageId);
+            }
+
+            await WaitUntilAsync(() => group.Items.OfType<MessageItemViewModel>().Count() == expectedValid.Count
+                && fixture.PointReads >= 24, 8000);
+            await Task.Delay(80);
+
+            var batchAfterBurst = fixture.BatchReads;
+            var pointsAfterBurst = fixture.PointReads;
+            var bgReadsAfterBurst = fixture.BackgroundThreadPointReads;
+
+            var tail1 = fixture.CommitRoot(fixture.B1, fromFriend: true, "tail-1");
+            var tail2 = fixture.CommitRoot(fixture.B1, fromFriend: true, "tail-2");
+            expectedValid.Add(tail1.MessageId);
+            expectedValid.Add(tail2.MessageId);
+            await WaitUntilAsync(() => group.Items.OfType<MessageItemViewModel>().Count() == expectedValid.Count, 5000);
+
+            var finalIds = group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>().ToList();
+            var orderedOk = finalIds.SequenceEqual(expectedValid);
+            var passed = orderedOk && batchAfterBurst == 1 && fixture.BatchReads == 1
+                && pointsAfterBurst >= 24 && bgReadsAfterBurst > 0
+                && dispatcherError is null && fixture.LastStatus is null;
+            var detail = $"ordered={orderedOk}({finalIds.Count}/{expectedValid.Count}) batches={fixture.BatchReads}/1 points={fixture.PointReads} bg_point_threads={fixture.BackgroundThreadPointReads} ui_err={dispatcherError?.Message ?? "none"} status={fixture.LastStatus ?? "none"}";
+            return new ScenarioOutcome("Repro9_OldHubParallelPoint404AndUiSerialization", passed, detail);
+        }
+        finally
+        {
+            dispatcher.UnhandledException -= OnDispatcherError;
+        }
+    }
+
     private static double ElapsedMs(long startTicks, long endTicks) =>
         (endTicks - startTicks) * 1000.0 / Stopwatch.Frequency;
 
@@ -565,6 +862,8 @@ internal static class MessagePipelineBaselineChecks
         private readonly List<ProjectEventView> events = [];
         private readonly Dictionary<Guid, int> branchPageReads = [];
         private readonly List<long> queryTimestamps = [];
+        private readonly HashSet<Guid> failOnceForMessageIds = [];
+        private readonly HashSet<Guid> missingSingleIds = [];
         private readonly bool unbranched;
         private long seq;
 
@@ -580,7 +879,14 @@ internal static class MessagePipelineBaselineChecks
         public TaskCompletionSource? HoldPage;
         public TaskCompletionSource? HoldNextThreadPage;
         public TaskCompletionSource? HoldNextStreamStart;
+        public Action? OnPageReadStarted;
         public Action? OnPageReadCompleted;
+        public bool IncludePageEventCursor;
+        public bool UnsupportedBatchLookup;
+        public string UnsupportedBatchErrorCode = HarnessHub.Contracts.Errors.BusinessErrorCodes.UnsupportedCapability;
+        public bool FailNextCommitLookup;
+        public int SlowSingleReadMs;
+        public int DispatcherThreadId;
         public bool FailNextThreadPage;
         public bool FailNextEventRead;
         public string? LastStatus;
@@ -589,9 +895,13 @@ internal static class MessagePipelineBaselineChecks
         public int PageReads;
         public int PointReads;
         public int BatchReads;
+        public int FailedLookups;
+        public int BackgroundThreadPointReads;
         public int BlockedThreadReads;
         public long RowsReturned;
         public long LatestEventSeq { get { lock (sync) return seq; } }
+
+        public void MarkSingleMissing(Guid id) { lock (sync) missingSingleIds.Add(id); }
 
         public PipelineFixture(int pageSize, bool unbranched = false)
         {
@@ -687,6 +997,11 @@ internal static class MessagePipelineBaselineChecks
             lock (sync)
             {
                 currentSeq = ++seq;
+                if (FailNextCommitLookup)
+                {
+                    FailNextCommitLookup = false;
+                    failOnceForMessageIds.Add(id);
+                }
                 var at = Project.CreatedAt.AddSeconds(messages.Count + 1);
                 view = new MessageView
                 {
@@ -725,6 +1040,11 @@ internal static class MessagePipelineBaselineChecks
             lock (sync)
             {
                 currentSeq = ++seq;
+                if (FailNextCommitLookup)
+                {
+                    FailNextCommitLookup = false;
+                    failOnceForMessageIds.Add(id);
+                }
                 at = Project.CreatedAt.AddSeconds(messages.Count + 1);
                 var view = new MessageView
                 {
@@ -815,6 +1135,7 @@ internal static class MessagePipelineBaselineChecks
             lock (sync) queryTimestamps.Add(Stopwatch.GetTimestamp());
             Interlocked.Increment(ref PageReads);
             List<MessageView>? snapshotForHeldRead = null;
+            long? snapshotSeqForHeldRead = null;
             if (threadId is null)
             {
                 var targetBranch = branchId ?? B1;
@@ -822,6 +1143,12 @@ internal static class MessagePipelineBaselineChecks
                 if (HoldPage is { } hold)
                 {
                     HoldPage = null;
+                    lock (sync)
+                    {
+                        snapshotForHeldRead = messages.ToList();
+                        snapshotSeqForHeldRead = seq;
+                    }
+                    OnPageReadStarted?.Invoke();
                     await hold.Task.WaitAsync(token);
                 }
             }
@@ -830,7 +1157,11 @@ internal static class MessagePipelineBaselineChecks
                 if (HoldNextThreadPage is { } threadHold)
                 {
                     HoldNextThreadPage = null;
-                    lock (sync) snapshotForHeldRead = messages.ToList();
+                    lock (sync)
+                    {
+                        snapshotForHeldRead = messages.ToList();
+                        snapshotSeqForHeldRead = seq;
+                    }
                     Interlocked.Increment(ref BlockedThreadReads);
                     await threadHold.Task.WaitAsync(token);
                 }
@@ -846,6 +1177,7 @@ internal static class MessagePipelineBaselineChecks
             {
                 var targetBranch = branchId ?? (unbranched ? (Guid?)null : B1);
                 var source = snapshotForHeldRead ?? messages;
+                var effectiveSeq = snapshotSeqForHeldRead ?? seq;
 
                 var filtered = source.Where(m => (unbranched || m.BranchId == targetBranch) && (threadId is null ? m.ParentMessageId is null : m.ThreadId == threadId)).ToList();
                 var withCounts = filtered.Select(m => m.ParentMessageId is null
@@ -859,19 +1191,32 @@ internal static class MessagePipelineBaselineChecks
                 result = new PageResult<MessageView>
                 {
                     Items = items,
-                    NextCursor = start > 0 ? start.ToString(System.Globalization.CultureInfo.InvariantCulture) : null
+                    NextCursor = start > 0 ? start.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
+                    EventCursor = IncludePageEventCursor ? effectiveSeq : null
                 };
             }
             if (threadId is null) OnPageReadCompleted?.Invoke();
             return result;
         }
 
-        private Task<MessageView> ReadSingleMessageAsync(Guid messageId, CancellationToken token)
+        private async Task<MessageView> ReadSingleMessageAsync(Guid messageId, CancellationToken token)
         {
+            if (DispatcherThreadId != 0 && Environment.CurrentManagedThreadId != DispatcherThreadId)
+                Interlocked.Increment(ref BackgroundThreadPointReads);
+            Interlocked.Increment(ref PointReads);
+            if (SlowSingleReadMs > 0)
+                await Task.Delay(SlowSingleReadMs, token);
             lock (sync)
             {
                 queryTimestamps.Add(Stopwatch.GetTimestamp());
-                Interlocked.Increment(ref PointReads);
+                if (missingSingleIds.Contains(messageId))
+                    throw new HarnessHub.Contracts.Errors.HarnessHubBusinessException(
+                        HarnessHub.Contracts.Errors.BusinessErrorCodes.NotFound, "synthetic missing single message");
+                if (failOnceForMessageIds.Remove(messageId))
+                {
+                    Interlocked.Increment(ref FailedLookups);
+                    throw new IOException("synthetic single lookup failure");
+                }
                 Interlocked.Increment(ref RowsReturned);
                 var found = messages.Single(m => m.MessageId == messageId);
                 if (found.ParentMessageId is not null && FailNextThreadPage)
@@ -881,7 +1226,7 @@ internal static class MessagePipelineBaselineChecks
                 }
                 if (found.ParentMessageId is null)
                     found = found with { ReplyCount = messages.Count(r => r.ParentMessageId == found.MessageId) };
-                return Task.FromResult(found);
+                return found;
             }
         }
 
@@ -891,10 +1236,18 @@ internal static class MessagePipelineBaselineChecks
             {
                 queryTimestamps.Add(Stopwatch.GetTimestamp());
                 Interlocked.Increment(ref BatchReads);
+                if (UnsupportedBatchLookup)
+                    throw new HarnessHub.Contracts.Errors.HarnessHubBusinessException(UnsupportedBatchErrorCode, "synthetic old Hub without batch lookup");
+                if (ids.Any(id => failOnceForMessageIds.Remove(id)))
+                {
+                    Interlocked.Increment(ref FailedLookups);
+                    throw new IOException("synthetic batch lookup failure");
+                }
                 var set = ids.ToHashSet();
-                var items = messages.Where(m => set.Contains(m.MessageId)).Select(m => m.ParentMessageId is null
-                    ? m with { ReplyCount = messages.Count(r => r.ParentMessageId == m.MessageId) }
-                    : m).ToArray();
+                var items = messages.Where(m => set.Contains(m.MessageId) && !missingSingleIds.Contains(m.MessageId))
+                    .Select(m => m.ParentMessageId is null
+                        ? m with { ReplyCount = messages.Count(r => r.ParentMessageId == m.MessageId) }
+                        : m).ToArray();
                 Interlocked.Add(ref RowsReturned, items.Length);
                 return Task.FromResult(new PageResult<MessageView> { Items = items });
             }
