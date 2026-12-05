@@ -914,6 +914,7 @@ export class Connector {
     if (route.workspaceControlPending) return false;
     if (!this.workspaceReports)
       return !route.threadId || this.runtime.getPermissionMode?.(route.threadId) !== 'full_access';
+    if (route.pendingWorkspaceIntent && newerWorkspaceIntent(route.pendingWorkspaceIntent, route.binding.workspace)) return false;
     return !route.workspaceApplying && route.workspace?.receipt?.state === 'ready'
       && this.workspaceReceiptMatches(route.workspace.receipt, route.binding.workspace)
       && sameWorkspace(route.workspace, this.desiredWorkspace(route));
@@ -2261,7 +2262,8 @@ export class Connector {
   /** Fence native input on routes whose control intent is still queued. Inbox
    * pulls may continue so events are durably received; only submission waits. */
   markWorkspaceControlPending(snapshot, sequence) {
-    if (!this.branchSessionsOn() || sequence == null || !Array.isArray(snapshot?.workspaces)) return;
+    const branchSessions = this.branchSessionsOn();
+    if ((!branchSessions && !this.workspaceReports) || sequence == null || !Array.isArray(snapshot?.workspaces)) return;
     const items = new Map();
     for (const item of snapshot.workspaces) {
       const branchId = item?.branch_id ?? item?.workspace?.branch_id ?? null;
@@ -2273,8 +2275,11 @@ export class Connector {
       const branchId = route.binding.workspace?.branch_id ?? null;
       const key = `${route.binding.project.project_id.toLowerCase()}:${route.binding.membershipId.toLowerCase()}:${branchId?.toLowerCase() ?? ''}`;
       const item = items.get(key);
-      const changed = !item || !item.workspace || !Number.isSafeInteger(item.workspace.generation)
-        || newerWorkspaceIntent(item.workspace, route.binding.workspace);
+      const changed = branchSessions
+        ? (!item || !item.workspace || !Number.isSafeInteger(item.workspace.generation)
+          || newerWorkspaceIntent(item.workspace, route.binding.workspace))
+        : Boolean(item?.workspace && Number.isSafeInteger(item.workspace.generation)
+          && newerWorkspaceIntent(item.workspace, route.binding.workspace));
       route.workspaceControlSequence = sequence;
       route.workspaceControlPending = changed;
     }
@@ -2341,7 +2346,11 @@ export class Connector {
     while (this.current(route) && route.pendingWorkspaceIntent) {
       // Waiting for local native work must not hold the stream or another route.
       // Keep only the latest requested generation; no HTTP polling occurs here.
-      if (route.workspaceApplyActive || route.workspaceApplying || this.modelSettings.applying.has(route)) {
+      if (route.workspaceApplyActive) {
+        await route.workspaceApplyActive.catch(() => {});
+        continue;
+      }
+      if (route.workspaceApplying || this.modelSettings.applying.has(route)) {
         await delay(25, undefined, { signal: this.abort.signal });
         continue;
       }
