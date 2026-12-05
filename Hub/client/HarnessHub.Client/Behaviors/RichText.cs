@@ -285,7 +285,11 @@ public static partial class RichText
 
     private static bool CanSkipFileProbe(RenderRequest request) =>
         request.Text.Length == 0 ||
-        (string.IsNullOrWhiteSpace(request.Folder) && !request.Text.Contains('\\') && !request.Text.Contains('/'));
+        (string.IsNullOrWhiteSpace(request.Folder) &&
+         !request.Text.Contains('\\') &&
+         !request.Text.Contains('/') &&
+         !request.Text.Contains("%5c", StringComparison.OrdinalIgnoreCase) &&
+         !request.Text.Contains("%2f", StringComparison.OrdinalIgnoreCase));
 
     private static async Task EnrichAsync(WeakReference<FrameworkElement> reference, RenderState state,
         RenderRequest request, int version, CancellationToken cancellationToken)

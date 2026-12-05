@@ -54,7 +54,15 @@ public sealed class SelectableMessage : RichTextBox
     private ContextMenu? _selectionMenu;
     [ThreadStatic]
     private static SelectableMessage? s_themeTarget;
-    private readonly List<(WeakReference<TextElement> Element, DependencyProperty Property, string Key)> _themeBindings = [];
+    private sealed class ThemeBinding(WeakReference<TextElement> element, DependencyProperty property, string key, object? lastApplied)
+    {
+        public WeakReference<TextElement> Element { get; } = element;
+        public DependencyProperty Property { get; } = property;
+        public string Key { get; } = key;
+        public object? LastApplied { get; set; } = lastApplied;
+    }
+
+    private readonly List<ThemeBinding> _themeBindings = [];
     private readonly Dictionary<string, object?> _themeCache = new(StringComparer.Ordinal);
     internal int SelectionRevision => _selectionRevision;
 
@@ -171,8 +179,9 @@ public sealed class SelectableMessage : RichTextBox
 
     internal void BindThemeResource(TextElement element, DependencyProperty property, string key)
     {
-        if (ResolveThemeResource(key) is { } value) element.SetValue(property, value);
-        _themeBindings.Add((new WeakReference<TextElement>(element), property, key));
+        var value = ResolveThemeResource(key);
+        if (value is not null) element.SetValue(property, value);
+        _themeBindings.Add(new ThemeBinding(new WeakReference<TextElement>(element), property, key, value));
     }
 
     private object? ResolveThemeResource(string key)
@@ -193,21 +202,30 @@ public sealed class SelectableMessage : RichTextBox
         {
             for (var i = _themeBindings.Count - 1; i >= 0; i--)
             {
-                var (weak, property, key) = _themeBindings[i];
-                if (!weak.TryGetTarget(out var element))
+                var binding = _themeBindings[i];
+                if (!binding.Element.TryGetTarget(out var element))
                 {
                     _themeBindings.RemoveAt(i);
                     continue;
                 }
-                var value = ResolveThemeResource(key);
-                if (Equals(element.GetValue(property), value)) continue;
+                // Preserve explicit CSS styles (ClearValue before Style) and local overrides
+                // such as MarkEmoji's Transparent foreground or Segoe UI Emoji font.
+                if (!Equals(element.ReadLocalValue(binding.Property), binding.LastApplied))
+                {
+                    _themeBindings.RemoveAt(i);
+                    continue;
+                }
+                var value = ResolveThemeResource(binding.Key);
+                if (Equals(binding.LastApplied, value)) continue;
                 if (!began)
                 {
                     _changingDocument = true;
                     BeginChange();
                     began = true;
                 }
-                element.SetValue(property, value);
+                if (value is null) element.ClearValue(binding.Property);
+                else element.SetValue(binding.Property, value);
+                binding.LastApplied = value;
             }
         }
         finally

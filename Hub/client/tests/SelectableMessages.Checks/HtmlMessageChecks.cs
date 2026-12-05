@@ -66,13 +66,37 @@ internal static class HtmlMessageChecks
             Assert(((SolidColorBrush)((TextElement)Find("文字和背景").Parent).Background).Color == Color.FromRgb(18, 52, 86), "inline background color was ignored");
             Assert(!Text(message.Document).Contains("NEVER_", StringComparison.Ordinal) && RichText.GetText(message) == source,
                 "inline style handling executed content or changed copied source");
+            var overrideCell = Content(message.Document).OfType<TableCell>()
+                .Single(cell => Text(cell).Contains("表格覆盖", StringComparison.Ordinal));
+            Assert(Ink("表格覆盖") == Colors.Magenta
+                && ((SolidColorBrush)overrideCell.Foreground).Color == Colors.Magenta
+                && ((SolidColorBrush)overrideCell.Background).Color == Color.FromRgb(0x00, 0x11, 0x22),
+                "explicit TableCell CSS colors were not applied initially");
             Save(window, "html-colors-light.png");
             var dark = Palette("Dark");
             Application.Current.Resources.MergedDictionaries.Add(dark);
-            try { window.UpdateLayout(); Assert(Ink("命名红") == Colors.Red, "explicit colors changed with theme"); Save(window, "html-colors-dark.png"); }
+            try
+            {
+                window.UpdateLayout();
+                Assert(Ink("命名红") == Colors.Red, "explicit colors changed with theme");
+                Assert(Ink("表格覆盖") == Colors.Magenta
+                    && ((SolidColorBrush)overrideCell.Foreground).Color == Colors.Magenta
+                    && ((SolidColorBrush)overrideCell.Background).Color == Color.FromRgb(0x00, 0x11, 0x22),
+                    "explicit TableCell CSS colors were overwritten on Dark theme switch");
+                Save(window, "html-colors-dark.png");
+            }
             finally { Application.Current.Resources.MergedDictionaries.Remove(dark); }
+            window.UpdateLayout();
+            Assert(((SolidColorBrush)overrideCell.Foreground).Color == Colors.Magenta
+                && ((SolidColorBrush)overrideCell.Background).Color == Color.FromRgb(0x00, 0x11, 0x22),
+                "explicit TableCell CSS colors drifted after restoring Light theme");
 
             var highContrast = (DependencyProperty)typeof(RichText).GetField("HtmlHighContrastProperty", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+            overrideCell.SetValue(highContrast, true);
+            Assert(((SolidColorBrush)overrideCell.Foreground).Color == SystemColors.WindowTextColor
+                && ((SolidColorBrush)overrideCell.Background).Color == SystemColors.WindowColor,
+                "high contrast trigger stopped overriding explicit TableCell colors");
+            overrideCell.SetResourceReference(highContrast, SystemParameters.HighContrastKey);
             var redOwner = (TextElement)Find("命名红").Parent;
             redOwner.SetValue(highContrast, true);
             Assert(Ink("命名红") == SystemColors.WindowTextColor, "high contrast did not replace inline colors with system text color");
