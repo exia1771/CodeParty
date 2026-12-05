@@ -5,6 +5,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { HubClient } from '../../dsh-acp/src/hub/http.mjs';
 import { WorkspaceIntentSubscription } from '../workspace-intents.mjs';
 
+async function until(check, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('Synthetic fixture timeout');
+    await delay(5);
+  }
+}
+
 async function server(t, handle) {
   const native = createServer(handle);
   await new Promise(resolve => native.listen(0, '127.0.0.1', resolve));
@@ -152,6 +160,99 @@ test('decoupled workspace snapshots still apply in arrival order', async t => {
   subscription.start();
   for (let attempt = 0; attempt < 100 && applied.length < 4; attempt++) await delay(5);
   assert.deepEqual(applied, ['start:0', 'end:0', 'start:1', 'end:1']);
+});
+
+test('a failed snapshot discards later queued snapshots from the same connection', async t => {
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  const connectorId = '22222222-2222-4222-8222-222222222222';
+  const refresh = ['33333333-3333-4333-8333-333333333331', '33333333-3333-4333-8333-333333333332', '33333333-3333-4333-8333-333333333333'];
+  const snapshot = (sequence, version) => ({ connector_id: connectorId, receiver_instance_id: instanceId,
+    workspaces: [{ sequence }], model_settings_version: String(version).repeat(64), model_catalog_refresh_id: refresh[sequence - 1] });
+  const gate = Promise.withResolvers();
+  let connections = 0;
+  const hub = await server(t, (_, response) => {
+    connections++;
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (connections === 1) {
+      for (const sequence of [1, 2]) response.write(`event: workspace_intents\ndata: ${JSON.stringify(snapshot(sequence, sequence))}\n\n`);
+      response.end();
+      return;
+    }
+    response.write(`event: workspace_intents\ndata: ${JSON.stringify(snapshot(3, 3))}\n\n`);
+  });
+  const applied = [];
+  const models = [];
+  const errors = [];
+  const subscription = new WorkspaceIntentSubscription({ hub, instanceId,
+    onSnapshot: async value => {
+      const sequence = value.workspaces[0].sequence;
+      applied.push(sequence);
+      if (sequence === 1) { await gate.promise; throw Object.assign(new Error('synthetic snapshot failure'), { code: 'SYNTHETIC_SNAPSHOT_FAILURE' }); }
+    },
+    onModelSettingsChange: refreshId => models.push(refreshId),
+    onError: error => errors.push(error.code), backoffMs: [20, 20] });
+  t.after(() => subscription.stop());
+  subscription.start();
+  await delay(30); // both frames are queued and the first connection has ended
+  gate.resolve();
+  await until(() => applied.includes(3));
+  assert.deepEqual(applied, [1, 3], 'snapshot 2 from the failed connection must not be applied');
+  assert.deepEqual(models, [refresh[2]], 'the stale connection must not publish model settings');
+  assert.deepEqual(errors, ['SYNTHETIC_SNAPSHOT_FAILURE']);
+  assert.equal(connections, 2);
+});
+
+test('control snapshots apply before their model settings notification', async t => {
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  const connectorId = '22222222-2222-4222-8222-222222222222';
+  const refresh = ['33333333-3333-4333-8333-333333333331', '33333333-3333-4333-8333-333333333332'];
+  const snapshot = sequence => ({ connector_id: connectorId, receiver_instance_id: instanceId,
+    workspaces: [{ sequence }], model_settings_version: String(sequence).repeat(64), model_catalog_refresh_id: refresh[sequence - 1] });
+  const hub = await server(t, (_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const sequence of [1, 2]) response.write(`event: workspace_intents\ndata: ${JSON.stringify(snapshot(sequence))}\n\n`);
+  });
+  const order = [];
+  const subscription = new WorkspaceIntentSubscription({ hub, instanceId,
+    onSnapshot: async value => {
+      const sequence = value.workspaces[0].sequence;
+      order.push(`snapshot:${sequence}:start`);
+      await delay(30);
+      order.push(`snapshot:${sequence}:end`);
+    },
+    onModelSettingsChange: refreshId => order.push(`model:${refreshId}`), onError: () => {} });
+  t.after(() => subscription.stop());
+  subscription.start();
+  await until(() => order.length === 6);
+  assert.deepEqual(order, ['snapshot:1:start', 'snapshot:1:end', `model:${refresh[0]}`,
+    'snapshot:2:start', 'snapshot:2:end', `model:${refresh[1]}`]);
+});
+
+test('stopping a subscription does not apply already-queued control snapshots', async t => {
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  const connectorId = '22222222-2222-4222-8222-222222222222';
+  const snapshot = sequence => ({ connector_id: connectorId, receiver_instance_id: instanceId, workspaces: [{ sequence }] });
+  const gate = Promise.withResolvers();
+  const hub = await server(t, (_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const sequence of [1, 2]) response.write(`event: workspace_intents\ndata: ${JSON.stringify(snapshot(sequence))}\n\n`);
+  });
+  const applied = [];
+  let started = false;
+  const subscription = new WorkspaceIntentSubscription({ hub, instanceId,
+    onSnapshot: async value => {
+      const sequence = value.workspaces[0].sequence;
+      if (sequence === 1) { started = true; await gate.promise; }
+      applied.push(sequence);
+    }, onError: () => {} });
+  subscription.start();
+  await until(() => started);
+  await delay(20);
+  const stopping = subscription.stop();
+  gate.resolve();
+  await stopping;
+  assert.deepEqual(applied, [1], 'the queued snapshot must not start after stop');
+  await subscription.stop();
 });
 
 test('a failed snapshot application is reported and reconnects for a fresh snapshot', async t => {

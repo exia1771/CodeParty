@@ -26,6 +26,7 @@ const MSG3 = '99999999-9999-4999-8999-999999999993';
 const BR_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const BR_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const REQ_B = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const REQ_A = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 
 async function until(check, timeoutMs = 4000) {
   const deadline = Date.now() + timeoutMs;
@@ -221,12 +222,14 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
 
   return {
     connector, runtime, inboxes, pullCounts, maxConcurrent, eventQueries, emitFrame, disconnectEvents,
-    workspaceSnapshot() {
+    workspaceSnapshot({ generation = 0, request = null, includeB = true } = {}) {
+      const workspace = generation === 0 ? workspaceA
+        : { ...workspaceA, generation, request_id: request, state: 'pending' };
       return {
         connector_id: CONN, receiver_instance_id: connector.instanceId,
         workspaces: [
-          { project_id: P1, membership_id: M1, branch_id: BR_A, workspace: workspaceA },
-          { project_id: P1, membership_id: M1, branch_id: BR_B, workspace: workspaceB },
+          { project_id: P1, membership_id: M1, branch_id: BR_A, workspace },
+          ...(includeB ? [{ project_id: P1, membership_id: M1, branch_id: BR_B, workspace: workspaceB }] : []),
           { project_id: P2, membership_id: M2, branch_id: BR_A, workspace: workspaceP2 },
         ],
       };
@@ -296,6 +299,53 @@ test('slow branch snapshot application does not delay inbox_wake delivery', asyn
 
   gate.release.resolve();
   await until(() => !routeA.busy && (!routeB || !routeB.busy), 4000);
+});
+
+test('a pending workspace generation change permits ingest but not submission in the old generation', async t => {
+  const f = await setup(t, { inboxMs: 60000, workspaceEvents: true, branchSessions: true });
+  const routeA = f.connector.routes.get(P1);
+  const oldThread = routeA.threadId;
+
+  const gate = f.holdContext();
+  f.emitFrame({ event: 'workspace_intents', data: JSON.stringify(f.workspaceSnapshot({ generation: 1, request: REQ_A })) });
+  await until(() => gate.entered);
+
+  f.inboxes.get(P1).push({
+    event_id: EVT1, event_seq: 1, event_type: 'message.created', entity_id: MSG1, branch_id: BR_A,
+    payload: JSON.stringify({ message_id: MSG1 }),
+  });
+  f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  await until(() => f.connector.store.event(EVT1) != null);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(f.runtime.prompts.includes(oldThread), false, 'the old generation must not receive the event while control is pending');
+
+  gate.release.resolve();
+  await until(() => f.connector.store.event(EVT1)?.state === 'completed', 4000);
+  assert.equal(f.runtime.prompts.includes(oldThread), false);
+});
+
+test('a wake for a branch being closed is ingested but never submitted on the closing route', async t => {
+  const f = await setup(t, { inboxMs: 60000, workspaceEvents: true, branchSessions: true });
+  const routeB = f.connector.routes.get(`${P1}:${BR_B}`);
+  const closedThread = routeB.threadId;
+
+  const gate = f.holdContext();
+  f.emitFrame({ event: 'workspace_intents', data: JSON.stringify(f.workspaceSnapshot({ includeB: false })) });
+  await until(() => gate.entered);
+
+  f.inboxes.get(P1).push({
+    event_id: EVT1, event_seq: 1, event_type: 'message.created', entity_id: MSG1, branch_id: BR_B,
+    payload: JSON.stringify({ message_id: MSG1 }),
+  });
+  f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  await until(() => f.connector.store.event(EVT1) != null);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(f.runtime.prompts.includes(closedThread), false, 'the closing branch must not receive the event while control is pending');
+
+  gate.release.resolve();
+  await until(() => routeB.suspended === true || routeB.closed === true, 4000);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(f.runtime.prompts.includes(closedThread), false);
 });
 
 test('burst inbox_wake events while pulling coalesce into one follow-up pull without parallel inbox reads', async t => {

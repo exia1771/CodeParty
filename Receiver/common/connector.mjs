@@ -910,6 +910,7 @@ export class Connector {
   }
 
   workspaceReady(route) {
+    if (route.workspaceControlPending) return false;
     if (!this.workspaceReports)
       return !route.threadId || this.runtime.getPermissionMode?.(route.threadId) !== 'full_access';
     return !route.workspaceApplying && route.workspace?.receipt?.state === 'ready'
@@ -1596,7 +1597,7 @@ export class Connector {
     }
   }
 
-  async applyBranchSnapshot(snapshot) {
+  async applyBranchSnapshot(snapshot, sequence = null) {
     if (!this.branchSessionsOn() || this.stopped) return;
     const bases = [...this.routes.values()].filter(route => !route.extraBranch && !route.closed);
     const changes = workspaceIntentChanges(snapshot, this.instanceId, bases.map(route => route.binding), { branchSessions: true });
@@ -1644,6 +1645,8 @@ export class Connector {
         // A new object prevents a completion from the parked generation from
         // passing current() and nudging or mutating the replacement thread.
         route = { binding: route.binding, extraBranch: route.extraBranch === true,
+          workspaceControlSequence: route.workspaceControlSequence,
+          workspaceControlPending: route.workspaceControlPending,
           threadId: null, waiting: new Set(), activity: 'idle', since: new Date().toISOString(),
           error: null, outcome: null, signature: null, busy: false, closed: false, frozen: false,
           initialized: true, insights: this.harness.createInsights({ source: this.harness.insightsSource }) };
@@ -1652,6 +1655,9 @@ export class Connector {
       route.binding = { ...route.binding, project: binding.project, permissions: binding.permissions,
         contextVersion: context.context_version, showThoughts: context.show_thoughts === true,
         persona: this.personaOfContext(context), workspace };
+      // A newer queued snapshot owns the fence; only release the intent this apply
+      // settled. Closed/suspended routes are released by settleWorkspaceControl.
+      if (sequence != null && (route.workspaceControlSequence ?? 0) <= sequence) route.workspaceControlPending = false;
       this.confirmedHistory(route);
       this.configureLiveWork();
       route.signature = null;
@@ -2157,7 +2163,9 @@ export class Connector {
   configureWorkspaceSubscription() {
     const enabled = !this.stopped && this.nativeReady && this.workspaceReports && this.interactionEntries.receiver_workspace_events === true;
     this.workspaceSubscription ??= new WorkspaceIntentSubscription({ hub: this.hub, instanceId: this.instanceId,
-      onSnapshot: snapshot => this.receiveWorkspaceSnapshot(snapshot), onModelSettingsChange: refreshId => {
+      onSnapshotQueued: (snapshot, sequence) => this.markWorkspaceControlPending(snapshot, sequence),
+      onSnapshotSettled: (_snapshot, sequence) => this.settleWorkspaceControl(sequence),
+      onSnapshot: (snapshot, sequence) => this.receiveWorkspaceSnapshot(snapshot, sequence), onModelSettingsChange: refreshId => {
         this.modelSettings.noticeIntentChanged();
         if (refreshId) return this.track(this.syncSavedModelCatalog(refreshId)
           .catch(error => this.handleFailure(error)).finally(() => this.requestModelSettingsSync()));
@@ -2220,9 +2228,43 @@ export class Connector {
     })());
   }
 
-  receiveWorkspaceSnapshot(snapshot) {
+  /** Fence native input on routes whose control intent is still queued. Inbox
+   * pulls may continue so events are durably received; only submission waits. */
+  markWorkspaceControlPending(snapshot, sequence) {
+    if (!this.branchSessionsOn() || sequence == null || !Array.isArray(snapshot?.workspaces)) return;
+    const items = new Map();
+    for (const item of snapshot.workspaces) {
+      const branchId = item?.branch_id ?? item?.workspace?.branch_id ?? null;
+      if (!item?.project_id || !item?.membership_id) continue;
+      items.set(`${item.project_id.toLowerCase()}:${item.membership_id.toLowerCase()}:${branchId?.toLowerCase() ?? ''}`, item);
+    }
+    for (const route of this.routes.values()) {
+      if (!route.binding) continue;
+      const branchId = route.binding.workspace?.branch_id ?? null;
+      const key = `${route.binding.project.project_id.toLowerCase()}:${route.binding.membershipId.toLowerCase()}:${branchId?.toLowerCase() ?? ''}`;
+      const item = items.get(key);
+      const changed = !item || !item.workspace || !Number.isSafeInteger(item.workspace.generation)
+        || newerWorkspaceIntent(item.workspace, route.binding.workspace);
+      route.workspaceControlSequence = sequence;
+      route.workspaceControlPending = changed;
+    }
+  }
+
+  settleWorkspaceControl(sequence) {
+    if (sequence == null) return;
+    for (const route of this.routes.values()) {
+      if (route.workspaceControlSequence !== sequence) continue;
+      const wasPending = route.workspaceControlPending === true;
+      route.workspaceControlPending = false;
+      // A fenced route may have returned from an earlier poll; retry it now so a
+      // healthy wake is not delayed by the inboxMs fallback.
+      if (wasPending && this.current(route)) this.scheduleRoute(route, 0, { skipInboxPull: true });
+    }
+  }
+
+  receiveWorkspaceSnapshot(snapshot, sequence = null) {
     if (this.branchSessionsOn()) {
-      const operation = this.workspaceSnapshotChain.then(() => this.applyBranchSnapshot(snapshot));
+      const operation = this.workspaceSnapshotChain.then(() => this.applyBranchSnapshot(snapshot, sequence));
       this.workspaceSnapshotChain = operation.catch(error => this.handleFailure(error));
       return operation;
     }
