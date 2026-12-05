@@ -5,7 +5,7 @@ import type { Integration, Target } from '../types.ts';
 
 export type ReadinessSeverity = 'block' | 'attention' | 'ready';
 export type ReadinessState = 'blocked' | 'attention' | 'ready';
-export type ReadinessActionKind = 'credential' | 'discovery' | 'start' | 'access' | 'login' | 'secret' | 'proxy';
+export type ReadinessActionKind = 'credential' | 'discovery' | 'start' | 'access' | 'login' | 'secret' | 'proxy' | 'models';
 
 export interface ReadinessAction {
   kind: ReadinessActionKind;
@@ -67,6 +67,34 @@ export function readinessOf(integration: Integration, target: Target, credential
         : undefined,
   });
 
+  if (target.needsMigration) {
+    items.push({
+      id: 'migration',
+      severity: 'block',
+      title: tr('旧版安装需要迁移', 'Legacy installation needs migration'),
+      detail: tr('模型 Key 仍保存在 Hub 本地；先在概览顶部填写并迁移，之后才会使用本机保存的 Key。',
+        'Model keys still live on Hub; migrate them from the top of Overview before this receiver can use local keys.'),
+    });
+  }
+  if (target.settings?.invalid) {
+    items.push({
+      id: 'settings',
+      severity: 'block',
+      title: tr('模型配置无法读取', 'Model configuration cannot be read'),
+      detail: tr('已保存的设置无法解析；检查模型页的配置文件后再继续。', 'The saved settings cannot be parsed; check the configuration on the Models tab before continuing.'),
+      action: { kind: 'models', label: tr('检查模型设置', 'Check Models') },
+    });
+  }
+  if (target.legacyService?.exists) {
+    items.push({
+      id: 'legacy-service',
+      severity: 'attention',
+      title: tr('旧版系统服务仍存在', 'Legacy system service still exists'),
+      detail: `${target.legacyService.manager ?? target.legacyService.unitName ?? ''} ${target.legacyService.active ?? ''}`.trim()
+        || tr('当前总控不会停用或抢占旧服务；切换前先用原服务工具停用。', 'The console will not stop or steal the old service; disable it with the old service tool first.'),
+    });
+  }
+
   if (follow) {
     items.push({
       id: 'follow',
@@ -124,17 +152,64 @@ export function readinessOf(integration: Integration, target: Target, credential
   }
 
   const running = target.active === 'active' || target.active === 'activating';
-  items.push({
-    id: 'service',
-    severity: running ? 'ready'
-      : target.externalManaged ? 'attention'
-        : target.status.tone === 'error' ? 'block' : 'attention',
-    title: target.externalManaged
-      ? tr('由外部进程管理器运行（只读）', 'Running externally (read-only)')
-      : running ? tr('服务正在运行', 'Service running') : tr('服务没有运行', 'Service stopped'),
-    detail: (target.externalManaged ? target.managementHint : null) ?? target.status.detail ?? undefined,
-    action: running || target.externalManaged ? undefined : { kind: 'start', label: tr('启动', 'Start') },
-  });
+  const tone = target.status.tone;
+  const statusDetail = target.status.detail ?? target.status.text;
+  if (target.externalManaged) {
+    items.push({
+      id: 'service',
+      severity: !running && tone !== 'error' ? 'attention' : tone === 'error' ? 'block' : tone === 'ok' ? 'ready' : 'attention',
+      title: running
+        ? tr('由外部进程管理器运行（只读）', 'Running externally (read-only)')
+        : tr('由外部进程管理器托管，当前未运行', 'Externally managed, not running'),
+      detail: target.managementHint ?? statusDetail,
+    });
+  } else if (target.active === 'activating' || tone === 'wait') {
+    items.push({
+      id: 'service',
+      severity: 'attention',
+      title: tr('服务正在连接或启动', 'Service is starting or connecting'),
+      detail: statusDetail,
+    });
+  } else if (running && tone === 'ok') {
+    items.push({ id: 'service', severity: 'ready', title: tr('服务正在运行', 'Service running') });
+  } else if (running && tone === 'warn') {
+    items.push({
+      id: 'service',
+      severity: 'attention',
+      title: tr('服务运行中，但状态异常', 'Service running with warnings'),
+      detail: statusDetail,
+    });
+  } else if (running && tone === 'error') {
+    items.push({
+      id: 'service',
+      severity: 'block',
+      title: tr('服务运行中，但报错', 'Service running with errors'),
+      detail: statusDetail,
+    });
+  } else if (running) {
+    items.push({
+      id: 'service',
+      severity: 'attention',
+      title: tr('服务状态未知', 'Service status unknown'),
+      detail: statusDetail,
+    });
+  } else if (tone === 'error') {
+    items.push({
+      id: 'service',
+      severity: 'block',
+      title: tr('服务没有运行', 'Service stopped'),
+      detail: statusDetail,
+      action: { kind: 'start', label: tr('启动', 'Start') },
+    });
+  } else {
+    items.push({
+      id: 'service',
+      severity: 'attention',
+      title: tr('服务没有运行', 'Service stopped'),
+      detail: statusDetail,
+      action: { kind: 'start', label: tr('启动', 'Start') },
+    });
+  }
 
   const blocking = items.filter(item => item.severity === 'block').length;
   const attention = items.filter(item => item.severity === 'attention').length;

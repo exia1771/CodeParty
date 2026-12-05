@@ -24,8 +24,12 @@ export function Sidebar() {
   const list = targets.value;
   const credentialSaved = state.value?.credentialSaved;
   const readiness = list.map(({ integration, target }) => readinessOf(integration, target, credentialSaved ?? false, t));
-  const blocked = readiness.filter(item => item.state === 'blocked').length;
-  const attention = readiness.filter(item => item.state === 'attention').length;
+  const blocked = readiness.reduce((count, item) => count + item.blocking, 0);
+  const attention = readiness.reduce((count, item) => count + item.attention, 0);
+  const health = blocked && attention
+    ? t(`${blocked} 阻塞 · ${attention} 待确认`, `${blocked} blocker(s) · ${attention} to confirm`)
+    : blocked ? t(`${blocked} 需处理`, `${blocked} need action`)
+      : attention ? t(`${attention} 待确认`, `${attention} to confirm`) : t('全部就绪', 'All ready');
   // Group by integration only when several kinds are installed; one kind needs no heading.
   const kinds = new Set(list.map(item => item.integration.name));
   return (
@@ -46,8 +50,11 @@ export function Sidebar() {
           <span class="roster-head-meta">
             {list.length > 0 && (
               <span class={`roster-health is-${blocked ? 'blocked' : attention ? 'attention' : 'ready'}`}
-                title={blocked ? t(`${blocked} 个实例需要处理`, `${blocked} instance(s) need action`) : attention ? t(`${attention} 个实例待确认`, `${attention} instance(s) to confirm`) : t('所有实例已就绪', 'All instances ready')}>
-                {blocked ? t(`${blocked} 需处理`, `${blocked} need action`) : attention ? t(`${attention} 待确认`, `${attention} to confirm`) : t('全部就绪', 'All ready')}
+                title={blocked && attention
+                  ? t(`${blocked} 项阻塞，${attention} 项待确认`, `${blocked} blocker(s), ${attention} to confirm`)
+                  : blocked ? t(`${blocked} 项需要处理`, `${blocked} item(s) need action`)
+                    : attention ? t(`${attention} 项待确认`, `${attention} to confirm`) : t('所有实例已就绪', 'All instances ready')}>
+                {health}
               </span>
             )}
             <span class="roster-count">{list.length}</span>

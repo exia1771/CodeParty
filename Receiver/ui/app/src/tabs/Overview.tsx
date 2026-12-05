@@ -20,6 +20,7 @@ function RepairButton({ item, target, primary = false }: { item: ReadinessItem; 
     if (action.kind === 'credential') dialog.value = 'credential';
     else if (action.kind === 'discovery') void switchToDiscovery(target);
     else if (action.kind === 'start') void start(target);
+    else if (action.kind === 'models') selectTab('models');
     else openAccess(action.focus);
   };
   return <Button size="sm" variant={primary ? 'primary' : 'soft'} icon={icon} onClick={run}>{action.label}</Button>;
@@ -65,7 +66,7 @@ export function Overview({ integration, target }: { integration: Integration; ta
   const readiness = readinessOf(integration, target, state.value?.credentialSaved ?? false, t);
   const rank = { block: 0, attention: 1, ready: 2 } as const;
   const issues = [...readiness.open].sort((a, b) => rank[a.severity] - rank[b.severity]);
-  const primary = issues[0];
+  const primary = issues.find(item => item.action) ?? issues[0];
   const readyItems = readiness.items.filter(item => item.severity === 'ready');
   const settings = target.settings;
   const experimental = target.experimental || integration.experimental;
@@ -77,7 +78,12 @@ export function Overview({ integration, target }: { integration: Integration; ta
       : t(`${readiness.attention} 项待确认`, `${readiness.attention} item(s) to confirm`);
   const summary = readiness.state === 'ready'
     ? t(`${readiness.total} 项检查通过，服务状态正常。`, `${readiness.total} checks passed; the service is healthy.`)
-    : t(`${issues.length} 项需要处理，${readiness.ready} 项已就绪。`, `${issues.length} item(s) need attention; ${readiness.ready} already ready.`);
+    : readiness.state === 'blocked'
+      ? [
+        readiness.attention ? t(`${readiness.attention} 项待确认`, `${readiness.attention} to confirm`) : '',
+        t(`${readiness.ready} 项已就绪`, `${readiness.ready} already ready`),
+      ].filter(Boolean).join(' · ')
+      : t(`${readiness.ready} 项已就绪`, `${readiness.ready} already ready`);
   return (
     <div class="tab-body">
       {target.needsMigration && <Migrate integration={integration} target={target} />}

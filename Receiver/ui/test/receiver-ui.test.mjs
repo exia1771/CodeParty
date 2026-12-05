@@ -62,6 +62,34 @@ test('readiness separates blockers from attention, direct actions and ready chec
   assert.equal(ready.ready, ready.total);
   assert.ok(ready.total >= 4);
 
+  const activeBase = { ...target, secrets: { DEEPSEEK_API_KEY: true } };
+  const warn = readinessOf(integration, { ...activeBase, status: { tone: 'warn', text: 'Cannot reach the model service; retrying' } }, true, tr);
+  assert.equal(warn.state, 'attention');
+  assert.equal(warn.items.find(item => item.id === 'service').severity, 'attention');
+  assert.match(warn.items.find(item => item.id === 'service').detail, /retrying/);
+
+  const wait = readinessOf(integration, { ...activeBase, active: 'activating', status: { tone: 'wait', text: 'Connecting' } }, true, tr);
+  assert.equal(wait.state, 'attention');
+  assert.match(wait.items.find(item => item.id === 'service').title, /连接|启动|starting|connecting/i);
+
+  const error = readinessOf(integration, { ...activeBase, status: { tone: 'error', text: 'Model service failed' } }, true, tr);
+  assert.equal(error.state, 'blocked');
+  assert.equal(error.items.find(item => item.id === 'service').severity, 'block');
+  assert.match(error.items.find(item => item.id === 'service').detail, /failed/);
+
+  const healthyButBlocked = readinessOf(integration, { ...activeBase, secrets: { DEEPSEEK_API_KEY: false } }, true, tr);
+  assert.equal(healthyButBlocked.state, 'blocked');
+  assert.equal(healthyButBlocked.items.find(item => item.id === 'service').severity, 'ready');
+  assert.ok(healthyButBlocked.open.some(item => item.id === 'secret:DEEPSEEK_API_KEY'));
+
+  const migration = readinessOf(integration, { ...activeBase, needsMigration: true }, true, tr);
+  assert.equal(migration.state, 'blocked');
+  assert.ok(migration.open.some(item => item.id === 'migration'));
+
+  const invalidSettings = readinessOf(integration, { ...activeBase, settings: { invalid: true } }, true, tr);
+  assert.equal(invalidSettings.state, 'blocked');
+  assert.equal(invalidSettings.open.find(item => item.id === 'settings').action.kind, 'models');
+
   const noCredential = readinessOf(integration, { ...target, mode: 'none', secrets: {} }, false, tr);
   assert.equal(noCredential.open[0].action.kind, 'credential');
 
@@ -82,7 +110,10 @@ test('sidebar, header and overview share the compact readiness projection', asyn
   const access = await read('tabs/Access.tsx');
   assert.match(sidebar, /readinessOf\(/);
   assert.match(sidebar, /roster-health/);
+  assert.match(sidebar, /blocked && attention/);
+  assert.match(sidebar, /\{health\}/);
   assert.match(header, /readiness-pill/);
+  assert.match(header, /readiness\.attention/);
   assert.match(header, /readiness\.state === 'ready'/);
   assert.match(overview, /readiness-summary/);
   assert.match(overview, /readiness-details/);

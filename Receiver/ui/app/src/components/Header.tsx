@@ -24,6 +24,9 @@ export function Header({ integration, target }: { integration: Integration; targ
   const experimental = target.experimental || integration.experimental;
   const readiness = readinessOf(integration, target, state.value?.credentialSaved ?? false, t);
   const issue = readiness.items.find(item => item.severity !== 'ready');
+  const health = readiness.state === 'ready' ? t('全部就绪', 'All ready')
+    : [readiness.blocking ? t(`${readiness.blocking} 阻塞`, `${readiness.blocking} blocker(s)`) : '',
+      readiness.attention ? t(`${readiness.attention} 待确认`, `${readiness.attention} to confirm`) : ''].filter(Boolean).join(' · ');
   return (
     <header class={`instance-head glass tone-${target.status.tone}`}>
       <div class="instance-top">
@@ -39,7 +42,7 @@ export function Header({ integration, target }: { integration: Integration; targ
             <button type="button" class={`readiness-pill is-${readiness.state}`} onClick={() => selectTab('overview')}
               title={issue?.title ?? t('全部就绪', 'All ready')}>
               <Icon name={readiness.state === 'ready' ? 'check' : readiness.state === 'blocked' ? 'alert' : 'info'} size={13} />
-              <span>{readiness.state === 'ready' ? t('全部就绪', 'All ready') : readiness.blocking ? t(`${readiness.blocking} 项阻塞`, `${readiness.blocking} blocker(s)`) : t(`${readiness.attention} 项待确认`, `${readiness.attention} to confirm`)}</span>
+              <span>{health}</span>
             </button>
           </p>
           <p class="instance-meta">
