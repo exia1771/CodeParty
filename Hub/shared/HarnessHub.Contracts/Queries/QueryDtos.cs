@@ -20,6 +20,10 @@ public sealed record PageResult<T>
 
     [JsonPropertyName("next_cursor")]
     public string? NextCursor { get; init; }
+
+    /// <summary>Event cursor captured in the same read transaction on opt-in desktop responses; omitted from wire business DTOs.</summary>
+    [JsonIgnore]
+    public long? EventCursor { get; init; }
 }
 
 public sealed record ProjectView

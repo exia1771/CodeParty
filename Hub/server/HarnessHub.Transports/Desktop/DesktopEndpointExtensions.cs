@@ -356,13 +356,19 @@ public static class DesktopEndpointExtensions
                     historyCards = historyCards.ToDictionary(pair => pair.Key,
                         pair => WithoutConversationFeatures(pair.Value), EqualityComparer<Guid>.Default);
                 }
+                var includeCursor = result is PageResult<MessageView> &&
+                    context.Request.Headers[DesktopMessageReceipts.EventCursorHeader] == DesktopMessageReceipts.Version;
+                var eventCursor = includeCursor && result is PageResult<MessageView> pageWithCursor
+                    ? pageWithCursor.EventCursor
+                    : null;
                 return Results.Json(new DesktopMessageReadResult<object?>
                 {
                     Version = DesktopMessageReceipts.Version,
                     Data = result,
                     ClientMessageIds = messages.Where(message => message.ClientMessageId is not null)
                         .ToDictionary(message => message.MessageId, message => message.ClientMessageId!),
-                    HistoryCards = historyCards
+                    HistoryCards = historyCards,
+                    EventCursor = eventCursor
                 }, responseOptions);
             }
         }

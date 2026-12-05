@@ -558,7 +558,10 @@ public sealed partial class ProjectConnection
                             branchReloadAgain = true;
                             continue;
                         }
-                        foreach (var seq in unappliedMessages.Keys.Where(seq => seq <= snapshot.EventCursor).ToList()) unappliedMessages.Remove(seq);
+                        var pageCursor = page.EventCursor ?? snapshot.EventCursor;
+                        eventCursor = Math.Max(eventCursor, pageCursor);
+                        unreadReplayThrough = Math.Max(unreadReplayThrough, pageCursor);
+                        foreach (var seq in unappliedMessages.Keys.Where(seq => seq <= pageCursor).ToList()) unappliedMessages.Remove(seq);
                         replyTallies.Clear();
                         reportStatus(null);
                     }

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -220,8 +221,13 @@ public sealed partial class ProjectConnection : IDisposable
     private string? olderCursor;
     private int drainScheduled;
     private long eventCursor;
+    private long runtimeEventCursor;
     private long unreadReplayThrough;
     private long? unreadReplayAfter;
+    private long? legacyRootGapCheckAfter;
+    private DateTimeOffset? timelineOldestCreatedAt;
+    private bool timelineHasOlderCursor;
+    private bool timelineHasExactCursor;
     // Consuming an event is not the same as applying its queried message to the timeline.
     private readonly Dictionary<long, Guid> unappliedMessages = [];
     private bool loaded;
@@ -258,6 +264,8 @@ public sealed partial class ProjectConnection : IDisposable
         public int? Total { get; set; }
 
         public int Fresh { get; set; }
+
+        public bool BaselineNeedsVerify { get; set; }
     }
 
     public ProjectConnection(ServiceGateway gateway, GroupViewModel group, Dispatcher dispatcher, Action<UiError?> reportStatus, AvatarStore? avatars = null, AttachmentFiles? attachments = null,
@@ -351,12 +359,24 @@ public sealed partial class ProjectConnection : IDisposable
             var snapshotTask = ReadRuntimeSnapshotAsync();
             var speculativeBranch = ShownBranchId;
             var pageVersion = activationVersion;
+            long pageCompletedTicks = 0;
+            void TrackPageCompletion(Task<PageResult<MessageView>> read)
+            {
+                Volatile.Write(ref pageCompletedTicks, 0);
+                _ = read.ContinueWith(
+                    _ => Volatile.Write(ref pageCompletedTicks, Stopwatch.GetTimestamp()),
+                    CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+
             var pageTask = ReadMessagesAsync(speculativeBranch, null, null, Lifetime);
+            TrackPageCompletion(pageTask);
             ProjectSnapshotView snapshot;
             long snapshotReadOrder;
+            long snapshotCompletedTicks;
             try
             {
                 (snapshot, snapshotReadOrder) = await snapshotTask;
+                snapshotCompletedTicks = Stopwatch.GetTimestamp();
             }
             catch
             {
@@ -365,7 +385,6 @@ public sealed partial class ProjectConnection : IDisposable
                 throw;
             }
             if (Lifetime.IsCancellationRequested) return;
-            if (group.ReadThroughSeq == 0) group.InitializeBranchReadBaseline(snapshot.EventCursor);
             ApplyBranchRuntime(snapshot, snapshotReadOrder);
             if (speculativeBranch != ShownBranchId)
             {
@@ -373,6 +392,7 @@ public sealed partial class ProjectConnection : IDisposable
                 // (The page can finish before the snapshot, so its own guard cannot catch this.)
                 _ = pageTask.ContinueWith(static task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
                 pageTask = ReadShownMessagesAsync(null, null, Lifetime);
+                TrackPageCompletion(pageTask);
                 pageVersion = activationVersion;
             }
             PageResult<MessageView> page;
@@ -387,16 +407,31 @@ public sealed partial class ProjectConnection : IDisposable
                     if (suspended || Lifetime.IsCancellationRequested) return;
                     pageVersion = activationVersion;
                     pageTask = ReadShownMessagesAsync(null, null, Lifetime);
+                    TrackPageCompletion(pageTask);
                 }
                 catch (OperationCanceledException) when (!Lifetime.IsCancellationRequested && !suspended)
                 {
                     pageVersion = activationVersion;
                     pageTask = ReadShownMessagesAsync(null, null, Lifetime);
+                    TrackPageCompletion(pageTask);
                 }
             }
             if (Lifetime.IsCancellationRequested)
             {
                 return;
+            }
+
+            var exactPageCursor = page.EventCursor;
+            var baselineCursor = exactPageCursor ?? snapshot.EventCursor;
+            if (group.ReadThroughSeq == 0) group.InitializeBranchReadBaseline(baselineCursor);
+            if (exactPageCursor is null && snapshot.RecentMessages.Count > 0)
+            {
+                var recentInBranch = snapshot.RecentMessages
+                    .Where(message => message.ParentMessageId is null && InShownBranch(message) && !IsShown(message.MessageId)
+                        && (!timelineHasOlderCursor || timelineOldestCreatedAt is null || message.CreatedAt >= timelineOldestCreatedAt.Value))
+                    .OrderBy(message => message.CreatedAt)
+                    .ToList();
+                if (recentInBranch.Count > 0) AppendNewMessages(recentInBranch);
             }
 
             group.ThreadOpener = OpenThreadAsync;
@@ -405,12 +440,18 @@ public sealed partial class ProjectConnection : IDisposable
             group.OverviewScopeChanged = OnOverviewScopeChanged;
             loaded = true;
             branchReloadAgain = false;
-            eventCursor = snapshot.EventCursor;
-            unreadReplayThrough = snapshot.EventCursor;
-            unreadReplayAfter = group.ReadThroughSeq > 0 && group.BranchReplayCursor < snapshot.EventCursor ? group.BranchReplayCursor : null;
+            runtimeEventCursor = snapshot.EventCursor;
+            eventCursor = baselineCursor;
+            unreadReplayThrough = baselineCursor;
+            var pageCompletedAt = Volatile.Read(ref pageCompletedTicks);
+            legacyRootGapCheckAfter = exactPageCursor is null && snapshot.EventCursor > 0
+                && pageCompletedAt > 0 && pageCompletedAt <= snapshotCompletedTicks
+                ? Math.Max(0, snapshot.EventCursor - 16)
+                : null;
+            unreadReplayAfter = group.ReadThroughSeq > 0 && group.BranchReplayCursor < baselineCursor ? group.BranchReplayCursor : null;
             // A watcher was already following this conversation before its first live snapshot. Events
-            // between that watcher's last attention cursor and the snapshot are new, not old history.
-            if (attentionReplayAfter is { } attentionAfter && attentionAfter < snapshot.EventCursor)
+            // between that watcher's last attention cursor and the page cursor are new, not old history.
+            if (attentionReplayAfter is { } attentionAfter && attentionAfter < baselineCursor)
                 unreadReplayAfter = Math.Min(unreadReplayAfter ?? attentionAfter, attentionAfter);
             reportStatus(null);
             if (!inBackground)
@@ -515,8 +556,9 @@ public sealed partial class ProjectConnection : IDisposable
         StopEventPump();
         var source = CancellationTokenSource.CreateLinkedTokenSource(Lifetime);
         eventLifetime = source;
-        var after = SeenCursor ?? eventCursor;
+        var after = Math.Min(SeenCursor ?? eventCursor, Math.Max(0, runtimeEventCursor));
         if (unreadReplayAfter is { } unreadAfter) after = Math.Min(after, unreadAfter);
+        if (legacyRootGapCheckAfter is { } legacyAfter) after = Math.Min(after, legacyAfter);
         eventPump = Task.Run(() => PumpEventsAsync(after, source.Token));
     }
 
@@ -656,6 +698,7 @@ public sealed partial class ProjectConnection : IDisposable
         if (!Current()) return false;
         // Build the first visible projection from resolved card states. Each late state change can
         // otherwise replace a run of individual rows with one collapsed approval row.
+        timelineHasExactCursor = page.EventCursor is not null;
         page = page with { Items = page.Items.Where(InShownBranch).ToList() };
         page = await PrepareHistoryCardsAsync(page, Lifetime);
         if (!Current()) return false;
@@ -680,10 +723,12 @@ public sealed partial class ProjectConnection : IDisposable
             proposalCards.Clear();
             approvalCards.Clear();
             olderCursor = page.NextCursor;
+            timelineHasOlderCursor = olderCursor is not null;
             edge = new HistoryEdgeViewModel(LoadOlderAsync) { HasMore = olderCursor is not null };
             group.Items.Add(edge);
 
             var ordered = page.Items.OrderBy(message => message.CreatedAt).ToList();
+            timelineOldestCreatedAt = ordered.Count > 0 ? ordered[0].CreatedAt : null;
             // Delegations are shown in their catalogue, independently of chat paging.
             // Build in chunks so a long first page leaves the window responsive while it fills.
             for (var index = 0; index < ordered.Count; index++)
@@ -895,21 +940,42 @@ public sealed partial class ProjectConnection : IDisposable
         {
             var projectEvent = pendingEvent.Event;
             eventCursor = Math.Max(eventCursor, projectEvent.Seq);
-            // The first snapshot already contains these state changes. Replay old message references solely
-            // for persisted per-branch unread positions; never replay old activity, cards or reply tallies.
-            if (projectEvent.Seq <= unreadReplayThrough)
+            if (projectEvent.Type != "message.created" && projectEvent.Seq <= runtimeEventCursor)
             {
+                // Snapshot already contains non-message state up to runtimeEventCursor; preserve only deletions for unread.
                 if (projectEvent.Type == "conversation.branch_deleted") group.ForgetBranchUnread(projectEvent.EntityId);
-                if (projectEvent.Type == "message.created" && !IsRetriedEvent(projectEvent) && AuthorOf(projectEvent) is not null)
+                continue;
+            }
+            if (projectEvent.Type != "message.created")
+            {
+                runtimeEventCursor = Math.Max(runtimeEventCursor, projectEvent.Seq);
+            }
+            // The message page already contains message state through unreadReplayThrough. Replay old message
+            // references solely for persisted per-branch unread positions (when unreadReplayAfter is active);
+            // never replay old cards or reply tallies.
+            if (projectEvent.Type == "message.created" && projectEvent.Seq <= unreadReplayThrough)
+            {
+                if (unreadReplayAfter is { } replayAfter && projectEvent.Seq > replayAfter)
                 {
-                    if (attentionReplayAfter is { } attentionAfter && projectEvent.Seq > attentionAfter)
-                        incomingMention?.Invoke(group, projectEvent, pendingEvent.Generation);
-                    if (BranchOfEvent(projectEvent) is { } replayBranch)
-                        group.NoteBranchMessage(replayBranch, projectEvent.Seq, isRead: replayBranch == ShownBranchId
-                            ? !inBackground && !suspended : branches.IsForeground(replayBranch));
-                    else group.NoteUnbranchedMessage(projectEvent.Seq, isRead: !inBackground && !suspended);
+                    if (!IsRetriedEvent(projectEvent) && AuthorOf(projectEvent) is not null)
+                    {
+                        if (attentionReplayAfter is { } attentionAfter && projectEvent.Seq > attentionAfter)
+                            incomingMention?.Invoke(group, projectEvent, pendingEvent.Generation);
+                        if (BranchOfEvent(projectEvent) is { } replayBranch)
+                            group.NoteBranchMessage(replayBranch, projectEvent.Seq, isRead: replayBranch == ShownBranchId
+                                ? !inBackground && !suspended : branches.IsForeground(replayBranch));
+                        else group.NoteUnbranchedMessage(projectEvent.Seq, isRead: !inBackground && !suspended);
+                    }
+                    unreadReplayAfter = Math.Max(replayAfter, projectEvent.Seq);
                 }
-                unreadReplayAfter = Math.Max(unreadReplayAfter ?? 0, projectEvent.Seq);
+                if (legacyRootGapCheckAfter is { } legacyAfter && projectEvent.Seq > legacyAfter
+                    && ReplyOf(projectEvent) is null && !IsShown(projectEvent.EntityId)
+                    && (BranchOfEvent(projectEvent) is not { } legacyBranch || branches.IsActive(legacyBranch)))
+                {
+                    _ = VerifyAndAppendLegacyGapRootAsync(projectEvent.EntityId, activationVersion, ShownBranchId);
+                }
+                if (legacyRootGapCheckAfter is not null && projectEvent.Seq >= unreadReplayThrough)
+                    legacyRootGapCheckAfter = null;
                 continue;
             }
             unreadReplayAfter = null;
@@ -1119,6 +1185,13 @@ public sealed partial class ProjectConnection : IDisposable
             return;
         }
 
+        if (tally.BaselineNeedsVerify)
+        {
+            tally.BaselineNeedsVerify = false;
+            _ = VerifyBaselineReplyCountAsync(threadId, tally);
+            return;
+        }
+
         if (tally.Total is { } total)
         {
             tally.Total = total + 1;
@@ -1129,6 +1202,48 @@ public sealed partial class ProjectConnection : IDisposable
         }
 
         ShowTally(threadId);
+    }
+
+    private async Task VerifyBaselineReplyCountAsync(Guid threadId, ReplyTally tally)
+    {
+        var version = activationVersion;
+        var branch = ShownBranchId;
+        try
+        {
+            MessageView root;
+            for (var attempt = 0; ; attempt++)
+            {
+                var seenAtStart = tally.Seen.Count;
+                root = await gateway.QueryAsync((queries, token) => queries.GetMessageAsync(projectId, threadId, token), Lifetime);
+                if (Lifetime.IsCancellationRequested || version != activationVersion || branch != ShownBranchId) return;
+                if (!replyTallies.TryGetValue(threadId, out var current) || !ReferenceEquals(current, tally) || current.Total is null) return;
+                if (current.Seen.Count == seenAtStart || attempt >= 2)
+                {
+                    current.Total = Math.Max(root.ReplyCount, current.Seen.Count);
+                    ShowTally(threadId);
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { /* Non-fatal on legacy count reconciliation; keep local tally fallback. */ }
+    }
+
+    private async Task VerifyAndAppendLegacyGapRootAsync(Guid messageId, int version, Guid? branch)
+    {
+        try
+        {
+            var message = await gateway.QueryAsync((queries, token) => queries.GetMessageAsync(projectId, messageId, token), Lifetime);
+            if (Lifetime.IsCancellationRequested || inBackground || suspended
+                || version != activationVersion || branch != ShownBranchId
+                || message.ParentMessageId is not null || !InShownBranch(message) || IsShown(message.MessageId))
+                return;
+            if (timelineHasOlderCursor && timelineOldestCreatedAt is { } oldest && message.CreatedAt < oldest)
+                return;
+            AppendNewMessages([message]);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { }
     }
 
     private ReplyTally Tally(Guid threadId)
@@ -1207,6 +1322,7 @@ public sealed partial class ProjectConnection : IDisposable
             {
                 tally.Total = message.ReplyCount;
                 tally.Fresh = 0;
+                tally.BaselineNeedsVerify = !timelineHasExactCursor;
             }
         }
 
@@ -1455,6 +1571,7 @@ public sealed partial class ProjectConnection : IDisposable
                 // Read in full: the count is exact from here on.
                 tally.Total = tally.Seen.Count;
                 tally.Fresh = 0;
+                tally.BaselineNeedsVerify = false;
             }
 
             ShowTally(rootId);
@@ -1513,6 +1630,7 @@ public sealed partial class ProjectConnection : IDisposable
                 var tally = Tally(rootId);
                 tally.Total = thread.Replies.OfType<MessageItemViewModel>().Count(reply => reply.MessageId is not null);
                 tally.Fresh = 0;
+                tally.BaselineNeedsVerify = false;
                 ShowTally(rootId);
             }
         }
@@ -1823,6 +1941,7 @@ public sealed partial class ProjectConnection : IDisposable
     /// <summary>Group details, members, their runs and project usage; existing members are updated in place.</summary>
     private void ApplyRuntime(ProjectSnapshotView snapshot, long snapshotReadOrder)
     {
+        runtimeEventCursor = Math.Max(runtimeEventCursor, snapshot.EventCursor);
         latestTasks = snapshot.Tasks;
         lastRuntimeRead = DateTimeOffset.UtcNow;
         var project = snapshot.Project;

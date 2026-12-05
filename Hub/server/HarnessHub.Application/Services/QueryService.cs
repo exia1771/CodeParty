@@ -246,7 +246,7 @@ public sealed partial class QueryService : IQueryService
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         var project = LoadProject(session, projectId);
 
-        if (!project.HasActiveBranch) return new PageResult<MessageView> { Items = [] };
+        if (!project.HasActiveBranch) return new PageResult<MessageView> { Items = [], EventCursor = ProjectEventCursor(session, projectId) };
         return ReadBranchMessages(session, project, project.ActiveBranchId, before, threadId);
     }
 
@@ -343,6 +343,7 @@ public sealed partial class QueryService : IQueryService
         var replyStats = LoadReplyStats(session, rows);
         var attachments = LoadAttachments(session, rows);
         var cards = threadId is null ? LoadHistoryCards(session, projectId, rows) : null;
+        var eventCursor = ProjectEventCursor(session, projectId);
 
         return new PageResult<MessageView>
         {
@@ -356,9 +357,16 @@ public sealed partial class QueryService : IQueryService
                     lastReplyAt,
                     AttachmentsOf(attachments, m)) with { DesktopInteraction = cards?.GetValueOrDefault(m.Id) };
             }).ToArray(),
-            NextCursor = hasMore && rows.Count > 0 ? CursorCodec.Encode(rows[0].CreatedAt, rows[0].Id, branchId) : null
+            NextCursor = hasMore && rows.Count > 0 ? CursorCodec.Encode(rows[0].CreatedAt, rows[0].Id, branchId) : null,
+            EventCursor = eventCursor
         };
     }
+
+    private static long ProjectEventCursor(IDataSession session, Guid projectId) =>
+        session.QueryNoTracking<EventRecord>()
+            .Where(record => record.ProjectId == projectId)
+            .Select(record => (long?)record.Seq)
+            .Max() ?? 0;
 
     /// <summary>
     /// conversation-branches.md §4: a delegation's handoff history belongs to its first branch only, so a connector

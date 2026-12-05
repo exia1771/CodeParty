@@ -300,7 +300,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
             return receipt.Data switch
             {
                 MessageView message => (T)(object)Attach(message),
-                PageResult<MessageView> page => (T)(object)(page with { Items = page.Items.Select(Attach).ToArray() }),
+                PageResult<MessageView> page => (T)(object)(page with { Items = page.Items.Select(Attach).ToArray(), EventCursor = receipt.EventCursor }),
                 _ => throw new JsonException()
             };
         }
@@ -356,6 +356,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         request.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopMessageReceipts.Header, DesktopMessageReceipts.Version);
         request.Headers.Add(DesktopMessageReceipts.HistoryCardsHeader, DesktopMessageReceipts.Version);
+        request.Headers.Add(DesktopMessageReceipts.EventCursorHeader, DesktopMessageReceipts.Version);
         request.Headers.Add(AttachmentUploadProtocol.Header, AttachmentUploadProtocol.Version);
         request.Headers.Add(DesktopProtocol.ModelServiceTiersHeader, DesktopProtocol.ModelServiceTiersVersion);
         request.Headers.Add(DesktopProtocol.NativeModelDefaultsHeader, DesktopProtocol.Version);
