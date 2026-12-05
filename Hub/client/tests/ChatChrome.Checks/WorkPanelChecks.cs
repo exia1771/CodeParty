@@ -13,6 +13,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
@@ -140,6 +141,19 @@ internal static partial class WorkPanelChecks
         Assert(renamed.DirectoryText.Contains("\u2192", StringComparison.Ordinal) && renamed.AccessibleName.Contains("原 ", StringComparison.Ordinal), "rename lost its previous path");
         Assert(work.Plans.Count == 1 && work.Plans[0].StepText == "Step 3 of 8" && work.Plans[0].CompletedCount == 2 && work.Plans[0].Entries[2].IsActive,
             "Step N of M did not follow the in-progress entry");
+        Assert(work.Plans[0].ProgressHeadline == "已完成 2/8 · 当前第 3 步"
+            && work.Plans[0].PriorityStateText == "异常：构建客户端" && work.Plans[0].HasCurrentFailure
+            && work.Plans[0].StateText.Contains("进行中", StringComparison.Ordinal),
+            $"progress text did not separate completed count/current step or prioritize the failure ({work.Plans[0].ProgressHeadline}; {work.Plans[0].PriorityStateText})");
+
+        // With no failed item, the running operation is the priority line; it must not invent an error.
+        var runningSteps = SampleSteps().Select(step => step.PlanEntryId == "2"
+            ? step with { Items = step.Items.Where(item => item.Status != "failed").ToArray() } : step).ToArray();
+        var runningWork = new ConversationWorkViewModel();
+        runningWork.Apply(List(View(a, "running", 1, true, SampleFiles(), SamplePlan(), runningSteps)), Owners(a, b));
+        Assert(runningWork.Plans[0].PriorityStateText == "当前操作：命令 · 运行中"
+            && runningWork.Plans[0].HasCurrentOperation && !runningWork.Plans[0].HasCurrentFailure,
+            $"running operation was not prioritized ({runningWork.Plans[0].PriorityStateText})");
         Assert(work.Files.Where(file => file.Owner.AgentId == b.AgentId).All(file => file.IsLastKnown) && work.HasLastKnown, "current=false rows were not marked last known");
         var signature = work.Signature;
         var version = work.Version;
@@ -153,10 +167,12 @@ internal static partial class WorkPanelChecks
         // No in-progress entry: N is the completed count; all done shows M of M.
         var paused = SamplePlan().Select(entry => entry.Status == "in_progress" ? entry with { Status = "pending" } : entry).ToArray();
         work.Apply(List(View(a, "s1", 2, true, SampleFiles(), paused, SampleSteps())), Owners(a, b));
-        Assert(work.Plans[0].StepText == "Step 2 of 8" && work.Plans[0].Current is null && work.Plans[0].StateText == "等待下一步", "no in-progress entry did not use the completed count");
+        Assert(work.Plans[0].StepText == "Step 2 of 8" && work.Plans[0].Current is null && work.Plans[0].StateText == "等待下一步"
+            && work.Plans[0].ProgressHeadline == "已完成 2/8 · 等待下一步", "no in-progress entry did not use the completed count");
         var done = SamplePlan().Select(entry => entry with { Status = "completed", CompletedAt = Now }).ToArray();
         work.Apply(List(View(a, "s1", 3, true, SampleFiles(), done, SampleSteps())), Owners(a, b));
-        Assert(work.Plans[0].StepText == "Step 8 of 8" && work.Plans[0].IsAllDone && work.Plans[0].StateText == "全部完成", "all-complete plan was not M of M");
+        Assert(work.Plans[0].StepText == "Step 8 of 8" && work.Plans[0].IsAllDone && work.Plans[0].StateText == "全部完成"
+            && work.Plans[0].ProgressHeadline == "已完成 8/8 · 全部完成", "all-complete plan was not M of M");
 
         // A newer change pulses only within the same session; a reset session does not pulse everything.
         var newer = SampleFiles().Select(file => file.Path.EndsWith("OverviewPanel.xaml", StringComparison.Ordinal) ? file with { UpdatedAt = Now.AddSeconds(1), AddedLines = 20 } : file).ToArray();
@@ -293,13 +309,22 @@ internal static partial class WorkPanelChecks
             var files = (ListBox)view.FindName("FilesList");
             var plans = (ItemsControl)view.FindName("PlanCards");
             Assert(view.IsVisible && files.IsVisible && plans.IsVisible && group.Work.IsWatched, "visible 全景 did not show or watch the work panel");
+            var firstFileRow = Descendants<Grid>(files).First(row => row.Name == "Row");
+            Assert(firstFileRow.ToolTip is string fileTip && fileTip.Contains("client/HarnessHub.Client/Views/Overview/SessionWorkView.xaml", StringComparison.Ordinal),
+                "file row does not expose its full path/owner in the tooltip");
             Assert(Bounds(plans, panel).Bottom <= Bounds((FrameworkElement)view.FindName("FilesCard"), panel).Top + 0.5,
                 "the detail plans and changed files overlap or are out of order");
             var rows = Descendants<Button>(plans).Where(button => button.DataContext is WorkPlanEntryViewModel).ToArray();
             Assert(rows.Length == 8 && rows[2].DataContext is WorkPlanEntryViewModel { IsActive: true }
                 && rows.All(row => !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(row))), "plan rows missing, unnamed or not highlighted");
             var headline = Descendants<TextBlock>(plans).First(text => text.Name == "StepHeadline");
-            Assert(string.Concat(headline.Inlines.OfType<System.Windows.Documents.Run>().Select(run => run.Text)) == "Step 3 of 8", "headline is not Step N of M");
+            Assert(headline.Text == "已完成 2/8 · 当前第 3 步" && headline.TextWrapping == TextWrapping.Wrap, "headline is not explicit completed/current text");
+            var stateText = Descendants<TextBlock>(plans).First(text => text.Name == "PlanStateText");
+            Assert(stateText.Text == "异常：构建客户端" && Equals(stateText.Foreground, view.FindResource("Brush.Danger")),
+                $"current failure was not prioritized in the plan state (text='{stateText.Text}')");
+            Assert(Descendants<RingGauge>(plans).Count() == 1
+                && !Descendants<ItemsControl>(plans).Any(item => System.Windows.Automation.AutomationProperties.GetName(item) == Loc.T("Chat.0512")),
+                "the card still renders two competing progress visuals");
             // 2026-11-07 user: the highlight must not enlarge the row together with the path line. Rows keep one geometry,
             // never scale on hover, the band starts right of the node, and the rail stays continuous through the active row.
             var active = Bounds(rows[2], panel);

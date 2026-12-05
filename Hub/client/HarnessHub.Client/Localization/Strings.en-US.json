@@ -4447,5 +4447,11 @@
   "Chat.ComposerQuoteListName": "Pending quotes",
   "Chat.ComposerQuoteRemoveTip": "Remove quote",
   "Chat.ComposerQuoteRemoveName": "Remove quote from {0}",
-  "Chat.ComposerQuoteAccessible": "Quote {0}: {1}"
+  "Chat.ComposerQuoteAccessible": "Quote {0}: {1}",
+  "Work.ProgressCurrent": "{0} complete · current step {1}",
+  "Work.ProgressWaiting": "{0} complete · waiting for the next step",
+  "Work.ProgressDone": "{0} complete · all done",
+  "Work.ProgressLast": "{0} complete · last seen at step {1}",
+  "Work.StateFailure": "Error: {0}",
+  "Work.StateOperation": "Now: {0} · {1}"
 }

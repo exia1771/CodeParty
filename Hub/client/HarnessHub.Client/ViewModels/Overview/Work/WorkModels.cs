@@ -376,6 +376,7 @@ public sealed class WorkPlanEntryViewModel : HarnessHub.Client.Behaviors.IStable
         ItemsTruncated = step?.ItemsTruncated == true;
         var stepStart = entry.StartedAt ?? step?.Items.Select(item => (DateTimeOffset?)item.StartedAt).Min() ?? now;
         Items = OldestFirst(step?.Items ?? []).Select(item => new WorkItemViewModel(item, stepStart, owner.IsCurrent, now)).ToArray();
+        CurrentActivity = Items.LastOrDefault(item => item.IsRunning);
         StepStart = Items.Count > 0 || entry.StartedAt is not null ? stepStart : null;
     }
 
@@ -539,6 +540,39 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
     public string ProgressText => $"{CompletedCount}/{Total}";
     public string Title => ShowOwner ? Owner.Name : Loc.T("Chat.0098");
 
+    /// <summary>Explicit "completed 2/8 · current step 3" instead of leaving the two numbers to be inferred.</summary>
+    public string ProgressHeadline => IsAllDone ? Loc.F("Work.ProgressDone", ProgressText)
+        : Current is null ? Loc.F("Work.ProgressWaiting", ProgressText)
+        : IsLastKnown ? Loc.F("Work.ProgressLast", ProgressText, StepNumberText)
+        : Loc.F("Work.ProgressCurrent", ProgressText, StepNumberText);
+
+    /// <summary>The running item in the current step (or the unplanned timeline), if any.</summary>
+    public WorkItemViewModel? CurrentOperation => Current?.CurrentActivity is { IsRunning: true } current
+        ? current
+        : UnplannedActivity?.CurrentActivity is { IsRunning: true } activity ? activity : null;
+
+    /// <summary>A failed item in the current step/unplanned timeline takes priority over the normal state line.</summary>
+    public WorkItemViewModel? CurrentFailure
+    {
+        get
+        {
+            var current = Current?.Items ?? [];
+            var unplanned = UnplannedActivity?.Items ?? [];
+            return current.Concat(unplanned)
+                .Where(item => item.IsNonZeroExit || string.Equals(item.Status, "failed", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(item => item.StartedAt)
+                .LastOrDefault();
+        }
+    }
+
+    public bool HasCurrentFailure => CurrentFailure is not null;
+    public bool HasCurrentOperation => CurrentOperation is not null;
+
+    /// <summary>One state line; an error wins over the running operation, which wins over the step description.</summary>
+    public string PriorityStateText => CurrentFailure is { } failure ? Loc.F("Work.StateFailure", failure.SummaryText)
+        : CurrentOperation is { } operation ? Loc.F("Work.StateOperation", operation.KindLabel, operation.StatusLabel)
+        : StateText;
+
     /// <summary>One-line state under "Step N of M"; never claims progress the plan does not show.</summary>
     public string StateText => !HasPlan ? Loc.T("Work.0139")
         : IsAllDone ? Loc.T("Work.0140")
@@ -547,7 +581,7 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
 
     public string AccessibleName => Loc.F("Work.0146", (ShowOwner ? Owner.Name + Loc.T("Work.0145") : string.Empty))
         + (CurrentTask is { } task ? Loc.F("Work.0147", task.Title, task.OriginLabel) : string.Empty)
-        + (HasPlan ? Loc.F("Work.0148", StepText, CompletedCount, StateText) : "，" + StateText)
+        + (HasPlan ? Loc.F("Work.0148", StepText, CompletedCount, PriorityStateText) : "，" + PriorityStateText)
         + (HasUnplannedActivity ? Loc.T("Work.0149") : string.Empty)
         + (HasHistory ? Loc.F("Work.0150", HistoryCountText) : string.Empty)
         + (IsLastKnown ? Loc.T("Work.0120") : string.Empty);

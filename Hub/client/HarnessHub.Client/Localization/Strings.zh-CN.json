@@ -4447,5 +4447,11 @@
   "Chat.ComposerQuoteListName": "待发送引用",
   "Chat.ComposerQuoteRemoveTip": "移除引用",
   "Chat.ComposerQuoteRemoveName": "移除对 {0} 的引用",
-  "Chat.ComposerQuoteAccessible": "引用 {0}：{1}"
+  "Chat.ComposerQuoteAccessible": "引用 {0}：{1}",
+  "Work.ProgressCurrent": "已完成 {0} · 当前第 {1} 步",
+  "Work.ProgressWaiting": "已完成 {0} · 等待下一步",
+  "Work.ProgressDone": "已完成 {0} · 全部完成",
+  "Work.ProgressLast": "已完成 {0} · 上次第 {1} 步",
+  "Work.StateFailure": "异常：{0}",
+  "Work.StateOperation": "当前操作：{0} · {1}"
 }
