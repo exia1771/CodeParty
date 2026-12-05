@@ -1568,7 +1568,14 @@ export class Connector {
     const turn = this.turnControls.describe(route);
     if (!turn || !this.turnProgressReports) return turn;
     const execution = this.turnControls.active.get(route);
-    if (execution?.nativeProgressAt) turn.native_progress_at = execution.nativeProgressAt;
+    const workspace = route.binding.workspace;
+    if (!execution?.nativeProgressAt || !workspace) return turn;
+    const branch = execution.progressBranchId ?? workspace.branch_id ?? null;
+    const request = execution.progressRequestId ?? workspace.request_id ?? null;
+    const generation = execution.progressGeneration ?? workspace.generation;
+    if (generation !== workspace.generation || (workspace.branch_id ?? null) !== branch
+      || (workspace.request_id ?? null) !== request) return turn;
+    turn.native_progress_at = execution.nativeProgressAt;
     return turn;
   }
 
@@ -1577,9 +1584,13 @@ export class Connector {
     if (!['reasoning', 'reply', 'tool', 'plan'].includes(fields?.kind)) return;
     if (execution.nativeProgressAt) return;
     const workspace = route.binding.workspace;
+    const expectedBranch = execution.progressBranchId ?? workspace?.branch_id ?? null;
+    const expectedRequest = execution.progressRequestId ?? workspace?.request_id ?? null;
+    const expectedGeneration = execution.progressGeneration ?? generation;
     if (!this.leaseValid() || !this.current(route) || route.threadId !== threadId
-      || !workspace || workspace.generation !== generation || workspace.branch_id !== execution.branchId
-      || (workspace.request_id ?? null) !== (execution.requestId ?? null) || execution.actionId !== actionId
+      || !workspace || generation !== expectedGeneration || workspace.generation !== expectedGeneration
+      || (workspace.branch_id ?? null) !== expectedBranch
+      || (workspace.request_id ?? null) !== expectedRequest || execution.actionId !== actionId
       || !this.turnControls.current(route, execution)) return;
     execution.nativeProgressAt = new Date().toISOString();
     this.track(this.report(route).catch(error => this.handleFailure(error)));
@@ -4308,7 +4319,9 @@ export class Connector {
       };
       const execution = recovery?.execution ?? this.turnControls.begin(route, { actionId: actionIdOf(item.eventId),
         membershipId: route.binding.membershipId, generation: route.binding.workspace?.generation ?? 0, branchId: this.branchId(route),
-        requestId: route.binding.workspace?.request_id ?? null }, cancel);
+        progressBranchId: route.binding.workspace?.branch_id ?? null,
+        progressRequestId: route.binding.workspace?.request_id ?? null,
+        progressGeneration: route.binding.workspace?.generation ?? 0 }, cancel);
       if (recovery) {
         execution.cancel = cancel;
         execution.nativeStarted = false;
