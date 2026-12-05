@@ -417,7 +417,10 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             : running.HasCommand ? FirstLine(running.Command!)
             : running.ActivityTitle ?? running.Title;
         var elapsed = entry.Since is { } since ? WorkText.Duration(now - since) : string.Empty;
-        row.Set(member, member.Name, entry.Retrying ? Loc.T("Member.0077") : Loc.T("Usage.0031"), entry.Retrying,
+        var state = entry.Retrying ? Loc.T("Member.0077")
+            : entry.ProgressConfirmed ? Loc.T("Usage.0033")
+            : Loc.T("Member.TurnProcessingUnconfirmed");
+        row.Set(member, member.Name, state, entry.Retrying,
             stepBadge, step is null ? null : $"Step {step.Index}", step?.Text, running?.KindIcon, activity, running?.HasCommand == true ? running.Command : running?.Title, elapsed);
     }
 

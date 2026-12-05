@@ -1568,7 +1568,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 /// 空闲, and the same with 后台 for a branch no window shows. Without a report the session is only "已开启" (never "空闲").
 /// </remarks>
 public sealed record BranchSessionSummary(int OpenCount, bool Foreground, DateTimeOffset? Deadline, int UnsupportedCount, bool IsDirect, DateTimeOffset At,
-    int Working = 0, int Waiting = 0, int Queued = 0, int Reported = 0, string? LastTurnNote = null, int Blocked = 0, int ModelUnavailable = 0)
+    int Working = 0, int Waiting = 0, int Queued = 0, int Reported = 0, string? LastTurnNote = null, int Blocked = 0, int ModelUnavailable = 0,
+    int ProcessingUnconfirmed = 0, int Retrying = 0)
 {
     public static BranchSessionSummary From(BranchSessionListView list, Guid branchId, IReadOnlySet<Guid> members, bool isDirect, DateTimeOffset now)
     {
@@ -1585,18 +1586,24 @@ public sealed record BranchSessionSummary(int OpenCount, bool Foreground, DateTi
             && item.Error?.Code == BranchSessionView.ModelUnavailableErrorCode);
         var waiting = actionable.Count(item => item.Activity == ReceiverActivities.WaitingUser || item.Queue is { WaitingUser: > 0 }
             || item.WaitingInteractionIds is { Count: > 0 });
-        var working = actionable.Count(item => !(item.Activity == ReceiverActivities.WaitingUser || item.Queue is { WaitingUser: > 0 } || item.WaitingInteractionIds is { Count: > 0 })
-            && (item.Activity == ReceiverActivities.Responding || item.ActiveTurn is not null || item.Queue is { InFlight: > 0 }));
+        var retrying = actionable.Count(item => !(item.Activity == ReceiverActivities.WaitingUser || item.Queue is { WaitingUser: > 0 } || item.WaitingInteractionIds is { Count: > 0 })
+            && item.Activity == ReceiverActivities.Responding
+            && item.Error?.Code == ReceiverErrorCodes.AgentUpstreamUnavailable);
+        var activeTurns = actionable.Where(item => !(item.Activity == ReceiverActivities.WaitingUser || item.Queue is { WaitingUser: > 0 } || item.WaitingInteractionIds is { Count: > 0 })
+            && !(item.Activity == ReceiverActivities.Responding && item.Error?.Code == ReceiverErrorCodes.AgentUpstreamUnavailable)
+            && (item.Activity == ReceiverActivities.Responding || item.ActiveTurn is not null || item.Queue is { InFlight: > 0 })).ToList();
+        var working = activeTurns.Count(item => item.Activity == ReceiverActivities.Responding && item.ActiveTurn?.NativeProgressAt is not null);
+        var processingUnconfirmed = activeTurns.Count - working;
         var queued = actionable.Count(item => item.Activity == ReceiverActivities.Queued || item.Queue is { Queued: > 0 });
         // An idle session whose last native turn was cancelled / failed / blocked says so instead of a bare 空闲 (2026-11-06).
         var lastTurn = reported.Where(item => item.Activity == ReceiverActivities.Idle)
             .Select(item => BranchMemberStatusViewModel.LastTurnText(item.Runtime?.Turn?.Outcome)).FirstOrDefault(text => text is not null);
         return new BranchSessionSummary(open.Count, foreground, deadline, unsupported, isDirect, now, working, waiting, queued, reported.Count,
-            lastTurn?[Loc.T("Branch.0150").Length..], reported.Count - actionable.Count - modelUnavailable, modelUnavailable);
+            lastTurn?[Loc.T("Branch.0150").Length..], reported.Count - actionable.Count - modelUnavailable, modelUnavailable, processingUnconfirmed, retrying);
     }
 
-    /// <summary>Some friend is in a turn or waits for the user here.</summary>
-    public bool IsBusy => Working > 0 || Waiting > 0;
+    /// <summary>Some friend is in a turn, retrying upstream, or waiting for the user here.</summary>
+    public bool IsBusy => Working > 0 || ProcessingUnconfirmed > 0 || Retrying > 0 || Waiting > 0;
 
     /// <summary>Whole minutes left, rounded up; 0 when the deadline already passed (the next sweep closes it).</summary>
     public int? RemainingMinutes(DateTimeOffset now) => Deadline is { } deadline
@@ -1612,7 +1619,9 @@ public sealed record BranchSessionSummary(int OpenCount, bool Foreground, DateTi
         if (OpenCount == 0) return Loc.T("Branch.0070");
         string Count(int count) => IsDirect ? string.Empty : Loc.F("Branch.0151", count);
         var activity = Waiting > 0 ? Loc.T("Member.0059") + Count(Waiting)
-            : Working > 0 ? Loc.T("Usage.0031") + Count(Working)
+            : Retrying > 0 ? Loc.T("Member.0077") + Count(Retrying)
+            : Working > 0 ? Loc.T("Usage.0033") + Count(Working)
+            : ProcessingUnconfirmed > 0 ? Loc.T("Member.TurnProcessingUnconfirmed") + Count(ProcessingUnconfirmed)
             : Queued > 0 ? Loc.T("Branch.0006") + Count(Queued)
             : null;
         if (ModelUnavailable > 0)
@@ -1625,7 +1634,7 @@ public sealed record BranchSessionSummary(int OpenCount, bool Foreground, DateTi
         if (Foreground)
             return activity ?? (Blocked > 0 ? Loc.T("Branch.0008") + Count(Blocked)
                 : Reported > 0 ? Loc.T("Usage.0030") + (note.Length > 0 ? note : IsDirect ? Loc.T("Branch.0153") : Loc.F("Branch.0154", OpenCount)) : Loc.T("Branch.0155") + Count(OpenCount));
-        if (activity is not null) return Loc.T("Branch.0071") + activity;
+        if (activity is not null) return Loc.F("Branch.BackgroundActivity", activity);
         var idle = Blocked > 0 ? Loc.T("Branch.0156") + Count(Blocked) : Reported > 0 ? Loc.T("Branch.0157") + note : Loc.T("Branch.0158");
         return RemainingMinutes(now) switch
         {

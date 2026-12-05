@@ -100,7 +100,10 @@ public sealed class MemberViewModel : ObservableObject
     public string ChatStatusText => workspace is { State: "failed" }
         ? WorkspaceMemberViewModel.FailureText(WorkspaceMemberViewModel.Confirmed(workspace)?.ErrorCode ?? workspace.Applied?.ErrorCode)
         : AgentId is not null && Receiver.HasReport
-        ? Receiver.IsPaused || Receiver.IsCurrentTurnEnded ? Receiver.Headline : Receiver.IsResponding ? Loc.T("Usage.0031") : Receiver.IsLive && Receiver.Tone == ReceiverTone.Ready ? Loc.T("Member.0246") : Receiver.Headline
+        ? Receiver.IsPaused || Receiver.IsCurrentTurnEnded ? Receiver.Headline
+        : Receiver.IsProgressConfirmed ? Loc.T("Usage.0033")
+        : Receiver.IsResponding ? Loc.T("Member.TurnProcessingUnconfirmed")
+        : Receiver.IsLive && Receiver.Tone == ReceiverTone.Ready ? Loc.T("Member.0246") : Receiver.Headline
         : ConnectionDot switch
         {
             ConnectionState.Ready => Loc.T("Member.0228"),

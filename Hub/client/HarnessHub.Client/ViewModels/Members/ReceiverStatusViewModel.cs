@@ -105,6 +105,9 @@ public sealed class ReceiverStatusViewModel
     /// <summary>Live and actually sending a turn to its Harness (the only "responding" claim).</summary>
     public bool IsResponding { get; private init; }
 
+    /// <summary>Live responding turn with a receiver-confirmed native work progress signal (E5).</summary>
+    public bool IsProgressConfirmed => IsResponding && ActiveTurn?.NativeProgressAt is not null;
+
     /// <summary>Live with a turn running that its Harness keeps retrying: it cannot reach its own model service.</summary>
     public bool IsRetrying { get; private init; }
 
@@ -234,7 +237,9 @@ public sealed class ReceiverStatusViewModel
         return view.Activity switch
         {
             BranchReceiverProjection.UnknownActivity => (Loc.T("Branch.0009"), ReceiverTone.Quiet, Loc.T("Member.0420")),
-            ReceiverActivities.Responding => (Loc.T("Member.0216"), ReceiverTone.Active, null),
+            ReceiverActivities.Responding => view.ActiveTurn?.NativeProgressAt is not null
+                ? (Loc.T("Usage.0033"), ReceiverTone.Active, null)
+                : (Loc.T("Member.TurnProcessingUnconfirmed"), ReceiverTone.Active, Loc.T("Member.TurnProcessingUnconfirmedDetail")),
             ReceiverActivities.Queued => (Loc.T("Branch.0006"), ReceiverTone.Active, QueueText(view.Queue)),
             _ when view.Session == ReceiverSessionStates.Starting => (Loc.T("Member.0421"), ReceiverTone.Active, null),
             _ => (Loc.T("Member.0327"), ReceiverTone.Ready, null)

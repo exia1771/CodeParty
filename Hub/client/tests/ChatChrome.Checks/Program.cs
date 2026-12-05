@@ -370,6 +370,7 @@ internal static class Program
             if (args.Contains("--turn-controls-only"))
             {
                 ReceiverTurnControlsChecks.Run(output);
+            TurnProgressChecks.Run();
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
@@ -455,6 +456,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--turn-progress-only"))
+            {
+                TurnProgressChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--mention-attention-only"))
             {
                 MentionAttentionChecks.Run();
@@ -493,6 +500,7 @@ internal static class Program
             PendingBrowseSendChecks.Run();
             RemoteLatencyChecks.Run();
             ReceiverTurnControlsChecks.Run(output);
+            TurnProgressChecks.Run();
             CheckThread(output);
             MarkdownChatChecks.Run(output);
             ReplyQuoteChecks.Run();
@@ -556,19 +564,21 @@ internal static class Program
         try
         {
             ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)view.FindName("MessageHistory"));
-            foreach (var (activity, error, status, expected, state) in new[]
+            foreach (var (activity, error, status, activeTurn, expected, state) in new[]
             {
-                (ReceiverActivities.Responding, (string?)null, ReceiverStatuses.Live, "思考中", ConnectionState.Busy),
-                (ReceiverActivities.WaitingUser, (string?)null, ReceiverStatuses.Live, "等你决定", ConnectionState.WaitingUser),
-                (ReceiverActivities.Responding, ReceiverErrorCodes.AgentUpstreamUnavailable, ReceiverStatuses.Live, "连不上服务", ConnectionState.WaitingUser),
-                (ReceiverActivities.Blocked, ReceiverErrorCodes.AgentStartFailed, ReceiverStatuses.Live, "接入受阻", ConnectionState.Blocked),
-                (ReceiverActivities.Idle, (string?)null, ReceiverStatuses.Expired, "失联", ConnectionState.Lost),
-                (ReceiverActivities.Idle, (string?)null, ReceiverStatuses.Live, "在线", ConnectionState.Ready)
+                (ReceiverActivities.Responding, (string?)null, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "处理中 · 原生进展未确认", ConnectionState.Busy),
+                (ReceiverActivities.Responding, (string?)null, ReceiverStatuses.Live, new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "e" + new string('0', 32), StartedAt = DateTimeOffset.UtcNow.AddSeconds(-5), NativeProgressAt = DateTimeOffset.UtcNow.AddSeconds(-2) }, "工作中", ConnectionState.Busy),
+                (ReceiverActivities.WaitingUser, (string?)null, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "等你决定", ConnectionState.WaitingUser),
+                (ReceiverActivities.Responding, ReceiverErrorCodes.AgentUpstreamUnavailable, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "连不上服务", ConnectionState.WaitingUser),
+                (ReceiverActivities.Blocked, ReceiverErrorCodes.AgentStartFailed, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "接入受阻", ConnectionState.Blocked),
+                (ReceiverActivities.Idle, (string?)null, ReceiverStatuses.Expired, (ReceiverActiveTurn?)null, "失联", ConnectionState.Lost),
+                (ReceiverActivities.Idle, (string?)null, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "在线", ConnectionState.Ready)
             })
             {
                 member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
                 {
                     Status = status, Session = ReceiverSessionStates.Ready, Activity = activity,
+                    ActiveTurn = activeTurn,
                     ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1),
                     Error = error is null ? null : new ReceiverError { Code = error, At = DateTimeOffset.UtcNow }
                 }, true, DateTimeOffset.UtcNow));

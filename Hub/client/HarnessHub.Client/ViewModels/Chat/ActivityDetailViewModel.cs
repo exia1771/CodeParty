@@ -102,9 +102,15 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         IsThinking = entry is not null;
         IsRetrying = entry?.Retrying == true;
         var paused = entry is null && Member.Receiver.IsPaused;
-        StateText = entry is null ? paused ? Loc.T("Member.0063") : Loc.T("Chat.0083") : entry.Retrying ? Loc.T("Member.0077") : Loc.T("Usage.0031");
-        TitleState = entry is null ? paused ? Loc.T("Member.0063") : Loc.T("Chat.0083") : entry.Retrying ? Loc.T("Chat.0089") : Loc.T("Chat.0090");
-        if (entry?.Since is { } since) ElapsedText = WorkText.Duration(now - since);
+        StateText = entry is null ? paused ? Loc.T("Member.0063") : Loc.T("Chat.0083")
+            : entry.Retrying ? Loc.T("Member.0077")
+            : entry.ProgressConfirmed ? Loc.T("Usage.0033")
+            : Loc.T("Member.TurnProcessingUnconfirmed");
+        TitleState = entry is null ? paused ? Loc.T("Member.0063") : Loc.T("Chat.0083")
+            : entry.Retrying ? Loc.T("Chat.0089")
+            : entry.ProgressConfirmed ? Loc.T("Chat.0090")
+            : Loc.T("Member.TurnProcessingShort");
+        ElapsedText = entry?.Since is { } since ? WorkText.Duration(now - since) : string.Empty;
         RefreshStop();
 
         var plan = group.Work.FindPlan(AgentId);

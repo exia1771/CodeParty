@@ -4447,5 +4447,13 @@
   "Chat.ComposerQuoteListName": "Pending quotes",
   "Chat.ComposerQuoteRemoveTip": "Remove quote",
   "Chat.ComposerQuoteRemoveName": "Remove quote from {0}",
-  "Chat.ComposerQuoteAccessible": "Quote {0}: {1}"
+  "Chat.ComposerQuoteAccessible": "Quote {0}: {1}",
+  "Member.TurnProcessingUnconfirmed": "Processing · Progress unconfirmed",
+  "Member.TurnProcessingShort": "Processing",
+  "Member.TurnProcessingUnconfirmedDetail": "Receiver accepted this turn; awaiting native Harness work progress.",
+  "Member.TurnWorkingDetail": "Receiver has observed native Harness work progress.",
+  "Chat.TurnStartedWorking": "{0} started working",
+  "Chat.TurnStartedProcessing": "{0} processing · progress unconfirmed",
+  "Chat.TurnFinishedWorking": "{0} finished processing",
+  "Branch.BackgroundActivity": "Background · {0}"
 }

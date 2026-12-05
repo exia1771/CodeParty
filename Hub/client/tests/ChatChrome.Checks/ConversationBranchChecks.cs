@@ -1372,16 +1372,21 @@ internal static partial class ConversationBranchChecks
         CheckOverview(100, 0.25, "USD 1");
         Assert(!group.Thinking.IsVisible && !group.TurnControls!.IsCompactVisible, "background turn appeared in the base branch");
         // 2026-11-06 用户：“agent 看不出来是否在后台运行”: a branch nobody shows says it is thinking, from its own report.
-        Assert(Row(branches, hub.B2).SessionText == "后台思考中 · 1 位好友" && Row(branches, hub.B1).SessionText.StartsWith("后台空闲", StringComparison.Ordinal),
-            "background branch rows do not say who is thinking / idle");
+        Assert(Row(branches, hub.B2).SessionText == "后台处理中 · 原生进展未确认 · 1 位好友" && Row(branches, hub.B1).SessionText.StartsWith("后台空闲", StringComparison.Ordinal),
+            "background branch rows do not say who is processing / idle");
         View(hub.B2);
         CheckOverview(200, 0.5, "USD 2");
         WaitFor(() => group.Thinking.IsVisible, "non-base turn's thinking indicator");
-        Assert(branches.Members.Single(member => member.Name == "小岚").StateText == "正在思考",
-            "the shown session did not report that its member was thinking");
+        Assert(branches.Members.Single(member => member.Name == "小岚").StateText == "处理中 · 原生进展未确认",
+            "the shown session did not report that its member was processing unconfirmed");
         hub.Foreground.Add(hub.B2);
         Pump(branches.RefreshSessionsAsync());
-        Assert(branches.SessionStateText == "思考中 · 1 位好友" && branches.SessionTone == "run", "the shown branch's header does not say 思考中");
+        Assert(branches.SessionStateText == "处理中 · 原生进展未确认 · 1 位好友" && branches.SessionTone == "run", "the shown branch's header does not say unconfirmed processing");
+        hub.ReportBranch(hub.B2, ReceiverActivities.Responding, BranchRuntime(200, 2, "2"), turn with { NativeProgressAt = DateTimeOffset.UtcNow.AddSeconds(-1) });
+        Pump(branches.RefreshSessionsAsync());
+        Assert(branches.Members.Single(member => member.Name == "小岚").StateText == "工作中"
+            && branches.SessionStateText == "工作中 · 1 位好友",
+            "E5 native_progress_at did not upgrade branch state to 工作中");
         var controls = group.TurnControls!;
         Assert(controls.CanStop, "the live non-base turn has no stop control");
         controls.StopCommand.Execute(null);
@@ -1439,7 +1444,7 @@ internal static partial class ConversationBranchChecks
         hub.OpenRow("阿澈", hub.B2, BranchNativeHistories.Resumed, null);
         hub.ReportBranch(hub.B2, ReceiverActivities.Responding, null, turn, name: "阿澈");
         Pump(branches.RefreshSessionsAsync());
-        Assert(branches.SessionStateText == "思考中 · 1 位好友 · 模型不可用 · 1 位好友 · 请重新选择",
+        Assert(branches.SessionStateText == "处理中 · 原生进展未确认 · 1 位好友 · 模型不可用 · 1 位好友 · 请重新选择",
             "a model block hid another friend's active turn");
         hub.ReportBranch(hub.B2, ReceiverActivities.WaitingUser, null, turn, name: "阿澈");
         Pump(branches.RefreshSessionsAsync());
