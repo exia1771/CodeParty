@@ -1,8 +1,6 @@
-using System.Collections;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
 using HarnessHub.Client.ViewModels;
@@ -26,8 +24,6 @@ public partial class GroupRailDetails : UserControl
     private const double BranchListChrome = 12d;
 
     private MainWindowViewModel? observedShell;
-    private GroupViewModel? observedBranchGroup;
-    private ListCollectionView? branchView;
 
     public GroupRailDetails()
     {
@@ -35,14 +31,9 @@ public partial class GroupRailDetails : UserControl
         Loaded += (_, _) =>
         {
             Observe(DataContext as MainWindowViewModel);
-            AttachBranchView();
             UpdateBranchCapacity();
         };
-        DataContextChanged += (_, _) =>
-        {
-            Observe(DataContext as MainWindowViewModel);
-            AttachBranchView();
-        };
+        DataContextChanged += (_, _) => Observe(DataContext as MainWindowViewModel);
         IsVisibleChanged += (_, eventArgs) =>
         {
             Group?.ResetRailExpansion();
@@ -74,71 +65,9 @@ public partial class GroupRailDetails : UserControl
     private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
         if (eventArgs.PropertyName is not (nameof(MainWindowViewModel.SelectedGroup) or nameof(MainWindowViewModel.SelectedRailEntry))) return;
-        AttachBranchView();
         // A different identity starts from what its own viewport can show; 显示更多 is per opening, not remembered.
         Group?.ResetRailExpansion();
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => UpdateBranchCapacity());
-    }
-
-    /// <summary>
-    /// The rail list keeps the underlying recent order, but the visible list gives unread and waiting/
-    /// blocked rows first so a pending conversation is reachable without scanning every row. Live sorting
-    /// follows session and unread changes while the list is open.
-    /// </summary>
-    private void AttachBranchView()
-    {
-        var group = Group;
-        if (ReferenceEquals(group, observedBranchGroup) && branchView is not null) return;
-        if (observedBranchGroup is not null) observedBranchGroup.PropertyChanged -= OnBranchGroupChanged;
-        observedBranchGroup = group;
-        if (group is null)
-        {
-            branchView = null;
-            BranchItems.ItemsSource = null;
-            return;
-        }
-
-        group.PropertyChanged += OnBranchGroupChanged;
-        branchView = new ListCollectionView((IList)group.RailBranchesShown)
-        {
-            CustomSort = BranchAttentionComparer.Instance
-        };
-        if (branchView is ICollectionViewLiveShaping live)
-        {
-            live.IsLiveSorting = true;
-            live.LiveSortingProperties.Add(nameof(ConversationBranchItemViewModel.Session));
-            live.LiveSortingProperties.Add(nameof(ConversationBranchItemViewModel.HasUnread));
-        }
-        BranchItems.ItemsSource = branchView;
-    }
-
-    private void OnBranchGroupChanged(object? sender, PropertyChangedEventArgs eventArgs)
-    {
-        if (eventArgs.PropertyName == nameof(GroupViewModel.RailBranches)) branchView?.Refresh();
-    }
-
-    private sealed class BranchAttentionComparer : IComparer
-    {
-        public static readonly BranchAttentionComparer Instance = new();
-
-        public int Compare(object? x, object? y)
-        {
-            if (x is not ConversationBranchItemViewModel left || y is not ConversationBranchItemViewModel right) return 0;
-            var attention = Attention(right).CompareTo(Attention(left));
-            if (attention != 0) return attention;
-            var unread = right.HasUnread.CompareTo(left.HasUnread);
-            if (unread != 0) return unread;
-            var recent = right.LastActiveAt.CompareTo(left.LastActiveAt);
-            return recent != 0 ? recent : right.Ordinal.CompareTo(left.Ordinal);
-        }
-
-        private static int Attention(ConversationBranchItemViewModel item) => item.Session switch
-        {
-            { Waiting: > 0 } => 3,
-            { Blocked: > 0 } or { ModelUnavailable: > 0 } => 2,
-            { Working: > 0 } => 1,
-            _ => 0
-        };
     }
 
     /// <summary>
@@ -216,9 +145,14 @@ public partial class GroupRailDetails : UserControl
     private async void OnCreateBranch(object sender, RoutedEventArgs e)
     {
         if (Group is not { } group || Shell is not { } shell) return;
-        await shell.CreateRailBranchAsync(group);
-        // Creating a branch is an invitation to write in it: return focus to the composer once
-        // the branch switch has rebuilt the reading column.
+        var created = await shell.CreateRailBranchAsync(group);
+        FocusComposerAfterCreate(created, group);
+    }
+
+    /// <summary>Only a created branch in the conversation still selected after the await may take focus.</summary>
+    internal void FocusComposerAfterCreate(bool created, GroupViewModel target)
+    {
+        if (!created || !ReferenceEquals(Shell?.SelectedRailEntry?.Conversation, target)) return;
         if (Window.GetWindow(this)?.FindName("ChatView") is ChatView chat) chat.FocusComposer();
     }
 

@@ -91,11 +91,32 @@ internal static class FlatShellChecks
             Assert(emptyBranches.IsVisible && emptyBranches.ActualHeight <= 110 && emptyCreate.IsVisible
                 && Equals(emptyCreate.Content, "新建会话"),
                 $"the empty branch list is not a compact action (height={emptyBranches.ActualHeight:0}, create={emptyCreate.IsVisible})");
+            var composer = (TextBox?)chat.FindName("Composer");
+            var target = model.SelectedRailEntry?.Conversation ?? model.SelectedGroup;
+            Assert(composer is not null && target is not null, "the shell has no composer or selected conversation for the focus guard");
+            emptyCreate.Focus();
+            Drain();
             emptyCreate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Drain();
-            var composer = (TextBox?)chat.FindName("Composer");
-            Assert(composer is not null && ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, composer),
-                "creating from the empty branch list did not return focus to the composer");
+            Assert(!ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, composer),
+                "an unsupported/failed branch create still moved focus to the composer");
+
+            detailsPane.FocusComposerAfterCreate(true, target!);
+            Drain();
+            Assert(ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, composer),
+                "a successful branch create in the selected conversation did not focus the composer");
+
+            var other = model.Groups.First(group => !ReferenceEquals(group, target));
+            System.Windows.Input.Keyboard.ClearFocus();
+            model.SelectedGroup = other;
+            Drain();
+            detailsPane.FocusComposerAfterCreate(true, target!);
+            Drain();
+            Assert(!ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, composer),
+                "a delayed create focused the composer after the user switched conversations");
+            model.SelectedGroup = target;
+            model.IsRailExpanded = true;
+            Drain();
             var collapse = (Button)detailsPane.FindName("CollapseDetailsButton");
             Assert(collapse.IsVisible, "the second-level list has no direct collapse action");
             collapse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

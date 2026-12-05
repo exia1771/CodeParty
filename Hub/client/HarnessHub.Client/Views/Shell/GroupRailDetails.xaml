@@ -116,11 +116,7 @@
                         <TextBlock x:Name="BranchStatus" DockPanel.Dock="Right" Text="{Binding SessionText}" FontSize="11" Margin="8,0,0,0"
                                    MaxWidth="122" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                                    Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
-                                   Visibility="Collapsed" />
-                        <TextBlock x:Name="BranchBlocked" DockPanel.Dock="Right" Text="{Binding SessionText}" FontSize="11" Margin="8,0,0,0"
-                                   MaxWidth="122" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                   Foreground="{DynamicResource Brush.Danger}" VerticalAlignment="Center"
-                                   Visibility="{Binding Session.Blocked, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed, TargetNullValue=Collapsed}" />
+                                   Visibility="{Binding HasRailAttention, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                         <TextBlock x:Name="BranchTime" DockPanel.Dock="Right" Text="{Binding LastActiveShortText}" FontSize="11" Margin="8,0,0,0"
                                    Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
                         <Grid Width="10" Height="10" VerticalAlignment="Center" Margin="0,1,8,0" UseLayoutRounding="True" SnapsToDevicePixels="True">
@@ -169,9 +165,17 @@
                     <Setter TargetName="BranchTitle" Property="Foreground" Value="{DynamicResource Brush.Text}" />
                     <Setter TargetName="BranchTitle" Property="FontWeight" Value="SemiBold" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding Session.IsBusy}" Value="True">
-                    <Setter TargetName="BranchStatus" Property="Visibility" Value="Visible" />
+                <DataTrigger Binding="{Binding HasRailAttention}" Value="True">
                     <Setter TargetName="BranchTime" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="waiting">
+                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="blocked">
+                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="model">
+                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding SessionTone}" Value="run">
                     <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Connection.Ready}" />
@@ -252,7 +256,7 @@
                     <!-- 群与私聊共用38DIP分支行；不在私聊中额外显示介绍/最后消息摘要。 -->
                     <StackPanel x:Name="BranchList" DataContext="{Binding SelectedRailEntry.Conversation}"
                                 Visibility="{Binding Converter={StaticResource VisibleWhen}}">
-                        <ItemsControl x:Name="BranchItems"
+                        <ItemsControl x:Name="BranchItems" ItemsSource="{Binding RailBranchesShown}"
                                       ItemTemplate="{StaticResource DetailBranchRow}"
                                       AutomationProperties.Name="{loc:T Chat.0066}" />
                         <Border x:Name="EmptyBranches" Margin="6,4,6,6" Padding="10,10"

@@ -63,6 +63,38 @@ internal static class RailAvatarChecks
         CheckContextMenus(output);
         CheckRightClickKeepsSelection();
         CheckCloneBlockedFromGroupAndDirectCommands();
+        CheckCreateRailBranchResult();
+    }
+
+    private static void CheckCreateRailBranchResult()
+    {
+        using var hub = new ConversationBranchChecks.BranchHub();
+        var group = new GroupViewModel("合成创建群", "群聊", Palette, [], new Channel())
+        {
+            ProjectId = hub.ProjectId
+        };
+        var shell = Shell();
+        shell.Groups.Add(group);
+        shell.SelectedGroup = group;
+        var branches = new ConversationBranchesViewModel(hub.Gateway, hub.ProjectId, group);
+        branches.ApplyProject(hub.B1, hub.Revision);
+        var list = branches.RefreshAsync();
+        WaitFor(() => list.IsCompleted);
+        Assert(branches.IsSupported && branches.IsListLoaded, "the synthetic branch list did not load");
+        group.SetBranches(branches);
+
+        var success = shell.CreateRailBranchAsync(group);
+        WaitFor(() => success.IsCompleted);
+        Assert(success.Result && group.Branches!.Branches.Count > 1,
+            "a successful branch create did not report success");
+
+        var before = group.Branches!.Branches.Count;
+        hub.Revision++;
+        var failure = shell.CreateRailBranchAsync(group);
+        WaitFor(() => failure.IsCompleted);
+        Assert(!failure.Result && group.Branches!.Branches.Count == before,
+            "a failed branch create reported success");
+        shell.Shutdown();
     }
 
     private static void CheckCloneBlockedFromGroupAndDirectCommands()
@@ -116,6 +148,18 @@ internal static class RailAvatarChecks
             Assert(initial > 0 && initial < 16 && group.ShowsRailMore, "a short list viewport did not expose more branches on demand");
             Assert(!Descendants<TextBlock>(details).Any(text => text.IsVisible && text.Text == "收起"),
                 "the retired collapse controls remain in the branch list");
+            var sourceOrder = group.RailBranches.Select(item => item.Ordinal).ToArray();
+            var hiddenUrgent = group.RailBranches.Last(item => !group.RailBranchesShown.Contains(item));
+            hiddenUrgent.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Waiting: 1));
+            Drain();
+            var visibleUrgent = Descendants<Button>(details).Any(button =>
+                button.Name == "BranchMain" && ReferenceEquals(button.DataContext, hiddenUrgent) && button.IsVisible);
+            var firstVisible = Descendants<Button>(details).First(button => button.Name == "BranchMain");
+            Assert(group.RailBranchesShown.Contains(hiddenUrgent) && visibleUrgent
+                && ReferenceEquals(firstVisible.DataContext, hiddenUrgent),
+                "an old hidden waiting branch never entered the priority list first");
+            Assert(sourceOrder.SequenceEqual(group.RailBranches.Select(item => item.Ordinal)),
+                "priority projection mutated the source branch order");
             var more = Descendants<Button>(details).Single(button => button.Content is TextBlock { Text: "显示更多" });
             ((IInvokeProvider)new ButtonAutomationPeer(more).GetPattern(PatternInterface.Invoke)!).Invoke();
             Drain();
@@ -189,6 +233,21 @@ internal static class RailAvatarChecks
             var busyTime = Descendants<TextBlock>(details).Single(text => text.Name == "BranchTime" && ReferenceEquals(text.DataContext, busyBranch));
             Assert(busyStatus.IsVisible && busyStatus.Text.Contains("思考中", StringComparison.Ordinal) && !busyTime.IsVisible,
                 "a running branch did not replace the secondary time with its live status");
+            busyBranch.ApplySession(new BranchSessionSummary(2, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1, Blocked: 1));
+            Drain();
+            var mixedStatuses = Descendants<TextBlock>(details).Where(text => ReferenceEquals(text.DataContext, busyBranch)
+                && text.IsVisible && (text.Name is "BranchStatus" or "BranchTime")).ToArray();
+            Assert(mixedStatuses.Length == 1 && mixedStatuses[0].Name == "BranchStatus",
+                $"a mixed working/blocked branch rendered {string.Join(" | ", mixedStatuses.Select(text => text.Name + ":" + text.Text))}");
+            busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Blocked: 1));
+            Drain();
+            var blockedStatuses = Descendants<TextBlock>(details).Where(text => ReferenceEquals(text.DataContext, busyBranch)
+                && text.IsVisible && (text.Name is "BranchStatus" or "BranchTime")).ToArray();
+            Assert(blockedStatuses.Length == 1 && blockedStatuses[0].Name == "BranchStatus"
+                && blockedStatuses[0].Text.Contains("接入受阻", StringComparison.Ordinal),
+                $"a blocked-only branch did not show one blocking status: {string.Join(" | ", blockedStatuses.Select(text => text.Name + ":" + text.Text))}");
+            busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1));
+            Drain();
             var waitingBranch = group.RailBranchesShown.Single(item => item.Title.Contains("需求梳理", StringComparison.Ordinal));
             waitingBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Waiting: 1));
             Drain();

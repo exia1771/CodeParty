@@ -1003,12 +1003,14 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         return created.BranchId;
     }
 
-    /// <summary>Rail “新建分支”: creates an empty branch and shows it here.</summary>
-    public async Task CreateAndViewAsync()
+    /// <summary>Rail “新建分支”: creates an empty branch, shows it here, and returns it (null on failure).</summary>
+    public async Task<ConversationBranchItemViewModel?> CreateAndViewAsync()
     {
         var existing = Branches.Select(item => item.BranchId).ToHashSet();
         await CreateAsync();
-        if (Branches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal) is { } created) View(created);
+        if (Branches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal) is not { } created) return null;
+        View(created);
+        return created;
     }
 
     /// <summary>Rail click on a branch row: show it in this window (a branch window opens its own instead).</summary>
@@ -1749,6 +1751,20 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     public string SessionText => session?.Text ?? Loc.T("Branch.0162");
     public string SessionTone => session?.Tone ?? "off";
 
+    /// <summary>One visible row status for waiting, working, blocked or model trouble; idle rows keep the time.</summary>
+    public bool HasRailAttention => session is { } summary
+        && (summary.Waiting > 0 || summary.Working > 0 || summary.Blocked > 0 || summary.ModelUnavailable > 0);
+
+    /// <summary>Priority tone follows the same waiting &gt; working &gt; blocked &gt; model order as SessionText.</summary>
+    public string RailStatusTone => session switch
+    {
+        { Waiting: > 0 } => "waiting",
+        { Working: > 0 } => "working",
+        { Blocked: > 0 } => "blocked",
+        { ModelUnavailable: > 0 } => "model",
+        _ => "none"
+    };
+
     /// <summary>"N 位好友的接收端不支持同时开启多个会话" for branches those friends do not work in.</summary>
     public string? UnsupportedText => session is { UnsupportedCount: > 0 } summary
         ? Loc.F("Branch.0163", summary.UnsupportedCount)
@@ -1829,7 +1845,7 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     internal void ApplySession(BranchSessionSummary? next)
     {
         session = next;
-        foreach (var name in new[] { nameof(Session), nameof(SessionText), nameof(SessionTone), nameof(UnsupportedText), nameof(AccessibleName) })
+        foreach (var name in new[] { nameof(Session), nameof(SessionText), nameof(SessionTone), nameof(HasRailAttention), nameof(RailStatusTone), nameof(UnsupportedText), nameof(AccessibleName) })
             OnPropertyChanged(name);
     }
 
