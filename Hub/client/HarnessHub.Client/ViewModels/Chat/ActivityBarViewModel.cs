@@ -33,6 +33,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
 
     private readonly GroupViewModel group;
     private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+    private Guid? activityBranch;
     private readonly object workViewer = new();
     private readonly Action<WorkChange> workChangedHandler;
     private readonly HashSet<object> viewers = [];
@@ -50,6 +51,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     public ActivityBarViewModel(GroupViewModel group)
     {
         this.group = group;
+        activityBranch = CurrentBranch();
         workChangedHandler = change =>
         {
             if (disposed) return;
@@ -221,6 +223,16 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     public (MemberTurnAction Action, bool Enabled) TurnOf(MemberViewModel? member) =>
         member?.MembershipId is { } id && controls is { } turn ? turn.TurnFor(id) : (MemberTurnAction.None, false);
 
+    /// <summary>
+    /// The turn control is updated from the same branch projection as the member, but the two can
+    /// arrive one refresh apart. It still names the active execution when the member snapshot lags.
+    /// </summary>
+    private ReceiverActiveTurn? TurnTargetOf(MemberViewModel? member)
+    {
+        if (member?.MembershipId is not { } id || controls is not { } turn) return null;
+        return turn.Targets.FirstOrDefault(target => target.View.MembershipId == id)?.View.ActiveTurn;
+    }
+
     /// <summary>Stop the friend's running execution, or continue its confirmed pause.</summary>
     public Task ToggleTurnAsync(ActivityRowViewModel row) =>
         row.Member?.MembershipId is { } id && controls is { } turn ? turn.ToggleMemberAsync(id) : Task.CompletedTask;
@@ -305,8 +317,9 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             var failure = FindWorkspaceFailure(member);
             if (working.TryGetValue(key, out var build))
             {
+                var wasWorking = row.IsWorking;
                 build(row);
-                row.CaptureExecution(member);
+                row.CaptureExecution(member, TurnTargetOf(member), now, wasWorking);
                 row.SetSuppressedWorkspaceFailure(failure);
             }
             else if (member is not null)
@@ -410,10 +423,18 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     private void OnViewedBranchChanged()
     {
         if (disposed) return;
+        // GroupViewModel raises ViewedBranchChanged for every ViewedBranchId property notification,
+        // including session refreshes that did not move the view. Clearing then would rebuild rows and
+        // drop the execution identity of the turn that is actually running.
+        var next = CurrentBranch();
+        if (next == activityBranch) return;
+        activityBranch = next;
         branchSwitchPending = true;
         ClearRows();
         ScheduleRefresh();
     }
+
+    private Guid? CurrentBranch() => group.Branches is { IsSupported: true } branches ? branches.ViewedBranchId : null;
 
     /// <summary>Another conversation or branch is shown: stopped timestamps clear while live members rebuild cleanly.</summary>
     private void Clear()
@@ -555,6 +576,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     private bool recordIsLastKnown;
     private Guid? executionId;
     private string? executionActionId;
+    private DateTimeOffset? executionObservedSince;
 
     public string Key { get; } = key;
     public MemberViewModel? Member => member;
@@ -837,12 +859,42 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         }
     }
 
-    /// <summary>Remembers which execution this pill represents while it is shown as working.</summary>
-    internal void CaptureExecution(MemberViewModel? member)
+    /// <summary>
+    /// Remembers which execution this pill represents while it is shown as working. A Thinking entry
+    /// intentionally outlives ActiveTurn for three seconds; clearing the identity in that tail used to
+    /// let any historical outcome match the new execution.
+    /// </summary>
+    internal void CaptureExecution(MemberViewModel? member, ReceiverActiveTurn? controlTurn, DateTimeOffset observedAt, bool wasWorking)
     {
         var receiver = member?.Receiver;
-        executionId = receiver?.ActiveTurn?.ExecutionId ?? receiver?.TurnStop?.ExecutionId;
-        executionActionId = receiver?.ActiveTurn?.ActionId ?? receiver?.TurnStop?.ActionId;
+        if ((receiver?.ActiveTurn ?? controlTurn) is { } active)
+        {
+            if (executionId != active.ExecutionId || !string.Equals(executionActionId, active.ActionId, StringComparison.Ordinal))
+            {
+                executionId = active.ExecutionId;
+                executionActionId = active.ActionId;
+                executionObservedSince = active.StartedAt;
+            }
+            else
+            {
+                executionObservedSince ??= active.StartedAt;
+            }
+            return;
+        }
+
+        if (receiver?.TurnStop is { } stop && executionId is null && executionActionId is null)
+        {
+            executionId = stop.ExecutionId;
+            executionActionId = stop.ActionId;
+            executionObservedSince = stop.RequestedAt;
+            return;
+        }
+
+        // No current identity (an old receiver, or the three-second Thinking tail after ActiveTurn
+        // cleared): keep the last real execution. For an identity-less run, pin the first observation
+        // so a receipt from before this round cannot be treated as its end.
+        if (executionId is null && executionActionId is null && (!wasWorking || executionObservedSince is null))
+            executionObservedSince = observedAt;
     }
 
     /// <summary>
@@ -852,10 +904,11 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     internal bool IsConfirmedEnd(MemberViewModel member)
     {
         var receiver = member.Receiver;
-        if (receiver.IsStopped) return true;
+        if (receiver.IsStopped)
+            return receiver.StoppedAt is not { } stoppedAt || executionObservedSince is not { } since || stoppedAt >= since;
         if (!receiver.IsLive || !receiver.HasReport || member.IsUnavailable) return false;
-        if (receiver.LastOutcome is { } outcome && MatchesExecution(outcome.ActionId, null)) return true;
-        if (receiver.TurnStop is { CompletedAt: not null } stop && MatchesExecution(stop.ActionId, stop.ExecutionId)) return true;
+        if (receiver.LastOutcome is { } outcome && MatchesExecution(outcome.ActionId, null, outcome.At)) return true;
+        if (receiver.TurnStop is { CompletedAt: { } completed } stop && MatchesExecution(stop.ActionId, stop.ExecutionId, completed)) return true;
         return false;
     }
 
@@ -879,19 +932,22 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     private DateTimeOffset? EndTimeOf(MemberViewModel member)
     {
         var receiver = member.Receiver;
-        if (receiver.LastOutcome is { } outcome && MatchesExecution(outcome.ActionId, null)) return outcome.At;
-        if (receiver.TurnStop is { CompletedAt: { } completed } stop && MatchesExecution(stop.ActionId, stop.ExecutionId)) return completed;
-        if (receiver.IsStopped && receiver.StoppedAt is { } stoppedAt) return stoppedAt;
+        if (receiver.LastOutcome is { } outcome && MatchesExecution(outcome.ActionId, null, outcome.At)) return outcome.At;
+        if (receiver.TurnStop is { CompletedAt: { } completed } stop && MatchesExecution(stop.ActionId, stop.ExecutionId, completed)) return completed;
+        if (receiver.IsStopped && receiver.StoppedAt is { } stoppedAt &&
+            (executionObservedSince is not { } since || stoppedAt >= since)) return stoppedAt;
         return null;
     }
 
-    private bool MatchesExecution(string? actionId, Guid? execution)
+    private bool MatchesExecution(string? actionId, Guid? execution, DateTimeOffset? at)
     {
-        // Older receivers can finish a turn without exposing an action id; in that case the
-        // latest real outcome is still a better end time than the desktop observation moment.
-        if (executionActionId is null) return true;
-        if (!string.Equals(actionId, executionActionId, StringComparison.Ordinal)) return false;
-        return execution is null || executionId is null || execution == executionId;
+        // A known action id must match. Old receivers can omit it; then the receipt time must still
+        // belong to the execution observed by this row, never to an earlier turn.
+        if (executionActionId is not null && actionId is not null &&
+            !string.Equals(actionId, executionActionId, StringComparison.Ordinal)) return false;
+        if (executionId is not null && execution is not null && execution != executionId) return false;
+        if (executionObservedSince is { } since && at is { } time && time < since) return false;
+        return executionActionId is not null || executionObservedSince is not null;
     }
 
     internal void Set(MemberViewModel? member, string name, string state, bool retrying, string? stepBadge, string? stepShort, string? stepText,
