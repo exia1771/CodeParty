@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseQueryLang, resolveBrowserLang, resolveEffectiveLang } from '../app/src/lib/i18n.ts';
+import { readinessOf } from '../app/src/lib/readiness.ts';
 
 const app = fileURLToPath(new URL('../app/src/', import.meta.url));
 const read = file => readFile(app + file, 'utf8');
@@ -32,6 +33,67 @@ test('Receiver console presents Code Party as the shared product brand and suppo
   assert.equal(resolveEffectiveLang('en', ['zh-CN']), 'en');
   assert.equal(resolveEffectiveLang('zh-CN', ['en-US']), 'zh-CN');
   assert.equal(resolveEffectiveLang('auto', ['zh-CN'], parseQueryLang('?lang=en')), 'en');
+});
+
+test('readiness separates blockers from attention, direct actions and ready checks', () => {
+  const tr = zh => zh;
+  const target = {
+    target: 'dsh-acp', service: 'harnesshub-dsh-connector', instance: null, active: 'active', mode: 'discovery',
+    secrets: { DEEPSEEK_API_KEY: false }, extensionSecrets: [], needsMigration: false, login: null,
+    proxy: null, proxyReady: true, experimental: null, executable: null,
+    status: { tone: 'ok', text: 'Working' }, lastEventAt: null,
+  };
+  const integration = { name: 'dsh-acp', description: 'DSH', secrets: ['DEEPSEEK_API_KEY'], login: [], binVar: null, experimental: null, targets: [], native: ['follow', 'models'] };
+  const blocked = readinessOf(integration, target, true, tr);
+  assert.equal(blocked.state, 'blocked');
+  assert.equal(blocked.blocking, 1);
+  assert.equal(blocked.open.length, 1);
+  assert.equal(blocked.open[0].action.kind, 'secret');
+  assert.equal(blocked.open[0].action.focus, 'secret:DEEPSEEK_API_KEY');
+
+  const ready = readinessOf(integration, {
+    ...target, secrets: { DEEPSEEK_API_KEY: true },
+    login: { state: 'signed_in', summary: 'DSH account' },
+    proxy: { url: 'http://127.0.0.1:7890', noProxy: '' },
+  }, true, tr);
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.blocking, 0);
+  assert.equal(ready.attention, 0);
+  assert.equal(ready.ready, ready.total);
+  assert.ok(ready.total >= 4);
+
+  const noCredential = readinessOf(integration, { ...target, mode: 'none', secrets: {} }, false, tr);
+  assert.equal(noCredential.open[0].action.kind, 'credential');
+
+  const external = readinessOf(integration, {
+    ...target, secrets: { DEEPSEEK_API_KEY: true }, active: 'inactive',
+    externalManaged: true, managementHint: 'started by the IDE',
+  }, true, tr);
+  assert.equal(external.state, 'attention');
+  assert.equal(external.open[0].id, 'service');
+  assert.equal(external.open[0].detail, 'started by the IDE');
+});
+
+test('sidebar, header and overview share the compact readiness projection', async () => {
+  const sidebar = await read('components/Sidebar.tsx');
+  const header = await read('components/Header.tsx');
+  const overview = await read('tabs/Overview.tsx');
+  const styles = await read('styles.css');
+  const access = await read('tabs/Access.tsx');
+  assert.match(sidebar, /readinessOf\(/);
+  assert.match(sidebar, /roster-health/);
+  assert.match(header, /readiness-pill/);
+  assert.match(header, /readiness\.state === 'ready'/);
+  assert.match(overview, /readiness-summary/);
+  assert.match(overview, /readiness-details/);
+  assert.match(overview, /readyItems\.map/);
+  assert.match(overview, /openAccess\(action\.focus\)/);
+  assert.match(access, /data-access-focus="login"/);
+  assert.match(access, /accessFocus\.value/);
+  assert.match(styles, /--space-4:\s*16px/);
+  assert.match(styles, /\.readiness-summary\.is-blocked/);
+  assert.match(styles, /@media \(max-width: 520px\)[\s\S]*?\.readiness-summary \{ flex-wrap: wrap; \}/);
+  assert.match(styles, /\.section \{[^}]*backdrop-filter: none/s);
 });
 
 test('adding a receiver starts on the pairing Token path, not discovery', async () => {

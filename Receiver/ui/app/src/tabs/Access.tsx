@@ -17,7 +17,7 @@ import {
 } from '../lib/custom-env.ts';
 import { beginSave, canSave, editDraft, endSave, reloadDraft } from '../lib/draft.ts';
 import { rowKey } from '../lib/settings.ts';
-import { busy, notify, refresh, run, state } from '../store.ts';
+import { accessFocus, busy, notify, refresh, run, state } from '../store.ts';
 import type { CustomEnvEntry, Integration, Target } from '../types.ts';
 import { NativeFollow, supportsNativeConfigDirectory } from './NativeFollow.tsx';
 
@@ -217,7 +217,7 @@ function SecretRow({ target, name, saved }: { target: Target; name: string; save
     if (result?.ok) setValue('');
   };
   return (
-    <div class="secret-row">
+    <div class="secret-row" data-access-focus={`secret:${name}`}>
       <div class="secret-name">
         <span class={`dot ${saved ? 'dot-ok' : 'dot-bad'}`} />
         <div><strong>{secretLabel(name)}</strong><span>{saved ? t('已保存', 'Saved') : t('未保存', 'Not saved')}{(target.extensionSecrets ?? []).includes(name) ? t('，扩展引用', ', referenced by extension') : ''}</span></div>
@@ -649,22 +649,37 @@ function CustomEnv({ integration, target }: { integration: Integration; target: 
 export function Access({ integration, target }: { integration: Integration; target: Target }) {
   const names = Object.keys(target.secrets).sort();
   const followsDirectory = supportsNativeConfigDirectory(integration) && target.nativeFollow?.follow;
+  useEffect(() => {
+    const focus = accessFocus.value;
+    if (!focus) return;
+    const node = document.querySelector(`[data-access-focus="${focus.replace(/"/g, '\\"')}"]`);
+    if (node instanceof HTMLElement) {
+      node.scrollIntoView({ block: 'center' });
+      const field = node.matches('input,select,textarea,button') ? node
+        : node.querySelector('input:not([type="hidden"]),select,textarea')
+          ?? node.querySelector('.row-actions .btn-primary')
+          ?? node.querySelector('.row-actions .btn')
+          ?? node.querySelector('button');
+      if (field instanceof HTMLElement) field.focus({ preventScroll: true });
+    }
+    accessFocus.value = null;
+  }, [accessFocus.value, target.target]);
   return (
     // Keyed per target so half-typed secrets never carry over to another instance's form.
     <div class="tab-body" key={target.target}>
       <RestartNotice target={target} />
       {!target.proxyReady && <Notice tone="warn" title={t('服务定义是旧版', 'Legacy service definition')}>{t('它还不读取代理设置；保存一次代理会顺带重写服务定义。', 'This service definition ignores proxy settings; saving any proxy updates the definition.')}</Notice>}
-      {integration.native?.includes('follow') && <NativeFollow integration={integration} target={target} />}
+      {integration.native?.includes('follow') && <div data-access-focus="follow"><NativeFollow integration={integration} target={target} /></div>}
       <GlobalEnv target={target} />
       <div class="access-grid">
         <div class="access-stack">
-          {integration.login.length > 0 && !followsDirectory && <Login integration={integration} target={target} />}
+          {integration.login.length > 0 && !followsDirectory && <div data-access-focus="login"><Login integration={integration} target={target} /></div>}
           {names.length > 0 && (
             <Section title={t('密钥', 'Keys')} icon="key" description={t('保存到本机（0600），不显示、不回传 Hub；与「环境变量」中的同名敏感项是同一份值。保存后需手动重启接收端。', 'Stored locally (0600), never displayed or sent to Hub; the same value as a same-name secret under Environment Variables. Restart the receiver manually to apply.')}>
               <div class="secret-list">{names.map(name => <SecretRow target={target} name={name} saved={target.secrets[name]} />)}</div>
             </Section>
           )}
-          <Proxy target={target} />
+          <div data-access-focus="proxy"><Proxy target={target} /></div>
           <Token target={target} />
         </div>
         <CustomEnv integration={integration} target={target} />

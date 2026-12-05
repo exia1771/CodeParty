@@ -19,6 +19,7 @@ const args = parsedLang.args;
 const portIndex = args.indexOf('--port');
 const port = (portIndex >= 0 ? Number(args[portIndex + 1]) : 0) || 5629;
 const empty = args.includes('--empty');
+const ready = args.includes('--ready');
 const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
 const V = c => c.repeat(64);
 const pick = (lang, zh, en) => (lang === 'zh-CN' ? zh : en);
@@ -187,5 +188,21 @@ const actions = {
   stopLogins: () => {},
 };
 
-const { server } = createServer({ port, token: 'mock-token', lang: parsedLang.lang, actions, state: async () => buildState(currentLang()) });
+function allReady() {
+  const lang = currentLang();
+  const state = buildState(lang);
+  for (const integration of state.integrations) for (const target of integration.targets) {
+    target.active = 'active';
+    target.status = { tone: 'ok', text: pick(lang, '工作中', 'Working') };
+    if (target.login) target.login = { ...target.login, state: 'signed_in', summary: target.login.summary || pick(lang, '官方账号', 'Official account') };
+    target.secrets = Object.fromEntries(Object.keys(target.secrets).map(name => [name, true]));
+    target.needsMigration = false;
+    target.proxyReady = true;
+    target.externalManaged = false;
+    target.legacyService = null;
+  }
+  return state;
+}
+
+const { server } = createServer({ port, token: 'mock-token', lang: parsedLang.lang, actions, state: async () => ready ? allReady() : buildState(currentLang()) });
 server.listen(port, '127.0.0.1', () => runWithLang(parsedLang.lang, () => process.stdout.write(msg(`演示数据管理页：http://127.0.0.1:${port}/\n`, `Mock Receiver console: http://127.0.0.1:${port}/\n`))));

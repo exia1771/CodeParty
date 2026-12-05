@@ -30,6 +30,7 @@ To preview the UI or test bilingual flows without connecting to real system serv
 ```bash
 node ui/app/scripts/mock-server.mjs                                    # http://127.0.0.1:5629/
 node ui/app/scripts/mock-server.mjs --empty --port 5630                # Preview the first-time empty state onboarding page
+node ui/app/scripts/mock-server.mjs --ready                            # Every synthetic instance is ready
 node ui/app/scripts/mock-server.mjs --lang en                          # Set initial demo language (auto | zh-CN | en, or visit ?lang=en)
 ```
 
