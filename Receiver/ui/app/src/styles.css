@@ -1076,11 +1076,13 @@ body:has(.savebar) .toasts { bottom: 104px; }
 .program-attention > div { flex: 1; min-width: 0; }
 .program-attention strong { display: block; font-size: 13px; }
 .program-attention span { display: block; color: var(--ink-2); overflow-wrap: anywhere; }
+.program-attention .program-failure-note { color: var(--muted); font-size: 11.5px; }
 .program-failure {
   display: flex; align-items: center; gap: 7px; margin-top: 5px;
   color: var(--error); font-size: 12px; line-height: 1.5;
 }
 .program-failure > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.program-failure-kind { margin-right: 5px; font-weight: 650; }
 .program-failure .btn { flex: none; }
 
 

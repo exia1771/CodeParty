@@ -54,7 +54,11 @@ function buildState(lang) {
       allow_execute: true, state_dir: '/home/demo/.local/state/harnesshub/updates',
       programs: [
         { integration: 'codex-app-server', harness: 'codex', display_name: 'Codex',
-          downloads: [{ id: 'program', label: pick(lang, 'npm 官方包', 'Official npm package'), kind: 'npm-package' }] },
+          downloads: [{ id: 'program', label: pick(lang, 'npm 官方包', 'Official npm package'), kind: 'npm-package' }],
+          managed_installs: [
+            { path: '/mnt/c/Users/demo/AppData/Local/Programs/Codex/1.0.0/codex.exe', version: '1.0.0', candidate_version: null },
+            { path: '/mnt/c/Users/demo/AppData/Local/Programs/Codex/1.0.1/codex.exe', version: '1.0.1', candidate_version: null },
+          ] },
         { integration: 'dsh-acp', harness: 'dsh', display_name: 'DSH',
           downloads: [{ id: 'program', label: pick(lang, 'npm 官方包', 'Official npm package'), kind: 'npm-package' }] },
       ],

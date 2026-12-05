@@ -208,7 +208,7 @@ export function SaveBar({ dirty, conflict, saving, problems, error, onSave, onDi
         </ul>
       )}
       <div class="savebar-main">
-        {!(error && !conflict) && <div class="savebar-text">
+        {(!error || conflict || problems.length > 0) && <div class="savebar-text">
           {conflict
             ? <><Icon name="alert" /><span><strong>{t('已保存的配置在别处更新了。', 'Saved configuration changed elsewhere.')}</strong>{t('你的草稿还在；重新载入后再改。', 'Your draft is preserved; reload before editing again.')}</span></>
             : problems.length

@@ -753,14 +753,46 @@ function OptionalDependencyRows({ capabilities, lang }: { capabilities: Optional
   );
 }
 
-function rowFailure(row: ProgramRow, lang: Lang): string | null {
+interface ProgramFailure {
+  key: string;
+  kind: 'download' | 'update';
+  message: string;
+}
+
+function sourceOwnsDownload(row: ProgramRow): boolean {
+  // A download belongs to a provider/source, not to each physical install. Show it on the
+  // catalog/optional row only; install rows keep install-specific update failures.
+  return Boolean(row.optional || row.source || (!row.card && !row.managed));
+}
+
+function updateFailure(row: ProgramRow, lang: Lang): ProgramFailure | null {
   const job = row.latestJob;
-  if (job && (['failed', 'blocked', 'cancelled'].includes(job.state)
+  if (!job) return null;
+  const failed = ['failed', 'blocked', 'cancelled'].includes(job.state)
     || job.restoration?.state === 'failed'
-    || (job.restore_targets?.length && job.restoration?.state === 'skipped'))) return jobStateMessage(job, lang) || jobLabel(job.state, lang);
-  const download = downloadsForRow(row)[0];
-  if (download?.state === 'failed') return [download.error?.code, download.error?.message].filter(Boolean).join(langMsg('：', ': ', lang)) || langMsg('下载失败。', 'Download failed.', lang);
-  return null;
+    || (job.restore_targets?.length && job.restoration?.state === 'skipped');
+  if (!failed) return null;
+  return {
+    key: 'job:' + job.job_id,
+    kind: 'update',
+    message: jobStateMessage(job, lang) || jobLabel(job.state, lang),
+  };
+}
+
+function downloadFailureMessage(download: ProgramDownloadReceipt, lang: Lang): string {
+  return [download.error?.code, download.error?.message].filter(Boolean).join(langMsg('：', ': ', lang))
+    || langMsg('下载失败。', 'Download failed.', lang);
+}
+
+function downloadFailure(row: ProgramRow, lang: Lang): ProgramFailure | null {
+  if (!sourceOwnsDownload(row)) return null;
+  const download = downloadsForRow(row).find(item => item.state === 'failed');
+  if (!download) return null;
+  return { key: 'download:' + download.request_id, kind: 'download', message: downloadFailureMessage(download, lang) };
+}
+
+function rowFailure(row: ProgramRow, lang: Lang): ProgramFailure | null {
+  return updateFailure(row, lang) ?? downloadFailure(row, lang);
 }
 
 function rowStatus(row: ProgramRow, lang: Lang, download = activeDownloadForRow(row)): string | null {
@@ -780,12 +812,10 @@ function rowStatus(row: ProgramRow, lang: Lang, download = activeDownloadForRow(
     return phase + (job.to_version ? ' · ' + (job.from_version ?? langMsg('未知版本', 'unknown', lang)) + ' → ' + job.to_version : '');
   }
   const install = row.card?.install;
-  const failed = row.latestJob && (['failed', 'blocked', 'cancelled'].includes(row.latestJob.state)
-    || row.latestJob.restoration?.state === 'failed'
-    || (row.latestJob.restore_targets?.length && row.latestJob.restoration?.state === 'skipped'));
-  const previousDownload = downloadsForRow(row)[0];
-  const failure = failed ? langMsg('上次更新未完成', 'Last update failed', lang) + (row.latestJob?.error?.code ? colon + row.latestJob.error.code : '')
-    : previousDownload?.state === 'failed' ? langMsg('上次下载失败', 'Last download failed', lang) + (previousDownload.error?.code ? colon + previousDownload.error.code : '') : '';
+  const rowIssue = rowFailure(row, lang);
+  const failure = rowIssue?.kind === 'update'
+    ? langMsg('上次更新未完成', 'Last update failed', lang) + (row.latestJob?.error?.code ? colon + row.latestJob.error.code : '')
+    : rowIssue?.kind === 'download' ? langMsg('来源下载失败', 'Source download failed', lang) : '';
   if (row.managed && row.action !== 'update') {
     return [row.managed.candidate_version ? langMsg('可安装 ', 'Installable ', lang) + row.managed.candidate_version : langMsg('已安装', 'Installed', lang), failure].filter(Boolean).join(' · ');
   }
@@ -808,7 +838,24 @@ export function GlobalUpdates() {
   const rows = programRows(state.value?.updates?.programs ?? [], state.value?.integrations ?? [], allJobs());
   const capabilities = state.value?.capabilities;
   const updateable = rows.filter(row => row.action === 'update');
-  const failedRows = rows.filter(row => rowFailure(row, lang) != null);
+  const updateFailures = [...new Map(rows.flatMap(row => {
+    const failure = rowFailure(row, lang);
+    return failure?.kind === 'update' ? [[failure.key, { row, failure }] as const] : [];
+  })).values()];
+  const downloadFailures = [...new Map(allDownloads()
+    .filter(download => download.state === 'failed')
+    .map(download => [download.request_id, download])).values()].map(download => {
+      const row = rows.find(item => item.provider.integration === download.integration
+        && (item.source?.id ?? installSource(item.provider)?.id) === download.source_id)
+        ?? rows.find(item => item.provider.integration === download.integration);
+      return { row, failure: { key: 'download:' + download.request_id, kind: 'download' as const, message: downloadFailureMessage(download, lang) } };
+    });
+  const uniqueFailures = [...updateFailures, ...downloadFailures];
+  const failureLabel = downloadFailures.length && !updateFailures.length
+    ? t(`${uniqueFailures.length} 次来源下载未完成`, `${uniqueFailures.length} source download(s) failed`)
+    : updateFailures.length && !downloadFailures.length
+      ? t(`${uniqueFailures.length} 个程序更新未完成`, `${uniqueFailures.length} program update(s) did not finish`)
+      : t(`${uniqueFailures.length} 项更新或下载未完成`, `${uniqueFailures.length} update/download(s) did not finish`);
   const disabled = locked();
 
   return (
@@ -828,12 +875,13 @@ export function GlobalUpdates() {
         </div>
       </header>
       {!rows.length && <p class="program-empty muted">{t('当前环境没有已接入的程序。', 'No integrated programs found in this environment.')}</p>}
-      {failedRows.length > 0 && (
+      {uniqueFailures.length > 0 && (
         <div class="program-attention" role="alert">
           <Icon name="alert" />
-          <div><strong>{t(`${failedRows.length} 个程序上次未完成`, `${failedRows.length} program(s) did not finish`)}</strong>
-            <span>{rowFailure(failedRows[0], lang)}</span></div>
-          <Button size="sm" onClick={() => setLogRow(failedRows[0])}>{t('查看日志', 'View Logs')}</Button>
+          <div><strong>{failureLabel}</strong>
+            <span>{uniqueFailures[0].failure.message}</span>
+            {downloadFailures.length > 0 && <span class="program-failure-note">{t('下载属于来源操作，不是单个安装失败；按请求去重。', 'Downloads belong to the source, not an individual install; counted once per request.')}</span>}</div>
+          {uniqueFailures[0].row && <Button size="sm" onClick={() => setLogRow(uniqueFailures[0].row!)}>{t('查看日志', 'View Logs')}</Button>}
         </div>
       )}
       <ul class="program-list" aria-label={t('程序列表', 'Program list')}>
@@ -858,7 +906,7 @@ export function GlobalUpdates() {
                     title={[install ? installStatus(install, lang).text : status, row.latestJob ? jobStateMessage(row.latestJob, lang) : ''].filter(Boolean).join(t('；', '; '))}>{status}</span>}
                 </div>
                 {row.path && <div class="program-path mono" title={row.path}>{row.path}</div>}
-                {failure && <div class="program-failure" role="alert"><Icon name="alert" size={14} /><span>{failure}</span>{!running && <Button size="sm" variant="plain" onClick={() => setLogRow(row)}>{t('查看日志', 'View Logs')}</Button>}</div>}
+                {failure && <div class="program-failure" role="alert"><Icon name="alert" size={14} /><span>{failure.kind === 'download' && <strong class="program-failure-kind">{t('来源下载', 'Source download')}</strong>}{failure.message}</span>{!running && <Button size="sm" variant="plain" onClick={() => setLogRow(row)}>{t('查看日志', 'View Logs')}</Button>}</div>}
                 {row.optional && <div class="program-note">{t('可选依赖，不参与主程序更新；这里只下载官方程序包，不自动安装。', 'Optional dependency, not part of main-program updates; this only downloads the official package and does not install it.')}</div>}
                 {progress.active && <ProgramProgress progress={progress.progress} lang={lang} />}
               </div>

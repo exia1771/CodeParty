@@ -143,7 +143,9 @@ test('editor tabs share inline save failures, pending-restart state and program 
   const extensions = await read('tabs/Extensions.tsx');
   const access = await read('tabs/Access.tsx');
   const programs = await read('tabs/GlobalUpdates.tsx');
+  const mock = await read('../../app/scripts/mock-server.mjs');
   assert.match(ui, /error\?: string \| null/);
+  assert.match(ui, /\(!error \|\| conflict \|\| problems\.length > 0\)/);
   assert.match(ui, /savebar-error/);
   assert.match(ui, /重试保存/);
   assert.match(applied, /当前接收端仍在用旧配置/);
@@ -157,6 +159,13 @@ test('editor tabs share inline save failures, pending-restart state and program 
   assert.match(programs, /program-attention/);
   assert.match(programs, /program-failure/);
   assert.match(programs, /查看日志/);
+  assert.match(programs, /key: 'download:' \+ download\.request_id/);
+  assert.match(programs, /key: 'job:' \+ job\.job_id/);
+  assert.match(programs, /row\.optional \|\| row\.source \|\| \(!row\.card && !row\.managed\)/);
+  assert.match(programs, /下载属于来源操作/);
+  assert.match(mock, /managed_installs: \[/);
+  assert.match(mock, /Codex\/1\.0\.0\/codex\.exe/);
+  assert.match(mock, /Codex\/1\.0\.1\/codex\.exe/);
 });
 
 test('a receiver without a native extension catalog still exposes shared MCP and uses the registered display name', async () => {
