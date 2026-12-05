@@ -18,12 +18,12 @@ namespace HarnessHub.Client.Data.Local;
 public sealed class UiStateStore : IAsyncDisposable
 {
     public const string FileName = "ui-state.db";
-    private const int SchemaVersion = 3;
+    private const int SchemaVersion = 4;
     private static readonly TimeSpan DraftDelay = TimeSpan.FromMilliseconds(600);
 
     private readonly string connectionString;
     private readonly Channel<Change> changes = Channel.CreateUnbounded<Change>(new UnboundedChannelOptions { SingleReader = true });
-    private readonly Dictionary<Guid, CancellationTokenSource> pendingDrafts = [];
+    private readonly Dictionary<(Guid ProjectId, Guid? BranchId), CancellationTokenSource> pendingDrafts = [];
     private readonly Lock draftGate = new();
     private readonly Task writer;
     private bool broken;
@@ -54,6 +54,8 @@ public sealed class UiStateStore : IAsyncDisposable
         IReadOnlyDictionary<Guid, Guid> ViewedBranches)
     {
         public static Snapshot Empty { get; } = new(new Dictionary<Guid, string>(), new Dictionary<Guid, long>(), new Dictionary<Guid, Guid>());
+        /// <summary>Text drafts saved for branch windows, keyed by conversation and branch. Never falls back to the conversation draft.</summary>
+        public IReadOnlyDictionary<(Guid ProjectId, Guid BranchId), string> BranchDrafts { get; init; } = new Dictionary<(Guid, Guid), string>();
         public IReadOnlyDictionary<(Guid ProjectId, Guid BranchId), long> BranchReadThrough { get; init; } = new Dictionary<(Guid, Guid), long>();
         public ChatWindowState? LastWindow { get; init; }
     }
@@ -74,6 +76,18 @@ public sealed class UiStateStore : IAsyncDisposable
                 while (reader.Read())
                 {
                     if (Guid.TryParse(reader.GetString(0), out var id)) drafts[id] = reader.GetString(1);
+                }
+            }
+
+            var branchDrafts = new Dictionary<(Guid, Guid), string>();
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT project_id, branch_id, text FROM branch_drafts";
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    if (Guid.TryParse(reader.GetString(0), out var project) && Guid.TryParse(reader.GetString(1), out var branch))
+                        branchDrafts[(project, branch)] = reader.GetString(2);
                 }
             }
 
@@ -118,7 +132,7 @@ public sealed class UiStateStore : IAsyncDisposable
                         lastWindow = new ChatWindowState(project, branch, kind);
                 }
             }
-            return new Snapshot(drafts, read, branches) { BranchReadThrough = branchRead, LastWindow = lastWindow };
+            return new Snapshot(drafts, read, branches) { BranchDrafts = branchDrafts, BranchReadThrough = branchRead, LastWindow = lastWindow };
         }
         catch (Exception exception) when (exception is SqliteException or IOException or UnauthorizedAccessException)
         {
@@ -127,14 +141,19 @@ public sealed class UiStateStore : IAsyncDisposable
         }
     });
 
-    /// <summary>Saves the composer text after a short pause in typing; empty text removes it.</summary>
-    public void SetDraft(Guid projectId, string? text)
+    /// <summary>Saves the main-window composer text after a short pause; empty text removes it.</summary>
+    public void SetDraft(Guid projectId, string? text) => QueueDraft((projectId, null), projectId, null, text);
+
+    /// <summary>Saves a branch window's own text after a short pause; never touches the conversation draft.</summary>
+    public void SetBranchDraft(Guid projectId, Guid branchId, string? text) => QueueDraft((projectId, branchId), projectId, branchId, text);
+
+    private void QueueDraft((Guid ProjectId, Guid? BranchId) key, Guid projectId, Guid? branchId, string? text)
     {
         CancellationTokenSource delay;
         lock (draftGate)
         {
-            if (pendingDrafts.Remove(projectId, out var previous)) previous.Cancel();
-            delay = pendingDrafts[projectId] = new CancellationTokenSource();
+            if (pendingDrafts.Remove(key, out var previous)) previous.Cancel();
+            delay = pendingDrafts[key] = new CancellationTokenSource();
         }
 
         var value = string.IsNullOrWhiteSpace(text) ? null : text;
@@ -142,10 +161,11 @@ public sealed class UiStateStore : IAsyncDisposable
         {
             lock (draftGate)
             {
-                if (pendingDrafts.TryGetValue(projectId, out var current) && ReferenceEquals(current, delay)) pendingDrafts.Remove(projectId);
+                if (pendingDrafts.TryGetValue(key, out var current) && ReferenceEquals(current, delay)) pendingDrafts.Remove(key);
             }
 
-            if (!task.IsCanceled) changes.Writer.TryWrite(new Change(ChangeKind.Draft, projectId, value, 0, null));
+            if (!task.IsCanceled)
+                changes.Writer.TryWrite(new Change(branchId is null ? ChangeKind.Draft : ChangeKind.BranchDraft, projectId, value, 0, branchId));
         }, TaskScheduler.Default);
     }
 
@@ -166,18 +186,30 @@ public sealed class UiStateStore : IAsyncDisposable
     public void SetLastWindow(ChatWindowState window) =>
         changes.Writer.TryWrite(new Change(ChangeKind.LastWindow, window.ProjectId, null, 0, window.BranchId, window.Kind));
 
+    /// <summary>A deleted branch's window draft must not reappear if a branch with the same id is ever restored.</summary>
+    public void ForgetBranchDraft(Guid projectId, Guid branchId)
+    {
+        lock (draftGate)
+        {
+            if (pendingDrafts.Remove((projectId, branchId), out var previous)) previous.Cancel();
+        }
+
+        changes.Writer.TryWrite(new Change(ChangeKind.ForgetBranchDraft, projectId, null, 0, branchId));
+    }
+
     /// <summary>The conversation is gone (deleted, or belongs to another server): its local UI state goes too.</summary>
     public void Forget(Guid projectId)
     {
         lock (draftGate)
         {
-            if (pendingDrafts.Remove(projectId, out var previous)) previous.Cancel();
+            foreach (var key in pendingDrafts.Keys.Where(key => key.ProjectId == projectId).ToArray())
+                if (pendingDrafts.Remove(key, out var previous)) previous.Cancel();
         }
 
         changes.Writer.TryWrite(new Change(ChangeKind.Forget, projectId, null, 0, null));
     }
 
-    private enum ChangeKind { Draft, ReadThrough, BranchReadThrough, ForgetBranchReadThrough, ViewedBranch, LastWindow, Forget }
+    private enum ChangeKind { Draft, BranchDraft, ReadThrough, BranchReadThrough, ForgetBranchReadThrough, ForgetBranchDraft, ViewedBranch, LastWindow, Forget }
 
     private sealed record Change(ChangeKind Kind, Guid ProjectId, string? Text, long Seq, Guid? BranchId, ChatWindowKind WindowKind = ChatWindowKind.Main);
 
@@ -203,6 +235,20 @@ public sealed class UiStateStore : IAsyncDisposable
                         command.CommandText = "INSERT INTO drafts(project_id, text, updated_at) VALUES($id, $text, $now) " +
                             "ON CONFLICT(project_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at";
                         command.Parameters.AddWithValue("$text", change.Text);
+                        break;
+                    case ChangeKind.BranchDraft when change.Text is null:
+                        command.CommandText = "DELETE FROM branch_drafts WHERE project_id = $id AND branch_id = $branch";
+                        command.Parameters.AddWithValue("$branch", change.BranchId!.Value.ToString("D"));
+                        break;
+                    case ChangeKind.BranchDraft:
+                        command.CommandText = "INSERT INTO branch_drafts(project_id, branch_id, text, updated_at) VALUES($id, $branch, $text, $now) " +
+                            "ON CONFLICT(project_id, branch_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at";
+                        command.Parameters.AddWithValue("$branch", change.BranchId!.Value.ToString("D"));
+                        command.Parameters.AddWithValue("$text", change.Text);
+                        break;
+                    case ChangeKind.ForgetBranchDraft:
+                        command.CommandText = "DELETE FROM branch_drafts WHERE project_id = $id AND branch_id = $branch";
+                        command.Parameters.AddWithValue("$branch", change.BranchId!.Value.ToString("D"));
                         break;
                     case ChangeKind.ReadThrough:
                         command.CommandText = "INSERT INTO read_state(project_id, read_through_seq, updated_at) VALUES($id, $seq, $now) " +
@@ -235,7 +281,7 @@ public sealed class UiStateStore : IAsyncDisposable
                         break;
                     case ChangeKind.Forget:
                         command.CommandText =
-                            "DELETE FROM drafts WHERE project_id = $id; DELETE FROM read_state WHERE project_id = $id; DELETE FROM viewed_branch WHERE project_id = $id; " +
+                            "DELETE FROM drafts WHERE project_id = $id; DELETE FROM branch_drafts WHERE project_id = $id; DELETE FROM read_state WHERE project_id = $id; DELETE FROM viewed_branch WHERE project_id = $id; " +
                             "DELETE FROM branch_read_state WHERE project_id = $id; DELETE FROM last_chat_window WHERE project_id = $id";
                         break;
                 }
@@ -259,6 +305,7 @@ public sealed class UiStateStore : IAsyncDisposable
             "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 2000;" +
             "CREATE TABLE IF NOT EXISTS schema_info(version INTEGER NOT NULL);" +
             "CREATE TABLE IF NOT EXISTS drafts(project_id TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at TEXT NOT NULL);" +
+            "CREATE TABLE IF NOT EXISTS branch_drafts(project_id TEXT NOT NULL, branch_id TEXT NOT NULL, text TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(project_id, branch_id));" +
             "CREATE TABLE IF NOT EXISTS read_state(project_id TEXT PRIMARY KEY, read_through_seq INTEGER NOT NULL, updated_at TEXT NOT NULL);" +
             "CREATE TABLE IF NOT EXISTS branch_read_state(project_id TEXT NOT NULL, branch_id TEXT NOT NULL, read_through_seq INTEGER NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(project_id, branch_id));" +
             "CREATE TABLE IF NOT EXISTS viewed_branch(project_id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, updated_at TEXT NOT NULL);" +
@@ -286,13 +333,20 @@ public sealed class UiStateStore : IAsyncDisposable
     }
 
     /// <summary>Flushes a draft right away (closing the client must not lose the last typed text).</summary>
-    public void FlushDraft(Guid projectId, string? text)
+    public void FlushDraft(Guid projectId, string? text) => FlushDraft(projectId, null, text);
+
+    /// <summary>Flushes a branch window's draft; closing one window must not disturb another branch's text.</summary>
+    public void FlushBranchDraft(Guid projectId, Guid branchId, string? text) => FlushDraft(projectId, branchId, text);
+
+    private void FlushDraft(Guid projectId, Guid? branchId, string? text)
     {
+        var key = (projectId, branchId);
         lock (draftGate)
         {
-            if (pendingDrafts.Remove(projectId, out var previous)) previous.Cancel();
+            if (pendingDrafts.Remove(key, out var previous)) previous.Cancel();
         }
 
-        changes.Writer.TryWrite(new Change(ChangeKind.Draft, projectId, string.IsNullOrWhiteSpace(text) ? null : text, 0, null));
+        changes.Writer.TryWrite(new Change(branchId is null ? ChangeKind.Draft : ChangeKind.BranchDraft, projectId,
+            string.IsNullOrWhiteSpace(text) ? null : text, 0, branchId));
     }
 }

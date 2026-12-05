@@ -169,6 +169,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--branch-draft-only"))
+            {
+                BranchDraftChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--ui-phase1-only"))
             {
                 UiPhase1Checks.Run(output);
