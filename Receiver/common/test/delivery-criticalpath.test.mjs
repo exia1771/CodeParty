@@ -135,7 +135,7 @@ class FakeRuntime extends EventEmitter {
   async stop() {}
 }
 
-async function setupHarness(t, { flavor = 'codex', hasModelVersion = true } = {}) {
+async function setupHarness(t, { flavor = 'codex', hasModelVersion = true, inboxMs = 40 } = {}) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'hh-rcp-reg-')));
   const workDir = path.join(root, 'work');
   const stateDir = path.join(root, 'state');
@@ -315,7 +315,7 @@ async function setupHarness(t, { flavor = 'codex', hasModelVersion = true } = {}
       harness,
       codex: { executable: process.execPath, home: path.join(root, 'home'), workspace: workDir },
       stateDir,
-      poll: { inboxMs: 40, discoveryMs: 60000, backoffMs: [1], promptTimeoutMs: 500, permissionTimeoutMs: 200, failureBackoffMs: 20 },
+      poll: { inboxMs, discoveryMs: 60000, backoffMs: [1], promptTimeoutMs: 500, permissionTimeoutMs: 200, failureBackoffMs: 20 },
     },
     hub,
     runtime,
@@ -692,7 +692,7 @@ test('mid-admission workspace generation change fences old route and delivers on
   assert.equal(f.runtime.prompts.length, promptsBefore + 1, 'old generation input must never submit twice');
 });
 
-test('memory-store POSIX 0o700 fast directory checks preserve all 3 scopes and reject symlinked segments', async () => {
+test('memory-store POSIX 0o700 canonical directory checks preserve all 3 scopes and reject symlinked segments', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'hh-mem-posix-')));
   const memRoot = path.join(root, 'shared-memory');
   const workspace = path.join(root, 'workspace');
@@ -739,4 +739,99 @@ test('memory-store POSIX 0o700 fast directory checks preserve all 3 scopes and r
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('queued model-only SSE notice applies new model while snapshotChain is held without polling fallback', async t => {
+  const f = await setupHarness(t, { flavor: 'codex', hasModelVersion: true, inboxMs: 60000 });
+  const first = f.sendMessage({ body: 'Warmup before held chain' });
+  await until(() => f.store.event(first.eventId)?.state === 'completed' && !f.connector.routes.get(ID.project).executing);
+  await f.connector.workspaceSubscription.snapshotChain;
+
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  f.connector.workspaceSubscription.snapshotChain = gate;
+  try {
+    f.bumpModel({ revision: 2, model_id: 'gpt-5-mini', reasoning_effort: 'low' }, createHash('sha256').update('held-v2').digest('hex'));
+    const second = f.sendMessage({ body: 'Second turn while slow preview/control chain is held' });
+    await until(() => f.store.event(second.eventId)?.state === 'completed' && !f.connector.routes.get(ID.project).executing);
+
+    assert.equal(f.runtime.prompts.length, 2);
+    assert.equal(f.runtime.prompts.at(-1).model, 'gpt-5-mini', 'must submit updated model rather than stale gpt-5');
+    release();
+    await f.connector.workspaceSubscription.snapshotChain;
+    await until(() => f.connector.workspaceSubscription.hasPendingModelVersion === false);
+  } finally {
+    release();
+  }
+});
+
+test('mid-admission model-only SSE notice while snapshotChain is held fences stale native submit before prompt', async t => {
+  const f = await setupHarness(t, { flavor: 'codex', hasModelVersion: true, inboxMs: 40 });
+  const warmup = f.sendMessage({ body: 'Warmup mid-admission' });
+  await until(() => f.store.event(warmup.eventId)?.state === 'completed' && !f.connector.routes.get(ID.project).executing);
+  await f.connector.workspaceSubscription.snapshotChain;
+
+  let holdInput;
+  const origInput = f.connector.input.bind(f.connector);
+  let heldOnce = false;
+  f.connector.input = async (route, item) => {
+    if (!heldOnce) {
+      heldOnce = true;
+      await new Promise(resolve => { holdInput = resolve; });
+    }
+    return origInput(route, item);
+  };
+
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  f.connector.workspaceSubscription.snapshotChain = gate;
+  try {
+    const promptsBefore = f.runtime.prompts.length;
+    const target = f.sendMessage({ body: 'Arrived before model bump' });
+    await until(() => Boolean(holdInput));
+
+    // New model arrives over SSE during input() while slow snapshotChain is still blocked.
+    f.bumpModel({ revision: 2, model_id: 'gpt-5-mini', reasoning_effort: 'low' }, createHash('sha256').update('mid-v2').digest('hex'));
+    await delay(10);
+    holdInput();
+
+    await until(() => f.store.event(target.eventId)?.state === 'completed' && !f.connector.routes.get(ID.project).executing);
+    assert.equal(f.runtime.prompts.length, promptsBefore + 1, 'stale gpt-5 prompt must not be submitted before retry');
+    assert.equal(f.runtime.prompts.at(-1).model, 'gpt-5-mini');
+  } finally {
+    release();
+  }
+});
+
+test('steady warm turns under inboxMs=60000 keep zero model_sync without polling fallback', async t => {
+  const f = await setupHarness(t, { flavor: 'codex', hasModelVersion: true, inboxMs: 60000 });
+  const warmup = f.sendMessage({ body: 'Warmup steady' });
+  await until(() => f.store.event(warmup.eventId)?.state === 'completed' && !f.connector.routes.get(ID.project).executing);
+
+  f.modelSyncs.length = 0;
+  f.reports.length = 0;
+  f.commands.length = 0;
+  for (let i = 0; i < 3; i++) {
+    const m = f.sendMessage({ body: `Steady ${i}` });
+    await until(() => f.store.event(m.eventId)?.state === 'completed' && !f.connector.routes.get(ID.project).executing);
+    await until(() => f.commands.includes('inbox.ack'));
+    f.commands.length = 0;
+  }
+  assert.equal(f.modelSyncs.length, 0);
+});
+
+test('simultaneous workspace generation/permission and model change apply both before submit', async t => {
+  const f = await setupHarness(t, { flavor: 'codex', hasModelVersion: true, inboxMs: 60000 });
+  const m1 = f.sendMessage({ body: 'Turn 1 gen 1' });
+  await until(() => f.store.event(m1.eventId)?.state === 'completed' && !f.connector.routes.get(ID.project).executing);
+
+  // Single SSE snapshot updates permission_mode and model_settings_version together, followed by inbox_wake.
+  f.bumpModel({ revision: 2, model_id: 'gpt-5-mini', reasoning_effort: 'low' }, undefined);
+  f.bumpWorkspace('full_access');
+  f.bumpModel({ revision: 2, model_id: 'gpt-5-mini', reasoning_effort: 'low' }, createHash('sha256').update('combo-v2').digest('hex'));
+  const m2 = f.sendMessage({ body: 'Turn 2 simultaneous change' });
+  await until(() => f.store.event(m2.eventId)?.state === 'completed' && !f.connector.routes.get(ID.project).executing);
+
+  assert.equal(f.runtime.prompts.at(-1).model, 'gpt-5-mini');
+  assert.equal(f.runtime.prompts.at(-1).permissionMode, 'full_access');
 });
