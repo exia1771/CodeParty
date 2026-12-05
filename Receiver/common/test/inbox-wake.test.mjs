@@ -56,7 +56,35 @@ class Runtime extends EventEmitter {
   async stop() {}
 }
 
-async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSessions = false } = {}) {
+class TimingRuntime extends Runtime {
+  constructor() {
+    super();
+    this.held = [];
+    this.progressGates = [];
+    this.released = false;
+  }
+
+  async prompt(threadId, _text, { beforeInput, onInputSubmitted, onTiming } = {}) {
+    await beforeInput?.();
+    this.prompts.push(threadId);
+    onInputSubmitted?.();
+    const gate = Promise.withResolvers();
+    this.progressGates.push(gate);
+    await gate.promise;
+    onTiming?.('native-prompt-first-progress', { kind: 'tool', elapsedMs: 0 });
+    if (!this.released) await new Promise(resolve => this.held.push(resolve));
+    return { status: 'completed', finalAnswer: false };
+  }
+
+  progress() { for (const gate of this.progressGates.splice(0)) gate.resolve(); }
+  release() {
+    this.released = true;
+    this.progress();
+    for (const resolve of this.held.splice(0)) resolve();
+  }
+}
+
+async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSessions = false, turnProgress = false, runtime: suppliedRuntime = null } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-inbox-wake-'));
   const workspaceDir = path.join(dir, 'workspace');
   await mkdir(workspaceDir);
@@ -66,7 +94,7 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
     branch_id: BR_B, mode: 'fresh' };
   const workspaceP2 = { generation: 0, request_id: null, requested_path: workspaceDir, history_after_event_seq: 0, state: 'pending',
     ...(branchSessions ? { branch_id: BR_A, mode: 'fresh' } : {}) };
-  const runtime = new Runtime();
+  const runtime = suppliedRuntime ?? new Runtime();
   const projects = [
     { project_id: P1, name: 'P1', conversation_kind: 'direct', membership_id: M1 },
     { project_id: P2, name: 'P2', conversation_kind: 'direct', membership_id: M2 },
@@ -76,6 +104,7 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
   const inFlight = new Map([[P1, 0], [P2, 0]]);
   const maxConcurrent = new Map([[P1, 0], [P2, 0]]);
   const eventQueries = [];
+  const reports = [];
   const heldPulls = new Set();
   const heldContexts = new Set();
   let holdNextPull = null;
@@ -108,6 +137,7 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
           receiver_workspaces: true,
           ...(workspaceEvents ? { receiver_workspace_events: true } : {}),
           ...(branchSessions ? { conversation_branches: true, branch_sessions: true, receiver_workspace_intents: true } : {}),
+          ...(turnProgress ? { receiver_turn_controls: true, receiver_turn_progress: true } : {}),
           action_outputs: true,
           message_lookup: true,
         },
@@ -192,7 +222,10 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
       }
       throw new Error(`Unexpected synthetic GET: ${url}`);
     },
-    async command() { return { data: {} }; },
+    async command(_projectId, operation, payload) {
+      if (operation === 'receivers.report') reports.push(structuredClone(payload));
+      return { data: {} };
+    },
   };
 
   const connector = await createConnector({
@@ -221,7 +254,7 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
   if (workspaceEvents) await until(() => eventQueries.length >= 1);
 
   return {
-    connector, runtime, inboxes, pullCounts, maxConcurrent, eventQueries, emitFrame, disconnectEvents,
+    connector, runtime, inboxes, pullCounts, maxConcurrent, eventQueries, reports, emitFrame, disconnectEvents,
     workspaceSnapshot({ generation = 0, request = null, includeB = true } = {}) {
       const workspace = generation === 0 ? workspaceA
         : { ...workspaceA, generation, request_id: request, state: 'pending' };
@@ -469,4 +502,42 @@ test('multi-branch project shares one inbox GET per wake, coalesces burst wakes 
     && legacy.connector.store.event(EVT2)?.state === 'completed'
     && legacy.connector.store.cursor(P1) === 2);
   assert.equal(legacy.connector.store.cursor(P1), 2);
+});
+
+
+test('real connector prompt/report path publishes top and branch E5 only when meta allows it', async t => {
+  const event = (eventId, seq, branchId, messageId) => ({ event_id: eventId, event_seq: seq, event_type: 'message.created',
+    entity_id: messageId, branch_id: branchId, payload: JSON.stringify({ message_id: messageId }), acknowledged_at: null });
+  for (const turnProgress of [true, false]) {
+    const runtime = new TimingRuntime();
+    const f = await setup(t, { branchSessions: true, turnProgress, runtime });
+    const baseEvent = event('88888888-8888-4888-8888-888888888881', 1, BR_A, MSG1);
+    const branchEvent = event('88888888-8888-4888-8888-888888888882', 2, BR_B, MSG2);
+    try {
+      f.inboxes.get(P1).push(baseEvent, branchEvent);
+      f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+      await until(() => f.runtime.prompts.length === 2, 8000);
+      await until(() => turnProgress
+        ? f.reports.some(report => report.active_turn)
+        : f.reports.length > 0, 8000);
+      if (turnProgress) {
+        const before = f.reports.flatMap(report => report.active_turn ? [report.active_turn] : []);
+        assert.ok(before.length > 0 && before.every(turn => turn.native_progress_at === undefined),
+          'first evidence is absent before E5');
+        runtime.progress();
+        await until(() => f.reports.some(report => report.active_turn?.native_progress_at
+          || (report.branch_sessions ?? []).some(branch => branch.active_turn?.native_progress_at)), 8000);
+        const top = f.reports.flatMap(report => report.active_turn ? [report.active_turn] : []);
+        const branches = f.reports.flatMap(report => (report.branch_sessions ?? []).flatMap(branch => branch.active_turn ? [branch.active_turn] : []));
+        assert.ok(top.some(turn => turn.native_progress_at && turn.action_id.endsWith('81')), 'base top-level report must carry its own E5');
+        assert.ok(branches.some(turn => turn.native_progress_at && turn.action_id.endsWith('82')), 'extra branch report must carry its own E5');
+      } else {
+        runtime.progress();
+        const top = f.reports.flatMap(report => report.active_turn ? [report.active_turn] : []);
+        const branches = f.reports.flatMap(report => (report.branch_sessions ?? []).flatMap(branch => branch.active_turn ? [branch.active_turn] : []));
+        assert.equal(top.some(turn => turn.native_progress_at), false, 'old Hub must not receive the field');
+        assert.equal(branches.some(turn => turn.native_progress_at), false, 'old Hub branches must not receive the field');
+      }
+    } finally { runtime.release(); }
+  }
 });

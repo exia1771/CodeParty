@@ -100,3 +100,21 @@ test('display identity rejects a different branch/request/generation but keeps t
   connector.noteNativeProgress(route, execution, 'thread-1', 2, 'eaction', 'native-prompt-first-progress', { kind: 'tool' });
   assert.equal(execution.nativeProgressAt, first);
 });
+
+test('captured absent request is not rebound to a later request', () => {
+  const { route, execution, connector } = fixture();
+  route.binding.workspace.request_id = null;
+  execution.progressRequestId = null;
+  route.binding.workspace.request_id = 'new-request';
+  connector.noteNativeProgress(route, execution, 'thread-1', 2, 'eaction', 'native-prompt-first-progress', { kind: 'reply' });
+  assert.equal(execution.nativeProgressAt, undefined, 'missing-at-begin request must not adopt later identity');
+});
+
+test('uncaptured display identity never publishes or records E5', () => {
+  const { route, execution, connector } = fixture();
+  delete execution.progressRequestId;
+  connector.noteNativeProgress(route, execution, 'thread-1', 2, 'eaction', 'native-prompt-first-progress', { kind: 'reply' });
+  assert.equal(execution.nativeProgressAt, undefined);
+  execution.nativeProgressAt = '2026-12-05T12:00:00.000Z';
+  assert.equal(connector.activeTurnFor(route)?.native_progress_at, undefined);
+});

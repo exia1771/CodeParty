@@ -1564,17 +1564,24 @@ export class Connector {
     return counts;
   }
 
+  capturedProgressIdentity(execution) {
+    // A captured null is meaningful. Never fill a missing field from the current
+    // workspace: an execution that did not capture its display identity is unknown.
+    if (!execution || !Object.hasOwn(execution, 'progressBranchId')
+      || !Object.hasOwn(execution, 'progressRequestId') || !Object.hasOwn(execution, 'progressGeneration')) return null;
+    return { branchId: execution.progressBranchId, requestId: execution.progressRequestId,
+      generation: execution.progressGeneration };
+  }
+
   activeTurnFor(route) {
     const turn = this.turnControls.describe(route);
     if (!turn || !this.turnProgressReports) return turn;
     const execution = this.turnControls.active.get(route);
     const workspace = route.binding.workspace;
-    if (!execution?.nativeProgressAt || !workspace) return turn;
-    const branch = execution.progressBranchId ?? workspace.branch_id ?? null;
-    const request = execution.progressRequestId ?? workspace.request_id ?? null;
-    const generation = execution.progressGeneration ?? workspace.generation;
-    if (generation !== workspace.generation || (workspace.branch_id ?? null) !== branch
-      || (workspace.request_id ?? null) !== request) return turn;
+    const identity = this.capturedProgressIdentity(execution);
+    if (!execution?.nativeProgressAt || !workspace || !identity) return turn;
+    if (identity.generation !== workspace.generation || (workspace.branch_id ?? null) !== identity.branchId
+      || (workspace.request_id ?? null) !== identity.requestId) return turn;
     turn.native_progress_at = execution.nativeProgressAt;
     return turn;
   }
@@ -1584,13 +1591,11 @@ export class Connector {
     if (!['reasoning', 'reply', 'tool', 'plan'].includes(fields?.kind)) return;
     if (execution.nativeProgressAt) return;
     const workspace = route.binding.workspace;
-    const expectedBranch = execution.progressBranchId ?? workspace?.branch_id ?? null;
-    const expectedRequest = execution.progressRequestId ?? workspace?.request_id ?? null;
-    const expectedGeneration = execution.progressGeneration ?? generation;
+    const identity = this.capturedProgressIdentity(execution);
     if (!this.leaseValid() || !this.current(route) || route.threadId !== threadId
-      || !workspace || generation !== expectedGeneration || workspace.generation !== expectedGeneration
-      || (workspace.branch_id ?? null) !== expectedBranch
-      || (workspace.request_id ?? null) !== expectedRequest || execution.actionId !== actionId
+      || !workspace || !identity || generation !== identity.generation || workspace.generation !== identity.generation
+      || (workspace.branch_id ?? null) !== identity.branchId
+      || (workspace.request_id ?? null) !== identity.requestId || execution.actionId !== actionId
       || !this.turnControls.current(route, execution)) return;
     execution.nativeProgressAt = new Date().toISOString();
     this.track(this.report(route).catch(error => this.handleFailure(error)));
