@@ -386,6 +386,121 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
             $"busy={reqDiag.BusyTotal} locked={reqDiag.LockedTotal}");
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(10)]
+    public async Task Measure_runtime_snapshot_load_with_historical_generations(int branchCount)
+    {
+        await using var harness = await BenchHarness.CreateAsync();
+        var setup = await harness.SetupBranchWorldAsync(branchCount, seedPrimaryMessages: 5);
+
+        // 1. Baseline runtime report with zero historical generations.
+        var baselineSample = await harness.MeasureCallAsync(() => harness.SendAggregateReportAsync(setup, includeRuntime: true));
+        Assert.Equal(200, baselineSample.HttpStatus);
+        Assert.Equal(1, baselineSample.SnapshotSelectCount);
+        Assert.Equal(branchCount, baselineSample.SnapshotMaterializedRows);
+        Assert.True(baselineSample.SnapshotMaterializedBytes > 0);
+
+        // 2. Seed synthetic historical generations/requests on the exact same route without deleting/migrating history.
+        const int historicalGenerationsPerBranch = 20;
+        var historicalRows = await harness.SeedHistoricalRuntimeSnapshotsAsync(setup, historicalGenerationsPerBranch, payloadPaddingBytes: 4096);
+        var historicalBytes = historicalRows.Sum(item => Encoding.UTF8.GetByteCount(item.RuntimeJson));
+
+        // 3. Re-measure aggregate runtime report with history present: SQL count and materialized rows must stay O(active keys).
+        var withHistorySample = await harness.MeasureCallAsync(() => harness.SendAggregateReportAsync(setup, includeRuntime: true));
+        Assert.Equal(200, withHistorySample.HttpStatus);
+        Assert.Equal(baselineSample.SqlSelect, withHistorySample.SqlSelect);
+        Assert.Equal(baselineSample.SqlSelectInWriteLock, withHistorySample.SqlSelectInWriteLock);
+        Assert.Equal(1, withHistorySample.SnapshotSelectCount);
+        Assert.Equal(branchCount, withHistorySample.SnapshotMaterializedRows);
+        Assert.True(Math.Abs(withHistorySample.SnapshotMaterializedBytes - baselineSample.SnapshotMaterializedBytes) <= 64,
+            $"Expected materialized RuntimeJson bytes near baseline {baselineSample.SnapshotMaterializedBytes}B (not historical {historicalBytes}B), got {withHistorySample.SnapshotMaterializedBytes}B.");
+
+        // Verify current active snapshots updated while every seeded historical snapshot stayed untouched.
+        var currentExpectedTokens = 1000 + setup.RuntimeTick;
+        await using (var read = await harness.Fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
+        {
+            var allSnapshots = await read.QueryNoTracking<ReceiverRuntimeSnapshot>()
+                .Where(item => item.ProjectId == setup.ProjectId && item.MembershipId == setup.MembershipId)
+                .ToListAsync();
+            Assert.Equal(historicalRows.Count + branchCount, allSnapshots.Count);
+
+            var byKey = allSnapshots.ToDictionary(item => (item.BranchId, item.Generation, item.SessionKey));
+            foreach (var seeded in historicalRows)
+            {
+                var actual = byKey[(seeded.BranchId, seeded.Generation, seeded.SessionKey)];
+                Assert.Equal(seeded.ObservedAt, actual.ObservedAt);
+                Assert.Equal(seeded.RuntimeJson, actual.RuntimeJson);
+            }
+
+            var currentActive = allSnapshots.Where(item => item.SessionKey.StartsWith("legacy-", StringComparison.Ordinal) ||
+                setup.BranchSessions.Any(bs => bs.BranchId == item.BranchId && bs.SessionGeneration == item.Generation && bs.SessionRequestId?.ToString("N") == item.SessionKey)).ToList();
+            Assert.Equal(branchCount, currentActive.Count);
+            Assert.All(currentActive, row => Assert.Contains(currentExpectedTokens.ToString(CultureInfo.InvariantCulture), row.RuntimeJson));
+        }
+
+        // 4. For multi-branch routes, a base-only runtime report uses the single-key lookup without materializing extra branch rows.
+        CallSample? baseOnlySample = null;
+        if (branchCount > 1)
+        {
+            baseOnlySample = await harness.MeasureCallAsync(() => harness.SendAggregateReportAsync(setup, includeRuntime: true, includeBranchRuntime: false));
+            Assert.Equal(200, baseOnlySample.HttpStatus);
+            Assert.Equal(1, baseOnlySample.SnapshotSelectCount);
+            Assert.Equal(1, baseOnlySample.SnapshotMaterializedRows);
+        }
+
+        // 5. Verify update / atomic rollback equivalence under long history: mid-report 409 rolls back base/branch/snapshots/lease, then same seq succeeds.
+        var failedSeq = setup.Seq + 1;
+        var failedCmd = harness.BuildAggregateReportCommand(
+            setup,
+            failedSeq,
+            includeRuntime: true,
+            includeBranchRuntime: true,
+            runtimeTokenOverride: 999_999,
+            corruptBranchIndex: branchCount > 1 ? 1 : null,
+            corruptBaseWorkspace: branchCount == 1);
+        using (var failedResp = await harness.SendRawReportCommandAsync(setup, failedCmd))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, failedResp.StatusCode);
+        }
+
+        await using (var read = await harness.Fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
+        {
+            var lease = await read.QueryNoTracking<ReceiverLease>().SingleAsync(item => item.ConnectorId == setup.World.Developer.Connector.ConnectorId);
+            Assert.Equal(setup.Seq, lease.MaxSeq);
+            var routeSnapshots = await read.QueryNoTracking<ReceiverRuntimeSnapshot>()
+                .Where(item => item.ProjectId == setup.ProjectId && item.MembershipId == setup.MembershipId)
+                .ToListAsync();
+            Assert.Equal(historicalRows.Count + branchCount, routeSnapshots.Count);
+            Assert.DoesNotContain(routeSnapshots, item => item.RuntimeJson.Contains("999999", StringComparison.Ordinal));
+        }
+
+        var recoveredCmd = harness.BuildAggregateReportCommand(setup, failedSeq, includeRuntime: true, includeBranchRuntime: true, runtimeTokenOverride: 888_888);
+        using (var recoveredResp = await harness.SendRawReportCommandAsync(setup, recoveredCmd))
+        {
+            Assert.Equal(HttpStatusCode.OK, recoveredResp.StatusCode);
+        }
+        setup.Seq = failedSeq;
+
+        await using (var read = await harness.Fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
+        {
+            var routeSnapshots = await read.QueryNoTracking<ReceiverRuntimeSnapshot>()
+                .Where(item => item.ProjectId == setup.ProjectId && item.MembershipId == setup.MembershipId)
+                .ToListAsync();
+            var updatedCount = routeSnapshots.Count(item => item.RuntimeJson.Contains("888888", StringComparison.Ordinal));
+            Assert.Equal(branchCount, updatedCount);
+        }
+
+        output.WriteLine(
+            $"=== UX-04.05 LONG-HISTORY RUNTIME SNAPSHOT SCOPE (branches={branchCount}, historicalRows={historicalRows.Count}, historicalBytes={historicalBytes}) ===\n" +
+            $"baseline(0hist): sqlSel={baselineSample.SqlSelect} inLockTotal={baselineSample.SqlInWriteLock} inLockSel={baselineSample.SqlSelectInWriteLock} " +
+            $"snapSel={baselineSample.SnapshotSelectCount} materializedRows={baselineSample.SnapshotMaterializedRows} materializedBytes={baselineSample.SnapshotMaterializedBytes}\n" +
+            $"withHistory({historicalRows.Count}hist): sqlSel={withHistorySample.SqlSelect} inLockTotal={withHistorySample.SqlInWriteLock} inLockSel={withHistorySample.SqlSelectInWriteLock} " +
+            $"snapSel={withHistorySample.SnapshotSelectCount} materializedRows={withHistorySample.SnapshotMaterializedRows} materializedBytes={withHistorySample.SnapshotMaterializedBytes}" +
+            (baseOnlySample is null ? string.Empty :
+                $"\nbaseOnlyRuntime({historicalRows.Count}hist): sqlSel={baseOnlySample.SqlSelect} inLockSel={baseOnlySample.SqlSelectInWriteLock} snapSel={baseOnlySample.SnapshotSelectCount} materializedRows={baseOnlySample.SnapshotMaterializedRows} materializedBytes={baseOnlySample.SnapshotMaterializedBytes}"));
+    }
+
     private static async Task<string?> ReadNextSseEventNameAsync(StreamReader reader, CancellationToken ct)
     {
         string? currentEvent = null;
@@ -484,7 +599,11 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
         int SqlInWriteLock,
         double SqlDurationMs,
         long RequestBytes,
-        long ResponseBytes);
+        long ResponseBytes,
+        int SqlSelectInWriteLock = 0,
+        int SnapshotSelectCount = 0,
+        int SnapshotMaterializedRows = 0,
+        long SnapshotMaterializedBytes = 0);
 
     private sealed record DatabaseFootprint(
         long DbBytes,
@@ -530,6 +649,10 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
         private long commitUs;
 
         private int sqlSelect;
+        private int sqlSelectInWriteLock;
+        private int snapshotSelectCount;
+        private int snapshotMaterializedRows;
+        private long snapshotMaterializedBytes;
         private int sqlInsert;
         private int sqlUpdate;
         private int sqlInWriteLock;
@@ -569,10 +692,15 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
         public void RecordSql(string commandText, double durationMs)
         {
             var span = commandText.AsSpan().TrimStart();
+            var inWrite = Volatile.Read(ref insideWriteSession) > 0;
             if (span.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase) ||
                 span.StartsWith("WITH", StringComparison.OrdinalIgnoreCase))
             {
                 Interlocked.Increment(ref sqlSelect);
+                if (inWrite)
+                    Interlocked.Increment(ref sqlSelectInWriteLock);
+                if (commandText.Contains("receiver_runtime_snapshots", StringComparison.OrdinalIgnoreCase))
+                    Interlocked.Increment(ref snapshotSelectCount);
             }
             else if (span.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase))
             {
@@ -583,10 +711,16 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
                 Interlocked.Increment(ref sqlUpdate);
             }
 
-            if (Volatile.Read(ref insideWriteSession) > 0)
+            if (inWrite)
                 Interlocked.Increment(ref sqlInWriteLock);
 
             Interlocked.Add(ref sqlDurationUs, (long)(durationMs * 1000.0));
+        }
+
+        public void RecordSnapshotMaterialized(long runtimeJsonBytes)
+        {
+            Interlocked.Increment(ref snapshotMaterializedRows);
+            Interlocked.Add(ref snapshotMaterializedBytes, runtimeJsonBytes);
         }
 
         public CallSample ToSample(double elapsedMs) => new(
@@ -608,7 +742,11 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
             SqlInWriteLock: Volatile.Read(ref sqlInWriteLock),
             SqlDurationMs: Volatile.Read(ref sqlDurationUs) / 1000.0,
             RequestBytes: Interlocked.Read(ref RequestBytes),
-            ResponseBytes: Interlocked.Read(ref ResponseBytes));
+            ResponseBytes: Interlocked.Read(ref ResponseBytes),
+            SqlSelectInWriteLock: Volatile.Read(ref sqlSelectInWriteLock),
+            SnapshotSelectCount: Volatile.Read(ref snapshotSelectCount),
+            SnapshotMaterializedRows: Volatile.Read(ref snapshotMaterializedRows),
+            SnapshotMaterializedBytes: Interlocked.Read(ref snapshotMaterializedBytes));
     }
 
     private sealed class WakeWindowRecorder
@@ -908,15 +1046,62 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
             return routes;
         }
 
-        public async Task SendAggregateReportAsync(BranchWorldSetup setup, bool includeRuntime)
+        public async Task<List<ReceiverRuntimeSnapshot>> SeedHistoricalRuntimeSnapshotsAsync(
+            BranchWorldSetup setup,
+            int generationsPerBranch,
+            int payloadPaddingBytes)
         {
-            var seq = ++setup.Seq;
-            var tick = includeRuntime ? ++setup.RuntimeTick : setup.RuntimeTick;
+            var seeded = new List<ReceiverRuntimeSnapshot>();
+            var connectorId = setup.World.Developer.Connector.ConnectorId;
+            var padding = new string('h', payloadPaddingBytes);
+            var branchList = new List<Guid>(1 + setup.BranchSessions.Count) { setup.BaseBranchId };
+            branchList.AddRange(setup.BranchSessions.Select(item => item.BranchId));
+
+            await using var write = await Fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None);
+            foreach (var branchId in branchList)
+            {
+                for (var g = 0; g < generationsPerBranch; g++)
+                {
+                    var observedAt = Fixture.Clock.UtcNow.AddMinutes(-(100 + g));
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        model = new { provider = "hist-provider", id = "hist-model", display_name = padding, basis = "effective", source = "hist" },
+                        observed_at = observedAt
+                    });
+                    var snapshot = ReceiverRuntimeSnapshot.Create(
+                        setup.ProjectId,
+                        setup.MembershipId,
+                        branchId,
+                        connectorId,
+                        generation: 100 + g,
+                        sessionKey: $"hist-{branchId:N}-{g:D3}"[..36],
+                        observedAt,
+                        json);
+                    write.Add(snapshot);
+                    seeded.Add(snapshot);
+                }
+            }
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+            return seeded;
+        }
+
+        public ReceiverReportCommand BuildAggregateReportCommand(
+            BranchWorldSetup setup,
+            long seq,
+            bool includeRuntime,
+            bool includeBranchRuntime = true,
+            long? runtimeTokenOverride = null,
+            int? corruptBranchIndex = null,
+            bool corruptBaseWorkspace = false)
+        {
+            var tick = includeRuntime ? Interlocked.Increment(ref setup.RuntimeTick) : setup.RuntimeTick;
             var observedAt = Fixture.Clock.UtcNow.AddMilliseconds(tick);
+            var tokenBase = runtimeTokenOverride ?? (1000 + tick);
 
             var elements = setup.BranchSessions.Count == 0
                 ? null
-                : setup.BranchSessions.Select(row => new ReceiverBranchSessionReport
+                : setup.BranchSessions.Select((row, index) => new ReceiverBranchSessionReport
                 {
                     BranchId = row.BranchId,
                     Generation = row.SessionGeneration,
@@ -928,7 +1113,7 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
                     Queue = new ReceiverQueueCounts { Queued = 0, InFlight = includeRuntime ? 1 : 0, WaitingUser = 0, Failed = 0, Unknown = 0 },
                     Workspace = new ReceiverWorkspaceReport
                     {
-                        Generation = row.SessionGeneration,
+                        Generation = corruptBranchIndex == index ? row.SessionGeneration + 99 : row.SessionGeneration,
                         RequestId = row.SessionRequestId,
                         State = "ready",
                         ActualPath = Fixture.DataDirectory,
@@ -937,10 +1122,10 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
                         BranchId = row.BranchId,
                         NativeHistory = BranchNativeHistories.New
                     },
-                    Runtime = includeRuntime ? BuildRuntime(observedAt, 1000 + tick, 500 + tick) : null
+                    Runtime = includeRuntime && includeBranchRuntime ? BuildRuntime(observedAt, tokenBase, 500 + tick) : null
                 }).ToArray();
 
-            var report = new ReceiverReportCommand
+            return new ReceiverReportCommand
             {
                 MembershipId = setup.MembershipId,
                 InstallationId = setup.InstallationId,
@@ -963,17 +1148,38 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
                 Queue = new ReceiverQueueCounts { Queued = 0, InFlight = includeRuntime ? 1 : 0, WaitingUser = 0, Failed = 0, Unknown = 0 },
                 Workspace = new ReceiverWorkspaceReport
                 {
-                    Generation = setup.Binding.Generation,
+                    Generation = corruptBaseWorkspace ? setup.Binding.Generation + 99 : setup.Binding.Generation,
                     RequestId = setup.Binding.RequestId,
                     State = "ready",
                     ActualPath = Fixture.DataDirectory,
                     HostName = Environment.MachineName,
                     PathKind = "windows"
                 },
-                Runtime = includeRuntime ? BuildRuntime(observedAt, 1000 + tick, 500 + tick) : null,
+                Runtime = includeRuntime ? BuildRuntime(observedAt, tokenBase, 500 + tick) : null,
                 BranchSessions = elements
             };
+        }
 
+        public async Task<HttpResponseMessage> SendRawReportCommandAsync(BranchWorldSetup setup, ReceiverReportCommand report)
+        {
+            var envelope = new CommandEnvelope
+            {
+                ContractVersion = ContractInfo.Version,
+                Operation = CommandOperations.ReceiversReport,
+                Payload = JsonSerializer.SerializeToElement(report, HarnessJson.Options)
+            };
+            var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/projects/{setup.ProjectId}/commands")
+            {
+                Content = new StringContent(JsonSerializer.Serialize(envelope, HarnessJson.Options), Encoding.UTF8, "application/json")
+            };
+            request.Headers.Add("Idempotency-Key", ReceiverKeys.Report(setup.InstanceId, report.Seq));
+            return await setup.DeveloperTaggedClient.SendAsync(request);
+        }
+
+        public async Task SendAggregateReportAsync(BranchWorldSetup setup, bool includeRuntime, bool includeBranchRuntime = true)
+        {
+            var seq = ++setup.Seq;
+            var report = BuildAggregateReportCommand(setup, seq, includeRuntime, includeBranchRuntime);
             await PostCommandStatusCheckedAsync(setup.DeveloperTaggedClient, setup.ProjectId, CommandOperations.ReceiversReport, report,
                 ReceiverKeys.Report(setup.InstanceId, seq));
         }
@@ -1450,6 +1656,16 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
 
             public void OnNext(KeyValuePair<string, object?> value)
             {
+                if (value.Key == CoreEventId.StartedTracking.Name &&
+                    value.Value is EntityEntryEventData tracked &&
+                    tracked.EntityEntry.Entity is ReceiverRuntimeSnapshot snap &&
+                    tracked.EntityEntry.State == EntityState.Unchanged &&
+                    CurrentCall.Value is { } trackingCall)
+                {
+                    trackingCall.RecordSnapshotMaterialized(Encoding.UTF8.GetByteCount(snap.RuntimeJson));
+                    return;
+                }
+
                 if (value.Key != RelationalEventId.CommandExecuted.Name ||
                     value.Value is not CommandExecutedEventData executed)
                 {

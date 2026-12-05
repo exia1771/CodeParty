@@ -333,6 +333,55 @@ public sealed partial class BranchSessionTests
         Assert.Contains("9999", recoveredState.BaseRuntimeJson);
     }
 
+    [Fact]
+    public async Task Historical_same_generation_and_cross_session_snapshots_are_never_overwritten()
+    {
+        var route = await RouteAsync(branchSessions: true);
+        var branch0 = await CreateBranchAsync(route.ProjectId);
+        var branch1 = await CreateBranchAsync(route.ProjectId);
+        await SendAsync(route, "Fixed branch0 init", branch0);
+        await SendAsync(route, "Fixed branch1 init", branch1);
+
+        var rows = (await RowsAsync(route)).ToDictionary(item => item.BranchId);
+        var row0 = rows[branch0];
+        var row1 = rows[branch1];
+        var connectorId = route.World.Developer.Connector.ConnectorId;
+        var historicalObservedAt = fixture.Clock.UtcNow.AddHours(-1);
+
+        // Seed (a) same generation on branch0 with old session_key and (b) SQL cross-product (branch0, gen1, branch1.RequestId).
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            write.Add(ReceiverRuntimeSnapshot.Create(route.ProjectId, route.MembershipId, branch0, connectorId,
+                row0.SessionGeneration, "old-request-key", historicalObservedAt, "{\"hist\":\"same-gen\"}"));
+            write.Add(ReceiverRuntimeSnapshot.Create(route.ProjectId, route.MembershipId, branch0, connectorId,
+                row1.SessionGeneration, row1.SessionRequestId!.Value.ToString("N"), historicalObservedAt, "{\"hist\":\"cross-session\"}"));
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+
+        var tNow = fixture.Clock.UtcNow;
+        using (var resp = await SendExplicitReportAsync(
+            route,
+            ++route.Seq,
+            includeBranchSessions: true,
+            runtime: TestRuntime(tNow, 500),
+            elements:
+            [
+                Element(row0, branch0) with { Runtime = TestRuntime(tNow, 501) },
+                Element(row1, branch1) with { Runtime = TestRuntime(tNow, 502) }
+            ]))
+        {
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        }
+
+        var snapshots = await RuntimeSnapshotsAsync(route.ProjectId, route.MembershipId);
+        Assert.Equal(5, snapshots.Count);
+        Assert.Contains("501", snapshots.Single(s => s.BranchId == branch0 && s.SessionKey == row0.SessionRequestId!.Value.ToString("N")).RuntimeJson);
+        Assert.Contains("502", snapshots.Single(s => s.BranchId == branch1 && s.SessionKey == row1.SessionRequestId!.Value.ToString("N")).RuntimeJson);
+        Assert.Equal("{\"hist\":\"same-gen\"}", snapshots.Single(s => s.BranchId == branch0 && s.SessionKey == "old-request-key").RuntimeJson);
+        Assert.Equal("{\"hist\":\"cross-session\"}", snapshots.Single(s => s.BranchId == branch0 && s.SessionKey == row1.SessionRequestId!.Value.ToString("N")).RuntimeJson);
+    }
+
     private ReceiverReportCommand BuildReportCommand(
         Route route,
         long seq,
