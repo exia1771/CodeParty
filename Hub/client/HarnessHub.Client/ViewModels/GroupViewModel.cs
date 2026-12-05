@@ -196,7 +196,7 @@ public sealed partial class GroupViewModel : ObservableObject
             {
                 Thread = existing;
                 message.IsThreadFolded = !message.IsThreadFolded;
-                if (!message.IsThreadFolded && existing.Error is not null) _ = open(message);
+                if (!message.IsThreadFolded && (existing.Error is not null || existing.NeedsRefresh)) _ = open(message);
             }
             else
             {

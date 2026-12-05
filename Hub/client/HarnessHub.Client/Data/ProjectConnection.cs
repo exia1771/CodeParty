@@ -1537,8 +1537,39 @@ public sealed partial class ProjectConnection : IDisposable
         {
             ready.TimelineRoot = group.ResolveTimelineLocation(rootId)?.Outer ?? root;
             group.Thread = ready;
-            if (ready.Error is null && ready.Replies.FirstOrDefault() is HistoryEdgeViewModel)
+            if (ready.Replies.FirstOrDefault() is HistoryEdgeViewModel existingEdge)
+            {
+                if (ready.Error is null && !ready.NeedsRefresh) return;
+                ready.IsLoading = true;
+                ready.Error = null;
+                var visibility = refreshVisibilityVersion;
+                try
+                {
+                    await CatchUpThreadCoreAsync(ready,
+                        () => !Lifetime.IsCancellationRequested && !inBackground && !suspended
+                            && version == activationVersion && visibility == refreshVisibilityVersion
+                            && group.ContainsInlineThread(ready)
+                            && ReferenceEquals(ready.Replies.FirstOrDefault(), existingEdge));
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception exception)
+                {
+                    if (!Lifetime.IsCancellationRequested && group.ContainsInlineThread(ready))
+                    {
+                        ready.Error = UiError.From(exception).Message;
+                        ready.NeedsRefresh = true;
+                        ScheduleRecovery();
+                    }
+                    throw;
+                }
+                finally
+                {
+                    ready.IsLoading = false;
+                    if (ready.Error is null && pendingThreadRefresh.Contains(ready))
+                        _ = DrainThreadRefreshesAsync();
+                }
                 return;
+            }
         }
 
         var thread = existing;
@@ -1562,14 +1593,21 @@ public sealed partial class ProjectConnection : IDisposable
             thread.OlderCursor = page.NextCursor;
             var edge = new HistoryEdgeViewModel(() => LoadOlderRepliesAsync(thread)) { HasMore = thread.OlderCursor is not null };
             var replies = Replies(page);
-            foreach (var reply in replies) ConfirmLocalMessage(thread.Replies.OfType<MessageItemViewModel>(), reply);
+            foreach (var reply in replies) ConfirmLocalMessage(thread.UnconfirmedReplies, reply);
             thread.Reset(edge, replies.Select(ToReply), beforeRead);
+            thread.NeedsRefresh = false;
             var tally = Tally(rootId);
             tally.Seen.UnionWith(thread.Replies.OfType<MessageItemViewModel>().Select(reply => reply.MessageId).OfType<Guid>());
             if (thread.OlderCursor is null)
             {
                 // Read in full: the count is exact from here on.
                 tally.Total = tally.Seen.Count;
+                tally.Fresh = 0;
+                tally.BaselineNeedsVerify = false;
+            }
+            else if (page.Items.FirstOrDefault(m => m.MessageId == rootId) is { } rootMessage)
+            {
+                tally.Total = rootMessage.ReplyCount;
                 tally.Fresh = 0;
                 tally.BaselineNeedsVerify = false;
             }
@@ -1656,7 +1694,7 @@ public sealed partial class ProjectConnection : IDisposable
         return DrainThreadRefreshesAsync();
     }
 
-    /// <summary>Re-read the latest page for each changed thread, one read at a time.</summary>
+    /// <summary>Re-read missed reply pages for each changed unfolded thread, one thread at a time.</summary>
     private async Task DrainThreadRefreshesAsync()
     {
         if (inBackground || suspended || Lifetime.IsCancellationRequested) return;
@@ -1670,9 +1708,15 @@ public sealed partial class ProjectConnection : IDisposable
             {
                 pendingThreadRefresh.Remove(thread);
                 if (!group.ContainsInlineThread(thread)) continue;
+                if (thread.Root.IsThreadFolded)
+                {
+                    // Folded threads still accumulate accurate counts; defer fetching reply bodies until unfolded.
+                    thread.NeedsRefresh = true;
+                    continue;
+                }
                 if (thread.Replies.FirstOrDefault() is not HistoryEdgeViewModel refreshEdge)
                 {
-                    if (!thread.Root.IsThreadFolded) await OpenThreadAsync(thread.Root);
+                    await OpenThreadAsync(thread.Root);
                     continue;
                 }
 
@@ -1683,19 +1727,7 @@ public sealed partial class ProjectConnection : IDisposable
                     ReferenceEquals(thread.Replies.FirstOrDefault(), refreshEdge);
                 try
                 {
-                    var page = await ReadShownMessagesAsync(null, thread.RootId, Lifetime);
-                    if (!IsCurrentThread()) continue;
-
-                    foreach (var reply in Replies(page).Where(reply => !thread.IsShown(reply.MessageId)))
-                    {
-                        CountReply(thread.RootId, reply.MessageId, mine: reply.AuthorAgentId is null);
-                        if (ConfirmLocalMessage(thread.Replies.OfType<MessageItemViewModel>(), reply)) continue;
-
-                        var item = ToReply(reply);
-                        item.IsNew = true;
-                        thread.Append(item);
-                    }
-                    thread.Error = null;
+                    await CatchUpThreadCoreAsync(thread, IsCurrentThread);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception exception)
@@ -1703,6 +1735,7 @@ public sealed partial class ProjectConnection : IDisposable
                     if (IsCurrentThread())
                     {
                         thread.Error = UiError.From(exception).Message;
+                        thread.NeedsRefresh = true;
                         ScheduleRecovery();
                     }
                 }
@@ -1712,6 +1745,94 @@ public sealed partial class ProjectConnection : IDisposable
         {
             threadRefreshRunning = false;
         }
+    }
+
+    private async Task CatchUpThreadCoreAsync(
+        ThreadViewModel thread,
+        Func<bool> isCurrentThread)
+    {
+        var collected = new List<MessageView>();
+        PageResult<MessageView>? latestPage = null;
+        string? cursor = null;
+        var anyShown = thread.HasStoredReplies;
+        var stitched = false;
+
+        for (var pageIndex = 0; pageIndex < MaxGapPages; pageIndex++)
+        {
+            var before = cursor;
+            var page = await ReadShownMessagesAsync(before, thread.RootId, Lifetime);
+            if (!isCurrentThread()) return;
+
+            latestPage ??= page;
+            var pageReplies = Replies(page);
+            collected.InsertRange(0, pageReplies);
+            cursor = page.NextCursor;
+
+            if (!anyShown || cursor is null || pageReplies.Any(reply => thread.IsShown(reply.MessageId)))
+            {
+                stitched = true;
+                break;
+            }
+        }
+
+        if (stitched)
+        {
+            if (cursor is null && !anyShown && latestPage is not null)
+                thread.OlderCursor = latestPage.NextCursor;
+
+            foreach (var reply in collected.OrderBy(message => message.CreatedAt))
+            {
+                if (thread.IsShown(reply.MessageId)) continue;
+                CountReply(thread.RootId, reply.MessageId, mine: reply.AuthorAgentId is null);
+                if (ConfirmLocalMessage(thread.UnconfirmedReplies, reply)) continue;
+
+                var item = ToReply(reply);
+                item.IsNew = true;
+                thread.Append(item);
+            }
+
+            if (latestPage?.Items.FirstOrDefault(message => message.MessageId == thread.RootId) is { } rootMsg
+                && thread.OlderCursor is null)
+            {
+                var tally = Tally(thread.RootId);
+                tally.Seen.UnionWith(thread.Replies.OfType<MessageItemViewModel>().Select(r => r.MessageId).OfType<Guid>());
+                tally.Total = Math.Max(rootMsg.ReplyCount, tally.Seen.Count);
+                tally.Fresh = 0;
+                tally.BaselineNeedsVerify = false;
+                ShowTally(thread.RootId);
+            }
+            thread.NeedsRefresh = false;
+            thread.Error = null;
+            return;
+        }
+
+        // Too many reply pages arrived while disconnected/folded: replace with the latest consistent page cleanly.
+        var latest = latestPage ?? await ReadShownMessagesAsync(null, thread.RootId, Lifetime);
+        if (!isCurrentThread()) return;
+
+        thread.OlderCursor = latest.NextCursor;
+        var edge = new HistoryEdgeViewModel(() => LoadOlderRepliesAsync(thread)) { HasMore = thread.OlderCursor is not null };
+        var latestReplies = Replies(latest);
+        foreach (var reply in latestReplies) ConfirmLocalMessage(thread.UnconfirmedReplies, reply);
+        thread.Reset(edge, latestReplies.Select(ToReply), beforeRead: null);
+        var resetTally = Tally(thread.RootId);
+        resetTally.Seen.Clear();
+        resetTally.Seen.UnionWith(thread.Replies.OfType<MessageItemViewModel>().Select(reply => reply.MessageId).OfType<Guid>());
+        if (thread.OlderCursor is null)
+        {
+            resetTally.Total = resetTally.Seen.Count;
+            resetTally.Fresh = 0;
+            resetTally.BaselineNeedsVerify = false;
+        }
+        else if (latest.Items.FirstOrDefault(message => message.MessageId == thread.RootId) is { } resetRoot)
+        {
+            resetTally.Total = resetRoot.ReplyCount;
+            resetTally.Fresh = 0;
+            resetTally.BaselineNeedsVerify = false;
+        }
+        ShowTally(thread.RootId);
+        thread.NeedsRefresh = false;
+        thread.Error = null;
     }
 
     /// <summary>A thread page holds the root too; keep only the replies, oldest first.</summary>
@@ -1880,12 +2001,22 @@ public sealed partial class ProjectConnection : IDisposable
         if (IsCurrent(batch))
         {
             ApplyRuntime(snapshot, snapshotReadOrder);
+            replyTallies.Clear();
             if (!await BuildTimelineAsync(snapshot.Tasks, latest, expectedVersion: batch.Version)) return;
+            var latestCursor = latest.EventCursor ?? snapshot.EventCursor;
+            eventCursor = Math.Max(eventCursor, latestCursor);
+            unreadReplayThrough = Math.Max(unreadReplayThrough, latestCursor);
             // The explicit gap fallback replaced the reading window with a consistent latest page.
-            foreach (var seq in unappliedMessages.Keys.Where(seq => seq <= snapshot.EventCursor).ToList())
+            foreach (var seq in unappliedMessages.Keys.Where(seq => seq <= latestCursor).ToList())
             {
                 unappliedMessages.Remove(seq);
             }
+            foreach (var open in group.InlineThreads)
+            {
+                open.NeedsRefresh = true;
+                if (!open.Root.IsThreadFolded) pendingThreadRefresh.Add(open);
+            }
+            if (pendingThreadRefresh.Count > 0) _ = DrainThreadRefreshesAsync();
         }
     }
 
