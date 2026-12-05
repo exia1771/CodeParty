@@ -4,6 +4,7 @@ import { api, post } from '../api.ts';
 import { logout, switchToDiscovery } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
 import { Button, copyText, Field, IconButton, Notice, Section, Segmented } from '../components/ui.tsx';
+import { RestartNotice } from '../components/AppliedState.tsx';
 import { draftFor, markDirty } from '../drafts.ts';
 import { resolvedLang, t } from '../i18n.ts';
 import {
@@ -170,12 +171,15 @@ function Proxy({ target }: { target: Target }) {
   const [url, setUrl] = useState('');
   // Only the extra entries: service.sh adds loopback and the Hub host itself.
   const [noProxy, setNoProxy] = useState('');
+  const [error, setError] = useState<string | null>(null);
   const suggest = state.value?.terminalProxy;
   const setProxyLabel = t(`${target.target} 设置代理`, `Set proxy for ${target.target}`);
   const save = async () => {
     if (!url.trim()) return notify(false, t('设置代理', 'Set Proxy'), t('没有填写代理地址。', 'Enter a proxy URL.'));
+    setError(null);
     const result = await run(setProxyLabel, '/api/proxy', { target: target.target, url: url.trim(), noProxy: noProxy.trim() });
     if (result?.ok) setUrl('');
+    else if (result) setError(result.output || t('保存代理失败。', 'Saving the proxy failed.'));
   };
   return (
     <Section title={t('代理', 'Proxy')} icon="globe"
@@ -203,6 +207,7 @@ function Proxy({ target }: { target: Target }) {
             onInput={event => setNoProxy((event.currentTarget as HTMLInputElement).value)} onKeyDown={event => { if (event.key === 'Enter') save(); }} />
         </Field>
       </div>
+      {error && <Notice tone="error" title={t('保存代理失败', 'Proxy save failed')}>{error}</Notice>}
       <div class="row-actions"><Button variant="primary" onClick={save} busy={busy.value === setProxyLabel}>{t('保存代理', 'Save Proxy')}</Button></div>
     </Section>
   );
@@ -232,11 +237,14 @@ function SecretRow({ target, name, saved }: { target: Target; name: string; save
 
 function Token({ target }: { target: Target }) {
   const [token, setToken] = useState('');
+  const [error, setError] = useState<string | null>(null);
   const credentialSaved = state.value?.credentialSaved;
   const save = async () => {
     if (!token.trim()) return notify(false, t('使用接入 Token', 'Use Access Token'), t('没有填写 Token。', 'Enter a token.'));
+    setError(null);
     const result = await run(t(`${target.target} 使用接入 Token`, `Set access token for ${target.target}`), '/api/token', { target: target.target, token: token.trim() });
     if (result?.ok) setToken('');
+    else if (result) setError(result.output || t('保存接入 Token 失败。', 'Saving the access token failed.'));
   };
   return (
     <Section title={t('接入方式', 'Connection Auth')} icon="link"
@@ -249,8 +257,9 @@ function Token({ target }: { target: Target }) {
           <input class="input" type="password" autocomplete="off" spellcheck={false} value={token}
             onInput={event => setToken((event.currentTarget as HTMLInputElement).value)} onKeyDown={event => { if (event.key === 'Enter') save(); }} />
         </Field>
-        <Button variant={token.trim() ? 'primary' : 'soft'} disabled={!token.trim()} onClick={save}>{t('保存', 'Save')}</Button>
+        <Button variant={token.trim() ? 'primary' : 'soft'} disabled={!token.trim()} busy={busy.value === t(`${target.target} 使用接入 Token`, `Set access token for ${target.target}`)} onClick={save}>{t('保存', 'Save')}</Button>
       </div>
+      {error && <Notice tone="error" title={t('保存接入 Token 失败', 'Access token save failed')}>{error}</Notice>}
     </Section>
   );
 }
@@ -287,34 +296,6 @@ const toCustomEnvRows = (entries: CustomEnvEntry[]): CustomEnvRow[] => entries.m
   savedName: entry.name,
   savedHasValue: entry.hasValue,
 }));
-
-const restartReasonText = (reason: string | null | undefined) => {
-  switch (reason) {
-    case 'env': return t('环境变量已保存。', 'Environment variables were saved.');
-    case 'secret': case 'login': return t('凭据或登录状态已更新。', 'Credentials or sign-in state changed.');
-    case 'logout': return t('已退出登录。', 'Sign-out was saved.');
-    case 'proxy': return t('代理设置已保存。', 'Proxy settings were saved.');
-    case 'token': case 'credential': return t('接入凭据已保存。', 'Connection credentials were saved.');
-    case 'follow': return t('跟随本机配置已更新。', 'Local follow settings changed.');
-    default: return t('配置已保存。', 'Configuration was saved.');
-  }
-};
-
-/** One banner for every saved-but-not-yet-live change; a manual restart clears it. */
-function RestartNotice({ target }: { target: Target }) {
-  if (!target.restartRequired) return null;
-  const label = t(`重启 ${target.target}`, `Restart ${target.target}`);
-  return (
-    <Notice tone="warn" title={t('有配置等待重启后生效', 'Saved changes are waiting for a restart')}>
-      <div class="restart-notice">
-        <span>{restartReasonText(target.restartReason)}{t('当前接收端仍在用旧配置；确认后手动重启。', 'The running receiver still uses the previous configuration. Restart it when ready.')}</span>
-        <Button size="sm" variant="primary" icon="restart" busy={busy.value === label} onClick={() => run(label, '/api/action', { target: target.target, action: 'restart' })}>
-          {t('立即重启', 'Restart Now')}
-        </Button>
-      </div>
-    </Notice>
-  );
-}
 
 function EnvRows({ rows, disabled, validation, declaredSecrets, onPatch, onRemove }: {
   rows: CustomEnvRow[];
@@ -418,6 +399,7 @@ function GlobalEnv({ target }: { target: Target }) {
   const [dirty, setDirty] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const latestVersion = saved.version ?? null;
   const declaredSecrets = [...new Set((state.value?.integrations ?? []).flatMap(item => [
     ...item.secrets,
@@ -450,6 +432,7 @@ function GlobalEnv({ target }: { target: Target }) {
   const patchRow = (key: string, patch: Partial<CustomEnvRow>) => update(rows.map(row => row.key === key ? { ...row, ...patch } : row));
   const removeRow = (key: string) => update(rows.filter(row => row.key !== key));
   const reload = () => {
+    setSaveError(null);
     const current = state.value?.globalEnv;
     setRows(toCustomEnvRows(current?.entries ?? []));
     setBaseline(current?.version ?? null);
@@ -458,6 +441,7 @@ function GlobalEnv({ target }: { target: Target }) {
   };
   const save = async () => {
     if (!dirty || !baseline || !validation.ok || saving || busy.value) return;
+    setSaveError(null);
     setSaving(true);
     const result = await run(saveLabel, '/api/custom-env', {
       scope: 'global',
@@ -466,7 +450,7 @@ function GlobalEnv({ target }: { target: Target }) {
       entries: validation.entries,
     });
     setSaving(false);
-    if (!result?.ok) return;
+    if (!result?.ok) { setSaveError(result?.output || t('保存全局环境变量失败。', 'Saving global environment failed.')); return; }
     const current = state.value?.globalEnv;
     if (current) {
       setRows(toCustomEnvRows(current.entries ?? []));
@@ -510,6 +494,7 @@ function GlobalEnv({ target }: { target: Target }) {
         </Notice>
       )}
       {validation.formError && <Notice tone="warn" title={validation.formError} />}
+      {saveError && <Notice tone="error" title={t('保存环境变量失败，修改还在', 'Environment save failed; changes remain')}>{saveError}</Notice>}
       {rows.length === 0 ? (
         <p class="field-hint">{t('未设置全局环境变量。', 'No global environment variables configured.')}</p>
       ) : (
@@ -535,6 +520,7 @@ function CustomEnv({ integration, target }: { integration: Integration; target: 
   const lang = resolvedLang.value;
   const draftSignal = draftFor(target, 'custom-env', customEnvKind, savedCustomEnv);
   const draft = draftSignal.value;
+  const [saveError, setSaveError] = useState<string | null>(null);
   const declaredSecrets = [
     ...integration.secrets,
     ...(target.extensionSecrets ?? []),
@@ -575,6 +561,7 @@ function CustomEnv({ integration, target }: { integration: Integration; target: 
   };
 
   const reload = () => {
+    setSaveError(null);
     draftSignal.value = reloadDraft(customEnvKind, draftSignal.value);
     markDirty();
   };
@@ -583,6 +570,7 @@ function CustomEnv({ integration, target }: { integration: Integration; target: 
     const current = draftSignal.value;
     const checked = validateCustomEnvForm(current.form, declaredSecrets, lang);
     if (!current.dirty || !canSave(current) || current.baseline === null || !checked.ok || busy.value) return;
+    setSaveError(null);
     draftSignal.value = beginSave(current);
     const result = await run(saveLabel, '/api/custom-env', {
       target: target.target,
@@ -590,6 +578,7 @@ function CustomEnv({ integration, target }: { integration: Integration; target: 
       entries: checked.entries,
     });
     draftSignal.value = endSave(customEnvKind, draftSignal.value, Boolean(result?.ok));
+    if (!result?.ok) setSaveError(result?.output || t('保存环境变量失败。', 'Saving environment variables failed.'));
     markDirty();
   };
 
@@ -619,6 +608,7 @@ function CustomEnv({ integration, target }: { integration: Integration; target: 
         </Notice>
       )}
       {validation.formError && <Notice tone="warn" title={validation.formError} />}
+      {saveError && <Notice tone="error" title={t('保存环境变量失败，修改还在', 'Environment save failed; changes remain')}>{saveError}</Notice>}
 
       {draft.form.length === 0 ? (
         <p class="field-hint">{t('未设置自定义环境变量。', 'No custom environment variables configured.')}</p>

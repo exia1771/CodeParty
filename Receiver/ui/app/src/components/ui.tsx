@@ -180,8 +180,9 @@ export function JsonEditor({ value, onChange, error, label, rows = 18 }: { value
  * Bottom bar for an editor: what changed, what blocks saving, and the save itself (Ctrl+S).
  * Rendered only while there is something to say.
  */
-export function SaveBar({ dirty, conflict, saving, problems, onSave, onDiscard, onReload, note, saveLabel }: {
+export function SaveBar({ dirty, conflict, saving, problems, error, onSave, onDiscard, onReload, note, saveLabel }: {
   dirty: boolean; conflict: boolean; saving: boolean; problems: { where: string; message: string }[];
+  error?: string | null;
   onSave: () => void; onDiscard: () => void; onReload: () => void; note?: ComponentChildren; saveLabel?: string;
 }) {
   const [showProblems, setShowProblems] = useState(false);
@@ -199,26 +200,27 @@ export function SaveBar({ dirty, conflict, saving, problems, onSave, onDiscard, 
   if (!dirty && !conflict) return null;
   const resolvedSaveLabel = saveLabel ?? t('保存', 'Save');
   return (
-    <div class={`savebar ${conflict ? 'is-conflict' : ''}`} role="region" aria-label={t('未保存的修改', 'Unsaved changes')}>
+    <div class={`savebar ${conflict ? 'is-conflict' : ''} ${error && !conflict ? 'is-error' : ''}`} role="region" aria-label={t('未保存的修改', 'Unsaved changes')}>
+      {error && !conflict && <div class="savebar-error" role="alert"><Icon name="alert" size={15} /><span><strong>{t('保存失败，修改还在：', 'Save failed; changes retained: ')}</strong>{error}</span></div>}
       {showProblems && problems.length > 0 && (
         <ul class="savebar-problems">
           {problems.map(problem => <li><strong>{problem.where}</strong>{problem.message}</li>)}
         </ul>
       )}
       <div class="savebar-main">
-        <div class="savebar-text">
+        {!(error && !conflict) && <div class="savebar-text">
           {conflict
             ? <><Icon name="alert" /><span><strong>{t('已保存的配置在别处更新了。', 'Saved configuration changed elsewhere.')}</strong>{t('你的草稿还在；重新载入后再改。', 'Your draft is preserved; reload before editing again.')}</span></>
             : problems.length
               ? <button type="button" class="linkish" onClick={() => setShowProblems(!showProblems)}><Icon name="alert" />{t(`${problems.length} 处需要修正`, `${problems.length} issue(s) to fix`)}</button>
               : <><span class="savebar-dot" />{t('有未保存的修改', 'Unsaved changes')}{note && <span class="savebar-note">{note}</span>}</>}
-        </div>
+        </div>}
         <div class="savebar-actions">
           {conflict
             ? <Button icon="restart" onClick={onReload} variant="primary">{t('重新载入已保存配置', 'Reload saved configuration')}</Button>
             : <>
                 <Button variant="ghost" onClick={onDiscard}>{t('放弃修改', 'Discard')}</Button>
-                <Button variant="primary" icon="check" busy={saving} disabled={problems.length > 0} onClick={onSave} kbd="Ctrl S">{resolvedSaveLabel}</Button>
+                <Button variant="primary" icon="check" busy={saving} disabled={problems.length > 0} onClick={onSave} kbd="Ctrl S">{error ? t('重试保存', 'Retry Save') : resolvedSaveLabel}</Button>
               </>}
         </div>
       </div>

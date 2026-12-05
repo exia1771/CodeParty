@@ -97,6 +97,7 @@ function buildState(lang) {
             settings: settings('dsh', { models: [{ model_id: '["deepseek","deepseek-v4"]', reasoning_efforts: ['', 'high'] }], prices: [] }),
             extensions: { version: V('e'), exclusive: false, definitions: [] },
             status: { tone: 'warn', text: pick(lang, 'Harness 连不上自己的服务（模型接口），正在重试：检查“凭据与代理”里的代理端口是否正确', 'Harness cannot reach its model service, retrying: check the proxy port in Credentials & Proxy') }, lastEventAt: ago(1),
+            restartRequired: true, restartReason: 'proxy',
           }),
           target(lang, {
             target: 'dsh-acp@work', service: 'harnesshub-dsh-connector-work', instance: 'work', secrets: { DEEPSEEK_API_KEY: false },

@@ -136,6 +136,24 @@ test('adding a receiver starts on the pairing Token path, not discovery', async 
   assert.match(source, /discovery.*发现好友.*Friend Discovery/);
 });
 
+test('editor tabs share inline save failures, pending-restart state and program failure entry', async () => {
+  const ui = await read('components/ui.tsx');
+  const applied = await read('components/AppliedState.tsx');
+  const models = await read('tabs/Models.tsx');
+  const extensions = await read('tabs/Extensions.tsx');
+  const access = await read('tabs/Access.tsx');
+  assert.match(ui, /error\?: string \| null/);
+  assert.match(ui, /savebar-error/);
+  assert.match(ui, /重试保存/);
+  assert.match(applied, /当前接收端仍在用旧配置/);
+  for (const source of [models, extensions]) {
+    assert.match(source, /<RestartNotice target={target} \/>/);
+    assert.match(source, /error={saveError}/);
+  }
+  assert.match(access, /<RestartNotice target={target} \/>/);
+  assert.match(access, /saveError/);
+});
+
 test('a receiver without a native extension catalog still exposes shared MCP and uses the registered display name', async () => {
   const header = await read('components/Header.tsx');
   const dialogs = await read('dialogs/AddReceiver.tsx');
