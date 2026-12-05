@@ -8,17 +8,26 @@ namespace HarnessHub.Application.Services;
 
 internal static class BranchPermissionPolicies
 {
-    public static string? SelectedMode(IDataSession session, Guid branchId, Guid membershipId)
+    private static IQueryable<T> Set<T>(IDataSession session, bool noTracking) where T : class =>
+        noTracking ? session.QueryNoTracking<T>() : session.Query<T>();
+
+    public static string? SelectedMode(IDataSession session, Guid branchId, Guid membershipId) =>
+        SelectedMode(session, branchId, membershipId, noTracking: false);
+
+    private static string? SelectedMode(IDataSession session, Guid branchId, Guid membershipId, bool noTracking)
     {
-        var memberOverride = session.Query<BranchPermissionOverride>().SingleOrDefault(item => item.BranchId == branchId && item.MembershipId == membershipId);
-        return memberOverride?.PermissionMode ?? session.Query<ConversationBranch>().SingleOrDefault(item => item.BranchId == branchId)?.DefaultPermissionMode;
+        var memberOverride = Set<BranchPermissionOverride>(session, noTracking)
+            .SingleOrDefault(item => item.BranchId == branchId && item.MembershipId == membershipId);
+        return memberOverride?.PermissionMode ?? Set<ConversationBranch>(session, noTracking)
+            .SingleOrDefault(item => item.BranchId == branchId)?.DefaultPermissionMode;
     }
 
-    private static BranchPermissionOverride? Override(IDataSession session, Guid branchId, Guid membershipId) =>
-        session.Query<BranchPermissionOverride>().SingleOrDefault(item => item.BranchId == branchId && item.MembershipId == membershipId);
+    private static BranchPermissionOverride? Override(IDataSession session, Guid branchId, Guid membershipId, bool noTracking) =>
+        Set<BranchPermissionOverride>(session, noTracking)
+            .SingleOrDefault(item => item.BranchId == branchId && item.MembershipId == membershipId);
 
-    internal static ReceiverReport? Report(IDataSession session, ProjectMember member) =>
-        member.ParticipationConnectorId is not { } connector ? null : session.Query<ReceiverReport>()
+    internal static ReceiverReport? Report(IDataSession session, ProjectMember member, bool noTracking = false) =>
+        member.ParticipationConnectorId is not { } connector ? null : Set<ReceiverReport>(session, noTracking)
             .SingleOrDefault(item => item.ProjectId == member.ProjectId && item.MembershipId == member.MembershipId && item.ConnectorId == connector);
 
     internal static bool Supports(ReceiverReportCommand? report, string capability) =>
@@ -29,19 +38,19 @@ internal static class BranchPermissionPolicies
     {
         // Retain the existing explicitly selected per-member API behaviour. Common
         // selections clear those overrides and use capability-filtered inheritance.
-        if (Override(session, branchId, member.MembershipId) is { } memberOverride) return memberOverride.PermissionMode;
+        if (Override(session, branchId, member.MembershipId, noTracking: false) is { } memberOverride) return memberOverride.PermissionMode;
         return Supports(ReceiverTurnControls.Read(Report(session, member)), ReceiverCapabilityKeys.SessionPermissionModes)
             ? SelectedMode(session, branchId, member.MembershipId) : null;
     }
 
     public static bool PreserveSessionMode(IDataSession session, Guid branchId, ProjectMember member) =>
-        Override(session, branchId, member.MembershipId) is not null ||
+        Override(session, branchId, member.MembershipId, noTracking: false) is not null ||
         Supports(ReceiverTurnControls.Read(Report(session, member)), ReceiverCapabilityKeys.SessionPermissionModes);
 
-    private static bool CanApplyCommonMode(IDataSession session, IRouteSession route, ReceiverReport? currentReport)
+    private static bool CanApplyCommonMode(IDataSession session, IRouteSession route, ReceiverReport? currentReport, bool noTracking)
     {
-        var member = route as ProjectMember ?? session.Query<ProjectMember>().Single(item => item.MembershipId == route.MembershipId);
-        var report = currentReport ?? Report(session, member);
+        var member = route as ProjectMember ?? Set<ProjectMember>(session, noTracking).Single(item => item.MembershipId == route.MembershipId);
+        var report = currentReport ?? Report(session, member, noTracking);
         var state = ReceiverTurnControls.Read(report);
         var supportsSession = Supports(state, ReceiverCapabilityKeys.SessionPermissionModes);
         if (!BranchSessions.IsOpen(route)) return supportsSession;
@@ -56,17 +65,26 @@ internal static class BranchPermissionPolicies
             : state?.Session == ReceiverSessionStates.Ready;
     }
 
+    public static bool NeedsReconcile(IDataSession session, IRouteSession route, Guid branchId, bool retryFailed = false, ReceiverReport? currentReport = null) =>
+        ComputeReconcileMode(session, route, branchId, retryFailed, currentReport, noTracking: true) is not null;
+
     public static bool Reconcile(IDataSession session, IRouteSession route, Guid branchId, bool retryFailed = false, ReceiverReport? currentReport = null)
     {
-        if (Override(session, branchId, route.MembershipId) is null && !CanApplyCommonMode(session, route, currentReport)) return false;
-        var selected = SelectedMode(session, branchId, route.MembershipId);
+        if (ComputeReconcileMode(session, route, branchId, retryFailed, currentReport, noTracking: false) is not { } effective) return false;
+        route.RequestPermissionMode(effective);
+        return true;
+    }
+
+    private static string? ComputeReconcileMode(IDataSession session, IRouteSession route, Guid branchId, bool retryFailed, ReceiverReport? currentReport, bool noTracking)
+    {
+        if (Override(session, branchId, route.MembershipId, noTracking) is null && !CanApplyCommonMode(session, route, currentReport, noTracking)) return null;
+        var selected = SelectedMode(session, branchId, route.MembershipId, noTracking);
         var effective = selected ?? ReceiverPermissionModes.WorkspaceWrite;
         // Preserve the untouched implicit baseline. Clearing a full-access override,
         // however, must explicitly request the inherited workspace_write mode.
         var retry = retryFailed && WorkspaceBindings.Receipt(route)?.PermissionChange is { State: "failed" } failed && failed.Revision == route.PermissionRevision;
-        if (!retry && (route.PermissionMode == effective || selected is null && route.PermissionMode is null)) return false;
-        route.RequestPermissionMode(effective);
-        return true;
+        if (!retry && (route.PermissionMode == effective || selected is null && route.PermissionMode is null)) return null;
+        return effective;
     }
 
     public static void ReconcileBase(IDataSession session, ProjectMember member)

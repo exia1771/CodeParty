@@ -128,7 +128,7 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
         for (var i = 0; i < trials; i++)
             inboxStats.Add(await harness.MeasureCallAsync(() => harness.GetSuccessAsync(setup.DeveloperTaggedClient, inboxUrl)));
 
-        // 5. GET /api/v1/receiver-workspaces (note: opens BeginWriteAsync + SaveChanges + Commit!)
+        // 5. GET /api/v1/receiver-workspaces
         var wsUrl = $"/api/v1/receiver-workspaces?receiver_instance_id={setup.InstanceId:D}";
         for (var i = 0; i < warmup; i++)
             await harness.GetSuccessAsync(setup.DeveloperTaggedClient, wsUrl);
@@ -345,7 +345,7 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
         });
 
         var deadline = Stopwatch.GetTimestamp() + (long)(10.0 * Stopwatch.Frequency);
-        while (wakeCollector.CompletedWriteSessions < receiverCount && Stopwatch.GetTimestamp() < deadline)
+        while ((wakeCollector.CompletedGetReadSessions + wakeCollector.CompletedWriteSessions) < receiverCount && Stopwatch.GetTimestamp() < deadline)
             await Task.Delay(10, sseCts.Token);
 
         var fanoutWallMs = BenchHarness.ElapsedMs(adminStart, wakeCollector.LastSessionCompletedAt == 0 ? Stopwatch.GetTimestamp() : wakeCollector.LastSessionCompletedAt);
@@ -359,8 +359,8 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
         }
         try { await Task.WhenAll(readerTasks); } catch (OperationCanceledException) { }
 
-        Assert.True(wakeSnapshot.CompletedWriteSessions >= receiverCount,
-            $"Expected all {receiverCount} workspace SSE streams to run GetAsync(BeginWriteAsync), got {wakeSnapshot.CompletedWriteSessions}.");
+        Assert.True(wakeSnapshot.CompletedGetReadSessions + wakeSnapshot.CompletedWriteSessions >= receiverCount,
+            $"Expected all {receiverCount} workspace SSE streams to complete GetAsync, got read={wakeSnapshot.CompletedGetReadSessions}, write={wakeSnapshot.CompletedWriteSessions}.");
 
         var dbStats = await harness.ReadDatabaseFootprintAsync();
 
@@ -373,9 +373,11 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
         output.WriteLine(FormatLine("admin.branches.create (trigger)", [branchCreateSample]));
         output.WriteLine(
             $"WORKSPACE SSE BROADCAST STORM (1 unrelated branch create -> {receiverCount} SSE streams): " +
-            $"wakeWriteTx={wakeSnapshot.CompletedWriteSessions} fanoutWall={fanoutWallMs:F2}ms " +
-            $"acquire(p50={Pct(wakeSnapshot.AcquireMs, 0.5):F2}ms p95={Pct(wakeSnapshot.AcquireMs, 0.95):F2}ms max={wakeSnapshot.AcquireMs.Max():F2}ms) " +
-            $"hold(p50={Pct(wakeSnapshot.HoldMs, 0.5):F2}ms p95={Pct(wakeSnapshot.HoldMs, 0.95):F2}ms) " +
+            $"wakeReadTx={wakeSnapshot.CompletedGetReadSessions} (totalReads={wakeSnapshot.TotalReadSessions}) wakeWriteTx={wakeSnapshot.CompletedWriteSessions} fanoutWall={fanoutWallMs:F2}ms " +
+            $"rAcq(p50={Pct(wakeSnapshot.ReadAcquireMs, 0.5):F2}ms p95={Pct(wakeSnapshot.ReadAcquireMs, 0.95):F2}ms) " +
+            $"rHold(p50={Pct(wakeSnapshot.ReadHoldMs, 0.5):F2}ms p95={Pct(wakeSnapshot.ReadHoldMs, 0.95):F2}ms) " +
+            $"wAcq(p50={Pct(wakeSnapshot.WriteAcquireMs, 0.5):F2}ms p95={Pct(wakeSnapshot.WriteAcquireMs, 0.95):F2}ms) " +
+            $"wHold(p50={Pct(wakeSnapshot.WriteHoldMs, 0.5):F2}ms p95={Pct(wakeSnapshot.WriteHoldMs, 0.95):F2}ms) " +
             $"totalSql={wakeSnapshot.SqlCommands} (inLock={wakeSnapshot.SqlInWriteLock}) " +
             $"totalSave={wakeSnapshot.SaveChangesCount} totalCommit={wakeSnapshot.CommitCount} sseFramesEmitted={deliveredEvents}");
         var reqDiag = harness.Fixture.GetService<RequestDiagnostics>();
@@ -496,9 +498,13 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
         long TelemetryRows);
 
     private sealed record WakeSnapshot(
+        int CompletedGetReadSessions,
+        int TotalReadSessions,
         int CompletedWriteSessions,
-        List<double> AcquireMs,
-        List<double> HoldMs,
+        List<double> ReadAcquireMs,
+        List<double> ReadHoldMs,
+        List<double> WriteAcquireMs,
+        List<double> WriteHoldMs,
         int SqlCommands,
         int SqlInWriteLock,
         int SaveChangesCount,
@@ -607,10 +613,14 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
 
     private sealed class WakeWindowRecorder
     {
+        public int CompletedGetReadSessions;
+        public int TotalReadSessions;
         public int CompletedWriteSessions;
         public long LastSessionCompletedAt;
-        public readonly ConcurrentQueue<double> AcquireMs = new();
-        public readonly ConcurrentQueue<double> HoldMs = new();
+        public readonly ConcurrentQueue<double> ReadAcquireMs = new();
+        public readonly ConcurrentQueue<double> ReadHoldMs = new();
+        public readonly ConcurrentQueue<double> WriteAcquireMs = new();
+        public readonly ConcurrentQueue<double> WriteHoldMs = new();
         public int SqlCommands;
         public int SqlInWriteLock;
         public int SaveChangesCount;
@@ -677,11 +687,15 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
             var recorder = activeWake;
             activeWake = null;
             return recorder is null
-                ? new WakeSnapshot(0, [], [], 0, 0, 0, 0)
+                ? new WakeSnapshot(0, 0, 0, [], [], [], [], 0, 0, 0, 0)
                 : new WakeSnapshot(
+                    Volatile.Read(ref recorder.CompletedGetReadSessions),
+                    Volatile.Read(ref recorder.TotalReadSessions),
                     Volatile.Read(ref recorder.CompletedWriteSessions),
-                    recorder.AcquireMs.ToList(),
-                    recorder.HoldMs.ToList(),
+                    recorder.ReadAcquireMs.ToList(),
+                    recorder.ReadHoldMs.ToList(),
+                    recorder.WriteAcquireMs.ToList(),
+                    recorder.WriteHoldMs.ToList(),
                     Volatile.Read(ref recorder.SqlCommands),
                     Volatile.Read(ref recorder.SqlInWriteLock),
                     Volatile.Read(ref recorder.SaveChangesCount),
@@ -1339,10 +1353,19 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
         {
             private int saveCount;
             private int commitCount;
+            private int touchedReceiverLease;
             private int disposed;
 
-            public IQueryable<T> Query<T>() where T : class => inner.Query<T>();
-            public IQueryable<T> QueryNoTracking<T>() where T : class => inner.QueryNoTracking<T>();
+            public IQueryable<T> Query<T>() where T : class
+            {
+                if (typeof(T) == typeof(ReceiverLease)) Volatile.Write(ref touchedReceiverLease, 1);
+                return inner.Query<T>();
+            }
+            public IQueryable<T> QueryNoTracking<T>() where T : class
+            {
+                if (typeof(T) == typeof(ReceiverLease)) Volatile.Write(ref touchedReceiverLease, 1);
+                return inner.QueryNoTracking<T>();
+            }
             public void Add<T>(T entity) where T : class => inner.Add(entity);
             public void Remove<T>(T entity) where T : class => inner.Remove(entity);
 
@@ -1380,12 +1403,23 @@ public sealed class HubReportAndQueryScaleBaselineTests(ITestOutputHelper output
                         CurrentCall.Value?.RecordWriteHold(holdMs);
                         if (CurrentSseConn.Value is not null && harnessAccessor().activeWake is { } wake)
                         {
-                            wake.AcquireMs.Enqueue(acquireMs);
-                            wake.HoldMs.Enqueue(holdMs);
+                            wake.WriteAcquireMs.Enqueue(acquireMs);
+                            wake.WriteHoldMs.Enqueue(holdMs);
                             Interlocked.Add(ref wake.SaveChangesCount, saveCount);
                             Interlocked.Add(ref wake.CommitCount, commitCount);
                             Volatile.Write(ref wake.LastSessionCompletedAt, endedAt);
                             Interlocked.Increment(ref wake.CompletedWriteSessions);
+                        }
+                    }
+                    else if (CurrentSseConn.Value is not null && harnessAccessor().activeWake is { } wake)
+                    {
+                        Interlocked.Increment(ref wake.TotalReadSessions);
+                        if (Volatile.Read(ref touchedReceiverLease) == 1)
+                        {
+                            wake.ReadAcquireMs.Enqueue(acquireMs);
+                            wake.ReadHoldMs.Enqueue(holdMs);
+                            Volatile.Write(ref wake.LastSessionCompletedAt, endedAt);
+                            Interlocked.Increment(ref wake.CompletedGetReadSessions);
                         }
                     }
                     onDispose?.Invoke();
