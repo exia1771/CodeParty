@@ -109,8 +109,11 @@ public sealed partial class GroupViewModel : ObservableObject
         });
         sendCommand = new LocalCommand(() => Send(), () => CanSend && Composer.IsSendable && (!string.IsNullOrWhiteSpace(Draft) || Composer.HasReady || HasPendingQuotes));
         SendCommand = sendCommand;
+        ExplainBlockedSendCommand = new LocalCommand(() => Composer.ExplainBlockedSend(), () => Composer.HasItems);
         Composer.PropertyChanged += (_, changed) =>
         {
+            if (changed.PropertyName is nameof(Composer.SendBlockReason) or nameof(Composer.HasNotice))
+                OnPropertyChanged(nameof(SendToolTip));
             if (changed.PropertyName is nameof(Composer.HasReady) or nameof(Composer.IsSendable))
             {
                 sendCommand?.RaiseCanExecuteChanged();
@@ -746,6 +749,9 @@ public sealed partial class GroupViewModel : ObservableObject
 
     /// <summary>Placeholder in the composer; a direct chat names the friend.</summary>
     public string ComposerHint => IsDirect ? Loc.F("Shell.0038", Name) : Loc.T("Shell.0039");
+
+    /// <summary>Default send tooltip, or the concrete attachment reason while sending is blocked.</summary>
+    public string SendToolTip => Composer.SendBlockReason ?? Loc.T("Chat.0696");
 
     public string Topic
     {
@@ -1397,6 +1403,9 @@ public sealed partial class GroupViewModel : ObservableObject
                                     (HasUnread ? Loc.F("Shell.0048", UnreadCount) : string.Empty);
 
     public ICommand SendCommand { get; }
+
+    /// <summary>Shows the concrete attachment reason when Enter cannot send; does not alter the send policy.</summary>
+    public ICommand ExplainBlockedSendCommand { get; }
 
     public ICommand ReplyCommand { get; }
 

@@ -289,6 +289,17 @@ public partial class ChatView : UserControl
         return ConversationBranchesWindow.Open(branches, group.Name, Window.GetWindow(this));
     }
 
+    /// <summary>Delete / Backspace on a focused @extension chip removes it and returns to the composer.</summary>
+    private void OnExtensionChipKeyDown(object sender, KeyEventArgs eventArgs)
+    {
+        if (eventArgs.Key is not (Key.Delete or Key.Back)
+            || sender is not FrameworkElement { DataContext: ExtensionReferenceViewModel reference }
+            || DataContext is not IChatHost { SelectedGroup: { } group }) return;
+        group.RemoveExtensionReferenceCommand.Execute(reference);
+        FocusComposer();
+        eventArgs.Handled = true;
+    }
+
     /// <summary>Delete / Backspace on a focused @branch chip removes it and returns to the composer.</summary>
     private void OnBranchChipKeyDown(object sender, KeyEventArgs args)
     {
@@ -300,6 +311,7 @@ public partial class ChatView : UserControl
 
     private ViewModels.Branches.ConversationBranchesViewModel? observedBranches;
     private System.Collections.Specialized.INotifyCollectionChanged? observedAttachmentItems;
+    private ComposerAttachmentsViewModel? observedComposer;
 
     /// <summary>"切换到该分支" from a search hit asks the conversation's view to show the branch window.</summary>
     private void ObserveBranches(GroupViewModel? group)
@@ -412,6 +424,8 @@ public partial class ChatView : UserControl
             CloseActivityFlyout(restoreFocus: false);
             CloseModelPickerPopup(restoreFocus: false);
             ObserveAttachmentItems(null);
+            if (observedComposer is not null) observedComposer.Removed -= OnComposerAttachmentRemoved;
+            observedComposer = null;
             SetActivityLayout(null);
         };
         ActivityFlyoutContent.CloseRequested += () => CloseActivityFlyout(restoreFocus: true);
@@ -534,6 +548,9 @@ public partial class ChatView : UserControl
         RefreshWebDraftScope();
         UpdateBrowserPreviewButton();
         ObserveAttachmentItems(next?.Composer.Items);
+        if (observedComposer is not null) observedComposer.Removed -= OnComposerAttachmentRemoved;
+        observedComposer = next?.Composer;
+        if (observedComposer is not null) observedComposer.Removed += OnComposerAttachmentRemoved;
         if (FindAttachmentScroller() is { } scroller) scroller.ScrollToHorizontalOffset(0);
         ScheduleAttachmentStripUpdate();
         UpdateStickyRoot();
@@ -646,15 +663,49 @@ public partial class ChatView : UserControl
         ComposerAttachmentsRightButton.IsEnabled = maxOffset > 0.5 && offset < maxOffset - 0.5;
     }
 
-    private void OnComposerFocusRequested() => Dispatcher.BeginInvoke(DispatcherPriority.Input, () => Composer.Focus());
+    private void OnComposerAttachmentRemoved(int index)
+    {
+        if (Window.GetWindow(this) is not { IsActive: true }) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (!IsLoaded || !IsVisible || Window.GetWindow(this) is not { IsActive: true }) return;
+            var list = (ItemsControl)FindName("ComposerAttachments");
+            if (list is { Items.Count: > 0 } && list.ItemContainerGenerator.ContainerFromIndex(Math.Clamp(index, 0, list.Items.Count - 1)) is { } container
+                && FirstFocusable(container) is { } target)
+            {
+                target.Focus();
+                return;
+            }
+            Composer.Focus();
+        });
+    }
+
+    private static UIElement? FirstFocusable(DependencyObject root)
+    {
+        if (root is UIElement { Focusable: true, IsVisible: true } self) return self;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+            if (FirstFocusable(VisualTreeHelper.GetChild(root, index)) is { } found) return found;
+        return null;
+    }
+
+    private void OnComposerFocusRequested()
+    {
+        if (Window.GetWindow(this) is not { IsActive: true }) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (IsLoaded && IsVisible && Window.GetWindow(this) is { IsActive: true }) Composer.Focus();
+        });
+    }
 
     private void OnComposerQuoteInserted()
     {
         if (Composer is null) return;
         ComposerQuotesScroller?.ScrollToEnd();
+        if (Window.GetWindow(this) is not { IsActive: true }) return;
         Composer.Focus();
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
+            if (Window.GetWindow(this) is not { IsActive: true }) return;
             ComposerQuotesScroller?.ScrollToEnd();
             Composer.Focus();
         });

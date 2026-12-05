@@ -2,6 +2,8 @@
 
 **简体中文** ｜ [English](README.en.md) ｜ 返回 Hub 文档：[../../README.md](../../README.md)
 
+输入区体验：`ChatChrome.Checks -- --composer-experience-only` 验证 420 DIP 工具栏边界、每会话草稿隔离、扩展 chip 的 Delete/Backspace 移除、附件移除后的焦点归位、阻挡发送的 Enter 提示与双窗焦点隔离；截图导出 `composer-narrow-420.png`、`composer-extension-keyboard.png`、`composer-attachment-removal.png`、`composer-blocked-send.png`、`composer-two-window-*.png`。
+
 设置稳定性：`ChatChrome.Checks -- --flat-shell-only` 包含底部菜单移除/群编辑直接入口、提示字体、两种关闭偏好下6次关闭重开、120次连续打开、最小化恢复、12次快捷关闭方式和36次双向主题UIA选择；验证共享主题控件尺寸、各自单选同步、选中字对比度、全部设置无关闭项残留、主题缓存复用及资源数不增长。主题计时仅为合成调度耗时，不代表桌面帧率。
 
 卡片展开：`ChatScroll.Checks/CardExpansionChecks`使用实际ChatList/CardHeaderToggle，检查鼠标/焦点与UIA点击展开首3帧标题Y不变、历史收起保持位置、新消息不强制追底，以及主动回底后恢复正常跟随。

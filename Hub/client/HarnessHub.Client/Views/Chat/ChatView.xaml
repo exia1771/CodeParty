@@ -2188,18 +2188,22 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Grid Margin="0,4,8,2">
-                                                <Border CornerRadius="8" Padding="8,4,26,4" Background="{DynamicResource Brush.AccentSoft}"
-                                                        BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1"
+                                                <Button x:Name="ExtensionChip" Style="{StaticResource ComposerChipButton}"
+                                                        PreviewKeyDown="OnExtensionChipKeyDown"
                                                         ToolTip="{Binding ShortTag}" AutomationProperties.Name="{Binding AccessibleName}">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <TextBlock Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" FontSize="12"
-                                                                   Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
-                                                        <TextBlock Text="{Binding DisplayName, StringFormat=@{0}}" FontSize="12.5" Margin="5,0,0,0" MaxWidth="220" TextTrimming="CharacterEllipsis"
-                                                                   Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                </Border>
+                                                    <Border CornerRadius="8" Padding="8,4,26,4" Background="{DynamicResource Brush.AccentSoft}"
+                                                            BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" FontSize="12"
+                                                                       Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                                            <TextBlock Text="{Binding DisplayName, StringFormat=@{0}}" FontSize="12.5" Margin="5,0,0,0" MaxWidth="220" TextTrimming="CharacterEllipsis"
+                                                                       Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                </Button>
                                                 <Button Style="{StaticResource IconButton}" Width="22" Height="22" Margin="0,0,3,0" HorizontalAlignment="Right" VerticalAlignment="Center"
                                                         Focusable="False" ToolTip="{loc:T Chat.0680}" AutomationProperties.Name="{loc:F Chat.0681, Path=DisplayName}"
+                                                        Click="OnComposerActionClick"
                                                         Command="{Binding DataContext.SelectedGroup.RemoveExtensionReferenceCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                         CommandParameter="{Binding}">
                                                     <controls:HubIcon Kind="Close" Width="10" Height="10" />
@@ -2320,6 +2324,7 @@
                                              IsReadOnly="{Binding SelectedGroup.CanSend, Converter={StaticResource Not}}"
                                              Text="{Binding SelectedGroup.Draft, UpdateSourceTrigger=PropertyChanged}"
                                              behaviors:ChatInput.SendCommand="{Binding ComposerSendCommand, ElementName=Root}"
+                                             behaviors:ChatInput.BlockedSendCommand="{Binding SelectedGroup.ExplainBlockedSendCommand}"
                                              behaviors:ChatInput.EnterSends="{Binding Settings.EnterSends}"
                                              behaviors:MentionPicker.Members="{Binding SelectedGroup.MentionMembers}"
                                              behaviors:MentionPicker.Folder="{Binding SelectedGroup.ResourceFolder}"
@@ -2381,7 +2386,9 @@
                                             IsEnabled="{Binding (behaviors:ChatInput.IsComposing), ElementName=Composer, Converter={StaticResource Not}}">
                                         <Button x:Name="SendButton" Style="{StaticResource AccentButton}" Width="43" Height="43" FontSize="16"
                                                 Click="OnComposerActionClick" LostKeyboardFocus="OnComposerActionLostFocus"
-                                                Command="{Binding ComposerSendCommand, ElementName=Root}" ToolTip="{loc:T Chat.0696}"
+                                                Command="{Binding ComposerSendCommand, ElementName=Root}"
+                                                ToolTip="{Binding SelectedGroup.SendToolTip}"
+                                                ToolTipService.ShowOnDisabled="True"
                                                 AutomationProperties.Name="{loc:T Chat.0696}"><controls:HubIcon Kind="Send" Width="18" Height="18" /></Button>
                                     </Border>
                                 </StackPanel>
