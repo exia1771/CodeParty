@@ -20,6 +20,7 @@ const portIndex = args.indexOf('--port');
 const port = (portIndex >= 0 ? Number(args[portIndex + 1]) : 0) || 5629;
 const empty = args.includes('--empty');
 const ready = args.includes('--ready');
+const downloadPhase = args.includes('--download-retrying') ? 'retrying' : args.includes('--download-recovered') ? 'recovered' : 'failed';
 const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
 const V = c => c.repeat(64);
 const pick = (lang, zh, en) => (lang === 'zh-CN' ? zh : en);
@@ -72,6 +73,17 @@ function buildState(lang) {
         state: 'downloading', kind: 'npm-package', updated_at: ago(1), version: '1.4.0',
         progress: { phase: 'download', bytes_received: 7340032, bytes_per_second: 1048576, total_bytes: 20971520,
           metric: 'bytes', observed_at: ago(0) } },
+      ...(downloadPhase === 'retrying' ? [{
+        request_id: '33333333-3333-4333-8333-333333333333', integration: 'codex-app-server', source_id: 'program',
+        state: 'downloading', kind: 'npm-package', updated_at: ago(0), version: '1.0.2',
+        progress: { phase: 'download', bytes_received: 3145728, bytes_per_second: 1048576, total_bytes: 20971520,
+          metric: 'bytes', observed_at: ago(0) },
+      }] : []),
+      ...(downloadPhase === 'recovered' ? [{
+        request_id: '44444444-4444-4444-8444-444444444444', integration: 'codex-app-server', source_id: 'program',
+        state: 'succeeded', kind: 'installed', updated_at: ago(0), version: '1.0.2',
+        file_path: '/home/demo/.local/share/harnesshub/programs/codex-1.0.2.tgz',
+      }] : []),
     ],
     terminalProxy: { url: 'http://127.0.0.1:7890', fill: 'http://127.0.0.1:7890' },
     integrations: [

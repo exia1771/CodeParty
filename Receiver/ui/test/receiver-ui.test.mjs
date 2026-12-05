@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseQueryLang, resolveBrowserLang, resolveEffectiveLang } from '../app/src/lib/i18n.ts';
 import { readinessOf } from '../app/src/lib/readiness.ts';
+import { latestDownloadBySource } from '../app/src/lib/program-transfer.ts';
 
 const app = fileURLToPath(new URL('../app/src/', import.meta.url));
 const read = file => readFile(app + file, 'utf8');
@@ -136,6 +137,18 @@ test('adding a receiver starts on the pairing Token path, not discovery', async 
   assert.match(source, /discovery.*发现好友.*Friend Discovery/);
 });
 
+test('program failures use the newest receipt per source and keep history out of current state', () => {
+  const failed = { request_id: 'old', integration: 'codex', source_id: 'program', state: 'failed', updated_at: '2026-01-01T00:00:00Z',
+    error: { code: 'CHECKSUM_MISMATCH', message: 'old failure' } };
+  const retrying = { request_id: 'retry', integration: 'codex', source_id: 'program', state: 'downloading', updated_at: '2026-01-01T00:01:00Z' };
+  const succeeded = { request_id: 'new', integration: 'codex', source_id: 'program', state: 'succeeded', updated_at: '2026-01-01T00:02:00Z' };
+  const other = { request_id: 'other', integration: 'dsh', source_id: 'program', state: 'failed', updated_at: '2026-01-01T00:00:30Z' };
+  assert.equal(latestDownloadBySource([failed, retrying]).find(item => item.integration === 'codex').state, 'downloading');
+  assert.equal(latestDownloadBySource([failed, succeeded]).find(item => item.integration === 'codex').state, 'succeeded');
+  assert.equal(latestDownloadBySource([succeeded, failed]).find(item => item.integration === 'codex').state, 'succeeded');
+  assert.equal(latestDownloadBySource([failed, other]).find(item => item.integration === 'dsh').state, 'failed');
+});
+
 test('editor tabs share inline save failures, pending-restart state and program failure entry', async () => {
   const ui = await read('components/ui.tsx');
   const applied = await read('components/AppliedState.tsx');
@@ -159,6 +172,7 @@ test('editor tabs share inline save failures, pending-restart state and program 
   assert.match(programs, /program-attention/);
   assert.match(programs, /program-failure/);
   assert.match(programs, /查看日志/);
+  assert.match(programs, /latestDownloadBySource\(allDownloads\(\)\)/);
   assert.match(programs, /key: 'download:' \+ download\.request_id/);
   assert.match(programs, /key: 'job:' \+ job\.job_id/);
   assert.match(programs, /row\.optional \|\| row\.source \|\| \(!row\.card && !row\.managed\)/);
@@ -166,6 +180,8 @@ test('editor tabs share inline save failures, pending-restart state and program 
   assert.match(mock, /managed_installs: \[/);
   assert.match(mock, /Codex\/1\.0\.0\/codex\.exe/);
   assert.match(mock, /Codex\/1\.0\.1\/codex\.exe/);
+  assert.match(mock, /--download-retrying/);
+  assert.match(mock, /--download-recovered/);
 });
 
 test('a receiver without a native extension catalog still exposes shared MCP and uses the registered display name', async () => {

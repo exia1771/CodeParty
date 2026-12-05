@@ -14,7 +14,7 @@ import {
 } from '../lib/maintenance.ts';
 import { installSource, jobsForProgram, programRows, type ProgramRow } from '../lib/program-list.ts';
 import { waitForFresh } from '../lib/refresh.ts';
-import { DEFAULT_PROGRAM_NO_PROXY, mergeDownloads, proxyRequest, transferProgressView } from '../lib/program-transfer.ts';
+import { DEFAULT_PROGRAM_NO_PROXY, latestDownloadBySource, mergeDownloads, proxyRequest, transferProgressView } from '../lib/program-transfer.ts';
 import type { HarnessUpdateJob, OptionalCapabilities, ProgramDownloadReceipt, ProgramProxyMode, ProgramProxySettings,
   ProgramTransferProgress, Target } from '../types.ts';
 
@@ -112,7 +112,8 @@ function downloadsForRow(row: ProgramRow) {
 }
 
 function activeDownloadForRow(row: ProgramRow) {
-  return downloadsForRow(row).find(record => record.state === 'downloading') ?? null;
+  const latest = downloadsForRow(row)[0];
+  return latest?.state === 'downloading' ? latest : null;
 }
 
 function findJob(id: string): HarnessUpdateJob | null {
@@ -786,8 +787,8 @@ function downloadFailureMessage(download: ProgramDownloadReceipt, lang: Lang): s
 
 function downloadFailure(row: ProgramRow, lang: Lang): ProgramFailure | null {
   if (!sourceOwnsDownload(row)) return null;
-  const download = downloadsForRow(row).find(item => item.state === 'failed');
-  if (!download) return null;
+  const download = downloadsForRow(row)[0];
+  if (download?.state !== 'failed') return null;
   return { key: 'download:' + download.request_id, kind: 'download', message: downloadFailureMessage(download, lang) };
 }
 
@@ -842,9 +843,9 @@ export function GlobalUpdates() {
     const failure = rowFailure(row, lang);
     return failure?.kind === 'update' ? [[failure.key, { row, failure }] as const] : [];
   })).values()];
-  const downloadFailures = [...new Map(allDownloads()
+  const downloadFailures = latestDownloadBySource(allDownloads())
     .filter(download => download.state === 'failed')
-    .map(download => [download.request_id, download])).values()].map(download => {
+    .map(download => {
       const row = rows.find(item => item.provider.integration === download.integration
         && (item.source?.id ?? installSource(item.provider)?.id) === download.source_id)
         ?? rows.find(item => item.provider.integration === download.integration);
