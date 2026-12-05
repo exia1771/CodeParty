@@ -1181,7 +1181,7 @@ internal static partial class WorkPanelChecks
         var window = new Window
         {
             Content = chat, Width = 1980, Height = 620, ShowActivated = false, ShowInTaskbar = false,
-            Title = "HarnessHub synthetic activity pills without +N"
+            Title = "HarnessHub synthetic activity pills with compact +N"
         };
         window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
         window.Show();
@@ -1191,18 +1191,30 @@ internal static partial class WorkPanelChecks
             Pause(500);
             var bar = (FrameworkElement)chat.FindName("ActivityBar");
             var layout = chat.ActivityLayout!;
-            Assert(bar.IsVisible && layout.Rows.Count == 3 && !layout.HasOverflow && layout.OverflowText is null
+            Assert(bar.IsVisible && layout.Rows.Count == 3 && layout.HasOverflow && layout.OverflowText == "+1"
                 && layout.IsOverflowWrapped == false && layout.Capacity == 3 && layout.Columns == 3,
-                $"the wide activity bar did not show three pills without +N ({layout.Rows.Count}/{layout.Capacity}, {layout.OverflowText})");
-            Assert(chat.FindName("ActivityOverflow") is null, "the removed +N button is still mounted");
+                $"the wide activity bar did not show three pills plus +N ({layout.Rows.Count}/{layout.Capacity}, {layout.OverflowText})");
+            var overflow = (Button)chat.FindName("ActivityOverflow");
+            Assert(overflow.IsVisible && Equals(overflow.Content, "+1"), "the compact +N is missing or unlabeled");
             var rows = Descendants<Grid>(bar).Where(row => row.Name == "ActivityRow").ToArray();
             Assert(rows.Length == 3 && rows.All(row => row.ActualWidth >= ActivityBarViewModel.MinPillWidth - .5),
-                "the three pills do not take the full band width without the +N slot");
+                "the three pills do not take the full band width alongside +N");
+            var workingB = layout.Rows.Single(row => row.Name == b.Name);
+            var workingBGrid = rows.Single(row => ReferenceEquals(row.DataContext, workingB));
+            var workingBDetail = Descendants<TextBlock>(workingBGrid).Single(text => text.Name == "RowDetail");
+            Assert(workingBDetail.IsVisible && workingBDetail.Text == "思考中",
+                $"a working row without a task did not state its live status (text='{workingBDetail.Text}')");
+            var idleD = layout.Rows.Single(row => row.Name == d.Name);
+            var idleDGrid = rows.Single(row => ReferenceEquals(row.DataContext, idleD));
+            Assert(Descendants<Border>(idleDGrid).Single(border => border.Name == "Wash").Opacity == 0
+                && Descendants<Grid>(idleDGrid).Single(grid => grid.Name == "RowMetrics").Visibility == Visibility.Collapsed
+                && Equals(Descendants<TextBlock>(idleDGrid).Single(text => text.Name == "RowName").Foreground, chat.FindResource("Brush.TextMuted")),
+                "an idle row kept its identity wash, primary name or empty metrics");
             using (var tight = new ActivityBarLayout(group.Activity, group))
             {
                 tight.SetAvailableWidth((ActivityBarViewModel.MinPillWidth + 6) * 2);
-                Assert(tight.Rows.Count == 2 && !tight.HasOverflow && tight.OverflowRows.Count == 0,
-                    "a two-pill band still kept a hidden overflow slot");
+                Assert(tight.Rows.Count == 2 && tight.HasOverflow && tight.OverflowText == "+2" && tight.OverflowRows.Count == 2,
+                    "a two-pill band lost its compact +2 overflow");
             }
             // Step / activity / turn remain actionable; only the avatar changes to a details click.
             var rowGrid = rows.Single(row => ReferenceEquals(row.DataContext, rowA));
@@ -1215,6 +1227,11 @@ internal static partial class WorkPanelChecks
             Invoke(avatar);
             WaitFor(() => ReferenceEquals(profileMember, a));
             Assert(privateMember is null, "a single avatar click also opened a private chat");
+            var members = OpenActivityMembers(chat);
+            Assert(members.Layout == layout && members.Group == group && members.IsVisible,
+                "the compact +N did not open the owned all-member window");
+            members.Close();
+            Drain();
             Invoke(step);
             WaitFor(() => ((Popup)chat.FindName("ActivityFlyout")).IsOpen);
             ((Popup)chat.FindName("ActivityFlyout")).IsOpen = false;
@@ -1305,14 +1322,14 @@ internal static partial class WorkPanelChecks
             finally { cleanWindow.Close(); }
 
             Assert(chat.ActivityMembersWindow is null, "the retired all-member window was opened by the pill bar");
-            if (screenshots is not null) Save(window, screenshots, "activity-bar-without-plus-n.png");
+            if (screenshots is not null) Save(window, screenshots, "activity-bar-with-plus-n.png");
         }
         finally
         {
             fixture.Settings.ShowFriendActivity = true;
             window.Close();
         }
-        Console.WriteLine("PASS: activity pills hide as a band, no +N slot/button, avatar opens details, other segments stay actionable");
+        Console.WriteLine("PASS: activity pills hide as a band, compact +N opens the owned all-member window, avatar opens details, other segments stay actionable");
     }
 
     private static ActivityOverflowWindow OpenActivityMembers(ChatView chat)
@@ -1566,9 +1583,9 @@ internal static partial class WorkPanelChecks
                 {
                     layout.SetAvailableWidth(width);
                     Assert(layout.Capacity == visible && layout.Rows.Count == visible
-                        && !layout.HasOverflow && layout.OverflowText is null && layout.OverflowRows.Count == 0
+                        && layout.HasOverflow && layout.OverflowText == $"+{4 - visible}" && layout.OverflowRows.Count == 4 - visible
                         && Math.Abs(layout.BandWidth - width) < .5 && layout.AllMemberRows.Count == 4,
-                        $"{width}-DIP composer did not keep {visible} pills with no +N slot");
+                        $"{width}-DIP composer did not keep {visible} pills with its compact overflow");
                 }
             }
 
@@ -1614,7 +1631,7 @@ internal static partial class WorkPanelChecks
                 "a disposed member model still followed group, collection, member, Thinking or Work events");
         }
         finally { group.Thinking.Reset(); }
-        Console.WriteLine("PASS: all-member projection without +N, idle honesty, observable add/remove, refreshed-member row identity and disposal");
+        Console.WriteLine("PASS: all-member projection with compact +N, idle honesty, observable add/remove, refreshed-member row identity and disposal");
     }
 
     /// <summary>That friend's execution details window: the activity segment's flyout, then its “在新窗口打开”.</summary>

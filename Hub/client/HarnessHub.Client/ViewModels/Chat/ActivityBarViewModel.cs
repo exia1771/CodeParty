@@ -120,8 +120,9 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         foreach (var row in AllRows)
         {
             var membership = row.Member?.MembershipId;
-            row.SetModelSwitching(group.IsSwitchingModel(membership));
-            row.SetPendingModelSwitch(group.PendingModelSwitchTip(membership));
+            // Both flags update atomically: an idle row must not leave/re-enter the band between the
+            // "switching" and "deferred" notifications.
+            row.SetModelSwitchState(group.IsSwitchingModel(membership), group.PendingModelSwitchTip(membership));
         }
     }
 
@@ -358,8 +359,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             }
 
             row.SetTurn(TurnOf(row.Member));
-            row.SetModelSwitching(group.IsSwitchingModel(row.Member?.MembershipId));
-            row.SetPendingModelSwitch(group.PendingModelSwitchTip(row.Member?.MembershipId));
+            row.SetModelSwitchState(group.IsSwitchingModel(row.Member?.MembershipId), group.PendingModelSwitchTip(row.Member?.MembershipId));
             if (row.Member is { MembershipId: { } membership } current)
                 row.WatchModelSpeed(group.ModelPicker is { } picker && picker.MembershipId == membership ? picker
                     : current.Receiver.IsCodex ? group.GetMemberModelPicker(current) : null);
@@ -597,20 +597,18 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         string.IsNullOrEmpty(pendingTip) ? status
         : string.IsNullOrEmpty(status) ? pendingTip
         : $"{status}\n{pendingTip}";
-    internal void SetModelSwitching(bool value)
-    {
-        if (SetProperty(ref switchingModel, value, nameof(IsSwitchingModel)))
-            OnPropertyChanged(nameof(ModelSwitchStatus));
-    }
-    internal void SetPendingModelSwitch(string? tip)
+    internal void SetModelSwitching(bool value) => SetModelSwitchState(value, pendingModelSwitchTip);
+
+    internal void SetPendingModelSwitch(string? tip) => SetModelSwitchState(switchingModel, tip);
+
+    /// <summary>Updates both model-switch flags as one visible state so an idle row never flickers out of the band.</summary>
+    internal void SetModelSwitchState(bool switching, string? tip)
     {
         var normalized = string.IsNullOrWhiteSpace(tip) ? null : tip;
-        if (SetProperty(ref pendingModelSwitchTip, normalized, nameof(PendingModelSwitchTip)))
-        {
-            OnPropertyChanged(nameof(HasPendingModelSwitch));
-            OnPropertyChanged(nameof(AvatarConnectionText));
-            OnPropertyChanged(nameof(AccessibleName));
-        }
+        if (switchingModel == switching && pendingModelSwitchTip == normalized) return;
+        switchingModel = switching;
+        pendingModelSwitchTip = normalized;
+        OnPropertyChanged(string.Empty);
     }
     internal void NotifyConnectionChanged() => OnPropertyChanged(nameof(AvatarConnectionText));
 
@@ -707,15 +705,23 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     /// <summary>The step segment opens this friend's task list in place.</summary>
     public string StepTip => StepBadge + (stepText is null ? string.Empty : "：" + stepText) + Loc.T("Chat.0079");
     public string ActivityIcon => activityIcon ?? "Activity";
-    /// <summary>The icon before the inline text: warning triangle when blocked on workspace, else running operation kind or task list.</summary>
-    public string InlineIcon => HasWorkspaceWarning ? "Warning" : activityIcon ?? (activityText is null && stepText is not null ? "Tasks" : "Activity");
+    /// <summary>The icon before the inline text: warning for attention states, else running operation kind or task list.</summary>
+    public string InlineIcon => HasWorkspaceWarning
+        ? "Warning"
+        : activityIcon ?? (Status is "waiting" or "retrying" or "blocked" or "unavailable" ? "Warning"
+            : activityText is null && stepText is not null ? "Tasks" : "Activity");
     public string? ActivityText => activityText;
     public bool HasActivity => activityText is not null;
     /// <summary>The full command (or title) for the expanded details; may span lines.</summary>
     public string? ActivityDetail => activityDetail;
     public bool HasDetail => stepText is not null || activityDetail is not null;
-    /// <summary>What fills the rest of the item's width: workspace warning, running operation, or step in progress.</summary>
-    public string? InlineText => HasWorkspaceWarning ? workspaceFailure!.ShortStatusText : activityText ?? stepText ?? (HasMember ? null : state);
+    /// <summary>
+    /// What fills the rest of the item's width: workspace warning, running operation, step in progress, or the
+    /// real status when a working/waiting row has no finer activity yet. A plain idle row stays name-only.
+    /// </summary>
+    public string? InlineText => HasWorkspaceWarning
+        ? workspaceFailure!.ShortStatusText
+        : activityText ?? stepText ?? (Status is "idle" ? null : state);
     public bool HasInline => InlineText is not null;
     /// <summary>A command (its kind icon is the terminal): monospace, without a "$ " prefix.</summary>
     public bool InlineIsCode => !HasWorkspaceWarning && activityText is not null && activityIcon == "Terminal";
