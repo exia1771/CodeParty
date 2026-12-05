@@ -15,20 +15,30 @@ public sealed partial class CommandService
     /// swapped in); an element whose session is closed or has moved to another generation is ignored, a structurally
     /// wrong one fails the whole report.
     /// </summary>
-    private void RecordBranchSessionReports(CommandContext context, Guid projectId, Guid connectorId, ProjectMember member,
-        ReceiverReportCommand command, bool sameReceiver)
+    private void RecordBranchSessionReports(
+        CommandContext context,
+        Guid projectId,
+        Guid connectorId,
+        ProjectMember member,
+        Project project,
+        IReadOnlyDictionary<Guid, BranchSession> branchSessionsByBranch,
+        ref Dictionary<ReceiverRuntimeSnapshots.SnapshotEntryKey, ReceiverRuntimeSnapshot>? snapshots,
+        ReceiverReportCommand command,
+        bool sameReceiver)
     {
         // Each accepted aggregate report is authoritative. Missing entries (including
         // stale generations below) are unknown, never the previous report's idle/turn.
         // An instance replacement also drops its predecessor's runtime, even for a branch omitted in the new report.
-        foreach (var row in BranchSessions.OpenRows(context.Session, member)) row.ClearReport(clearRuntime: !sameReceiver);
+        foreach (var row in branchSessionsByBranch.Values)
+        {
+            if (row.SessionClosedAt is null) row.ClearReport(clearRuntime: !sameReceiver);
+        }
         // A scoped clone owns just its base session. Older receivers may still report a superseded extra row.
         if (member.ScopeBranchId is not null || command.BranchSessions is not { } elements) return;
         if (!command.Capabilities.TryGetValue(ReceiverCapabilityKeys.BranchSessions, out var capability) ||
             capability?.State != ReceiverCapabilityStates.Supported)
             throw Fail.Validation("branch_sessions requires the branch_sessions capability.", "branch_sessions");
 
-        var project = context.Session.Query<Project>().Single(item => item.Id == projectId);
         var baseBranch = BranchSessions.BaseBranch(member, project);
         var seen = new HashSet<Guid>();
         for (var index = 0; index < elements.Count; index++)
@@ -51,7 +61,7 @@ public sealed partial class CommandService
             ValidateReceiverReport(context, projectId, connectorId, scoped);
             var runtimeJson = element.Runtime is null ? null : ValidateReceiverRuntime(element.Runtime, context.Now);
 
-            if (BranchSessions.Find(context.Session, member, project, element.BranchId) is not BranchSession row ||
+            if (!branchSessionsByBranch.TryGetValue(element.BranchId, out var row) ||
                 !row.IsOpen || row.ConnectorId != connectorId || row.SessionGeneration != element.Generation ||
                 row.SessionRequestId != element.RequestId)
                 continue;
@@ -66,7 +76,10 @@ public sealed partial class CommandService
             row.RecordReport(JsonSerializer.Serialize(element with { Workspace = null, Runtime = null }, HarnessJson.Options),
                 command.ReceiverInstanceId, context.Now);
             if (element.Runtime is { } runtime)
-                ReceiverRuntimeSnapshots.Record(context.Session, member, row, row.BranchId, runtime);
+            {
+                snapshots ??= ReceiverRuntimeSnapshots.LoadTracked(context.Session, projectId, member.MembershipId, connectorId);
+                ReceiverRuntimeSnapshots.Record(context.Session, member, row, row.BranchId, runtime, snapshots);
+            }
             if (runtimeJson is not null && !string.Equals(row.RuntimeJson, runtimeJson, StringComparison.Ordinal))
             {
                 row.RecordRuntime(runtimeJson);

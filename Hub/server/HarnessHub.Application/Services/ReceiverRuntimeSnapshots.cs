@@ -10,6 +10,7 @@ namespace HarnessHub.Application.Services;
 internal static class ReceiverRuntimeSnapshots
 {
     internal readonly record struct Key(Guid MembershipId, Guid BranchId, Guid ConnectorId, long Generation, string SessionKey);
+    internal readonly record struct SnapshotEntryKey(Guid BranchId, long Generation, string SessionKey);
 
     private static readonly JsonSerializerOptions StoredOptions = new(HarnessJson.Options)
     { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Skip };
@@ -21,18 +22,46 @@ internal static class ReceiverRuntimeSnapshots
         catch (JsonException) { return null; }
     }
 
-    public static void Record(IDataSession session, ProjectMember member, IRouteSession route, Guid branchId, ReceiverRuntime runtime)
+    public static Dictionary<SnapshotEntryKey, ReceiverRuntimeSnapshot> LoadTracked(
+        IDataSession session, Guid projectId, Guid membershipId, Guid connectorId) =>
+        session.Query<ReceiverRuntimeSnapshot>()
+            .Where(item => item.ProjectId == projectId && item.MembershipId == membershipId && item.ConnectorId == connectorId)
+            .ToDictionary(item => new SnapshotEntryKey(item.BranchId, item.Generation, item.SessionKey));
+
+    public static void Record(
+        IDataSession session,
+        ProjectMember member,
+        IRouteSession route,
+        Guid branchId,
+        ReceiverRuntime runtime,
+        IDictionary<SnapshotEntryKey, ReceiverRuntimeSnapshot>? preloaded = null)
     {
         if (Scope(member, route, branchId) is not { } key || Summary(runtime) is not { } summary) return;
-        var row = session.Query<ReceiverRuntimeSnapshot>().SingleOrDefault(item => item.ProjectId == member.ProjectId &&
-            item.MembershipId == key.MembershipId && item.BranchId == key.BranchId && item.ConnectorId == key.ConnectorId &&
-            item.Generation == key.Generation && item.SessionKey == key.SessionKey);
+        var entryKey = new SnapshotEntryKey(key.BranchId, key.Generation, key.SessionKey);
+        ReceiverRuntimeSnapshot? row;
+        if (preloaded is not null)
+        {
+            preloaded.TryGetValue(entryKey, out row);
+        }
+        else
+        {
+            row = session.Query<ReceiverRuntimeSnapshot>().SingleOrDefault(item => item.ProjectId == member.ProjectId &&
+                item.MembershipId == key.MembershipId && item.BranchId == key.BranchId && item.ConnectorId == key.ConnectorId &&
+                item.Generation == key.Generation && item.SessionKey == key.SessionKey);
+        }
+
         var json = JsonSerializer.Serialize(summary, HarnessJson.Options);
         if (row is null)
-            session.Add(ReceiverRuntimeSnapshot.Create(member.ProjectId, key.MembershipId, key.BranchId,
-                key.ConnectorId, key.Generation, key.SessionKey, summary.ObservedAt, json));
+        {
+            row = ReceiverRuntimeSnapshot.Create(member.ProjectId, key.MembershipId, key.BranchId,
+                key.ConnectorId, key.Generation, key.SessionKey, summary.ObservedAt, json);
+            session.Add(row);
+            if (preloaded is not null) preloaded[entryKey] = row;
+        }
         else
+        {
             row.Record(summary.ObservedAt, json);
+        }
     }
 
     public static IReadOnlyDictionary<Key, ReceiverRuntimeSnapshot> Load(IDataSession session, Project project,
