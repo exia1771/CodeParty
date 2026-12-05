@@ -118,6 +118,7 @@ public sealed partial class ProjectConnection
         group.NotifyRouteModelPickersChanged();
         group.Thinking.Reset();
         RefreshShownSessionActivity();
+        ClearPendingFastFetch();
         ShownBranchChanged?.Invoke();
         ScheduleBranchReload();
     }
@@ -561,7 +562,11 @@ public sealed partial class ProjectConnection
                         var pageCursor = page.EventCursor ?? snapshot.EventCursor;
                         eventCursor = Math.Max(eventCursor, pageCursor);
                         unreadReplayThrough = Math.Max(unreadReplayThrough, pageCursor);
-                        foreach (var seq in unappliedMessages.Keys.Where(seq => seq <= pageCursor).ToList()) unappliedMessages.Remove(seq);
+                        if (unappliedByBranch.TryGetValue(BranchBucketKey(targetBranchId), out var targetBucket))
+                        {
+                            foreach (var seq in targetBucket.Keys.Where(seq => seq <= pageCursor).ToList())
+                                targetBucket.Remove(seq);
+                        }
                         replyTallies.Clear();
                         reportStatus(null);
                     }

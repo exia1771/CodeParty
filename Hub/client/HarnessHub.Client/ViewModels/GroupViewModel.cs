@@ -65,6 +65,9 @@ public sealed partial class GroupViewModel : ObservableObject
     // command in the window to re-evaluate on each keystroke.
     private LocalCommand? sendCommand;
     private int lastMessageIndex = -1;
+    private readonly Dictionary<Guid, MessageItemViewModel> timelineMessagesById = [];
+    private readonly HashSet<MessageItemViewModel> observedTimelineMessages = [];
+    private readonly HashSet<MessageItemViewModel> unconfirmedTimelineMessages = [];
     private MessageItemViewModel? replyTarget;
     private ThreadViewModel? thread;
     private readonly Dictionary<Guid, ThreadViewModel> inlineThreads = [];
@@ -118,6 +121,7 @@ public sealed partial class GroupViewModel : ObservableObject
             // Track the newest message by timeline position: every property below used to walk the
             // whole Items list, which made a long first screen O(n²) (P7).
             TrackLastMessage(changed);
+            TrackTimelineMessageIndex(changed);
             OnPropertyChanged(nameof(ShowsEmptyBranch));
             OnPropertyChanged(nameof(LastPreview));
             OnPropertyChanged(nameof(LastTimeText));
@@ -1121,6 +1125,67 @@ public sealed partial class GroupViewModel : ObservableObject
                 // Replace / Move / Reset are rare; rebuild the index from the current timeline.
                 lastMessageIndex = FindLastMessageIndex(Items.Count - 1);
                 break;
+        }
+    }
+
+    internal bool HasTimelineMessages => timelineMessagesById.Count > 0;
+
+    internal MessageItemViewModel? FindTimelineMessage(Guid messageId) => timelineMessagesById.GetValueOrDefault(messageId);
+
+    internal IReadOnlyCollection<MessageItemViewModel> UnconfirmedTimelineMessages => unconfirmedTimelineMessages;
+
+    private void TrackTimelineMessageIndex(NotifyCollectionChangedEventArgs changed)
+    {
+        if (changed.Action == NotifyCollectionChangedAction.Reset)
+        {
+            foreach (var message in observedTimelineMessages) message.PropertyChanged -= OnTimelineMessageChanged;
+            observedTimelineMessages.Clear();
+            timelineMessagesById.Clear();
+            unconfirmedTimelineMessages.Clear();
+            foreach (var message in Items.OfType<MessageItemViewModel>()) IndexTimelineMessage(message);
+            return;
+        }
+        if (changed.OldItems is not null)
+        {
+            foreach (var message in changed.OldItems.OfType<MessageItemViewModel>())
+            {
+                if (observedTimelineMessages.Remove(message)) message.PropertyChanged -= OnTimelineMessageChanged;
+                unconfirmedTimelineMessages.Remove(message);
+                if (message.MessageId is { } oldId
+                    && timelineMessagesById.TryGetValue(oldId, out var current) && ReferenceEquals(current, message))
+                {
+                    timelineMessagesById.Remove(oldId);
+                }
+            }
+        }
+        if (changed.NewItems is not null)
+        {
+            foreach (var message in changed.NewItems.OfType<MessageItemViewModel>()) IndexTimelineMessage(message);
+        }
+    }
+
+    private void IndexTimelineMessage(MessageItemViewModel message)
+    {
+        if (observedTimelineMessages.Add(message)) message.PropertyChanged += OnTimelineMessageChanged;
+        if (message.MessageId is { } id)
+        {
+            unconfirmedTimelineMessages.Remove(message);
+            timelineMessagesById[id] = message;
+        }
+        else
+        {
+            unconfirmedTimelineMessages.Add(message);
+        }
+    }
+
+    private void OnTimelineMessageChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(MessageItemViewModel.MessageId)
+            && sender is MessageItemViewModel message
+            && message.MessageId is { } id)
+        {
+            unconfirmedTimelineMessages.Remove(message);
+            timelineMessagesById[id] = message;
         }
     }
 

@@ -482,11 +482,14 @@ internal static class MessagePipelineBaselineChecks
         await WaitUntilAsync(() => connection.IsLoaded && connection.ShownBranch == fixture.B1, 5000);
 
         var b1ReadsBefore = fixture.BranchPageReads(fixture.B1);
+        var queriesBeforeB2 = fixture.PageReads + fixture.PointReads + fixture.BatchReads;
         var b2New = fixture.CommitRoot(fixture.B2, fromFriend: true, "b2-background-msg");
         b2Ids.Add(b2New.MessageId);
-        await WaitUntilAsync(() => connection.LastEventSeq >= b2New.Seq, 5000);
+        var b2Reply = fixture.CommitReply(fixture.B2, b2Ids[0], fromFriend: true, "b2-background-reply");
+        await WaitUntilAsync(() => connection.LastEventSeq >= b2Reply.Seq, 5000);
         await Task.Delay(250);
         var b1ReadsAfterB2 = fixture.BranchPageReads(fixture.B1) - b1ReadsBefore;
+        var totalQueriesOnB2 = (fixture.PageReads + fixture.PointReads + fixture.BatchReads) - queriesBeforeB2;
 
         var b1Seqs = new List<long>();
         for (var i = 11; i <= 13; i++)
@@ -501,12 +504,13 @@ internal static class MessagePipelineBaselineChecks
         var seenAfterB1 = connection.SeenCursor;
         var b2Unread = group.Branches?.Branches.FirstOrDefault(b => b.BranchId == fixture.B2)?.UnreadCount ?? -1;
 
-        // Switch to B2 and verify B2 displays b2New and clears B2 unread.
+        // Switch to B2 and verify B2 displays b2New and its updated reply count, clearing B2 unread.
         var b2Row = group.Branches!.Branches.Single(b => b.BranchId == fixture.B2);
         group.Branches.RequestSwitchCommand.Execute(b2Row);
         await WaitUntilAsync(() => connection.ShownBranch == fixture.B2 && !group.IsHistoryLoading
             && group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == b2New.MessageId), 5000);
         var b2Count = group.Items.OfType<MessageItemViewModel>().Count();
+        var b2FirstRoot = group.Items.OfType<MessageItemViewModel>().Single(m => m.MessageId == b2Ids[0]);
 
         // Switch back to B1 and verify all 13 B1 messages are present.
         var b1Row = group.Branches.Branches.Single(b => b.BranchId == fixture.B1);
@@ -514,8 +518,8 @@ internal static class MessagePipelineBaselineChecks
         await WaitUntilAsync(() => connection.ShownBranch == fixture.B1 && !group.IsHistoryLoading
             && group.Items.OfType<MessageItemViewModel>().Count() == 13, 5000);
 
-        var detail = $"b1_page_reads_on_b2_event={b1ReadsAfterB2} seen_cursor={seenAfterB1} (expected>={b1Seqs[^1]}) b2_unread={b2Unread} b2_count={b2Count}/6";
-        var passed = b1ReadsAfterB2 == 0 && seenAfterB1 >= b1Seqs[^1] && b2Count == 6;
+        var detail = $"b1_page_reads_on_b2={b1ReadsAfterB2} total_queries_on_b2={totalQueriesOnB2} seen_cursor={seenAfterB1} (expected>={b1Seqs[^1]}) b2_unread={b2Unread} b2_count={b2Count}/6 b2_r0_replies={b2FirstRoot.ReplyCount}";
+        var passed = b1ReadsAfterB2 == 0 && totalQueriesOnB2 == 0 && seenAfterB1 >= b1Seqs[^1] && b2Count == 6 && b2FirstRoot.ReplyCount == 1;
         return new ScenarioOutcome("Repro5_BranchCursorIsolation", passed, detail);
     }
 

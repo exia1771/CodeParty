@@ -238,8 +238,17 @@ public sealed partial class ProjectConnection : IDisposable
     private DateTimeOffset? timelineOldestCreatedAt;
     private bool timelineHasOlderCursor;
     private bool timelineHasExactCursor;
-    // Consuming an event is not the same as applying its queried message to the timeline.
-    private readonly Dictionary<long, Guid> unappliedMessages = [];
+    // Consuming an event is not the same as applying its queried message to the timeline; keep sets per-branch so
+    // background-branch traffic never pins the shown branch cursor or triggers cross-branch page queries.
+    private readonly Dictionary<Guid, Dictionary<long, Guid>> unappliedByBranch = [];
+    private static Guid BranchBucketKey(Guid? branchId) => branchId ?? Guid.Empty;
+    private Dictionary<long, Guid> UnappliedFor(Guid? branchId)
+    {
+        var key = BranchBucketKey(branchId);
+        if (!unappliedByBranch.TryGetValue(key, out var bucket))
+            unappliedByBranch[key] = bucket = [];
+        return bucket;
+    }
     private bool loaded;
     private bool inBackground;
     private bool resourcesDirty;
@@ -495,29 +504,32 @@ public sealed partial class ProjectConnection : IDisposable
     /// <summary>The newest project-event sequence this live connection has applied; opening the chat records it as read-through.</summary>
     public long LastEventSeq => eventCursor;
 
-    /// <summary>The last event already shown; null until the first screen is in. A watcher continues from here.</summary>
+    /// <summary>The last event already shown on the viewed branch; null until loaded. A watcher continues from here.</summary>
     public long? SeenCursor
     {
         get
         {
             if (!loaded) return null;
             PruneAppliedMessages();
-            return unappliedMessages.Count == 0 ? eventCursor : unappliedMessages.Keys.Min() - 1;
+            var bucket = unappliedByBranch.GetValueOrDefault(BranchBucketKey(ShownBranchId));
+            return bucket is null || bucket.Count == 0 ? eventCursor : bucket.Keys.Min() - 1;
         }
     }
 
     private void PruneAppliedMessages()
     {
-        foreach (var seq in unappliedMessages.Where(entry => IsShown(entry.Value)).Select(entry => entry.Key).ToList())
+        var branch = ShownBranchId;
+        if (!unappliedByBranch.TryGetValue(BranchBucketKey(branch), out var bucket) || bucket.Count == 0) return;
+        foreach (var seq in bucket.Where(entry => IsShown(entry.Value)).Select(entry => entry.Key).ToList())
         {
             // A consumed event is read only after its queried root reached this timeline. In
             // particular, a blocked page must remain unread when handed to a background watcher.
             if (!suspended && !inBackground)
             {
-                if (ShownBranchId is { } branch) group.MarkBranchRead(branch, seq);
+                if (branch is { } shownBranch) group.MarkBranchRead(shownBranch, seq);
                 else group.NoteUnbranchedMessage(seq, isRead: true);
             }
-            unappliedMessages.Remove(seq);
+            bucket.Remove(seq);
         }
     }
 
@@ -1036,12 +1048,14 @@ public sealed partial class ProjectConnection : IDisposable
                     }
                 }
 
-                // Replies stay out of the main timeline; they count toward their root and refresh an open thread.
+                // Replies stay out of the main timeline; they count toward their root and refresh an open thread on the shown branch only.
+                var eventBranch = BranchOfEvent(projectEvent);
+                var inViewedBranch = eventBranch is null || eventBranch == ShownBranchId;
                 if (ReplyOf(projectEvent) is { } reply)
                 {
-                    CountReply(reply.ThreadId, reply.MessageId, reply.Mine);
-                    if (BranchOfEvent(projectEvent) is not { } replyBranch || replyBranch == ShownBranchId)
+                    if (inViewedBranch)
                     {
+                        CountReply(reply.ThreadId, reply.MessageId, reply.Mine);
                         group.InvalidateMessageMarkers(reply.ThreadId);
                         if (group.FindInlineThread(reply.ThreadId) is { } open)
                         {
@@ -1062,30 +1076,31 @@ public sealed partial class ProjectConnection : IDisposable
                                 }
                             }
                         }
+                        // 2026-11-10 一期 R6: the chat navigator shows the replying friend's avatar until the root is seen.
+                        if (!IsRetriedEvent(projectEvent) && !reply.Mine && AuthorOf(projectEvent) is { } replier && branches.IsActive(eventBranch) && FindMember(replier) is { } friend)
+                            group.NoteFriendReply(reply.ThreadId, friend, reply.MessageId);
                     }
-                    // 2026-11-10 一期 R6: the chat navigator shows the replying friend's avatar until the root is seen.
-                    if (!IsRetriedEvent(projectEvent) && !reply.Mine && AuthorOf(projectEvent) is { } replier && branches.IsActive(BranchOfEvent(projectEvent)) && FindMember(replier) is { } friend)
-                        group.NoteFriendReply(reply.ThreadId, friend, reply.MessageId);
+                }
+                else if (inViewedBranch)
+                {
+                    if (!IsShown(projectEvent.EntityId))
+                    {
+                        UnappliedFor(ShownBranchId)[projectEvent.Seq] = projectEvent.EntityId;
+                        if (pointFetchSupported)
+                        {
+                            EnqueueFastRoot(projectEvent.EntityId);
+                            fastRootQueued = true;
+                        }
+                        else
+                        {
+                            messages = true;
+                        }
+                    }
                 }
                 else
                 {
-                    var eventBranch = BranchOfEvent(projectEvent);
-                    if (eventBranch is null || eventBranch == ShownBranchId)
-                    {
-                        if (!IsShown(projectEvent.EntityId))
-                        {
-                            unappliedMessages[projectEvent.Seq] = projectEvent.EntityId;
-                            if (pointFetchSupported)
-                            {
-                                EnqueueFastRoot(projectEvent.EntityId);
-                                fastRootQueued = true;
-                            }
-                            else
-                            {
-                                messages = true;
-                            }
-                        }
-                    }
+                    // Background-branch root arrival: record in that branch's isolated unapplied bucket without waking shown-branch fetches.
+                    UnappliedFor(eventBranch)[projectEvent.Seq] = projectEvent.EntityId;
                 }
             }
             else if (projectEvent.Type.StartsWith("interaction.", StringComparison.Ordinal))
@@ -1472,8 +1487,11 @@ public sealed partial class ProjectConnection : IDisposable
 
     private void RemoveMissingUnappliedId(Guid messageId)
     {
-        foreach (var seq in unappliedMessages.Where(pair => pair.Value == messageId).Select(pair => pair.Key).ToList())
-            unappliedMessages.Remove(seq);
+        foreach (var bucket in unappliedByBranch.Values)
+        {
+            foreach (var seq in bucket.Where(pair => pair.Value == messageId).Select(pair => pair.Key).ToList())
+                bucket.Remove(seq);
+        }
     }
 
     private static Guid? BranchOfEvent(ProjectEventView projectEvent) =>
@@ -1596,9 +1614,9 @@ public sealed partial class ProjectConnection : IDisposable
     /// <summary>Puts the tally on every bubble of that root (timeline and open thread).</summary>
     private void ShowTally(Guid threadId)
     {
-        foreach (var root in group.Items.OfType<MessageItemViewModel>().Where(message => message.MessageId == threadId))
+        if (group.FindTimelineMessage(threadId) is { } timelineRoot)
         {
-            ApplyTally(root);
+            ApplyTally(timelineRoot);
         }
 
         if (group.FindInlineThread(threadId) is { } open)
@@ -2311,7 +2329,7 @@ public sealed partial class ProjectConnection : IDisposable
     {
         var collected = new List<MessageView>();
         string? cursor = null;
-        var anyShown = group.Items.OfType<MessageItemViewModel>().Any(message => message.MessageId is not null);
+        var anyShown = group.HasTimelineMessages;
         for (var pageIndex = 0; pageIndex < MaxGapPages; pageIndex++)
         {
             var before = cursor;
@@ -2342,10 +2360,11 @@ public sealed partial class ProjectConnection : IDisposable
             var latestCursor = latest.EventCursor ?? snapshot.EventCursor;
             eventCursor = Math.Max(eventCursor, latestCursor);
             unreadReplayThrough = Math.Max(unreadReplayThrough, latestCursor);
-            // The explicit gap fallback replaced the reading window with a consistent latest page.
-            foreach (var seq in unappliedMessages.Keys.Where(seq => seq <= latestCursor).ToList())
+            // The explicit gap fallback replaced the shown reading window with a consistent latest page.
+            if (unappliedByBranch.TryGetValue(BranchBucketKey(ShownBranchId), out var shownBucket))
             {
-                unappliedMessages.Remove(seq);
+                foreach (var seq in shownBucket.Keys.Where(seq => seq <= latestCursor).ToList())
+                    shownBucket.Remove(seq);
             }
             foreach (var open in group.InlineThreads)
             {
@@ -2365,7 +2384,7 @@ public sealed partial class ProjectConnection : IDisposable
                 continue;
             }
 
-            if (ConfirmLocalMessage(group.Items.OfType<MessageItemViewModel>(), message)) continue;
+            if (ConfirmLocalMessage(group.UnconfirmedTimelineMessages, message)) continue;
 
             var item = ToRoot(message);
             item.IsNew = true;
@@ -2641,7 +2660,7 @@ public sealed partial class ProjectConnection : IDisposable
     private MemberViewModel? FindMember(Guid agentId) => members.GetValueOrDefault(agentId);
 
     private bool IsShown(Guid messageId) =>
-        group.Items.OfType<MessageItemViewModel>().Any(message => message.MessageId == messageId) ||
+        group.FindTimelineMessage(messageId) is not null ||
         interactionCards.Values.Any(card => card.MessageId == messageId) ||
         proposalCards.Values.Any(card => card.MessageId == messageId) ||
         approvalCards.Values.Any(card => card.MessageId == messageId);
