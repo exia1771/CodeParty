@@ -30,7 +30,7 @@
 
 为避免首屏分页与全局 `Snapshot.EventCursor` 错序竞争导致漏消息或重复计次，新 Remote 在调用 `GetMessagesAsync` / `GetBranchMessagesAsync` 等桌面消息分页 RPC 时携带 `X-HarnessHub-Message-Cursor: 1`。服务端在同一读事务内填充 `DesktopMessageReadResult<T>.EventCursor`（REST/MCP/Connector 普通消息 JSON 保持省略，`PageResult<MessageView>.EventCursor` 为 `[JsonIgnore]` 本地传输承载属性）。无此 Header 的旧客户端仍收原分页 JSON；连接旧服务且 `EventCursor == null` 时，客户端退回旧版并发 gap 检查与延迟验证回复基线数。
 
-桌面快通道补充只读白名单 RPC `IQueryService.GetMessagesByIdsAsync(projectId, ids, cancellationToken)`：单次批量上限为 `50` 个去重消息 ID（超出时由 `BusinessErrorCodes` 参数校验拒绝，空集合返回空页），同事务项目内 Projection 返回 `MessageView`（含作者、回复统计、附件、`DesktopInteraction` 与 `ClientMessageId`），并按 `(CreatedAt, MessageId)` 排序。不支持该能力的旧 Hub 返回 `UnsupportedCapability`、`UnsupportedContractVersion`（HTTP 404）或抛出 `NotSupportedException` 后，客户端按当前连接代次缓存降级为 `GetMessageAsync` 有限并发点查（`MaxDegreeOfParallelism = 4`）或全页回退（并发点查中的 `NotFound` 在调度线程串行清理本地未应用集合）。跨分支页面只推进对应分支局部水印，不得上推未读或全局 SSE 重放游标。
+桌面快通道补充只读白名单 RPC `IQueryService.GetMessagesByIdsAsync(projectId, ids, cancellationToken)`：服务端过滤空 `Guid` 并按输入顺序去重后最多取前 `50` 个（`Take(50)`，空集合返回空页），同事务项目内 Projection 返回可见的 `MessageView`（含作者、回复统计、附件、`DesktopInteraction` 与 `ClientMessageId`），并按 `(CreatedAt, MessageId)` 排序；桌面发送方单批超过 `50` 个或需全屏追赶时由自身分页/全页回退控制。不支持该能力的旧 Hub 返回 `UnsupportedCapability`、`UnsupportedContractVersion`（HTTP 404）或抛出 `NotSupportedException` 后，客户端按当前连接代次缓存降级为 `GetMessageAsync` 有限并发点查（`MaxDegreeOfParallelism = 4`）或全页回退（并发点查中的 `NotFound` 在调度线程串行清理本地未应用集合）。跨分支页面只推进对应分支局部水印，不得上推未读或全局 SSE 重放游标。
 
 ## 进程与数据
 
