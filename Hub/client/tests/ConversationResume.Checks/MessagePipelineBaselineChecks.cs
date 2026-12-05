@@ -611,8 +611,28 @@ internal static class MessagePipelineBaselineChecks
         expectedFinalIds.Add(b2GapLive.MessageId);
         var gapRebuildOk = finalIds.SequenceEqual(expectedFinalIds) && connection.ShownBranch == fixture.B2;
 
-        var passed = shownWhileSnapHeld && shownAfterRelease && gapRebuildOk;
-        var detail = $"shown_while_snap_held={shownWhileSnapHeld} shown_after_release={shownAfterRelease} switch_count={postSwitchIds.Count}/2 gap_rebuild_ok={gapRebuildOk} final_count={finalIds.Count}/17";
+        // Part 3 (legacy Hub without EventCursor): switch B2 -> B1 while page is held without event cursor, live B1 event survives reset.
+        fixture.IncludePageEventCursor = false;
+        var legacyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdLegacyPage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.OnPageReadStarted = () => legacyStarted.TrySetResult();
+        fixture.HoldPage = holdLegacyPage;
+
+        var legacySwitchTask = group.Branches.RequestSwitchToAsync(fixture.B1);
+        await legacyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        fixture.OnPageReadStarted = null;
+
+        var b1LegacyLive = fixture.CommitRoot(fixture.B1, fromFriend: true, "b1-legacy-held-live");
+        await WaitUntilAsync(() => fixture.Streams.GetYieldTicks(b1LegacyLive.MessageId) > 0, 5000);
+        await Task.Delay(80);
+        holdLegacyPage.SetResult();
+        await legacySwitchTask;
+        await WaitUntilAsync(() => group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>()
+            .SequenceEqual([b1Init.MessageId, b1LegacyLive.MessageId]), 5000);
+        var legacyCursorOk = connection.SeenCursor >= b1LegacyLive.Seq;
+
+        var passed = shownWhileSnapHeld && shownAfterRelease && gapRebuildOk && legacyCursorOk;
+        var detail = $"shown_while_snap_held={shownWhileSnapHeld} shown_after_release={shownAfterRelease} switch_count={postSwitchIds.Count}/2 gap_rebuild_ok={gapRebuildOk} final_count={finalIds.Count}/17 legacy_held_ok={legacyCursorOk}(seen={connection.SeenCursor}/seq={b1LegacyLive.Seq})";
         return new ScenarioOutcome("Repro6_BranchSwitchHeldPageVsLiveFastpath", passed, detail);
     }
 
@@ -680,10 +700,31 @@ internal static class MessagePipelineBaselineChecks
             && group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>().SequenceEqual(
                 [b2Seed.MessageId, b2Unseen1.MessageId, b2Unseen2.MessageId]), 5000);
 
+        // Phase 3 (ProbeBranchUnread variant): hold live SSE yield on B1 while connected (EventCursor=null),
+        // switch to B2 so snapshot includes that seq, then release SSE yield and assert B1 unread rises to 1.
+        await group.Branches.RequestSwitchToAsync(fixture.B1);
+        await WaitUntilAsync(() => connection.ShownBranch == fixture.B1 && !group.IsHistoryLoading, 5000);
+        fixture.IncludePageEventCursor = false;
+        var b1Branch = group.Branches.Branches.Single(b => b.BranchId == fixture.B1);
+        var yieldHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseYield = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.HoldNextYield = releaseYield;
+        fixture.OnYieldHeld = () => yieldHeld.TrySetResult();
+
+        var b1LateSse = fixture.CommitRoot(fixture.B1, fromFriend: true, "b1-late-sse-held");
+        await yieldHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await group.Branches.RequestSwitchToAsync(fixture.B2);
+        await WaitUntilAsync(() => connection.ShownBranch == fixture.B2 && !group.IsHistoryLoading, 5000);
+        var b1UnreadBeforeYield = b1Branch.UnreadCount;
+        releaseYield.SetResult();
+        await WaitUntilAsync(() => connection.LastEventSeq >= b1LateSse.Seq && b1Branch.UnreadCount == 1, 5000);
+        var b1UnreadAfterYield = b1Branch.UnreadCount;
+
         var b1HasExpectedSeed = b1Seed.MessageId != Guid.Empty && lookupsAfterSwitchReplay == 0 && lookupsAfterGapReplay == 0;
         var passed = unreadAfterSwitch == 1 && unreadAfterGap == 2 && b2ReadsDuringB1 == 0
-            && b1HasExpectedSeed && seenBeforeReplay1 <= b2Seed.Seq && b2Branch.UnreadCount == 0;
-        var detail = $"seen_before_switch_replay={seenBeforeReplay1} (b2Seed={b2Seed.Seq}) unread_switch={unreadAfterSwitch}/1 unread_gap={unreadAfterGap}/2 extra_lookups=({lookupsAfterSwitchReplay},{lookupsAfterGapReplay}) b2_reads_on_b1={b2ReadsDuringB1} final_b2_unread={b2Branch.UnreadCount}";
+            && b1HasExpectedSeed && seenBeforeReplay1 <= b2Seed.Seq
+            && b1UnreadBeforeYield == 0 && b1UnreadAfterYield == 1;
+        var detail = $"seen_before_switch_replay={seenBeforeReplay1} (b2Seed={b2Seed.Seq}) unread_switch={unreadAfterSwitch}/1 unread_gap={unreadAfterGap}/2 extra_lookups=({lookupsAfterSwitchReplay},{lookupsAfterGapReplay}) b2_reads_on_b1={b2ReadsDuringB1} held_yield_b1_unread={b1UnreadBeforeYield}->{b1UnreadAfterYield}";
         return new ScenarioOutcome("Repro7_CrossBranchWatermarkIsolation", passed, detail);
     }
 
@@ -717,11 +758,13 @@ internal static class MessagePipelineBaselineChecks
             return ids.Contains(m2.MessageId) && ids.Contains(m3.MessageId);
         }, 5000);
 
+        var seenBeforeCatchUp = connection.SeenCursor;
         var rootPagesBeforeCatchUp = fixture.PageReads;
         await connection.ResyncAsync();
         await WaitUntilAsync(() => group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == m1.MessageId), 5000);
         await connection.ResyncAsync();
 
+        var seenAfterCatchUp = connection.SeenCursor;
         var rootCatchUpPages = fixture.PageReads - rootPagesBeforeCatchUp;
         var finalRootIds = group.Items.OfType<MessageItemViewModel>().Select(m => m.MessageId).OfType<Guid>().ToList();
         var rootsOrdered = finalRootIds.SequenceEqual([seed1.MessageId, seed2.MessageId, m1.MessageId, m2.MessageId, m3.MessageId]);
@@ -750,8 +793,9 @@ internal static class MessagePipelineBaselineChecks
         var repliesOrdered = finalReplyIds.SequenceEqual([rSeed1.MessageId, rSeed2.MessageId, r1.MessageId, r2.MessageId, r3.MessageId]);
 
         var passed = m1MissingInitially && rootsOrdered && rootCatchUpPages >= 2
+            && seenBeforeCatchUp < m1.Seq && seenAfterCatchUp >= m3.Seq
             && r1MissingInitially && repliesOrdered && seed2Vm.ReplyCount == 5;
-        var detail = $"m1_dropped={m1MissingInitially} roots_ordered={rootsOrdered}({finalRootIds.Count}/5) root_catchup_pages={rootCatchUpPages} r1_dropped={r1MissingInitially} replies_ordered={repliesOrdered}({finalReplyIds.Count}/5) tally={seed2Vm.ReplyCount}";
+        var detail = $"m1_dropped={m1MissingInitially} seen={seenBeforeCatchUp}->{seenAfterCatchUp} roots_ordered={rootsOrdered}({finalRootIds.Count}/5) root_catchup_pages={rootCatchUpPages} r1_dropped={r1MissingInitially} replies_ordered={repliesOrdered}({finalReplyIds.Count}/5) tally={seed2Vm.ReplyCount}";
         return new ScenarioOutcome("Repro8_PointFailureMidGapRootsAndReplies", passed, detail);
     }
 
@@ -877,6 +921,8 @@ internal static class MessagePipelineBaselineChecks
 
         public TaskCompletionSource? HoldSnapshot;
         public TaskCompletionSource? HoldPage;
+        public TaskCompletionSource? HoldNextYield;
+        public Action? OnYieldHeld;
         public TaskCompletionSource? HoldNextThreadPage;
         public TaskCompletionSource? HoldNextStreamStart;
         public Action? OnPageReadStarted;
@@ -1309,6 +1355,12 @@ internal static class MessagePipelineBaselineChecks
                     foreach (var ev in batch)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+                        if (fixture.HoldNextYield is { } yieldHold)
+                        {
+                            fixture.HoldNextYield = null;
+                            fixture.OnYieldHeld?.Invoke();
+                            await yieldHold.Task.WaitAsync(cancellationToken);
+                        }
                         after = ev.Seq;
                         if (ev.Type == "message.created")
                             yieldTicks.TryAdd(ev.EntityId, Stopwatch.GetTimestamp());
