@@ -85,6 +85,16 @@ internal static partial class Program
                 Console.WriteLine("PASS: a visible branch window acknowledges its own messages and preserves other branches' unread badges");
                 return 0;
             }
+            if (args.Contains("--message-pipeline-baseline"))
+            {
+                Pump(MessagePipelineBaselineChecks.RunAsync(verifyFixed: false));
+                return 0;
+            }
+            if (args.Contains("--message-pipeline-verify"))
+            {
+                Pump(MessagePipelineBaselineChecks.RunAsync(verifyFixed: true));
+                return 0;
+            }
             Pump(CheckAsync());
             Console.WriteLine("PASS: group notification settings, bounded dormant connections, unchanged timeline/member/history identity, unified delegation isolation, unread handoff, send retry, interrupted first load, late catch-up, delete and shutdown races");
             return 0;
