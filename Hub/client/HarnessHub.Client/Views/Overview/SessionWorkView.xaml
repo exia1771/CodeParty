@@ -290,6 +290,9 @@
                                                 <DataTrigger Binding="{Binding HasCurrentOperation}" Value="True">
                                                     <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
                                                 </DataTrigger>
+                                                <DataTrigger Binding="{Binding HasHistoricalWarning}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                </DataTrigger>
                                                 <DataTrigger Binding="{Binding HasCurrentFailure}" Value="True">
                                                     <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
                                                 </DataTrigger>

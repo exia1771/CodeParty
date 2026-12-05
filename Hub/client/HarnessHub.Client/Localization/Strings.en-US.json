@@ -4453,5 +4453,9 @@
   "Work.ProgressDone": "{0} complete · all done",
   "Work.ProgressLast": "{0} complete · last seen at step {1}",
   "Work.StateFailure": "Error: {0}",
-  "Work.StateOperation": "Now: {0} · {1}"
+  "Work.StateOperation": "Now: {0} · {1}",
+  "Work.StatePreviousFailure": "Previous error: {0}",
+  "Work.StateLastWithHistory": "Previous error",
+  "Work.StateDoneWithHistory": "All done · previous error",
+  "Work.StateWaitingWithHistory": "Waiting · previous error"
 }

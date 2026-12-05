@@ -546,31 +546,48 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
         : IsLastKnown ? Loc.F("Work.ProgressLast", ProgressText, StepNumberText)
         : Loc.F("Work.ProgressCurrent", ProgressText, StepNumberText);
 
-    /// <summary>The running item in the current step (or the unplanned timeline), if any.</summary>
-    public WorkItemViewModel? CurrentOperation => Current?.CurrentActivity is { IsRunning: true } current
-        ? current
-        : UnplannedActivity?.CurrentActivity is { IsRunning: true } activity ? activity : null;
+    /// <summary>The currently-open step, or the unplanned timeline when there is no plan.</summary>
+    private WorkPlanEntryViewModel? ActiveTimeline => HasPlan ? Current : UnplannedActivity;
 
-    /// <summary>A failed item in the current step/unplanned timeline takes priority over the normal state line.</summary>
-    public WorkItemViewModel? CurrentFailure
-    {
-        get
-        {
-            var current = Current?.Items ?? [];
-            var unplanned = UnplannedActivity?.Items ?? [];
-            return current.Concat(unplanned)
-                .Where(item => item.IsNonZeroExit || string.Equals(item.Status, "failed", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(item => item.StartedAt)
-                .LastOrDefault();
-        }
-    }
+    private static WorkItemViewModel? FailureIn(WorkPlanEntryViewModel? timeline) => timeline?.Items
+        .Where(item => item.IsNonZeroExit || string.Equals(item.Status, "failed", StringComparison.OrdinalIgnoreCase))
+        .OrderBy(item => item.StartedAt)
+        .LastOrDefault();
+
+    /// <summary>The running item on the live current step (or live unplanned timeline), if any.</summary>
+    public WorkItemViewModel? CurrentOperation => Owner.IsCurrent && ActiveTimeline?.CurrentActivity is { IsRunning: true } activity
+        ? activity
+        : null;
+
+    /// <summary>Only a live current step may claim a current failure; a saved snapshot must not become Danger again.</summary>
+    public WorkItemViewModel? CurrentFailure => Owner.IsCurrent ? FailureIn(ActiveTimeline) : null;
+
+    /// <summary>A failure from the last-known step; shown as "上次异常" with low emphasis, not a live error.</summary>
+    public WorkItemViewModel? PreviousFailure => !Owner.IsCurrent ? FailureIn(ActiveTimeline) : null;
+
+    /// <summary>Any failure retained in the step detail, used only to explain history on done/waiting cards.</summary>
+    public WorkItemViewModel? HistoricalFailure => Entries.SelectMany(entry => entry.Items)
+        .Concat(UnplannedActivity?.Items ?? [])
+        .Where(item => item.IsNonZeroExit || string.Equals(item.Status, "failed", StringComparison.OrdinalIgnoreCase))
+        .OrderBy(item => item.StartedAt)
+        .LastOrDefault();
 
     public bool HasCurrentFailure => CurrentFailure is not null;
     public bool HasCurrentOperation => CurrentOperation is not null;
+    public bool HasPreviousFailure => PreviousFailure is not null;
+    public bool HasHistoricalFailure => HistoricalFailure is not null;
+    public bool HasHistoricalWarning => !HasCurrentFailure && !HasCurrentOperation && HasHistoricalFailure;
 
-    /// <summary>One state line; an error wins over the running operation, which wins over the step description.</summary>
+    /// <summary>
+    /// One state line: a live failure wins over a live operation, then a last-known failure/history.
+    /// A done/waiting card never presents an old failure as a current exception, and never claims a clean success either.
+    /// </summary>
     public string PriorityStateText => CurrentFailure is { } failure ? Loc.F("Work.StateFailure", failure.SummaryText)
         : CurrentOperation is { } operation ? Loc.F("Work.StateOperation", operation.KindLabel, operation.StatusLabel)
+        : PreviousFailure is { } previous ? Loc.F("Work.StatePreviousFailure", previous.SummaryText)
+        : IsLastKnown && HasHistoricalFailure ? Loc.T("Work.StateLastWithHistory")
+        : IsAllDone && HasHistoricalFailure ? Loc.T("Work.StateDoneWithHistory")
+        : Current is null && HasHistoricalFailure ? Loc.T("Work.StateWaitingWithHistory")
         : StateText;
 
     /// <summary>One-line state under "Step N of M"; never claims progress the plan does not show.</summary>

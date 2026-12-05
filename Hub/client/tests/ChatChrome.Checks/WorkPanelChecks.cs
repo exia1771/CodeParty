@@ -44,6 +44,7 @@ internal static partial class WorkPanelChecks
         CheckPoller();
         CheckBranchRead();
         CheckPanel(screenshots);
+        CheckLastKnownPanel(screenshots);
         CheckFileActions();
         CheckAllScopeAndStates(screenshots);
         CheckLongList(screenshots);
@@ -85,6 +86,28 @@ internal static partial class WorkPanelChecks
             "readable counts are wrong: " + string.Join(", ", new long[] { 1_234, 12_345, 999_499, 999_950, 1_234_567, 2_500_000_000 }.Select(MetricText.Readable)));
         Assert(WorkText.SplitPath("a/b/c.cs") == ("c.cs", "a/b") && WorkText.SplitPath("c.cs") == ("c.cs", "") && WorkText.SplitPath(@"C:\x\y.txt") == ("y.txt", @"C:\x"),
             "paths were not split on either separator");
+    }
+
+    private static void CheckLastKnownPanel(string? screenshots)
+    {
+        var a = Friend("合成上次", Colors.CadetBlue, Colors.SteelBlue);
+        var group = Group("合成上次快照", [a], direct: a);
+        group.Work.SetScope(a.AgentId);
+        group.Work.Apply(List(View(a, "s1", 1, false, SampleFiles(), SamplePlan(), SampleSteps())), Owners(a));
+        var (window, backdrop, panel) = Show(group, 380, 1000, "HarnessHub synthetic last-known work panel");
+        try
+        {
+            var view = (SessionWorkView)panel.FindName("WorkView");
+            var plans = (ItemsControl)view.FindName("PlanCards");
+            var state = Descendants<TextBlock>(plans).First(text => text.Name == "PlanStateText");
+            Assert(group.Work.Plans[0].IsLastKnown && !group.Work.Plans[0].HasCurrentFailure
+                && state.Text == "上次异常：构建客户端"
+                && Equals(state.Foreground, view.FindResource("Brush.Warning"))
+                && !Equals(state.Foreground, view.FindResource("Brush.Danger")),
+                $"last-known panel painted a saved failure as live Danger (text='{state.Text}')");
+            Save(backdrop, screenshots, "work-last-known-failure.png");
+        }
+        finally { window.Close(); }
     }
 
     private static void CheckFileActions()
@@ -145,6 +168,37 @@ internal static partial class WorkPanelChecks
             && work.Plans[0].PriorityStateText == "异常：构建客户端" && work.Plans[0].HasCurrentFailure
             && work.Plans[0].StateText.Contains("进行中", StringComparison.Ordinal),
             $"progress text did not separate completed count/current step or prioritize the failure ({work.Plans[0].ProgressHeadline}; {work.Plans[0].PriorityStateText})");
+
+        // A saved snapshot is not current: a failure becomes a low-emphasis "上次异常", never Danger as a live error.
+        var historicalWork = new ConversationWorkViewModel();
+        historicalWork.Apply(List(View(a, "past-failure", 1, false, SampleFiles(), SamplePlan(), SampleSteps())), Owners(a, b));
+        var past = historicalWork.Plans[0];
+        Assert(past.IsLastKnown && !past.HasCurrentFailure && past.HasPreviousFailure
+            && past.PriorityStateText == "上次异常：构建客户端" && past.HasHistoricalWarning,
+            $"last-known failure was presented as current ({past.PriorityStateText})");
+
+        // All done / waiting may retain a historical failure in details, but must not re-label it as a current exception.
+        var donePlan = SamplePlan().Select(entry => entry with { Status = "completed", CompletedAt = Now }).ToArray();
+        var doneWork = new ConversationWorkViewModel();
+        doneWork.Apply(List(View(a, "done-with-history", 1, true, SampleFiles(), donePlan, SampleSteps())), Owners(a));
+        Assert(doneWork.Plans[0].IsAllDone && !doneWork.Plans[0].HasCurrentFailure && doneWork.Plans[0].HasHistoricalFailure
+            && doneWork.Plans[0].PriorityStateText == "全部完成 · 上次有异常" && doneWork.Plans[0].HasHistoricalWarning,
+            $"all-done card turned a historical failure into a current error ({doneWork.Plans[0].PriorityStateText})");
+        var waitingPlan = SamplePlan().Select(entry => entry.Status == "in_progress" ? entry with { Status = "pending" } : entry).ToArray();
+        var waitingWork = new ConversationWorkViewModel();
+        waitingWork.Apply(List(View(a, "waiting-with-history", 1, true, SampleFiles(), waitingPlan, SampleSteps())), Owners(a));
+        Assert(waitingWork.Plans[0].Current is null && !waitingWork.Plans[0].HasCurrentFailure
+            && waitingWork.Plans[0].PriorityStateText == "等待下一步 · 上次有异常" && waitingWork.Plans[0].HasHistoricalWarning,
+            $"waiting card turned a historical failure into a current error ({waitingWork.Plans[0].PriorityStateText})");
+
+        // No-plan current unplanned failure is a live current exception, not hidden history.
+        var failedActivity = new ReceiverWorkActivity { Items = [Item("u1", "command", "failed", 1, 0.1, "无计划构建失败", exit: 1)] };
+        var noPlanWork = new ConversationWorkViewModel();
+        noPlanWork.Apply(List(View(a, "no-plan-failure", 1, true, [], [], [], unplanned: failedActivity)), Owners(a));
+        Assert(noPlanWork.Plans.Count == 1 && !noPlanWork.Plans[0].HasPlan
+            && noPlanWork.Plans[0].HasCurrentFailure && noPlanWork.Plans[0].PriorityStateText == "异常：无计划构建失败"
+            && !noPlanWork.Plans[0].HasHistoricalWarning,
+            $"no-plan current exception was not prioritized ({noPlanWork.Plans[0].PriorityStateText})");
 
         // With no failed item, the running operation is the priority line; it must not invent an error.
         var runningSteps = SampleSteps().Select(step => step.PlanEntryId == "2"
@@ -1711,11 +1765,12 @@ internal static partial class WorkPanelChecks
     ];
 
     internal static ReceiverWorkView View(MemberViewModel member, string session, long revision, bool current, ReceiverWorkFile[] files,
-        ReceiverWorkPlanEntry[] plan, ReceiverWorkStep[] steps, bool truncated = false) => new()
+        ReceiverWorkPlanEntry[] plan, ReceiverWorkStep[] steps, bool truncated = false, ReceiverWorkActivity? unplanned = null) => new()
     {
         AgentId = member.AgentId!.Value, AgentName = member.Name, MembershipId = member.MembershipId!.Value, SessionKey = session, Revision = revision,
         ReceivedAt = Now, Current = current,
-        Snapshot = new() { UpdatedAt = Now, Files = files, FilesTruncated = truncated, Plan = plan, PlanUpdatedAt = plan.Length > 0 ? Now : null, Steps = steps }
+        Snapshot = new() { UpdatedAt = Now, Files = files, FilesTruncated = truncated, Plan = plan, PlanUpdatedAt = plan.Length > 0 ? Now : null, Steps = steps,
+            UnplannedActivity = unplanned }
     };
 
     internal static ReceiverWorkListView List(params ReceiverWorkView[] views) => new() { ProjectId = Guid.Empty, Items = views };
