@@ -57,7 +57,7 @@ public static class DesktopEndpointExtensions
 
     // Desktop responses can nest these DTOs inside snapshots, search results, threads, command results and message receipts.
     // Suppress optional capability fields by DTO type so every nested envelope uses the same compatibility rules.
-    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool BuiltinExtensions, bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings, bool FriendDefaultConnector), JsonSerializerOptions>
+    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool BuiltinExtensions, bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings, bool FriendDefaultConnector, bool TurnProgress), JsonSerializerOptions>
         DesktopJsonOptionsCache = new();
 
     private static JsonSerializerOptions CreateSuppressedOptions(
@@ -67,7 +67,8 @@ public static class DesktopEndpointExtensions
         bool omitReceiverDisplayMetadata,
         bool omitKeyVaultWebsiteAccounts,
         bool omitKeyVaultDeviceBindings,
-        bool omitFriendDefaultConnector) =>
+        bool omitFriendDefaultConnector,
+        bool omitReceiverTurnProgress) =>
         new(HarnessJson.Options)
         {
             TypeInfoResolver = new DefaultJsonTypeInfoResolver
@@ -83,6 +84,7 @@ public static class DesktopEndpointExtensions
                         if (omitKeyVaultWebsiteAccounts) ApiResults.OmitKeyVaultWebsiteAccounts(info);
                         if (omitKeyVaultDeviceBindings) ApiResults.OmitKeyVaultDeviceBindings(info);
                         if (omitFriendDefaultConnector) ApiResults.OmitFields(info, FriendDefaultConnectorFields);
+                        if (omitReceiverTurnProgress) ApiResults.OmitReceiverTurnProgress(info);
                     }
                 }
             }
@@ -106,6 +108,9 @@ public static class DesktopEndpointExtensions
     private static bool SupportsFriendDefaultConnector(HttpContext context) =>
         context.Request.Headers[DesktopProtocol.FriendDefaultConnectorHeader] == DesktopProtocol.Version;
 
+    private static bool SupportsReceiverTurnProgress(HttpContext context) =>
+        context.Request.Headers[DesktopProtocol.ReceiverTurnProgressHeader] == DesktopProtocol.Version;
+
     private static JsonSerializerOptions ResponseOptions(HttpContext context)
     {
         var workflows = context.Request.Headers[DesktopProtocol.ReceiverGroupWorkflowsHeader] == DesktopProtocol.Version;
@@ -115,10 +120,11 @@ public static class DesktopEndpointExtensions
         var websiteAccounts = SupportsKeyVaultWebsiteAccounts(context);
         var deviceBindings = SupportsKeyVaultDeviceBindings(context);
         var friendDefaultConnector = SupportsFriendDefaultConnector(context);
-        if (workflows && unified && builtinExtensions && displayMetadata && websiteAccounts && deviceBindings && friendDefaultConnector)
+        var turnProgress = SupportsReceiverTurnProgress(context);
+        if (workflows && unified && builtinExtensions && displayMetadata && websiteAccounts && deviceBindings && friendDefaultConnector && turnProgress)
             return HarnessJson.Options;
 
-        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, builtinExtensions, displayMetadata, websiteAccounts, deviceBindings, friendDefaultConnector),
+        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, builtinExtensions, displayMetadata, websiteAccounts, deviceBindings, friendDefaultConnector, turnProgress),
             static key => CreateSuppressedOptions(
                 omitReceiverGroupWorkflows: !key.Workflows,
                 omitUnifiedExtensions: !key.Unified,
@@ -126,7 +132,8 @@ public static class DesktopEndpointExtensions
                 omitReceiverDisplayMetadata: !key.DisplayMetadata,
                 omitKeyVaultWebsiteAccounts: !key.WebsiteAccounts,
                 omitKeyVaultDeviceBindings: !key.DeviceBindings,
-                omitFriendDefaultConnector: !key.FriendDefaultConnector));
+                omitFriendDefaultConnector: !key.FriendDefaultConnector,
+                omitReceiverTurnProgress: !key.TurnProgress));
     }
 
     public static IServiceCollection AddHarnessHubDesktopServer(this IServiceCollection services, string accessToken)
@@ -256,6 +263,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { KeyVaultDeviceBindings = false } };
         if (!SupportsFriendDefaultConnector(context))
             meta = meta with { Entries = meta.Entries with { FriendDefaultConnector = false } };
+        if (!SupportsReceiverTurnProgress(context))
+            meta = meta with { Entries = meta.Entries with { ReceiverTurnProgress = false } };
         if (context.Request.Headers[DesktopProtocol.ModelMcpSurfaceHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ModelMcpSurface = false } };
         if (context.Request.Headers[DesktopProtocol.ReceiverDirectoryV2Header] != DesktopProtocol.Version)

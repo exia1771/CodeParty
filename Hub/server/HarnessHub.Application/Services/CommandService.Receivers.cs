@@ -97,7 +97,7 @@ public sealed partial class CommandService
                 var lease = AcceptReceiverLease(
                     context, connectorId, command.InstallationId, command.ReceiverInstanceId,
                     command.InstanceStartedAt, command.Seq, ttl, existingLease: currentLease, hasExistingLease: true);
-                var stateJson = ValidateReceiverReport(context, projectId, connectorId, command);
+                var validatedStateJson = ValidateReceiverReport(context, projectId, connectorId, command);
                 var runtimeJson = command.Runtime is null ? null : ValidateReceiverRuntime(command.Runtime, context.Now);
 
                 var report = context.Session.Query<ReceiverReport>()
@@ -108,6 +108,30 @@ public sealed partial class CommandService
                     context.Session.Add(report);
                 }
 
+                var sameReceiver = report.ConnectorId == connectorId && report.ReceiverInstanceId == command.ReceiverInstanceId;
+                var previousRuntime = sameReceiver ? report.RuntimeJson : null;
+                var previousReport = sameReceiver && report.StoppedAt is null ? ReceiverTurnControls.Read(report) : null;
+                var effectiveActiveTurn = ReceiverTurnControls.PreserveFirstProgress(
+                    previousReport?.ActiveTurn,
+                    command.ActiveTurn,
+                    SameBaseSessionGeneration(member, previousReport, command.Workspace));
+
+                var branchSessions = context.Session.Query<BranchSession>()
+                    .Where(item => item.ProjectId == projectId && item.MembershipId == member.MembershipId)
+                    .ToList();
+                var branchSessionsByBranch = branchSessions.ToDictionary(item => item.BranchId);
+                Dictionary<ReceiverRuntimeSnapshots.SnapshotEntryKey, ReceiverRuntimeSnapshot>? snapshots = null;
+
+                // branch-sessions.md §7 / §2: the route's other branch sessions, or their downgrade when the capability is gone.
+                var effectiveBranches = RecordBranchSessionReports(
+                    context, projectId, connectorId, member, project, branchSessionsByBranch, ref snapshots, command, sameReceiver);
+                var stateJson = ReferenceEquals(effectiveActiveTurn, command.ActiveTurn) && ReferenceEquals(effectiveBranches, command.BranchSessions)
+                    ? validatedStateJson
+                    : SerializeVisibleReceiverReport(
+                        command with { ActiveTurn = effectiveActiveTurn, BranchSessions = effectiveBranches },
+                        command.WaitingInteractionIds ?? Array.Empty<Guid>(),
+                        command.Capabilities);
+
                 // Coming back from expiry is news for a UI that already shows the route as lost.
                 var visibleChange =
                     !wasLive ||
@@ -115,8 +139,6 @@ public sealed partial class CommandService
                     report.ConnectorId != connectorId ||
                     report.ReceiverInstanceId != command.ReceiverInstanceId ||
                     !string.Equals(report.StateJson, stateJson, StringComparison.Ordinal);
-                var sameReceiver = report.ConnectorId == connectorId && report.ReceiverInstanceId == command.ReceiverInstanceId;
-                var previousRuntime = sameReceiver ? report.RuntimeJson : null;
 
                 if (command.Workspace is not null)
                 {
@@ -142,15 +164,6 @@ public sealed partial class CommandService
                     stateJson,
                     lease.LeaseExpiresAt,
                     context.Now);
-
-                var branchSessions = context.Session.Query<BranchSession>()
-                    .Where(item => item.ProjectId == projectId && item.MembershipId == member.MembershipId)
-                    .ToList();
-                var branchSessionsByBranch = branchSessions.ToDictionary(item => item.BranchId);
-                Dictionary<ReceiverRuntimeSnapshots.SnapshotEntryKey, ReceiverRuntimeSnapshot>? snapshots = null;
-
-                // branch-sessions.md §7 / §2: the route's other branch sessions, or their downgrade when the capability is gone.
-                RecordBranchSessionReports(context, projectId, connectorId, member, project, branchSessionsByBranch, ref snapshots, command, sameReceiver);
                 var reboundBase = false;
                 if (!command.Capabilities.TryGetValue(ReceiverCapabilityKeys.BranchSessions, out var branchCapability) ||
                     branchCapability?.State != ReceiverCapabilityStates.Supported)
@@ -604,6 +617,14 @@ public sealed partial class CommandService
             Require(waiting.Count == 0, "waiting_interaction_ids must be empty unless activity is waiting_user.", "waiting_interaction_ids");
         }
 
+        return SerializeVisibleReceiverReport(command, waiting, capabilities);
+    }
+
+    private static string SerializeVisibleReceiverReport(
+        ReceiverReportCommand command,
+        IReadOnlyList<Guid> waiting,
+        IReadOnlyDictionary<string, ReceiverCapability> capabilities)
+    {
         // Identity, seq and ttl are lease bookkeeping, not visible state.
         var visible = command with
         {
@@ -620,6 +641,29 @@ public sealed partial class CommandService
                 StringComparer.Ordinal)
         };
         return JsonSerializer.Serialize(visible, HarnessJson.Options);
+    }
+
+    private static bool SameBaseSessionGeneration(
+        ProjectMember member,
+        ReceiverReportCommand? previousReport,
+        ReceiverWorkspaceReport? incomingWorkspace)
+    {
+        if (previousReport is null) return false;
+        var expectedGeneration = member.SessionGeneration;
+        var expectedRequest = member.SessionRequestId;
+        var previousWorkspace = previousReport.Workspace;
+        if (expectedGeneration == 0)
+            return previousWorkspace is null or { Generation: 0 } && incomingWorkspace is null or { Generation: 0 };
+
+        var previousMatches = previousWorkspace is not null &&
+            previousWorkspace.Generation == expectedGeneration &&
+            previousWorkspace.RequestId == expectedRequest;
+        var currentMatches = incomingWorkspace is not null
+            ? incomingWorkspace.Generation == expectedGeneration && incomingWorkspace.RequestId == expectedRequest
+            : WorkspaceBindings.Receipt(member) is { } receipt &&
+              receipt.Generation == expectedGeneration &&
+              receipt.RequestId == expectedRequest;
+        return previousMatches && currentMatches;
     }
 
     private static void PruneRenewRecords(CommandContext context)

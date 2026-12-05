@@ -12,6 +12,11 @@ public sealed record ReceiverActiveTurn
 
     [JsonPropertyName("started_at")]
     public required DateTimeOffset StartedAt { get; init; }
+
+    /// <summary>First observed E5 meaningful native work progress timestamp; omitted when unconfirmed or on legacy peers.</summary>
+    [JsonPropertyName("native_progress_at")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? NativeProgressAt { get; init; }
 }
 
 public sealed record RequestReceiverTurnStopCommand

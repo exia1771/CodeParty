@@ -6,7 +6,9 @@
 
 Hub声明`meta.entries.receiver_turn_controls=true`。Receiver在原生端可精确中断当前输入时报告`capabilities.turn_controls.state=supported`。旧端不声明能力，桌面明确显示不支持；Hub不调用原生进程或厂商接口。
 
-`ReceiverReportCommand.active_turn`（空值序列化省略，保持旧report幂等哈希）包含：`execution_id`（每次原生输入全新UUID，含发布提醒）、`action_id`（`e`加来源事件UUID的N格式）、`started_at`。只允许当前已投递inbox且晚于会话cutoff的来源；报告必须有in_flight并处于responding/waiting_user。这里没有原生Prompt/思考/工具参数。
+`ReceiverReportCommand.active_turn`（空值序列化省略，保持旧report幂等哈希）包含：`execution_id`（每次原生输入全新UUID，含发布提醒）、`action_id`（`e`加来源事件UUID的N格式）、`started_at`（本次尝试创建时间，原义不变）、以及可选的`native_progress_at`（首次观察到E5有意义原生工作进展的UTC时间；仅在`meta.entries.receiver_turn_progress=true`且到达E5时发送，缺失省略不伪造；同轮只记首次可靠E5、不随后续分片或迟到帧覆盖，active_turn替换/结束/代次关闭/租约过期清空；不用于控制、停止/插话或权限判定）。只允许当前已投递inbox且晚于会话cutoff的来源；报告必须有in_flight并处于responding/waiting_user。这里没有原生Prompt/思考/工具参数、不新增reasoning内容或时间。
+
+协议兼容门控：读取端可带请求头`X-HarnessHub-Receiver-Turn-Progress: 1`；未携带该头的旧客户端/HTTP读取端，将在`/api/v1/meta`、`/desktop/v1/connection`以及顶层、`branch_sessions[]`与嵌套返回值投影中严格省略`meta.entries.receiver_turn_progress`与`active_turn.native_progress_at`（兼容`UnmappedMemberHandling=Disallow`；SSE事件载荷本身不含`active_turn`）。该门控仅作协议兼容，不代表权限。
 
 `ReceiverStatusView.active_turn`仅来自当前选端、实例活租约、membership及workspace代次匹配的报告。中间公开消息不是原生完成回执，不能结束该状态。原生输入没有总执行deadline；Receiver独立续租/处理控制，并每15秒强制发送活跃状态，不能被await prompt/inbox阻塞。
 

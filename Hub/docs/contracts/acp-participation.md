@@ -178,7 +178,7 @@ Connector / Agent 从认证主体推导，payload 不得携带 `agent_id` / `con
 | --- | --- | --- |
 | `idle` | 待命 | 无排队、无在途 |
 | `queued` | 有事项排队，原生尚未开始 | 已持久接收但未送入 prompt |
-| `responding` | 原生正在处理一轮 | 已向原生会话送出 prompt 且未结束；**只有这一状态允许 UI 显示“正在回应”** |
+| `responding` | 原生正在处理一轮（含在途执行锁/停止控制范围） | 已进入原生处理或已分配在途执行；**展示“工作中”仍须 `active_turn.native_progress_at != null`（缺失时 UI 退化为“处理中 · 原生进展未确认”，不显示思考中）** |
 | `waiting_user` | 一轮挂起在等 Hub 用户决定 | 带 `waiting_interaction_ids` |
 | `blocked` | 有事项但无法推进 | 必须带 `error` |
 
@@ -335,7 +335,8 @@ Connector / Agent 从认证主体推导，payload 不得携带 `agent_id` / `con
 | `activity = responding` 且 `error.code = agent_upstream_unavailable` | 连不上服务 | 说明“Harness 连不上它自己的服务，正在自动重试”，提示检查网络 / 代理 / 额度；聊天底部显示“XX 连不上服务，重试中 · N 秒”而不是“思考中” |
 | `activity = waiting_user`，或 `error.code = chain_limit_reached` | 等你决定 | 前者按 `waiting_interaction_ids` 指向卡片；后者说明“自动对话已达上限，等你回复后继续” |
 | `error ≠ null`、`activity = blocked` 或 `session ∈ {needs_auth, needs_new_session, failed}` | 接入受阻 | 按 `error.code` / `session` 给普通语言原因与恢复入口 |
-| `activity = responding` | 正在回应 | 唯一能显示“正在回应”的条件 |
+| `activity = responding` 且 `active_turn.native_progress_at ≠ null` | 工作中 | 仅当观察到真实 E5 原生工作进展才允许显示“工作中”（计时从 `native_progress_at` 起）；缺失或 `active_turn = null`（含旧 Receiver/旧 Hub）一律显示“处理中 · 原生进展未确认”，绝不伪造计时或显示“思考中” |
+| `activity = responding` 且 `native_progress_at = null`（含 `active_turn = null`） | 处理中 · 原生进展未确认 | 旧端缺能力或 E5 未到达；保持忙态与停止能力但不升级“工作中”/“思考中”，不宣称等待或已提交 |
 | `activity = queued` | 排队中 | 不显示正在输入 |
 | `session = starting` | 连接中 | |
 | 其他 | 待命 | |
@@ -458,6 +459,7 @@ Connector / Agent 从认证主体推导，payload 不得携带 `agent_id` / `con
 - `MemberView.receiver` 是可缺省字段；不改既有必填字段。严格 JSON 的旧客户端须与后端同版本升级（同 `direct-conversations.md` §7）。
 - 未使用接收端的 Connector 行为完全不变：心跳、手动 MCP、receipt 照旧；UI 显示“尚无自动接收信息”，不阻断业务。
 - `meta.entries.receiver_upstream_errors`（2026-10-24）：`receivers.report` 接受 `error.code = agent_upstream_unavailable`（§4.9）。
+- `meta.entries.receiver_turn_progress`（`X-HarnessHub-Receiver-Turn-Progress: 1` opt-in）：`active_turn` 接受并向 opted-in 读取端投影可选 E5 时间戳 `native_progress_at`；旧端与未带头读取端从顶层、`branch_sessions[]` 与嵌套 DTO 严格省略（SSE 事件载荷不含 `active_turn`）。仅作协议兼容，不代表控制或权限。
 - `meta.entries` 增加 `receiver_reports`、`message_lookup`、`action_outputs` 三个布尔值，各自在对应能力实际交付后才为 true；`protocol_support` 增加 `receiver-report/1`（同条件）；`hub_instance_id` 随 B2 交付。
 - `meta.entries.model_mcp_surface`（阶段 B，2026-11-28）：`GET /api/v1/meta` 带 `X-HarnessHub-Model-Mcp: 1` 且 MCP 启用时为 true；未 opt-in 或 MCP 禁用时不输出。该字段只表示 Hub `/mcp/model` 可用，不表示已开启的旧原生会话已刷新工具清单；opt-in 只控制声明与 Receiver 选择，不是额外端点授权，MCP disabled 时两面都不可用。
 - 不修改运行报告 Schema、计量口径或 `contract_version=1.0`。

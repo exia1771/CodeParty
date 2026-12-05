@@ -83,7 +83,8 @@ internal static class ReceiverTurnControls
         if (turn is not { } active) return; // Older receivers remain compatible.
         if (!BranchSessions.IsOpen(route))
             throw new BusinessException(BusinessErrorCodes.ParticipationStale, "The session is closed.");
-        if (active.ExecutionId == Guid.Empty || !ValidAction(active.ActionId) || active.StartedAt == default || active.StartedAt > context.Now.AddMinutes(5))
+        if (active.ExecutionId == Guid.Empty || !ValidAction(active.ActionId) || active.StartedAt == default || active.StartedAt > context.Now.AddMinutes(5) ||
+            (active.NativeProgressAt is { } progressAt && (progressAt == default || progressAt > context.Now.AddMinutes(5))))
             throw Fail.Validation("active_turn has an invalid execution identity or timestamp.", field);
         if (activity is not (ReceiverActivities.Responding or ReceiverActivities.WaitingUser) || queue is not { InFlight: > 0 })
             throw Fail.Validation("active_turn requires current in-flight work.", field);
@@ -95,6 +96,18 @@ internal static class ReceiverTurnControls
             ((row.MembershipId == null && row.ConnectorId == null) || (row.MembershipId == member.MembershipId && row.ConnectorId == member.ParticipationConnectorId)));
         if (source is null || source.Seq <= route.HistoryAfterEventSeq || !delivered)
             throw new BusinessException(BusinessErrorCodes.ParticipationStale, "The active turn is not a current delivered action for this route.");
+    }
+
+    /// <summary>First observed E5 timestamp on a turn is monotonic for that turn identity in the same live session generation.</summary>
+    internal static ReceiverActiveTurn? PreserveFirstProgress(ReceiverActiveTurn? previous, ReceiverActiveTurn? incoming, bool sameSession)
+    {
+        if (!sameSession || previous?.NativeProgressAt is not { } existing || incoming is null)
+            return incoming;
+        if (incoming.ExecutionId != previous.ExecutionId || !string.Equals(incoming.ActionId, previous.ActionId, StringComparison.Ordinal))
+            return incoming;
+        return incoming.NativeProgressAt == existing
+            ? incoming
+            : incoming with { NativeProgressAt = existing };
     }
 
     /// <summary>A stop request for this action exists. Action ids are source events, unique to one route session.</summary>
