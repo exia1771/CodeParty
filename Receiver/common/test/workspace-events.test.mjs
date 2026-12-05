@@ -77,6 +77,103 @@ test('changed model revisions and explicit refresh requests wake settings withou
   assert.deepEqual(errors, []);
 });
 
+test('slow workspace snapshot application does not delay a following inbox_wake', async t => {
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  const project = '33333333-3333-4333-8333-333333333333';
+  const snapshot = { connector_id: '22222222-2222-4222-8222-222222222222', receiver_instance_id: instanceId, workspaces: [] };
+  const gate = Promise.withResolvers();
+  const hub = await server(t, (_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.write(`event: workspace_intents\ndata: ${JSON.stringify(snapshot)}\n\n`);
+    response.write(`event: inbox_wake\ndata: ${JSON.stringify({ project_id: project })}\n\n`);
+  });
+  let snapshotStarted = false;
+  const woken = [];
+  const errors = [];
+  const subscription = new WorkspaceIntentSubscription({ hub, instanceId,
+    onSnapshot: async () => { snapshotStarted = true; await gate.promise; },
+    onInboxWake: projectId => woken.push(projectId), onError: error => errors.push(error) });
+  t.after(() => { gate.resolve(); return subscription.stop(); });
+  subscription.start();
+  for (let attempt = 0; attempt < 100 && !snapshotStarted; attempt++) await delay(5);
+  assert.equal(snapshotStarted, true);
+  for (let attempt = 0; attempt < 100 && woken.length === 0; attempt++) await delay(5);
+  assert.deepEqual(woken, [project], 'inbox_wake must be dispatched while the snapshot is still applying');
+  assert.deepEqual(errors, []);
+});
+
+test('slow browser site synchronization does not delay a following inbox_wake', async t => {
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  const project = '33333333-3333-4333-8333-333333333333';
+  const snapshot = { connector_id: '22222222-2222-4222-8222-222222222222', receiver_instance_id: instanceId, workspaces: [] };
+  const gate = Promise.withResolvers();
+  const hub = await server(t, (_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.write(`event: workspace_intents\ndata: ${JSON.stringify(snapshot)}\n\n`);
+    response.write(`event: inbox_wake\ndata: ${JSON.stringify({ project_id: project })}\n\n`);
+  });
+  let browserStarted = false;
+  const woken = [];
+  const subscription = new WorkspaceIntentSubscription({ hub, instanceId,
+    onSnapshot: () => {},
+    applyBrowserSites: async () => { browserStarted = true; await gate.promise; },
+    onInboxWake: projectId => woken.push(projectId), onError: () => {} });
+  t.after(() => { gate.resolve(); return subscription.stop(); });
+  subscription.start();
+  for (let attempt = 0; attempt < 100 && !browserStarted; attempt++) await delay(5);
+  assert.equal(browserStarted, true);
+  for (let attempt = 0; attempt < 100 && woken.length === 0; attempt++) await delay(5);
+  assert.deepEqual(woken, [project], 'inbox_wake must be dispatched while browser sites are still syncing');
+});
+
+test('decoupled workspace snapshots still apply in arrival order', async t => {
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  const connectorId = '22222222-2222-4222-8222-222222222222';
+  const project = '33333333-3333-4333-8333-333333333333';
+  const membership = '44444444-4444-4444-8444-444444444444';
+  const request = '55555555-5555-4555-8555-555555555555';
+  const snapshots = [0, 1].map(generation => ({ connector_id: connectorId, receiver_instance_id: instanceId,
+    workspaces: [{ project_id: project, membership_id: membership, branch_id: null,
+      workspace: { generation, request_id: generation ? request : null, requested_path: '/synthetic',
+        history_after_event_seq: 0, state: 'pending' } }] }));
+  const hub = await server(t, (_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const snapshot of snapshots) response.write(`event: workspace_intents\ndata: ${JSON.stringify(snapshot)}\n\n`);
+  });
+  const applied = [];
+  const subscription = new WorkspaceIntentSubscription({ hub, instanceId,
+    onSnapshot: async snapshot => {
+      const generation = snapshot.workspaces[0].workspace.generation;
+      if (!generation) await delay(40);
+      applied.push(`start:${generation}`);
+      applied.push(`end:${generation}`);
+    }, onError: () => {} });
+  t.after(() => subscription.stop());
+  subscription.start();
+  for (let attempt = 0; attempt < 100 && applied.length < 4; attempt++) await delay(5);
+  assert.deepEqual(applied, ['start:0', 'end:0', 'start:1', 'end:1']);
+});
+
+test('a failed snapshot application is reported and reconnects for a fresh snapshot', async t => {
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  const snapshot = { connector_id: '22222222-2222-4222-8222-222222222222', receiver_instance_id: instanceId, workspaces: [] };
+  const hub = await server(t, (_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.write(`event: workspace_intents\ndata: ${JSON.stringify(snapshot)}\n\n`);
+    response.end();
+  });
+  let calls = 0;
+  const errors = [];
+  const subscription = new WorkspaceIntentSubscription({ hub, instanceId,
+    onSnapshot: () => { if (++calls === 1) throw Object.assign(new Error('synthetic snapshot failure'), { code: 'SYNTHETIC_SNAPSHOT_FAILURE' }); },
+    onError: error => errors.push(error.code), backoffMs: [1, 2] });
+  t.after(() => subscription.stop());
+  subscription.start();
+  for (let attempt = 0; attempt < 100 && (calls < 2 || errors.length < 1); attempt++) await delay(5);
+  assert.equal(calls, 2);
+  assert.deepEqual(errors, ['SYNTHETIC_SNAPSHOT_FAILURE']);
+});
+
 test('workspace subscription enables inbox_wake=true, dispatches inbox_wake without touching snapshots, and rejects invalid wake payloads', async t => {
   const instanceId = '11111111-1111-4111-8111-111111111111';
   const projectA = '33333333-3333-4333-8333-333333333333';

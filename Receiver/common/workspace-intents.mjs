@@ -57,8 +57,13 @@ export function workspaceIntentChanges(response, instanceId, bindings, { branchS
  * onSnapshot only validates/queues work; native application runs independently.
  */
 export class WorkspaceIntentSubscription {
-  constructor({ hub, instanceId, onSnapshot, onModelSettingsChange, onInboxWake, onError, backoffMs = [1000, 2000, 5000, 10000, 30000] }) {
-    Object.assign(this, { hub, instanceId, onSnapshot, onModelSettingsChange, onInboxWake, onError, backoffMs });
+  constructor({ hub, instanceId, onSnapshot, onModelSettingsChange, onInboxWake, onError,
+    applyBrowserSites = applyBrowserSitesSnapshot, backoffMs = [1000, 2000, 5000, 10000, 30000] }) {
+    Object.assign(this, { hub, instanceId, onSnapshot, onModelSettingsChange, onInboxWake, onError,
+      applyBrowserSites, backoffMs });
+    // Snapshot application is serialized independently from frame reads so a slow
+    // native/browser apply cannot hold back a following inbox_wake frame.
+    this.snapshotChain = Promise.resolve();
   }
   start() {
     this.wanted = true;
@@ -75,12 +80,18 @@ export class WorkspaceIntentSubscription {
   async run(signal) {
     let attempt = 0;
     while (!signal.aborted) {
+      // Abort only this connection when background snapshot work fails; the outer
+      // signal still decides whether the subscription as a whole should stop.
+      const connection = new AbortController();
+      const abortConnection = () => connection.abort();
+      signal.addEventListener('abort', abortConnection, { once: true });
+      let snapshotError = null;
       try {
         let previousWorkspace;
         let previousModelVersion;
         let previousCatalogRefresh;
         const query = { receiver_instance_id: this.instanceId, ...(this.onInboxWake ? { inbox_wake: 'true' } : {}) };
-        for await (const frame of this.hub.events('/api/v1/receiver-workspaces/events', query, { signal })) {
+        for await (const frame of this.hub.events('/api/v1/receiver-workspaces/events', query, { signal: connection.signal })) {
           if (signal.aborted) return;
           if (frame.event === 'inbox_wake') {
             let wake;
@@ -96,9 +107,17 @@ export class WorkspaceIntentSubscription {
           if (snapshot?.receiver_instance_id !== this.instanceId || !uuid(snapshot.connector_id) || !Array.isArray(snapshot.workspaces)) invalid();
           const workspace = JSON.stringify([snapshot.connector_id, snapshot.workspaces]);
           if (workspace !== previousWorkspace) {
-            await this.onSnapshot(snapshot);
-            try { await applyBrowserSitesSnapshot?.(snapshot); } catch { /* previews stay usable */ }
             previousWorkspace = workspace;
+            this.snapshotChain = this.snapshotChain.then(async () => {
+              await this.onSnapshot(snapshot);
+              try { await this.applyBrowserSites?.(snapshot); } catch { /* previews stay usable */ }
+            }).catch(error => {
+              if (!snapshotError) {
+                snapshotError = error;
+                try { Promise.resolve(this.onError?.(error)).catch(() => {}); } catch { /* best-effort report */ }
+              }
+              connection.abort();
+            });
           }
           const version = snapshot.model_settings_version;
           this.hasModelVersion = typeof version === 'string' && /^[a-f0-9]{64}$/i.test(version);
@@ -112,8 +131,9 @@ export class WorkspaceIntentSubscription {
         }
       } catch (error) {
         if (signal.aborted) return;
-        await this.onError?.(error);
+        if (!snapshotError) await this.onError?.(error);
       } finally {
+        signal.removeEventListener('abort', abortConnection);
         this.hasModelVersion = false;
       }
       if (signal.aborted) return;
@@ -125,5 +145,7 @@ export class WorkspaceIntentSubscription {
     this.wanted = false;
     this.controller?.abort();
     await this.running;
+    // Preserve shutdown ordering for work already queued; the chain never rejects.
+    await this.snapshotChain;
   }
 }

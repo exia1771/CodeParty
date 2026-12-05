@@ -76,13 +76,22 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
   const maxConcurrent = new Map([[P1, 0], [P2, 0]]);
   const eventQueries = [];
   const heldPulls = new Set();
+  const heldContexts = new Set();
   let holdNextPull = null;
+  let holdNextContext = null;
 
   // Controllable SSE stream queue.
   const frames = [];
   let waitFrame = null;
+  let disconnect = false;
   const emitFrame = frame => {
     frames.push(frame);
+    const resolve = waitFrame;
+    waitFrame = null;
+    resolve?.();
+  };
+  const disconnectEvents = () => {
+    disconnect = true;
     const resolve = waitFrame;
     waitFrame = null;
     resolve?.();
@@ -106,6 +115,7 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
     async *events(url, query, { signal }) {
       eventQueries.push({ url, query });
       while (!signal.aborted) {
+        if (disconnect) { disconnect = false; return; }
         while (frames.length) yield frames.shift();
         await new Promise(resolve => {
           const wake = () => {
@@ -136,6 +146,13 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
             ...(branchSessions ? { workspace: project.project_id === P1 ? workspaceA : workspaceP2 } : {}) }] };
         }
         if (url === `/api/v1/projects/${project.project_id}/participation/context`) {
+          if (holdNextContext) {
+            const gate = holdNextContext;
+            holdNextContext = null;
+            gate.entered = true;
+            await gate.release.promise;
+            heldContexts.delete(gate);
+          }
           const workspace = project.project_id === P1
             ? (query.branch_id === BR_B ? workspaceB : workspaceA)
             : workspaceP2;
@@ -191,6 +208,7 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
   });
   t.after(async () => {
     for (const gate of heldPulls) gate.release.resolve();
+    for (const gate of heldContexts) gate.release.resolve();
     await connector.stop();
     await rm(dir, { recursive: true, force: true });
   });
@@ -202,11 +220,27 @@ async function setup(t, { inboxMs = 60000, workspaceEvents = true, branchSession
   if (workspaceEvents) await until(() => eventQueries.length >= 1);
 
   return {
-    connector, runtime, inboxes, pullCounts, maxConcurrent, eventQueries, emitFrame,
+    connector, runtime, inboxes, pullCounts, maxConcurrent, eventQueries, emitFrame, disconnectEvents,
+    workspaceSnapshot() {
+      return {
+        connector_id: CONN, receiver_instance_id: connector.instanceId,
+        workspaces: [
+          { project_id: P1, membership_id: M1, branch_id: BR_A, workspace: workspaceA },
+          { project_id: P1, membership_id: M1, branch_id: BR_B, workspace: workspaceB },
+          { project_id: P2, membership_id: M2, branch_id: BR_A, workspace: workspaceP2 },
+        ],
+      };
+    },
     holdPull(projectId) {
       const gate = { projectId, entered: false, release: Promise.withResolvers() };
       heldPulls.add(gate);
       holdNextPull = gate;
+      return gate;
+    },
+    holdContext() {
+      const gate = { entered: false, release: Promise.withResolvers() };
+      heldContexts.add(gate);
+      holdNextContext = gate;
       return gate;
     },
   };
@@ -238,6 +272,32 @@ test('inbox_wake subscribes with inbox_wake=true, wakes only the target project 
   assert.equal(f.maxConcurrent.get(P1), 1);
 });
 
+test('slow branch snapshot application does not delay inbox_wake delivery', async t => {
+  const f = await setup(t, { inboxMs: 60000, workspaceEvents: true, branchSessions: true });
+  const before = f.pullCounts.get(P1);
+  const routeA = f.connector.routes.get(P1);
+  const routeB = f.connector.routes.get(`${P1}:${BR_B}`);
+
+  // A workspace snapshot re-reads participation context for every open branch. Hold
+  // the first read so the snapshot stays in flight while a wake arrives behind it.
+  const gate = f.holdContext();
+  f.emitFrame({ event: 'workspace_intents', data: JSON.stringify(f.workspaceSnapshot()) });
+  await until(() => gate.entered);
+
+  f.inboxes.get(P1).push({
+    event_id: EVT1, event_seq: 1, event_type: 'message.created', entity_id: MSG1, branch_id: BR_A,
+    payload: JSON.stringify({ message_id: MSG1 }),
+  });
+  f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  await until(() => f.pullCounts.get(P1) === before + 1
+    && f.connector.store.event(EVT1)?.state === 'completed'
+    && !routeA.busy, 2000);
+  assert.equal(f.connector.store.cursor(P1), 1);
+
+  gate.release.resolve();
+  await until(() => !routeA.busy && (!routeB || !routeB.busy), 4000);
+});
+
 test('burst inbox_wake events while pulling coalesce into one follow-up pull without parallel inbox reads', async t => {
   const f = await setup(t, { inboxMs: 60000, workspaceEvents: true });
   const p1Before = f.pullCounts.get(P1);
@@ -265,6 +325,28 @@ test('burst inbox_wake events while pulling coalesce into one follow-up pull wit
 
   assert.equal(f.pullCounts.get(P1), p1Before + 2, 'burst wakes during an in-flight pull coalesce into exactly one follow-up pull');
   assert.equal(f.maxConcurrent.get(P1), 1);
+});
+
+test('SSE disconnect falls back to inbox polling and reconnects without duplicate delivery', async t => {
+  const f = await setup(t, { inboxMs: 40, workspaceEvents: true });
+  const route = f.connector.routes.get(P1);
+  f.disconnectEvents();
+  f.inboxes.get(P1).push({
+    event_id: EVT1, event_seq: 1, event_type: 'message.created', entity_id: MSG1,
+    payload: JSON.stringify({ message_id: MSG1 }),
+  });
+
+  // The stream is down, so only the inboxMs poll can deliver this event before the
+  // subscription's first reconnect backoff (1000ms) elapses.
+  await until(() => f.connector.store.event(EVT1)?.state === 'completed' && !route.busy, 900);
+  assert.equal(f.eventQueries.length, 1, 'delivery must not wait for the SSE reconnect');
+  assert.equal(f.connector.store.cursor(P1), 1);
+
+  await until(() => f.eventQueries.length >= 2, 3000);
+  f.emitFrame({ event: 'inbox_wake', data: JSON.stringify({ project_id: P1 }) });
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(f.connector.store.cursor(P1), 1);
+  assert.equal(f.runtime.prompts.length, 1, 'a replayed wake must not submit the same event twice');
 });
 
 test('legacy Hub without inbox_wake events continues polling on inboxMs and delivers normally', async t => {
