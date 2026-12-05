@@ -83,6 +83,7 @@ internal static partial class ConversationBranchChecks
         CheckOpensOnLatestBranch();
         CheckMemberPopOutUsesLatestDirectBranch();
         CheckViewRaces(screenshots);
+        CheckNewBranchActivityIsolation(screenshots);
         CheckBranchNotificationRaces();
         CheckEmptyBranchFolder();
         CheckDeleteOnlyBranch();
@@ -1247,6 +1248,93 @@ internal static partial class ConversationBranchChecks
         Assert(hub.SwitchCalls.Count == 0 && hub.SessionRequests.Count == 0, "viewing requested native sessions");
     }
 
+    /// <summary>
+    /// UX-01.02/01.03 regression: a fresh branch shows each member's avatar, name and connection dot.
+    /// An active turn in the branch being left must not turn into this branch's “结束于” row while the
+    /// old turn-control projection is still being replaced; returning to the running branch keeps its
+    /// real state, and only a real end in the shown branch may leave the low-emphasis end marker.
+    /// </summary>
+    private static void CheckNewBranchActivityIsolation(string? screenshots)
+    {
+        using var hub = new BranchHub();
+        var group = new GroupViewModel("合成新会话隔离群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [],
+            new ProjectMessageChannel(hub.Gateway, hub.ProjectId)) { ProjectId = hub.ProjectId };
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        var branches = group.Branches!;
+        WaitFor(() => branches.IsListLoaded && group.Members.Count == 5 && group.TurnControls is not null, "branch member/runtime projection");
+
+        var startedAt = DateTimeOffset.UtcNow.AddSeconds(-20);
+        hub.SetBaseActiveTurn("小岚", startedAt);
+        Pump(connection.RefreshAsync());
+        var friend = group.Members.Single(member => member.Name == "小岚");
+        WaitFor(() => group.Activity.AllRows.SingleOrDefault(row => ReferenceEquals(row.Member, friend))?.IsWorking == true,
+            "working pill in the branch that owns the turn");
+        var oldTargets = group.TurnControls!.Targets.Count;
+
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window
+        {
+            Content = chat, Width = 960, Height = 720, ShowActivated = false, ShowInTaskbar = false,
+            Title = "Synthetic activity branch isolation"
+        };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        try
+        {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            Drain();
+            Save(window, screenshots, "activity-branch-running.png");
+
+            branches.CreateCommand.Execute(null);
+            WaitFor(() => !branches.IsBusy && branches.Branches.Any(item => item.BranchId == hub.Created), "create a fresh branch");
+
+            // An independent window pinned to the fresh branch must stay clean while the first window
+            // still shows the other branch's real active turn.
+            var branchGroup = new GroupViewModel("合成新会话独立窗", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [],
+                new ProjectMessageChannel(hub.Gateway, hub.ProjectId)) { ProjectId = hub.ProjectId, PinnedBranchId = hub.Created };
+            using var branchConnection = new ProjectConnection(hub.Gateway, branchGroup, Dispatcher.CurrentDispatcher, _ => { });
+            Pump(branchConnection.StartAsync());
+            WaitFor(() => branchGroup.Branches?.ViewedBranchId == hub.Created && branchGroup.Members.Count == 5,
+                "independent branch window projection");
+            var branchFriend = branchGroup.Members.Single(member => member.Name == "小岚");
+            var branchRow = branchGroup.Activity.AllRows.Single(item => ReferenceEquals(item.Member, branchFriend));
+            Assert(!branchRow.IsWorking && !branchRow.IsStopped && !branchRow.HasActivity && !branchRow.HasStep,
+                $"an independent fresh-branch window inherited another window's execution (stopped={branchRow.IsStopped}, working={branchRow.IsWorking}, activity='{branchRow.ActivityText}')");
+
+            branches.RequestSwitchCommand.Execute(Row(branches, hub.Created));
+            WaitFor(() => branches.ViewedBranchId == hub.Created && !branches.IsBusy && !group.IsHistoryLoading, "view the fresh branch");
+            Drain();
+
+            var row = group.Activity.AllRows.Single(item => ReferenceEquals(item.Member, friend));
+            Assert(oldTargets > 0, "fixture did not retain the previous branch's turn control");
+            Assert(!row.IsStopped && !row.IsWorking && !row.HasActivity && !row.HasStep && row.ElapsedText.Length == 0,
+                $"a fresh branch inherited another branch's execution (stopped={row.IsStopped}, working={row.IsWorking}, activity='{row.ActivityText}', step='{row.StepBadge}')");
+            Assert(group.TurnControls.Targets.Count == 0, "a fresh branch retained another branch's stop control");
+            Save(window, screenshots, "activity-branch-fresh.png");
+
+            // Returning to the running branch must restore that branch's own real working state.
+            branches.RequestSwitchCommand.Execute(Row(branches, hub.B1));
+            WaitFor(() => branches.ViewedBranchId == hub.B1 && !branches.IsBusy && !group.IsHistoryLoading, "return to the running branch");
+            Pump(connection.RefreshAsync());
+            WaitFor(() => group.Activity.AllRows.SingleOrDefault(item => ReferenceEquals(item.Member, friend))?.IsWorking == true,
+                "returning to the running branch lost its real state");
+
+            // A real end observed while this branch is shown keeps its low-emphasis marker, with the
+            // receiver's actual end time rather than the moment the desktop happened to notice it.
+            var endedAt = DateTimeOffset.UtcNow.AddSeconds(-2);
+            hub.EndBaseActiveTurn("小岚", endedAt);
+            Pump(connection.RefreshAsync());
+            WaitFor(() => group.Activity.AllRows.SingleOrDefault(item => ReferenceEquals(item.Member, friend))?.IsStopped == true,
+                "a real end in the shown branch was not recorded");
+            var stopped = group.Activity.AllRows.Single(item => ReferenceEquals(item.Member, friend));
+            Assert(stopped.ActivityText!.Contains(endedAt.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal),
+                $"the end marker used observation time instead of the receiver's end time: '{stopped.ActivityText}'");
+            Save(window, screenshots, "activity-branch-ended.png");
+        }
+        finally { window.Close(); }
+    }
+
     private static void CheckEmptyBranchFolder()
     {
         using var hub = new BranchHub();
@@ -2254,6 +2342,29 @@ internal static partial class ConversationBranchChecks
             {
                 Activity = activity,
                 Queue = new ReceiverQueueCounts { Queued = 0, InFlight = activity == ReceiverActivities.Responding ? 1 : 0, WaitingUser = 0, Failed = 0, Unknown = 0 }
+            }
+        });
+
+        public void SetBaseActiveTurn(string name, DateTimeOffset startedAt) => Update(name, member => member with
+        {
+            Receiver = member.Receiver! with
+            {
+                Activity = ReceiverActivities.Responding,
+                ActivitySince = startedAt,
+                ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "fixed-action-1", StartedAt = startedAt },
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 1, WaitingUser = 0, Failed = 0, Unknown = 0 }
+            }
+        });
+
+        public void EndBaseActiveTurn(string name, DateTimeOffset endedAt) => Update(name, member => member with
+        {
+            Receiver = member.Receiver! with
+            {
+                Activity = ReceiverActivities.Idle,
+                ActivitySince = null,
+                ActiveTurn = null,
+                LastOutcome = new ReceiverOutcome { EventId = Guid.NewGuid(), ActionId = "fixed-action-1", Outcome = ReceiverOutcomes.Replied, At = endedAt },
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 }
             }
         });
 

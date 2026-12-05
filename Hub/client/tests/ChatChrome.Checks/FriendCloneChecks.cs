@@ -203,6 +203,9 @@ internal static class FriendCloneChecks
             Assert(!group.MentionMembers.Any(m => m.AgentId == cloneMember.AgentId)
                 && !group.ResolveMentions("@小岚 - 分支特化").Contains(cloneMember.AgentId!.Value),
                 "branchB mention resolution leaked branchA clone");
+            Drain();
+            Assert(group.Activity.AllRows.All(row => row.Member?.AgentId != cloneMember.AgentId),
+                "the activity bar kept the previous branch's clone row");
             workspace.ApplyMembers(hub.AllMembers);
             workspace.Extensions.UpdateMembers(hub.AllMembers);
             Assert(workspace.Members.All(m => m.MembershipId != cloneMember.MembershipId)
