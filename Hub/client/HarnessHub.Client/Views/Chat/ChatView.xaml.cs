@@ -1629,7 +1629,7 @@ public partial class ChatView : UserControl
     private void UpdateActivityCapacity()
     {
         if (MessageHistory.ActualWidth <= 0) return;
-        ActivityLayout?.SetAvailableWidth(ActivityWidth - 38);
+        ActivityLayout?.SetAvailableWidth(ActivityWidth);
     }
 
     private void OnChatItemLoaded(object sender, RoutedEventArgs eventArgs) => PlayEntrance((FrameworkElement)sender);

@@ -16,14 +16,17 @@ internal static class ActivityBarExperienceChecks
         var a = WorkPanelChecks.Friend("合成甲", Colors.Teal, Colors.CadetBlue);
         var b = WorkPanelChecks.Friend("合成乙", Colors.Coral, Colors.Goldenrod);
         var c = WorkPanelChecks.Friend("合成丙", Colors.Orchid, Colors.Plum);
-        var group = new GroupViewModel("合成活动语义", "", [Colors.Teal, Colors.Coral], [a, b, c], new Channel());
+        var d = WorkPanelChecks.Friend("合成癸", Colors.Gray, Colors.DarkGray);
+        var group = new GroupViewModel("合成活动语义", "", [Colors.Teal, Colors.Coral], [a, b, c, d], new Channel());
         var waiting = new ActivityRowViewModel("waiting");
         waiting.Set(b, b.Name, "等你决定", false, null, null, null, null, null, null, "", "waiting");
         var blocked = new ActivityRowViewModel("blocked");
         blocked.Set(c, c.Name, "接入受阻", false, null, null, null, "Warning", null, null, "", "blocked");
         var idle = new ActivityRowViewModel("idle");
         idle.ShowMember(a);
-        Add(group, waiting, blocked, idle);
+        var extraIdle = new ActivityRowViewModel("extra-idle");
+        extraIdle.ShowMember(d);
+        Add(group, waiting, blocked, idle, extraIdle);
 
         var fixture = new ChatFixture(group);
         var view = new ChatView { DataContext = fixture };
@@ -48,6 +51,12 @@ internal static class ActivityBarExperienceChecks
                 && Descendants<Grid>(idleRow).Single(item => item.Name == "RowMetrics").Visibility == Visibility.Collapsed
                 && Equals(Descendants<TextBlock>(idleRow).Single(item => item.Name == "RowName").Foreground, view.FindResource("Brush.TextMuted")),
                 "idle row still competes with working/waiting rows");
+            var wideOverflow = (Button)view.FindName("ActivityOverflow");
+            var wideLayout = view.ActivityLayout!;
+            Assert(wideLayout.HasOverflow && Equals(wideOverflow.Content, "+1")
+                && Math.Abs(wideLayout.BandWidth - (view.ActivityWidth - ActivityBarLayout.OverflowButtonWidth)) < .5,
+                $"wide overflow did not reserve exactly the +1 button ({wideLayout.BandWidth:0}/{view.ActivityWidth:0})");
+            AssertCircleBounds(wideOverflow);
             Save(window, output, "activity-states-light.png");
             foreach (var palette in new[] { "Dark", "HighContrast" })
             {
@@ -57,6 +66,7 @@ internal static class ActivityBarExperienceChecks
                 };
                 Application.Current.Resources.MergedDictionaries.Add(dictionary);
                 Drain();
+                AssertCircleBounds(wideOverflow);
                 Save(window, output, $"activity-states-{palette.ToLowerInvariant()}.png");
                 Application.Current.Resources.MergedDictionaries.Remove(dictionary);
                 Drain();
@@ -75,16 +85,23 @@ internal static class ActivityBarExperienceChecks
             Drain();
             Save(window, output, "activity-states-narrow.png");
             var narrowOverflow = (Button)view.FindName("ActivityOverflow");
-            Assert(bar.ActualHeight is >= 70 and <= 80 && narrowOverflow.IsVisible && Equals(narrowOverflow.Content, "+2"),
-                $"narrow activity bar lost its fixed height or compact +2 (height={bar.ActualHeight:0}, content={narrowOverflow.Content})");
+            Assert(bar.ActualHeight is >= 70 and <= 80 && narrowOverflow.IsVisible && Equals(narrowOverflow.Content, "+3"),
+                $"narrow activity bar lost its fixed height or compact +3 (height={bar.ActualHeight:0}, content={narrowOverflow.Content})");
+            AssertCircleBounds(narrowOverflow);
+            AssertClickable(narrowOverflow);
             ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(narrowOverflow)
                 .GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
             Drain();
             var membersWindow = view.ActivityMembersWindow;
-            Assert(membersWindow is { IsVisible: true } && membersWindow.Layout?.OverflowRows.Count == 2,
-                "narrow +2 did not open the all-member window with both hidden rows");
+            Assert(membersWindow is { IsVisible: true } && membersWindow.Layout?.OverflowRows.Count == 3,
+                "narrow +3 did not open the all-member window with all hidden rows");
             membersWindow!.Close();
             Drain();
+            window.Width = 1980;
+            Drain();
+            Assert(wideOverflow.IsVisible && Equals(wideOverflow.Content, "+1") && Math.Abs(view.ActivityLayout!.BandWidth - (view.ActivityWidth - ActivityBarLayout.OverflowButtonWidth)) < .5,
+                "returning to wide width did not restore the +1 budget");
+            AssertCircleBounds(wideOverflow);
 
             var second = new GroupViewModel("合成切换组", "", [Colors.Gray, Colors.SlateGray], [a], new Channel());
             var secondRow = new ActivityRowViewModel("second");
@@ -95,6 +112,18 @@ internal static class ActivityBarExperienceChecks
             Pause(250);
             Assert(Descendants<Grid>(bar).Any(row => row.Name == "ActivityRow" && ReferenceEquals(row.DataContext, secondRow)),
                 "switching conversations left the previous activity rows on screen");
+
+            var fullButtonStyle = (Style)bar.FindResource("ActivityBarCircleButton");
+            var fullButton = new Button { Style = fullButtonStyle, Width = 40, Height = 40, Content = "40" };
+            var fullHost = new Grid { Width = 60, Height = 60 };
+            fullHost.Children.Add(fullButton);
+            var fullWindow = Show(fullHost, 60, 60);
+            try
+            {
+                Drain();
+                AssertCircleBounds(fullButton);
+            }
+            finally { fullWindow.Close(); }
 
             var endedGroup = new GroupViewModel("合成结束组", "", [Colors.Teal, Colors.Gray], [a, b], new Channel());
             var ended = new ActivityRowViewModel("ended");
@@ -128,9 +157,12 @@ internal static class ActivityBarExperienceChecks
                 var emptyBar = (FrameworkElement)emptyView.FindName("ActivityBar");
                 Drain();
                 Pause(350);
+                var emptyLayout = emptyView.ActivityLayout!;
                 Assert(emptyBar.IsVisible && empty.Activity.AllRows.Count == 2
-                    && empty.Activity.AllRows.All(row => row.IsIdle),
-                    "idle-only conversation lost its low-emphasis activity rows");
+                    && empty.Activity.AllRows.All(row => row.IsIdle)
+                    && !emptyLayout.HasOverflow && Math.Abs(emptyLayout.BandWidth - emptyView.ActivityWidth) < .5
+                    && !((Button)emptyView.FindName("ActivityOverflow")).IsVisible,
+                    "an idle/no-overflow bar still reserved the +N budget");
                 Save(emptyWindow, output, "activity-idle-light.png");
                 var idleRows = Descendants<Grid>(emptyBar).Where(row => row.Name == "ActivityRow").ToArray();
                 Assert(idleRows.Length > 0 && idleRows.All(row =>
@@ -153,6 +185,33 @@ internal static class ActivityBarExperienceChecks
             group.Activity.AllRows.Add(row);
             group.Activity.Rows.Add(row);
         }
+    }
+
+    private static void AssertClickable(Button button)
+    {
+        var center = new Point(button.ActualWidth / 2, button.ActualHeight / 2);
+        var hit = button.InputHitTest(center) as DependencyObject;
+        Assert(hit is not null && IsDescendantOf(hit, button) && button.IsHitTestVisible && button.IsEnabled,
+            "the +N center is not hit-testable inside the arranged button");
+    }
+
+    private static bool IsDescendantOf(DependencyObject? candidate, DependencyObject ancestor)
+    {
+        for (var current = candidate; current is not null; current = VisualTreeHelper.GetParent(current))
+            if (ReferenceEquals(current, ancestor)) return true;
+        return false;
+    }
+
+    private static void AssertCircleBounds(Button button)
+    {
+        var circle = (Border)button.Template.FindName("Circle", button);
+        var bounds = circle.TransformToAncestor(button).TransformBounds(new Rect(new Point(), circle.RenderSize));
+        Assert(Math.Abs(button.ActualWidth - (button.Width is > 0 ? button.Width : 32)) < .5
+            && circle.ActualWidth <= button.ActualWidth + .5 && circle.ActualHeight <= button.ActualHeight + .5
+            && circle.CornerRadius.TopLeft <= button.ActualHeight / 2 + .5
+            && bounds.Left >= -.5 && bounds.Top >= -.5
+            && bounds.Right <= button.ActualWidth + .5 && bounds.Bottom <= button.ActualHeight + .5,
+            $"overflow circle exceeds its button bounds (button={button.ActualWidth:0}x{button.ActualHeight:0}, circle={circle.ActualWidth:0}x{circle.ActualHeight:0}, radius={circle.CornerRadius.TopLeft:0}, bounds={bounds})");
     }
 
     private static Grid RowFor(FrameworkElement bar, ActivityRowViewModel row) =>

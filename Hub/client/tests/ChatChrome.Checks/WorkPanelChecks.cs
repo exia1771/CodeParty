@@ -1213,8 +1213,8 @@ internal static partial class WorkPanelChecks
             using (var tight = new ActivityBarLayout(group.Activity, group))
             {
                 tight.SetAvailableWidth((ActivityBarViewModel.MinPillWidth + 6) * 2);
-                Assert(tight.Rows.Count == 2 && tight.HasOverflow && tight.OverflowText == "+2" && tight.OverflowRows.Count == 2,
-                    "a two-pill band lost its compact +2 overflow");
+                Assert(tight.Rows.Count == 1 && tight.HasOverflow && tight.OverflowText == "+3" && tight.OverflowRows.Count == 3,
+                    "a two-pill band did not trade one slot for the compact +3 overflow");
             }
             // Step / activity / turn remain actionable; only the avatar changes to a details click.
             var rowGrid = rows.Single(row => ReferenceEquals(row.DataContext, rowA));
@@ -1582,9 +1582,10 @@ internal static partial class WorkPanelChecks
                 foreach (var (width, visible) in new[] { (1120d, 3), (680d, 2), (350d, 1) })
                 {
                     layout.SetAvailableWidth(width);
+                    var expectedBand = width - ActivityBarLayout.OverflowButtonWidth;
                     Assert(layout.Capacity == visible && layout.Rows.Count == visible
                         && layout.HasOverflow && layout.OverflowText == $"+{4 - visible}" && layout.OverflowRows.Count == 4 - visible
-                        && Math.Abs(layout.BandWidth - width) < .5 && layout.AllMemberRows.Count == 4,
+                        && Math.Abs(layout.BandWidth - expectedBand) < .5 && layout.AllMemberRows.Count == 4,
                         $"{width}-DIP composer did not keep {visible} pills with its compact overflow");
                 }
             }

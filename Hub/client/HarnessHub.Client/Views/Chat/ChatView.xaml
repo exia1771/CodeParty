@@ -11,8 +11,10 @@
              xmlns:memberViews="clr-namespace:HarnessHub.Client.Views.Members"
              xmlns:chatViews="clr-namespace:HarnessHub.Client.Views.Chat"
              xmlns:previewViews="clr-namespace:HarnessHub.Client.Views.Preview"
+             xmlns:views="clr-namespace:HarnessHub.Client.Views"
              x:Name="Root">
     <UserControl.Resources>
+        <views:HalfCornerRadiusConverter x:Key="HalfCornerRadius" />
 <DataTemplate x:Key="SpecialThreadAreaTemplate">
 <Grid x:Name="ThreadArea" Margin="20,6,0,0" Visibility="{Binding ShowsThreadArea, Converter={StaticResource VisibleWhen}}">
                     <Border Width="2" HorizontalAlignment="Left" CornerRadius="1" Margin="0,2,0,2" IsHitTestVisible="False"
@@ -1800,10 +1802,11 @@
                             <Setter Property="Template">
                                 <Setter.Value>
                                     <ControlTemplate TargetType="Button">
-                                        <Grid Width="40" Height="40">
-                                            <Border x:Name="Circle" CornerRadius="20" Background="{TemplateBinding Background}"
-                                                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
-                                            <Border x:Name="HoverFill" CornerRadius="20" Background="{DynamicResource Brush.Hover}" Opacity="0" IsHitTestVisible="False" />
+                                        <Grid HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                                            <Border x:Name="Circle" CornerRadius="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource HalfCornerRadius}}"
+                                                    Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
+                                            <Border x:Name="HoverFill" CornerRadius="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource HalfCornerRadius}}"
+                                                    Background="{DynamicResource Brush.Hover}" Opacity="0" IsHitTestVisible="False" />
                                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Grid>
                                         <ControlTemplate.Triggers>
