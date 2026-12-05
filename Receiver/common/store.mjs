@@ -238,10 +238,26 @@ export class Store {
     return item;
   }
 
-  nextQueued(projectId) {
+  /**
+   * Read a scoped slice of the queue as detached values. This is the narrow
+   * replacement for `snapshot().queue` readers: no internal item or payload is
+   * exposed, and callers keep the documented queue order.
+   */
+  queueItems({ projectId, states } = {}) {
+    const allowed = states ? new Set(states) : null;
     return this.#state.queue
-      .filter(item => item.projectId === projectId && item.state === 'queued')
-      .sort((left, right) => left.seq - right.seq)[0] ?? null;
+      .filter(item => (projectId === undefined || item.projectId === projectId)
+        && (allowed === null || allowed.has(item.state)))
+      .map(item => structuredClone(item));
+  }
+
+  nextQueued(projectId) {
+    let next = null;
+    for (const item of this.#state.queue) {
+      if (item.projectId !== projectId || item.state !== 'queued') continue;
+      if (!next || item.seq < next.seq) next = item;
+    }
+    return next === null ? null : structuredClone(next);
   }
 
   /** Failed events whose failure receipt still has to reach the Hub (local record stays). */

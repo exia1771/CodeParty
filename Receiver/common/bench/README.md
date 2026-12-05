@@ -16,5 +16,7 @@ node --expose-gc common/bench/storage-amplification.mjs --out /tmp/storage-bench
 - Per mutation the script reads the resulting `state.json` size; Store performs
   one pretty JSON serialization, one `writeFile` and one `rename` per mutation.
 - Clone/serialize/scan samples are 20/20/100 iterations; append samples are the
-  actual append count. `--expose-gc` is used before memory readings.
+  actual append count. The 10k section also compares `snapshot().queue` with the
+  scoped `queueItems` API (20 calls each) and a 100-event continuous ingest.
+  `--expose-gc` is used before memory readings.
 - Numbers are local WSL2/Node measurements for comparison, not product SLAs.

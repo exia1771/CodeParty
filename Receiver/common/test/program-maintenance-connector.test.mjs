@@ -17,7 +17,11 @@ function connectorFixture() {
     maintenanceObserveChain: Promise.resolve(), maintenanceHeld: false,
     updateIdentity: { harness: 'codex', executable: '/synthetic/program' },
     instanceId: randomUUID(), startedAt: new Date().toISOString(),
-    store: { snapshot: () => ({ queue: [{ state: 'queued' }, { state: 'queued' }] }) },
+    store: {
+      snapshot: () => ({ queue: [{ state: 'queued' }, { state: 'queued' }] }),
+      queueItems: ({ states } = {}) => [{ state: 'queued' }, { state: 'queued' }]
+        .filter(item => !states || states.includes(item.state)),
+    },
     routes: new Map([['route', route]]), current: () => true, nativeReady: true,
     nativeInfo: { version: '1.2.3' }, turnControls: { active: new Map() }, modelSettings: { applying: new Map() },
     livePermissions: { running: new Map() }, hasBackgroundContinuation: () => false,

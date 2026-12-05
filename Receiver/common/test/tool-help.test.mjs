@@ -165,7 +165,7 @@ test('directed input retains attachment and peer metadata and chooses help only 
     interactionEntries: entries, protocolSupport: ['mcp-attachment-content/1'],
     harness: { kind: 'codex' }, toolHelpProtocol: true,
     current: () => true, branchesOn: () => false, routeKey: () => 'route',
-    queueCounts: () => ({ queued: 0 }), store: { binding: () => null, snapshot: () => ({ queue: [] }) },
+    queueCounts: () => ({ queued: 0 }), store: { binding: () => null, snapshot: () => ({ queue: [] }), queueItems: () => [] },
     hub: { get: async () => source },
     runtime: { async hasTool(id, server, tool) {
       observedThreads.push(id);

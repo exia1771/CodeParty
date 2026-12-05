@@ -9,6 +9,7 @@
 
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
+import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../store.mjs';
@@ -175,6 +176,82 @@ async function measureAtSize(n, appends) {
   return result;
 }
 
+
+async function measureQueueRead(n) {
+  const dir = await makeHistoryDir(n);
+  const { store } = await openStore(dir, n);
+  await store.ingest(eventRecord(300000, 'queued'));
+  const activeStates = ['queued', 'in_flight', 'waiting_user', 'unknown'];
+  const oldTimes = [], newTimes = [], oldNextTimes = [], newNextTimes = [];
+  let oldItems, newItems, oldNext, newNext, fullBytes = 0, queueBytes = 0;
+  for (let i = 0; i < 20; i++) {
+    const started = performance.now();
+    const snapshot = store.snapshot();
+    oldItems = snapshot.queue.filter(item => activeStates.includes(item.state));
+    oldTimes.push(performance.now() - started);
+    if (i === 0) {
+      fullBytes = Buffer.byteLength(JSON.stringify(snapshot), 'utf8');
+      queueBytes = Buffer.byteLength(JSON.stringify(snapshot.queue), 'utf8');
+    }
+  }
+  for (let i = 0; i < 20; i++) {
+    const started = performance.now();
+    newItems = store.queueItems({ projectId: PROJECT, states: activeStates });
+    newTimes.push(performance.now() - started);
+  }
+  for (let i = 0; i < 20; i++) {
+    const started = performance.now();
+    oldNext = store.snapshot().queue.filter(item => item.state === 'queued').sort((a, b) => a.seq - b.seq)[0] ?? null;
+    oldNextTimes.push(performance.now() - started);
+  }
+  for (let i = 0; i < 20; i++) {
+    const started = performance.now();
+    newNext = store.nextQueued(PROJECT);
+    newNextTimes.push(performance.now() - started);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(newItems)), JSON.parse(JSON.stringify(oldItems)));
+  assert.equal(newNext?.eventId, oldNext?.eventId);
+  const result = {
+    n,
+    old: { calls: 20, ...stats(oldTimes), fullSnapshotBytes: fullBytes, queueBytes },
+    new: { calls: 20, ...stats(newTimes), bytes: Buffer.byteLength(JSON.stringify(newItems), 'utf8') },
+    next: {
+      old: { calls: 20, ...stats(oldNextTimes), eventId: oldNext?.eventId ?? null },
+      new: { calls: 20, ...stats(newNextTimes), eventId: newNext?.eventId ?? null },
+    },
+    equal: true,
+    newBytes: Buffer.byteLength(JSON.stringify(newItems), 'utf8'),
+    fullCloneReductionPercent: fullBytes ? (1 - (Buffer.byteLength(JSON.stringify(newItems), 'utf8') / fullBytes)) * 100 : null,
+    queueCloneReductionPercent: queueBytes ? (1 - (Buffer.byteLength(JSON.stringify(newItems), 'utf8') / queueBytes)) * 100 : null,
+  };
+  await rm(dir, { recursive: true, force: true });
+  return result;
+}
+
+
+async function measureContinuous(n, count) {
+  const dir = await makeHistoryDir(n);
+  const { store, stateBytes } = await openStore(dir, n);
+  const times = [], sizes = [];
+  for (let i = 0; i < count; i++) {
+    const record = eventRecord(400000 + i, 'queued');
+    const started = performance.now();
+    await store.ingest(record);
+    times.push(performance.now() - started);
+    sizes.push((await stat(store.file)).size);
+  }
+  const result = {
+    n, count, writes: count,
+    p50: stats(times).p50, p95: stats(times).p95, min: stats(times).min, max: stats(times).max,
+    firstMs: times[0], lastMs: times.at(-1),
+    stateBytesBefore: stateBytes, stateBytesAfter: sizes.at(-1),
+    totalBytes: sizes.reduce((a, b) => a + b, 0),
+    averageBytes: sizes.reduce((a, b) => a + b, 0) / sizes.length,
+  };
+  await rm(dir, { recursive: true, force: true });
+  return result;
+}
+
 async function idempotencyAndRecovery() {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-store-idempotency-'));
   const { store } = await openStore(dir, 0);
@@ -213,6 +290,8 @@ const result = {
   append: [],
   atSize: [],
   idempotency: null,
+  queueRead: null,
+  continuous: null,
   notes: {
     writeUnit: 'Store.#persist: one JSON.stringify + one writeFile + one rename per mutation',
     retention: 'terminal events and queue entries are retained; terminal payload is nulled; parked instances limited to 8; resetProject removes one project',
@@ -222,6 +301,8 @@ const result = {
 
 for (const n of [10, 100]) result.append.push(await measureAppendFromEmpty(n));
 for (const n of SIZES) result.atSize.push(await measureAtSize(n, n === 10000 ? 20 : n));
+result.queueRead = await measureQueueRead(10000);
+result.continuous = await measureContinuous(10000, 100);
 result.idempotency = await idempotencyAndRecovery();
 result.totalMs = performance.now() - started;
 

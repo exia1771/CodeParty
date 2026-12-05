@@ -799,7 +799,7 @@ export class Connector {
     const operation = this.maintenanceObserveChain.catch(() => {}).then(async () => {
       if (this.stopped) return;
       const paused = await this.programMaintenanceActive();
-      const queue = this.store.snapshot().queue ?? [];
+      const queue = this.store.queueItems({ states: ['queued', 'in_flight', 'waiting_user'] });
       const queued = queue.filter(item => item.state === 'queued').length;
       const routes = [...this.routes.values()].filter(route => this.current(route));
       const waiting = Math.max(queue.filter(item => item.state === 'waiting_user').length,
@@ -1498,7 +1498,8 @@ export class Connector {
 
   nextQueued(route) {
     const now = Date.now();
-    return this.store.snapshot().queue.filter(item => item.state === 'queued' && this.ownsItem(route, item)
+    const projectId = route.binding.project.project_id;
+    return this.store.queueItems({ projectId, states: ['queued'] }).filter(item => this.ownsItem(route, item)
       && (!item.nextAttemptAt || Date.parse(item.nextAttemptAt) <= now))
       .sort((a, b) => a.seq - b.seq)[0] ?? null;
   }
@@ -1514,14 +1515,16 @@ export class Connector {
     if (!this.branchSessionsOn()) {
       const id = route.binding.project.project_id;
       const counts = this.store.queueCounts(id);
-      if (counts.unknown) counts.unknown = this.store.snapshot().queue.filter(item => item.projectId === id && item.state === 'unknown' && !superseded(item)).length;
+      if (counts.unknown) counts.unknown = this.store.queueItems({ projectId: id, states: ['unknown'] }).filter(item => !superseded(item)).length;
       // Idle continuations execute locally after their Inbox source is completed.
       // They still count as in-flight work for active_turn, without reopening that source.
       if (route.followupActive) counts.in_flight++;
       return counts;
     }
     const counts = { queued: 0, in_flight: 0, waiting_user: 0, failed: 0, unknown: 0 };
-    for (const item of this.store.snapshot().queue) if (this.ownsItem(route, item) && item.state in counts && !superseded(item)) counts[item.state]++;
+    const id = route.binding.project.project_id;
+    for (const item of this.store.queueItems({ projectId: id, states: ['queued', 'in_flight', 'waiting_user', 'failed', 'unknown'] }))
+      if (this.ownsItem(route, item) && item.state in counts && !superseded(item)) counts[item.state]++;
     if (route.followupActive) counts.in_flight++;
     return counts;
   }
@@ -1578,8 +1581,9 @@ export class Connector {
     route.wakePending = false;
     route.wakeSkipInboxPull = false;
     route.steeredInput = null;
-    for (const item of this.store.snapshot().queue) {
-      if (this.ownsItem(route, item) && ['in_flight', 'waiting_user'].includes(item.state)) {
+    const projectId = route.binding.project.project_id;
+    for (const item of this.store.queueItems({ projectId, states: ['in_flight', 'waiting_user'] })) {
+      if (this.ownsItem(route, item)) {
         await this.store.updateEvent(item.eventId, { state: 'unknown', reason: 'session_suspended' });
       }
     }
@@ -2486,7 +2490,7 @@ export class Connector {
     if (this.hasBackgroundContinuation(route)) return true;
     if (this.modelSettings.selectionFor(this.modelIdentity(route)).source !== 'override') return false;
     const configured = this.modelSessionInitialized(route);
-    const pending = this.store.snapshot().queue.filter(item => ['queued', 'in_flight', 'waiting_user'].includes(item.state));
+    const pending = this.store.queueItems({ states: ['queued', 'in_flight', 'waiting_user'] });
     const routeBusy = other => other.executing || other.waiting.size || this.turnControls.active.has(other)
       || this.hasBackgroundContinuation(other)
       // A fresh or failed session needs a confirmed setup before it can drain
@@ -3196,8 +3200,9 @@ export class Connector {
    */
   async retireWorkspaceCutoff(route) {
     const cutoff = route.binding.workspace?.history_after_event_seq ?? 0;
-    for (const item of this.store.snapshot().queue) {
-      if (this.ownsItem(route, item) && item.seq <= cutoff && item.state === 'queued')
+    const projectId = route.binding.project.project_id;
+    for (const item of this.store.queueItems({ projectId, states: ['queued'] })) {
+      if (this.ownsItem(route, item) && item.seq <= cutoff)
         await this.store.updateEvent(item.eventId, { state: 'skipped', reason: 'before_session_cutoff' });
     }
   }
@@ -3382,9 +3387,11 @@ export class Connector {
     const turnId = this.runtime.steerTarget(threadId);
     const canSubmit = () => current() && this.leaseValid() && !route.waiting.size && this.runtime.steerTarget(threadId) === turnId;
     if (!turnId || !canSubmit()) return;
-    const item = this.store.snapshot().queue.filter(item => item.seq > source.seq && item.state === 'queued'
-      && item.type === 'message.created' && item.payload?.steer_active_turn === true && !state.rejected.has(item.eventId)
-      && item.seq > (route.binding.workspace?.history_after_event_seq ?? 0) && this.ownsItem(route, item))
+    const projectId = route.binding.project.project_id;
+    const item = this.store.queueItems({ projectId, states: ['queued'] })
+      .filter(item => item.seq > source.seq && item.type === 'message.created'
+        && item.payload?.steer_active_turn === true && !state.rejected.has(item.eventId)
+        && item.seq > (route.binding.workspace?.history_after_event_seq ?? 0) && this.ownsItem(route, item))
       .sort((left, right) => left.seq - right.seq)[0];
     if (!item) return;
     if (messageDelivery({ binding: route.binding, project: route.binding.project, recipients: item.payload.ambient_recipients }) !== 'directed') {
@@ -3656,8 +3663,8 @@ export class Connector {
     const projectId = route.binding.project.project_id;
     const routes = [...this.routes.values()].filter(route => this.current(route));
     const held = new Map();
-    for (const item of this.store.snapshot().queue) {
-      if (item.projectId !== projectId || item.state !== 'queued' || item.payload?.session_key) continue;
+    for (const item of this.store.queueItems({ projectId, states: ['queued'] })) {
+      if (item.payload?.session_key) continue;
       const branch = item.branchId ?? item.payload?.branch_id;
       if (!UUID.test(branch ?? '') || routes.some(route => this.ownsItem(route, item))) continue;
       if (!held.has(branch)) held.set(branch, []);
@@ -3691,7 +3698,7 @@ export class Connector {
   }
 
   async advance(id, seq) {
-    const pending = this.store.snapshot().queue.filter(item => item.projectId === id && ['queued', 'in_flight', 'waiting_user'].includes(item.state));
+    const pending = this.store.queueItems({ projectId: id, states: ['queued', 'in_flight', 'waiting_user'] });
     const water = pending.length ? Math.min(seq, ...pending.map(item => item.seq - 1)) : seq;
     await this.store.advanceCursor(id, water);
   }
@@ -4068,9 +4075,10 @@ export class Connector {
       route.sourceMessage = message;
       route.pendingWebSkill = ambient ? null : await this.prepareWebSkill(route, message, { eventId: item.eventId });
       route.sourceAttachments = Array.isArray(message.attachments) ? message.attachments : [];
-      const queued = ambient ? 0 : this.store.snapshot().queue.filter(other => other.eventId !== item.eventId && other.state === 'queued'
-        && other.type === 'message.created' && this.ownsItem(route, other)
-        && messageDelivery({ binding, project, recipients: other.payload?.ambient_recipients }) === 'directed').length;
+      const queued = ambient ? 0 : this.store.queueItems({ projectId: id, states: ['queued'] })
+        .filter(other => other.eventId !== item.eventId
+          && other.type === 'message.created' && this.ownsItem(route, other)
+          && messageDelivery({ binding, project, recipients: other.payload?.ambient_recipients }) === 'directed').length;
       const suffix = route.pendingWebSkill?.promptBlock ?? '';
       const full = directedMessagePrompt({ ...args, message, branchContext, ambient, queued }) + suffix;
       if (this.toolHelpProtocol === true) {
