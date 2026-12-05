@@ -76,10 +76,6 @@ function promptProgressKind(method, params) {
       return PROMPT_TOOL_ITEMS.has(params.item?.type) ? 'tool' : null;
     case 'turn/plan/updated':
       return Array.isArray(params.plan) && params.plan.length > 0 ? 'plan' : null;
-    case 'thread/tokenUsage/updated': {
-      const output = params.tokenUsage?.last?.outputTokens;
-      return Number.isSafeInteger(output) && output > 0 ? 'usage' : null;
-    }
     default:
       return null;
   }

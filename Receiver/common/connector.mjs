@@ -227,6 +227,7 @@ export class Connector {
     this.stopped = false;
     this.nativeReady = false;
     this.eventRetries = false;
+    this.turnProgressReports = false;
     this.stopping = null;
     this.nativeInfo = null;
     this.lockFile = null;
@@ -455,6 +456,7 @@ export class Connector {
     this.configureModelMcpSurface(meta);
     this.protocolSupport = Array.isArray(meta.protocol_support) ? meta.protocol_support : [];
     this.runtime.setEntries?.(this.interactionEntries);
+    this.turnProgressReports = meta.entries?.receiver_turn_progress === true;
     this.turnControls.configure(this.workspaceReports && meta.entries?.receiver_turn_controls === true);
     this.configureWork();
     // Work logs of threads this start may resume (adopted in workFor).
@@ -615,6 +617,7 @@ export class Connector {
     this.configureModelMcpSurface(meta);
     this.protocolSupport = Array.isArray(meta.protocol_support) ? meta.protocol_support : [];
     this.runtime.setEntries?.(this.interactionEntries);
+    this.turnProgressReports = meta.entries?.receiver_turn_progress === true;
     this.turnControls.configure(this.workspaceReports && meta.entries?.receiver_turn_controls === true);
     this.configureWork();
     this.approvalScopes = this.workspaceReports && meta.entries?.interaction_approval_scopes === true;
@@ -1561,6 +1564,24 @@ export class Connector {
     return counts;
   }
 
+  activeTurnFor(route) {
+    const turn = this.turnControls.describe(route);
+    if (!turn || !this.turnProgressReports) return turn;
+    const execution = this.turnControls.active.get(route);
+    if (execution?.nativeProgressAt) turn.native_progress_at = execution.nativeProgressAt;
+    return turn;
+  }
+
+  noteNativeProgress(route, execution, threadId, generation, event, fields) {
+    if (event !== 'native-prompt-first-progress' || !this.turnProgressReports) return;
+    if (!['reasoning', 'reply', 'tool', 'plan'].includes(fields?.kind)) return;
+    if (execution.nativeProgressAt) return;
+    if (!this.current(route) || route.threadId !== threadId || route.binding.workspace?.generation !== generation
+      || !this.turnControls.current(route, execution)) return;
+    execution.nativeProgressAt = new Date().toISOString();
+    this.track(this.report(route).catch(error => this.handleFailure(error)));
+  }
+
   activityFor(route, queue) {
     if (route.waiting.size) return 'waiting_user';
     if (route.error) return 'blocked';
@@ -1591,7 +1612,7 @@ export class Connector {
     if (steered) report.steered_input = steered;
     if (route.workspace?.receipt) report.workspace = this.reportWorkspaceReceipt(route.workspace.receipt, route);
     if (this.turnControls.enabled) report.active_turn = this.harness.activeTurnAfterNativeStart === true
-      && this.turnControls.active.get(route)?.nativeStarted !== true ? null : this.turnControls.describe(route);
+      && this.turnControls.active.get(route)?.nativeStarted !== true ? null : this.activeTurnFor(route);
     const runtime = this.runtimeReports ? route.insights.block({ sessionUsage: this.sessionUsageReports,
       runtimeV2: this.runtimeV2Reports, costEstimates: this.costEstimateReports,
       outputThroughput: this.outputThroughputReports,
@@ -1873,7 +1894,7 @@ export class Connector {
         // descriptor can ask the Hub to show the queued state until the input really starts.
         const started = this.turnControls.active.get(route)?.nativeStarted === true;
         payload.active_turn = suspendedBase || this.harness.activeTurnAfterNativeStart === true && !started
-          ? null : this.turnControls.describe(route);
+          ? null : this.activeTurnFor(route);
       }
       if (this.branchSessionsOn()) {
         payload.capabilities.branch_sessions = { state: 'supported' };
@@ -4365,7 +4386,10 @@ export class Connector {
         let result;
         try {
           result = await this.runtime.prompt(threadId, personaInput.text, { onInputSubmitted, beforeInput,
-            ...(timingFields ? { onTiming: (event, fields) => this.log.info(event, { ...timingFields, ...fields }) } : {}),
+            onTiming: (event, fields) => {
+              if (timingFields) this.log.info(event, { ...timingFields, ...fields });
+              this.noteNativeProgress(route, execution, threadId, generation, event, fields);
+            },
             ...(images.length ? { images } : {}), route: this.nativeRoute(route) });
           if (result.status === 'completed') this.recordPersonaSeen(route, personaInput.receipt);
         } finally {
