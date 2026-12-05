@@ -157,7 +157,14 @@ public sealed partial class CommandService
                 {
                     var openRows = branchSessions.Where(row => row.SessionClosedAt is null).ToList();
                     if (openRows.Any(row => row.RuntimeJson is not null))
-                        snapshots ??= ReceiverRuntimeSnapshots.LoadTracked(context.Session, projectId, member.MembershipId, connectorId);
+                    {
+                        snapshots ??= ReceiverRuntimeSnapshots.LoadTracked(
+                            context.Session,
+                            projectId,
+                            member.MembershipId,
+                            connectorId,
+                            ReceiverRuntimeSnapshots.CandidateEntryKeys(member, project, openRows.Where(row => row.RuntimeJson is not null)));
+                    }
                     BranchSessions.CloseRows(context, member, RouteSessionCloseReasons.CapabilityLost, openRows, snapshots);
                     if (project.HasActiveBranch && member.ScopeBranchId is null && BranchSessions.BaseBranch(member, project) != project.ActiveBranchId)
                     {
@@ -188,7 +195,12 @@ public sealed partial class CommandService
                     var branchId = BranchSessions.BaseBranch(member, project);
                     if (BranchSessions.IsOpen(member))
                     {
-                        snapshots ??= ReceiverRuntimeSnapshots.LoadTracked(context.Session, projectId, member.MembershipId, connectorId);
+                        snapshots ??= ReceiverRuntimeSnapshots.LoadTracked(
+                            context.Session,
+                            projectId,
+                            member.MembershipId,
+                            connectorId,
+                            ReceiverRuntimeSnapshots.CandidateEntryKeys(member, project, []));
                         ReceiverRuntimeSnapshots.Record(context.Session, member, member, branchId, runtime, snapshots);
                     }
                     if (!string.Equals(previousRuntime, runtimeJson, StringComparison.Ordinal))

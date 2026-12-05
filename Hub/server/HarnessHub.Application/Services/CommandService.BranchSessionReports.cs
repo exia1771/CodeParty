@@ -77,7 +77,12 @@ public sealed partial class CommandService
                 command.ReceiverInstanceId, context.Now);
             if (element.Runtime is { } runtime)
             {
-                snapshots ??= ReceiverRuntimeSnapshots.LoadTracked(context.Session, projectId, member.MembershipId, connectorId);
+                snapshots ??= ReceiverRuntimeSnapshots.LoadTracked(
+                    context.Session,
+                    projectId,
+                    member.MembershipId,
+                    connectorId,
+                    ReceiverRuntimeSnapshots.CandidateEntryKeys(member, project, branchSessionsByBranch.Values));
                 ReceiverRuntimeSnapshots.Record(context.Session, member, row, row.BranchId, runtime, snapshots);
             }
             if (runtimeJson is not null && !string.Equals(row.RuntimeJson, runtimeJson, StringComparison.Ordinal))
