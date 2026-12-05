@@ -73,9 +73,12 @@ public sealed partial class QueryService
             .ToDictionary(project => project.Id);
     }
 
-    private int CountActiveTaskConversations(IDataSession session, Guid projectId)
+    private int CountActiveTaskConversations(
+        IDataSession session,
+        Guid projectId,
+        IReadOnlyDictionary<Guid, Project>? visibleProjects = null)
     {
-        var projects = VisibleTaskProjects(session, projectId);
+        var projects = visibleProjects ?? VisibleTaskProjects(session, projectId);
         var activeProjectIds = projects.Values.Where(project => project.TaskArchivedAt == null).Select(project => project.Id).ToArray();
         var roots = session.QueryNoTracking<TaskItem>().Where(task => activeProjectIds.Contains(task.ProjectId) &&
             task.ParentTaskId == null && task.ArchivedAt == null && task.State != TaskState.Completed &&

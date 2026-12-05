@@ -22,7 +22,8 @@ public sealed partial class QueryService
         var now = clock.UtcNow;
 
         var members = BuildMembers(session, project, projectId).Members;
-        var tasks = BuildTaskSummaries(session, projectId);
+        var visibleProjects = VisibleTaskProjects(session, projectId);
+        var tasks = BuildTaskSummaries(session, projectId, visibleProjects);
         var messages = BuildRecentMessages(session, projectId, project.ActiveBranchId);
         var activeRuns = BuildActiveRuns(session, projectId, now);
         var usage = BuildUsage(session, projectId, UsageScopes.Project, projectId, activeOnly: false, now);
@@ -33,13 +34,13 @@ public sealed partial class QueryService
 
         return new ProjectSnapshotView
         {
-            Project = ConnectorProjectView(session, project) with { ActiveTaskConversationCount = CountActiveTaskConversations(session, project.Id) },
+            Project = ConnectorProjectView(session, project) with { ActiveTaskConversationCount = CountActiveTaskConversations(session, project.Id, visibleProjects) },
             Members = members,
             RecentMessages = messages,
             Tasks = tasks,
             ActiveRuns = activeRuns,
             Usage = usage,
-            ActiveReceiverTurns = BuildActiveReceiverTurns(session, project),
+            ActiveReceiverTurns = BuildActiveReceiverTurns(session, project, members, visibleProjects),
             EventCursor = cursor,
             GeneratedAt = now
         };
@@ -180,9 +181,12 @@ public sealed partial class QueryService
         }
     }
 
-    private IReadOnlyList<TaskSummaryView> BuildTaskSummaries(IDataSession session, Guid projectId)
+    private IReadOnlyList<TaskSummaryView> BuildTaskSummaries(
+        IDataSession session,
+        Guid projectId,
+        IReadOnlyDictionary<Guid, Project>? visibleProjects = null)
     {
-        var projects = VisibleTaskProjects(session, projectId);
+        var projects = visibleProjects ?? VisibleTaskProjects(session, projectId);
         var projectIds = projects.Keys.ToArray();
         var tasks = session.QueryNoTracking<TaskItem>()
             .Where(task => task.ProjectId == projectId || (projectIds.Contains(task.ProjectId) && task.ParentTaskId == null))
@@ -307,6 +311,8 @@ public sealed partial class QueryService
         };
     }
 
+    private static readonly Dictionary<Guid, LatestReportRow> EmptyLatestReports = [];
+
     private UsageSummaryView BuildUsage(
         IDataSession session,
         Guid projectId,
@@ -358,12 +364,15 @@ public sealed partial class QueryService
         }
 
         var runs = query.ToList();
-        var roots = new List<UsageNode>();
+        var (spansByRun, latestByRun) = LoadRunUsageInputs(session, runs);
+        var roots = new List<UsageNode>(runs.Count);
         DateTimeOffset? asOf = null;
 
         foreach (var run in runs)
         {
-            var (node, receivedAt) = BuildUsageNode(session, run);
+            var spans = spansByRun.GetValueOrDefault(run.Id);
+            var latest = latestByRun.GetValueOrDefault(run.Id) ?? EmptyLatestReports;
+            var (node, receivedAt) = BuildUsageNode(spans, latest);
 
             // A run without spans contributes nothing known. Keep it in the aggregate as unknown
             // instead of dropping it, so totals are partial rather than silently complete.
@@ -379,17 +388,78 @@ public sealed partial class QueryService
         return UsageAggregation.ToSummary(aggregate, scope, scopeId, asOf);
     }
 
-    private (UsageNode? Node, DateTimeOffset? AsOf) BuildUsageNode(IDataSession session, Run run)
+    private static (
+        Dictionary<Guid, List<ExecutionSpan>> SpansByRun,
+        Dictionary<Guid, Dictionary<Guid, LatestReportRow>> LatestByRun)
+        LoadRunUsageInputs(IDataSession session, IReadOnlyList<Run> runs)
     {
+        if (runs.Count == 0)
+        {
+            return ([], []);
+        }
+
+        if (runs.Count == 1)
+        {
+            var singleRunId = runs[0].Id;
+            var singleSpans = session.QueryNoTracking<ExecutionSpan>()
+                .Where(span => span.RunId == singleRunId)
+                .ToList();
+            if (singleSpans.Count == 0)
+            {
+                return ([], []);
+            }
+
+            return (
+                new Dictionary<Guid, List<ExecutionSpan>>(1) { [singleRunId] = singleSpans },
+                new Dictionary<Guid, Dictionary<Guid, LatestReportRow>>(1) { [singleRunId] = LoadLatestReports(session, singleRunId) });
+        }
+
+        var runIds = runs.Select(run => run.Id).Distinct().ToArray();
         var spans = session.QueryNoTracking<ExecutionSpan>()
-            .Where(span => span.RunId == run.Id)
+            .Where(span => runIds.Contains(span.RunId))
             .ToList();
         if (spans.Count == 0)
+        {
+            return ([], []);
+        }
+
+        var spansByRun = spans
+            .GroupBy(span => span.RunId)
+            .ToDictionary(group => group.Key, group => group.ToList());
+
+        var activeRunIds = spansByRun.Keys.ToArray();
+        var reportRows = (
+            from report in session.QueryNoTracking<TelemetryReport>()
+            join span in session.QueryNoTracking<ExecutionSpan>() on report.SpanId equals span.Id
+            where activeRunIds.Contains(span.RunId) && report.Seq == span.LatestSeq
+            select new { span.RunId, report.SpanId, report.ReportJson, report.ReceivedAt })
+            .ToList();
+
+        var latestByRun = new Dictionary<Guid, Dictionary<Guid, LatestReportRow>>(activeRunIds.Length);
+        foreach (var runGroup in reportRows.GroupBy(row => row.RunId))
+        {
+            var bySpan = new Dictionary<Guid, LatestReportRow>();
+            foreach (var spanGroup in runGroup.GroupBy(row => row.SpanId))
+            {
+                var chosen = spanGroup.OrderByDescending(row => row.ReceivedAt).First();
+                bySpan[spanGroup.Key] = new LatestReportRow(spanGroup.Key, chosen.ReportJson, chosen.ReceivedAt);
+            }
+
+            latestByRun[runGroup.Key] = bySpan;
+        }
+
+        return (spansByRun, latestByRun);
+    }
+
+    private (UsageNode? Node, DateTimeOffset? AsOf) BuildUsageNode(
+        IReadOnlyList<ExecutionSpan>? spans,
+        IReadOnlyDictionary<Guid, LatestReportRow> latest)
+    {
+        if (spans is null || spans.Count == 0)
         {
             return (null, null);
         }
 
-        var latest = LoadLatestReports(session, run.Id);
         DateTimeOffset? asOf = null;
 
         UsageNode Build(ExecutionSpan span)

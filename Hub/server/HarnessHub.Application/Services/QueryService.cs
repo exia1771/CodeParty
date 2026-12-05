@@ -131,15 +131,38 @@ public sealed partial class QueryService : IQueryService
 
         const int limit = 50;
         // conversation-branches.md §4: only the context's branch enters the participation context.
-        var messages = ConversationBranches.VisibleMessages(session)
-            .Where(message => message.ProjectId == projectId && message.BranchId == contextBranch)
-            .OrderByDescending(message => message.CreatedAt)
-            .ThenByDescending(message => message.Id)
-            .Take(limit + 1)
-            .ToList();
-        var contextMessages = messages.Take(limit).ToList();
-        var authorNames = AuthorNames.Load(session, contextMessages);
-        var contextAttachments = LoadAttachments(session, contextMessages);
+        IReadOnlyList<MessageView> messageViews;
+        bool truncated;
+        if (route.SessionGeneration > 0)
+        {
+            // When generation > 0, messages[] is always empty and never reads authors or attachments;
+            // keep exact Truncated parity without loading bodies, author names, or attachments.
+            truncated = ConversationBranches.VisibleMessages(session)
+                .Where(message => message.ProjectId == projectId && message.BranchId == contextBranch)
+                .Select(message => message.Id)
+                .Take(limit + 1)
+                .Count() > limit;
+            messageViews = Array.Empty<MessageView>();
+        }
+        else
+        {
+            var messages = ConversationBranches.VisibleMessages(session)
+                .Where(message => message.ProjectId == projectId && message.BranchId == contextBranch)
+                .OrderByDescending(message => message.CreatedAt)
+                .ThenByDescending(message => message.Id)
+                .Take(limit + 1)
+                .ToList();
+            var contextMessages = messages.Take(limit).ToList();
+            var authorNames = AuthorNames.Load(session, contextMessages);
+            var contextAttachments = LoadAttachments(session, contextMessages);
+            messageViews = contextMessages
+                .Select(message => Projections.ToView(
+                    message,
+                    authorNames.Of(message),
+                    attachments: AttachmentsOf(contextAttachments, message)))
+                .ToArray();
+            truncated = messages.Count > limit;
+        }
         var self = session.QueryNoTracking<Agent>().Single(agent => agent.Id == principal.AgentId.Value);
         var role = session.QueryNoTracking<TeamRole>()
             .SingleOrDefault(item => item.TeamId == self.TeamId && item.RoleKey == self.Role);
@@ -174,16 +197,11 @@ public sealed partial class QueryService : IQueryService
                 ? ConversationBranches.ContextVersion(project, eventCursor)
                 : ConversationBranches.ContextVersion(project, eventCursor, contextBranch, route.SessionGeneration),
             GeneratedAt = clock.UtcNow,
-            Messages = (route.SessionGeneration > 0 ? Enumerable.Empty<Message>() : contextMessages)
-                .Select(message => Projections.ToView(
-                    message,
-                    authorNames.Of(message),
-                    attachments: AttachmentsOf(contextAttachments, message)))
-                .ToArray(),
+            Messages = messageViews,
             // Delegation records remain available to legacy readers, not in new model context.
             Tasks = [],
             Reviews = [],
-            Truncated = messages.Count > limit,
+            Truncated = truncated,
             MaterialGaps = ["Artifact locations are references; file contents are not included."]
         };
     }
