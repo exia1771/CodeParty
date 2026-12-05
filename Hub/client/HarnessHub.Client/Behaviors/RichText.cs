@@ -273,7 +273,7 @@ public static partial class RichText
         }
         var tokens = ParseTokensCore(request.Text, request.Names, null, false, literal: request.IsPlainText);
         ApplyTokens(target, state, request, tokens);
-        if (request.Text.Length == 0)
+        if (CanSkipFileProbe(request))
         {
             state.Enriched = true;
             return;
@@ -282,6 +282,10 @@ public static partial class RichText
         state.Probe = new CancellationTokenSource();
         _ = EnrichAsync(new WeakReference<FrameworkElement>(target), state, request, version, state.Probe.Token);
     }
+
+    private static bool CanSkipFileProbe(RenderRequest request) =>
+        request.Text.Length == 0 ||
+        (string.IsNullOrWhiteSpace(request.Folder) && !request.Text.Contains('\\') && !request.Text.Contains('/'));
 
     private static async Task EnrichAsync(WeakReference<FrameworkElement> reference, RenderState state,
         RenderRequest request, int version, CancellationToken cancellationToken)
@@ -309,11 +313,11 @@ public static partial class RichText
         }
     }
 
-    private static void ReplaceInlines(FrameworkElement target, Action<InlineCollection> render, bool preserveSelection)
+    private static void ReplaceInlines(FrameworkElement target, Action<InlineCollection> render, bool preserveSelection, string? sourceHint = null)
     {
         if (target is SelectableMessage selectable)
         {
-            selectable.ReplaceInlines(render, preserveSelection);
+            selectable.ReplaceInlines(render, preserveSelection, sourceHint);
         }
         else if (target is TextBlock textBlock)
         {
@@ -354,7 +358,7 @@ public static partial class RichText
             {
                 inlines.Add(new Run(text[position..]));
             }
-        }, preserveSelection);
+        }, preserveSelection, text);
         state.AppliedText = text;
         state.AppliedBrush = request.Brush;
         state.AppliedTokens = tokens;
@@ -554,23 +558,33 @@ public static partial class RichText
     [GeneratedRegex(@":\d+(?::\d+)?$")]
     private static partial Regex LineSuffix();
 
+    private static void SetThemeResource(TextElement element, DependencyProperty property, string resourceKey)
+    {
+        if (SelectableMessage.CurrentThemeTarget is { } owner)
+        {
+            owner.BindThemeResource(element, property, resourceKey);
+            return;
+        }
+        element.SetResourceReference(property, resourceKey);
+    }
+
     /// <summary>A mention differs only by color and weight; no background (the user found the chip look heavy).</summary>
     private static Inline Mention(string text, string brushKey)
     {
         var run = new Run(text) { FontWeight = FontWeights.SemiBold };
 
         // One font for "@" and the name so the pair reads as one word.
-        run.SetResourceReference(TextElement.FontFamilyProperty, "Font.Mention");
-        run.SetResourceReference(TextElement.ForegroundProperty, brushKey);
+        SetThemeResource(run, TextElement.FontFamilyProperty, "Font.Mention");
+        SetThemeResource(run, TextElement.ForegroundProperty, brushKey);
         return run;
     }
 
     private static Inline Code(string text, string? fullPath)
     {
         var run = new Run(text);
-        run.SetResourceReference(TextElement.FontFamilyProperty, "Font.Code");
-        run.SetResourceReference(TextElement.BackgroundProperty, "Brush.Surface.Sunken");
-        run.SetResourceReference(TextElement.ForegroundProperty, "Brush.Text");
+        SetThemeResource(run, TextElement.FontFamilyProperty, "Font.Code");
+        SetThemeResource(run, TextElement.BackgroundProperty, "Brush.Surface.Sunken");
+        SetThemeResource(run, TextElement.ForegroundProperty, "Brush.Text");
         return fullPath is null ? run : Link(run, fullPath, null);
     }
 
@@ -593,12 +607,12 @@ public static partial class RichText
         System.Windows.Automation.AutomationProperties.SetHelpText(link, Loc.T("Chat.0056"));
         if (brushKey is not null)
         {
-            link.SetResourceReference(TextElement.ForegroundProperty, brushKey);
+            SetThemeResource(link, TextElement.ForegroundProperty, brushKey);
         }
         else
         {
             link.Foreground = run.Foreground;
-            link.SetResourceReference(TextElement.ForegroundProperty, "Brush.Text");
+            SetThemeResource(link, TextElement.ForegroundProperty, "Brush.Text");
         }
 
         link.MouseEnter += (_, _) => link.TextDecorations = TextDecorations.Underline;

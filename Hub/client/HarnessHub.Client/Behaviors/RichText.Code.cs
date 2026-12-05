@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Threading;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.Behaviors;
@@ -18,14 +19,16 @@ public static partial class RichText
         string? info = null, string? label = null)
     {
         var lines = source.Split('\n');
+        var themeOwner = SelectableMessage.CurrentThemeTarget;
         blocks.Add(CodeHeader(label ?? CodeHighlighter.Label(info), source, Loc.T("Chat.0021")));
         var paragraph = new Paragraph { Margin = new Thickness(0, 0, 0, 7), Padding = new Thickness(8, 6, 8, 8), FontSize = 13, LineHeight = 19 };
-        paragraph.SetResourceReference(TextElement.FontFamilyProperty, "Font.Code");
-        paragraph.SetResourceReference(TextElement.ForegroundProperty, "Brush.Text");
-        paragraph.SetResourceReference(TextElement.BackgroundProperty, "Brush.Surface.Sunken");
+        SetThemeResource(paragraph, TextElement.FontFamilyProperty, "Font.Code");
+        SetThemeResource(paragraph, TextElement.ForegroundProperty, "Brush.Text");
+        SetThemeResource(paragraph, TextElement.BackgroundProperty, "Brush.Surface.Sunken");
         var longCode = lines.Length > 6;
         void UpdateCode()
         {
+            using var _ = SelectableMessage.UseThemeTarget(themeOwner);
             paragraph.Inlines.Clear();
             AppendHighlighted(paragraph.Inlines, longCode && !markdown.ExpandedCode.Contains(key) ? string.Join('\n', lines.Take(6)) : source, info);
         }
@@ -62,7 +65,7 @@ public static partial class RichText
                 if (token.Start < position || token.Length <= 0) continue;
                 if (token.Start > position) inlines.Add(new Run(text[position..token.Start]));
                 var run = new Run(text.Substring(token.Start, token.Length));
-                run.SetResourceReference(TextElement.ForegroundProperty, CodeBrushKey(token.Kind));
+                SetThemeResource(run, TextElement.ForegroundProperty, CodeBrushKey(token.Kind));
                 if (token.Kind == CodeTokenKind.Comment) run.FontStyle = FontStyles.Italic;
                 inlines.Add(run);
                 position = token.Start + token.Length;

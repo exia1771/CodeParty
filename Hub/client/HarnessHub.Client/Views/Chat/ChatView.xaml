@@ -1249,7 +1249,7 @@
         <DataTemplate x:Key="ChatHistoryTemplate">
             <!-- 2026-11-16 定稿：所有条目（气泡、卡片、系统条目、日期）共用居中阅读列 ChatColumnWidth；两侧留白，导航条留在右侧空白里 -->
             <ListBox x:Name="MessageList" Style="{StaticResource ChatList}" Padding="0,4,0,14"
-                     VirtualizingPanel.CacheLength="0" VirtualizingPanel.CacheLengthUnit="Item"
+                     VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
                      ItemsSource="{Binding SelectedGroup.TimelineItems}"
                      behaviors:ChatScroll.IsEnabled="True"
                      AutomationProperties.Name="{loc:T Chat.0634}">
@@ -1543,7 +1543,6 @@
                 <Grid x:Name="StickyRoot" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,8,0,0" Panel.ZIndex="3"
                       MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
                       Visibility="Collapsed" behaviors:Motion.RevealOffsetY="-6">
-                    <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" Effect="{DynamicResource Effect.Card}" IsHitTestVisible="False" CacheMode="BitmapCache" />
                     <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
                         <DockPanel Margin="4">
                             <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Click="OnStickyFold"

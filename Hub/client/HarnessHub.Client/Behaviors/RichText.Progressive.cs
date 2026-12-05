@@ -322,7 +322,7 @@ public static partial class RichText
                 var callout = MarkdownCallout(quote, markdown.Source);
                 var section = callout is not null ? CalloutSection(callout.Value.Kind)
                     : new Section { Margin = new Thickness(0, 4, 0, 8), Padding = new Thickness(10, 0, 0, 0), BorderThickness = new Thickness(3, 0, 0, 0) };
-                if (callout is null) section.SetResourceReference(Block.BorderBrushProperty, "Brush.Border");
+                if (callout is null) SetThemeResource(section, Block.BorderBrushProperty, "Brush.Border");
                 blocks.Add(section);
                 if (callout is { } notice && notice.Remainder is { } remainder)
                 {
@@ -364,9 +364,9 @@ public static partial class RichText
                     foreach (var cell in row.OfType<Markdig.Extensions.Tables.TableCell>())
                     {
                         var targetCell = new TableCell { Padding = new Thickness(6, 4, 6, 4), BorderThickness = new Thickness(.5), FontWeight = row.IsHeader ? FontWeights.SemiBold : FontWeights.Normal };
-                        targetCell.SetResourceReference(TextElement.BackgroundProperty, "Brush.Surface.Sunken");
-                        targetCell.SetResourceReference(TextElement.ForegroundProperty, "Brush.Text");
-                        targetCell.SetResourceReference(TableCell.BorderBrushProperty, "Brush.Border");
+                        SetThemeResource(targetCell, TextElement.BackgroundProperty, "Brush.Surface.Sunken");
+                        SetThemeResource(targetCell, TextElement.ForegroundProperty, "Brush.Text");
+                        SetThemeResource(targetCell, TableCell.BorderBrushProperty, "Brush.Border");
                         var index = targetRow.Cells.Count;
                         if (index < table.ColumnDefinitions.Count) targetCell.TextAlignment = table.ColumnDefinitions[index].Alignment switch
                         {

@@ -49,7 +49,7 @@ public static partial class RichText
         span.Background = Brushes.Transparent;
         if (keyboard)
         {
-            span.SetResourceReference(TextElement.FontFamilyProperty, "Font.Code");
+            SetThemeResource(span, TextElement.FontFamilyProperty, "Font.Code");
             var hasForeground = false;
             for (IElement? ancestor = source; ancestor is not null; ancestor = ancestor.ParentElement)
                 hasForeground |= ReadHtmlColors(ancestor).Foreground is not null;

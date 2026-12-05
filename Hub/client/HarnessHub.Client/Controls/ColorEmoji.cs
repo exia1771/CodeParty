@@ -65,10 +65,17 @@ internal static class ColorEmoji
     }
 
     /// <summary>Cheap pre-check: surrogates (U+10000+) or the symbol blocks that hold emoji below them.</summary>
-    private static bool MayContainEmoji(string text)
+    internal static bool MayContainEmoji(string text)
     {
         foreach (var ch in text)
             if (char.IsHighSurrogate(ch) || ch is >= ' ' and <= '㌀' || ch == '©' || ch == '®') return true;
+        return false;
+    }
+
+    internal static bool MayContainEmojiOrSelector(string text)
+    {
+        foreach (var ch in text)
+            if (char.IsHighSurrogate(ch) || ch is >= ' ' and <= '㌀' || ch == '©' || ch == '®' || ch == '\uFE0F') return true;
         return false;
     }
 
