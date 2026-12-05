@@ -28,6 +28,10 @@
 | ChatChrome.Checks | `dotnet.exe run --project client/tests/ChatChrome.Checks` | 左栏整行命中、私聊真实状态、思考区独立滚轮和实际布局 |
 | ConversationResume.Checks | `dotnet.exe run --project client/tests/ConversationResume.Checks` | 最近连接有界休眠、原对象恢复、未读交接、失败重试与取消/删除/退出竞态 |
 
+气泡分组排版：`ChatChrome.Checks -- --bubble-layout-only` 使用真实 ChatView 的连续好友/自己消息，检查第二段起隐藏头像/名字/身份色洗色/色脊、收起重边框、保留第一段身份色和浅/深/高对比/420 窄窗；`--bubble-layout-perf` 用 240 条合成分组消息打印首帧就绪、滚动布局 p95/max 与已实现行数（仅合成 Dispatcher 布局，不代表桌面帧率）。截图导出 `bubble-groups-light/dark/highcontrast/narrow/mine-*.png`。
+
+`--ui-phase1-only` 可设 `HARNESSHUB_NAVIGATOR_TIMING=1` 输出 CheckNavigator 标记读取/重试时间与固定 550ms 窗口内的实际内容；仅用于时序诊断，不改变等待或门禁。
+
 `ChatChrome.Checks -- --switch-benchmark`使用真实ChatView与长合成正文/代码连续切换，记录首个可见帧、最大帧间隔、可见错误位置帧数及原生Document引用复用，并检查从历史返回和高于视口的末条；默认检查另含原生列表缓存的LRU/删除/宿主清理。
 
 `ChatChrome.Checks -- --real-switch-benchmark`用真实`MainWindowViewModel.OpenConversation`、`ProjectConnection`和`ChatView`驱动合成群聊/私聊、冷/热返回及快速连点，记录选择同步耗时、Dispatcher恢复、首可见帧和最大帧间隔；分支场景走真实`ConversationBranchesViewModel.RequestSwitchCommand`，并断言快速切换后内容属于最后选中的会话/分支。只使用合成数据。

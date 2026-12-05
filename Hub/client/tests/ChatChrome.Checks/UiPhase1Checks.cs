@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Automation;
@@ -518,18 +519,32 @@ internal static class UiPhase1Checks
             };
             var queried = new List<Guid[]>();
             var failuresBeforeSuccess = 1;
+            // Controlled diagnostic only: HARNESSHUB_NAVIGATOR_TIMING=1 logs when the read starts/retries
+            // and what the fixed 550ms wait actually contains. It does not wait longer or alter the gate.
+            var markerClock = Stopwatch.StartNew();
+            var logMarkers = Environment.GetEnvironmentVariable("HARNESSHUB_NAVIGATOR_TIMING") == "1";
+            void Nav(string message)
+            {
+                if (logMarkers) Console.WriteLine($"NAV +{markerClock.Elapsed.TotalMilliseconds:0.0}ms {message}");
+            }
             group.ReadMessageMarkers = (roots, _) =>
             {
+                var attempt = queried.Count + 1;
                 queried.Add(roots.ToArray());
+                Nav($"read#{attempt} start roots={roots.Count}");
                 if (failuresBeforeSuccess > 0)
                 {
                     failuresBeforeSuccess--;
+                    Nav($"read#{attempt} failed");
                     return Task.FromException<IReadOnlyList<MessageMarkerView>>(new InvalidOperationException("Synthetic marker query failure"));
                 }
+                Nav($"read#{attempt} ok");
                 return Task.FromResult<IReadOnlyList<MessageMarkerView>>(roots.Contains(rootId) ? involved.ToArray() : []);
             };
+            Nav("invalidate");
             group.InvalidateMessageMarkers();
             Pause(550);
+            Nav($"after550 markers={markers.Children.Count} queries={queried.Count}");
             var foldedMarker = markers.Children.OfType<Button>().Single(marker =>
                 AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal));
             var ownMarker = markers.Children.OfType<Button>().First(marker =>

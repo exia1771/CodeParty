@@ -556,7 +556,11 @@
                     <Setter TargetName="Row" Property="Margin" Value="0,3,0,0" />
                     <Setter TargetName="Header" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="Bubble" Property="CornerRadius" Value="18" />
-                    <Setter TargetName="Wash" Property="CornerRadius" Value="17" />
+                    <!-- 连续发言只保留一条共享的阅读节奏：不重复头像/名字、身份色和重边框；
+                         高对比度仍用系统文字色描边，避免气泡与页面背景失去边界。 -->
+                    <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.ContinuationBorder}" />
+                    <Setter TargetName="Wash" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Spine" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
                 <!-- 仅包含独立 HTML 预览卡片时显示轻量作者头 -->
                 <MultiDataTrigger>
@@ -585,7 +589,7 @@
                     <Setter TargetName="WebCardAuthorHeader" Property="HorizontalAlignment" Value="Right" />
                     <Setter TargetName="Status" Property="HorizontalAlignment" Value="Right" />
                     <Setter TargetName="Bubble" Property="Background" Value="{DynamicResource Brush.Bubble.MineFill}" />
-                    <Setter TargetName="Bubble" Property="BorderBrush" Value="Transparent" />
+                    <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.MineBorder}" />
                     <Setter TargetName="Bubble" Property="behaviors:ScopedPalette.Key" Value="Palette.Mine" />
                     <Setter TargetName="Wash" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="Spine" Property="Visibility" Value="Collapsed" />
