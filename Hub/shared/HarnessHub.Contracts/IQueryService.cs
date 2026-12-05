@@ -20,6 +20,10 @@ public interface IQueryService
 
     Task<PageResult<MessageView>> GetMessagesAsync(Guid projectId, string? before, Guid? threadId, CancellationToken cancellationToken = default);
 
+    /// <summary>Desktop-only batch lookup by ID for newly arrived messages; preserves receipts and page cursor.</summary>
+    Task<PageResult<MessageView>> GetMessagesByIdsAsync(Guid projectId, IReadOnlyList<Guid> messageIds, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Batch message lookup is unavailable.");
+
     /// <summary>Desktop-only history of a specified live branch. Does not activate it or notify Harnesses.</summary>
     Task<PageResult<MessageView>> GetBranchMessagesAsync(Guid projectId, Guid branchId, string? before, Guid? threadId, CancellationToken cancellationToken = default);
 

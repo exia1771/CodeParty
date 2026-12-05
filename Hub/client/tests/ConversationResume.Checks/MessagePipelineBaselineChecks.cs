@@ -269,6 +269,11 @@ internal static class MessagePipelineBaselineChecks
             var history = (ChatHistoryHost)view.FindName("MessageHistory")!;
             await WaitUntilAsync(() => !history.IsPreparing && history.ActiveList is { IsLoaded: true }, 10000);
 
+            // Scroll to the bottom before testing live arrival so real ListBoxItem containers are in view.
+            if (history.ActiveList!.Items.Count > 0)
+                history.ActiveList.ScrollIntoView(history.ActiveList.Items[^1]);
+            await Dispatcher.CurrentDispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+
             // 1. Local click -> local bubble visible (10 trials).
             var localTotals = new List<double>();
             for (var i = 0; i < 10; i++)
@@ -280,11 +285,13 @@ internal static class MessagePipelineBaselineChecks
                 localTotals.Add(sw.Elapsed.TotalMilliseconds);
             }
 
-            // 2. Friend commit -> SSE recv -> query -> VM apply -> UI render (20 trials).
+            // 2. Friend commit -> SSE recv -> query -> VM apply -> Render proxy / real ListBoxItem container visible (20 trials).
             var sseDelays = new List<double>();
             var dispatchDelays = new List<double>();
             var vmTotals = new List<double>();
-            var uiTotals = new List<double>();
+            var renderProxyTotals = new List<double>();
+            var containerVisibleTotals = new List<double>();
+            var realizedContainers = 0;
             var pageCallsBefore = fixture.PageReads;
             var pointCallsBefore = fixture.PointReads;
             var batchCallsBefore = fixture.BatchReads;
@@ -294,6 +301,7 @@ internal static class MessagePipelineBaselineChecks
             {
                 long commitTicks = 0;
                 long vmTicks = 0;
+                MessageItemViewModel? appliedVm = null;
                 var vmApplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 Guid targetId = Guid.Empty;
                 NotifyCollectionChangedEventHandler onItems = (_, args) =>
@@ -305,6 +313,7 @@ internal static class MessagePipelineBaselineChecks
                             if (item.MessageId == targetId)
                             {
                                 vmTicks = Stopwatch.GetTimestamp();
+                                appliedVm = item;
                                 vmApplied.TrySetResult();
                             }
                         }
@@ -320,12 +329,24 @@ internal static class MessagePipelineBaselineChecks
                     await Dispatcher.CurrentDispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
                     var frameTicks = Stopwatch.GetTimestamp();
 
+                    var list = history.ActiveList!;
+                    if (appliedVm is not null)
+                    {
+                        list.ScrollIntoView(appliedVm);
+                        await WaitUntilAsync(() =>
+                            list.ItemContainerGenerator.ContainerFromItem(appliedVm) is FrameworkElement fe
+                            && fe.IsVisible && fe.ActualHeight > 0, 2000);
+                        realizedContainers++;
+                    }
+                    var containerTicks = Stopwatch.GetTimestamp();
+
                     var sseTicks = fixture.Streams.GetYieldTicks(targetId);
                     var queryTicks = fixture.GetFirstQueryTicksSince(commitTicks);
                     if (sseTicks > 0) sseDelays.Add(ElapsedMs(commitTicks, sseTicks));
                     if (sseTicks > 0 && queryTicks > 0) dispatchDelays.Add(ElapsedMs(sseTicks, queryTicks));
                     vmTotals.Add(ElapsedMs(commitTicks, vmTicks));
-                    uiTotals.Add(ElapsedMs(commitTicks, frameTicks));
+                    renderProxyTotals.Add(ElapsedMs(commitTicks, frameTicks));
+                    containerVisibleTotals.Add(ElapsedMs(commitTicks, containerTicks));
                 }
                 finally
                 {
@@ -372,13 +393,14 @@ internal static class MessagePipelineBaselineChecks
 
             var detail =
                 $"local_p50={Pct(localTotals, 0.5):F1}ms/p95={Pct(localTotals, 0.95):F1}ms | " +
-                $"friend_vm_p50={Pct(vmTotals, 0.5):F1}ms/p95={Pct(vmTotals, 0.95):F1}ms/p99={Pct(vmTotals, 0.99):F1}ms | " +
-                $"friend_ui_p50={Pct(uiTotals, 0.5):F1}ms/p95={Pct(uiTotals, 0.95):F1}ms | " +
+                $"friend_vm_p50={Pct(vmTotals, 0.5):F1}ms/p95={Pct(vmTotals, 0.95):F1}/p99={Pct(vmTotals, 0.99):F1}ms | " +
+                $"friend_render_proxy_p50={Pct(renderProxyTotals, 0.5):F1}ms/p95={Pct(renderProxyTotals, 0.95):F1}ms | " +
+                $"friend_container_visible={realizedContainers}/20(p50={Pct(containerVisibleTotals, 0.5):F1}ms/p95={Pct(containerVisibleTotals, 0.95):F1}ms) | " +
                 $"sse_p50={Pct(sseDelays, 0.5):F1}ms dispatch_p50={Pct(dispatchDelays, 0.5):F1}ms | " +
                 $"queries(page={pageCalls},point={pointCalls},batch={batchCalls},rows={rowsRead}) | " +
                 $"during_500ms_runtime(independent={appearedWhileBlocked},ms={behindSnapMs:F1})";
 
-            var passed = appearedWhileBlocked && Pct(vmTotals, 0.95) < 100 && pageCalls == 0 && (pointCalls + batchCalls) >= 20;
+            var passed = appearedWhileBlocked && realizedContainers == 20 && Pct(vmTotals, 0.95) < 100 && pageCalls == 0 && (pointCalls + batchCalls) >= 20;
             return new ScenarioOutcome("Repro3_SlowRuntimeAndFastpath", passed, detail);
         }
         finally
@@ -591,7 +613,7 @@ internal static class MessagePipelineBaselineChecks
                 nameof(IQueryService.GetMessagesAsync) => ReadMessagesAsync(null, (string?)args![1], (Guid?)args[2], (CancellationToken)args[3]!),
                 nameof(IQueryService.GetBranchMessagesAsync) => ReadMessagesAsync((Guid)args![1]!, (string?)args[2], (Guid?)args[3], (CancellationToken)args[4]!),
                 nameof(IQueryService.GetMessageAsync) => ReadSingleMessageAsync((Guid)args![1]!, (CancellationToken)args[2]!),
-                "GetMessagesByIdsAsync" => ReadMessagesByIdsAsync((IReadOnlyList<Guid>)args![1]!, (CancellationToken)args[2]!),
+                nameof(IQueryService.GetMessagesByIdsAsync) => ReadMessagesByIdsAsync((IReadOnlyList<Guid>)args![1]!, (CancellationToken)args[2]!),
                 nameof(IQueryService.GetMessageMarkersAsync) => Task.FromResult(new MessageMarkerPage([], null)),
                 nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(BuildBranches()),
                 nameof(IQueryService.GetMembersAsync) => Task.FromResult(new MembersResult { Members = [Member] }),
@@ -848,6 +870,11 @@ internal static class MessagePipelineBaselineChecks
                 Interlocked.Increment(ref PointReads);
                 Interlocked.Increment(ref RowsReturned);
                 var found = messages.Single(m => m.MessageId == messageId);
+                if (found.ParentMessageId is not null && FailNextThreadPage)
+                {
+                    FailNextThreadPage = false;
+                    throw new IOException("synthetic reply lookup failure");
+                }
                 if (found.ParentMessageId is null)
                     found = found with { ReplyCount = messages.Count(r => r.ParentMessageId == found.MessageId) };
                 return Task.FromResult(found);

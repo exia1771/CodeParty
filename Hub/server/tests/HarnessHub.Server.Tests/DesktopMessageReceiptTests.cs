@@ -65,6 +65,15 @@ public sealed class DesktopMessageReceiptTests(ServerTestFixture fixture) : ICla
         var serializedPage = JsonSerializer.SerializeToElement(optedInPage, HarnessJson.Options);
         Assert.False(serializedPage.TryGetProperty("event_cursor", out _));
 
+        // Batch point lookup carries ClientMessageId, DesktopInteraction cards, and the same-tx EventCursor.
+        var batch = await query.GetMessagesByIdsAsync(project, [created.MessageId, Guid.NewGuid()]);
+        Assert.NotNull(batch.EventCursor);
+        Assert.True(batch.EventCursor >= optedInPage.EventCursor);
+        var batchCard = Assert.Single(batch.Items);
+        Assert.Equal(created.MessageId, batchCard.MessageId);
+        Assert.Equal(answered.Data.Version, batchCard.DesktopInteraction?.Version);
+        Assert.Equal(InteractionStates.Answered, batchCard.DesktopInteraction?.State);
+
         using var publicResponse = await world.Lead.Client.GetAsync($"/api/v1/projects/{project}/messages");
         publicResponse.EnsureSuccessStatusCode();
         var publicPage = await publicResponse.Content.ReadFromJsonAsync<JsonElement>();
