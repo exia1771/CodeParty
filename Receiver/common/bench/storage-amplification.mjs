@@ -216,8 +216,9 @@ async function measureQueueRead(n) {
     old: { calls: 20, ...stats(oldTimes), fullSnapshotBytes: fullBytes, queueBytes },
     new: { calls: 20, ...stats(newTimes), bytes: Buffer.byteLength(JSON.stringify(newItems), 'utf8') },
     next: {
-      old: { calls: 20, ...stats(oldNextTimes), eventId: oldNext?.eventId ?? null },
-      new: { calls: 20, ...stats(newNextTimes), eventId: newNext?.eventId ?? null },
+      old: { calls: 20, mode: 'connector-style snapshot/filter/sort simulation (not Store.nextQueued itself)',
+        ...stats(oldNextTimes), eventId: oldNext?.eventId ?? null },
+      new: { calls: 20, mode: 'Store.nextQueued (internal scan + clone)', ...stats(newNextTimes), eventId: newNext?.eventId ?? null },
     },
     equal: true,
     newBytes: Buffer.byteLength(JSON.stringify(newItems), 'utf8'),
@@ -249,6 +250,44 @@ async function measureContinuous(n, count) {
     averageBytes: sizes.reduce((a, b) => a + b, 0) / sizes.length,
   };
   await rm(dir, { recursive: true, force: true });
+  return result;
+}
+
+
+async function measureBatchIngest(n, count) {
+  const batchDir = await makeHistoryDir(n);
+  const batch = await openStore(batchDir, n);
+  const batchRecords = Array.from({ length: count }, (_, index) => eventRecord(500000 + index, 'queued'));
+  const batchStart = performance.now();
+  const accepted = await batch.store.ingestBatch(batchRecords);
+  const batchMs = performance.now() - batchStart;
+  const batchBytes = (await stat(batch.store.file)).size;
+  const batchQueue = batch.store.snapshot().queue.length;
+  await rm(batchDir, { recursive: true, force: true });
+
+  const serialDir = await makeHistoryDir(n);
+  const serial = await openStore(serialDir, n);
+  const serialTimes = [], serialSizes = [];
+  let firstMs = null;
+  const serialStart = performance.now();
+  for (let index = 0; index < count; index++) {
+    const started = performance.now();
+    await serial.store.ingest(eventRecord(600000 + index, 'queued'));
+    const elapsed = performance.now() - started;
+    if (firstMs === null) firstMs = performance.now() - serialStart;
+    serialTimes.push(elapsed);
+    serialSizes.push((await stat(serial.store.file)).size);
+  }
+  const serialTotal = performance.now() - serialStart;
+  const result = {
+    n, count,
+    batch: { writes: 1, accepted: accepted.length, firstVisibleMs: batchMs, finalMs: batchMs,
+      bytes: batchBytes, queue: batchQueue, p50: batchMs, p95: batchMs },
+    serial: { writes: count, firstVisibleMs: firstMs, finalMs: serialTotal,
+      bytes: serialSizes.reduce((a, b) => a + b, 0), queue: serial.store.snapshot().queue.length,
+      p50: stats(serialTimes).p50, p95: stats(serialTimes).p95 },
+  };
+  await rm(serialDir, { recursive: true, force: true });
   return result;
 }
 
@@ -292,6 +331,7 @@ const result = {
   idempotency: null,
   queueRead: null,
   continuous: null,
+  batchIngest: [],
   notes: {
     writeUnit: 'Store.#persist: one JSON.stringify + one writeFile + one rename per mutation',
     retention: 'terminal events and queue entries are retained; terminal payload is nulled; parked instances limited to 8; resetProject removes one project',
@@ -303,6 +343,7 @@ for (const n of [10, 100]) result.append.push(await measureAppendFromEmpty(n));
 for (const n of SIZES) result.atSize.push(await measureAtSize(n, n === 10000 ? 20 : n));
 result.queueRead = await measureQueueRead(10000);
 result.continuous = await measureContinuous(10000, 100);
+for (const count of [10, 100]) result.batchIngest.push(await measureBatchIngest(10000, count));
 result.idempotency = await idempotencyAndRecovery();
 result.totalMs = performance.now() - started;
 

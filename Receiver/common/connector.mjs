@@ -57,6 +57,7 @@ const STEER_IMAGE_TIMEOUT_MS = 5000;
 const STEER_SCOPE_WAIT_MS = 2000;
 // A held branch's open / closed state is asked at most this often.
 const BRANCH_CHECK_INTERVAL = 60_000;
+const INBOX_INGEST_BATCH = 100;
 // A failed turn or a native request timeout backs the route off instead of freezing it for good.
 const FAILURE_BACKOFF_MS = 5000;
 const FAILURE_BACKOFF_MAX_MS = 60000;
@@ -3279,6 +3280,13 @@ export class Connector {
     // Only a brand-new cursor skips history the Hub already acknowledged. Later, an ACK the
     // receiver did not send (the model can call inbox_ack) must not hide unhandled events.
     const firstSync = this.store.cursor(id) === 0;
+    let batch = [];
+    const flushBatch = async () => {
+      if (!batch.length) return;
+      const records = batch;
+      batch = [];
+      await this.store.ingestBatch(records);
+    };
     for (let pages = 0; pages < 100; pages++) {
       const page = await this.hub.get(`/api/v1/projects/${id}/inbox`, { after });
       if (!current()) return received;
@@ -3293,6 +3301,8 @@ export class Connector {
         const payload = UUID.test(body?.[key]) ? { [key]: body[key] } : {};
         if (this.branchSessionsOn() && UUID.test(item.branch_id)) payload.branch_id = item.branch_id;
         if (this.branchSessionsOn() && key === 'interaction_id' && payload.interaction_id) {
+          // Network lookup is a barrier: commit already qualified events first.
+          await flushBatch();
           const owner = this.interactionRoutes.get(payload.interaction_id);
           if (owner) payload.session_key = owner;
           else {
@@ -3318,12 +3328,23 @@ export class Connector {
           if (UUID.test(body?.failure_id)) payload.failure_id = body.failure_id;
           if (UUID.test(body?.branch_id)) payload.branch_id = body.branch_id;
         }
+        const record = { eventId: item.event_id, projectId: id, seq: item.event_seq,
+          type: item.event_type, payload, entityId: UUID.test(item.entity_id) ? item.entity_id : null };
+        if (!current()) { await flushBatch(); return received; }
+        const special = (firstSync && Boolean(item.acknowledged_at)) || !payload[key];
+        if (special) await flushBatch();
         if (!current()) return received;
-        const fresh = await this.store.ingest({ eventId: item.event_id, projectId: id, seq: item.event_seq,
-          type: item.event_type, payload, entityId: UUID.test(item.entity_id) ? item.entity_id : null });
-        if (fresh && firstSync && item.acknowledged_at) await this.store.updateEvent(item.event_id, { state: 'skipped', reason: 'already_acknowledged' });
-        else if (fresh && !payload[key]) await this.store.updateEvent(item.event_id, { state: 'failed', reason: 'INVALID_EVENT' });
+        if (special) {
+          const fresh = await this.store.ingest(record);
+          if (fresh && firstSync && item.acknowledged_at) await this.store.updateEvent(item.event_id, { state: 'skipped', reason: 'already_acknowledged' });
+          else if (fresh && !payload[key]) await this.store.updateEvent(item.event_id, { state: 'failed', reason: 'INVALID_EVENT' });
+        } else {
+          batch.push(record);
+          if (batch.length >= INBOX_INGEST_BATCH) await flushBatch();
+        }
       }
+      await flushBatch();
+      if (!current()) return received;
       const last = items.at(-1)?.event_seq;
       // Store.advanceCursor protects earlier unfinished events, but requires us to
       // exclude the current event too when it is still pending.

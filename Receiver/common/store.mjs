@@ -69,7 +69,10 @@ export class Store {
 
   async #persist() {
     const payload = `${JSON.stringify(this.#state, null, 2)}\n`;
-    this.#writing = this.#writing.then(async () => {
+    // A failed commit must not poison the serialized writer forever: the next
+    // caller retries from the last durable state, while this caller still sees
+    // the rejection and must not advance its cursor.
+    this.#writing = this.#writing.catch(() => {}).then(async () => {
       const temporary = `${this.#file}.tmp`;
       await writeFile(temporary, payload, { mode: 0o600 });
       await rename(temporary, this.#file);
@@ -214,13 +217,36 @@ export class Store {
    * Persist an event before acting on it. Returns false when the event id was seen
    * before, which is how replayed inbox pages are deduplicated.
    */
-  async ingest({ eventId, projectId, branchId, routeProjectId, seq, type, payload, entityId, receivedAt }) {
-    if (this.#state.events[eventId]) return false;
-    const now = receivedAt ?? new Date().toISOString();
-    this.#state.events[eventId] = { projectId, ...(branchId ? { branchId } : {}), ...(routeProjectId ? { routeProjectId } : {}), seq, type, state: 'queued', attempts: 0, updatedAt: now };
-    this.#state.queue.push({ eventId, projectId, ...(branchId ? { branchId } : {}), ...(routeProjectId ? { routeProjectId } : {}), seq, type, payload, entityId, state: 'queued', attempts: 0, receivedAt: now, updatedAt: now });
-    await this.#persist();
-    return true;
+  async ingest(record) {
+    const accepted = await this.ingestBatch([record]);
+    return accepted.length === 1;
+  }
+
+  /**
+   * Persist several already-fetched events in one atomic rewrite. Existing
+   * eventIds are skipped, the queue order is the input order, and a failed
+   * commit rolls the in-memory additions back so callers never see a partial
+   * batch or advance a cursor past it.
+   */
+  async ingestBatch(records) {
+    const inserted = [];
+    for (const { eventId, projectId, branchId, routeProjectId, seq, type, payload, entityId, receivedAt } of records) {
+      if (this.#state.events[eventId]) continue;
+      const now = receivedAt ?? new Date().toISOString();
+      this.#state.events[eventId] = { projectId, ...(branchId ? { branchId } : {}), ...(routeProjectId ? { routeProjectId } : {}), seq, type, state: 'queued', attempts: 0, updatedAt: now };
+      this.#state.queue.push({ eventId, projectId, ...(branchId ? { branchId } : {}), ...(routeProjectId ? { routeProjectId } : {}), seq, type, payload, entityId, state: 'queued', attempts: 0, receivedAt: now, updatedAt: now });
+      inserted.push(eventId);
+    }
+    if (!inserted.length) return [];
+    try {
+      await this.#persist();
+    } catch (error) {
+      const ids = new Set(inserted);
+      this.#state.queue = this.#state.queue.filter(item => !ids.has(item.eventId));
+      for (const eventId of inserted) delete this.#state.events[eventId];
+      throw error;
+    }
+    return inserted;
   }
 
   async updateEvent(eventId, patch) {
