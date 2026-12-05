@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../store.mjs';
@@ -45,4 +47,119 @@ test('a failed batch commit rolls back all additions and can be retried', async 
   await writeFile(`${store.file}.tmp`, '{"version":1,"broken":true}\n');
   const afterStaleTmp = await Store.open(dir);
   assert.deepEqual(afterStaleTmp.snapshot().queue.map(item => item.eventId), ['e1', 'e2']);
+});
+
+test('a failed batch is invisible; a concurrent successful batch cannot resurrect it', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-store-batch-overlap-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = await Store.open(dir);
+  const original = fs.writeFile;
+  let release;
+  let entered;
+  const enteredPromise = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  fs.writeFile = async (...args) => {
+    if (String(args[0]) === `${store.file}.tmp` && ++calls === 1) {
+      entered();
+      await gate;
+      throw Object.assign(new Error('synthetic first commit failure'), { code: 'SYNTHETIC' });
+    }
+    return original(...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    const a = store.ingestBatch([event('a1', 1), event('a2', 2)]).then(() => null, error => error);
+    await enteredPromise;
+    assert.deepEqual(store.snapshot().queue, [], 'uncommitted batch must not be visible');
+    assert.deepEqual(store.queueItems(), []);
+    const b = store.ingestBatch([event('b1', 1)]);
+    release();
+    assert.equal((await a)?.code, 'SYNTHETIC');
+    assert.deepEqual(await b, ['b1']);
+    assert.deepEqual(store.snapshot().queue.map(item => item.eventId), ['b1']);
+    const reopened = await Store.open(dir);
+    assert.deepEqual(reopened.snapshot().queue.map(item => item.eventId), ['b1']);
+    assert.deepEqual(await store.ingestBatch([event('a1', 1), event('a2', 2)]), ['a1', 'a2']);
+    assert.deepEqual(store.snapshot().queue.map(item => item.eventId), ['b1', 'a1', 'a2']);
+  } finally {
+    fs.writeFile = original;
+    syncBuiltinESMExports();
+  }
+});
+
+test('a failed batch does not leak into concurrent binding, cursor or update writes', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-store-batch-ops-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = await Store.open(dir);
+  await store.ingest(event('base', 1));
+  const original = fs.writeFile;
+  let release;
+  let entered;
+  const enteredPromise = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  fs.writeFile = async (...args) => {
+    if (String(args[0]) === `${store.file}.tmp` && ++calls === 1) {
+      entered();
+      await gate;
+      throw Object.assign(new Error('synthetic batch failure'), { code: 'SYNTHETIC' });
+    }
+    return original(...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    const a = store.ingestBatch([event('a1', 2), event('a2', 3)]).then(() => null, error => error);
+    await enteredPromise;
+    const binding = store.setBinding('project-b', { sessionId: 'synthetic' });
+    const cursor = store.advanceCursor('project-b', 7);
+    const update = store.updateEvent('base', { state: 'completed' });
+    release();
+    assert.equal((await a)?.code, 'SYNTHETIC');
+    await Promise.all([binding, cursor, update]);
+    const reopened = await Store.open(dir);
+    assert.deepEqual(reopened.snapshot().queue.map(item => item.eventId), ['base']);
+    assert.equal(reopened.binding('project-b')?.sessionId, 'synthetic');
+    assert.equal(reopened.cursor('project-b'), 7);
+    assert.equal(reopened.event('base')?.state, 'completed');
+  } finally {
+    fs.writeFile = original;
+    syncBuiltinESMExports();
+  }
+});
+
+test('a failed ordinary update cannot leak into a later successful batch', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-store-update-overlap-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = await Store.open(dir);
+  await store.ingest(event('base', 1));
+  const original = fs.writeFile;
+  let release;
+  let entered;
+  const enteredPromise = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  fs.writeFile = async (...args) => {
+    if (String(args[0]) === `${store.file}.tmp` && ++calls === 1) {
+      entered();
+      await gate;
+      throw Object.assign(new Error('synthetic update failure'), { code: 'SYNTHETIC' });
+    }
+    return original(...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    const update = store.updateEvent('base', { state: 'completed' }).then(() => null, error => error);
+    await enteredPromise;
+    const batch = store.ingestBatch([event('b1', 2)]);
+    release();
+    assert.equal((await update)?.code, 'SYNTHETIC');
+    assert.deepEqual(await batch, ['b1']);
+    const reopened = await Store.open(dir);
+    assert.deepEqual(reopened.snapshot().queue.map(item => item.eventId), ['base', 'b1']);
+    assert.equal(reopened.event('base')?.state, 'queued');
+  } finally {
+    fs.writeFile = original;
+    syncBuiltinESMExports();
+  }
 });
