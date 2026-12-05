@@ -1572,11 +1572,14 @@ export class Connector {
     return turn;
   }
 
-  noteNativeProgress(route, execution, threadId, generation, event, fields) {
+  noteNativeProgress(route, execution, threadId, generation, actionId, event, fields) {
     if (event !== 'native-prompt-first-progress' || !this.turnProgressReports) return;
     if (!['reasoning', 'reply', 'tool', 'plan'].includes(fields?.kind)) return;
     if (execution.nativeProgressAt) return;
-    if (!this.current(route) || route.threadId !== threadId || route.binding.workspace?.generation !== generation
+    const workspace = route.binding.workspace;
+    if (!this.leaseValid() || !this.current(route) || route.threadId !== threadId
+      || !workspace || workspace.generation !== generation || workspace.branch_id !== execution.branchId
+      || (workspace.request_id ?? null) !== (execution.requestId ?? null) || execution.actionId !== actionId
       || !this.turnControls.current(route, execution)) return;
     execution.nativeProgressAt = new Date().toISOString();
     this.track(this.report(route).catch(error => this.handleFailure(error)));
@@ -4304,7 +4307,8 @@ export class Connector {
         return this.runtime.cancel(threadId, this.nativeRoute(route));
       };
       const execution = recovery?.execution ?? this.turnControls.begin(route, { actionId: actionIdOf(item.eventId),
-        membershipId: route.binding.membershipId, generation: route.binding.workspace?.generation ?? 0, branchId: this.branchId(route) }, cancel);
+        membershipId: route.binding.membershipId, generation: route.binding.workspace?.generation ?? 0, branchId: this.branchId(route),
+        requestId: route.binding.workspace?.request_id ?? null }, cancel);
       if (recovery) {
         execution.cancel = cancel;
         execution.nativeStarted = false;
@@ -4388,7 +4392,7 @@ export class Connector {
           result = await this.runtime.prompt(threadId, personaInput.text, { onInputSubmitted, beforeInput,
             onTiming: (event, fields) => {
               if (timingFields) this.log.info(event, { ...timingFields, ...fields });
-              this.noteNativeProgress(route, execution, threadId, generation, event, fields);
+              this.noteNativeProgress(route, execution, threadId, generation, actionIdOf(item.eventId), event, fields);
             },
             ...(images.length ? { images } : {}), route: this.nativeRoute(route) });
           if (result.status === 'completed') this.recordPersonaSeen(route, personaInput.receipt);

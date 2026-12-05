@@ -62,18 +62,24 @@ const NO_CHATGPT_ULTRAFAST = new Set(['free', 'go', 'plus', 'team', 'business',
   'self_serve_business_prolite', 'self_serve_business_usage_based']);
 
 function promptProgressKind(method, params) {
+  const item = params.item;
+  const tool = item && text(item.id) && PROMPT_TOOL_ITEMS.has(item.type);
   switch (method) {
     case 'item/reasoning/summaryTextDelta':
     case 'item/reasoning/textDelta':
-      return 'reasoning';
+      return text(params.delta) ? 'reasoning' : null;
     case 'item/agentMessage/delta':
-      return 'reply';
+      return text(params.delta) ? 'reply' : null;
     case 'item/completed':
-      if (params.item?.type === 'reasoning') return 'reasoning';
-      if (params.item?.type === 'agentMessage' && text(params.item.text)) return 'reply';
-      return PROMPT_TOOL_ITEMS.has(params.item?.type) ? 'tool' : null;
+      if (item?.type === 'reasoning') {
+        const summary = Array.isArray(item.summary) && item.summary.some(value => text(value));
+        const content = Array.isArray(item.content) && item.content.some(value => text(value));
+        return summary || content || text(item.text) ? 'reasoning' : null;
+      }
+      if (item?.type === 'agentMessage') return text(item.text) ? 'reply' : null;
+      return tool ? 'tool' : null;
     case 'item/started':
-      return PROMPT_TOOL_ITEMS.has(params.item?.type) ? 'tool' : null;
+      return tool ? 'tool' : null;
     case 'turn/plan/updated':
       return Array.isArray(params.plan) && params.plan.length > 0 ? 'plan' : null;
     default:
