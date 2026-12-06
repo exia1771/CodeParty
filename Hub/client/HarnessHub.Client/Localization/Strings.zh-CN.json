@@ -4455,5 +4455,15 @@
   "Chat.TurnStartedWorking": "{0} 开始工作",
   "Chat.TurnStartedProcessing": "{0} 处理中 · 原生进展未确认",
   "Chat.TurnFinishedWorking": "{0} 处理结束",
-  "Branch.BackgroundActivity": "后台{0}"
+  "Branch.BackgroundActivity": "后台{0}",
+  "Work.ProgressCurrent": "已完成 {0} · 当前第 {1} 步",
+  "Work.ProgressWaiting": "已完成 {0} · 等待下一步",
+  "Work.ProgressDone": "已完成 {0} · 全部完成",
+  "Work.ProgressLast": "已完成 {0} · 上次第 {1} 步",
+  "Work.StateFailure": "异常：{0}",
+  "Work.StateOperation": "当前操作：{0} · {1}",
+  "Work.StatePreviousFailure": "上次异常：{0}",
+  "Work.StateLastWithHistory": "上次有异常",
+  "Work.StateDoneWithHistory": "全部完成 · 上次有异常",
+  "Work.StateWaitingWithHistory": "等待下一步 · 上次有异常"
 }

@@ -770,6 +770,8 @@ public sealed class MemberViewModel : ObservableObject
             receiver.ActivitySince == newReceiver.ActivitySince &&
             Equals(receiver.ActiveTurn, newReceiver.ActiveTurn) &&
             Equals(receiver.TurnStop, newReceiver.TurnStop) &&
+            Equals(receiver.LastOutcome, newReceiver.LastOutcome) &&
+            receiver.StoppedAt == newReceiver.StoppedAt &&
             receiver.ReportedAt == newReceiver.ReportedAt &&
             Equals(receiver.Runtime, newReceiver.Runtime) &&
             receiver.Capabilities.SequenceEqual(newReceiver.Capabilities))

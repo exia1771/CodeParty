@@ -120,6 +120,10 @@ public sealed class ReceiverStatusViewModel
     public bool IsCurrentTurnEnded { get; private init; }
     public bool IsPaused { get; private init; }
     public ReceiverTurnStopView? TurnStop { get; private init; }
+    /// <summary>The receiver's latest real outcome; <see cref="ReceiverOutcome.At"/> is the turn's actual end.</summary>
+    public ReceiverOutcome? LastOutcome { get; private init; }
+    /// <summary>When a stopped receiver reported its stop; only meaningful with <see cref="IsStopped"/>.</summary>
+    public DateTimeOffset? StoppedAt { get; private init; }
     public DateTimeOffset? ReportedAt { get; private init; }
 
     /// <summary>Live with work queued but not yet sent.</summary>
@@ -175,6 +179,8 @@ public sealed class ReceiverStatusViewModel
             IsCurrentTurnEnded = ReceiverTurnFacts.IsConfirmedEnded(view),
             IsPaused = ReceiverTurnFacts.IsPauseCurrent(view),
             TurnStop = view.TurnStop,
+            LastOutcome = view.LastOutcome,
+            StoppedAt = view.StoppedAt,
             ReportedAt = view.ReportedAt,
             IsQueued = tone == ReceiverTone.Active && view.Activity == ReceiverActivities.Queued,
             IsStarting = tone == ReceiverTone.Active && view.Session == ReceiverSessionStates.Starting,

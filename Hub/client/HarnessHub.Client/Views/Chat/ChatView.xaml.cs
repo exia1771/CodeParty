@@ -1653,8 +1653,20 @@ public partial class ChatView : UserControl
         if (restoreFocus && anchor is { IsVisible: true }) anchor.Focus();
     }
 
-    // Kept as a read-only compatibility surface for the retired “+N” all-member window; nothing opens it now.
+    /// <summary>The window opened by the compact “+N” button; one owned window per opener.</summary>
     public ActivityOverflowWindow? ActivityMembersWindow { get; private set; }
+
+    private void OnActivityOverflowClick(object sender, RoutedEventArgs eventArgs)
+    {
+        if (ObservedGroup is not { } group || ActivityLayout is not { } layout
+            || Window.GetWindow(this) is not { } owner || DataContext is not IChatHost host) return;
+        var members = ActivityOverflowWindow.Open(owner, host, group, layout, sender as FrameworkElement);
+        ActivityMembersWindow = members;
+        members.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(ActivityMembersWindow, members)) ActivityMembersWindow = null;
+        };
+    }
 
     /// <summary>The activity bar reads steps and running operations only while some chat view shows its conversation.</summary>
     private void UpdateActivityShown()

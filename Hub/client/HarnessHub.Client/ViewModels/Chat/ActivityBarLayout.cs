@@ -16,6 +16,9 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
 {
     private const double PillSlotWidth = ActivityBarViewModel.MinPillWidth + 6;
 
+    /// <summary>Compact +N button width plus its left margin; reserved only when the full budget overflows.</summary>
+    public const double OverflowButtonWidth = 38;
+
     private readonly ActivityBarViewModel model;
     private readonly GroupViewModel? group;
     private readonly HashSet<ActivityRowViewModel> watched = [];
@@ -78,12 +81,12 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
     /// <summary>Bounded bar width for this chat window; <c>NaN</c> until the first layout width arrives.</summary>
     public double BandWidth => bandWidth;
 
-    // 2026-11-24: the user removed the trailing “+N”; the bar only shows the pills that fit.
-    // Kept for old callers/tests: wrapping and overflow are permanently off now.
+    // The band itself only shows the pills that fit; a compact +N opens the existing all-member
+    // window for the rest. No wrapping and no extra pill slot: the band height stays fixed.
     public bool IsOverflowWrapped => false;
-    public bool HasOverflow => false;
-    public string? OverflowText => null;
-    public string? OverflowTip => null;
+    public bool HasOverflow => AllMemberRows.Count > Rows.Count;
+    public string? OverflowText => HasOverflow ? $"+{AllMemberRows.Count - Rows.Count}" : null;
+    public string? OverflowTip => HasOverflow ? OverflowHeading : null;
     public string OverflowHeading => Loc.F("Chat.0068", AllMemberRows.Count);
     public bool HasRows => Rows.Count > 0;
 
@@ -153,6 +156,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         // Rows use OnPropertyChanged(string.Empty) for state/name changes; a tick only raises elapsed and cannot change slot layout.
         if (args.PropertyName is "" or nameof(ActivityRowViewModel.IsWorking) or nameof(ActivityRowViewModel.HasWorkspaceWarning)
             or nameof(ActivityRowViewModel.IsStopped) or nameof(ActivityRowViewModel.IsRecord) or nameof(ActivityRowViewModel.IsIdle)
+            or nameof(ActivityRowViewModel.IsSwitchingModel) or nameof(ActivityRowViewModel.HasPendingModelSwitch)
             or nameof(ActivityRowViewModel.HasMember) or nameof(ActivityRowViewModel.Name))
         {
             Sync();
@@ -183,10 +187,22 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
             .ToArray();
         WatchRows(all);
 
-        capacity = ComputeCapacity(all.Length);
+        var effectiveWidth = availableWidth;
+        capacity = ComputeCapacity(all.Length, effectiveWidth);
+        if (all.Length > capacity && !double.IsNaN(effectiveWidth) && effectiveWidth > 0)
+        {
+            // The full budget cannot fit every row, so make room for the compact +N as well.
+            effectiveWidth = Math.Max(1, availableWidth - OverflowButtonWidth);
+            capacity = ComputeCapacity(all.Length, effectiveWidth);
+        }
         var visible = capacity > 0 ? all.Take(capacity).ToArray() : [];
         SyncCollection(Rows, visible);
         SyncCollection(AllMemberRows, all);
+        SyncCollection(OverflowRows, all.Skip(visible.Length).ToArray());
+        OnPropertyChanged(nameof(HasOverflow));
+        OnPropertyChanged(nameof(OverflowText));
+        OnPropertyChanged(nameof(OverflowTip));
+        OnPropertyChanged(nameof(OverflowHeading));
 
         var shownMemberIds = pillsShown
             ? visible
@@ -202,13 +218,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasHiddenWorkspaceFailures));
 
         var nextColumns = visible.Length == 0 ? 1 : visible.Length;
-        var nextBandWidth = visible.Length == 0 ? double.NaN : ComputeBandWidth();
-
-        SyncCollection(OverflowRows, Array.Empty<ActivityRowViewModel>());
-        OnPropertyChanged(nameof(OverflowText));
-        OnPropertyChanged(nameof(HasOverflow));
-        OnPropertyChanged(nameof(OverflowTip));
-        OnPropertyChanged(nameof(OverflowHeading));
+        var nextBandWidth = visible.Length == 0 ? double.NaN : ComputeBandWidth(effectiveWidth);
 
         if (nextColumns != columns)
         {
@@ -253,23 +263,23 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         }
     }
 
-    private int ComputeCapacity(int totalRows)
+    private static int ComputeCapacity(int totalRows, double width)
     {
         if (totalRows <= 0) return 0;
         var maxSlots = Math.Min(ActivityBarViewModel.MaxRows, totalRows);
-        if (double.IsNaN(availableWidth) || availableWidth <= 0) return maxSlots;
+        if (double.IsNaN(width) || width <= 0) return maxSlots;
         for (var slots = maxSlots; slots >= 1; slots--)
         {
-            if (slots * PillSlotWidth <= availableWidth + 0.5) return slots;
+            if (slots * PillSlotWidth <= width + 0.5) return slots;
         }
 
         return 1;
     }
 
-    private double ComputeBandWidth()
+    private static double ComputeBandWidth(double width)
     {
-        if (double.IsNaN(availableWidth) || availableWidth <= 0) return double.NaN;
-        return Math.Floor(availableWidth);
+        if (double.IsNaN(width) || width <= 0) return double.NaN;
+        return Math.Floor(width);
     }
 
     public void Dispose()

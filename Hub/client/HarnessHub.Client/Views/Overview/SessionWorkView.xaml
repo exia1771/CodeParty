@@ -278,17 +278,28 @@
                                                    TextWrapping="Wrap" MaxHeight="38" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
                                     </StackPanel>
                                 </Border>
-                                <TextBlock x:Name="StepHeadline" Margin="0,3,0,0" AutomationProperties.Name="{Binding StepText}"
-                                           Visibility="{Binding HasPlan, Converter={StaticResource VisibleWhen}}">
-                                    <Run Text="Step " FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}" /><Run
-                                         Text="{Binding StepNumberText, Mode=OneWay}" FontSize="30" FontWeight="Bold" FontFamily="{StaticResource Font.Display}"
-                                         Foreground="{DynamicResource Brush.AccentStrong}" /><Run
-                                         Text=" of " FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}" /><Run
-                                         Text="{Binding TotalText, Mode=OneWay}" FontSize="17" FontWeight="SemiBold" FontFamily="{StaticResource Font.Display}"
-                                         Foreground="{DynamicResource Brush.Text}" />
+                                <TextBlock x:Name="StepHeadline" Margin="0,3,0,0" Text="{Binding ProgressHeadline}"
+                                           FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.Name="{Binding ProgressHeadline}"
+                                           Foreground="{DynamicResource Brush.Text}" Visibility="{Binding HasPlan, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock x:Name="PlanStateText" Text="{Binding PriorityStateText}" FontSize="11.5" Margin="0,2,0,0"
+                                           TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis" ToolTip="{Binding PriorityStateText}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasCurrentOperation}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding HasHistoricalWarning}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding HasCurrentFailure}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
                                 </TextBlock>
-                                <TextBlock Text="{Binding StateText}" FontSize="11.5" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"
-                                           Foreground="{DynamicResource Brush.TextMuted}" />
                             </StackPanel>
                             <!-- 进度环：已完成 / 总数 -->
                             <Grid Grid.Column="1" Width="52" Height="52" VerticalAlignment="Top" Margin="8,2,0,0"
@@ -299,38 +310,6 @@
                                            HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
                             </Grid>
                         </Grid>
-                        <!-- 分段轨道：一段一步 -->
-                        <!-- 2026-11-10 透视玻璃参考 iOS 进度条：段更厚一点（6 px 胶囊），未完成段是半透明磨砂槽，已完成 / 进行中的段上半部有亮白光泽；
-                             普通模式 Track = 原 Ring.Track、Gloss 透明，与原来一致。 -->
-                        <ItemsControl behaviors:StableItems.Source="{Binding Entries}" Margin="0,10,0,8" Height="6" Focusable="False" IsHitTestVisible="False"
-                                      AutomationProperties.Name="{loc:T Chat.0512}" Visibility="{Binding HasPlan, Converter={StaticResource VisibleWhen}}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate DataType="{x:Type work:WorkPlanEntryViewModel}">
-                                    <Grid Margin="1.5,0">
-                                        <Border x:Name="Segment" CornerRadius="3" Background="{DynamicResource Brush.Liquid.Track}" />
-                                        <Border x:Name="SegmentGloss" CornerRadius="3" Background="{DynamicResource Brush.Liquid.Gloss}" Visibility="Collapsed" />
-                                    </Grid>
-                                    <DataTemplate.Triggers>
-                                        <DataTrigger Binding="{Binding IsCompleted}" Value="True">
-                                            <Setter TargetName="Segment" Property="Background" Value="{DynamicResource Brush.Work.Done}" />
-                                            <Setter TargetName="SegmentGloss" Property="Visibility" Value="Visible" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsInProgress}" Value="True">
-                                            <Setter TargetName="Segment" Property="Background" Value="{DynamicResource Brush.Hero.Accent}" />
-                                            <Setter TargetName="Segment" Property="Effect" Value="{DynamicResource Effect.GlowTight}" />
-                                            <Setter TargetName="SegmentGloss" Property="Visibility" Value="Visible" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsLastActive}" Value="True">
-                                            <Setter TargetName="Segment" Property="Background" Value="{DynamicResource Brush.Warning}" />
-                                            <Setter TargetName="Segment" Property="Effect" Value="{x:Null}" />
-                                        </DataTrigger>
-                                    </DataTemplate.Triggers>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
                         <!-- 收起时：只显示正在进行的一步（没有就只留上面的状态行） -->
                         <ContentControl x:Name="CurrentOnly" Focusable="False" Visibility="Collapsed" Margin="0,0,0,4"
                                         ContentTemplate="{StaticResource CurrentStepTemplate}" HorizontalContentAlignment="Stretch" />
@@ -547,7 +526,7 @@
 
         <!-- 改动文件一行：类型徽标（字母 + 颜色）· 文件名 / 上级目录 · +N −M / 时间 -->
         <DataTemplate x:Key="FileRowTemplate" DataType="{x:Type work:WorkFileViewModel}">
-            <Grid x:Name="Row" Height="44" Background="Transparent">
+            <Grid x:Name="Row" Height="44" Background="Transparent" ToolTip="{Binding TipText}">
                 <controls:LiquidBorder CornerRadius="10" Margin="0,2.5" BorderThickness="1" IsRow="True" IsHitTestVisible="False"
                         Background="{DynamicResource Brush.Liquid.Row}" BorderBrush="{DynamicResource Brush.Liquid.RowRim}" />
                 <Border x:Name="Pulse" CornerRadius="10" Background="{DynamicResource Brush.Work.Pulse}" Opacity="0" IsHitTestVisible="False"

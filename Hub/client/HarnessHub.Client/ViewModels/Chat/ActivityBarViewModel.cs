@@ -3,6 +3,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Windows.Threading;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
@@ -31,6 +32,8 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     private int workingCount;
 
     private readonly GroupViewModel group;
+    private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+    private Guid? activityBranch;
     private readonly object workViewer = new();
     private readonly Action<WorkChange> workChangedHandler;
     private readonly HashSet<object> viewers = [];
@@ -41,11 +44,14 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     private string? overflowText;
     private string accessibleText = string.Empty;
     private bool refreshing;
+    private bool branchSwitchPending;
+    private bool refreshQueued;
     private bool disposed;
 
     public ActivityBarViewModel(GroupViewModel group)
     {
         this.group = group;
+        activityBranch = CurrentBranch();
         workChangedHandler = change =>
         {
             if (disposed) return;
@@ -62,6 +68,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         group.Thinking.Cleared += Clear;
         group.Work.Changed += workChangedHandler;
         group.PropertyChanged += OnGroupChanged;
+        group.ViewedBranchChanged += OnViewedBranchChanged;
         group.ModelSwitchStateChanged += RefreshModelSwitches;
         group.RouteModelPickersInvalidated += Refresh;
         group.WorkspaceFailuresChanged += Refresh;
@@ -113,8 +120,9 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         foreach (var row in AllRows)
         {
             var membership = row.Member?.MembershipId;
-            row.SetModelSwitching(group.IsSwitchingModel(membership));
-            row.SetPendingModelSwitch(group.PendingModelSwitchTip(membership));
+            // Both flags update atomically: an idle row must not leave/re-enter the band between the
+            // "switching" and "deferred" notifications.
+            row.SetModelSwitchState(group.IsSwitchingModel(membership), group.PendingModelSwitchTip(membership));
         }
     }
 
@@ -216,6 +224,16 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     public (MemberTurnAction Action, bool Enabled) TurnOf(MemberViewModel? member) =>
         member?.MembershipId is { } id && controls is { } turn ? turn.TurnFor(id) : (MemberTurnAction.None, false);
 
+    /// <summary>
+    /// The turn control is updated from the same branch projection as the member, but the two can
+    /// arrive one refresh apart. It still names the active execution when the member snapshot lags.
+    /// </summary>
+    private ReceiverActiveTurn? TurnTargetOf(MemberViewModel? member)
+    {
+        if (member?.MembershipId is not { } id || controls is not { } turn) return null;
+        return turn.Targets.FirstOrDefault(target => target.View.MembershipId == id)?.View.ActiveTurn;
+    }
+
     /// <summary>Stop the friend's running execution, or continue its confirmed pause.</summary>
     public Task ToggleTurnAsync(ActivityRowViewModel row) =>
         row.Member?.MembershipId is { } id && controls is { } turn ? turn.ToggleMemberAsync(id) : Task.CompletedTask;
@@ -240,7 +258,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
 
     private void Refresh()
     {
-        if (disposed || refreshing) return;
+        if (disposed || refreshing || branchSwitchPending) return;
         refreshing = true;
         try
         {
@@ -300,7 +318,9 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             var failure = FindWorkspaceFailure(member);
             if (working.TryGetValue(key, out var build))
             {
+                var wasWorking = row.IsWorking;
                 build(row);
+                row.CaptureExecution(member, TurnTargetOf(member), now, wasWorking);
                 row.SetSuppressedWorkspaceFailure(failure);
             }
             else if (member is not null)
@@ -320,7 +340,11 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
                     else if (row.IsWorking)
                     {
                         row.RefreshMember(member);
-                        row.Stop(now);
+                        // Expired/unavailable reports and a branch projection that deliberately clears
+                        // the old activity are not completion receipts. Keep the real current status
+                        // instead of manufacturing “结束于 <observation time>”.
+                        if (row.IsConfirmedEnd(member)) row.Stop(member, now);
+                        else row.ShowMember(member);
                     }
                     else if (member.AgentId is { } id && group.Work.FindPlan(id) is { } plan)
                     {
@@ -335,8 +359,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             }
 
             row.SetTurn(TurnOf(row.Member));
-            row.SetModelSwitching(group.IsSwitchingModel(row.Member?.MembershipId));
-            row.SetPendingModelSwitch(group.PendingModelSwitchTip(row.Member?.MembershipId));
+            row.SetModelSwitchState(group.IsSwitchingModel(row.Member?.MembershipId), group.PendingModelSwitchTip(row.Member?.MembershipId));
             if (row.Member is { MembershipId: { } membership } current)
                 row.WatchModelSpeed(group.ModelPicker is { } picker && picker.MembershipId == membership ? picker
                     : current.Receiver.IsCodex ? group.GetMemberModelPicker(current) : null);
@@ -392,14 +415,77 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// The shown branch changed before the connection projected that branch's members, thinking and turn
+    /// controls. Drop the old rows at once, then rebuild only after the synchronous projection completes;
+    /// refreshing in between could turn the previous branch's stale work row into a false “结束于” record.
+    /// </summary>
+    private void OnViewedBranchChanged()
+    {
+        if (disposed) return;
+        // GroupViewModel raises ViewedBranchChanged for every ViewedBranchId property notification,
+        // including session refreshes that did not move the view. Clearing then would rebuild rows and
+        // drop the execution identity of the turn that is actually running.
+        var next = CurrentBranch();
+        if (next == activityBranch) return;
+        activityBranch = next;
+        branchSwitchPending = true;
+        ClearRows();
+        ScheduleRefresh();
+    }
+
+    private Guid? CurrentBranch() => group.Branches is { IsSupported: true } branches ? branches.ViewedBranchId : null;
+
     /// <summary>Another conversation or branch is shown: stopped timestamps clear while live members rebuild cleanly.</summary>
     private void Clear()
     {
         if (disposed) return;
+        branchSwitchPending = true;
+        ClearRows();
+        ScheduleRefresh();
+    }
+
+    private void ClearRows()
+    {
         rowPool.Clear();
         AllRows.Clear();
         Rows.Clear();
-        Refresh();
+        if (workingCount != 0)
+        {
+            workingCount = 0;
+            OnPropertyChanged(nameof(WorkingCount));
+        }
+        if (overflowText is not null)
+        {
+            overflowText = null;
+            OnPropertyChanged(nameof(OverflowText));
+            OnPropertyChanged(nameof(OverflowTip));
+            OnPropertyChanged(nameof(HasOverflow));
+        }
+        if (accessibleText.Length > 0)
+        {
+            accessibleText = string.Empty;
+            OnPropertyChanged(nameof(AccessibleText));
+        }
+        OnPropertyChanged(nameof(HasRows));
+    }
+
+    private void ScheduleRefresh()
+    {
+        if (disposed || refreshQueued) return;
+        if (dispatcher.HasShutdownStarted)
+        {
+            branchSwitchPending = false;
+            return;
+        }
+
+        refreshQueued = true;
+        _ = dispatcher.BeginInvoke(DispatcherPriority.DataBind, () =>
+        {
+            refreshQueued = false;
+            branchSwitchPending = false;
+            if (!disposed) Refresh();
+        });
     }
 
     /// <summary>One thinking friend: the plan step in progress and the newest running operation of that friend's current session.</summary>
@@ -435,6 +521,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         group.Thinking.Cleared -= Clear;
         group.Work.Changed -= workChangedHandler;
         group.PropertyChanged -= OnGroupChanged;
+        group.ViewedBranchChanged -= OnViewedBranchChanged;
         group.ModelSwitchStateChanged -= RefreshModelSwitches;
         group.RouteModelPickersInvalidated -= Refresh;
         group.WorkspaceFailuresChanged -= Refresh;
@@ -490,6 +577,9 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     private string? stepBadge, stepShort, stepText, activityIcon, activityText, activityDetail;
     private string activeStatus = "thinking";
     private bool recordIsLastKnown;
+    private Guid? executionId;
+    private string? executionActionId;
+    private DateTimeOffset? executionObservedSince;
 
     public string Key { get; } = key;
     public MemberViewModel? Member => member;
@@ -510,20 +600,18 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         string.IsNullOrEmpty(pendingTip) ? status
         : string.IsNullOrEmpty(status) ? pendingTip
         : $"{status}\n{pendingTip}";
-    internal void SetModelSwitching(bool value)
-    {
-        if (SetProperty(ref switchingModel, value, nameof(IsSwitchingModel)))
-            OnPropertyChanged(nameof(ModelSwitchStatus));
-    }
-    internal void SetPendingModelSwitch(string? tip)
+    internal void SetModelSwitching(bool value) => SetModelSwitchState(value, pendingModelSwitchTip);
+
+    internal void SetPendingModelSwitch(string? tip) => SetModelSwitchState(switchingModel, tip);
+
+    /// <summary>Updates both model-switch flags as one visible state so an idle row never flickers out of the band.</summary>
+    internal void SetModelSwitchState(bool switching, string? tip)
     {
         var normalized = string.IsNullOrWhiteSpace(tip) ? null : tip;
-        if (SetProperty(ref pendingModelSwitchTip, normalized, nameof(PendingModelSwitchTip)))
-        {
-            OnPropertyChanged(nameof(HasPendingModelSwitch));
-            OnPropertyChanged(nameof(AvatarConnectionText));
-            OnPropertyChanged(nameof(AccessibleName));
-        }
+        if (switchingModel == switching && pendingModelSwitchTip == normalized) return;
+        switchingModel = switching;
+        pendingModelSwitchTip = normalized;
+        OnPropertyChanged(string.Empty);
     }
     internal void NotifyConnectionChanged() => OnPropertyChanged(nameof(AvatarConnectionText));
 
@@ -620,15 +708,23 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     /// <summary>The step segment opens this friend's task list in place.</summary>
     public string StepTip => StepBadge + (stepText is null ? string.Empty : "：" + stepText) + Loc.T("Chat.0079");
     public string ActivityIcon => activityIcon ?? "Activity";
-    /// <summary>The icon before the inline text: warning triangle when blocked on workspace, else running operation kind or task list.</summary>
-    public string InlineIcon => HasWorkspaceWarning ? "Warning" : activityIcon ?? (activityText is null && stepText is not null ? "Tasks" : "Activity");
+    /// <summary>The icon before the inline text: warning for attention states, else running operation kind or task list.</summary>
+    public string InlineIcon => HasWorkspaceWarning
+        ? "Warning"
+        : activityIcon ?? (Status is "waiting" or "retrying" or "blocked" or "unavailable" ? "Warning"
+            : activityText is null && stepText is not null ? "Tasks" : "Activity");
     public string? ActivityText => activityText;
     public bool HasActivity => activityText is not null;
     /// <summary>The full command (or title) for the expanded details; may span lines.</summary>
     public string? ActivityDetail => activityDetail;
     public bool HasDetail => stepText is not null || activityDetail is not null;
-    /// <summary>What fills the rest of the item's width: workspace warning, running operation, or step in progress.</summary>
-    public string? InlineText => HasWorkspaceWarning ? workspaceFailure!.ShortStatusText : activityText ?? stepText ?? (HasMember ? null : state);
+    /// <summary>
+    /// What fills the rest of the item's width: workspace warning, running operation, step in progress, or the
+    /// real status when a working/waiting row has no finer activity yet. A plain idle row stays name-only.
+    /// </summary>
+    public string? InlineText => HasWorkspaceWarning
+        ? workspaceFailure!.ShortStatusText
+        : activityText ?? stepText ?? (Status is "idle" ? null : state);
     public bool HasInline => InlineText is not null;
     /// <summary>A command (its kind icon is the terminal): monospace, without a "$ " prefix.</summary>
     public bool InlineIsCode => !HasWorkspaceWarning && activityText is not null && activityIcon == "Terminal";
@@ -772,9 +868,63 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         }
     }
 
-    /// <summary>Greys the row: "已停止", the final time kept, the end time where the running operation was.</summary>
-    internal void Stop(DateTimeOffset at)
+    /// <summary>
+    /// Remembers which execution this pill represents while it is shown as working. A Thinking entry
+    /// intentionally outlives ActiveTurn for three seconds; clearing the identity in that tail used to
+    /// let any historical outcome match the new execution.
+    /// </summary>
+    internal void CaptureExecution(MemberViewModel? member, ReceiverActiveTurn? controlTurn, DateTimeOffset observedAt, bool wasWorking)
     {
+        var receiver = member?.Receiver;
+        if ((receiver?.ActiveTurn ?? controlTurn) is { } active)
+        {
+            if (executionId != active.ExecutionId || !string.Equals(executionActionId, active.ActionId, StringComparison.Ordinal))
+            {
+                executionId = active.ExecutionId;
+                executionActionId = active.ActionId;
+                executionObservedSince = active.StartedAt;
+            }
+            else
+            {
+                executionObservedSince ??= active.StartedAt;
+            }
+            return;
+        }
+
+        if (receiver?.TurnStop is { } stop && executionId is null && executionActionId is null)
+        {
+            executionId = stop.ExecutionId;
+            executionActionId = stop.ActionId;
+            executionObservedSince = stop.RequestedAt;
+            return;
+        }
+
+        // No current identity (an old receiver, or the three-second Thinking tail after ActiveTurn
+        // cleared): keep the last real execution. For an identity-less run, pin the first observation
+        // so a receipt from before this round cannot be treated as its end.
+        if (executionId is null && executionActionId is null && (!wasWorking || executionObservedSince is null))
+            executionObservedSince = observedAt;
+    }
+
+    /// <summary>
+    /// A live receiver's own end receipt for this execution: a matching outcome, a completed stop, or an
+    /// explicit stopped report. Expiry, an unknown old-Hub projection and a branch switch are not ends.
+    /// </summary>
+    internal bool IsConfirmedEnd(MemberViewModel member)
+    {
+        var receiver = member.Receiver;
+        if (receiver.IsStopped)
+            return receiver.StoppedAt is not { } stoppedAt || executionObservedSince is not { } since || stoppedAt >= since;
+        if (!receiver.IsLive || !receiver.HasReport || member.IsUnavailable) return false;
+        if (receiver.LastOutcome is { } outcome && MatchesExecution(outcome.ActionId, null, outcome.At)) return true;
+        if (receiver.TurnStop is { CompletedAt: { } completed } stop && MatchesExecution(stop.ActionId, stop.ExecutionId, completed)) return true;
+        return false;
+    }
+
+    /// <summary>Greys the row: "已停止", the receiver's real end time where known, else the observation time.</summary>
+    internal void Stop(MemberViewModel member, DateTimeOffset observedAt)
+    {
+        var at = EndTimeOf(member) ?? observedAt;
         workspaceBlocked = false;
         idle = false;
         stopped = true;
@@ -786,6 +936,27 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
         activityIcon = "Check";
         activityText = Loc.T("Chat.0084") + at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         OnPropertyChanged(string.Empty);
+    }
+
+    private DateTimeOffset? EndTimeOf(MemberViewModel member)
+    {
+        var receiver = member.Receiver;
+        if (receiver.LastOutcome is { } outcome && MatchesExecution(outcome.ActionId, null, outcome.At)) return outcome.At;
+        if (receiver.TurnStop is { CompletedAt: { } completed } stop && MatchesExecution(stop.ActionId, stop.ExecutionId, completed)) return completed;
+        if (receiver.IsStopped && receiver.StoppedAt is { } stoppedAt &&
+            (executionObservedSince is not { } since || stoppedAt >= since)) return stoppedAt;
+        return null;
+    }
+
+    private bool MatchesExecution(string? actionId, Guid? execution, DateTimeOffset? at)
+    {
+        // A known action id must match. Old receivers can omit it; then the receipt time must still
+        // belong to the execution observed by this row, never to an earlier turn.
+        if (executionActionId is not null && actionId is not null &&
+            !string.Equals(actionId, executionActionId, StringComparison.Ordinal)) return false;
+        if (executionId is not null && execution is not null && execution != executionId) return false;
+        if (executionObservedSince is { } since && at is { } time && time < since) return false;
+        return executionActionId is not null || executionObservedSince is not null;
     }
 
     internal void Set(MemberViewModel? member, string name, string state, bool retrying, string? stepBadge, string? stepShort, string? stepText,

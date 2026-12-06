@@ -8,14 +8,19 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Data.Updates;
@@ -950,8 +955,16 @@ internal static class ClientUpdateChecks
             var payload = Encoding.UTF8.GetBytes("wpf-check-portable-binary");
             var payloadSha = Convert.ToHexStringLower(SHA256.HashData(payload));
             var uiTenantId = Guid.NewGuid();
+            const string releaseNotes = """
+                ## 更新内容
+
+                - 新增 **应用内更新** 与 `SHA-256` 校验
+                - 修复 [发布说明](https://github.com/exia1771/CodeParty/releases) 入口
+
+                > 安装前会再次校验更新包，危险链接 [不应成为链接](javascript:alert(1))。
+                """;
             var installer = CreateManifest("1.0.1", "HarnessHub-Setup-1.0.1.exe",
-                "/updates/packages/HarnessHub-Setup-1.0.1.exe", payloadSha, payload.Length, minSupported: "1.0.0");
+                "/updates/packages/HarnessHub-Setup-1.0.1.exe", payloadSha, payload.Length, minSupported: "1.0.0", releaseNotes: releaseNotes);
             var portable = installer with
             {
                 Package = installer.Package! with
@@ -1071,7 +1084,51 @@ internal static class ClientUpdateChecks
                     var railBadge = Descendants<System.Windows.Shapes.Ellipse>((DependencyObject)rail.FindName("SettingsAction"))
                         .FirstOrDefault(e => e.IsVisible);
                     Assert(railBadge is not null, "GroupRail SettingsAction update badge dot not visible");
+
+                    var notes = allSettings.FindName("ReleaseNotesText") as SelectableMessage;
+                    Assert(notes is not null && notes.IsVisible, "update card does not expose its selectable release notes");
+                    for (var attempt = 0; attempt < 5 && RichText.GetIsPreparing(notes!); attempt++) Drain();
+                    Assert(!RichText.GetIsPreparing(notes!), "release notes stayed in their native render placeholder");
+                    Assert(RichText.GetText(notes!) == releaseNotes,
+                        "rendering the release notes changed the authoritative manifest text");
+                    var notesText = new TextRange(notes!.Document.ContentStart, notes.Document.ContentEnd).Text;
+                    Assert(notesText.Contains("更新内容", StringComparison.Ordinal)
+                        && notesText.Contains("应用内更新", StringComparison.Ordinal)
+                        && notesText.Contains("SHA-256", StringComparison.Ordinal),
+                        "Markdown heading, list, bold and code did not render in the update card");
+                    Assert(!notesText.Contains("##", StringComparison.Ordinal)
+                        && !notesText.Contains("**", StringComparison.Ordinal)
+                        && !notesText.Contains("`SHA-256`", StringComparison.Ordinal),
+                        "the update card still displayed raw Markdown");
+                    var noteParagraphs = Paragraphs(notes.Document.Blocks).ToArray();
+                    var noteInlines = noteParagraphs.SelectMany(paragraph => Inlines(paragraph.Inlines)).ToArray();
+                    Assert(noteInlines.OfType<Hyperlink>().Any(link =>
+                        AutomationProperties.GetName(link).Contains("https://github.com/exia1771/CodeParty/releases", StringComparison.Ordinal)),
+                        "the safe Markdown release link was not rendered");
+                    Assert(!noteInlines.OfType<Hyperlink>().Any(link =>
+                        AutomationProperties.GetName(link).Contains("javascript", StringComparison.OrdinalIgnoreCase)),
+                        "an unsafe Markdown link became clickable");
+                    Assert(notes.Document.Blocks.OfType<List>().Any(list => list.ListItems.Count >= 2),
+                        "the Markdown list did not render as a native list");
+                    Assert(noteInlines.OfType<Run>().Any(run => run.FontWeight.ToOpenTypeWeight() >= 600),
+                        "the Markdown bold span lost its emphasis");
+                    Assert(notes.ActualWidth > 0 && notes.ActualWidth < allSettings.ActualWidth,
+                        "release notes escaped the settings card width");
+                    notes.SelectAll();
+                    Assert(ApplicationCommands.Copy.CanExecute(null, notes), "release notes cannot be selected and copied");
+                    notes.Selection.Select(notes.Document.ContentStart, notes.Document.ContentStart);
                     Save(allSettings, screenshots, "client-update-available-light.png");
+
+                    // The same document at a narrow settings width must wrap rather than clip.
+                    allSettings.Width = 640;
+                    allSettings.UpdateLayout();
+                    Drain();
+                    Save(allSettings, screenshots, "client-update-notes-narrow.png");
+                    Assert(notes.Document.Blocks.Count >= 3 && notes.ActualWidth > 0 && notes.ActualWidth <= allSettings.ActualWidth,
+                        $"release notes were clipped at a narrow settings width (notes={notes.ActualWidth:0.#}, window={allSettings.ActualWidth:0.#}, blocks={notes.Document.Blocks.Count})");
+                    allSettings.Width = 920;
+                    allSettings.UpdateLayout();
+                    Drain();
 
                     // Trigger download on WPF dispatcher -> verified ReadyToInstall -> UI shows Install button & Dark theme screenshot.
                     WaitTask(model.Update.DownloadAsync());
@@ -1180,14 +1237,15 @@ internal static class ClientUpdateChecks
         string downloadPath,
         string sha256,
         long sizeBytes,
-        string? minSupported = null) => new()
+        string? minSupported = null,
+        string? releaseNotes = null) => new()
         {
             SchemaVersion = 1,
             Product = ContractInfo.ProductName,
             Channel = "stable",
             Version = version,
             ReleasedAt = DateTimeOffset.Parse("2026-11-21T16:00:00Z"),
-            ReleaseNotes = "1. 新增应用内更新检查与安装恢复\n2. 桌面版统一采用 1.0.x 序列",
+            ReleaseNotes = releaseNotes ?? "1. 新增应用内更新检查与安装恢复\n2. 桌面版统一采用 1.0.x 序列",
             MinimumSupportedVersion = minSupported,
             Package = new UpdatePackage
             {
@@ -1295,6 +1353,39 @@ internal static class ClientUpdateChecks
             var child = VisualTreeHelper.GetChild(root, i);
             if (child is T match) yield return match;
             foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
+    private static IEnumerable<Paragraph> Paragraphs(BlockCollection blocks)
+    {
+        foreach (var block in blocks)
+        {
+            switch (block)
+            {
+                case Paragraph paragraph:
+                    yield return paragraph;
+                    break;
+                case List list:
+                    foreach (var item in list.ListItems)
+                        foreach (var nested in Paragraphs(item.Blocks))
+                            yield return nested;
+                    break;
+                case Section section:
+                    foreach (var nested in Paragraphs(section.Blocks))
+                        yield return nested;
+                    break;
+            }
+        }
+    }
+
+    private static IEnumerable<Inline> Inlines(InlineCollection inlines)
+    {
+        foreach (var inline in inlines)
+        {
+            yield return inline;
+            if (inline is Span span)
+                foreach (var nested in Inlines(span.Inlines))
+                    yield return nested;
         }
     }
 
