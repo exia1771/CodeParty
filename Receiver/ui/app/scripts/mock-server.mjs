@@ -19,6 +19,8 @@ const args = parsedLang.args;
 const portIndex = args.indexOf('--port');
 const port = (portIndex >= 0 ? Number(args[portIndex + 1]) : 0) || 5629;
 const empty = args.includes('--empty');
+const ready = args.includes('--ready');
+const downloadPhase = args.includes('--download-retrying') ? 'retrying' : args.includes('--download-recovered') ? 'recovered' : 'failed';
 const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
 const V = c => c.repeat(64);
 const pick = (lang, zh, en) => (lang === 'zh-CN' ? zh : en);
@@ -49,6 +51,40 @@ function buildState(lang) {
   return {
     hub: { url: 'http://127.0.0.1:5617', reachable: true, discovery: true, version: '2026-11-05' },
     credentialSaved: !empty, systemd: true,
+    updates: {
+      allow_execute: true, state_dir: '/home/demo/.local/state/harnesshub/updates',
+      programs: [
+        { integration: 'codex-app-server', harness: 'codex', display_name: 'Codex',
+          downloads: [{ id: 'program', label: pick(lang, 'npm 官方包', 'Official npm package'), kind: 'npm-package' }],
+          managed_installs: [
+            { path: '/mnt/c/Users/demo/AppData/Local/Programs/Codex/1.0.0/codex.exe', version: '1.0.0', candidate_version: null },
+            { path: '/mnt/c/Users/demo/AppData/Local/Programs/Codex/1.0.1/codex.exe', version: '1.0.1', candidate_version: null },
+          ] },
+        { integration: 'dsh-acp', harness: 'dsh', display_name: 'DSH',
+          downloads: [{ id: 'program', label: pick(lang, 'npm 官方包', 'Official npm package'), kind: 'npm-package' }] },
+      ],
+      jobs: { active: [], recent: [] },
+    },
+    program_downloads: [
+      { request_id: '11111111-1111-4111-8111-111111111111', integration: 'codex-app-server', source_id: 'program',
+        state: 'failed', updated_at: ago(12), version: '0.9.0',
+        error: { code: 'CHECKSUM_MISMATCH', message: pick(lang, '下载包校验失败，请重试。', 'Downloaded archive checksum does not match; download again.') } },
+      { request_id: '22222222-2222-4222-8222-222222222222', integration: 'dsh-acp', source_id: 'program',
+        state: 'downloading', kind: 'npm-package', updated_at: ago(1), version: '1.4.0',
+        progress: { phase: 'download', bytes_received: 7340032, bytes_per_second: 1048576, total_bytes: 20971520,
+          metric: 'bytes', observed_at: ago(0) } },
+      ...(downloadPhase === 'retrying' ? [{
+        request_id: '33333333-3333-4333-8333-333333333333', integration: 'codex-app-server', source_id: 'program',
+        state: 'downloading', kind: 'npm-package', updated_at: ago(0), version: '1.0.2',
+        progress: { phase: 'download', bytes_received: 3145728, bytes_per_second: 1048576, total_bytes: 20971520,
+          metric: 'bytes', observed_at: ago(0) },
+      }] : []),
+      ...(downloadPhase === 'recovered' ? [{
+        request_id: '44444444-4444-4444-8444-444444444444', integration: 'codex-app-server', source_id: 'program',
+        state: 'succeeded', kind: 'installed', updated_at: ago(0), version: '1.0.2',
+        file_path: '/home/demo/.local/share/harnesshub/programs/codex-1.0.2.tgz',
+      }] : []),
+    ],
     terminalProxy: { url: 'http://127.0.0.1:7890', fill: 'http://127.0.0.1:7890' },
     integrations: [
       {
@@ -96,6 +132,7 @@ function buildState(lang) {
             settings: settings('dsh', { models: [{ model_id: '["deepseek","deepseek-v4"]', reasoning_efforts: ['', 'high'] }], prices: [] }),
             extensions: { version: V('e'), exclusive: false, definitions: [] },
             status: { tone: 'warn', text: pick(lang, 'Harness 连不上自己的服务（模型接口），正在重试：检查“凭据与代理”里的代理端口是否正确', 'Harness cannot reach its model service, retrying: check the proxy port in Credentials & Proxy') }, lastEventAt: ago(1),
+            restartRequired: true, restartReason: 'proxy',
           }),
           target(lang, {
             target: 'dsh-acp@work', service: 'harnesshub-dsh-connector-work', instance: 'work', secrets: { DEEPSEEK_API_KEY: false },
@@ -187,5 +224,21 @@ const actions = {
   stopLogins: () => {},
 };
 
-const { server } = createServer({ port, token: 'mock-token', lang: parsedLang.lang, actions, state: async () => buildState(currentLang()) });
+function allReady() {
+  const lang = currentLang();
+  const state = buildState(lang);
+  for (const integration of state.integrations) for (const target of integration.targets) {
+    target.active = 'active';
+    target.status = { tone: 'ok', text: pick(lang, '工作中', 'Working') };
+    if (target.login) target.login = { ...target.login, state: 'signed_in', summary: target.login.summary || pick(lang, '官方账号', 'Official account') };
+    target.secrets = Object.fromEntries(Object.keys(target.secrets).map(name => [name, true]));
+    target.needsMigration = false;
+    target.proxyReady = true;
+    target.externalManaged = false;
+    target.legacyService = null;
+  }
+  return state;
+}
+
+const { server } = createServer({ port, token: 'mock-token', lang: parsedLang.lang, actions, state: async () => ready ? allReady() : buildState(currentLang()) });
 server.listen(port, '127.0.0.1', () => runWithLang(parsedLang.lang, () => process.stdout.write(msg(`演示数据管理页：http://127.0.0.1:${port}/\n`, `Mock Receiver console: http://127.0.0.1:${port}/\n`))));

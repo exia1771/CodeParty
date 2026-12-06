@@ -36,17 +36,19 @@ export const selected = signal<string | null>(initial.target);
 export const tab = signal<Tab>(initial.tab);
 /** A page outside the per-instance tabs, currently only the global program-update page. */
 export const globalPage = signal<'updates' | null>(null);
+export const accessFocus = signal<string | null>(null);
 const writeHash = () => {
   const next = selected.value ? `#/${selected.value}/${tab.value}` : '#/';
   if (location.hash !== next) history.replaceState(null, '', next);
 };
 window.addEventListener('hashchange', () => {
   const next = readHash();
-  batch(() => { globalPage.value = null; selected.value = next.target; tab.value = next.tab; });
+  batch(() => { globalPage.value = null; accessFocus.value = null; selected.value = next.target; tab.value = next.tab; });
 });
 export function select(target: string | null, nextTab?: Tab) {
   batch(() => {
     globalPage.value = null;
+    accessFocus.value = null;
     selected.value = target;
     if (nextTab) tab.value = nextTab;
   });
@@ -54,7 +56,15 @@ export function select(target: string | null, nextTab?: Tab) {
 }
 export function selectTab(next: Tab) {
   globalPage.value = null;
+  accessFocus.value = null;
   tab.value = next;
+  writeHash();
+}
+/** Jump to Credentials & Proxy and focus the control that repairs a blocker. */
+export function openAccess(focus?: string) {
+  globalPage.value = null;
+  accessFocus.value = focus ?? null;
+  tab.value = 'access';
   writeHash();
 }
 export function openUpdates() {

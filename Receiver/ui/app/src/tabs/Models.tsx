@@ -6,6 +6,7 @@ import {
   PRICE_FIELDS, priceFieldLabel, settingsKind, settingsProblems, settingsToJson, speedLabel, unpricedModels, type ModelRow, type PriceRow, type SettingsForm,
 } from '../lib/settings.ts';
 import { Icon } from '../components/icons.tsx';
+import { RestartNotice } from '../components/AppliedState.tsx';
 import { Button, Field, IconButton, JsonEditor, Notice, SaveBar, Section, Segmented } from '../components/ui.tsx';
 import { resolvedLang, t } from '../i18n.ts';
 import { notify, run } from '../store.ts';
@@ -215,6 +216,7 @@ export function Models({ integration, target }: { integration: Integration; targ
   const canImport = integration.native?.includes('models') ?? false;
   const harness = dsh ? 'DSH' : integration.name === 'codex-app-server' ? 'Codex' : integration.name === 'claude-code' ? 'Claude Code' : integration.name === 'antigravity' ? 'Antigravity' : integration.name === 'minimax-code' ? 'MiniMax Code' : integration.name;
   const [importing, setImporting] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const readCatalog = useMemo(() => modelCatalogReader(target.target, dsh),
     [target.target, dsh, target.executable, target.mainPid, target.nativeFollow?.version]);
 
@@ -228,22 +230,25 @@ export function Models({ integration, target }: { integration: Integration; targ
   const update = (next: SettingsForm) => { draftSignal.value = editDraft(draftSignal.value, next); markDirty(); };
   const save = async () => {
     if (!canSave(draftSignal.value) || problems.length) return;
+    setSaveError(null);
     draftSignal.value = beginSave(draftSignal.value);
     const result = await run(t(`${target.target} 保存模型设置`, `Save model settings for ${target.target}`), '/api/settings',
       { target: target.target, settings: formToSettings(draftSignal.value.form), expectedVersion: draftSignal.value.baseline });
     draftSignal.value = endSave(settingsKind, draftSignal.value, Boolean(result?.ok));
+    if (!result?.ok) setSaveError(result?.output || t('保存模型设置失败。', 'Saving model settings failed.'));
     markDirty();
   };
-  const reload = () => { draftSignal.value = reloadDraft(settingsKind, draftSignal.value); markDirty(); };
+  const reload = () => { setSaveError(null); draftSignal.value = reloadDraft(settingsKind, draftSignal.value); markDirty(); };
 
   if (target.settings?.invalid) {
-    return <div class="tab-body"><Notice tone="error" title={t('已保存的模型设置无法读取', 'Saved model settings cannot be read')}>{t(
+    return <div class="tab-body"><RestartNotice target={target} /><Notice tone="error" title={t('已保存的模型设置无法读取', 'Saved model settings cannot be read')}>{t(
       <>配置文件里的 models / prices 不合规。用 <code>codeparty-receiver {target.target} settings show</code> 查看并修正后刷新。</>,
       <>models / prices in config.json are invalid. Inspect with <code>codeparty-receiver {target.target} settings show</code>, fix, and refresh.</>,
     )}</Notice></div>;
   }
   return (
     <div class="tab-body has-savebar">
+      <RestartNotice target={target} />
       <div class="tab-toolbar">
         <p class="muted">{t('导入后请保存设置，接收端会自动把模型目录同步到 Hub。', 'Save after importing; the receiver syncs the model catalog to Hub automatically.')}</p>
         <Segmented label={t('编辑方式', 'Editor view')} value={mode} onChange={next => {
@@ -338,7 +343,7 @@ export function Models({ integration, target }: { integration: Integration; targ
         </label>
         <p class="field-hint">{t('勾选后才会保存本次导入的默认速度。加速档可能增加额度消耗或费用。', 'Only saved when checked. Accelerated tiers may increase quota usage or cost.')}</p>
       </Section>}
-      <SaveBar dirty={draft.dirty} conflict={draft.conflict} saving={draft.saving} problems={problems}
+      <SaveBar dirty={draft.dirty} conflict={draft.conflict} saving={draft.saving} problems={problems} error={saveError}
         onSave={save} onDiscard={reload} onReload={reload} note={t('默认设置和价格在接收端重启后生效', 'Defaults and prices take effect after receiver restart')} saveLabel={t('保存设置', 'Save Settings')} />
     </div>
   );

@@ -6,6 +6,7 @@ import {
   type ExtensionRow, type ExtensionsForm,
 } from '../lib/extensions.ts';
 import { Icon } from '../components/icons.tsx';
+import { RestartNotice } from '../components/AppliedState.tsx';
 import { Button, Field, JsonEditor, ListEditor, Notice, PairsEditor, SaveBar, Section, Segmented } from '../components/ui.tsx';
 import { resolvedLang, t } from '../i18n.ts';
 import { api } from '../api.ts';
@@ -16,17 +17,20 @@ function SharedBindings({ target }: { target: Target }) {
   const shared = target.sharedMcp;
   const draftSignal = draftFor(target, 'bindings', bindingsKind, item => item.sharedMcp ?? null);
   const draft = draftSignal.value;
+  const [saveError, setSaveError] = useState<string | null>(null);
   if (!shared) return null;
   const save = async () => {
     if (!canSave(draftSignal.value)) return;
+    setSaveError(null);
     const latest = draftSignal.value.latest!;
     draftSignal.value = beginSave(draftSignal.value);
     const result = await run(t(`${target.target} 保存共享 MCP 本机绑定`, `Save shared MCP bindings for ${target.target}`), '/api/shared-bindings',
       { target: target.target, bindings: bindingsToSave(latest, draftSignal.value.form), expectedVersion: latest.version });
     draftSignal.value = endSave(bindingsKind, draftSignal.value, Boolean(result?.ok));
+    if (!result?.ok) setSaveError(result?.output || t('保存共享 MCP 绑定失败。', 'Saving shared MCP bindings failed.'));
     markDirty();
   };
-  const reload = () => { draftSignal.value = reloadDraft(bindingsKind, draftSignal.value); markDirty(); };
+  const reload = () => { setSaveError(null); draftSignal.value = reloadDraft(bindingsKind, draftSignal.value); markDirty(); };
   const stdio = shared.entries.filter(entry => entry.mcp.transport === 'stdio');
   return (
     <Section title={t('来自 Hub 的共享 MCP', 'Shared MCP from Hub')} icon="link"
@@ -37,6 +41,7 @@ function SharedBindings({ target }: { target: Target }) {
           : <><Button size="sm" variant="ghost" onClick={reload}>{t('放弃', 'Discard')}</Button><Button size="sm" variant="primary" busy={draft.saving} onClick={save}>{t('保存绑定', 'Save Bindings')}</Button></>
       ) : null}>
       {draft.conflict && <Notice tone="warn">{t('共享目录或本机绑定已在别处更新，草稿保留；重新载入后再改。', 'Shared catalog or local bindings updated elsewhere; reload before editing.')}</Notice>}
+      {saveError && <Notice tone="error" title={t('保存失败，修改还在', 'Save failed; changes are retained')}>{saveError}</Notice>}
       {shared.entries.length === 0 ? (
         <p class="muted">{t('暂无已同步的共享 MCP；在 Hub 设置中添加后会出现在这里。', 'No synced shared MCPs yet; entries added in Hub settings appear here.')}</p>
       ) : (
@@ -221,6 +226,7 @@ function LocalCatalog({ target }: { target: Target }) {
   const active = form.rows[Math.min(activeIndex, form.rows.length - 1)]?.key ?? null;
   const [jsonText, setJsonText] = useState('');
   const [jsonError, setJsonError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const lastFromJson = useRef<ExtensionsForm | null>(null);
   const problems = useMemo(() => extensionProblems(form, lang), [form, lang]);
   const flat = useMemo(() => [...problems.entries()].flatMap(([key, list]) => {
@@ -237,13 +243,15 @@ function LocalCatalog({ target }: { target: Target }) {
   const update = (next: ExtensionsForm) => { draftSignal.value = editDraft(draftSignal.value, next); markDirty(); };
   const save = async () => {
     if (!canSave(draftSignal.value) || flat.length) return;
+    setSaveError(null);
     draftSignal.value = beginSave(draftSignal.value);
     const result = await run(t(`${target.target} 保存扩展目录`, `Save extensions for ${target.target}`), '/api/extensions',
       { target: target.target, definitions: formToDefinitions(draftSignal.value.form), expectedVersion: draftSignal.value.baseline });
     draftSignal.value = endSave(extensionsKind, draftSignal.value, Boolean(result?.ok));
+    if (!result?.ok) setSaveError(result?.output || t('保存扩展目录失败。', 'Saving the extensions catalog failed.'));
     markDirty();
   };
-  const reload = () => { draftSignal.value = reloadDraft(extensionsKind, draftSignal.value); markDirty(); };
+  const reload = () => { setSaveError(null); draftSignal.value = reloadDraft(extensionsKind, draftSignal.value); markDirty(); };
   const add = (kind: 'skill' | 'mcp') => {
     const row = newExtensionRow(kind);
     update({ rows: [...form.rows, row] });
@@ -301,7 +309,7 @@ function LocalCatalog({ target }: { target: Target }) {
         <p class="field-hint">{t('扩展引用的凭据变量：', 'Credential env vars referenced by extensions: ')}{target.extensionSecrets!.map(name => <code>{name}</code>)}
           <button type="button" class="linkish" onClick={() => selectTab('access')}>{t('去保存值', 'Set values')}</button></p>
       )}
-      <SaveBar dirty={draft.dirty} conflict={draft.conflict} saving={draft.saving} problems={flat}
+      <SaveBar dirty={draft.dirty} conflict={draft.conflict} saving={draft.saving} problems={flat} error={saveError}
         onSave={save} onDiscard={reload} onReload={reload} note={t('保存后重启接收端刷新目录', 'Restart the receiver after saving to refresh the catalog')} saveLabel={t('保存目录', 'Save Catalog')} />
     </Section>
   );
@@ -310,6 +318,7 @@ function LocalCatalog({ target }: { target: Target }) {
 export function Extensions({ target }: { target: Target }) {
   return (
     <div class={`tab-body${target.extensions ? ' has-savebar' : ''}`}>
+      <RestartNotice target={target} />
       <SharedBindings target={target} />
       {target.extensions ? <LocalCatalog target={target} /> : null}
     </div>

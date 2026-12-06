@@ -1,92 +1,30 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
-import { isExternalManaged, isRunning, start, switchToDiscovery, uninstall } from '../actions.tsx';
+import { start, switchToDiscovery, uninstall } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
 import { Button, copyText, Field, Notice, Section } from '../components/ui.tsx';
 import { t } from '../i18n.ts';
-import { dialog, notify, run, selectTab, state } from '../store.ts';
+import { dialog, notify, openAccess, run, selectTab, state } from '../store.ts';
 import type { Integration, Target } from '../types.ts';
-import { secretLabel } from './Access.tsx';
+import { readinessOf, secretLabel, type ReadinessItem } from '../lib/readiness.ts';
 import { BrowseRootsSettings } from './BrowseRootsSettings.tsx';
 import { ConnectionSettings } from './ConnectionSettings.tsx';
-import { supportsNativeConfigDirectory } from './NativeFollow.tsx';
 
-type CheckState = 'ok' | 'todo' | 'bad' | 'na';
-interface Check { state: CheckState; title: string; detail?: ComponentChildren; action?: ComponentChildren }
+const CHECK_ICON: Record<'block' | 'attention' | 'ready', string> = { ready: 'check', attention: 'info', block: 'alert' };
 
-const modeText = (mode: Target['mode']) => mode === 'token'
-  ? t('手动模式：用接入 Token 连接 Hub', 'Manual mode: connecting to Hub via access token')
-  : mode === 'discovery'
-    ? t('发现好友：用接收端凭证向 Hub 报到', 'Friend Discovery: announcing to Hub with receiver credential')
-    : t('还没有凭证', 'No credential yet');
-
-function checks(integration: Integration, target: Target): Check[] {
-  const credentialSaved = state.value?.credentialSaved ?? false;
-  const list: Check[] = [];
-  list.push({
-    state: target.mode === 'none' ? 'bad' : 'ok',
-    title: modeText(target.mode),
-    detail: target.mode === 'none' ? t('保存接收端凭证（发现好友），或填一位已有好友的接入 Token。', 'Save a receiver credential (Friend Discovery), or enter an access token for an existing friend.') : undefined,
-    action: target.mode === 'none'
-      ? <Button size="sm" variant="primary" icon="key" onClick={() => { dialog.value = 'credential'; }}>{t('保存接收端凭证', 'Save Receiver Credential')}</Button>
-      : target.mode === 'token' && credentialSaved
-        ? <Button size="sm" onClick={() => switchToDiscovery(target)}>{t('改用发现好友', 'Switch to Discovery')}</Button>
-        : null,
-  });
-  const follow = target.nativeFollow?.follow ?? null;
-  const useDirectory = supportsNativeConfigDirectory(integration);
-  if (follow) {
-    list.push({
-      state: 'ok',
-      title: t(`跟随本机配置 ${follow.home}${follow.profile ? ` / ${follow.profile}` : ''}`, `Following local setup ${follow.home}${follow.profile ? ` / ${follow.profile}` : ''}`),
-      detail: useDirectory ? t('启动 Harness 时使用此配置目录。', 'Uses this configuration directory when launching Harness.') : t('启动时读取那里的 provider 和已保存的 Key。', 'Loads providers and saved keys from there on startup.'),
-      action: <Button size="sm" variant="ghost" onClick={() => selectTab('access')}>{t('调整', 'Configure')}</Button>,
-    });
-  }
-  for (const [name, saved] of Object.entries(target.secrets)) {
-    // While following, the followed setup may hold the integration's own key; extension keys stay local.
-    const fromFollow = !saved && follow && integration.secrets.includes(name);
-    list.push({
-      state: saved ? 'ok' : fromFollow ? 'todo' : 'bad',
-      title: `${secretLabel(name)} ${saved ? t('已保存', 'saved') : fromFollow ? t('未在接收端保存', 'not saved locally') : t('未保存', 'not saved')}`,
-      detail: saved ? undefined : fromFollow ? t('跟随的本机配置里保存了它就能用；没有的话服务会停在“需要 Key”。', 'Works if saved in the followed local setup; otherwise the service pauses until set.')
-        : (target.extensionSecrets ?? []).includes(name) ? t('扩展引用了这个变量名，但本机还没有值。', 'Referenced by an extension, but not yet set locally.') : t('接收端需要它才能调用模型。', 'Required by the receiver to call models.'),
-      action: <Button size="sm" variant={saved ? 'ghost' : 'primary'} onClick={() => selectTab('access')}>{saved ? t('更换', 'Replace') : t('去填写', 'Enter Value')}</Button>,
-    });
-  }
-  if (target.login && !(useDirectory && follow)) {
-    const signedIn = target.login.state === 'signed_in';
-    list.push({
-      state: signedIn ? 'ok' : target.login.state === 'unknown' ? 'todo' : 'bad',
-      title: signedIn
-        ? t(`Harness 已登录${target.login.summary ? `：${target.login.summary}` : ''}`, `Harness signed in${target.login.summary ? `: ${target.login.summary}` : ''}`)
-        : target.login.state === 'unknown' ? t('登录状态未知', 'Sign-in status unknown') : t('Harness 还没登录', 'Harness not signed in'),
-      detail: signedIn ? undefined : t(`用 ${integration.name} 自己的官方账号登录；凭据只保存在这个实例的目录里。`, `Sign in with your official ${integration.name} account; credentials stay inside this instance directory.`),
-      action: signedIn ? null : <Button size="sm" variant="primary" icon="user" onClick={() => selectTab('access')}>{t('去登录', 'Sign In')}</Button>,
-    });
-  }
-  if (target.proxy || !target.proxyReady) {
-    list.push({
-      state: target.proxyReady ? 'ok' : 'todo',
-      title: target.proxy ? t(`代理 ${target.proxy.url}`, `Proxy ${target.proxy.url}`) : t('服务定义是旧版，不读代理设置', 'Legacy service definition ignores proxy settings'),
-      detail: target.proxyReady ? undefined : t('保存一次代理会顺带更新服务定义。', 'Saving any proxy updates the service definition.'),
-      action: <Button size="sm" variant="ghost" onClick={() => selectTab('access')}>{t('调整', 'Configure')}</Button>,
-    });
-  }
-  const running = isRunning(target);
-  const externalManaged = isExternalManaged(target);
-  list.push({
-    state: running ? 'ok' : target.status.tone === 'error' ? 'bad' : 'todo',
-    title: externalManaged
-      ? t('由外部进程管理器运行（只读）', 'Running externally (read-only)')
-      : running ? t('服务正在运行', 'Service running') : t('服务没有运行', 'Service stopped'),
-    detail: (externalManaged ? target.managementHint : null) ?? target.status.detail ?? undefined,
-    action: running || externalManaged ? null : <Button size="sm" variant="primary" icon="play" onClick={() => start(target)}>{t('启动', 'Start')}</Button>,
-  });
-  return list;
+function RepairButton({ item, target, primary = false }: { item: ReadinessItem; target: Target; primary?: boolean }) {
+  const action = item.action;
+  if (!action) return null;
+  const icon = action.kind === 'start' ? 'play' : action.kind === 'credential' ? 'key' : action.kind === 'login' ? 'user' : action.kind === 'discovery' ? 'compass' : 'chevron';
+  const run = () => {
+    if (action.kind === 'credential') dialog.value = 'credential';
+    else if (action.kind === 'discovery') void switchToDiscovery(target);
+    else if (action.kind === 'start') void start(target);
+    else if (action.kind === 'models') selectTab('models');
+    else openAccess(action.focus);
+  };
+  return <Button size="sm" variant={primary ? 'primary' : 'soft'} icon={icon} onClick={run}>{action.label}</Button>;
 }
-
-const CHECK_ICON: Record<CheckState, string> = { ok: 'check', todo: 'info', bad: 'alert', na: 'dots' };
 
 function Migrate({ integration, target }: { integration: Integration; target: Target }) {
   const [values, setValues] = useState<Record<string, string>>({});
@@ -125,30 +63,73 @@ function Fact({ label, value, mono, copy }: { label: string; value: ComponentChi
 }
 
 export function Overview({ integration, target }: { integration: Integration; target: Target }) {
-  const list = checks(integration, target);
-  const open = list.filter(item => item.state !== 'ok').length;
+  const readiness = readinessOf(integration, target, state.value?.credentialSaved ?? false, t);
+  const rank = { block: 0, attention: 1, ready: 2 } as const;
+  const issues = [...readiness.open].sort((a, b) => rank[a.severity] - rank[b.severity]);
+  const primary = issues.find(item => item.action) ?? issues[0];
+  const readyItems = readiness.items.filter(item => item.severity === 'ready');
   const settings = target.settings;
   const experimental = target.experimental || integration.experimental;
   const hubUrl = target.hubUrl ?? state.value?.hub.url ?? null;
+  const headline = readiness.state === 'ready'
+    ? t('全部就绪', 'All ready')
+    : readiness.blocking
+      ? t(`${readiness.blocking} 项阻塞`, `${readiness.blocking} blocker(s)`)
+      : t(`${readiness.attention} 项待确认`, `${readiness.attention} item(s) to confirm`);
+  const summary = readiness.state === 'ready'
+    ? t(`${readiness.total} 项检查通过，服务状态正常。`, `${readiness.total} checks passed; the service is healthy.`)
+    : readiness.state === 'blocked'
+      ? [
+        readiness.attention ? t(`${readiness.attention} 项待确认`, `${readiness.attention} to confirm`) : '',
+        t(`${readiness.ready} 项已就绪`, `${readiness.ready} already ready`),
+      ].filter(Boolean).join(' · ')
+      : t(`${readiness.ready} 项已就绪`, `${readiness.ready} already ready`);
   return (
     <div class="tab-body">
       {target.needsMigration && <Migrate integration={integration} target={target} />}
       {experimental && <Notice tone="warn" title={t('实验性接入', 'Experimental Integration')}>{experimental}</Notice>}
 
       <div class="overview-grid">
-        <Section title={open ? t(`就绪检查：还有 ${open} 项`, `Readiness: ${open} item(s) left`) : t('就绪检查：全部就绪', 'Readiness: All Ready')} icon="shield">
-          <ul class="checklist">
-            {list.map(item => (
-              <li class={`check check-${item.state}`}>
-                <span class="check-icon"><Icon name={CHECK_ICON[item.state]} size={15} /></span>
-                <div class="check-text">
-                  <strong>{item.title}</strong>
-                  {item.detail && <span>{item.detail}</span>}
-                </div>
-                {item.action}
-              </li>
-            ))}
-          </ul>
+        <Section title={t('就绪检查', 'Readiness')} icon="shield">
+          <div class={`readiness-summary is-${readiness.state}`} role="status" aria-live="polite">
+            <span class="readiness-mark"><Icon name={readiness.state === 'ready' ? 'check' : readiness.state === 'blocked' ? 'alert' : 'info'} size={18} /></span>
+            <div class="readiness-copy"><strong>{headline}</strong><span>{summary}</span></div>
+            {primary?.action && <RepairButton item={primary} target={target} primary />}
+          </div>
+          {issues.length > 0 && (
+            <ul class="checklist readiness-open">
+              {issues.map(item => (
+                <li class={`check check-${item.severity}`}>
+                  <span class="check-icon"><Icon name={CHECK_ICON[item.severity]} size={15} /></span>
+                  <div class="check-text">
+                    <strong>{item.title}</strong>
+                    {item.detail && <span>{item.detail}</span>}
+                  </div>
+                  {item !== primary && <RepairButton item={item} target={target} />}
+                </li>
+              ))}
+            </ul>
+          )}
+          {readyItems.length > 0 && (
+            <details class="readiness-details">
+              <summary>
+                <Icon name="chevron" size={14} />
+                {readiness.state === 'ready' ? t(`查看全部 ${readiness.total} 项检查`, `View all ${readiness.total} checks`) : t(`查看 ${readyItems.length} 项已就绪检查`, `View ${readyItems.length} ready check(s)`)}
+              </summary>
+              <ul class="checklist">
+                {readyItems.map(item => (
+                  <li class={`check check-${item.severity}`}>
+                    <span class="check-icon"><Icon name={CHECK_ICON[item.severity]} size={15} /></span>
+                    <div class="check-text">
+                      <strong>{item.title}</strong>
+                      {item.detail && <span>{item.detail}</span>}
+                    </div>
+                    <RepairButton item={item} target={target} />
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </Section>
 
         <Section title={t('配置', 'Configuration')} icon="server"

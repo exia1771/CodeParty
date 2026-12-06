@@ -55,6 +55,17 @@ export function mergeDownloads(persisted: ProgramDownloadReceipt[], live: Progra
   return [...byId.values()].sort((a, b) => Date.parse(b.updated_at ?? '') - Date.parse(a.updated_at ?? ''));
 }
 
+/** Newest receipt per provider/source. A later success/downloading clears the current failure. */
+export function latestDownloadBySource(records: ProgramDownloadReceipt[]): ProgramDownloadReceipt[] {
+  const latest = new Map<string, ProgramDownloadReceipt>();
+  const ordered = [...records].sort((a, b) => Date.parse(b.updated_at ?? '') - Date.parse(a.updated_at ?? ''));
+  for (const record of ordered) {
+    const key = record.integration + '\u0000' + record.source_id;
+    if (!latest.has(key)) latest.set(key, record);
+  }
+  return [...latest.values()];
+}
+
 export function proxyRequest(mode: ProgramProxyMode, rawUrl: string, rawNoProxy: string,
   previous: ProgramProxySettings | null): { mode: ProgramProxyMode; url?: string; no_proxy?: string } | null {
   const url = rawUrl.trim();
