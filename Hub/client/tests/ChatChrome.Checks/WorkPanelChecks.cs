@@ -13,6 +13,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
@@ -43,6 +44,7 @@ internal static partial class WorkPanelChecks
         CheckPoller();
         CheckBranchRead();
         CheckPanel(screenshots);
+        CheckLastKnownPanel(screenshots);
         CheckFileActions();
         CheckAllScopeAndStates(screenshots);
         CheckLongList(screenshots);
@@ -84,6 +86,28 @@ internal static partial class WorkPanelChecks
             "readable counts are wrong: " + string.Join(", ", new long[] { 1_234, 12_345, 999_499, 999_950, 1_234_567, 2_500_000_000 }.Select(MetricText.Readable)));
         Assert(WorkText.SplitPath("a/b/c.cs") == ("c.cs", "a/b") && WorkText.SplitPath("c.cs") == ("c.cs", "") && WorkText.SplitPath(@"C:\x\y.txt") == ("y.txt", @"C:\x"),
             "paths were not split on either separator");
+    }
+
+    private static void CheckLastKnownPanel(string? screenshots)
+    {
+        var a = Friend("合成上次", Colors.CadetBlue, Colors.SteelBlue);
+        var group = Group("合成上次快照", [a], direct: a);
+        group.Work.SetScope(a.AgentId);
+        group.Work.Apply(List(View(a, "s1", 1, false, SampleFiles(), SamplePlan(), SampleSteps())), Owners(a));
+        var (window, backdrop, panel) = Show(group, 380, 1000, "HarnessHub synthetic last-known work panel");
+        try
+        {
+            var view = (SessionWorkView)panel.FindName("WorkView");
+            var plans = (ItemsControl)view.FindName("PlanCards");
+            var state = Descendants<TextBlock>(plans).First(text => text.Name == "PlanStateText");
+            Assert(group.Work.Plans[0].IsLastKnown && !group.Work.Plans[0].HasCurrentFailure
+                && state.Text == "上次异常：构建客户端"
+                && Equals(state.Foreground, view.FindResource("Brush.Warning"))
+                && !Equals(state.Foreground, view.FindResource("Brush.Danger")),
+                $"last-known panel painted a saved failure as live Danger (text='{state.Text}')");
+            Save(backdrop, screenshots, "work-last-known-failure.png");
+        }
+        finally { window.Close(); }
     }
 
     private static void CheckFileActions()
@@ -140,6 +164,50 @@ internal static partial class WorkPanelChecks
         Assert(renamed.DirectoryText.Contains("\u2192", StringComparison.Ordinal) && renamed.AccessibleName.Contains("原 ", StringComparison.Ordinal), "rename lost its previous path");
         Assert(work.Plans.Count == 1 && work.Plans[0].StepText == "Step 3 of 8" && work.Plans[0].CompletedCount == 2 && work.Plans[0].Entries[2].IsActive,
             "Step N of M did not follow the in-progress entry");
+        Assert(work.Plans[0].ProgressHeadline == "已完成 2/8 · 当前第 3 步"
+            && work.Plans[0].PriorityStateText == "异常：构建客户端" && work.Plans[0].HasCurrentFailure
+            && work.Plans[0].StateText.Contains("进行中", StringComparison.Ordinal),
+            $"progress text did not separate completed count/current step or prioritize the failure ({work.Plans[0].ProgressHeadline}; {work.Plans[0].PriorityStateText})");
+
+        // A saved snapshot is not current: a failure becomes a low-emphasis "上次异常", never Danger as a live error.
+        var historicalWork = new ConversationWorkViewModel();
+        historicalWork.Apply(List(View(a, "past-failure", 1, false, SampleFiles(), SamplePlan(), SampleSteps())), Owners(a, b));
+        var past = historicalWork.Plans[0];
+        Assert(past.IsLastKnown && !past.HasCurrentFailure && past.HasPreviousFailure
+            && past.PriorityStateText == "上次异常：构建客户端" && past.HasHistoricalWarning,
+            $"last-known failure was presented as current ({past.PriorityStateText})");
+
+        // All done / waiting may retain a historical failure in details, but must not re-label it as a current exception.
+        var donePlan = SamplePlan().Select(entry => entry with { Status = "completed", CompletedAt = Now }).ToArray();
+        var doneWork = new ConversationWorkViewModel();
+        doneWork.Apply(List(View(a, "done-with-history", 1, true, SampleFiles(), donePlan, SampleSteps())), Owners(a));
+        Assert(doneWork.Plans[0].IsAllDone && !doneWork.Plans[0].HasCurrentFailure && doneWork.Plans[0].HasHistoricalFailure
+            && doneWork.Plans[0].PriorityStateText == "全部完成 · 上次有异常" && doneWork.Plans[0].HasHistoricalWarning,
+            $"all-done card turned a historical failure into a current error ({doneWork.Plans[0].PriorityStateText})");
+        var waitingPlan = SamplePlan().Select(entry => entry.Status == "in_progress" ? entry with { Status = "pending" } : entry).ToArray();
+        var waitingWork = new ConversationWorkViewModel();
+        waitingWork.Apply(List(View(a, "waiting-with-history", 1, true, SampleFiles(), waitingPlan, SampleSteps())), Owners(a));
+        Assert(waitingWork.Plans[0].Current is null && !waitingWork.Plans[0].HasCurrentFailure
+            && waitingWork.Plans[0].PriorityStateText == "等待下一步 · 上次有异常" && waitingWork.Plans[0].HasHistoricalWarning,
+            $"waiting card turned a historical failure into a current error ({waitingWork.Plans[0].PriorityStateText})");
+
+        // No-plan current unplanned failure is a live current exception, not hidden history.
+        var failedActivity = new ReceiverWorkActivity { Items = [Item("u1", "command", "failed", 1, 0.1, "无计划构建失败", exit: 1)] };
+        var noPlanWork = new ConversationWorkViewModel();
+        noPlanWork.Apply(List(View(a, "no-plan-failure", 1, true, [], [], [], unplanned: failedActivity)), Owners(a));
+        Assert(noPlanWork.Plans.Count == 1 && !noPlanWork.Plans[0].HasPlan
+            && noPlanWork.Plans[0].HasCurrentFailure && noPlanWork.Plans[0].PriorityStateText == "异常：无计划构建失败"
+            && !noPlanWork.Plans[0].HasHistoricalWarning,
+            $"no-plan current exception was not prioritized ({noPlanWork.Plans[0].PriorityStateText})");
+
+        // With no failed item, the running operation is the priority line; it must not invent an error.
+        var runningSteps = SampleSteps().Select(step => step.PlanEntryId == "2"
+            ? step with { Items = step.Items.Where(item => item.Status != "failed").ToArray() } : step).ToArray();
+        var runningWork = new ConversationWorkViewModel();
+        runningWork.Apply(List(View(a, "running", 1, true, SampleFiles(), SamplePlan(), runningSteps)), Owners(a, b));
+        Assert(runningWork.Plans[0].PriorityStateText == "当前操作：命令 · 运行中"
+            && runningWork.Plans[0].HasCurrentOperation && !runningWork.Plans[0].HasCurrentFailure,
+            $"running operation was not prioritized ({runningWork.Plans[0].PriorityStateText})");
         Assert(work.Files.Where(file => file.Owner.AgentId == b.AgentId).All(file => file.IsLastKnown) && work.HasLastKnown, "current=false rows were not marked last known");
         var signature = work.Signature;
         var version = work.Version;
@@ -153,10 +221,12 @@ internal static partial class WorkPanelChecks
         // No in-progress entry: N is the completed count; all done shows M of M.
         var paused = SamplePlan().Select(entry => entry.Status == "in_progress" ? entry with { Status = "pending" } : entry).ToArray();
         work.Apply(List(View(a, "s1", 2, true, SampleFiles(), paused, SampleSteps())), Owners(a, b));
-        Assert(work.Plans[0].StepText == "Step 2 of 8" && work.Plans[0].Current is null && work.Plans[0].StateText == "等待下一步", "no in-progress entry did not use the completed count");
+        Assert(work.Plans[0].StepText == "Step 2 of 8" && work.Plans[0].Current is null && work.Plans[0].StateText == "等待下一步"
+            && work.Plans[0].ProgressHeadline == "已完成 2/8 · 等待下一步", "no in-progress entry did not use the completed count");
         var done = SamplePlan().Select(entry => entry with { Status = "completed", CompletedAt = Now }).ToArray();
         work.Apply(List(View(a, "s1", 3, true, SampleFiles(), done, SampleSteps())), Owners(a, b));
-        Assert(work.Plans[0].StepText == "Step 8 of 8" && work.Plans[0].IsAllDone && work.Plans[0].StateText == "全部完成", "all-complete plan was not M of M");
+        Assert(work.Plans[0].StepText == "Step 8 of 8" && work.Plans[0].IsAllDone && work.Plans[0].StateText == "全部完成"
+            && work.Plans[0].ProgressHeadline == "已完成 8/8 · 全部完成", "all-complete plan was not M of M");
 
         // A newer change pulses only within the same session; a reset session does not pulse everything.
         var newer = SampleFiles().Select(file => file.Path.EndsWith("OverviewPanel.xaml", StringComparison.Ordinal) ? file with { UpdatedAt = Now.AddSeconds(1), AddedLines = 20 } : file).ToArray();
@@ -293,13 +363,22 @@ internal static partial class WorkPanelChecks
             var files = (ListBox)view.FindName("FilesList");
             var plans = (ItemsControl)view.FindName("PlanCards");
             Assert(view.IsVisible && files.IsVisible && plans.IsVisible && group.Work.IsWatched, "visible 全景 did not show or watch the work panel");
+            var firstFileRow = Descendants<Grid>(files).First(row => row.Name == "Row");
+            Assert(firstFileRow.ToolTip is string fileTip && fileTip.Contains("client/HarnessHub.Client/Views/Overview/SessionWorkView.xaml", StringComparison.Ordinal),
+                "file row does not expose its full path/owner in the tooltip");
             Assert(Bounds(plans, panel).Bottom <= Bounds((FrameworkElement)view.FindName("FilesCard"), panel).Top + 0.5,
                 "the detail plans and changed files overlap or are out of order");
             var rows = Descendants<Button>(plans).Where(button => button.DataContext is WorkPlanEntryViewModel).ToArray();
             Assert(rows.Length == 8 && rows[2].DataContext is WorkPlanEntryViewModel { IsActive: true }
                 && rows.All(row => !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(row))), "plan rows missing, unnamed or not highlighted");
             var headline = Descendants<TextBlock>(plans).First(text => text.Name == "StepHeadline");
-            Assert(string.Concat(headline.Inlines.OfType<System.Windows.Documents.Run>().Select(run => run.Text)) == "Step 3 of 8", "headline is not Step N of M");
+            Assert(headline.Text == "已完成 2/8 · 当前第 3 步" && headline.TextWrapping == TextWrapping.Wrap, "headline is not explicit completed/current text");
+            var stateText = Descendants<TextBlock>(plans).First(text => text.Name == "PlanStateText");
+            Assert(stateText.Text == "异常：构建客户端" && Equals(stateText.Foreground, view.FindResource("Brush.Danger")),
+                $"current failure was not prioritized in the plan state (text='{stateText.Text}')");
+            Assert(Descendants<RingGauge>(plans).Count() == 1
+                && !Descendants<ItemsControl>(plans).Any(item => System.Windows.Automation.AutomationProperties.GetName(item) == Loc.T("Chat.0512")),
+                "the card still renders two competing progress visuals");
             // 2026-11-07 user: the highlight must not enlarge the row together with the path line. Rows keep one geometry,
             // never scale on hover, the band starts right of the node, and the rail stays continuous through the active row.
             var active = Bounds(rows[2], panel);
@@ -1140,9 +1219,12 @@ internal static partial class WorkPanelChecks
         new() { Id = "7", Text = "合成：汇报", Status = "pending" }
     ];
 
-    private static void Responding(MemberViewModel member, ReceiverRuntime? runtime = null) => member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+    private static void Responding(MemberViewModel member, ReceiverRuntime? runtime = null, DateTimeOffset? nativeProgressAt = null) => member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
     {
         Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+        ActiveTurn = nativeProgressAt is { } confirmedAt
+            ? new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "e5-" + Guid.NewGuid().ToString("N"), StartedAt = DateTimeOffset.UtcNow.AddSeconds(-75), NativeProgressAt = confirmedAt }
+            : null,
         ActivitySince = DateTimeOffset.UtcNow.AddSeconds(-75), ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5), Runtime = runtime
     }, true, DateTimeOffset.UtcNow));
 
@@ -1181,7 +1263,7 @@ internal static partial class WorkPanelChecks
         var window = new Window
         {
             Content = chat, Width = 1980, Height = 620, ShowActivated = false, ShowInTaskbar = false,
-            Title = "HarnessHub synthetic activity pills without +N"
+            Title = "HarnessHub synthetic activity pills with compact +N"
         };
         window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
         window.Show();
@@ -1191,18 +1273,39 @@ internal static partial class WorkPanelChecks
             Pause(500);
             var bar = (FrameworkElement)chat.FindName("ActivityBar");
             var layout = chat.ActivityLayout!;
-            Assert(bar.IsVisible && layout.Rows.Count == 3 && !layout.HasOverflow && layout.OverflowText is null
+            Assert(bar.IsVisible && layout.Rows.Count == 3 && layout.HasOverflow && layout.OverflowText == "+1"
                 && layout.IsOverflowWrapped == false && layout.Capacity == 3 && layout.Columns == 3,
-                $"the wide activity bar did not show three pills without +N ({layout.Rows.Count}/{layout.Capacity}, {layout.OverflowText})");
-            Assert(chat.FindName("ActivityOverflow") is null, "the removed +N button is still mounted");
+                $"the wide activity bar did not show three pills plus +N ({layout.Rows.Count}/{layout.Capacity}, {layout.OverflowText})");
+            var overflow = (Button)chat.FindName("ActivityOverflow");
+            Assert(overflow.IsVisible && Equals(overflow.Content, "+1"), "the compact +N is missing or unlabeled");
             var rows = Descendants<Grid>(bar).Where(row => row.Name == "ActivityRow").ToArray();
             Assert(rows.Length == 3 && rows.All(row => row.ActualWidth >= ActivityBarViewModel.MinPillWidth - .5),
-                "the three pills do not take the full band width without the +N slot");
+                "the three pills do not take the full band width alongside +N");
+            var workingB = layout.Rows.Single(row => row.Name == b.Name);
+            var workingBGrid = rows.Single(row => ReferenceEquals(row.DataContext, workingB));
+            var workingBDetail = Descendants<TextBlock>(workingBGrid).Single(text => text.Name == "RowDetail");
+            Assert(workingBDetail.IsVisible && workingBDetail.Text == "处理中 · 原生进展未确认"
+                && workingB.Status == "processing" && !workingB.HasElapsed
+                && Equals(Descendants<Border>(workingBGrid).Single(border => border.Name == "Frame").BorderBrush, chat.FindResource("Brush.BorderStrong")),
+                $"pre-E5 unconfirmed row did not show honest processing state (text='{workingBDetail.Text}', status='{workingB.Status}')");
+            Responding(b, nativeProgressAt: DateTimeOffset.UtcNow.AddSeconds(-3));
+            UpdateThinkers([a, b]);
+            Drain();
+            Assert(workingBDetail.IsVisible && workingBDetail.Text == "工作中"
+                && workingB.Status == "thinking" && workingB.HasElapsed
+                && Equals(Descendants<Border>(workingBGrid).Single(border => border.Name == "Frame").BorderBrush, chat.FindResource("Brush.AccentStrong")),
+                $"E5 confirmed row did not switch to working state (text='{workingBDetail.Text}', status='{workingB.Status}')");
+            var idleD = layout.Rows.Single(row => row.Name == d.Name);
+            var idleDGrid = rows.Single(row => ReferenceEquals(row.DataContext, idleD));
+            Assert(Descendants<Border>(idleDGrid).Single(border => border.Name == "Wash").Opacity == 0
+                && Descendants<Grid>(idleDGrid).Single(grid => grid.Name == "RowMetrics").Visibility == Visibility.Collapsed
+                && Equals(Descendants<TextBlock>(idleDGrid).Single(text => text.Name == "RowName").Foreground, chat.FindResource("Brush.TextMuted")),
+                "an idle row kept its identity wash, primary name or empty metrics");
             using (var tight = new ActivityBarLayout(group.Activity, group))
             {
                 tight.SetAvailableWidth((ActivityBarViewModel.MinPillWidth + 6) * 2);
-                Assert(tight.Rows.Count == 2 && !tight.HasOverflow && tight.OverflowRows.Count == 0,
-                    "a two-pill band still kept a hidden overflow slot");
+                Assert(tight.Rows.Count == 1 && tight.HasOverflow && tight.OverflowText == "+3" && tight.OverflowRows.Count == 3,
+                    "a two-pill band did not trade one slot for the compact +3 overflow");
             }
             // Step / activity / turn remain actionable; only the avatar changes to a details click.
             var rowGrid = rows.Single(row => ReferenceEquals(row.DataContext, rowA));
@@ -1215,6 +1318,11 @@ internal static partial class WorkPanelChecks
             Invoke(avatar);
             WaitFor(() => ReferenceEquals(profileMember, a));
             Assert(privateMember is null, "a single avatar click also opened a private chat");
+            var members = OpenActivityMembers(chat);
+            Assert(members.Layout == layout && members.Group == group && members.IsVisible,
+                "the compact +N did not open the owned all-member window");
+            members.Close();
+            Drain();
             Invoke(step);
             WaitFor(() => ((Popup)chat.FindName("ActivityFlyout")).IsOpen);
             ((Popup)chat.FindName("ActivityFlyout")).IsOpen = false;
@@ -1305,14 +1413,14 @@ internal static partial class WorkPanelChecks
             finally { cleanWindow.Close(); }
 
             Assert(chat.ActivityMembersWindow is null, "the retired all-member window was opened by the pill bar");
-            if (screenshots is not null) Save(window, screenshots, "activity-bar-without-plus-n.png");
+            if (screenshots is not null) Save(window, screenshots, "activity-bar-with-plus-n.png");
         }
         finally
         {
             fixture.Settings.ShowFriendActivity = true;
             window.Close();
         }
-        Console.WriteLine("PASS: activity pills hide as a band, no +N slot/button, avatar opens details, other segments stay actionable");
+        Console.WriteLine("PASS: activity pills hide as a band, compact +N opens the owned all-member window, avatar opens details, other segments stay actionable");
     }
 
     private static ActivityOverflowWindow OpenActivityMembers(ChatView chat)
@@ -1565,10 +1673,11 @@ internal static partial class WorkPanelChecks
                 foreach (var (width, visible) in new[] { (1120d, 3), (680d, 2), (350d, 1) })
                 {
                     layout.SetAvailableWidth(width);
+                    var expectedBand = width - ActivityBarLayout.OverflowButtonWidth;
                     Assert(layout.Capacity == visible && layout.Rows.Count == visible
-                        && !layout.HasOverflow && layout.OverflowText is null && layout.OverflowRows.Count == 0
-                        && Math.Abs(layout.BandWidth - width) < .5 && layout.AllMemberRows.Count == 4,
-                        $"{width}-DIP composer did not keep {visible} pills with no +N slot");
+                        && layout.HasOverflow && layout.OverflowText == $"+{4 - visible}" && layout.OverflowRows.Count == 4 - visible
+                        && Math.Abs(layout.BandWidth - expectedBand) < .5 && layout.AllMemberRows.Count == 4,
+                        $"{width}-DIP composer did not keep {visible} pills with its compact overflow");
                 }
             }
 
@@ -1614,7 +1723,7 @@ internal static partial class WorkPanelChecks
                 "a disposed member model still followed group, collection, member, Thinking or Work events");
         }
         finally { group.Thinking.Reset(); }
-        Console.WriteLine("PASS: all-member projection without +N, idle honesty, observable add/remove, refreshed-member row identity and disposal");
+        Console.WriteLine("PASS: all-member projection with compact +N, idle honesty, observable add/remove, refreshed-member row identity and disposal");
     }
 
     /// <summary>That friend's execution details window: the activity segment's flyout, then its “在新窗口打开”.</summary>
@@ -1668,11 +1777,12 @@ internal static partial class WorkPanelChecks
     ];
 
     internal static ReceiverWorkView View(MemberViewModel member, string session, long revision, bool current, ReceiverWorkFile[] files,
-        ReceiverWorkPlanEntry[] plan, ReceiverWorkStep[] steps, bool truncated = false) => new()
+        ReceiverWorkPlanEntry[] plan, ReceiverWorkStep[] steps, bool truncated = false, ReceiverWorkActivity? unplanned = null) => new()
     {
         AgentId = member.AgentId!.Value, AgentName = member.Name, MembershipId = member.MembershipId!.Value, SessionKey = session, Revision = revision,
         ReceivedAt = Now, Current = current,
-        Snapshot = new() { UpdatedAt = Now, Files = files, FilesTruncated = truncated, Plan = plan, PlanUpdatedAt = plan.Length > 0 ? Now : null, Steps = steps }
+        Snapshot = new() { UpdatedAt = Now, Files = files, FilesTruncated = truncated, Plan = plan, PlanUpdatedAt = plan.Length > 0 ? Now : null, Steps = steps,
+            UnplannedActivity = unplanned }
     };
 
     internal static ReceiverWorkListView List(params ReceiverWorkView[] views) => new() { ProjectId = Guid.Empty, Items = views };

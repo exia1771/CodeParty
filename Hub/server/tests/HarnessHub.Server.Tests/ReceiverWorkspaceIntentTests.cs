@@ -125,7 +125,8 @@ public sealed class ReceiverWorkspaceIntentTests(ServerTestFixture fixture) : IC
                 inboxNotifier.Notify(route.World.Developer.Connector.ConnectorId, projectId);
             Assert.True(await iterator.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2), cancellation.Token));
             Assert.Equal(projectId, Assert.IsType<ReceiverWorkspaceEvent.InboxWake>(iterator.Current).ProjectId);
-            Assert.Equal(1, guarded.WriteTransactions);
+            Assert.Equal(0, guarded.WriteTransactions);
+            Assert.Equal(2, guarded.ReadTransactions);
             var next = iterator.MoveNextAsync().AsTask();
             Assert.False(next.IsCompleted);
             cancellation.Cancel();
@@ -255,16 +256,13 @@ public sealed class ReceiverWorkspaceIntentTests(ServerTestFixture fixture) : IC
         Assert.Equal(17, failed.HistoryAfterEventSeq);
         await ChangeAsync(session => Member(session, route).RequestSession(Guid.NewGuid(), "/fixed-workspace", 19, branchId));
 
-        // Durable permission reconciliation uses a write transaction, but this
-        // unconfigured route must remain unchanged and may read only control metadata.
+        // Unconfigured routes require no durable permission reconciliation and must stay on the read path.
         var before = await ControlMetadataSnapshotAsync(route);
         var guard = new ControlMetadataOnly(Sessions);
         var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
         using (fixture.GetService<IPrincipalAccessor>().Push(principal))
         {
-            var service = new ReceiverWorkspaceService(guard, fixture.GetService<IPrincipalAccessor>(),
-                fixture.GetService<IConnectorAuthenticator>(), fixture.Clock, fixture.GetService<IEventNotifier>(),
-                fixture.GetService<ReceiverInboxNotifier>(), fixture.GetService<ReceiverModelCatalogRefresh>());
+            var service = CreateGuardedService(guard);
             var latest = await service.GetAsync(route.InstanceId);
             var workspace = Assert.Single(latest.Workspaces).Workspace;
             Assert.Equal(2, workspace.Generation);
@@ -277,9 +275,222 @@ public sealed class ReceiverWorkspaceIntentTests(ServerTestFixture fixture) : IC
             Assert.Equal(route.World.Developer.Connector.ConnectorId, latest.ConnectorId);
             Assert.Equal(route.InstanceId, latest.ReceiverInstanceId);
         }
-        Assert.True(guard.WriteTransactions > 0);
+        Assert.Equal(0, guard.WriteTransactions);
+        Assert.Equal(1, guard.ReadTransactions);
         Assert.Equal(before, await ControlMetadataSnapshotAsync(route));
         Assert.True(fixture.GetService<IMetaQuery>().GetMeta().Entries.ReceiverWorkspaceIntents);
+    }
+
+    [Fact]
+    public async Task GetAsync_writes_only_when_reconcile_needed_and_returns_identical_snapshot_on_read_path()
+    {
+        var route = await RouteAsync();
+        var guard = new ControlMetadataOnly(Sessions);
+        var service = CreateGuardedService(guard);
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
+        using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+        {
+            var idle = await service.GetAsync(route.InstanceId);
+            Assert.Equal(1, guard.ReadTransactions);
+            Assert.Equal(0, guard.WriteTransactions);
+            Assert.Equal(0, Assert.Single(idle.Workspaces).Workspace.PermissionRevision);
+
+            // Seed a durable branch override while route PermissionMode is still unset (simulating connector replacement recovery).
+            await SeedBranchOverrideAsync(route, route.World.Project.ActiveBranchId!.Value, ReceiverPermissionModes.FullAccess);
+
+            var reconciled = await service.GetAsync(route.InstanceId);
+            Assert.Equal(2, guard.ReadTransactions);
+            Assert.Equal(1, guard.WriteTransactions);
+            var wsAfterWrite = Assert.Single(reconciled.Workspaces).Workspace;
+            Assert.Equal(ReceiverPermissionModes.FullAccess, wsAfterWrite.PermissionMode);
+            Assert.Equal(1, wsAfterWrite.PermissionRevision);
+            Assert.True(wsAfterWrite.PermissionModeExplicit);
+
+            // Subsequent call with reconciled state must return to the read path and emit the exact same view.
+            var afterRead = await service.GetAsync(route.InstanceId);
+            Assert.Equal(3, guard.ReadTransactions);
+            Assert.Equal(1, guard.WriteTransactions);
+            Assert.Equal(
+                JsonSerializer.Serialize(reconciled, HarnessJson.Options),
+                JsonSerializer.Serialize(afterRead, HarnessJson.Options));
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_connector_replacement_between_read_and_write_prevents_stale_write()
+    {
+        var route = await RouteAsync();
+        await SeedBranchOverrideAsync(route, route.World.Project.ActiveBranchId!.Value, ReceiverPermissionModes.FullAccess);
+        var replacement = await fixture.ConnectAsync(route.World.Developer.Agent, route.World.Project.ProjectId);
+
+        var (guard, writeEntered, releaseWrite) = CreatePausedWriteGuard();
+        var service = CreateGuardedService(guard);
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
+
+        Task<ReceiverWorkspaceIntentsView> pending;
+        using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+            pending = service.GetAsync(route.InstanceId);
+
+        await writeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await ChangeAsync(session => Member(session, route).SelectParticipationConnector(replacement.Connector.ConnectorId));
+        releaseWrite.SetResult();
+
+        var result = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(result.Workspaces);
+        Assert.Equal(1, guard.WriteTransactions);
+
+        await using var read = await Sessions.BeginReadAsync(CancellationToken.None);
+        var current = Member(read, route);
+        Assert.Equal(replacement.Connector.ConnectorId, current.ParticipationConnectorId);
+        Assert.Null(current.PermissionMode);
+        Assert.Equal(0, current.PermissionRevision);
+    }
+
+    [Fact]
+    public async Task Concurrent_lease_handoff_and_token_revocation_between_read_and_write_abort_without_writing()
+    {
+        var route = await RouteAsync();
+        await SeedBranchOverrideAsync(route, route.World.Project.ActiveBranchId!.Value, ReceiverPermissionModes.FullAccess);
+
+        var (guard, writeEntered, releaseWrite) = CreatePausedWriteGuard();
+        var service = CreateGuardedService(guard);
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
+
+        Task<ReceiverWorkspaceIntentsView> pending;
+        using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+            pending = service.GetAsync(route.InstanceId);
+
+        await writeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await ChangeAsync(session => session.Query<ReceiverLease>()
+            .Single(row => row.ConnectorId == route.World.Developer.Connector.ConnectorId)
+            .Accept(Guid.NewGuid(), Guid.NewGuid(), fixture.Clock.UtcNow, 1, TimeSpan.FromMinutes(2), fixture.Clock.UtcNow));
+        releaseWrite.SetResult();
+
+        var conflict = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(BusinessErrorCodes.ReceiverConflict, conflict.Code);
+
+        await using (var read = await Sessions.BeginReadAsync(CancellationToken.None))
+        {
+            var current = Member(read, route);
+            Assert.Null(current.PermissionMode);
+            Assert.Equal(0, current.PermissionRevision);
+        }
+
+        // Token revocation between read and write must also be caught inside the write transaction.
+        var route2 = await RouteAsync();
+        await SeedBranchOverrideAsync(route2, route2.World.Project.ActiveBranchId!.Value, ReceiverPermissionModes.FullAccess);
+        var (guard2, writeEntered2, releaseWrite2) = CreatePausedWriteGuard();
+        var service2 = CreateGuardedService(guard2);
+        var principal2 = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route2.World.Developer.Token, CancellationToken.None);
+
+        Task<ReceiverWorkspaceIntentsView> pending2;
+        using (fixture.GetService<IPrincipalAccessor>().Push(principal2))
+            pending2 = service2.GetAsync(route2.InstanceId);
+
+        await writeEntered2.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Admin.RevokeAccessTokenAsync(route2.World.Developer.AccessTokenId, fixture.Options());
+        releaseWrite2.SetResult();
+
+        var revoked = await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() => pending2.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(BusinessErrorCodes.TokenRevoked, revoked.Code);
+    }
+
+    [Fact]
+    public async Task Concurrent_task_parent_removal_between_read_and_write_skips_orphaned_task_reconcile()
+    {
+        var route = await RouteAsync();
+        var root = await fixture.CreateRootTaskViaProposalAsync(route.World.Lead, route.World.Project.ProjectId, route.World.Developer.Agent.AgentId);
+        var scopeId = Guid.NewGuid();
+        Guid childMembershipId = Guid.Empty;
+        await ChangeAsync(session =>
+        {
+            var group = session.Query<Project>().Single(row => row.Id == route.World.Project.ProjectId);
+            var taskProject = Project.CreateTaskConversation(scopeId, group, root.TaskId, "Task scope", "Desc", "/fixed-workspace", fixture.Clock.UtcNow);
+            session.Add(taskProject);
+            var childMember = ProjectMember.Create(scopeId, route.World.Developer.Agent.AgentId, fixture.Clock.UtcNow, "synthetic-test");
+            childMember.SelectParticipationConnector(route.World.Developer.Connector.ConnectorId);
+            session.Add(childMember);
+            childMembershipId = childMember.MembershipId;
+            session.Add(BranchPermissionOverride.Create(scopeId, taskProject.ActiveBranchId, childMembershipId, ReceiverPermissionModes.FullAccess));
+            session.Query<Connector>().Single(row => row.Id == route.World.Developer.Connector.ConnectorId).AddProject(scopeId);
+        });
+
+        var (guard, writeEntered, releaseWrite) = CreatePausedWriteGuard();
+        var service = CreateGuardedService(guard);
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
+
+        Task<ReceiverWorkspaceIntentsView> pending;
+        using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+            pending = service.GetAsync(route.InstanceId);
+
+        await writeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await ChangeAsync(session => session.Remove(Member(session, route)));
+        releaseWrite.SetResult();
+
+        var result = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(result.Workspaces);
+
+        await using var read = await Sessions.BeginReadAsync(CancellationToken.None);
+        var childRow = read.QueryNoTracking<ProjectMember>().Single(item => item.MembershipId == childMembershipId);
+        Assert.Null(childRow.PermissionMode);
+        Assert.Equal(0, childRow.PermissionRevision);
+    }
+
+    [Fact]
+    public async Task Concurrent_permission_change_between_read_and_write_uses_latest_policy_and_skips_duplicate_commit()
+    {
+        // A. Concurrent override change between read and write: write phase persists latest policy, not stale read.
+        var routeA = await RouteAsync();
+        var branchA = routeA.World.Project.ActiveBranchId!.Value;
+        await SeedBranchOverrideAsync(routeA, branchA, ReceiverPermissionModes.FullAccess);
+
+        var (guardA, writeEnteredA, releaseWriteA) = CreatePausedWriteGuard();
+        var serviceA = CreateGuardedService(guardA);
+        var principalA = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(routeA.World.Developer.Token, CancellationToken.None);
+
+        Task<ReceiverWorkspaceIntentsView> pendingA;
+        using (fixture.GetService<IPrincipalAccessor>().Push(principalA))
+            pendingA = serviceA.GetAsync(routeA.InstanceId);
+
+        await writeEnteredA.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await ChangeAsync(session => session.Query<BranchPermissionOverride>()
+            .Single(row => row.BranchId == branchA && row.MembershipId == routeA.MembershipId)
+            .SetMode(ReceiverPermissionModes.WorkspaceWrite));
+        releaseWriteA.SetResult();
+
+        var resultA = await pendingA.WaitAsync(TimeSpan.FromSeconds(5));
+        var wsA = Assert.Single(resultA.Workspaces).Workspace;
+        Assert.Equal(ReceiverPermissionModes.WorkspaceWrite, wsA.PermissionMode);
+        Assert.Equal(1, wsA.PermissionRevision);
+
+        // B. Concurrent GetAsync already reconciled between read and write: second writer skips duplicate revision bump.
+        var routeB = await RouteAsync();
+        var branchB = routeB.World.Project.ActiveBranchId!.Value;
+        await SeedBranchOverrideAsync(routeB, branchB, ReceiverPermissionModes.FullAccess);
+
+        var (guardB, writeEnteredB, releaseWriteB) = CreatePausedWriteGuard();
+        var serviceB = CreateGuardedService(guardB);
+        var serviceBDirect = CreateGuardedService(Sessions);
+        var principalB = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(routeB.World.Developer.Token, CancellationToken.None);
+
+        Task<ReceiverWorkspaceIntentsView> pendingB;
+        ReceiverWorkspaceIntentsView winner;
+        using (fixture.GetService<IPrincipalAccessor>().Push(principalB))
+        {
+            pendingB = serviceB.GetAsync(routeB.InstanceId);
+            await writeEnteredB.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            winner = await serviceBDirect.GetAsync(routeB.InstanceId);
+        }
+        releaseWriteB.SetResult();
+        var loser = await pendingB.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var wsWinner = Assert.Single(winner.Workspaces).Workspace;
+        var wsLoser = Assert.Single(loser.Workspaces).Workspace;
+        Assert.Equal(1, wsWinner.PermissionRevision);
+        Assert.Equal(1, wsLoser.PermissionRevision);
+        Assert.Equal(
+            JsonSerializer.Serialize(winner, HarnessJson.Options),
+            JsonSerializer.Serialize(loser, HarnessJson.Options));
     }
 
     [Fact]
@@ -405,14 +616,42 @@ public sealed class ReceiverWorkspaceIntentTests(ServerTestFixture fixture) : IC
         }, HarnessJson.Options);
     }
 
-    private sealed class ControlMetadataOnly(IDataSessionFactory inner, Func<Task>? afterFirstSnapshot = null) : IDataSessionFactory
+    private ReceiverWorkspaceService CreateGuardedService(IDataSessionFactory sessionFactory) =>
+        new(sessionFactory, fixture.GetService<IPrincipalAccessor>(), fixture.GetService<IConnectorAuthenticator>(),
+            fixture.Clock, fixture.GetService<IEventNotifier>(), fixture.GetService<ReceiverInboxNotifier>(),
+            fixture.GetService<ReceiverModelCatalogRefresh>());
+
+    private Task SeedBranchOverrideAsync(Route route, Guid branchId, string mode) =>
+        ChangeAsync(session => session.Add(BranchPermissionOverride.Create(route.World.Project.ProjectId, branchId, route.MembershipId, mode)));
+
+    private (ControlMetadataOnly Guard, TaskCompletionSource WriteEntered, TaskCompletionSource ReleaseWrite) CreatePausedWriteGuard()
+    {
+        var writeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var guard = new ControlMetadataOnly(Sessions, beforeWriteAcquire: async () =>
+        {
+            writeEntered.SetResult();
+            await releaseWrite.Task;
+        });
+        return (guard, writeEntered, releaseWrite);
+    }
+
+    private sealed class ControlMetadataOnly(
+        IDataSessionFactory inner,
+        Func<Task>? afterFirstSnapshot = null,
+        Func<Task>? beforeWriteAcquire = null) : IDataSessionFactory
     {
         private int transactions;
+        public int ReadTransactions { get; private set; }
         public int WriteTransactions { get; private set; }
-        public async Task<IDataSession> BeginReadAsync(CancellationToken cancellationToken) =>
-            Wrap(await inner.BeginReadAsync(cancellationToken));
+        public async Task<IDataSession> BeginReadAsync(CancellationToken cancellationToken)
+        {
+            ReadTransactions++;
+            return Wrap(await inner.BeginReadAsync(cancellationToken));
+        }
         public async Task<IDataSession> BeginWriteAsync(CancellationToken cancellationToken)
         {
+            if (beforeWriteAcquire is not null) await beforeWriteAcquire();
             WriteTransactions++;
             return Wrap(await inner.BeginWriteAsync(cancellationToken));
         }

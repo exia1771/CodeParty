@@ -28,6 +28,9 @@ public sealed class ThreadViewModel : ObservableObject
     private ChatItemViewModel timelineRoot;
     private readonly HashSet<MessageItemViewModel> observedReplies = [];
     private readonly HashSet<MessageItemViewModel> failedReplies = [];
+    private readonly Dictionary<Guid, MessageItemViewModel> replyById = [];
+    private readonly HashSet<MessageItemViewModel> unconfirmedReplies = [];
+    private readonly HashSet<Guid> contiguousReplyIds = [];
 
     public ThreadViewModel(MessageItemViewModel root, string groupName, IMessageChannel channel, Func<string, IReadOnlyList<Guid>> resolveMentions, Func<bool>? canSend = null,
         Action<Guid, Guid?, string?>? onWorkspaceSelectionRequired = null, Action<Guid, Guid?>? onWorkspaceDeliverySucceeded = null)
@@ -54,18 +57,39 @@ public sealed class ThreadViewModel : ObservableObject
                 foreach (var message in observedReplies) message.PropertyChanged -= OnReplyChanged;
                 observedReplies.Clear();
                 failedReplies.Clear();
+                replyById.Clear();
+                unconfirmedReplies.Clear();
+                contiguousReplyIds.Clear();
             }
             if (args.OldItems is not null)
                 foreach (var message in args.OldItems.OfType<MessageItemViewModel>())
                 {
                     if (observedReplies.Remove(message)) message.PropertyChanged -= OnReplyChanged;
                     failedReplies.Remove(message);
+                    if (message.MessageId is { } oldId)
+                    {
+                        if (replyById.TryGetValue(oldId, out var existing) && ReferenceEquals(existing, message))
+                            replyById.Remove(oldId);
+                    }
+                    else
+                    {
+                        unconfirmedReplies.Remove(message);
+                    }
                 }
             if (args.NewItems is not null)
                 foreach (var message in args.NewItems.OfType<MessageItemViewModel>())
                 {
                     if (observedReplies.Add(message)) message.PropertyChanged += OnReplyChanged;
                     if (message.IsFailed) failedReplies.Add(message);
+                    if (message.MessageId is { } newId)
+                    {
+                        unconfirmedReplies.Remove(message);
+                        replyById[newId] = message;
+                    }
+                    else
+                    {
+                        unconfirmedReplies.Add(message);
+                    }
                 }
             RaiseReplies();
         };
@@ -89,6 +113,32 @@ public sealed class ThreadViewModel : ObservableObject
     }
 
     internal string? OlderCursor { get; set; }
+
+    /// <summary>True when replies arrived while folded or after a refresh failure and must catch up on unfold.</summary>
+    internal bool NeedsRefresh { get; set; }
+
+    /// <summary>True when an out-of-order point lookup failed so later fast replies must not act as contiguous catchup anchors.</summary>
+    internal bool HasGap { get; set; }
+
+    internal bool HasStoredReplies => replyById.Count > 0;
+
+    internal bool HasContiguousReplies => contiguousReplyIds.Count > 0;
+
+    internal bool IsContiguous(Guid? messageId) => messageId is { } id && contiguousReplyIds.Contains(id);
+
+    internal void SetContiguous(IEnumerable<Guid> messageIds)
+    {
+        contiguousReplyIds.Clear();
+        contiguousReplyIds.UnionWith(messageIds);
+        HasGap = false;
+    }
+
+    internal void MarkContiguous(IEnumerable<Guid> messageIds)
+    {
+        contiguousReplyIds.UnionWith(messageIds);
+    }
+
+    internal IReadOnlyCollection<MessageItemViewModel> UnconfirmedReplies => unconfirmedReplies;
 
     internal void Attach()
     {
@@ -127,7 +177,13 @@ public sealed class ThreadViewModel : ObservableObject
 
     private void OnReplyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(MessageItemViewModel.IsFailed) && sender is MessageItemViewModel message)
+        if (sender is not MessageItemViewModel message) return;
+        if (args.PropertyName is nameof(MessageItemViewModel.MessageId) && message.MessageId is { } confirmedId)
+        {
+            unconfirmedReplies.Remove(message);
+            replyById[confirmedId] = message;
+        }
+        else if (args.PropertyName is nameof(MessageItemViewModel.IsFailed))
         {
             if (message.IsFailed) failedReplies.Add(message);
             else failedReplies.Remove(message);
@@ -220,17 +276,25 @@ public sealed class ThreadViewModel : ObservableObject
     /// <summary>True while older replies are being prepended into <see cref="Replies"/>.</summary>
     internal bool IsPrepending { get; private set; }
 
-    /// <summary>Replaces the page, retaining local sends that the read could have missed.</summary>
+    /// <summary>Replaces the page, retaining local sends and concurrent arrivals that the read could have missed.</summary>
     public void Reset(HistoryEdgeViewModel edge, IEnumerable<MessageItemViewModel> replies, IReadOnlySet<Guid>? beforeRead = null)
     {
         edge.IsThreadEdge = true;
         var stored = replies.ToList();
         var storedIds = stored.Select(message => message.MessageId).OfType<Guid>().ToHashSet();
-        var local = Replies.OfType<MessageItemViewModel>().Where(message => message.IsMine &&
-            (message.MessageId is not { } id || beforeRead is not null && !beforeRead.Contains(id) && !storedIds.Contains(id))).ToList();
+        var concurrent = Replies.OfType<MessageItemViewModel>().Where(message =>
+            message.MessageId is not { } id || (beforeRead is not null && !beforeRead.Contains(id) && !storedIds.Contains(id))).ToList();
+        var merged = stored
+            .Select((message, index) => (Message: message, Order: 0, Index: index))
+            .Concat(concurrent.Select((message, index) => (Message: message, Order: 1, Index: index)))
+            .OrderBy(entry => entry.Message.CreatedAt)
+            .ThenBy(entry => entry.Order)
+            .ThenBy(entry => entry.Index)
+            .Select(entry => entry.Message)
+            .ToList();
         Replies.Clear();
         Replies.Add(edge);
-        foreach (var reply in stored.Concat(local))
+        foreach (var reply in merged)
         {
             Append(reply);
         }
@@ -246,9 +310,25 @@ public sealed class ThreadViewModel : ObservableObject
 
     public void Append(MessageItemViewModel reply)
     {
+        if (reply.MessageId is { } id && replyById.ContainsKey(id)) return;
         Quote(reply);
-        reply.IsGroupStart = GroupViewModel.StartsGroup(Replies.LastOrDefault(), reply);
-        Replies.Add(reply);
+        if (Replies.LastOrDefault() is not MessageItemViewModel last || reply.CreatedAt >= last.CreatedAt)
+        {
+            reply.IsGroupStart = GroupViewModel.StartsGroup(Replies.LastOrDefault(), reply);
+            Replies.Add(reply);
+            OnPropertyChanged(nameof(IsEmpty));
+            return;
+        }
+
+        var firstReplyIndex = Replies.Count > 0 && Replies[0] is HistoryEdgeViewModel ? 1 : 0;
+        var insertAt = Replies.Count;
+        while (insertAt > firstReplyIndex && Replies[insertAt - 1] is MessageItemViewModel prev && prev.CreatedAt > reply.CreatedAt)
+            insertAt--;
+        var before = insertAt > 0 ? Replies[insertAt - 1] : null;
+        reply.IsGroupStart = GroupViewModel.StartsGroup(before, reply);
+        Replies.Insert(insertAt, reply);
+        if (insertAt + 1 < Replies.Count && Replies[insertAt + 1] is MessageItemViewModel after)
+            after.IsGroupStart = GroupViewModel.StartsGroup(reply, after);
         OnPropertyChanged(nameof(IsEmpty));
     }
 
@@ -286,8 +366,7 @@ public sealed class ThreadViewModel : ObservableObject
         }
     }
 
-    public bool IsShown(Guid messageId) =>
-        Replies.OfType<MessageItemViewModel>().Any(message => message.MessageId == messageId);
+    public bool IsShown(Guid messageId) => replyById.ContainsKey(messageId);
 
     private void Send()
     {
@@ -392,7 +471,7 @@ public sealed class ThreadViewModel : ObservableObject
             return;
         }
 
-        var target = Replies.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == targetId);
+        var target = replyById.GetValueOrDefault(targetId);
         reply.ReplyToText = target is not null ? QuoteOf(target) : Loc.T("Chat.0505");
     }
 

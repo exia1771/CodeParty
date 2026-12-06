@@ -2,6 +2,12 @@
 
 **简体中文** ｜ [English](README.en.md) ｜ 返回 Hub 文档：[../../README.md](../../README.md)
 
+输入区体验：`ChatChrome.Checks -- --composer-experience-only` 验证 420 DIP 工具栏边界、每会话草稿隔离、扩展 chip 的 Delete/Backspace 移除、附件移除后的焦点归位、阻挡发送的 Enter 提示与双窗焦点隔离；截图导出 `composer-narrow-420.png`、`composer-extension-keyboard.png`、`composer-attachment-removal.png`、`composer-blocked-send.png`、`composer-two-window-*.png`。
+
+工作面板进度：`ChatChrome.Checks -- --work-only` 验证“已完成 2/8 · 当前第 3 步”、仅保留进度环一套主进度、当前异常/运行操作优先、文件全路径 tooltip、折叠后只留当前步骤与点击浮层；截图导出 `work-panel.png`、`work-narrow.png`、`work-panel-dark.png`、`work-panel-highcontrast.png`、`work-collapsed.png`。
+
+活动条状态：`ChatChrome.Checks -- --activity-bar-only` 验证工作态文字/强调边、等待/受阻的文字+警告/危险语义、结束低强调、空闲无身份洗色/指标、紧凑 +N 打开现有全部成员窗口、固定 78 DIP 高度与 420 窄窗；截图导出 `activity-states-light/dark/highcontrast/narrow.png`、`activity-idle-light.png`、`activity-ended-light.png` 和 `activity-bar-with-plus-n.png`。
+
 设置稳定性：`ChatChrome.Checks -- --flat-shell-only` 包含底部菜单移除/群编辑直接入口、提示字体、两种关闭偏好下6次关闭重开、120次连续打开、最小化恢复、12次快捷关闭方式和36次双向主题UIA选择；验证共享主题控件尺寸、各自单选同步、选中字对比度、全部设置无关闭项残留、主题缓存复用及资源数不增长。主题计时仅为合成调度耗时，不代表桌面帧率。
 
 卡片展开：`ChatScroll.Checks/CardExpansionChecks`使用实际ChatList/CardHeaderToggle，检查鼠标/焦点与UIA点击展开首3帧标题Y不变、历史收起保持位置、新消息不强制追底，以及主动回底后恢复正常跟随。
@@ -27,6 +33,10 @@
 | SelectableMessages.Checks | `dotnet.exe run --project client/tests/SelectableMessages.Checks` | 只读正文选择、资源链接和异步重绘兼容性 |
 | ChatChrome.Checks | `dotnet.exe run --project client/tests/ChatChrome.Checks` | 左栏整行命中、私聊真实状态、思考区独立滚轮和实际布局 |
 | ConversationResume.Checks | `dotnet.exe run --project client/tests/ConversationResume.Checks` | 最近连接有界休眠、原对象恢复、未读交接、失败重试与取消/删除/退出竞态 |
+
+气泡分组排版：`ChatChrome.Checks -- --bubble-layout-only` 使用真实 ChatView 的连续好友/自己消息，检查第二段起隐藏头像/名字/身份色洗色/色脊、收起重边框、保留第一段身份色和浅/深/高对比/420 窄窗；`--bubble-layout-perf` 用 240 条合成分组消息打印首帧就绪、滚动布局 p95/max 与已实现行数（仅合成 Dispatcher 布局，不代表桌面帧率）。截图导出 `bubble-groups-light/dark/highcontrast/narrow/mine-*.png`。
+
+`--ui-phase1-only` 可设 `HARNESSHUB_NAVIGATOR_TIMING=1` 输出 CheckNavigator 标记读取/重试时间与固定 550ms 窗口内的实际内容；仅用于时序诊断，不改变等待或门禁。
 
 `ChatChrome.Checks -- --switch-benchmark`使用真实ChatView与长合成正文/代码连续切换，记录首个可见帧、最大帧间隔、可见错误位置帧数及原生Document引用复用，并检查从历史返回和高于视口的末条；默认检查另含原生列表缓存的LRU/删除/宿主清理。
 

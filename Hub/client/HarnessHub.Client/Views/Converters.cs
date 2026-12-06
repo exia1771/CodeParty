@@ -5,6 +5,16 @@ using System.Windows.Media;
 
 namespace HarnessHub.Client.Views;
 
+/// <summary>Half of a control's measured height, for a circular border that follows a compact button.</summary>
+public sealed class HalfCornerRadiusConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is double height && height > 0 ? new CornerRadius(height / 2) : new CornerRadius(0);
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+}
+
 /// <summary>Visible when the value is true, a non-empty string, a positive number or any other non-null object.</summary>
 public sealed class VisibleWhenConverter : IValueConverter
 {

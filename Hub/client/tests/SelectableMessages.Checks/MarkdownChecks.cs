@@ -195,6 +195,19 @@ internal static class MarkdownChecks
             }
         }
         finally { window.Close(); }
+
+        // Percent-encoded Windows separator (%5C) without a workspace folder must still probe real file links,
+        // while ordinary slashless prose stays fast-skipped.
+        var encodedDestination = underscored.Replace("\\", "%5C", StringComparison.Ordinal);
+        var encodedMessage = NewMessage($"无工作目录编码路径：[编码目标]({encodedDestination})");
+        var encodedWindow = Show(encodedMessage, 560, 240);
+        try
+        {
+            await ReadyAsync(encodedMessage, "编码目标");
+            await UntilAsync(() => Links(encodedMessage).Any(l => Text(l).Contains("编码目标", StringComparison.Ordinal)),
+                "percent-encoded Windows file link (%5C) failed to resolve without a workspace folder");
+        }
+        finally { encodedWindow.Close(); }
     }
 
     private static async Task CheckAutoLinksAsync()

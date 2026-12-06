@@ -82,7 +82,9 @@ public sealed record ConnectionStatus(ConnectionState State, string Text, string
             {
                 ReceiverTone.Problem => new(ConnectionState.Blocked, Loc.T("Branch.0008"), receiver.Reason ?? Loc.T("Member.0214")),
                 ReceiverTone.Attention => new(ConnectionState.WaitingUser, Loc.T("Member.0059"), receiver.Reason ?? Loc.T("Member.0215")),
-                _ when receiver.IsResponding => new(ConnectionState.Busy, Loc.T("Member.0216"), Loc.T("Member.0217")),
+                _ when receiver.IsResponding => receiver.IsProgressConfirmed
+                    ? new(ConnectionState.Busy, Loc.T("Usage.0033"), Loc.T("Member.TurnWorkingDetail"))
+                    : new(ConnectionState.Busy, Loc.T("Member.TurnProcessingUnconfirmed"), Loc.T("Member.TurnProcessingUnconfirmedDetail")),
                 _ when hasActiveRuns == true => new(ConnectionState.Busy, Loc.T("Chat.0090"), Loc.T("Member.0218")),
                 _ when receiver.IsQueued => new(ConnectionState.Busy, Loc.T("Branch.0006"), receiver.Reason ?? Loc.T("Member.0219")),
                 _ when receiver.IsStarting => new(ConnectionState.Ready, Loc.T("Member.0220"), Loc.T("Member.0221")),

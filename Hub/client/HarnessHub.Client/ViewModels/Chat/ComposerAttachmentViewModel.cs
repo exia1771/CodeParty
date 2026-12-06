@@ -265,6 +265,14 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
     /// <summary>Send waits for reading to finish and for unsendable chips to be removed.</summary>
     public bool IsSendable => !IsReading && !HasFailures && Items.Count <= MaxCount;
 
+    /// <summary>Actionable explanation for a disabled send action, or null when nothing in the tray blocks it.</summary>
+    public string? SendBlockReason => IsSendable
+        ? null
+        : IsReading ? Loc.T("Chat.0129")
+        : HasFailures ? Loc.T("Chat.0130")
+        : Items.Count > MaxCount ? Loc.F("Chat.0126", DropLimitText)
+        : null;
+
     /// <summary>Why something was not added, or why sending waits; announced to screen readers.</summary>
     public string? Notice
     {
@@ -306,6 +314,7 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
         OnPropertyChanged(nameof(MaxCount));
         OnPropertyChanged(nameof(DropLimitText));
         OnPropertyChanged(nameof(IsSendable));
+        OnPropertyChanged(nameof(SendBlockReason));
         if (Items.Count > maxCount)
         {
             SetNotice(Loc.F("Chat.0126", DropLimitText), NoticeKind.KeptAllOverLimit);
@@ -498,6 +507,7 @@ public sealed class ComposerAttachmentsViewModel : ObservableObject
         OnPropertyChanged(nameof(HasFailures));
         OnPropertyChanged(nameof(HasReady));
         OnPropertyChanged(nameof(IsSendable));
+        OnPropertyChanged(nameof(SendBlockReason));
         if (IsSendable && Notice is not null && noticeKind != NoticeKind.OverLimitDrop) SetNotice(null, NoticeKind.None);
         CommandManager.InvalidateRequerySuggested();
     }

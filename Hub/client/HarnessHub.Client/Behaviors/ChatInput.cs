@@ -31,6 +31,17 @@ public static class ChatInput
 
     public static void SetEnterSends(DependencyObject element, bool value) => element.SetValue(EnterSendsProperty, value);
 
+    /// <summary>Invoked when Enter is a send key but the send command cannot execute, so the view can explain why.</summary>
+    public static readonly DependencyProperty BlockedSendCommandProperty = DependencyProperty.RegisterAttached(
+        "BlockedSendCommand",
+        typeof(ICommand),
+        typeof(ChatInput),
+        new PropertyMetadata(null));
+
+    public static ICommand? GetBlockedSendCommand(DependencyObject element) => (ICommand?)element.GetValue(BlockedSendCommandProperty);
+
+    public static void SetBlockedSendCommand(DependencyObject element, ICommand? value) => element.SetValue(BlockedSendCommandProperty, value);
+
     private static readonly DependencyPropertyKey IsComposingPropertyKey = DependencyProperty.RegisterAttachedReadOnly(
         "IsComposing",
         typeof(bool),
@@ -114,6 +125,10 @@ public static class ChatInput
             if (command?.CanExecute(null) == true)
             {
                 command.Execute(null);
+            }
+            else
+            {
+                GetBlockedSendCommand(textBox)?.Execute(null);
             }
         }
         else if (wantsNewLine)

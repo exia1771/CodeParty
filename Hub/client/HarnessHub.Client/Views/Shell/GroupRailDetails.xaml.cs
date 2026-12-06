@@ -6,6 +6,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.Localization;
+using HarnessHub.Client.Views.Chat;
 
 namespace HarnessHub.Client.Views.Shell;
 
@@ -63,7 +64,7 @@ public partial class GroupRailDetails : UserControl
 
     private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
-        if (eventArgs.PropertyName != nameof(MainWindowViewModel.SelectedGroup)) return;
+        if (eventArgs.PropertyName is not (nameof(MainWindowViewModel.SelectedGroup) or nameof(MainWindowViewModel.SelectedRailEntry))) return;
         // A different identity starts from what its own viewport can show; 显示更多 is per opening, not remembered.
         Group?.ResetRailExpansion();
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => UpdateBranchCapacity());
@@ -136,9 +137,23 @@ public partial class GroupRailDetails : UserControl
         if (TryBranch(sender, out var shell, out var group, out var item)) shell.DeleteRailBranch(group, item, Confirm);
     }
 
-    private void OnCreateBranch(object sender, RoutedEventArgs e)
+    private void OnCollapseDetails(object sender, RoutedEventArgs e)
     {
-        if (Group is { } group && Shell is { } shell) shell.CreateRailBranch(group);
+        if (Shell is { } shell) shell.IsRailExpanded = false;
+    }
+
+    private async void OnCreateBranch(object sender, RoutedEventArgs e)
+    {
+        if (Group is not { } group || Shell is not { } shell) return;
+        var created = await shell.CreateRailBranchAsync(group);
+        FocusComposerAfterCreate(created, group);
+    }
+
+    /// <summary>Only a created branch in the conversation still selected after the await may take focus.</summary>
+    internal void FocusComposerAfterCreate(bool created, GroupViewModel target)
+    {
+        if (!created || !ReferenceEquals(Shell?.SelectedRailEntry?.Conversation, target)) return;
+        if (Window.GetWindow(this)?.FindName("ChatView") is ChatView chat) chat.FocusComposer();
     }
 
     /// <summary>Reveal one more batch of rows; the rest stays reachable by scrolling.</summary>

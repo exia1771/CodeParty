@@ -1,4 +1,5 @@
 using HarnessHub.Application.Abstractions;
+using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Domain;
 
@@ -6,15 +7,22 @@ namespace HarnessHub.Application.Services;
 
 public sealed partial class QueryService
 {
-    private IReadOnlyList<ReceiverTurnTargetView> BuildActiveReceiverTurns(IDataSession session, Project project)
+    private IReadOnlyList<ReceiverTurnTargetView> BuildActiveReceiverTurns(
+        IDataSession session,
+        Project project,
+        IReadOnlyList<MemberView>? projectMembers = null,
+        IReadOnlyDictionary<Guid, Project>? visibleProjects = null)
     {
         var projects = project.IsDirect || project.IsTaskConversation
             ? new Dictionary<Guid, Project> { [project.Id] = project }
-            : VisibleTaskProjects(session, project.Id);
+            : visibleProjects ?? VisibleTaskProjects(session, project.Id);
         var targets = new List<ReceiverTurnTargetView>();
         foreach (var routeProject in projects.Values)
         {
-            foreach (var member in BuildMembers(session, routeProject, routeProject.Id).Members)
+            var members = routeProject.Id == project.Id && projectMembers is not null
+                ? projectMembers
+                : BuildMembers(session, routeProject, routeProject.Id).Members;
+            foreach (var member in members)
             {
                 if (member.Receiver is not { Status: "live", ActiveTurn: { } active, ReceiverInstanceId: { } instance } receiver ||
                     member.ParticipationConnectorId is not { } connectorId) continue;

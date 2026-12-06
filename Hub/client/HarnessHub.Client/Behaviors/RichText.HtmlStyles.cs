@@ -23,7 +23,7 @@ public static partial class RichText
             target.FontStyle = style;
             break;
         }
-        if (source.LocalName == "kbd") target.SetResourceReference(TextElement.FontFamilyProperty, "Font.Code");
+        if (source.LocalName == "kbd") SetThemeResource(target, TextElement.FontFamilyProperty, "Font.Code");
         if (source.LocalName is "small" or "big") target.FontSize = HtmlRelativeFontSize(source);
     }
 

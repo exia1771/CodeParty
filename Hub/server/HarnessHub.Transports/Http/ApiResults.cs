@@ -63,7 +63,13 @@ internal static class ApiResults
         [typeof(MessageView)] = ["author_kind"]
     };
 
-    private static readonly ConcurrentDictionary<(bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings, bool BrowserInteractive, bool BuiltinExtensions), JsonSerializerOptions> ApiJsonOptionsCache = new();
+    internal static readonly IReadOnlyDictionary<Type, string[]> ReceiverTurnProgressFields = new Dictionary<Type, string[]>
+    {
+        [typeof(MetaEntriesView)] = ["receiver_turn_progress"],
+        [typeof(ReceiverActiveTurn)] = ["native_progress_at"]
+    };
+
+    private static readonly ConcurrentDictionary<(bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings, bool BrowserInteractive, bool BuiltinExtensions, bool TurnProgress), JsonSerializerOptions> ApiJsonOptionsCache = new();
 
     internal static void OmitFields(JsonTypeInfo info, IReadOnlyDictionary<Type, string[]> fieldsByType)
     {
@@ -89,6 +95,9 @@ internal static class ApiResults
     internal static void OmitBuiltinExtensions(JsonTypeInfo info) =>
         OmitFields(info, BuiltinExtensionFields);
 
+    internal static void OmitReceiverTurnProgress(JsonTypeInfo info) =>
+        OmitFields(info, ReceiverTurnProgressFields);
+
     internal static JsonSerializerOptions ApiJsonOptions(HttpContext context)
     {
         var displayMetadata = context.Request.Headers[DesktopProtocol.ReceiverDisplayMetadataHeader] == DesktopProtocol.Version;
@@ -96,8 +105,9 @@ internal static class ApiResults
         var deviceBindings = context.Request.Headers[DesktopProtocol.KeyVaultDeviceBindingsHeader] == DesktopProtocol.Version;
         var browserInteractive = context.Request.Headers[DesktopProtocol.BrowserPreviewInteractiveHeader] == DesktopProtocol.Version;
         var builtinExtensions = context.Request.Headers[DesktopProtocol.BuiltinExtensionMentionsHeader] == DesktopProtocol.Version;
-        if (displayMetadata && websiteAccounts && deviceBindings && browserInteractive && builtinExtensions) return HarnessJson.Options;
-        return ApiJsonOptionsCache.GetOrAdd((displayMetadata, websiteAccounts, deviceBindings, browserInteractive, builtinExtensions), static key => new JsonSerializerOptions(HarnessJson.Options)
+        var turnProgress = context.Request.Headers[DesktopProtocol.ReceiverTurnProgressHeader] == DesktopProtocol.Version;
+        if (displayMetadata && websiteAccounts && deviceBindings && browserInteractive && builtinExtensions && turnProgress) return HarnessJson.Options;
+        return ApiJsonOptionsCache.GetOrAdd((displayMetadata, websiteAccounts, deviceBindings, browserInteractive, builtinExtensions, turnProgress), static key => new JsonSerializerOptions(HarnessJson.Options)
         {
             TypeInfoResolver = new DefaultJsonTypeInfoResolver
             {
@@ -110,6 +120,7 @@ internal static class ApiResults
                         if (!key.DeviceBindings) OmitKeyVaultDeviceBindings(info);
                         if (!key.BrowserInteractive) OmitBrowserInteractiveFields(info);
                         if (!key.BuiltinExtensions) OmitBuiltinExtensions(info);
+                        if (!key.TurnProgress) OmitReceiverTurnProgress(info);
                     }
                 }
             }

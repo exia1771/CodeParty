@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Client.Localization;
@@ -15,6 +16,7 @@ namespace HarnessHub.Client.ViewModels;
 public sealed partial class GroupViewModel
 {
     private readonly ObservableCollection<ConversationBranchItemViewModel> railRead = [];
+    private readonly HashSet<ConversationBranchItemViewModel> observedRailItems = [];
     private DateTimeOffset? railReadAt;
 
     /// <summary>The rows the rail shows: live when this conversation is open and its list is read, else the last standalone read.</summary>
@@ -38,27 +40,36 @@ public sealed partial class GroupViewModel
     /// <summary>Keeps <see cref="RailBranchesShown"/> in step in place (insert / move / remove), so row containers and their animations survive refreshes.</summary>
     private void SyncRailShown()
     {
-        var all = RailBranches.ToList();
+        var all = RailBranches.Where(item => item is not null).ToList();
+        ObserveRailItems(all);
+
+        // Prioritise the complete candidate set before the viewport truncates it. Sorting only the
+        // already-truncated projection leaves a waiting branch hidden behind 显示更多.
+        var ordered = all
+            .OrderByDescending(RailAttention)
+            .ThenByDescending(item => item.HasUnread)
+            .ToList();
+
         List<ConversationBranchItemViewModel> wanted;
         if (railVisibleCapacity <= 0)
         {
             // Not measured yet (for example a list built before its window exists): keep the old five-row seed.
-            var limit = Math.Min(all.Count, RailBranchBatch + railExtraRows);
-            wanted = all.Take(limit).ToList();
-            if (limit < all.Count && all.FirstOrDefault(item => item.IsViewed) is { } viewed && !wanted.Contains(viewed))
+            var limit = Math.Min(ordered.Count, RailBranchBatch + railExtraRows);
+            wanted = ordered.Take(limit).ToList();
+            if (limit < ordered.Count && ordered.FirstOrDefault(item => item.IsViewed) is { } viewed && !wanted.Contains(viewed))
                 wanted[^1] = viewed;
         }
-        else if (all.Count <= railVisibleCapacity)
+        else if (ordered.Count <= railVisibleCapacity)
         {
-            wanted = all;
+            wanted = ordered;
         }
         else
         {
             // Leave one row for the 显示更多 button while any rows remain hidden.
             var rowsBeforeButton = Math.Max(1, railVisibleCapacity - 1);
-            var limit = Math.Min(all.Count, rowsBeforeButton + railExtraRows);
-            wanted = all.Take(limit).ToList();
-            if (limit < all.Count && all.FirstOrDefault(item => item.IsViewed) is { } viewed && !wanted.Contains(viewed))
+            var limit = Math.Min(ordered.Count, rowsBeforeButton + railExtraRows);
+            wanted = ordered.Take(limit).ToList();
+            if (limit < ordered.Count && ordered.FirstOrDefault(item => item.IsViewed) is { } viewed && !wanted.Contains(viewed))
                 wanted[^1] = viewed;
         }
 
@@ -72,6 +83,36 @@ public sealed partial class GroupViewModel
         }
 
         RaiseRailMore();
+    }
+
+    private static int RailAttention(ConversationBranchItemViewModel item) => item.Session switch
+    {
+        { Waiting: > 0 } => 4,
+        { Retrying: > 0 } or { Blocked: > 0 } or { ModelUnavailable: > 0 } => 3,
+        { Working: > 0 } => 2,
+        { ProcessingUnconfirmed: > 0 } => 1,
+        _ => 0
+    };
+
+    /// <summary>Session and unread changes re-order the complete projection without changing the source list.</summary>
+    private void ObserveRailItems(IReadOnlyList<ConversationBranchItemViewModel> items)
+    {
+        foreach (var stale in observedRailItems.Where(item => item is not null && !items.Contains(item)).ToArray())
+        {
+            stale.PropertyChanged -= OnRailItemChanged;
+            observedRailItems.Remove(stale);
+        }
+        foreach (var item in items)
+        {
+            if (item is not null && observedRailItems.Add(item)) item.PropertyChanged += OnRailItemChanged;
+        }
+    }
+
+    private void OnRailItemChanged(object? sender, PropertyChangedEventArgs eventArgs)
+    {
+        if (eventArgs.PropertyName is nameof(ConversationBranchItemViewModel.Session)
+            or nameof(ConversationBranchItemViewModel.HasUnread))
+            SyncRailShown();
     }
 
     private void OnLiveRailBranchesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs args)

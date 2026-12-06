@@ -366,6 +366,11 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool FriendDefaultConnector { get; init; }
 
+    /// <summary>Receivers may report first observed E5 <c>active_turn.native_progress_at</c>. Opt-in via <c>X-HarnessHub-Receiver-Turn-Progress: 1</c>.</summary>
+    [JsonPropertyName("receiver_turn_progress")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiverTurnProgress { get; init; }
+
 }
 
 public sealed record MetaView

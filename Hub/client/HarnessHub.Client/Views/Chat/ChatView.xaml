@@ -11,8 +11,10 @@
              xmlns:memberViews="clr-namespace:HarnessHub.Client.Views.Members"
              xmlns:chatViews="clr-namespace:HarnessHub.Client.Views.Chat"
              xmlns:previewViews="clr-namespace:HarnessHub.Client.Views.Preview"
+             xmlns:views="clr-namespace:HarnessHub.Client.Views"
              x:Name="Root">
     <UserControl.Resources>
+        <views:HalfCornerRadiusConverter x:Key="HalfCornerRadius" />
 <DataTemplate x:Key="SpecialThreadAreaTemplate">
 <Grid x:Name="ThreadArea" Margin="20,6,0,0" Visibility="{Binding ShowsThreadArea, Converter={StaticResource VisibleWhen}}">
                     <Border Width="2" HorizontalAlignment="Left" CornerRadius="1" Margin="0,2,0,2" IsHitTestVisible="False"
@@ -556,7 +558,11 @@
                     <Setter TargetName="Row" Property="Margin" Value="0,3,0,0" />
                     <Setter TargetName="Header" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="Bubble" Property="CornerRadius" Value="18" />
-                    <Setter TargetName="Wash" Property="CornerRadius" Value="17" />
+                    <!-- 连续发言只保留一条共享的阅读节奏：不重复头像/名字、身份色和重边框；
+                         高对比度仍用系统文字色描边，避免气泡与页面背景失去边界。 -->
+                    <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.ContinuationBorder}" />
+                    <Setter TargetName="Wash" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Spine" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
                 <!-- 仅包含独立 HTML 预览卡片时显示轻量作者头 -->
                 <MultiDataTrigger>
@@ -585,7 +591,7 @@
                     <Setter TargetName="WebCardAuthorHeader" Property="HorizontalAlignment" Value="Right" />
                     <Setter TargetName="Status" Property="HorizontalAlignment" Value="Right" />
                     <Setter TargetName="Bubble" Property="Background" Value="{DynamicResource Brush.Bubble.MineFill}" />
-                    <Setter TargetName="Bubble" Property="BorderBrush" Value="Transparent" />
+                    <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.MineBorder}" />
                     <Setter TargetName="Bubble" Property="behaviors:ScopedPalette.Key" Value="Palette.Mine" />
                     <Setter TargetName="Wash" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="Spine" Property="Visibility" Value="Collapsed" />
@@ -1249,7 +1255,7 @@
         <DataTemplate x:Key="ChatHistoryTemplate">
             <!-- 2026-11-16 定稿：所有条目（气泡、卡片、系统条目、日期）共用居中阅读列 ChatColumnWidth；两侧留白，导航条留在右侧空白里 -->
             <ListBox x:Name="MessageList" Style="{StaticResource ChatList}" Padding="0,4,0,14"
-                     VirtualizingPanel.CacheLength="0" VirtualizingPanel.CacheLengthUnit="Item"
+                     VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
                      ItemsSource="{Binding SelectedGroup.TimelineItems}"
                      behaviors:ChatScroll.IsEnabled="True"
                      AutomationProperties.Name="{loc:T Chat.0634}">
@@ -1543,7 +1549,6 @@
                 <Grid x:Name="StickyRoot" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,8,0,0" Panel.ZIndex="3"
                       MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
                       Visibility="Collapsed" behaviors:Motion.RevealOffsetY="-6">
-                    <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" Effect="{DynamicResource Effect.Card}" IsHitTestVisible="False" CacheMode="BitmapCache" />
                     <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
                         <DockPanel Margin="4">
                             <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Click="OnStickyFold"
@@ -1723,8 +1728,8 @@
                         </ItemsControl>
                     </ScrollViewer>
                 </Expander>
-                <!-- 活动条（2026-11-07；2026-11-18 Exia 两行；2026-11-24 去掉 +N）：
-                     74 DIP 药丸 + 48 DIP 头像，最多三颗；放不下的成员不再用 “+N” 占位。
+                <!-- 活动条（2026-11-07；2026-11-18 Exia 两行；2026-12-05 恢复紧凑 +N）：
+                     74 DIP 药丸 + 48 DIP 头像，最多三颗；放不下的成员由右侧小 +N 打开现有全部成员窗口。
                      全局“显示输入框上方的好友状态”关闭时整条带和背后预留遮罩一起收起。 -->
                         <StackPanel x:Name="BarSessionNotice" Width="{Binding ActivityWidth, ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,6">
                             <StackPanel.Style>
@@ -1800,10 +1805,11 @@
                             <Setter Property="Template">
                                 <Setter.Value>
                                     <ControlTemplate TargetType="Button">
-                                        <Grid Width="40" Height="40">
-                                            <Border x:Name="Circle" CornerRadius="20" Background="{TemplateBinding Background}"
-                                                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
-                                            <Border x:Name="HoverFill" CornerRadius="20" Background="{DynamicResource Brush.Hover}" Opacity="0" IsHitTestVisible="False" />
+                                        <Grid HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                                            <Border x:Name="Circle" CornerRadius="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource HalfCornerRadius}}"
+                                                    Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
+                                            <Border x:Name="HoverFill" CornerRadius="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource HalfCornerRadius}}"
+                                                    Background="{DynamicResource Brush.Hover}" Opacity="0" IsHitTestVisible="False" />
                                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Grid>
                                         <ControlTemplate.Triggers>
@@ -1880,6 +1886,13 @@
                                Closed="OnActivityFlyoutClosed">
                             <chatViews:ActivityFlyoutView x:Name="ActivityFlyoutContent" />
                         </Popup>
+                        <Button x:Name="ActivityOverflow" DockPanel.Dock="Right" Style="{StaticResource ActivityBarCircleButton}"
+                                Width="32" Height="32" Margin="6,0,0,0" FontSize="11.5" FontWeight="SemiBold"
+                                Content="{Binding ActivityLayout.OverflowText, ElementName=Root}"
+                                Click="OnActivityOverflowClick"
+                                ToolTip="{Binding ActivityLayout.OverflowTip, ElementName=Root}"
+                                AutomationProperties.Name="{Binding ActivityLayout.OverflowHeading, ElementName=Root}"
+                                Visibility="{Binding ActivityLayout.HasOverflow, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                         <ItemsControl x:Name="ActivityRows" ItemsSource="{Binding ActivityLayout.Rows, ElementName=Root}" Focusable="False"
                                       AutomationProperties.Name="{loc:T Chat.0669}">
                             <ItemsControl.ItemsPanel>
@@ -2038,10 +2051,70 @@
                                             <Setter TargetName="TurnDisc" Property="Opacity" Value="0.6" />
                                         </DataTrigger>
                                         <!-- 停止后原位保留、整项变淡，不移除（2026-11-07 用户：“我不想抖动”） -->
+                                        <!-- 空闲行只保留姓名和可用入口，不再用整块身份色制造噪声。 -->
+                                        <DataTrigger Binding="{Binding IsIdle}" Value="True">
+                                            <Setter TargetName="Wash" Property="Opacity" Value="0" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                                            <Setter TargetName="RowName" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                            <Setter TargetName="RowName" Property="FontWeight" Value="Normal" />
+                                            <Setter TargetName="RowMetrics" Property="Visibility" Value="Collapsed" />
+                                            <Setter TargetName="ActivityWho" Property="Opacity" Value="0.65" />
+                                        </DataTrigger>
+                                        <!-- 正在工作：身份色留在头像/第一行，边框用强调色，当前状态/任务在第二行。 -->
+                                        <DataTrigger Binding="{Binding Status}" Value="thinking">
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="processing">
+                                            <Setter TargetName="Wash" Property="Opacity" Value="0.35" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                        </DataTrigger>
+                                        <!-- 待确认/重试：文字和图标先说明状态，颜色只做辅助。 -->
+                                        <DataTrigger Binding="{Binding Status}" Value="waiting">
+                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                                            <Setter TargetName="Wash" Property="Opacity" Value="0.55" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Warning}" />
+                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="retrying">
+                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
+                                            <Setter TargetName="Wash" Property="Opacity" Value="0.55" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Warning}" />
+                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="blocked">
+                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                                            <Setter TargetName="Wash" Property="Opacity" Value="0.6" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
+                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="unavailable">
+                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                                            <Setter TargetName="Wash" Property="Opacity" Value="0.6" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
+                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
+                                        </DataTrigger>
                                         <DataTrigger Binding="{Binding IsStopped}" Value="True">
                                             <Setter TargetName="Wash" Property="Opacity" Value="0.35" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                                            <Setter TargetName="RowName" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
                                             <Setter TargetName="RowDetail" Property="Opacity" Value="0.7" />
                                             <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+                                        </DataTrigger>
+                                        <!-- 结束/上次记录继续可读，但不再和正在工作抢视觉。 -->
+                                        <DataTrigger Binding="{Binding IsRecord}" Value="True">
+                                            <Setter TargetName="Wash" Property="Opacity" Value="0.2" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                                            <Setter TargetName="RowName" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                            <Setter TargetName="RowMetrics" Property="Opacity" Value="0.75" />
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding HasWorkspaceWarning}" Value="True">
                                             <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
@@ -2185,18 +2258,22 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Grid Margin="0,4,8,2">
-                                                <Border CornerRadius="8" Padding="8,4,26,4" Background="{DynamicResource Brush.AccentSoft}"
-                                                        BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1"
+                                                <Button x:Name="ExtensionChip" Style="{StaticResource ComposerChipButton}"
+                                                        PreviewKeyDown="OnExtensionChipKeyDown"
                                                         ToolTip="{Binding ShortTag}" AutomationProperties.Name="{Binding AccessibleName}">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <TextBlock Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" FontSize="12"
-                                                                   Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
-                                                        <TextBlock Text="{Binding DisplayName, StringFormat=@{0}}" FontSize="12.5" Margin="5,0,0,0" MaxWidth="220" TextTrimming="CharacterEllipsis"
-                                                                   Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                </Border>
+                                                    <Border CornerRadius="8" Padding="8,4,26,4" Background="{DynamicResource Brush.AccentSoft}"
+                                                            BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" FontSize="12"
+                                                                       Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                                            <TextBlock Text="{Binding DisplayName, StringFormat=@{0}}" FontSize="12.5" Margin="5,0,0,0" MaxWidth="220" TextTrimming="CharacterEllipsis"
+                                                                       Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                </Button>
                                                 <Button Style="{StaticResource IconButton}" Width="22" Height="22" Margin="0,0,3,0" HorizontalAlignment="Right" VerticalAlignment="Center"
                                                         Focusable="False" ToolTip="{loc:T Chat.0680}" AutomationProperties.Name="{loc:F Chat.0681, Path=DisplayName}"
+                                                        Click="OnComposerActionClick"
                                                         Command="{Binding DataContext.SelectedGroup.RemoveExtensionReferenceCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                         CommandParameter="{Binding}">
                                                     <controls:HubIcon Kind="Close" Width="10" Height="10" />
@@ -2317,6 +2394,7 @@
                                              IsReadOnly="{Binding SelectedGroup.CanSend, Converter={StaticResource Not}}"
                                              Text="{Binding SelectedGroup.Draft, UpdateSourceTrigger=PropertyChanged}"
                                              behaviors:ChatInput.SendCommand="{Binding ComposerSendCommand, ElementName=Root}"
+                                             behaviors:ChatInput.BlockedSendCommand="{Binding SelectedGroup.ExplainBlockedSendCommand}"
                                              behaviors:ChatInput.EnterSends="{Binding Settings.EnterSends}"
                                              behaviors:MentionPicker.Members="{Binding SelectedGroup.MentionMembers}"
                                              behaviors:MentionPicker.Folder="{Binding SelectedGroup.ResourceFolder}"
@@ -2378,7 +2456,9 @@
                                             IsEnabled="{Binding (behaviors:ChatInput.IsComposing), ElementName=Composer, Converter={StaticResource Not}}">
                                         <Button x:Name="SendButton" Style="{StaticResource AccentButton}" Width="43" Height="43" FontSize="16"
                                                 Click="OnComposerActionClick" LostKeyboardFocus="OnComposerActionLostFocus"
-                                                Command="{Binding ComposerSendCommand, ElementName=Root}" ToolTip="{loc:T Chat.0696}"
+                                                Command="{Binding ComposerSendCommand, ElementName=Root}"
+                                                ToolTip="{Binding SelectedGroup.SendToolTip}"
+                                                ToolTipService.ShowOnDisabled="True"
                                                 AutomationProperties.Name="{loc:T Chat.0696}"><controls:HubIcon Kind="Send" Width="18" Height="18" /></Button>
                                     </Border>
                                 </StackPanel>

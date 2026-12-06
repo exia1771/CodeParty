@@ -363,12 +363,12 @@ public static partial class RichText
             "CAUTION" => ("Caution", Loc.T("Chat.0045"), "Stop"),
             _ => ("Note", Loc.T("Chat.0046"), "Chat")
         };
-        var section = new Section { Margin = new Thickness(0, 4, 0, 8), Padding = new Thickness(10, 6, 10, 2), BorderThickness = new Thickness(3, 0, 0, 0) };
-        section.SetResourceReference(Block.BorderBrushProperty, $"Brush.Callout.{key}");
-        section.SetResourceReference(TextElement.BackgroundProperty, $"Brush.Callout.{key}Soft");
-        section.SetResourceReference(TextElement.ForegroundProperty, "Brush.Callout.Text");
+        var section = new Section { Padding = new Thickness(10, 6, 10, 2), Margin = new Thickness(0, 4, 0, 8), BorderThickness = new Thickness(3, 0, 0, 0) };
+        SetThemeResource(section, Block.BorderBrushProperty, $"Brush.Callout.{key}");
+        SetThemeResource(section, TextElement.BackgroundProperty, $"Brush.Callout.{key}Soft");
+        SetThemeResource(section, TextElement.ForegroundProperty, "Brush.Callout.Text");
         var title = new Paragraph { Margin = new Thickness(0, 0, 0, 4), FontWeight = FontWeights.SemiBold };
-        title.SetResourceReference(TextElement.ForegroundProperty, $"Brush.Callout.{key}");
+        SetThemeResource(title, TextElement.ForegroundProperty, $"Brush.Callout.{key}");
         var icon = new HubIcon { Kind = glyph, Width = 15, Height = 15, Margin = new Thickness(0, 0, 5, 0) };
         icon.SetResourceReference(Control.ForegroundProperty, $"Brush.Callout.{key}");
         title.Inlines.Add(new InlineUIContainer(icon) { BaselineAlignment = BaselineAlignment.Center });
@@ -453,10 +453,12 @@ public static partial class RichText
         AutomationProperties.SetHelpText(toggle, Loc.T("Chat.0048"));
 
         var body = new Section { Padding = new Thickness(12, 2, 0, 0), Margin = new Thickness(9, 3, 0, 0), BorderThickness = new Thickness(2, 0, 0, 0) };
-        body.SetResourceReference(Block.BorderBrushProperty, "Brush.Border");
+        SetThemeResource(body, Block.BorderBrushProperty, "Brush.Border");
+        var detailsThemeOwner = SelectableMessage.CurrentThemeTarget;
         section.Blocks.Add(new BlockUIContainer(toggle) { Margin = new Thickness(0) });
         void Update()
         {
+            using var _ = SelectableMessage.UseThemeTarget(detailsThemeOwner);
             chevron.Kind = expanded ? "ChevronDown" : "ChevronRight";
             body.Blocks.Clear();
             if (body.Parent is not null) section.Blocks.Remove(body);

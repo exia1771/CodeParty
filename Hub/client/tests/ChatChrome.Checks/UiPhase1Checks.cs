@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Automation;
@@ -259,11 +260,12 @@ internal static class UiPhase1Checks
             Assert(rows.All(row => row.ActualWidth > 150 && row.Focusable)
                 && AutomationProperties.GetName(rows[0]) == ((ConversationBranchItemViewModel)rows[0].DataContext).AccessibleName,
                 "details branch rows are narrow, unfocusable or unnamed");
-            var tokens = Descendants<TextBlock>(details).Where(text => text.Name == "BranchTokens").ToArray();
-            Assert(tokens.Count(text => text.IsVisible) == 2
-                && tokens.Any(text => text.IsVisible && text.Text.StartsWith("≈", StringComparison.Ordinal))
-                && !tokens.Any(text => text.IsVisible && text.Text is "0" or "≈0"),
-                "details lost token estimates or fabricated unknown totals as zero");
+            var tokenItems = rows.Select(row => (ConversationBranchItemViewModel)row.DataContext).ToArray();
+            Assert(tokenItems.Count(item => item.TokenText is not null) == 2
+                && tokenItems.Where(item => item.TokenText is not null).All(item =>
+                    item.TokenText!.StartsWith("≈", StringComparison.Ordinal) && item.TokenText != "≈0"
+                    && Equals(rows.Single(row => ReferenceEquals(row.DataContext, item)).ToolTip, item.TokenTip)),
+                "details lost token estimates, fabricated unknown totals as zero, or dropped the hover detail");
             Assert(Descendants<TextBlock>(details).Count(text => text.Name == "BranchTime" && text.IsVisible && text.Text.Length > 0) == 3,
                 "details lost branch activity times");
             Assert(Descendants<Ellipse>(details).Count(shape => shape.Name == "StatusRing") == 3,
@@ -518,18 +520,32 @@ internal static class UiPhase1Checks
             };
             var queried = new List<Guid[]>();
             var failuresBeforeSuccess = 1;
+            // Controlled diagnostic only: HARNESSHUB_NAVIGATOR_TIMING=1 logs when the read starts/retries
+            // and what the fixed 550ms wait actually contains. It does not wait longer or alter the gate.
+            var markerClock = Stopwatch.StartNew();
+            var logMarkers = Environment.GetEnvironmentVariable("HARNESSHUB_NAVIGATOR_TIMING") == "1";
+            void Nav(string message)
+            {
+                if (logMarkers) Console.WriteLine($"NAV +{markerClock.Elapsed.TotalMilliseconds:0.0}ms {message}");
+            }
             group.ReadMessageMarkers = (roots, _) =>
             {
+                var attempt = queried.Count + 1;
                 queried.Add(roots.ToArray());
+                Nav($"read#{attempt} start roots={roots.Count}");
                 if (failuresBeforeSuccess > 0)
                 {
                     failuresBeforeSuccess--;
+                    Nav($"read#{attempt} failed");
                     return Task.FromException<IReadOnlyList<MessageMarkerView>>(new InvalidOperationException("Synthetic marker query failure"));
                 }
+                Nav($"read#{attempt} ok");
                 return Task.FromResult<IReadOnlyList<MessageMarkerView>>(roots.Contains(rootId) ? involved.ToArray() : []);
             };
+            Nav("invalidate");
             group.InvalidateMessageMarkers();
             Pause(550);
+            Nav($"after550 markers={markers.Children.Count} queries={queried.Count}");
             var foldedMarker = markers.Children.OfType<Button>().Single(marker =>
                 AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal));
             var ownMarker = markers.Children.OfType<Button>().First(marker =>

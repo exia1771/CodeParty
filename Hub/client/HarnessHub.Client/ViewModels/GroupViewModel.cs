@@ -26,7 +26,8 @@ public interface IMessageChannel
 /// <param name="BranchConflict">The service answered BRANCH_CONFLICT: the conversation moved to another branch before this send.</param>
 public sealed record SendOutcome(SendState State, Guid? MessageId = null, string? Error = null,
     bool BranchConflict = false, bool RestoreDraft = false,
-    Guid? WorkspaceRecoveryMembershipId = null, Guid? WorkspaceRecoveryBranchId = null);
+    Guid? WorkspaceRecoveryMembershipId = null, Guid? WorkspaceRecoveryBranchId = null,
+    DateTimeOffset? ServerCreatedAt = null);
 
 internal delegate void ComposerMessageSent(ThreadViewModel? thread, MessageItemViewModel message, Task? confirmation);
 
@@ -65,6 +66,9 @@ public sealed partial class GroupViewModel : ObservableObject
     // command in the window to re-evaluate on each keystroke.
     private LocalCommand? sendCommand;
     private int lastMessageIndex = -1;
+    private readonly Dictionary<Guid, MessageItemViewModel> timelineMessagesById = [];
+    private readonly HashSet<MessageItemViewModel> observedTimelineMessages = [];
+    private readonly HashSet<MessageItemViewModel> unconfirmedTimelineMessages = [];
     private MessageItemViewModel? replyTarget;
     private ThreadViewModel? thread;
     private readonly Dictionary<Guid, ThreadViewModel> inlineThreads = [];
@@ -106,8 +110,11 @@ public sealed partial class GroupViewModel : ObservableObject
         });
         sendCommand = new LocalCommand(() => Send(), () => CanSend && Composer.IsSendable && (!string.IsNullOrWhiteSpace(Draft) || Composer.HasReady || HasPendingQuotes));
         SendCommand = sendCommand;
+        ExplainBlockedSendCommand = new LocalCommand(() => Composer.ExplainBlockedSend(), () => Composer.HasItems);
         Composer.PropertyChanged += (_, changed) =>
         {
+            if (changed.PropertyName is nameof(Composer.SendBlockReason) or nameof(Composer.HasNotice))
+                OnPropertyChanged(nameof(SendToolTip));
             if (changed.PropertyName is nameof(Composer.HasReady) or nameof(Composer.IsSendable))
             {
                 sendCommand?.RaiseCanExecuteChanged();
@@ -118,6 +125,7 @@ public sealed partial class GroupViewModel : ObservableObject
             // Track the newest message by timeline position: every property below used to walk the
             // whole Items list, which made a long first screen O(n²) (P7).
             TrackLastMessage(changed);
+            TrackTimelineMessageIndex(changed);
             OnPropertyChanged(nameof(ShowsEmptyBranch));
             OnPropertyChanged(nameof(LastPreview));
             OnPropertyChanged(nameof(LastTimeText));
@@ -196,7 +204,7 @@ public sealed partial class GroupViewModel : ObservableObject
             {
                 Thread = existing;
                 message.IsThreadFolded = !message.IsThreadFolded;
-                if (!message.IsThreadFolded && existing.Error is not null) _ = open(message);
+                if (!message.IsThreadFolded && (existing.Error is not null || existing.NeedsRefresh)) _ = open(message);
             }
             else
             {
@@ -743,6 +751,9 @@ public sealed partial class GroupViewModel : ObservableObject
     /// <summary>Placeholder in the composer; a direct chat names the friend.</summary>
     public string ComposerHint => IsDirect ? Loc.F("Shell.0038", Name) : Loc.T("Shell.0039");
 
+    /// <summary>Default send tooltip, or the concrete attachment reason while sending is blocked.</summary>
+    public string SendToolTip => Composer.SendBlockReason ?? Loc.T("Chat.0696");
+
     public string Topic
     {
         get => topic;
@@ -1124,6 +1135,67 @@ public sealed partial class GroupViewModel : ObservableObject
         }
     }
 
+    internal bool HasTimelineMessages => timelineMessagesById.Count > 0;
+
+    internal MessageItemViewModel? FindTimelineMessage(Guid messageId) => timelineMessagesById.GetValueOrDefault(messageId);
+
+    internal IReadOnlyCollection<MessageItemViewModel> UnconfirmedTimelineMessages => unconfirmedTimelineMessages;
+
+    private void TrackTimelineMessageIndex(NotifyCollectionChangedEventArgs changed)
+    {
+        if (changed.Action == NotifyCollectionChangedAction.Reset)
+        {
+            foreach (var message in observedTimelineMessages) message.PropertyChanged -= OnTimelineMessageChanged;
+            observedTimelineMessages.Clear();
+            timelineMessagesById.Clear();
+            unconfirmedTimelineMessages.Clear();
+            foreach (var message in Items.OfType<MessageItemViewModel>()) IndexTimelineMessage(message);
+            return;
+        }
+        if (changed.OldItems is not null)
+        {
+            foreach (var message in changed.OldItems.OfType<MessageItemViewModel>())
+            {
+                if (observedTimelineMessages.Remove(message)) message.PropertyChanged -= OnTimelineMessageChanged;
+                unconfirmedTimelineMessages.Remove(message);
+                if (message.MessageId is { } oldId
+                    && timelineMessagesById.TryGetValue(oldId, out var current) && ReferenceEquals(current, message))
+                {
+                    timelineMessagesById.Remove(oldId);
+                }
+            }
+        }
+        if (changed.NewItems is not null)
+        {
+            foreach (var message in changed.NewItems.OfType<MessageItemViewModel>()) IndexTimelineMessage(message);
+        }
+    }
+
+    private void IndexTimelineMessage(MessageItemViewModel message)
+    {
+        if (observedTimelineMessages.Add(message)) message.PropertyChanged += OnTimelineMessageChanged;
+        if (message.MessageId is { } id)
+        {
+            unconfirmedTimelineMessages.Remove(message);
+            timelineMessagesById[id] = message;
+        }
+        else
+        {
+            unconfirmedTimelineMessages.Add(message);
+        }
+    }
+
+    private void OnTimelineMessageChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(MessageItemViewModel.MessageId)
+            && sender is MessageItemViewModel message
+            && message.MessageId is { } id)
+        {
+            unconfirmedTimelineMessages.Remove(message);
+            timelineMessagesById[id] = message;
+        }
+    }
+
     private int FindLastMessageIndex(int from)
     {
         for (var index = Math.Min(from, Items.Count - 1); index >= 0; index--)
@@ -1332,6 +1404,9 @@ public sealed partial class GroupViewModel : ObservableObject
                                     (HasUnread ? Loc.F("Shell.0048", UnreadCount) : string.Empty);
 
     public ICommand SendCommand { get; }
+
+    /// <summary>Shows the concrete attachment reason when Enter cannot send; does not alter the send policy.</summary>
+    public ICommand ExplainBlockedSendCommand { get; }
 
     public ICommand ReplyCommand { get; }
 
@@ -1584,7 +1659,7 @@ public sealed partial class GroupViewModel : ObservableObject
         Items.Add(item);
     }
 
-    /// <summary>Appends a dated item, inserting a day label ("今天" / "昨天" / date) when the day changes.</summary>
+    /// <summary>Appends a dated item at the end of the timeline, inserting a day label ("今天" / "昨天" / date) when needed.</summary>
     public void AppendTimeline(ChatItemViewModel item, DateTimeOffset at)
     {
         var date = at.ToLocalTime().Date;
@@ -1596,6 +1671,62 @@ public sealed partial class GroupViewModel : ObservableObject
 
         Append(item);
     }
+
+    /// <summary>Inserts a server item chronologically when recovering an earlier gap, leaving trailing items (e.g. clock-skewed local sends) at the tail.</summary>
+    internal void InsertTimelineChronologically(ChatItemViewModel item, DateTimeOffset at)
+    {
+        var insertAt = 0;
+        while (insertAt < Items.Count && (CreatedAtOf(Items[insertAt]) is not { } existingAt || existingAt <= at))
+        {
+            insertAt++;
+        }
+
+        if (insertAt == Items.Count)
+        {
+            AppendTimeline(item, at);
+            return;
+        }
+
+        var date = at.ToLocalTime().Date;
+        while (insertAt > 0 && Items[insertAt - 1] is DayDividerViewModel divider && divider.Date != date)
+        {
+            insertAt--;
+        }
+
+        DayDividerViewModel? precedingDivider = null;
+        for (var i = insertAt - 1; i >= 0; i--)
+        {
+            if (Items[i] is DayDividerViewModel existingDivider)
+            {
+                precedingDivider = existingDivider;
+                break;
+            }
+        }
+        if (precedingDivider is null || precedingDivider.Date != date)
+        {
+            Items.Insert(insertAt++, new DayDividerViewModel(date));
+        }
+
+        var before = insertAt > 0 ? Items[insertAt - 1] : null;
+        if (item is MessageItemViewModel message)
+        {
+            message.IsGroupStart = StartsGroup(before, message);
+        }
+        Items.Insert(insertAt, item);
+        if (insertAt + 1 < Items.Count && Items[insertAt + 1] is MessageItemViewModel after)
+        {
+            after.IsGroupStart = StartsGroup(item, after);
+        }
+    }
+
+    private static DateTimeOffset? CreatedAtOf(ChatItemViewModel item) => item switch
+    {
+        MessageItemViewModel message => message.ServerCreatedAt ?? message.CreatedAt,
+        InteractionCardViewModel interaction => interaction.CreatedAt,
+        DecisionCardViewModel decision => decision.CreatedAt,
+        TaskCardViewModel task => task.CreatedAt,
+        _ => null
+    };
 
     /// <summary>
     /// Inserts older history (oldest first) right after <paramref name="afterIndex"/>, keeping day labels
@@ -2438,6 +2569,7 @@ public sealed partial class GroupViewModel : ObservableObject
         // The command result is authoritative; if an event refresh already appended the server copy
         // (or attached this id elsewhere), drop that duplicate.
         message.MessageId ??= outcome.MessageId;
+        message.ServerCreatedAt ??= outcome.ServerCreatedAt;
         if (message.MessageId is { } id && items.Contains(message))
         {
             foreach (var duplicate in items.OfType<MessageItemViewModel>().Where(other => other != message && other.MessageId == id).ToList())

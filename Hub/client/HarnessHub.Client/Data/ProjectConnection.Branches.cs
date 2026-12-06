@@ -118,6 +118,7 @@ public sealed partial class ProjectConnection
         group.NotifyRouteModelPickersChanged();
         group.Thinking.Reset();
         RefreshShownSessionActivity();
+        ClearPendingFastFetch();
         ShownBranchChanged?.Invoke();
         ScheduleBranchReload();
     }
@@ -515,6 +516,7 @@ public sealed partial class ProjectConnection
         group.ClearReplyCues();
         group.InvalidateMessageMarkers();
         group.ReconcileBranchReferences();
+        if (loaded && !suspended) BeginTimelineRebuildStaging(BranchBucketKey(ShownBranchId));
         workPoller.Restart();
         backgroundPoller.Restart();
         failurePoller.Restart();
@@ -542,24 +544,73 @@ public sealed partial class ProjectConnection
                     {
                         var version = activationVersion;
                         var targetBranchId = ShownBranchId;
+                        var targetBranchKey = BranchBucketKey(targetBranchId);
+                        BeginTimelineRebuildStaging(targetBranchKey);
                         var branchReadOrder = ++memberReadOrder;
                         var branchMembersTask = gateway.SupportsFriendClones && targetBranchId is { } bid
                             ? ReadBranchMembersOrNullAsync(bid, Lifetime)
                             : Task.FromResult<IReadOnlyList<MemberView>?>(null);
-                        var (snapshot, snapshotReadOrder) = await ReadRuntimeSnapshotAsync();
-                        var page = await ReadShownMessagesAsync(null, null, Lifetime);
-                        var fetchedBranchMembers = await branchMembersTask;
+                        var snapshotTask = ReadRuntimeSnapshotAsync();
+                        var pageTask = ReadShownMessagesAsync(null, null, Lifetime);
+                        PageResult<MessageView> page;
+                        try
+                        {
+                            // Await the timeline page before runtime snapshot so slow snapshot/runtime never blocks fast-path switch rendering.
+                            page = await pageTask;
+                        }
+                        catch
+                        {
+                            _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                            _ = branchMembersTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                            throw;
+                        }
+                        if (suspended || Lifetime.IsCancellationRequested)
+                        {
+                            _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                            _ = branchMembersTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                            branchReloadAgain = true;
+                            return;
+                        }
+                        replyTallies.Clear();
+                        if (!await BuildTimelineAsync(lastSnapshot?.Tasks ?? [], page, keepUnsent: false, expectedVersion: version))
+                        {
+                            _ = snapshotTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                            _ = branchMembersTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                            branchReloadAgain = true;
+                            continue;
+                        }
+                        var exactCursor = page.EventCursor;
+                        if (exactCursor is { } exact)
+                        {
+                            branchPageCursors[targetBranchKey] = Math.Max(branchPageCursors.GetValueOrDefault(targetBranchKey), exact);
+                            shownRootSeq = Math.Max(shownRootSeq, exact);
+                            if (unappliedByBranch.TryGetValue(targetBranchKey, out var targetBucket))
+                            {
+                                foreach (var seq in targetBucket.Keys.Where(seq => seq <= exact).ToList())
+                                    targetBucket.Remove(seq);
+                            }
+                        }
+                        var replayed = CompleteTimelineRebuildStaging(targetBranchKey, exactCursor);
+                        if (replayed.Count > 0) await ProcessEventsAsync(replayed);
+                        group.EndHistoryLoad(historyLoadOwner);
+
+                        IReadOnlyList<MemberView>? fetchedBranchMembers;
+                        (ProjectSnapshotView Snapshot, long ReadOrder) runtimeResult;
+                        try
+                        {
+                            runtimeResult = await snapshotTask;
+                            fetchedBranchMembers = await branchMembersTask;
+                        }
+                        catch
+                        {
+                            _ = branchMembersTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                            throw;
+                        }
+                        var (snapshot, snapshotReadOrder) = runtimeResult;
                         if (suspended || Lifetime.IsCancellationRequested) { branchReloadAgain = true; return; }
                         if (fetchedBranchMembers is not null && targetBranchId is { } resolvedBranch && resolvedBranch == ShownBranchId)
                             CacheBranchMembers(resolvedBranch, fetchedBranchMembers, branchReadOrder);
                         ApplyRuntime(snapshot, snapshotReadOrder);
-                        if (!await BuildTimelineAsync(snapshot.Tasks, page, keepUnsent: false, expectedVersion: version))
-                        {
-                            branchReloadAgain = true;
-                            continue;
-                        }
-                        foreach (var seq in unappliedMessages.Keys.Where(seq => seq <= snapshot.EventCursor).ToList()) unappliedMessages.Remove(seq);
-                        replyTallies.Clear();
                         reportStatus(null);
                     }
                     catch (OperationCanceledException) when (!Lifetime.IsCancellationRequested)
@@ -583,7 +634,11 @@ public sealed partial class ProjectConnection
         finally
         {
             branchReloadRunning = false;
-            if (!branchReloadAgain || Lifetime.IsCancellationRequested) group.EndHistoryLoad(historyLoadOwner);
+            if (!branchReloadAgain || Lifetime.IsCancellationRequested || suspended)
+            {
+                AbortTimelineRebuildStaging();
+                group.EndHistoryLoad(historyLoadOwner);
+            }
             branchReloadIdle.TrySetResult();
         }
     }

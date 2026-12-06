@@ -91,7 +91,7 @@ public static partial class RichText
         var parts = markdown.Parts;
         var tokens = BuildMarkdownTokens(parts, request.Names, null, false, default);
         ApplyMarkdown(target, state, request, markdown, tokens);
-        if (request.Text.Length == 0)
+        if (CanSkipFileProbe(request))
         {
             state.Enriched = true;
             return;
@@ -219,7 +219,7 @@ public static partial class RichText
         }
         else if (markdown.Document.Count == 1 && markdown.Document[0] is ParagraphBlock paragraph)
         {
-            target.ReplaceInlines(inlines => RenderMarkdownInlines(paragraph.Inline, inlines, tokens, request.Brush), preserve);
+            target.ReplaceInlines(inlines => RenderMarkdownInlines(paragraph.Inline, inlines, tokens, request.Brush), preserve, request.Text);
         }
         else
         {
@@ -249,7 +249,7 @@ public static partial class RichText
                 RenderMarkdownDocument(target, markdown, markdown.Applied ?? tokens, markdown.Brush ?? brush, preserve: true);
             };
             blocks.Add(new BlockUIContainer(button) { Margin = new Thickness(0, 5, 0, 7) });
-        }, preserve);
+        }, preserve, markdown.Source);
     }
 
     private static void RenderMarkdownBlocks(IEnumerable<Markdig.Syntax.Block> source, BlockCollection blocks, MarkdownRender markdown,
@@ -292,7 +292,7 @@ public static partial class RichText
                     break;
                 case QuoteBlock quote:
                     var section = new Section { Margin = new Thickness(0, 4, 0, 8), Padding = new Thickness(10, 0, 0, 0), BorderThickness = new Thickness(3, 0, 0, 0) };
-                    section.SetResourceReference(Block.BorderBrushProperty, "Brush.Border");
+                    SetThemeResource(section, Block.BorderBrushProperty, "Brush.Border");
                     RenderMarkdownBlocks(quote, section.Blocks, markdown, tokens, brush, inQuote: true);
                     blocks.Add(section);
                     break;
@@ -305,8 +305,10 @@ public static partial class RichText
                     };
                     var children = list.OfType<ListItemBlock>().ToArray();
                     var visibleItems = markdown.ContainerPages.GetValueOrDefault(list.Span.Start, 40);
+                    var listThemeOwner = SelectableMessage.CurrentThemeTarget;
                     void AddItems(int from, int to)
                     {
+                        using var _ = SelectableMessage.UseThemeTarget(listThemeOwner);
                         foreach (var child in children.Skip(from).Take(to - from))
                         {
                             var item = new ListItem { Margin = new Thickness(0, 0, 0, 3) };
@@ -334,7 +336,7 @@ public static partial class RichText
                     break;
                 case ThematicBreakBlock:
                     var separator = new Paragraph { Margin = new Thickness(0, 6, 0, 9), BorderThickness = new Thickness(0, 0, 0, 1), FontSize = 1, LineHeight = 1 };
-                    separator.SetResourceReference(Block.BorderBrushProperty, "Brush.Border");
+                    SetThemeResource(separator, Block.BorderBrushProperty, "Brush.Border");
                     blocks.Add(separator);
                     break;
                 case ContainerBlock container:
@@ -356,17 +358,19 @@ public static partial class RichText
         var rows = new TableRowGroup();
         var sourceRows = table.OfType<Markdig.Extensions.Tables.TableRow>().ToArray();
         var visibleRows = markdown.ContainerPages.GetValueOrDefault(table.Span.Start, 40);
+        var tableThemeOwner = SelectableMessage.CurrentThemeTarget;
         void AddRows(int from, int to)
         {
+            using var _ = SelectableMessage.UseThemeTarget(tableThemeOwner);
             foreach (var row in sourceRows.Skip(from).Take(to - from))
             {
                 var targetRow = new System.Windows.Documents.TableRow();
                 foreach (var cell in row.OfType<Markdig.Extensions.Tables.TableCell>())
                 {
                     var targetCell = new System.Windows.Documents.TableCell { Padding = new Thickness(6, 4, 6, 4), BorderThickness = new Thickness(.5), FontWeight = row.IsHeader ? FontWeights.SemiBold : FontWeights.Normal };
-                    targetCell.SetResourceReference(TextElement.BackgroundProperty, "Brush.Surface.Sunken");
-                    targetCell.SetResourceReference(TextElement.ForegroundProperty, "Brush.Text");
-                    targetCell.SetResourceReference(System.Windows.Documents.TableCell.BorderBrushProperty, "Brush.Border");
+                    SetThemeResource(targetCell, TextElement.BackgroundProperty, "Brush.Surface.Sunken");
+                    SetThemeResource(targetCell, TextElement.ForegroundProperty, "Brush.Text");
+                    SetThemeResource(targetCell, System.Windows.Documents.TableCell.BorderBrushProperty, "Brush.Border");
                     var columnIndex = targetRow.Cells.Count;
                     if (columnIndex < table.ColumnDefinitions.Count)
                         targetCell.TextAlignment = table.ColumnDefinitions[columnIndex].Alignment switch
@@ -514,7 +518,7 @@ public static partial class RichText
     private static Hyperlink WebLink(Inline label, Uri uri, string brush)
     {
         var result = new Hyperlink(label) { Cursor = Cursors.Hand, Focusable = true, TextDecorations = null };
-        result.SetResourceReference(TextElement.ForegroundProperty, brush);
+        SetThemeResource(result, TextElement.ForegroundProperty, brush);
         result.Click += (_, _) =>
         {
             try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }

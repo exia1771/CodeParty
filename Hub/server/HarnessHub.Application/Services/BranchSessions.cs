@@ -125,13 +125,14 @@ internal static class BranchSessions
     }
 
     /// <summary>§6.3: closes one route session and tells the receiver (no inbox recipients).</summary>
-    public static void Close(CommandContext context, ProjectMember member, IRouteSession route, Guid branchId, string reason)
+    public static void Close(CommandContext context, ProjectMember member, IRouteSession route, Guid branchId, string reason,
+        IDictionary<ReceiverRuntimeSnapshots.SnapshotEntryKey, ReceiverRuntimeSnapshot>? snapshots = null)
     {
         if (!IsOpen(route)) return;
         // Older hubs kept the runtime on the scoped branch row. Preserve it before closing clears live state.
         if (reason != RouteSessionCloseReasons.BranchDeleted && route is BranchSession row &&
             ReceiverRuntimeSnapshots.ReadRuntime(row.RuntimeJson) is { } runtime)
-            ReceiverRuntimeSnapshots.Record(context.Session, member, row, branchId, runtime);
+            ReceiverRuntimeSnapshots.Record(context.Session, member, row, branchId, runtime, snapshots);
         route.CloseSession(reason, context.Now);
         context.EmitFor(member.ProjectId, "receiver.session_closed", member.AgentId, null, new
         {
@@ -143,9 +144,11 @@ internal static class BranchSessions
     }
 
     /// <summary>§2 downgrade and connector change: every non-base session of the route closes.</summary>
-    public static void CloseRows(CommandContext context, ProjectMember member, string reason)
+    public static void CloseRows(CommandContext context, ProjectMember member, string reason,
+        IReadOnlyList<BranchSession>? openRows = null,
+        IDictionary<ReceiverRuntimeSnapshots.SnapshotEntryKey, ReceiverRuntimeSnapshot>? snapshots = null)
     {
-        foreach (var row in OpenRows(context.Session, member)) Close(context, member, row, row.BranchId, reason);
+        foreach (var row in openRows ?? OpenRows(context.Session, member)) Close(context, member, row, row.BranchId, reason, snapshots);
     }
 
     public static void EmitRequested(CommandContext context, ProjectMember member, IRouteSession route, Guid branchId) =>

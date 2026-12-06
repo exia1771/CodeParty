@@ -13,6 +13,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
@@ -63,6 +64,38 @@ internal static class RailAvatarChecks
         CheckContextMenus(output);
         CheckRightClickKeepsSelection();
         CheckCloneBlockedFromGroupAndDirectCommands();
+        CheckCreateRailBranchResult();
+    }
+
+    private static void CheckCreateRailBranchResult()
+    {
+        using var hub = new ConversationBranchChecks.BranchHub();
+        var group = new GroupViewModel("合成创建群", "群聊", Palette, [], new Channel())
+        {
+            ProjectId = hub.ProjectId
+        };
+        var shell = Shell();
+        shell.Groups.Add(group);
+        shell.SelectedGroup = group;
+        var branches = new ConversationBranchesViewModel(hub.Gateway, hub.ProjectId, group);
+        branches.ApplyProject(hub.B1, hub.Revision);
+        var list = branches.RefreshAsync();
+        WaitFor(() => list.IsCompleted);
+        Assert(branches.IsSupported && branches.IsListLoaded, "the synthetic branch list did not load");
+        group.SetBranches(branches);
+
+        var success = shell.CreateRailBranchAsync(group);
+        WaitFor(() => success.IsCompleted);
+        Assert(success.Result && group.Branches!.Branches.Count > 1,
+            "a successful branch create did not report success");
+
+        var before = group.Branches!.Branches.Count;
+        hub.Revision++;
+        var failure = shell.CreateRailBranchAsync(group);
+        WaitFor(() => failure.IsCompleted);
+        Assert(!failure.Result && group.Branches!.Branches.Count == before,
+            "a failed branch create reported success");
+        shell.Shutdown();
     }
 
     private static void CheckCloneBlockedFromGroupAndDirectCommands()
@@ -116,6 +149,27 @@ internal static class RailAvatarChecks
             Assert(initial > 0 && initial < 16 && group.ShowsRailMore, "a short list viewport did not expose more branches on demand");
             Assert(!Descendants<TextBlock>(details).Any(text => text.IsVisible && text.Text == "收起"),
                 "the retired collapse controls remain in the branch list");
+            var sourceOrder = group.RailBranches.Select(item => item.Ordinal).ToArray();
+            var hiddenUrgent = group.RailBranches.Last(item => !group.RailBranchesShown.Contains(item));
+            hiddenUrgent.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Waiting: 1));
+            Drain();
+            var visibleUrgent = Descendants<Button>(details).Any(button =>
+                button.Name == "BranchMain" && ReferenceEquals(button.DataContext, hiddenUrgent) && button.IsVisible);
+            var firstVisible = Descendants<Button>(details).First(button => button.Name == "BranchMain");
+            Assert(group.RailBranchesShown.Contains(hiddenUrgent) && visibleUrgent
+                && ReferenceEquals(firstVisible.DataContext, hiddenUrgent),
+                "an old hidden waiting branch never entered the priority list first");
+            var hiddenProcessing = group.RailBranches.Last(item => !group.RailBranchesShown.Contains(item) && !ReferenceEquals(item, hiddenUrgent));
+            hiddenProcessing.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, ProcessingUnconfirmed: 1));
+            var hiddenRetrying = group.RailBranches.Last(item => !group.RailBranchesShown.Contains(item) && !ReferenceEquals(item, hiddenUrgent) && !ReferenceEquals(item, hiddenProcessing));
+            hiddenRetrying.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Retrying: 1));
+            Drain();
+            Assert(group.RailBranchesShown.Contains(hiddenRetrying) && group.RailBranchesShown.Contains(hiddenProcessing)
+                && group.RailBranchesShown.IndexOf(hiddenUrgent) < group.RailBranchesShown.IndexOf(hiddenRetrying)
+                && group.RailBranchesShown.IndexOf(hiddenRetrying) < group.RailBranchesShown.IndexOf(hiddenProcessing),
+                "retrying/unconfirmed branches stayed hidden behind idle rows or broke priority order");
+            Assert(sourceOrder.SequenceEqual(group.RailBranches.Select(item => item.Ordinal)),
+                "priority projection mutated the source branch order");
             var more = Descendants<Button>(details).Single(button => button.Content is TextBlock { Text: "显示更多" });
             ((IInvokeProvider)new ButtonAutomationPeer(more).GetPattern(PatternInterface.Invoke)!).Invoke();
             Drain();
@@ -182,6 +236,129 @@ internal static class RailAvatarChecks
             var rows = Descendants<Button>(details).Where(button => button.Name == "BranchMain").ToArray();
             Assert(rows.Length == 3 && rows.All(row => row.ActualWidth > 150 && row.Focusable),
                 $"GroupRailDetails showed {rows.Length} branch rows or lost focusable rows");
+            var busyBranch = group.RailBranchesShown.Single(item => item.Title.Contains("界面重绘", StringComparison.Ordinal));
+            busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1));
+            Drain();
+            var busyStatus = Descendants<TextBlock>(details).Single(text => text.Name == "BranchStatus" && ReferenceEquals(text.DataContext, busyBranch));
+            var busyTime = Descendants<TextBlock>(details).Single(text => text.Name == "BranchTime" && ReferenceEquals(text.DataContext, busyBranch));
+            Assert(busyStatus.IsVisible && busyStatus.Text.Contains("工作中", StringComparison.Ordinal) && !busyTime.IsVisible
+                && busyBranch.RailStatusTone == "working"
+                && Equals(busyStatus.Foreground, details.FindResource("Brush.AccentStrong")),
+                "a running branch did not replace the secondary time with its live confirmed working status");
+
+            // Legacy / pre-E5 unconfirmed processing must stay visible and must NOT claim "working" tone or AccentStrong.
+            var previousLanguage = AppLocalization.Current.Choice;
+            try
+            {
+                AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+                var legacyMembership = Guid.NewGuid();
+                var legacyBranch = busyBranch.BranchId;
+                var legacySummary = BranchSessionSummary.From(new BranchSessionListView
+                {
+                    ProjectId = project,
+                    Items =
+                    [
+                        new BranchSessionView
+                        {
+                            MembershipId = legacyMembership, AgentId = Guid.NewGuid(), AgentName = "旧版好友", ConnectorId = Guid.NewGuid(),
+                            BranchId = legacyBranch, IsBase = false, Foreground = true, State = "open", Session = ReceiverSessionStates.Ready,
+                            Activity = ReceiverActivities.Responding, ActiveTurn = null, ReportedAt = DateTimeOffset.UtcNow,
+                            Workspace = new ReceiverWorkspaceView { Generation = 1, RequestId = Guid.NewGuid(), HistoryAfterEventSeq = 0, State = "ready" }
+                        }
+                    ],
+                    UnsupportedMembershipIds = []
+                }, legacyBranch, new HashSet<Guid> { legacyMembership }, false, DateTimeOffset.UtcNow);
+                busyBranch.ApplySession(legacySummary);
+                Drain();
+                Assert(busyBranch.HasRailAttention && busyBranch.RailStatusTone == "processing"
+                    && busyStatus.IsVisible && !busyTime.IsVisible
+                    && busyStatus.Text == "处理中 · 原生进展未确认 · 1 位好友"
+                    && Equals(busyStatus.Foreground, details.FindResource("Brush.TextMuted"))
+                    && !Equals(busyStatus.Foreground, details.FindResource("Brush.AccentStrong")),
+                    $"unconfirmed processing branch was hidden or falsely styled as working: attention={busyBranch.HasRailAttention}, tone={busyBranch.RailStatusTone}, text='{busyStatus.Text}'");
+
+                // Priority consistency across waiting > retrying > working > processing > blocked > model.
+                busyBranch.ApplySession(new BranchSessionSummary(2, true, null, 0, false, DateTimeOffset.UtcNow, ProcessingUnconfirmed: 1, Blocked: 1));
+                Drain();
+                Assert(busyBranch.HasRailAttention && busyBranch.RailStatusTone == "processing"
+                    && busyStatus.Text.StartsWith("处理中 · 原生进展未确认", StringComparison.Ordinal)
+                    && Equals(busyStatus.Foreground, details.FindResource("Brush.TextMuted")),
+                    $"mixed unconfirmed/blocked branch lost tone parity: tone={busyBranch.RailStatusTone}, text='{busyStatus.Text}'");
+
+                busyBranch.ApplySession(new BranchSessionSummary(2, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1, Blocked: 1, ModelUnavailable: 1));
+                Drain();
+                Assert(busyBranch.HasRailAttention && busyBranch.RailStatusTone == "working"
+                    && busyStatus.Text.StartsWith("工作中", StringComparison.Ordinal)
+                    && Equals(busyStatus.Foreground, details.FindResource("Brush.AccentStrong")),
+                    $"mixed working/blocked/model branch lost tone parity: tone={busyBranch.RailStatusTone}, text='{busyStatus.Text}'");
+
+                busyBranch.ApplySession(new BranchSessionSummary(2, true, null, 0, false, DateTimeOffset.UtcNow, Blocked: 1, ModelUnavailable: 1));
+                Drain();
+                Assert(busyBranch.HasRailAttention && busyBranch.RailStatusTone == "blocked"
+                    && busyStatus.Text.StartsWith("接入受阻", StringComparison.Ordinal)
+                    && Equals(busyStatus.Foreground, details.FindResource("Brush.Danger")),
+                    $"blocked+model branch did not keep blocked priority: tone={busyBranch.RailStatusTone}, text='{busyStatus.Text}'");
+
+                busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, ModelUnavailable: 1));
+                Drain();
+                Assert(busyBranch.HasRailAttention && busyBranch.RailStatusTone == "model"
+                    && busyStatus.Text.Contains("模型不可用", StringComparison.Ordinal)
+                    && Equals(busyStatus.Foreground, details.FindResource("Brush.Warning")),
+                    $"model-unavailable branch lost attention/tone: tone={busyBranch.RailStatusTone}, text='{busyStatus.Text}'");
+
+                busyBranch.ApplySession(new BranchSessionSummary(2, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1, Retrying: 1));
+                Drain();
+                Assert(busyBranch.HasRailAttention && busyBranch.RailStatusTone == "retrying"
+                    && busyStatus.IsVisible && !busyTime.IsVisible
+                    && busyStatus.Text.StartsWith("连不上服务，重试中", StringComparison.Ordinal)
+                    && Equals(busyStatus.Foreground, details.FindResource("Brush.Warning")),
+                    $"retrying branch was hidden or wrong tone: tone={busyBranch.RailStatusTone}, text='{busyStatus.Text}'");
+
+                AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                Drain();
+                Assert(busyBranch.RailStatusTone == "retrying" && busyStatus.Text.StartsWith("Server unreachable, retrying", StringComparison.Ordinal),
+                    $"en-US retrying branch text mismatch: '{busyStatus.Text}'");
+                busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, ProcessingUnconfirmed: 1));
+                Drain();
+                Assert(busyBranch.RailStatusTone == "processing" && busyStatus.Text == "Processing · Progress unconfirmed · 1 friends",
+                    $"en-US unconfirmed processing branch text mismatch: '{busyStatus.Text}'");
+                busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Waiting: 1, Retrying: 1, Blocked: 1, ModelUnavailable: 1));
+                Drain();
+                Assert(busyBranch.RailStatusTone == "waiting" && busyStatus.Text.StartsWith("Awaiting decision", StringComparison.Ordinal)
+                    && Equals(busyStatus.Foreground, details.FindResource("Brush.Warning")),
+                    $"en-US waiting priority mismatch: tone={busyBranch.RailStatusTone}, text='{busyStatus.Text}'");
+
+                // Narrow rail width keeps trimmed BranchStatus visible alongside long BranchTitle.
+                details.Width = 220;
+                Drain();
+                Assert(busyStatus.IsVisible && Bounds(busyStatus, details).Right <= details.ActualWidth + .5,
+                    "narrow branch row clipped or hid BranchStatus");
+                details.Width = double.NaN;
+            }
+            finally { AppLocalization.Current.Apply(previousLanguage); Drain(); }
+            busyBranch.ApplySession(new BranchSessionSummary(2, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1, Blocked: 1));
+            Drain();
+            var mixedStatuses = Descendants<TextBlock>(details).Where(text => ReferenceEquals(text.DataContext, busyBranch)
+                && text.IsVisible && (text.Name is "BranchStatus" or "BranchTime")).ToArray();
+            Assert(mixedStatuses.Length == 1 && mixedStatuses[0].Name == "BranchStatus",
+                $"a mixed working/blocked branch rendered {string.Join(" | ", mixedStatuses.Select(text => text.Name + ":" + text.Text))}");
+            busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Blocked: 1));
+            Drain();
+            var blockedStatuses = Descendants<TextBlock>(details).Where(text => ReferenceEquals(text.DataContext, busyBranch)
+                && text.IsVisible && (text.Name is "BranchStatus" or "BranchTime")).ToArray();
+            Assert(blockedStatuses.Length == 1 && blockedStatuses[0].Name == "BranchStatus"
+                && blockedStatuses[0].Text.Contains("接入受阻", StringComparison.Ordinal),
+                $"a blocked-only branch did not show one blocking status: {string.Join(" | ", blockedStatuses.Select(text => text.Name + ":" + text.Text))}");
+            busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1));
+            Drain();
+            var waitingBranch = group.RailBranchesShown.Single(item => item.Title.Contains("需求梳理", StringComparison.Ordinal));
+            waitingBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Waiting: 1));
+            Drain();
+            var waitingStatus = Descendants<TextBlock>(details).Single(text => text.Name == "BranchStatus" && ReferenceEquals(text.DataContext, waitingBranch));
+            Assert(waitingStatus.IsVisible && waitingStatus.Text.Contains("等你决定", StringComparison.Ordinal),
+                $"a waiting branch did not surface its pending status: '{waitingStatus.Text}'");
+            var firstBranch = Descendants<Button>(details).First(button => button.Name == "BranchMain");
+            Assert(ReferenceEquals(firstBranch.DataContext, waitingBranch), "a waiting branch was not prioritized in the visible rail list");
             var title = Descendants<TextBlock>(details).Single(text => text.Name == "BranchTitle" && text.Text.Contains("很长", StringComparison.Ordinal));
             Assert(title.TextTrimming == TextTrimming.CharacterEllipsis && Bounds(title, details).Right <= details.ActualWidth,
                 "a long branch title overflowed the details column");
@@ -194,13 +371,22 @@ internal static class RailAvatarChecks
             var groupName = Descendants<TextBlock>(groupItem).Single(text => text.Text == group.Name);
             Assert(groupName.FontSize >= 12 && groupName.FontSize <= 13, $"avatar name font is {groupName.FontSize}, expected 12–13");
             Assert(groupItem.ActualHeight >= 80, $"avatar row is {groupItem.ActualHeight} high, expected a readable two-line row");
-            var newBranch = Descendants<Button>(details).Single(button => AutomationProperties.GetName(button) == "新建会话");
+            var newBranch = Descendants<Button>(details).Single(button => button.IsVisible && AutomationProperties.GetName(button) == "新建会话");
             var editGroup = Descendants<Button>(details).Single(button => AutomationProperties.GetName(button) == "编辑群信息");
             Assert(newBranch.IsVisible, "the details title lost 新建会话");
             Assert(Bounds(newBranch, details).Left >= Bounds(editGroup, details).Right - 1,
                 "新建会话 is not to the right of 编辑群信息");
             Assert(Descendants<TextBlock>(details).All(text => text.Text != "查看资料"), "the obsolete 查看资料 row is still present");
             Save(host, output, "rail-avatars.png");
+            foreach (var palette in new[] { "Dark", "HighContrast" })
+            {
+                var dictionary = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml") };
+                Application.Current.Resources.MergedDictionaries.Add(dictionary);
+                Drain();
+                Save(host, output, $"rail-avatars-{palette.ToLowerInvariant()}.png");
+                Application.Current.Resources.MergedDictionaries.Remove(dictionary);
+                Drain();
+            }
         }
         finally { window.Close(); Drain(); }
     }

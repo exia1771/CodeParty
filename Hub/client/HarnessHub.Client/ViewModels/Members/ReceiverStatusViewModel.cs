@@ -105,6 +105,9 @@ public sealed class ReceiverStatusViewModel
     /// <summary>Live and actually sending a turn to its Harness (the only "responding" claim).</summary>
     public bool IsResponding { get; private init; }
 
+    /// <summary>Live responding turn with a receiver-confirmed native work progress signal (E5).</summary>
+    public bool IsProgressConfirmed => IsResponding && ActiveTurn?.NativeProgressAt is not null;
+
     /// <summary>Live with a turn running that its Harness keeps retrying: it cannot reach its own model service.</summary>
     public bool IsRetrying { get; private init; }
 
@@ -117,6 +120,10 @@ public sealed class ReceiverStatusViewModel
     public bool IsCurrentTurnEnded { get; private init; }
     public bool IsPaused { get; private init; }
     public ReceiverTurnStopView? TurnStop { get; private init; }
+    /// <summary>The receiver's latest real outcome; <see cref="ReceiverOutcome.At"/> is the turn's actual end.</summary>
+    public ReceiverOutcome? LastOutcome { get; private init; }
+    /// <summary>When a stopped receiver reported its stop; only meaningful with <see cref="IsStopped"/>.</summary>
+    public DateTimeOffset? StoppedAt { get; private init; }
     public DateTimeOffset? ReportedAt { get; private init; }
 
     /// <summary>Live with work queued but not yet sent.</summary>
@@ -172,6 +179,8 @@ public sealed class ReceiverStatusViewModel
             IsCurrentTurnEnded = ReceiverTurnFacts.IsConfirmedEnded(view),
             IsPaused = ReceiverTurnFacts.IsPauseCurrent(view),
             TurnStop = view.TurnStop,
+            LastOutcome = view.LastOutcome,
+            StoppedAt = view.StoppedAt,
             ReportedAt = view.ReportedAt,
             IsQueued = tone == ReceiverTone.Active && view.Activity == ReceiverActivities.Queued,
             IsStarting = tone == ReceiverTone.Active && view.Session == ReceiverSessionStates.Starting,
@@ -234,7 +243,9 @@ public sealed class ReceiverStatusViewModel
         return view.Activity switch
         {
             BranchReceiverProjection.UnknownActivity => (Loc.T("Branch.0009"), ReceiverTone.Quiet, Loc.T("Member.0420")),
-            ReceiverActivities.Responding => (Loc.T("Member.0216"), ReceiverTone.Active, null),
+            ReceiverActivities.Responding => view.ActiveTurn?.NativeProgressAt is not null
+                ? (Loc.T("Usage.0033"), ReceiverTone.Active, null)
+                : (Loc.T("Member.TurnProcessingUnconfirmed"), ReceiverTone.Active, Loc.T("Member.TurnProcessingUnconfirmedDetail")),
             ReceiverActivities.Queued => (Loc.T("Branch.0006"), ReceiverTone.Active, QueueText(view.Queue)),
             _ when view.Session == ReceiverSessionStates.Starting => (Loc.T("Member.0421"), ReceiverTone.Active, null),
             _ => (Loc.T("Member.0327"), ReceiverTone.Ready, null)

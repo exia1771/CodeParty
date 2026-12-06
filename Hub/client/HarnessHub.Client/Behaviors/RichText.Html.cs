@@ -236,7 +236,7 @@ public static partial class RichText
                     break;
                 case "hr":
                     var rule = new Paragraph { FontSize = 1, LineHeight = 1, Margin = new Thickness(0, 6, 0, 9), BorderThickness = new Thickness(0, 0, 0, 1) };
-                    rule.SetResourceReference(Block.BorderBrushProperty, "Brush.Border");
+                    SetThemeResource(rule, Block.BorderBrushProperty, "Brush.Border");
                     blocks.Add(rule);
                     break;
                 case "blockquote" when HtmlCallout(element) is { } callout:
@@ -250,7 +250,7 @@ public static partial class RichText
                         section.Margin = new Thickness(0, 4, 0, 8);
                         section.Padding = new Thickness(10, 0, 0, 0);
                         section.BorderThickness = new Thickness(3, 0, 0, 0);
-                        section.SetResourceReference(Block.BorderBrushProperty, "Brush.Border");
+                        SetThemeResource(section, Block.BorderBrushProperty, "Brush.Border");
                     }
                     ApplyHtmlColors(element, section);
                     ApplyHtmlBlockStyles(element, section);
@@ -340,8 +340,10 @@ public static partial class RichText
         result.RowGroups.Add(rows);
         var key = markdown.Html!.Keys[element];
         var visible = markdown.ContainerPages.GetValueOrDefault(key, 40);
+        var htmlTableOwner = SelectableMessage.CurrentThemeTarget;
         void AddRows(int from)
         {
+            using var _ = SelectableMessage.UseThemeTarget(htmlTableOwner);
             foreach (var row in sourceRows.Skip(from).Take(40))
             {
                 var targetRow = new TableRow();
@@ -350,9 +352,9 @@ public static partial class RichText
                 foreach (var cell in row.Children.Where(child => child.LocalName is "th" or "td"))
                 {
                     var target = new TableCell { Padding = new Thickness(6, 4, 6, 4), BorderThickness = new Thickness(.5), FontWeight = cell.LocalName == "th" ? FontWeights.SemiBold : FontWeights.Normal };
-                    target.SetResourceReference(TextElement.BackgroundProperty, "Brush.Surface.Sunken");
-                    target.SetResourceReference(TextElement.ForegroundProperty, "Brush.Text");
-                    target.SetResourceReference(TableCell.BorderBrushProperty, "Brush.Border");
+                    SetThemeResource(target, TextElement.BackgroundProperty, "Brush.Surface.Sunken");
+                    SetThemeResource(target, TextElement.ForegroundProperty, "Brush.Text");
+                    SetThemeResource(target, TableCell.BorderBrushProperty, "Brush.Border");
                     ApplyHtmlColors(cell, target);
                     ApplyHtmlBlockStyles(cell, target);
                     RenderHtmlBlocks(cell.ChildNodes, target.Blocks, markdown, tokens, brush, inQuote);

@@ -10,6 +10,7 @@ public static class DesktopMessageReceipts
     public const string Version = "1";
     public const string VersionProperty = "desktop_receipt_version";
     public const string HistoryCardsHeader = "X-HarnessHub-History-Cards";
+    public const string EventCursorHeader = "X-HarnessHub-Message-Cursor";
 }
 
 public sealed record DesktopMessageReadResult<T>
@@ -26,4 +27,8 @@ public sealed record DesktopMessageReadResult<T>
     [JsonPropertyName("history_cards")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<Guid, InteractionView>? HistoryCards { get; init; }
+
+    [JsonPropertyName("event_cursor")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? EventCursor { get; init; }
 }

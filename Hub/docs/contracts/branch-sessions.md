@@ -165,7 +165,7 @@
 | `branch_id` | 必须是该路由当前 `open` 的分支会话，且不是基础分支（基础会话用顶层字段） |
 | `generation`、`request_id` | 必须匹配该分支会话；不匹配的元素被忽略（`ignored[]` 回显），不影响其他元素 |
 | `workspace` | 该分支会话的回执，规则同 CB-C1 §5.4 |
-| `session`、`activity`、`activity_since`、`queue`、`waiting_interaction_ids`、`active_turn`、`runtime`、`last_outcome`、`error` | 同顶层字段的含义与校验，作用域是该分支会话 |
+| `session`、`activity`、`activity_since`、`queue`、`waiting_interaction_ids`、`active_turn`、`runtime`、`last_outcome`、`error` | 同顶层字段的含义与校验，作用域是该分支会话；`active_turn.native_progress_at` 同样绑定该分支会话当前开放代次与轮次身份，代次变更/替换/关闭即清空，并在未协商读取端省略 |
 
 - 每份报告必须包含该路由全部 `open` 的非基础会话。缺少或代次已过期的元素视为“状态未知”，清除旧实时报告，桌面不显示为空闲或沿用旧回合；已有工作区回执 / 历史 runtime 保留。
 - 不额外限制 `branch_sessions[]` 条数；报告体上限沿用现有 1 MiB，CB-C1 的分支创建数量等既有限制保持不变。

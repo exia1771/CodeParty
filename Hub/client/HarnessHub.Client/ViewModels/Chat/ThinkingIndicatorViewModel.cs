@@ -34,7 +34,7 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
 
     /// <summary><paramref name="Retrying"/>: the Harness cannot reach its own model service and retries the turn.</summary>
     private sealed record Candidate(Guid AgentId, MemberViewModel Member, DateTimeOffset? Since, DateTimeOffset? ExpiresAt,
-        bool Retrying, bool HasActiveTurn, DateTimeOffset? ReportedAt);
+        bool Retrying, bool ProgressConfirmed, Guid? ExecutionId, bool HasActiveTurn, DateTimeOffset? FallbackEndClock, DateTimeOffset? ReportedAt);
 
     public ThinkingIndicatorViewModel(TimeProvider? time = null)
     {
@@ -45,12 +45,12 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
 
     public bool IsVisible => shown.Count > 0;
 
-    /// <summary>One friend shown as thinking: when its turn began (null = unknown) and whether its Harness is retrying.</summary>
-    public sealed record Entry(Guid AgentId, MemberViewModel Member, DateTimeOffset? Since, bool Retrying);
+    /// <summary>One friend shown in the active turn bar: when E5 work progress began (null = unconfirmed), whether retrying, and whether E5 progress is confirmed.</summary>
+    public sealed record Entry(Guid AgentId, MemberViewModel Member, DateTimeOffset? Since, bool Retrying, bool ProgressConfirmed = false);
 
     /// <summary>Who is shown right now, in report order (the activity bar above the composer builds its rows from this).</summary>
-    public IReadOnlyList<Entry> Entries => shown.Select(candidate => new Entry(candidate.AgentId, candidate.Member,
-        (DateTimeOffset?)(candidate.Since ?? respondingSeenAt.GetValueOrDefault(candidate.AgentId, time.GetUtcNow())), candidate.Retrying)).ToArray();
+    public IReadOnlyList<Entry> Entries => shown.Select(candidate => new Entry(
+        candidate.AgentId, candidate.Member, candidate.Since, candidate.Retrying, candidate.ProgressConfirmed)).ToArray();
 
     /// <summary>After every recompute (once a second while someone is shown, and on every report).</summary>
     public event Action? EntriesChanged;
@@ -97,8 +97,13 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
                     respondingSeenAt[agentId] = now;
                 }
 
-                next.Add(new Candidate(agentId, member, receiver.ActiveTurn?.StartedAt ?? receiver.ActivitySince, receiver.ExpiresAt,
-                    receiver.IsRetrying, receiver.ActiveTurn is not null, receiver.ReportedAt));
+                var retrying = receiver.IsRetrying;
+                var progressAt = !retrying ? receiver.ActiveTurn?.NativeProgressAt : null;
+                var progressConfirmed = !retrying && progressAt is not null;
+                var fallbackEnd = receiver.ActiveTurn?.StartedAt ?? receiver.ActivitySince;
+                var since = retrying ? (fallbackEnd ?? respondingSeenAt.GetValueOrDefault(agentId, now)) : progressAt;
+                next.Add(new Candidate(agentId, member, since, receiver.ExpiresAt, retrying, progressConfirmed,
+                    receiver.ActiveTurn?.ExecutionId, receiver.ActiveTurn is not null, fallbackEnd, receiver.ReportedAt));
             }
         }
 
@@ -167,8 +172,15 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
         foreach (var current in visible.ToArray())
         {
             stoppingSince.Remove(current.AgentId);
-            if (shown.FirstOrDefault(old => old.AgentId == current.AgentId) is { } old)
-                visible[visible.IndexOf(current)] = current with { Since = old.Since ?? current.Since };
+            if (shown.FirstOrDefault(old => old.AgentId == current.AgentId) is { } old &&
+                old.Retrying == current.Retrying && old.ExecutionId == current.ExecutionId)
+            {
+                visible[visible.IndexOf(current)] = current with
+                {
+                    Since = current.Retrying ? (old.Since ?? current.Since) : (old.ProgressConfirmed ? old.Since : current.Since),
+                    ProgressConfirmed = current.Retrying ? false : (old.ProgressConfirmed || current.ProgressConfirmed)
+                };
+            }
         }
         foreach (var old in shown.Where(old => visible.All(next => next.AgentId != old.AgentId)))
         {
@@ -197,7 +209,10 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
             var parts = new List<string>();
             if (started.Count > 0)
             {
-                parts.Add(Loc.F("Chat.0496", Names(started)));
+                var startedWorking = started.Where(candidate => !candidate.Retrying && candidate.ProgressConfirmed).ToList();
+                var startedProcessing = started.Except(startedWorking).ToList();
+                if (startedWorking.Count > 0) parts.Add(Loc.F("Chat.TurnStartedWorking", Names(startedWorking)));
+                if (startedProcessing.Count > 0) parts.Add(Loc.F("Chat.TurnStartedProcessing", Names(startedProcessing)));
             }
 
             var replied = ended.Where(candidate => endedByMessage.Contains(candidate.AgentId)).ToList();
@@ -209,7 +224,7 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
 
             if (stopped.Count > 0)
             {
-                parts.Add(Loc.F("Chat.0498", Names(stopped)));
+                parts.Add(Loc.F("Chat.TurnFinishedWorking", Names(stopped)));
             }
 
             foreach (var candidate in ended)
@@ -249,17 +264,19 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
         // A public progress/tool message is not a native turn-completion receipt.
         if (candidate.HasActiveTurn) return true;
 
-        // The turn began at activity_since (or when we first saw it responding); a message at or after that ends it.
-        var since = candidate.Since ?? respondingSeenAt.GetValueOrDefault(candidate.AgentId, now);
+        // The turn began at started_at/activity_since (or when we first saw it responding); a message at or after that ends it.
+        var since = candidate.FallbackEndClock ?? respondingSeenAt.GetValueOrDefault(candidate.AgentId, now);
         return !(lastMessageAt.TryGetValue(candidate.AgentId, out var at) && at >= since &&
             (candidate.ReportedAt is null || candidate.ReportedAt <= at));
     }
 
-    private static string State(Candidate candidate) => candidate.Retrying ? Loc.T("Member.0077") : Loc.T("Usage.0031");
+    private static string State(Candidate candidate) => candidate.Retrying
+        ? Loc.T("Member.0077")
+        : candidate.ProgressConfirmed ? Loc.T("Usage.0033") : Loc.T("Member.TurnProcessingUnconfirmed");
 
-    /// <summary>"甲、乙 思考中；丙 连不上服务，重试中" (no ticking seconds).</summary>
+    /// <summary>"甲、乙 工作中；丙 处理中 · 原生进展未确认；丁 连不上服务，重试中" (no ticking seconds).</summary>
     private static string Grouped(IReadOnlyList<Candidate> list) => string.Join("；", list
-        .GroupBy(candidate => candidate.Retrying)
+        .GroupBy(candidate => candidate.Retrying ? 2 : candidate.ProgressConfirmed ? 0 : 1)
         .OrderBy(group => group.Key)
         .Select(group => $"{Names(group.ToList())} {State(group.First())}"));
 

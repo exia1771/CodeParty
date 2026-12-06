@@ -35,7 +35,11 @@ internal static class ReceiverTurnControlsChecks
     {
         using var f = new Fixture(6);
         var first = f.Group.Members[0]; f.Group.Thinking.Update([first]); f.SettleThinking(); f.Group.Thinking.MessageArrived(first.AgentId!.Value, DateTimeOffset.UtcNow);
-        Assert(f.Group.Thinking.IsVisible && f.Group.Thinking.Text.Contains("3 分", StringComparison.Ordinal), "progress hid active long native turn"); f.Apply();
+        Assert(f.Group.Thinking.IsVisible && f.Group.Thinking.Text == first.Name + " 处理中 · 原生进展未确认", "unconfirmed native turn fabricated clock or wrong text");
+        f.Targets = [f.Own[0] with { ActiveTurn = f.Own[0].ActiveTurn with { NativeProgressAt = f.Own[0].ActiveTurn.StartedAt } }];
+        f.Apply(); f.SettleThinking(); f.Group.Thinking.MessageArrived(first.AgentId!.Value, DateTimeOffset.UtcNow);
+        Assert(f.Group.Thinking.IsVisible && f.Group.Thinking.Text.Contains("工作中", StringComparison.Ordinal) && f.Group.Thinking.Text.Contains("3 分", StringComparison.Ordinal), "progress hid active long native turn");
+        f.Targets = [.. f.Own, f.Foreign]; f.Apply();
         Assert(f.Controls.Targets.Count == 6 && f.Controls.StatusRows.All(row => !row.Name.Contains("隐藏", StringComparison.Ordinal)), "task leaked across own-project boundary");
         Assert(!f.Group.MemberSummary.Contains("委托", StringComparison.Ordinal), "main group header leaked task thinking");
         var chat = new ChatView { DataContext = f.Host }; var window = Show(chat);
@@ -104,7 +108,7 @@ internal static class ReceiverTurnControlsChecks
         {
             // The pill carries the only stop / continue toggle: it shows in a private chat too while there is a turn to stop.
             await Layout(); Assert(((FrameworkElement)chat.FindName("ActivityBar")).IsVisible, "a stoppable turn has no pill (and so no stop toggle)");
-            if (direct) Assert(f.Group.Members.Single().ChatStatusText == "思考中" && chat.FindName("DirectStatusText") is null, "private status changed or redundant header status remained");
+            if (direct) Assert(f.Group.Members.Single().ChatStatusText == "处理中 · 原生进展未确认" && chat.FindName("DirectStatusText") is null, "private status changed or redundant header status remained");
             Assert(f.Controls.Targets.Count == 1 && f.Controls.StatusRows.All(row => !row.Name.Contains("隐藏", StringComparison.Ordinal)), "single scope leaked other task");
             Save(window, output, direct ? "thinking-private-header.png" : "thinking-task-compact.png");
             await AssertNoStatusMenuAsync(chat);
@@ -194,7 +198,7 @@ internal static class ReceiverTurnControlsChecks
             f.ResumeMessageId = acceptedMessage; f.ResumeAllowed = false;
             var next = f.Own[0] with { ActiveTurn = f.Own[0].ActiveTurn with { ExecutionId = Guid.NewGuid(), ActionId = "fixed-resumed-native-action", StartedAt = DateTimeOffset.UtcNow } };
             f.Targets = [next, f.Foreign]; f.ActivityOverride = null; f.Apply(); await Layout();
-            Assert(f.Group.Thinking.IsVisible && f.Controls.CompactStateText == "思考中" && f.Controls.StatusRows.Any(row => row.StopCommand.CanExecute(null)),
+            Assert(f.Group.Thinking.IsVisible && f.Controls.CompactStateText == "处理中 · 原生进展未确认" && f.Controls.StatusRows.Any(row => row.StopCommand.CanExecute(null)),
                 "real resumed active input did not become independently pausable");
             stalePause.Execute(null); staleResume.Execute(null);
             Assert(f.Commands.Count == 1 && f.ResumeCommands.Count == 2, "old pause/continue command acted on the resumed execution");

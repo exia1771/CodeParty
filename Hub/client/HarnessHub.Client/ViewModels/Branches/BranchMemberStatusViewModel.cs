@@ -95,7 +95,8 @@ public sealed class BranchMemberStatusViewModel : ObservableObject
             : ReceiverTurnFacts.IsConfirmedEnded(current) ? Loc.T("Branch.0004")
             : current.Activity switch
             {
-                ReceiverActivities.Responding => Loc.T("Branch.0005"),
+                ReceiverActivities.Responding when current.Error?.Code == ReceiverErrorCodes.AgentUpstreamUnavailable => Loc.T("Member.0077"),
+                ReceiverActivities.Responding => current.ActiveTurn?.NativeProgressAt is not null ? Loc.T("Usage.0033") : Loc.T("Member.TurnProcessingUnconfirmed"),
                 ReceiverActivities.WaitingUser => Loc.T("Member.0059"),
                 ReceiverActivities.Queued => Loc.T("Branch.0006"),
                 ReceiverActivities.Blocked when current.Error?.Code == BranchSessionView.ModelUnavailableErrorCode => Loc.T("Branch.0007"),

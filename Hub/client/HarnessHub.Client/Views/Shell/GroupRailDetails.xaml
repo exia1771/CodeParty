@@ -110,15 +110,15 @@
                     <ContextMenu Opened="OnRailBranchMenuOpened" />
                 </Grid.ContextMenu>
                 <Button x:Name="BranchMain" Grid.Column="0" Grid.ColumnSpan="2" Style="{StaticResource RailBranchButton}" Margin="1,1,1,1"
-                        Click="OnRailBranchClick"
+                        Click="OnRailBranchClick" ToolTip="{Binding TokenTip}"
                         AutomationProperties.Name="{Binding AccessibleName}" AutomationProperties.HelpText="{loc:T Shell.0191}">
                     <DockPanel>
+                        <TextBlock x:Name="BranchStatus" DockPanel.Dock="Right" Text="{Binding SessionText}" FontSize="11" Margin="8,0,0,0"
+                                   MaxWidth="122" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                   Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
+                                   Visibility="{Binding HasRailAttention, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                         <TextBlock x:Name="BranchTime" DockPanel.Dock="Right" Text="{Binding LastActiveShortText}" FontSize="11" Margin="8,0,0,0"
                                    Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                        <TextBlock x:Name="BranchTokens" DockPanel.Dock="Right" Text="{Binding TokenText}" FontSize="11" FontFamily="{StaticResource Font.Code}"
-                                   Margin="8,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
-                                   AutomationProperties.Name="{Binding TokenTip}"
-                                   Visibility="{Binding TokenText, Converter={StaticResource VisibleWhen}}" />
                         <Grid Width="10" Height="10" VerticalAlignment="Center" Margin="0,1,8,0" UseLayoutRounding="True" SnapsToDevicePixels="True">
                             <Ellipse x:Name="StatusRing" StrokeThickness="1.5" Stroke="{DynamicResource Brush.TextSubtle}" />
                             <Ellipse x:Name="StatusCore" Margin="2.5" Fill="Transparent" />
@@ -165,6 +165,24 @@
                     <Setter TargetName="BranchTitle" Property="Foreground" Value="{DynamicResource Brush.Text}" />
                     <Setter TargetName="BranchTitle" Property="FontWeight" Value="SemiBold" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding HasRailAttention}" Value="True">
+                    <Setter TargetName="BranchTime" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="waiting">
+                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="retrying">
+                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="processing">
+                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="blocked">
+                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="model">
+                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding SessionTone}" Value="run">
                     <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Connection.Ready}" />
                     <Setter TargetName="StatusCore" Property="Margin" Value="0" />
@@ -204,12 +222,12 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <StackPanel Grid.Row="0" Margin="16,14,12,8"
+            <StackPanel Grid.Row="0" Margin="14,10,10,6"
                         Visibility="{Binding SelectedRailEntry, Converter={StaticResource VisibleWhen}}">
                 <DockPanel>
                     <Button x:Name="CreateBranchButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="4,0,0,0"
                             Click="OnCreateBranch" ToolTip="{loc:T Shell.0120}" AutomationProperties.Name="{loc:T Shell.0120}"
-                            Visibility="{Binding SelectedRailEntry.Conversation, Converter={StaticResource VisibleWhen}}">
+                            Visibility="{Binding SelectedRailEntry.Conversation.HasRailBranches, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                         <controls:HubIcon Kind="Add" Width="15" Height="15" />
                     </Button>
                     <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="4,0,0,0"
@@ -224,8 +242,13 @@
                             Visibility="{Binding SelectedRailEntry.IsFriend, Converter={StaticResource VisibleWhen}}">
                         <controls:HubIcon Kind="Person" Width="15" Height="15" />
                     </Button>
-                    <TextBlock Text="{Binding SelectedRailEntry.Name}" FontFamily="{StaticResource Font.Display}" FontSize="17"
-                               FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <Button x:Name="CollapseDetailsButton" DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="26" Height="26" Margin="0,0,6,0"
+                            Click="OnCollapseDetails" ToolTip="{loc:T Shell.0184}" AutomationProperties.Name="{loc:T Shell.0185}">
+                        <controls:HubIcon Kind="ChevronLeft" Width="12" Height="12" />
+                    </Button>
+                    <TextBlock x:Name="DetailsTitle" Text="{Binding SelectedRailEntry.Name}" FontSize="12.5"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                               Foreground="{DynamicResource Brush.TextMuted}" />
                 </DockPanel>
                 <Border CornerRadius="7" Padding="7,1" Margin="0,4,0,0" HorizontalAlignment="Left"
                         Background="{DynamicResource Brush.WarningSoft}"
@@ -242,8 +265,20 @@
                         <ItemsControl x:Name="BranchItems" ItemsSource="{Binding RailBranchesShown}"
                                       ItemTemplate="{StaticResource DetailBranchRow}"
                                       AutomationProperties.Name="{loc:T Chat.0066}" />
-                        <TextBlock x:Name="EmptyBranches" Text="{loc:T Shell.0197}" Style="{StaticResource Text.Caption}" Margin="12,6,10,4"
-                                   Visibility="{Binding HasRailBranches, Converter={StaticResource CollapsedWhen}}" />
+                        <Border x:Name="EmptyBranches" Margin="6,4,6,6" Padding="10,10"
+                                CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}"
+                                Visibility="{Binding HasRailBranches, Converter={StaticResource CollapsedWhen}}">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <controls:HubIcon Kind="Branch" Width="13" Height="13" Margin="0,0,7,0" VerticalAlignment="Center"
+                                                      Foreground="{DynamicResource Brush.TextMuted}" />
+                                    <TextBlock Text="{loc:T Shell.0197}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <Button x:Name="EmptyCreateBranchButton" Style="{StaticResource CardSecondaryButton}" Margin="0,9,0,0"
+                                        HorizontalAlignment="Stretch" Click="OnCreateBranch" Content="{loc:T Shell.0120}"
+                                        AutomationProperties.Name="{loc:T Shell.0120}" />
+                            </StackPanel>
+                        </Border>
                         <Button x:Name="ShowMoreBranchesButton" Style="{StaticResource DetailRowButton}" Height="32" Margin="0,1,0,0" Click="OnShowMoreBranches"
                                 ToolTip="{Binding RailMoreHint}"
                                 AutomationProperties.Name="{loc:F Shell.0198, Path=RailMoreHint}"

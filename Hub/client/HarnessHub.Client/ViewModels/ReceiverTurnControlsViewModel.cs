@@ -99,10 +99,31 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
         && !observations.Values.Any(item => item.View.State == "requested")
         && !Targets.Any(IsTargetLive)
         && observations.Values.Any(item => IsResumePending(item.View));
-    public string CompactStateText => ownMembers.Any(member => IsLive(member) && !ReceiverTurnFacts.IsPauseCurrent(member) && !ReceiverTurnFacts.IsConfirmedEnded(member) && member.Receiver?.Activity == ReceiverActivities.Responding)
-        ? Loc.T("Usage.0031") : ownMembers.Any(member => IsLive(member) && !ReceiverTurnFacts.IsPauseCurrent(member) && !ReceiverTurnFacts.IsConfirmedEnded(member) && member.Receiver?.Activity == ReceiverActivities.WaitingUser)
-            ? Loc.T("Member.0059") : observations.Values.Any(item => item.View.State == "requested") ? Loc.T("Member.0060") : Targets.Any(IsTargetLive) ? Loc.T("Member.0061")
-            : observations.Values.Any(item => IsResumePending(item.View)) ? Loc.T("Member.0062") : observations.Values.Any(IsPausedEntry) ? Loc.T("Member.0063") : Loc.T("Member.0064");
+    public string CompactStateText
+    {
+        get
+        {
+            var live = ownMembers.Where(member => IsLive(member) && !ReceiverTurnFacts.IsPauseCurrent(member) && !ReceiverTurnFacts.IsConfirmedEnded(member)).ToArray();
+            if (live.Any(member => member.Receiver?.Activity == ReceiverActivities.WaitingUser))
+                return Loc.T("Member.0059");
+            if (live.Any(member => member.Receiver?.Activity == ReceiverActivities.Responding && member.Receiver.Error?.Code == ReceiverErrorCodes.AgentUpstreamUnavailable))
+                return Loc.T("Member.0077");
+            var responding = live.Where(member => member.Receiver?.Activity == ReceiverActivities.Responding).ToArray();
+            if (responding.Length > 0)
+                return responding.Any(member => member.Receiver?.ActiveTurn?.NativeProgressAt is not null)
+                    ? Loc.T("Usage.0033")
+                    : Loc.T("Member.TurnProcessingUnconfirmed");
+            if (observations.Values.Any(item => item.View.State == "requested"))
+                return Loc.T("Member.0060");
+            if (Targets.FirstOrDefault(IsTargetLive) is { } liveTarget)
+                return liveTarget.View.ActiveTurn.NativeProgressAt is not null
+                    ? Loc.T("Usage.0033")
+                    : Loc.T("Member.TurnProcessingUnconfirmed");
+            return observations.Values.Any(item => IsResumePending(item.View)) ? Loc.T("Member.0062")
+                : observations.Values.Any(IsPausedEntry) ? Loc.T("Member.0063")
+                : Loc.T("Member.0064");
+        }
+    }
     public bool IsBusy { get => isBusy; private set { SetProperty(ref isBusy, value); RaiseState(); } }
     public string? Error { get => error; private set { if (value is null) errorTargetMembershipId = null; SetProperty(ref error, value); OnPropertyChanged(nameof(IsVisible)); } }
     internal string? ErrorFor(Guid? membershipId) => membershipId is { } id && errorTargetMembershipId == id ? Error : null;
@@ -382,7 +403,14 @@ public sealed class ReceiverTurnControlsViewModel : ObservableObject, IDisposabl
             var stop = StopFor(target);
             var member = ownMembers.FirstOrDefault(member => member.MembershipId == target.View.MembershipId);
             var receiver = member is null ? null : ContractMapping.ToReceiver(member);
-            var activity = receiver?.IsRetrying == true ? Loc.T("Member.0077") : receiver?.IsResponding == true ? Loc.T("Usage.0031") : receiver?.Headline ?? Loc.T("Member.0061");
+            var activity = receiver?.IsRetrying == true ? Loc.T("Member.0077")
+                : receiver?.IsResponding == true
+                    ? (receiver.IsProgressConfirmed || target.View.ActiveTurn.NativeProgressAt is not null
+                        ? Loc.T("Usage.0033")
+                        : Loc.T("Member.TurnProcessingUnconfirmed"))
+                : receiver is not null ? receiver.Headline
+                : target.View.ActiveTurn.NativeProgressAt is not null ? Loc.T("Usage.0033")
+                : Loc.T("Member.TurnProcessingUnconfirmed");
             var state = stop is not null ? observations.TryGetValue(stop.RequestId, out var observed) ? DescribeObservation(observed) : Describe(stop)
                 : !IsTargetLive(target) ? Loc.T("Member.0078")
                 : target.View.CanStop ? activity : activity + Loc.T("Member.0079");

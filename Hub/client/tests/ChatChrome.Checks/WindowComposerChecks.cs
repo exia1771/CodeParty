@@ -488,6 +488,10 @@ internal static class WindowComposerChecks
             group.Draft = "直接发送";
             group.SendCommand.Execute(null);
             WaitFor(() => channel.Sent.Count == 1 && viewer.VerticalOffset >= viewer.ScrollableHeight - 2);
+            Drain();
+            Assert(channel.Sent.Count == 1 && group.Items.LastOrDefault() is MessageItemViewModel { Body: "直接发送" }
+                && viewer.VerticalOffset >= viewer.ScrollableHeight - 2,
+                "text top-level send did not settle at the bottom");
 
             // Attachment-only top-level send while reading history also scrolls to the bottom after chip insertion/bar collapse.
             var attachmentPath = Path.Combine(folder, "direct-send-only-attachment.png");
@@ -502,7 +506,9 @@ internal static class WindowComposerChecks
             group.SendCommand.Execute(null);
             WaitFor(() => channel.Sent.Count == 2 && viewer.VerticalOffset >= viewer.ScrollableHeight - 2);
             Drain();
-            Assert(channel.Sent[1] is { HasBody: false, Attachments.Count: 1 } && viewer.VerticalOffset >= viewer.ScrollableHeight - 2,
+            Assert(channel.Sent[1] is { HasBody: false, Attachments.Count: 1 }
+                && group.Items.LastOrDefault() is MessageItemViewModel { HasBody: false, Attachments.Count: 1 }
+                && viewer.VerticalOffset >= viewer.ScrollableHeight - 2,
                 "attachment-only top-level send did not settle at the bottom");
 
             // A quoted post that goes into the main timeline follows its own new bubble.

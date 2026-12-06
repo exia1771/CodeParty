@@ -91,18 +91,54 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
         var principal = await RequireReceiverAsync(receiverInstanceId, cancellationToken);
         var connectorId = principal.ConnectorId!.Value;
         var agentId = principal.AgentId!.Value;
-        // Materializing an already authorized durable policy may restore an intent
-        // cleared by connector replacement. Persist it in a write transaction.
-        await using var session = await sessions.BeginWriteAsync(cancellationToken);
-        RequireLease(session, connectorId, receiverInstanceId);
 
-        var allowed = principal.AllowedProjectIds.ToArray();
-        var routes = (from member in session.Query<ProjectMember>()
-                      join project in session.Query<Project>() on member.ProjectId equals project.Id
+        await using (var readSession = await sessions.BeginReadAsync(cancellationToken))
+        {
+            RequireLease(readSession, connectorId, receiverInstanceId);
+            var (view, needsWrite) = EvaluateWorkspaceIntents(
+                readSession, connectorId, agentId, receiverInstanceId, principal.AllowedProjectIds, reconcileWrites: false);
+            if (!needsWrite) return view!;
+        }
+
+        // Materializing an already authorized durable policy may restore an intent
+        // cleared by connector replacement. Acquire the write transaction first, then
+        // revalidate auth, lease, and control state under the write lock before persisting.
+        await using var writeSession = await sessions.BeginWriteAsync(cancellationToken);
+        principal = await RequireReceiverAsync(receiverInstanceId, cancellationToken);
+        connectorId = principal.ConnectorId!.Value;
+        agentId = principal.AgentId!.Value;
+        RequireLease(writeSession, connectorId, receiverInstanceId);
+
+        var (writeView, persistedChanges) = EvaluateWorkspaceIntents(
+            writeSession, connectorId, agentId, receiverInstanceId, principal.AllowedProjectIds, reconcileWrites: true);
+        if (persistedChanges)
+        {
+            await writeSession.SaveChangesAsync(cancellationToken);
+            await writeSession.CommitAsync(cancellationToken);
+        }
+
+        return writeView!;
+    }
+
+    private (ReceiverWorkspaceIntentsView? View, bool NeedsOrAppliedWrite) EvaluateWorkspaceIntents(
+        IDataSession session,
+        Guid connectorId,
+        Guid agentId,
+        Guid receiverInstanceId,
+        IReadOnlySet<Guid> allowedProjectIds,
+        bool reconcileWrites)
+    {
+        var allowed = allowedProjectIds.ToArray();
+        var members = reconcileWrites ? session.Query<ProjectMember>() : session.QueryNoTracking<ProjectMember>();
+        var projects = reconcileWrites ? session.Query<Project>() : session.QueryNoTracking<Project>();
+        var branchSessions = reconcileWrites ? session.Query<BranchSession>() : session.QueryNoTracking<BranchSession>();
+
+        var routes = (from member in members
+                      join project in projects on member.ProjectId equals project.Id
                       where member.AgentId == agentId && member.ParticipationConnectorId == connectorId &&
                           allowed.Contains(project.Id) && project.ArchivedAt == null
                       select new { Member = member, Project = project }).ToList();
-        // Recheck task parents in this read transaction; a child cannot outlive its parent membership or scope.
+        // Recheck task parents in this transaction; a child cannot outlive its parent membership or scope.
         var parentIds = routes.Where(row => row.Project.GroupProjectId != null).Select(row => row.Project.GroupProjectId!.Value).Distinct().ToArray();
         var liveParents = (from member in session.QueryNoTracking<ProjectMember>()
                            join project in session.QueryNoTracking<Project>() on member.ProjectId equals project.Id
@@ -115,14 +151,23 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
         var liveBranches = session.QueryNoTracking<ConversationBranch>()
             .Where(branch => projectIds.Contains(branch.ProjectId) && branch.DeletedAt == null)
             .Select(branch => branch.BranchId).ToHashSet();
-        var rows = session.Query<BranchSession>()
+        var rows = branchSessions
             .Where(item => membershipIds.Contains(item.MembershipId) && item.ConnectorId == connectorId && item.SessionClosedAt == null)
             .ToList().ToLookup(item => (item.ProjectId, item.MembershipId));
         var items = new List<ReceiverWorkspaceIntentView>();
+        var mutated = false;
         foreach (var row in visible.OrderBy(row => row.Project.Id).ThenBy(row => row.Member.MembershipId))
         {
             var baseBranchId = BranchSessions.BaseBranch(row.Member, row.Project);
-            BranchPermissionPolicies.Reconcile(session, row.Member, baseBranchId);
+            if (reconcileWrites)
+            {
+                mutated |= BranchPermissionPolicies.Reconcile(session, row.Member, baseBranchId);
+            }
+            else if (BranchPermissionPolicies.NeedsReconcile(session, row.Member, baseBranchId))
+            {
+                return (null, true);
+            }
+
             if (BranchSessions.IsOpen(row.Member) && liveBranches.Contains(baseBranchId))
                 items.Add(new ReceiverWorkspaceIntentView
                 {
@@ -133,7 +178,15 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
             if (row.Member.ScopeBranchId is not null) continue;
             foreach (var branch in rows[(row.Project.Id, row.Member.MembershipId)].Where(branch => liveBranches.Contains(branch.BranchId)).OrderBy(item => item.BranchId))
             {
-                BranchPermissionPolicies.Reconcile(session, branch, branch.BranchId);
+                if (reconcileWrites)
+                {
+                    mutated |= BranchPermissionPolicies.Reconcile(session, branch, branch.BranchId);
+                }
+                else if (BranchPermissionPolicies.NeedsReconcile(session, branch, branch.BranchId))
+                {
+                    return (null, true);
+                }
+
                 items.Add(new ReceiverWorkspaceIntentView
                 {
                     ProjectId = row.Project.Id, MembershipId = row.Member.MembershipId,
@@ -151,9 +204,7 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
         // Send only a change hint within the receiver lease. The sync endpoint still vets intents and receipts.
         var modelVersion = Convert.ToHexString(SHA256.HashData(
             JsonSerializer.SerializeToUtf8Bytes(new { modelRevision, routeModelRevisions })));
-        await session.SaveChangesAsync(cancellationToken);
-        await session.CommitAsync(cancellationToken);
-        return new ReceiverWorkspaceIntentsView
+        var view = new ReceiverWorkspaceIntentsView
         {
             ConnectorId = connectorId,
             ReceiverInstanceId = receiverInstanceId,
@@ -161,6 +212,7 @@ public sealed class ReceiverWorkspaceService(IDataSessionFactory sessions, IPrin
             ModelSettingsVersion = modelVersion,
             ModelCatalogRefreshId = modelCatalogRefresh.RequestedId(connectorId, receiverInstanceId)
         };
+        return (view, mutated);
     }
 
     private async Task<ExecutionPrincipal> RequireReceiverAsync(Guid receiverInstanceId, CancellationToken cancellationToken)

@@ -85,6 +85,16 @@ internal static partial class Program
                 Console.WriteLine("PASS: a visible branch window acknowledges its own messages and preserves other branches' unread badges");
                 return 0;
             }
+            if (args.Contains("--message-pipeline-baseline"))
+            {
+                Pump(MessagePipelineBaselineChecks.RunAsync(verifyFixed: false));
+                return 0;
+            }
+            if (args.Contains("--message-pipeline-verify"))
+            {
+                Pump(MessagePipelineBaselineChecks.RunAsync(verifyFixed: true));
+                return 0;
+            }
             Pump(CheckAsync());
             Console.WriteLine("PASS: group notification settings, bounded dormant connections, unchanged timeline/member/history identity, unified delegation isolation, unread handoff, send retry, interrupted first load, late catch-up, delete and shutdown races");
             return 0;
@@ -187,7 +197,9 @@ internal static partial class Program
             fixture.AddMessage(0);
             await Until(() => fixture.Data[0].BlockedMessageReads > 0);
             fixture.AddMessage(0);
+            var catchUp = fixture.Connection!.ResyncAsync();
             fixture.Data[0].BlockMessages!.TrySetResult();
+            await catchUp;
             await Until(() => group.Items.OfType<MessageItemViewModel>().Count() == 4);
             fixture.Shell.SelectedGroup = fixture.Groups[1];
             fixture.Data[0].HoldAfter = null;
@@ -885,7 +897,8 @@ internal static partial class Program
             return method switch
             {
                 "GetSnapshotAsync" => SnapshotAsync(data, (CancellationToken)args![1]!),
-                "GetMessageAsync" => Task.FromResult(data.Messages.Single(message => message.MessageId == (Guid)args![1]!)),
+                "GetMessageAsync" => MessageByIdAsync(data, (Guid)args![1]!, (CancellationToken)args[2]!),
+                "GetMessagesByIdsAsync" => MessagesByIdsAsync(data, (IReadOnlyList<Guid>)args![1]!, (CancellationToken)args[2]!),
                 "GetMessagesAsync" => MessagesAsync(data, (string?)args![1], (CancellationToken)args[3]!),
                 "GetMembersAsync" => Task.FromResult(new MembersResult { Members = [data.Member] }),
                 "GetInteractionAsync" => InteractionAsync(data),
@@ -924,6 +937,27 @@ internal static partial class Program
             };
         }
         private static UsageMetricSummary Unknown() => new() { Quality = "unknown", Completeness = "partial" };
+        private static async Task<MessageView> MessageByIdAsync(ProjectData data, Guid messageId, CancellationToken cancellationToken)
+        {
+            if (data.BlockMessages is { } block)
+            {
+                Interlocked.Increment(ref data.BlockedMessageReads);
+                await block.Task.WaitAsync(cancellationToken);
+            }
+            if (data.FailMessages) throw new IOException("fixed synthetic message lookup failure");
+            lock (data.Sync) return data.Messages.Single(message => message.MessageId == messageId);
+        }
+        private static async Task<PageResult<MessageView>> MessagesByIdsAsync(ProjectData data, IReadOnlyList<Guid> ids, CancellationToken cancellationToken)
+        {
+            if (data.BlockMessages is { } block)
+            {
+                Interlocked.Increment(ref data.BlockedMessageReads);
+                await block.Task.WaitAsync(cancellationToken);
+            }
+            if (data.FailMessages) throw new IOException("fixed synthetic batch lookup failure");
+            var set = ids.ToHashSet();
+            lock (data.Sync) return new PageResult<MessageView> { Items = data.Messages.Where(m => set.Contains(m.MessageId)).ToArray() };
+        }
         private static async Task<PageResult<MessageView>> MessagesAsync(ProjectData data, string? before, CancellationToken cancellationToken)
         {
             if (data.BlockMessages is { } block)

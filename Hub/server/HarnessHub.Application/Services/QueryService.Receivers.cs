@@ -42,6 +42,55 @@ public sealed partial class QueryService
         return Projections.ToView(message, authorName, replyCount, lastReplyAt, AttachmentsOf(attachments, message));
     }
 
+    public async Task<PageResult<MessageView>> GetMessagesByIdsAsync(
+        Guid projectId,
+        IReadOnlyList<Guid> messageIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (!accessor.Current.IsAdmin)
+            throw Fail.Forbidden("Only the desktop user may batch-read messages by id.");
+
+        await using var session = await sessions.BeginReadAsync(cancellationToken);
+        _ = LoadProject(session, projectId);
+        var eventCursor = ProjectEventCursor(session, projectId);
+        var ids = (messageIds ?? [])
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .Take(MaxActionOutputs)
+            .ToArray();
+        if (ids.Length == 0)
+            return new PageResult<MessageView> { Items = Array.Empty<MessageView>(), EventCursor = eventCursor };
+
+        var rows = ConversationBranches.VisibleMessages(session)
+            .Where(item => item.ProjectId == projectId && ids.Contains(item.Id))
+            .OrderBy(item => item.CreatedAt)
+            .ThenBy(item => item.Id)
+            .ToList();
+        if (rows.Count == 0)
+            return new PageResult<MessageView> { Items = Array.Empty<MessageView>(), EventCursor = eventCursor };
+
+        var names = AuthorNames.Load(session, rows);
+        var replyStats = LoadReplyStats(session, rows);
+        var attachments = LoadAttachments(session, rows);
+        var rootRows = rows.Where(item => item.ParentMessageId == null).ToList();
+        var cards = rootRows.Count > 0 ? LoadHistoryCards(session, projectId, rootRows) : null;
+
+        return new PageResult<MessageView>
+        {
+            Items = rows.Select(m =>
+            {
+                var (replyCount, lastReplyAt) = ReplyStatsOf(replyStats, m);
+                return Projections.ToView(
+                    m,
+                    names.Of(m),
+                    replyCount,
+                    lastReplyAt,
+                    AttachmentsOf(attachments, m)) with { DesktopInteraction = cards?.GetValueOrDefault(m.Id) };
+            }).ToArray(),
+            EventCursor = eventCursor
+        };
+    }
+
     public async Task<ActionOutputsView> GetActionOutputsAsync(
         Guid projectId,
         string actionId,

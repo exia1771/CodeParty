@@ -27,8 +27,11 @@ public sealed class SelectableMessage : RichTextBox
 
     public static readonly DependencyProperty TextProperty = DependencyProperty.Register(
         nameof(Text), typeof(string), typeof(SelectableMessage),
-        new PropertyMetadata(null, (owner, args) => ((SelectableMessage)owner).ReplaceInlines(
-            inlines => inlines.Add(new Run((string?)args.NewValue ?? string.Empty)), false)));
+        new PropertyMetadata(null, (owner, args) =>
+        {
+            var value = (string?)args.NewValue ?? string.Empty;
+            ((SelectableMessage)owner).ReplaceInlines(inlines => inlines.Add(new Run(value)), false, value);
+        }));
 
     public string? Text
     {
@@ -49,16 +52,40 @@ public sealed class SelectableMessage : RichTextBox
     private bool _changingDocument;
     private int _selectionRevision;
     private ContextMenu? _selectionMenu;
+    [ThreadStatic]
+    private static SelectableMessage? s_themeTarget;
+    private sealed class ThemeBinding(WeakReference<TextElement> element, DependencyProperty property, string key, object? lastApplied)
+    {
+        public WeakReference<TextElement> Element { get; } = element;
+        public DependencyProperty Property { get; } = property;
+        public string Key { get; } = key;
+        public object? LastApplied { get; set; } = lastApplied;
+    }
+
+    private readonly List<ThemeBinding> _themeBindings = [];
+    private readonly Dictionary<string, object?> _themeCache = new(StringComparer.Ordinal);
     internal int SelectionRevision => _selectionRevision;
 
     static SelectableMessage() => ColorEmoji.Prewarm();
 
+    private static void OnThemeSentinelChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
+    {
+        if (!Equals(args.OldValue, args.NewValue)) ((SelectableMessage)owner).RefreshThemeResources();
+    }
+
     private static readonly DependencyProperty InlineBoxContrastProperty = DependencyProperty.Register(
-        "InlineBoxContrast", typeof(bool), typeof(SelectableMessage), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+        "InlineBoxContrast", typeof(bool), typeof(SelectableMessage),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender, OnThemeSentinelChanged));
     private static readonly DependencyProperty InlineBoxFillProperty = DependencyProperty.Register(
-        "InlineBoxFill", typeof(Brush), typeof(SelectableMessage), new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+        "InlineBoxFill", typeof(Brush), typeof(SelectableMessage),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnThemeSentinelChanged));
     private static readonly DependencyProperty InlineBoxBorderProperty = DependencyProperty.Register(
-        "InlineBoxBorder", typeof(Brush), typeof(SelectableMessage), new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+        "InlineBoxBorder", typeof(Brush), typeof(SelectableMessage),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnThemeSentinelChanged));
+    private static readonly DependencyProperty ThemeTextSentinelProperty = DependencyProperty.Register(
+        "ThemeTextSentinel", typeof(Brush), typeof(SelectableMessage), new PropertyMetadata(null, OnThemeSentinelChanged));
+    private static readonly DependencyProperty ThemeMentionSentinelProperty = DependencyProperty.Register(
+        "ThemeMentionSentinel", typeof(Brush), typeof(SelectableMessage), new PropertyMetadata(null, OnThemeSentinelChanged));
 
     private sealed record WidthCache(double Width, double PixelsPerDip, string Culture, object? CodeFont, object? MentionFont);
 
@@ -90,6 +117,8 @@ public sealed class SelectableMessage : RichTextBox
         SetResourceReference(InlineBoxContrastProperty, SystemParameters.HighContrastKey);
         SetResourceReference(InlineBoxFillProperty, "Brush.Surface.Sunken");
         SetResourceReference(InlineBoxBorderProperty, "Brush.Border");
+        SetResourceReference(ThemeTextSentinelProperty, "Brush.Text");
+        SetResourceReference(ThemeMentionSentinelProperty, "Brush.MentionText");
         Document = new FlowDocument(new Paragraph { Margin = new Thickness(0) })
         {
             PagePadding = new Thickness(0),
@@ -131,11 +160,91 @@ public sealed class SelectableMessage : RichTextBox
         finally { _changingDocument = previous; }
     }
 
+    internal static SelectableMessage? CurrentThemeTarget => s_themeTarget;
+
+    internal static ThemeScope UseThemeTarget(SelectableMessage? target) => new(target);
+
+    internal readonly struct ThemeScope : IDisposable
+    {
+        private readonly SelectableMessage? _previous;
+
+        internal ThemeScope(SelectableMessage? target)
+        {
+            _previous = s_themeTarget;
+            if (target is not null) s_themeTarget = target;
+        }
+
+        public void Dispose() => s_themeTarget = _previous;
+    }
+
+    internal void BindThemeResource(TextElement element, DependencyProperty property, string key)
+    {
+        var value = ResolveThemeResource(key);
+        if (value is not null) element.SetValue(property, value);
+        _themeBindings.Add(new ThemeBinding(new WeakReference<TextElement>(element), property, key, value));
+    }
+
+    private object? ResolveThemeResource(string key)
+    {
+        if (_themeCache.TryGetValue(key, out var cached)) return cached;
+        var resolved = TryFindResource(key);
+        _themeCache[key] = resolved;
+        return resolved;
+    }
+
+    private void RefreshThemeResources()
+    {
+        _themeCache.Clear();
+        if (_themeBindings.Count == 0) return;
+        var began = false;
+        var previous = _changingDocument;
+        try
+        {
+            for (var i = _themeBindings.Count - 1; i >= 0; i--)
+            {
+                var binding = _themeBindings[i];
+                if (!binding.Element.TryGetTarget(out var element))
+                {
+                    _themeBindings.RemoveAt(i);
+                    continue;
+                }
+                // Preserve explicit CSS styles (ClearValue before Style) and local overrides
+                // such as MarkEmoji's Transparent foreground or Segoe UI Emoji font.
+                if (!Equals(element.ReadLocalValue(binding.Property), binding.LastApplied))
+                {
+                    _themeBindings.RemoveAt(i);
+                    continue;
+                }
+                var value = ResolveThemeResource(binding.Key);
+                if (Equals(binding.LastApplied, value)) continue;
+                if (!began)
+                {
+                    _changingDocument = true;
+                    BeginChange();
+                    began = true;
+                }
+                if (value is null) element.ClearValue(binding.Property);
+                else element.SetValue(binding.Property, value);
+                binding.LastApplied = value;
+            }
+        }
+        finally
+        {
+            if (began)
+            {
+                EndChange();
+                _changingDocument = previous;
+            }
+        }
+    }
+
     /// <summary>Append semantic content without detaching existing pointers, selection, links or search location markers.</summary>
     internal void AppendDocumentContent(Action append)
     {
         var selected = !Selection.IsEmpty || IsKeyboardFocusWithin ? CaptureSelectionOffsets() : ((int Start, int End, int Revision)?)null;
         var from = Document.ContentEnd.GetPositionAtOffset(-1, LogicalDirection.Backward) ?? Document.ContentStart;
+        var previousTarget = s_themeTarget;
+        s_themeTarget = this;
         _changingDocument = true;
         BeginChange();
         try
@@ -144,11 +253,11 @@ public sealed class SelectableMessage : RichTextBox
             MarkEmoji(from);
             if (selected is { } saved) RestoreSelectionOffsets(saved.Start, saved.End);
         }
-        finally { EndChange(); _changingDocument = false; }
+        finally { EndChange(); _changingDocument = false; s_themeTarget = previousTarget; }
         InvalidateMeasure();
     }
 
-    internal void ReplaceInlines(Action<InlineCollection> render, bool preserveSelection)
+    internal void ReplaceInlines(Action<InlineCollection> render, bool preserveSelection, string? sourceHint = null)
     {
         if (Document.Blocks.Count != 1 || Document.Blocks.FirstBlock is not Paragraph paragraph)
         {
@@ -157,12 +266,15 @@ public sealed class SelectableMessage : RichTextBox
                 var replacement = new Paragraph { Margin = new Thickness(0) };
                 render(replacement.Inlines);
                 blocks.Add(replacement);
-            }, preserveSelection);
+            }, preserveSelection, sourceHint);
             return;
         }
         var start = preserveSelection ? DocumentTextOffset(Selection.Start) : 0;
         var end = preserveSelection ? DocumentTextOffset(Selection.End) : 0;
         CancelLinkGesture();
+        _themeBindings.Clear();
+        var previousTarget = s_themeTarget;
+        s_themeTarget = this;
         _changingDocument = true;
         BeginChange();
         try
@@ -176,7 +288,7 @@ public sealed class SelectableMessage : RichTextBox
             foreach (var property in properties) paragraph.ClearValue(property);
             paragraph.Margin = new Thickness(0);
             render(paragraph.Inlines);
-            MarkEmoji();
+            MarkEmoji(sourceHint: sourceHint);
             if (preserveSelection)
             {
                 RestoreSelectionOffsets(start, end);
@@ -186,16 +298,19 @@ public sealed class SelectableMessage : RichTextBox
                 Selection.Select(Document.ContentStart, Document.ContentStart);
             }
         }
-        finally { EndChange(); _changingDocument = false; }
+        finally { EndChange(); _changingDocument = false; s_themeTarget = previousTarget; }
     }
 
-    internal void ReplaceBlocks(Action<BlockCollection> render, bool preserveSelection)
+    internal void ReplaceBlocks(Action<BlockCollection> render, bool preserveSelection, string? sourceHint = null)
     {
         // TextRange accounts for paragraph, list and table separators as well as text runs.
         // Its plain-text offsets survive new Span/Hyperlink wrappers and new block instances.
         var start = preserveSelection ? DocumentTextOffset(Selection.Start) : 0;
         var end = preserveSelection ? DocumentTextOffset(Selection.End) : 0;
         CancelLinkGesture();
+        _themeBindings.Clear();
+        var previousTarget = s_themeTarget;
+        s_themeTarget = this;
         _changingDocument = true;
         BeginChange();
         try
@@ -203,7 +318,7 @@ public sealed class SelectableMessage : RichTextBox
             Document.Blocks.Clear();
             render(Document.Blocks);
             if (Document.Blocks.Count == 0) Document.Blocks.Add(new Paragraph { Margin = new Thickness(0) });
-            MarkEmoji();
+            MarkEmoji(sourceHint: sourceHint);
             if (preserveSelection)
             {
                 RestoreSelectionOffsets(start, end);
@@ -213,7 +328,7 @@ public sealed class SelectableMessage : RichTextBox
                 Selection.Select(Document.ContentStart, Document.ContentStart);
             }
         }
-        finally { EndChange(); _changingDocument = false; }
+        finally { EndChange(); _changingDocument = false; s_themeTarget = previousTarget; }
         InvalidateMeasure();
     }
 
@@ -223,8 +338,15 @@ public sealed class SelectableMessage : RichTextBox
     /// control's last visual child) paints their colour drawing above the document. Above, not underneath: paragraph,
     /// table-cell and code-block backgrounds are drawn by the document over this control's own rendering and would hide it.
     /// </summary>
-    private void MarkEmoji(TextPointer? appendedFrom = null)
+    private void MarkEmoji(TextPointer? appendedFrom = null, string? sourceHint = null)
     {
+        if (appendedFrom is null && sourceHint is not null && !sourceHint.Contains('&') &&
+            !ColorEmoji.MayContainEmojiOrSelector(sourceHint))
+        {
+            _emoji = [];
+            _hasUnsupportedPresentationSelector = false;
+            return;
+        }
         var found = new List<(TextPointer, TextPointer, EmojiGlyph, double)>();
         var hasUnmatchedSelector = false;
         if (appendedFrom is not null) found.AddRange(_emoji);

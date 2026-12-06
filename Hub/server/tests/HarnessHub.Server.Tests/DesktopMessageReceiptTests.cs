@@ -55,11 +55,31 @@ public sealed class DesktopMessageReceiptTests(ServerTestFixture fixture) : ICla
         legacy.EnsureSuccessStatusCode();
         var envelope = await legacy.Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(envelope.TryGetProperty("history_cards", out _));
+        Assert.False(envelope.TryGetProperty("event_cursor", out _));
+
+        // Message page event cursor is opt-in via X-HarnessHub-Message-Cursor and never alters public REST JSON.
+        var branchId = world.Project.ActiveBranchId!.Value;
+        var optedInPage = await query.GetBranchMessagesAsync(project, branchId, null, null);
+        Assert.NotNull(optedInPage.EventCursor);
+        Assert.True(optedInPage.EventCursor > 0);
+        var serializedPage = JsonSerializer.SerializeToElement(optedInPage, HarnessJson.Options);
+        Assert.False(serializedPage.TryGetProperty("event_cursor", out _));
+
+        // Batch point lookup carries ClientMessageId, DesktopInteraction cards, and the same-tx EventCursor.
+        var batch = await query.GetMessagesByIdsAsync(project, [created.MessageId, Guid.NewGuid()]);
+        Assert.NotNull(batch.EventCursor);
+        Assert.True(batch.EventCursor >= optedInPage.EventCursor);
+        var batchCard = Assert.Single(batch.Items);
+        Assert.Equal(created.MessageId, batchCard.MessageId);
+        Assert.Equal(answered.Data.Version, batchCard.DesktopInteraction?.Version);
+        Assert.Equal(InteractionStates.Answered, batchCard.DesktopInteraction?.State);
 
         using var publicResponse = await world.Lead.Client.GetAsync($"/api/v1/projects/{project}/messages");
         publicResponse.EnsureSuccessStatusCode();
         var publicPage = await publicResponse.Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(publicPage.TryGetProperty("history_cards", out _));
+        Assert.False(publicPage.GetProperty("data").TryGetProperty("event_cursor", out _));
+        Assert.False(publicPage.TryGetProperty("event_cursor", out _));
         var publicCard = Assert.Single(publicPage.GetProperty("data").GetProperty("items").EnumerateArray(),
             item => item.GetProperty("message_id").GetGuid() == created.MessageId);
         Assert.False(publicCard.TryGetProperty("desktop_interaction", out _));
