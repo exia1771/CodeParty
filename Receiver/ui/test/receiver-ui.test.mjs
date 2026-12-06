@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseQueryLang, resolveBrowserLang, resolveEffectiveLang } from '../app/src/lib/i18n.ts';
+import { readinessOf } from '../app/src/lib/readiness.ts';
+import { latestDownloadBySource } from '../app/src/lib/program-transfer.ts';
 
 const app = fileURLToPath(new URL('../app/src/', import.meta.url));
 const read = file => readFile(app + file, 'utf8');
@@ -34,6 +36,98 @@ test('Receiver console presents Code Party as the shared product brand and suppo
   assert.equal(resolveEffectiveLang('auto', ['zh-CN'], parseQueryLang('?lang=en')), 'en');
 });
 
+test('readiness separates blockers from attention, direct actions and ready checks', () => {
+  const tr = zh => zh;
+  const target = {
+    target: 'dsh-acp', service: 'harnesshub-dsh-connector', instance: null, active: 'active', mode: 'discovery',
+    secrets: { DEEPSEEK_API_KEY: false }, extensionSecrets: [], needsMigration: false, login: null,
+    proxy: null, proxyReady: true, experimental: null, executable: null,
+    status: { tone: 'ok', text: 'Working' }, lastEventAt: null,
+  };
+  const integration = { name: 'dsh-acp', description: 'DSH', secrets: ['DEEPSEEK_API_KEY'], login: [], binVar: null, experimental: null, targets: [], native: ['follow', 'models'] };
+  const blocked = readinessOf(integration, target, true, tr);
+  assert.equal(blocked.state, 'blocked');
+  assert.equal(blocked.blocking, 1);
+  assert.equal(blocked.open.length, 1);
+  assert.equal(blocked.open[0].action.kind, 'secret');
+  assert.equal(blocked.open[0].action.focus, 'secret:DEEPSEEK_API_KEY');
+
+  const ready = readinessOf(integration, {
+    ...target, secrets: { DEEPSEEK_API_KEY: true },
+    login: { state: 'signed_in', summary: 'DSH account' },
+    proxy: { url: 'http://127.0.0.1:7890', noProxy: '' },
+  }, true, tr);
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.blocking, 0);
+  assert.equal(ready.attention, 0);
+  assert.equal(ready.ready, ready.total);
+  assert.ok(ready.total >= 4);
+
+  const activeBase = { ...target, secrets: { DEEPSEEK_API_KEY: true } };
+  const warn = readinessOf(integration, { ...activeBase, status: { tone: 'warn', text: 'Cannot reach the model service; retrying' } }, true, tr);
+  assert.equal(warn.state, 'attention');
+  assert.equal(warn.items.find(item => item.id === 'service').severity, 'attention');
+  assert.match(warn.items.find(item => item.id === 'service').detail, /retrying/);
+
+  const wait = readinessOf(integration, { ...activeBase, active: 'activating', status: { tone: 'wait', text: 'Connecting' } }, true, tr);
+  assert.equal(wait.state, 'attention');
+  assert.match(wait.items.find(item => item.id === 'service').title, /连接|启动|starting|connecting/i);
+
+  const error = readinessOf(integration, { ...activeBase, status: { tone: 'error', text: 'Model service failed' } }, true, tr);
+  assert.equal(error.state, 'blocked');
+  assert.equal(error.items.find(item => item.id === 'service').severity, 'block');
+  assert.match(error.items.find(item => item.id === 'service').detail, /failed/);
+
+  const healthyButBlocked = readinessOf(integration, { ...activeBase, secrets: { DEEPSEEK_API_KEY: false } }, true, tr);
+  assert.equal(healthyButBlocked.state, 'blocked');
+  assert.equal(healthyButBlocked.items.find(item => item.id === 'service').severity, 'ready');
+  assert.ok(healthyButBlocked.open.some(item => item.id === 'secret:DEEPSEEK_API_KEY'));
+
+  const migration = readinessOf(integration, { ...activeBase, needsMigration: true }, true, tr);
+  assert.equal(migration.state, 'blocked');
+  assert.ok(migration.open.some(item => item.id === 'migration'));
+
+  const invalidSettings = readinessOf(integration, { ...activeBase, settings: { invalid: true } }, true, tr);
+  assert.equal(invalidSettings.state, 'blocked');
+  assert.equal(invalidSettings.open.find(item => item.id === 'settings').action.kind, 'models');
+
+  const noCredential = readinessOf(integration, { ...target, mode: 'none', secrets: {} }, false, tr);
+  assert.equal(noCredential.open[0].action.kind, 'credential');
+
+  const external = readinessOf(integration, {
+    ...target, secrets: { DEEPSEEK_API_KEY: true }, active: 'inactive',
+    externalManaged: true, managementHint: 'started by the IDE',
+  }, true, tr);
+  assert.equal(external.state, 'attention');
+  assert.equal(external.open[0].id, 'service');
+  assert.equal(external.open[0].detail, 'started by the IDE');
+});
+
+test('sidebar, header and overview share the compact readiness projection', async () => {
+  const sidebar = await read('components/Sidebar.tsx');
+  const header = await read('components/Header.tsx');
+  const overview = await read('tabs/Overview.tsx');
+  const styles = await read('styles.css');
+  const access = await read('tabs/Access.tsx');
+  assert.match(sidebar, /readinessOf\(/);
+  assert.match(sidebar, /roster-health/);
+  assert.match(sidebar, /blocked && attention/);
+  assert.match(sidebar, /\{health\}/);
+  assert.match(header, /readiness-pill/);
+  assert.match(header, /readiness\.attention/);
+  assert.match(header, /readiness\.state === 'ready'/);
+  assert.match(overview, /readiness-summary/);
+  assert.match(overview, /readiness-details/);
+  assert.match(overview, /readyItems\.map/);
+  assert.match(overview, /openAccess\(action\.focus\)/);
+  assert.match(access, /data-access-focus="login"/);
+  assert.match(access, /accessFocus\.value/);
+  assert.match(styles, /--space-4:\s*16px/);
+  assert.match(styles, /\.readiness-summary\.is-blocked/);
+  assert.match(styles, /@media \(max-width: 520px\)[\s\S]*?\.readiness-summary \{ flex-wrap: wrap; \}/);
+  assert.match(styles, /\.section \{[^}]*backdrop-filter: none/s);
+});
+
 test('adding a receiver starts on the pairing Token path, not discovery', async () => {
   const source = await read('dialogs/AddReceiver.tsx');
   assert.match(source, /useState<'discovery' \| 'token'>\('token'\)/);
@@ -41,6 +135,53 @@ test('adding a receiver starts on the pairing Token path, not discovery', async 
   assert.match(source, /好友编辑 → 接收端/);
   assert.match(source, /Edit Friend → Receiver/);
   assert.match(source, /discovery.*发现好友.*Friend Discovery/);
+});
+
+test('program failures use the newest receipt per source and keep history out of current state', () => {
+  const failed = { request_id: 'old', integration: 'codex', source_id: 'program', state: 'failed', updated_at: '2026-01-01T00:00:00Z',
+    error: { code: 'CHECKSUM_MISMATCH', message: 'old failure' } };
+  const retrying = { request_id: 'retry', integration: 'codex', source_id: 'program', state: 'downloading', updated_at: '2026-01-01T00:01:00Z' };
+  const succeeded = { request_id: 'new', integration: 'codex', source_id: 'program', state: 'succeeded', updated_at: '2026-01-01T00:02:00Z' };
+  const other = { request_id: 'other', integration: 'dsh', source_id: 'program', state: 'failed', updated_at: '2026-01-01T00:00:30Z' };
+  assert.equal(latestDownloadBySource([failed, retrying]).find(item => item.integration === 'codex').state, 'downloading');
+  assert.equal(latestDownloadBySource([failed, succeeded]).find(item => item.integration === 'codex').state, 'succeeded');
+  assert.equal(latestDownloadBySource([succeeded, failed]).find(item => item.integration === 'codex').state, 'succeeded');
+  assert.equal(latestDownloadBySource([failed, other]).find(item => item.integration === 'dsh').state, 'failed');
+});
+
+test('editor tabs share inline save failures, pending-restart state and program failure entry', async () => {
+  const ui = await read('components/ui.tsx');
+  const applied = await read('components/AppliedState.tsx');
+  const models = await read('tabs/Models.tsx');
+  const extensions = await read('tabs/Extensions.tsx');
+  const access = await read('tabs/Access.tsx');
+  const programs = await read('tabs/GlobalUpdates.tsx');
+  const mock = await read('../../app/scripts/mock-server.mjs');
+  assert.match(ui, /error\?: string \| null/);
+  assert.match(ui, /\(!error \|\| conflict \|\| problems\.length > 0\)/);
+  assert.match(ui, /savebar-error/);
+  assert.match(ui, /重试保存/);
+  assert.match(applied, /当前接收端仍在用旧配置/);
+  for (const source of [models, extensions]) {
+    assert.match(source, /<RestartNotice target={target} \/>/);
+    assert.match(source, /error={saveError}/);
+  }
+  assert.match(access, /<RestartNotice target={target} \/>/);
+  assert.match(access, /saveError/);
+  assert.match(programs, /rowFailure/);
+  assert.match(programs, /program-attention/);
+  assert.match(programs, /program-failure/);
+  assert.match(programs, /查看日志/);
+  assert.match(programs, /latestDownloadBySource\(allDownloads\(\)\)/);
+  assert.match(programs, /key: 'download:' \+ download\.request_id/);
+  assert.match(programs, /key: 'job:' \+ job\.job_id/);
+  assert.match(programs, /row\.optional \|\| row\.source \|\| \(!row\.card && !row\.managed\)/);
+  assert.match(programs, /下载属于来源操作/);
+  assert.match(mock, /managed_installs: \[/);
+  assert.match(mock, /Codex\/1\.0\.0\/codex\.exe/);
+  assert.match(mock, /Codex\/1\.0\.1\/codex\.exe/);
+  assert.match(mock, /--download-retrying/);
+  assert.match(mock, /--download-recovered/);
 });
 
 test('a receiver without a native extension catalog still exposes shared MCP and uses the registered display name', async () => {

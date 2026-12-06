@@ -57,6 +57,7 @@ const STEER_IMAGE_TIMEOUT_MS = 5000;
 const STEER_SCOPE_WAIT_MS = 2000;
 // A held branch's open / closed state is asked at most this often.
 const BRANCH_CHECK_INTERVAL = 60_000;
+const INBOX_INGEST_BATCH = 100;
 // A failed turn or a native request timeout backs the route off instead of freezing it for good.
 const FAILURE_BACKOFF_MS = 5000;
 const FAILURE_BACKOFF_MAX_MS = 60000;
@@ -226,6 +227,7 @@ export class Connector {
     this.stopped = false;
     this.nativeReady = false;
     this.eventRetries = false;
+    this.turnProgressReports = false;
     this.stopping = null;
     this.nativeInfo = null;
     this.lockFile = null;
@@ -454,6 +456,7 @@ export class Connector {
     this.configureModelMcpSurface(meta);
     this.protocolSupport = Array.isArray(meta.protocol_support) ? meta.protocol_support : [];
     this.runtime.setEntries?.(this.interactionEntries);
+    this.turnProgressReports = meta.entries?.receiver_turn_progress === true;
     this.turnControls.configure(this.workspaceReports && meta.entries?.receiver_turn_controls === true);
     this.configureWork();
     // Work logs of threads this start may resume (adopted in workFor).
@@ -614,6 +617,7 @@ export class Connector {
     this.configureModelMcpSurface(meta);
     this.protocolSupport = Array.isArray(meta.protocol_support) ? meta.protocol_support : [];
     this.runtime.setEntries?.(this.interactionEntries);
+    this.turnProgressReports = meta.entries?.receiver_turn_progress === true;
     this.turnControls.configure(this.workspaceReports && meta.entries?.receiver_turn_controls === true);
     this.configureWork();
     this.approvalScopes = this.workspaceReports && meta.entries?.interaction_approval_scopes === true;
@@ -799,7 +803,7 @@ export class Connector {
     const operation = this.maintenanceObserveChain.catch(() => {}).then(async () => {
       if (this.stopped) return;
       const paused = await this.programMaintenanceActive();
-      const queue = this.store.snapshot().queue ?? [];
+      const queue = this.store.queueItems({ states: ['queued', 'in_flight', 'waiting_user'] });
       const queued = queue.filter(item => item.state === 'queued').length;
       const routes = [...this.routes.values()].filter(route => this.current(route));
       const waiting = Math.max(queue.filter(item => item.state === 'waiting_user').length,
@@ -895,6 +899,7 @@ export class Connector {
         }
         route.signature = null;
         await this.report(route).catch(error => this.handleFailure(error));
+        this.wakeAfterControl(route);
       },
     });
   }
@@ -910,8 +915,10 @@ export class Connector {
   }
 
   workspaceReady(route) {
+    if (route.workspaceControlPending) return false;
     if (!this.workspaceReports)
       return !route.threadId || this.runtime.getPermissionMode?.(route.threadId) !== 'full_access';
+    if (route.pendingWorkspaceIntent && newerWorkspaceIntent(route.pendingWorkspaceIntent, route.binding.workspace)) return false;
     return !route.workspaceApplying && route.workspace?.receipt?.state === 'ready'
       && this.workspaceReceiptMatches(route.workspace.receipt, route.binding.workspace)
       && sameWorkspace(route.workspace, this.desiredWorkspace(route));
@@ -1121,7 +1128,10 @@ export class Connector {
     const operation = Promise.resolve().then(() => this.applyWorkspaceInner(route));
     route.workspaceApplyActive = operation;
     try { await operation; }
-    finally { if (route.workspaceApplyActive === operation) route.workspaceApplyActive = null; }
+    finally {
+      if (route.workspaceApplyActive === operation) route.workspaceApplyActive = null;
+      this.wakeAfterControl(route);
+    }
   }
 
   async applyWorkspaceInner(route) {
@@ -1497,7 +1507,8 @@ export class Connector {
 
   nextQueued(route) {
     const now = Date.now();
-    return this.store.snapshot().queue.filter(item => item.state === 'queued' && this.ownsItem(route, item)
+    const projectId = route.binding.project.project_id;
+    return this.store.queueItems({ projectId, states: ['queued'] }).filter(item => this.ownsItem(route, item)
       && (!item.nextAttemptAt || Date.parse(item.nextAttemptAt) <= now))
       .sort((a, b) => a.seq - b.seq)[0] ?? null;
   }
@@ -1513,16 +1524,86 @@ export class Connector {
     if (!this.branchSessionsOn()) {
       const id = route.binding.project.project_id;
       const counts = this.store.queueCounts(id);
-      if (counts.unknown) counts.unknown = this.store.snapshot().queue.filter(item => item.projectId === id && item.state === 'unknown' && !superseded(item)).length;
+      if (counts.unknown) counts.unknown = this.store.queueItems({ projectId: id, states: ['unknown'] }).filter(item => !superseded(item)).length;
       // Idle continuations execute locally after their Inbox source is completed.
       // They still count as in-flight work for active_turn, without reopening that source.
       if (route.followupActive) counts.in_flight++;
       return counts;
     }
     const counts = { queued: 0, in_flight: 0, waiting_user: 0, failed: 0, unknown: 0 };
-    for (const item of this.store.snapshot().queue) if (this.ownsItem(route, item) && item.state in counts && !superseded(item)) counts[item.state]++;
+    const id = route.binding.project.project_id;
+    for (const item of this.store.queueItems({ projectId: id, states: ['queued', 'in_flight', 'waiting_user', 'failed', 'unknown'] }))
+      if (this.ownsItem(route, item) && item.state in counts && !superseded(item)) counts[item.state]++;
     if (route.followupActive) counts.in_flight++;
     return counts;
+  }
+
+  /**
+   * Count the branches of one report from one local queue projection. This is
+   * intentionally scoped to the current report: no result is cached across
+   * reports, and the ownership/cutoff rules remain the same as queueCounts().
+   */
+  queueCountsForRoutes(routes) {
+    const projectId = routes[0].binding.project.project_id;
+    const counts = new Map(routes.map(route => [route, { queued: 0, in_flight: 0, waiting_user: 0, failed: 0, unknown: 0 }]));
+    const base = routes.find(route => !route.extraBranch) ?? null;
+    const byKey = new Map(routes.map(route => [this.routeKey(route), route]));
+    const byBranch = new Map();
+    for (const route of routes) {
+      const branch = route.binding.workspace?.branch_id;
+      if (branch) byBranch.set(branch, route);
+    }
+    const superseded = (route, item) => {
+      const workspace = route.binding.workspace;
+      return item.state === 'unknown' && this.workspaceReports && workspace?.generation > 0
+        && Number.isSafeInteger(workspace.history_after_event_seq) && item.seq <= workspace.history_after_event_seq;
+    };
+    for (const item of this.store.queueItems({ projectId, states: ['queued', 'in_flight', 'waiting_user', 'failed', 'unknown'] })) {
+      const sessionKey = item.payload?.session_key;
+      const branch = item.branchId ?? item.payload?.branch_id;
+      const owner = sessionKey ? byKey.get(sessionKey) : branch ? byBranch.get(branch) : base;
+      if (!owner || !(item.state in counts.get(owner)) || superseded(owner, item)) continue;
+      counts.get(owner)[item.state]++;
+    }
+    for (const route of routes) if (route.followupActive) counts.get(route).in_flight++;
+    return counts;
+  }
+
+  capturedProgressIdentity(execution) {
+    // A captured null is meaningful. Never fill a missing field from the current
+    // workspace: an execution that did not capture its display identity is unknown.
+    if (!execution || !Object.hasOwn(execution, 'progressBranchId')
+      || !Object.hasOwn(execution, 'progressRequestId') || !Object.hasOwn(execution, 'progressGeneration')) return null;
+    return { branchId: execution.progressBranchId, requestId: execution.progressRequestId,
+      generation: execution.progressGeneration };
+  }
+
+  activeTurnFor(route) {
+    const turn = this.turnControls.describe(route);
+    if (!turn || !this.turnProgressReports) return turn;
+    const execution = this.turnControls.active.get(route);
+    const workspace = route.binding.workspace;
+    const identity = this.capturedProgressIdentity(execution);
+    if (!execution?.nativeProgressAt || !workspace || !identity) return turn;
+    if (identity.generation !== workspace.generation || (workspace.branch_id ?? null) !== identity.branchId
+      || (workspace.request_id ?? null) !== identity.requestId) return turn;
+    turn.native_progress_at = execution.nativeProgressAt;
+    return turn;
+  }
+
+  noteNativeProgress(route, execution, threadId, generation, actionId, event, fields) {
+    if (event !== 'native-prompt-first-progress' || !this.turnProgressReports) return;
+    if (!['reasoning', 'reply', 'tool', 'plan'].includes(fields?.kind)) return;
+    if (execution.nativeProgressAt) return;
+    const workspace = route.binding.workspace;
+    const identity = this.capturedProgressIdentity(execution);
+    if (!this.leaseValid() || !this.current(route) || route.threadId !== threadId
+      || !workspace || !identity || generation !== identity.generation || workspace.generation !== identity.generation
+      || (workspace.branch_id ?? null) !== identity.branchId
+      || (workspace.request_id ?? null) !== identity.requestId || execution.actionId !== actionId
+      || !this.turnControls.current(route, execution)) return;
+    execution.nativeProgressAt = new Date().toISOString();
+    this.track(this.report(route).catch(error => this.handleFailure(error)));
   }
 
   activityFor(route, queue) {
@@ -1541,21 +1622,21 @@ export class Connector {
     return 'idle';
   }
 
-  branchReport(route) {
-    const queue = this.queueCounts(route);
-    const activity = this.activityFor(route, queue);
+  branchReport(route, queue = null) {
+    const counts = queue ?? this.queueCounts(route);
+    const activity = this.activityFor(route, counts);
     if (activity !== route.activity) { route.activity = activity; route.since = new Date().toISOString(); }
     const report = { branch_id: route.binding.workspace.branch_id, generation: route.binding.workspace.generation,
       request_id: route.binding.workspace.request_id,
       session: route.error === 'auth_required' ? 'needs_auth' : route.frozen ? 'failed' : route.threadId ? 'ready' : 'starting',
-      activity, activity_since: route.since, queue, waiting_interaction_ids: [...route.waiting],
+      activity, activity_since: route.since, queue: counts, waiting_interaction_ids: [...route.waiting],
       last_outcome: route.outcome, error: route.error ? { code: route.error, at: route.since }
         : this.upstreamErrors && route.upstream && activity === 'responding' ? { code: 'agent_upstream_unavailable', at: route.upstream.at } : null };
     const steered = this.steeringReceipt(route);
     if (steered) report.steered_input = steered;
     if (route.workspace?.receipt) report.workspace = this.reportWorkspaceReceipt(route.workspace.receipt, route);
     if (this.turnControls.enabled) report.active_turn = this.harness.activeTurnAfterNativeStart === true
-      && this.turnControls.active.get(route)?.nativeStarted !== true ? null : this.turnControls.describe(route);
+      && this.turnControls.active.get(route)?.nativeStarted !== true ? null : this.activeTurnFor(route);
     const runtime = this.runtimeReports ? route.insights.block({ sessionUsage: this.sessionUsageReports,
       runtimeV2: this.runtimeV2Reports, costEstimates: this.costEstimateReports,
       outputThroughput: this.outputThroughputReports,
@@ -1577,8 +1658,9 @@ export class Connector {
     route.wakePending = false;
     route.wakeSkipInboxPull = false;
     route.steeredInput = null;
-    for (const item of this.store.snapshot().queue) {
-      if (this.ownsItem(route, item) && ['in_flight', 'waiting_user'].includes(item.state)) {
+    const projectId = route.binding.project.project_id;
+    for (const item of this.store.queueItems({ projectId, states: ['in_flight', 'waiting_user'] })) {
+      if (this.ownsItem(route, item)) {
         await this.store.updateEvent(item.eventId, { state: 'unknown', reason: 'session_suspended' });
       }
     }
@@ -1596,7 +1678,7 @@ export class Connector {
     }
   }
 
-  async applyBranchSnapshot(snapshot) {
+  async applyBranchSnapshot(snapshot, sequence = null) {
     if (!this.branchSessionsOn() || this.stopped) return;
     const bases = [...this.routes.values()].filter(route => !route.extraBranch && !route.closed);
     const changes = workspaceIntentChanges(snapshot, this.instanceId, bases.map(route => route.binding), { branchSessions: true });
@@ -1644,6 +1726,8 @@ export class Connector {
         // A new object prevents a completion from the parked generation from
         // passing current() and nudging or mutating the replacement thread.
         route = { binding: route.binding, extraBranch: route.extraBranch === true,
+          workspaceControlSequence: route.workspaceControlSequence,
+          workspaceControlPending: route.workspaceControlPending,
           threadId: null, waiting: new Set(), activity: 'idle', since: new Date().toISOString(),
           error: null, outcome: null, signature: null, busy: false, closed: false, frozen: false,
           initialized: true, insights: this.harness.createInsights({ source: this.harness.insightsSource }) };
@@ -1652,6 +1736,9 @@ export class Connector {
       route.binding = { ...route.binding, project: binding.project, permissions: binding.permissions,
         contextVersion: context.context_version, showThoughts: context.show_thoughts === true,
         persona: this.personaOfContext(context), workspace };
+      // A newer queued snapshot owns the fence; only release the intent this apply
+      // settled. Closed/suspended routes are released by settleWorkspaceControl.
+      if (sequence != null && (route.workspaceControlSequence ?? 0) <= sequence) route.workspaceControlPending = false;
       this.confirmedHistory(route);
       this.configureLiveWork();
       route.signature = null;
@@ -1772,7 +1859,8 @@ export class Connector {
         // write, so another route's updated confirmation cannot slip into this report.
         await Promise.all(writes);
       }
-      const queue = this.queueCounts(route);
+      const branchQueues = this.branchSessionsOn() ? this.queueCountsForRoutes([route, ...branchRoutes]) : null;
+      const queue = branchQueues?.get(route) ?? this.queueCounts(route);
       const activity = this.activityFor(route, queue);
       if (activity !== route.activity) { route.activity = activity; route.since = new Date().toISOString(); }
       const unverified = { state: 'unverified', reason: 'untested' };
@@ -1830,11 +1918,11 @@ export class Connector {
         // descriptor can ask the Hub to show the queued state until the input really starts.
         const started = this.turnControls.active.get(route)?.nativeStarted === true;
         payload.active_turn = suspendedBase || this.harness.activeTurnAfterNativeStart === true && !started
-          ? null : this.turnControls.describe(route);
+          ? null : this.activeTurnFor(route);
       }
       if (this.branchSessionsOn()) {
         payload.capabilities.branch_sessions = { state: 'supported' };
-        payload.branch_sessions = branchRoutes.map(item => this.branchReport(item));
+        payload.branch_sessions = branchRoutes.map(item => this.branchReport(item, branchQueues?.get(item)));
       }
       this.harness.reportPayload?.(payload, { connector: this, route });
       const signature = JSON.stringify(payload);
@@ -2154,11 +2242,34 @@ export class Connector {
     this.workSync.poll();
   }
 
+  wakeAfterControl(route) {
+    if (!route?.controlWakePending || !this.current(route) || route.frozen || !this.nativeReady) return;
+    route.controlWakePending = false;
+    this.scheduleRoute(route, 0, { skipInboxPull: true });
+  }
+
+  syncModelNotice() {
+    const seq = this.workspaceSubscription?.modelNoticeSequence ?? 0;
+    if (seq > (this.noticedModelSequence ?? 0)) {
+      this.noticedModelSequence = seq;
+      this.modelSettings.noticeIntentChanged();
+    }
+    return seq;
+  }
+
+  hasPendingModelNotice() {
+    this.syncModelNotice();
+    return Boolean(this.modelSettings.awaitingLatestIntent
+      || (this.workspaceSubscription?.modelNoticeSequence ?? 0) > (this.syncedModelSequence ?? 0));
+  }
+
   configureWorkspaceSubscription() {
     const enabled = !this.stopped && this.nativeReady && this.workspaceReports && this.interactionEntries.receiver_workspace_events === true;
     this.workspaceSubscription ??= new WorkspaceIntentSubscription({ hub: this.hub, instanceId: this.instanceId,
-      onSnapshot: snapshot => this.receiveWorkspaceSnapshot(snapshot), onModelSettingsChange: refreshId => {
-        this.modelSettings.noticeIntentChanged();
+      onSnapshotQueued: (snapshot, sequence) => this.markWorkspaceControlPending(snapshot, sequence),
+      onSnapshotSettled: (_snapshot, sequence) => this.settleWorkspaceControl(sequence),
+      onSnapshot: (snapshot, sequence) => this.receiveWorkspaceSnapshot(snapshot, sequence), onModelSettingsChange: refreshId => {
+        this.syncModelNotice();
         if (refreshId) return this.track(this.syncSavedModelCatalog(refreshId)
           .catch(error => this.handleFailure(error)).finally(() => this.requestModelSettingsSync()));
         this.requestModelSettingsSync();
@@ -2197,6 +2308,10 @@ export class Connector {
           const anchor = active.find(route => !route.extraBranch) ?? active[0];
           try {
             await this.pullInbox(anchor, null, () => !this.stopped && this.nativeReady && this.projectRoutes(id).length > 0);
+            if (this.interactionEntries?.inbox_wake === true) {
+              const cursor = this.store.cursor(id);
+              this.steeringReads.set(id, { at: performance.now(), pending: false, after: cursor, promise: Promise.resolve(cursor) });
+            }
           } catch (error) {
             if ([403, 404].includes(error?.status)) {
               if (error.status === 404 && this.harness.goneLogEvent) this.log.warn(this.harness.goneLogEvent, { projectId: id });
@@ -2211,6 +2326,7 @@ export class Connector {
           // Events are now persisted locally; wake every active branch of this project
           // to process its own items without issuing duplicate per-branch inbox GETs.
           for (const route of this.projectRoutes(id)) {
+            route.steering?.nudge?.();
             this.scheduleRoute(route, 0, { skipInboxPull: true });
           }
         }
@@ -2220,9 +2336,47 @@ export class Connector {
     })());
   }
 
-  receiveWorkspaceSnapshot(snapshot) {
+  /** Fence native input on routes whose control intent is still queued. Inbox
+   * pulls may continue so events are durably received; only submission waits. */
+  markWorkspaceControlPending(snapshot, sequence) {
+    const branchSessions = this.branchSessionsOn();
+    if ((!branchSessions && !this.workspaceReports) || sequence == null || !Array.isArray(snapshot?.workspaces)) return;
+    const items = new Map();
+    for (const item of snapshot.workspaces) {
+      const branchId = item?.branch_id ?? item?.workspace?.branch_id ?? null;
+      if (!item?.project_id || !item?.membership_id) continue;
+      items.set(`${item.project_id.toLowerCase()}:${item.membership_id.toLowerCase()}:${branchId?.toLowerCase() ?? ''}`, item);
+    }
+    for (const route of this.routes.values()) {
+      if (!route.binding) continue;
+      const branchId = route.binding.workspace?.branch_id ?? null;
+      const key = `${route.binding.project.project_id.toLowerCase()}:${route.binding.membershipId.toLowerCase()}:${branchId?.toLowerCase() ?? ''}`;
+      const item = items.get(key);
+      const changed = branchSessions
+        ? (!item || !item.workspace || !Number.isSafeInteger(item.workspace.generation)
+          || newerWorkspaceIntent(item.workspace, route.binding.workspace))
+        : Boolean(item?.workspace && Number.isSafeInteger(item.workspace.generation)
+          && newerWorkspaceIntent(item.workspace, route.binding.workspace));
+      route.workspaceControlSequence = sequence;
+      route.workspaceControlPending = changed;
+    }
+  }
+
+  settleWorkspaceControl(sequence) {
+    if (sequence == null) return;
+    for (const route of this.routes.values()) {
+      if (route.workspaceControlSequence !== sequence) continue;
+      const wasPending = route.workspaceControlPending === true;
+      route.workspaceControlPending = false;
+      // A fenced route may have returned from an earlier poll; retry it now so a
+      // healthy wake is not delayed by the inboxMs fallback.
+      if (wasPending && this.current(route)) this.scheduleRoute(route, 0, { skipInboxPull: true });
+    }
+  }
+
+  receiveWorkspaceSnapshot(snapshot, sequence = null) {
     if (this.branchSessionsOn()) {
-      const operation = this.workspaceSnapshotChain.then(() => this.applyBranchSnapshot(snapshot));
+      const operation = this.workspaceSnapshotChain.then(() => this.applyBranchSnapshot(snapshot, sequence));
       this.workspaceSnapshotChain = operation.catch(error => this.handleFailure(error));
       return operation;
     }
@@ -2269,7 +2423,11 @@ export class Connector {
     while (this.current(route) && route.pendingWorkspaceIntent) {
       // Waiting for local native work must not hold the stream or another route.
       // Keep only the latest requested generation; no HTTP polling occurs here.
-      if (route.workspaceApplyActive || route.workspaceApplying || this.modelSettings.applying.has(route)) {
+      if (route.workspaceApplyActive) {
+        await route.workspaceApplyActive.catch(() => {});
+        continue;
+      }
+      if (route.workspaceApplying || this.modelSettings.applying.has(route)) {
         await delay(25, undefined, { signal: this.abort.signal });
         continue;
       }
@@ -2281,6 +2439,7 @@ export class Connector {
       route.signature = null;
       await this.applyWorkspace(route);
     }
+    this.wakeAfterControl(route);
   }
 
   configureEndpointProfile(meta) {
@@ -2444,7 +2603,7 @@ export class Connector {
     if (this.hasBackgroundContinuation(route)) return true;
     if (this.modelSettings.selectionFor(this.modelIdentity(route)).source !== 'override') return false;
     const configured = this.modelSessionInitialized(route);
-    const pending = this.store.snapshot().queue.filter(item => ['queued', 'in_flight', 'waiting_user'].includes(item.state));
+    const pending = this.store.queueItems({ states: ['queued', 'in_flight', 'waiting_user'] });
     const routeBusy = other => other.executing || other.waiting.size || this.turnControls.active.has(other)
       || this.hasBackgroundContinuation(other)
       // A fresh or failed session needs a confirmed setup before it can drain
@@ -2494,7 +2653,8 @@ export class Connector {
       catch { throw fault('MODEL_SETTINGS_DEFERRED'); }
       check();
     }
-    return await this.applyModelSettings(route, selected);
+    try { return await this.applyModelSettings(route, selected); }
+    finally { this.track(Promise.resolve().then(() => this.wakeAfterControl(route))); }
   }
 
   async applyModelSettings(route, selected) {
@@ -2892,6 +3052,7 @@ export class Connector {
   }
 
   async syncModelSettings() {
+    const noticeBefore = this.syncModelNotice();
     if (this.modelSettings.serviceTiers && this.nativeReady && !this.modelSettings.syncing) {
       const epoch = this.modelSettings.epoch;
       const evidence = await this.runtime.readModelServiceTiers?.();
@@ -2902,6 +3063,9 @@ export class Connector {
     // extra command round trip on the path from an intent notification to native apply.
     await this.modelSettings.sync({ hub: this.hub, instanceId: this.instanceId, renew: () => this.leaseValid() || this.renew(),
       routes: () => this.modelRoutes(), apply: (record, selected) => this.applyModelSettingsWhenIdle(record.key, selected) });
+    if (this.modelSettings.synced && !this.modelSettings.awaitingLatestIntent) {
+      this.syncedModelSequence = Math.max(this.syncedModelSequence ?? 0, noticeBefore);
+    }
     for (const key of [...this.modelSettings.states.keys()]) {
       if (!this.current(key)) this.forgetModelSession(key);
     }
@@ -3075,17 +3239,43 @@ export class Connector {
   async pollRoute(route, { skipInboxPull = false } = {}) {
     if (!this.current(route)) return;
     if (this.workspaceReports) await this.applyWorkspace(route);
-    try {
-      if (!await this.report(route)) { if (!skipInboxPull) await this.pullInbox(route); await this.retireWorkspaceCutoff(route); return; }
-    } catch (error) {
-      if (error.code !== 'NETWORK' || this.leaseValid()) throw error;
-      if (!skipInboxPull) await this.pullInbox(route);
+    const id = route.binding.project.project_id;
+    let deferredReport = Boolean(
+      this.leaseValid()
+      && this.workspaceReady(route)
+      && !route.frozen
+      && this.nativeReady
+      && route.signature != null
+      && this.modelSessionConfigured(route)
+      && !this.hasPendingModelNotice()
+      && this.nextQueued(route),
+    );
+    if (!deferredReport) {
+      try {
+        if (!await this.report(route)) { if (!skipInboxPull) await this.pullInbox(route); await this.retireWorkspaceCutoff(route); return; }
+      } catch (error) {
+        if (error.code !== 'NETWORK' || this.leaseValid()) throw error;
+        if (!skipInboxPull) await this.pullInbox(route);
+        return;
+      }
+    }
+    if (route.frozen || !this.nativeReady) {
+      if (deferredReport) await this.report(route);
       return;
     }
-    if (route.frozen || !this.nativeReady) return;
-    if (!this.workspaceReady(route)) { if (!skipInboxPull) await this.pullInbox(route); await this.retireWorkspaceCutoff(route); return; }
-    if (!await this.ensureLivePermissions(route)) { if (!skipInboxPull) await this.pullInbox(route); return; }
-    const id = route.binding.project.project_id;
+    if (!this.workspaceReady(route)) {
+      if (deferredReport) await this.report(route);
+      if (!skipInboxPull) await this.pullInbox(route);
+      await this.retireWorkspaceCutoff(route);
+      route.controlWakePending = true;
+      return;
+    }
+    if (!await this.ensureLivePermissions(route)) {
+      if (deferredReport) await this.report(route);
+      if (!skipInboxPull) await this.pullInbox(route);
+      route.controlWakePending = true;
+      return;
+    }
     if (!skipInboxPull) {
       try { await this.pullInbox(route); }
       catch (error) {
@@ -3111,21 +3301,33 @@ export class Connector {
       return;
     }
     this.syncModelEpoch();
-    if (this.modelSettings.enabled && !this.modelSessionConfigured(route)
+    if (this.modelSettings.enabled && (!this.modelSessionConfigured(route) || this.hasPendingModelNotice())
       && this.modelSettings.states.get(route)?.state !== 'failed') await this.syncModelSettings();
     if (!this.current(route)) return;
-    if (!await this.ensureModelSettings(route)) return;
+    if (!await this.ensureModelSettings(route)) {
+      if (deferredReport) await this.report(route);
+      route.controlWakePending = true;
+      return;
+    }
+    route.controlWakePending = false;
     if (this.harness.preopenSession && !this.workspaceReports && !route.threadId) await this.preopenSession(route);
     if (!this.current(route)) return;
-    await this.acknowledge(id);
-    await this.flushEventFailures(route);
-    if (route.retryAt && performance.now() < route.retryAt) { await this.report(route); return; }
+    if (route.retryAt && performance.now() < route.retryAt) {
+      await this.acknowledge(id);
+      await this.flushEventFailures(route);
+      await this.report(route);
+      return;
+    }
     for (;;) {
       if (!this.current(route) || route.frozen || !this.nativeReady) return;
-      if (!this.workspaceReady(route)) return;
+      if (!this.workspaceReady(route)) {
+        if (deferredReport) await this.report(route);
+        return;
+      }
       if (await this.programMaintenanceActive()) { await this.observeProgramInstance(); return; }
       const item = this.nextQueued(route);
       if (!item) break;
+      deferredReport = false;
       if (this.workspaceReports && route.binding.workspace.generation > 0 && item.seq <= route.binding.workspace.history_after_event_seq) {
         await this.store.updateEvent(item.eventId, { state: 'skipped', reason: 'session_restarted' });
         await this.advance(id, item.seq);
@@ -3141,6 +3343,10 @@ export class Connector {
       }
       if (route.retryAt && performance.now() < route.retryAt) break;
     }
+    if (!this.stopped && this.leaseValid()) {
+      await this.acknowledge(id);
+      await this.flushEventFailures(route);
+    }
     await this.idleFollowup(route);
     if (this.modelSettings.enabled && !this.modelSettings.confirmed(route, route.threadId, this.modelIdentity(route)))
       await this.ensureModelSettings(route);
@@ -3154,8 +3360,9 @@ export class Connector {
    */
   async retireWorkspaceCutoff(route) {
     const cutoff = route.binding.workspace?.history_after_event_seq ?? 0;
-    for (const item of this.store.snapshot().queue) {
-      if (this.ownsItem(route, item) && item.seq <= cutoff && item.state === 'queued')
+    const projectId = route.binding.project.project_id;
+    for (const item of this.store.queueItems({ projectId, states: ['queued'] })) {
+      if (this.ownsItem(route, item) && item.seq <= cutoff)
         await this.store.updateEvent(item.eventId, { state: 'skipped', reason: 'before_session_cutoff' });
     }
   }
@@ -3232,6 +3439,13 @@ export class Connector {
     // Only a brand-new cursor skips history the Hub already acknowledged. Later, an ACK the
     // receiver did not send (the model can call inbox_ack) must not hide unhandled events.
     const firstSync = this.store.cursor(id) === 0;
+    let batch = [];
+    const flushBatch = async () => {
+      if (!batch.length) return;
+      const records = batch;
+      batch = [];
+      await this.store.ingestBatch(records);
+    };
     for (let pages = 0; pages < 100; pages++) {
       const page = await this.hub.get(`/api/v1/projects/${id}/inbox`, { after });
       if (!current()) return received;
@@ -3246,6 +3460,8 @@ export class Connector {
         const payload = UUID.test(body?.[key]) ? { [key]: body[key] } : {};
         if (this.branchSessionsOn() && UUID.test(item.branch_id)) payload.branch_id = item.branch_id;
         if (this.branchSessionsOn() && key === 'interaction_id' && payload.interaction_id) {
+          // Network lookup is a barrier: commit already qualified events first.
+          await flushBatch();
           const owner = this.interactionRoutes.get(payload.interaction_id);
           if (owner) payload.session_key = owner;
           else {
@@ -3271,12 +3487,23 @@ export class Connector {
           if (UUID.test(body?.failure_id)) payload.failure_id = body.failure_id;
           if (UUID.test(body?.branch_id)) payload.branch_id = body.branch_id;
         }
+        const record = { eventId: item.event_id, projectId: id, seq: item.event_seq,
+          type: item.event_type, payload, entityId: UUID.test(item.entity_id) ? item.entity_id : null };
+        if (!current()) { await flushBatch(); return received; }
+        const special = (firstSync && Boolean(item.acknowledged_at)) || !payload[key];
+        if (special) await flushBatch();
         if (!current()) return received;
-        const fresh = await this.store.ingest({ eventId: item.event_id, projectId: id, seq: item.event_seq,
-          type: item.event_type, payload, entityId: UUID.test(item.entity_id) ? item.entity_id : null });
-        if (fresh && firstSync && item.acknowledged_at) await this.store.updateEvent(item.event_id, { state: 'skipped', reason: 'already_acknowledged' });
-        else if (fresh && !payload[key]) await this.store.updateEvent(item.event_id, { state: 'failed', reason: 'INVALID_EVENT' });
+        if (special) {
+          const fresh = await this.store.ingest(record);
+          if (fresh && firstSync && item.acknowledged_at) await this.store.updateEvent(item.event_id, { state: 'skipped', reason: 'already_acknowledged' });
+          else if (fresh && !payload[key]) await this.store.updateEvent(item.event_id, { state: 'failed', reason: 'INVALID_EVENT' });
+        } else {
+          batch.push(record);
+          if (batch.length >= INBOX_INGEST_BATCH) await flushBatch();
+        }
       }
+      await flushBatch();
+      if (!current()) return received;
       const last = items.at(-1)?.event_seq;
       // Store.advanceCursor protects earlier unfinished events, but requires us to
       // exclude the current event too when it is still pending.
@@ -3306,14 +3533,35 @@ export class Connector {
       && route.binding.workspace?.generation === state.workspace?.generation
       && route.binding.workspace?.branch_id === state.workspace?.branchId
       && route.binding.workspace?.request_id === state.workspace?.requestId;
+    let draining = false, rerun = false, rerunSkipPull = false;
+    const drain = async (skipPull = false) => {
+      if (!current()) return;
+      if (draining) {
+        rerun = true;
+        rerunSkipPull = rerunSkipPull && skipPull;
+        return;
+      }
+      draining = true;
+      try {
+        do {
+          rerun = false;
+          const noPull = skipPull;
+          skipPull = false;
+          rerunSkipPull = true;
+          if (!current()) break;
+          if (execution.nativeStarted && !route.waiting.size && !this.runtime.steeringUnsupported) {
+            if (!noPull) state.after = Math.max(state.after, await this.pullSteeringInbox(route, state, current));
+            if (current()) await this.trySteer(route, state, current);
+          }
+          skipPull = rerunSkipPull;
+        } while (rerun && current() && !this.runtime.steeringUnsupported);
+      } catch (error) { await this.handleFailure(error); }
+      finally { draining = false; }
+    };
+    state.nudge = () => { if (current()) void this.track(drain(true)); };
     const tick = async () => {
       if (!current()) return;
-      try {
-        if (execution.nativeStarted && !route.waiting.size && !this.runtime.steeringUnsupported) {
-          state.after = Math.max(state.after, await this.pullSteeringInbox(route, state, current));
-          if (current()) await this.trySteer(route, state, current);
-        }
-      } catch (error) { await this.handleFailure(error); }
+      await drain(false);
       if (current() && !this.runtime.steeringUnsupported) this.later(tick, Math.min(this.config.poll.inboxMs, STEER_INBOX_INTERVAL));
     };
     this.later(tick, 0);
@@ -3340,9 +3588,11 @@ export class Connector {
     const turnId = this.runtime.steerTarget(threadId);
     const canSubmit = () => current() && this.leaseValid() && !route.waiting.size && this.runtime.steerTarget(threadId) === turnId;
     if (!turnId || !canSubmit()) return;
-    const item = this.store.snapshot().queue.filter(item => item.seq > source.seq && item.state === 'queued'
-      && item.type === 'message.created' && item.payload?.steer_active_turn === true && !state.rejected.has(item.eventId)
-      && item.seq > (route.binding.workspace?.history_after_event_seq ?? 0) && this.ownsItem(route, item))
+    const projectId = route.binding.project.project_id;
+    const item = this.store.queueItems({ projectId, states: ['queued'] })
+      .filter(item => item.seq > source.seq && item.type === 'message.created'
+        && item.payload?.steer_active_turn === true && !state.rejected.has(item.eventId)
+        && item.seq > (route.binding.workspace?.history_after_event_seq ?? 0) && this.ownsItem(route, item))
       .sort((left, right) => left.seq - right.seq)[0];
     if (!item) return;
     if (messageDelivery({ binding: route.binding, project: route.binding.project, recipients: item.payload.ambient_recipients }) !== 'directed') {
@@ -3614,8 +3864,8 @@ export class Connector {
     const projectId = route.binding.project.project_id;
     const routes = [...this.routes.values()].filter(route => this.current(route));
     const held = new Map();
-    for (const item of this.store.snapshot().queue) {
-      if (item.projectId !== projectId || item.state !== 'queued' || item.payload?.session_key) continue;
+    for (const item of this.store.queueItems({ projectId, states: ['queued'] })) {
+      if (item.payload?.session_key) continue;
       const branch = item.branchId ?? item.payload?.branch_id;
       if (!UUID.test(branch ?? '') || routes.some(route => this.ownsItem(route, item))) continue;
       if (!held.has(branch)) held.set(branch, []);
@@ -3649,7 +3899,7 @@ export class Connector {
   }
 
   async advance(id, seq) {
-    const pending = this.store.snapshot().queue.filter(item => item.projectId === id && ['queued', 'in_flight', 'waiting_user'].includes(item.state));
+    const pending = this.store.queueItems({ projectId: id, states: ['queued', 'in_flight', 'waiting_user'] });
     const water = pending.length ? Math.min(seq, ...pending.map(item => item.seq - 1)) : seq;
     await this.store.advanceCursor(id, water);
   }
@@ -4026,9 +4276,10 @@ export class Connector {
       route.sourceMessage = message;
       route.pendingWebSkill = ambient ? null : await this.prepareWebSkill(route, message, { eventId: item.eventId });
       route.sourceAttachments = Array.isArray(message.attachments) ? message.attachments : [];
-      const queued = ambient ? 0 : this.store.snapshot().queue.filter(other => other.eventId !== item.eventId && other.state === 'queued'
-        && other.type === 'message.created' && this.ownsItem(route, other)
-        && messageDelivery({ binding, project, recipients: other.payload?.ambient_recipients }) === 'directed').length;
+      const queued = ambient ? 0 : this.store.queueItems({ projectId: id, states: ['queued'] })
+        .filter(other => other.eventId !== item.eventId
+          && other.type === 'message.created' && this.ownsItem(route, other)
+          && messageDelivery({ binding, project, recipients: other.payload?.ambient_recipients }) === 'directed').length;
       const suffix = route.pendingWebSkill?.promptBlock ?? '';
       const full = directedMessagePrompt({ ...args, message, branchContext, ambient, queued }) + suffix;
       if (this.toolHelpProtocol === true) {
@@ -4077,22 +4328,33 @@ export class Connector {
     if (!await this.validateExtensionSelection(route)) return;
     // Inbox/report reads may outlive the tick's directory check. Each new source
     // attempt must still enter the workspace that produced its ready receipt.
-    if (this.workspaceReports) await this.applyWorkspace(route);
+    if (this.workspaceReports && (!route.threadId || !this.workspaceReady(route)
+      || !route.workspaceResolved?.nativePath || !sameWorkspace(route.workspace, this.desiredWorkspace(route)))) {
+      await this.applyWorkspace(route);
+    }
     if (!this.workspaceReady(route)) return;
     // Refresh durable intent at the input boundary, with queued overrides kept
-    // pending until the already admitted work finishes.
-    await this.syncModelSettings();
-    if (!await this.ensureModelSettings(route)) return;
+    // pending until the already admitted work finishes. On SSE model-version Hubs,
+    // an already synced+configured route relies on model_settings_version wakeups
+    // (including versions already received on the stream ahead of slow snapshotChain work).
+    if (!this.workspaceSubscription?.hasModelVersion || !this.modelSettings.synced
+      || this.hasPendingModelNotice() || !this.modelSessionConfigured(route)) {
+      await this.syncModelSettings();
+    }
+    if (!await this.ensureModelSettings(route)) { route.controlWakePending = true; return; }
     if (this.modelSettings.applying.has(route) || [...this.modelSettings.applying.keys()].some(key =>
-      this.modelSessionConfigured(key) && this.modelSettings.states.get(key)?.target?.source === 'override')) return;
+      this.modelSessionConfigured(key) && this.modelSettings.states.get(key)?.target?.source === 'override')) {
+      route.controlWakePending = true;
+      return;
+    }
     const modelRevision = this.modelSettings.runningSignature(route, route.threadId);
     const modelIdentity = this.modelIdentity(route);
     const desiredRevision = this.modelSettings.signature(modelIdentity);
     const admittedFollowup = followup !== null || this.hasBackgroundContinuation(route);
     const sameRunningModel = () => modelRevision === this.modelSettings.runningSignature(route, route.threadId)
-      && (route.modelFirstInputPending !== true || !this.modelSettings.enabled || !this.modelSettings.awaitingLatestIntent)
+      && (route.modelFirstInputPending !== true || !this.modelSettings.enabled || !this.hasPendingModelNotice())
       && (admittedFollowup || (route.modelFirstInputPending !== true && this.modelSettings.selectionFor(modelIdentity).source === 'override')
-        || desiredRevision === this.modelSettings.signature(modelIdentity));
+        || (!this.hasPendingModelNotice() && desiredRevision === this.modelSettings.signature(modelIdentity)));
     route.executing = true;
     await this.observeProgramInstance();
     if (!followup && await this.programMaintenanceActive()) {
@@ -4180,7 +4442,10 @@ export class Connector {
         return this.runtime.cancel(threadId, this.nativeRoute(route));
       };
       const execution = recovery?.execution ?? this.turnControls.begin(route, { actionId: actionIdOf(item.eventId),
-        membershipId: route.binding.membershipId, generation: route.binding.workspace?.generation ?? 0, branchId: this.branchId(route) }, cancel);
+        membershipId: route.binding.membershipId, generation: route.binding.workspace?.generation ?? 0, branchId: this.branchId(route),
+        progressBranchId: route.binding.workspace?.branch_id ?? null,
+        progressRequestId: route.binding.workspace?.request_id ?? null,
+        progressGeneration: route.binding.workspace?.generation ?? 0 }, cancel);
       if (recovery) {
         execution.cancel = cancel;
         execution.nativeStarted = false;
@@ -4243,6 +4508,7 @@ export class Connector {
         if (attachmentStatus) route.attachmentStatus = attachmentStatus;
         const beforeInput = async () => {
           execution.nativeStarted = true;
+          steering?.nudge?.();
           if (execution.stopRequested || sourceStopped || !await this.report(route) || execution.stopRequested
             || sourceStopped || !this.current(route) || route.threadId !== threadId
             || route.binding.workspace?.generation !== generation || !this.workspaceReady(route)
@@ -4262,7 +4528,10 @@ export class Connector {
         let result;
         try {
           result = await this.runtime.prompt(threadId, personaInput.text, { onInputSubmitted, beforeInput,
-            ...(timingFields ? { onTiming: (event, fields) => this.log.info(event, { ...timingFields, ...fields }) } : {}),
+            onTiming: (event, fields) => {
+              if (timingFields) this.log.info(event, { ...timingFields, ...fields });
+              this.noteNativeProgress(route, execution, threadId, generation, actionIdOf(item.eventId), event, fields);
+            },
             ...(images.length ? { images } : {}), route: this.nativeRoute(route) });
           if (result.status === 'completed') this.recordPersonaSeen(route, personaInput.receipt);
         } finally {
@@ -4469,7 +4738,11 @@ export class Connector {
       if (!await this.validateExtensionSelection(route, { inputBoundary: true })) {
         throw Object.assign(fault('EXTENSIONS_CATALOG_CHANGED'), { nativeInputNotSubmitted: true });
       }
-      if (!await this.report(route) || !this.current(route)) {
+      if (!(this.harness.activeTurnAfterNativeStart !== true
+        && this.harness.inFlightBeforeNativeIsQueued !== true
+        && route.signature != null
+        && !route.sourceMessage?.extension_mentions?.length)
+        && (!await this.report(route) || !this.current(route))) {
         // A branch route reports through its base route; the refusal flag lives there.
         const reportingRoute = this.routes.get(route.binding.project.project_id) ?? route;
         if (!followup && this.current(route) && reportingRoute.participationStale) {

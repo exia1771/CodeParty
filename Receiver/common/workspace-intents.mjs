@@ -57,9 +57,20 @@ export function workspaceIntentChanges(response, instanceId, bindings, { branchS
  * onSnapshot only validates/queues work; native application runs independently.
  */
 export class WorkspaceIntentSubscription {
-  constructor({ hub, instanceId, onSnapshot, onModelSettingsChange, onInboxWake, onError, backoffMs = [1000, 2000, 5000, 10000, 30000] }) {
-    Object.assign(this, { hub, instanceId, onSnapshot, onModelSettingsChange, onInboxWake, onError, backoffMs });
+  constructor({ hub, instanceId, onSnapshot, onSnapshotQueued, onSnapshotSettled, onModelSettingsChange,
+    onInboxWake, onError, applyBrowserSites = applyBrowserSitesSnapshot,
+    backoffMs = [1000, 2000, 5000, 10000, 30000] }) {
+    Object.assign(this, { hub, instanceId, onSnapshot, onSnapshotQueued, onSnapshotSettled,
+      onModelSettingsChange, onInboxWake, onError, applyBrowserSites, backoffMs });
+    // Snapshot application is serialized independently from frame reads so a slow
+    // native/browser apply cannot hold back a following inbox_wake frame.
+    this.snapshotChain = Promise.resolve();
+    this.controlSequence = 0;
+    this.stopEpoch = 0;
+    this.modelNoticeSequence = 0;
+    this.pendingModelTokens = new Set();
   }
+  get hasPendingModelVersion() { return this.pendingModelTokens.size > 0; }
   start() {
     this.wanted = true;
     if (this.running) {
@@ -75,12 +86,22 @@ export class WorkspaceIntentSubscription {
   async run(signal) {
     let attempt = 0;
     while (!signal.aborted) {
+      // Abort only this connection when background snapshot work fails; the outer
+      // signal still decides whether the subscription as a whole should stop.
+      const connection = new AbortController();
+      const abortConnection = () => connection.abort();
+      signal.addEventListener('abort', abortConnection, { once: true });
+      // A connection's queued control work becomes invalid when any of it fails.
+      // The next full snapshot is authoritative; stale frames must not apply.
+      const token = { stale: false };
+      const stopEpoch = this.stopEpoch;
+      let snapshotError = null;
       try {
         let previousWorkspace;
         let previousModelVersion;
         let previousCatalogRefresh;
         const query = { receiver_instance_id: this.instanceId, ...(this.onInboxWake ? { inbox_wake: 'true' } : {}) };
-        for await (const frame of this.hub.events('/api/v1/receiver-workspaces/events', query, { signal })) {
+        for await (const frame of this.hub.events('/api/v1/receiver-workspaces/events', query, { signal: connection.signal })) {
           if (signal.aborted) return;
           if (frame.event === 'inbox_wake') {
             let wake;
@@ -95,26 +116,62 @@ export class WorkspaceIntentSubscription {
           try { snapshot = JSON.parse(frame.data); } catch { invalid(); }
           if (snapshot?.receiver_instance_id !== this.instanceId || !uuid(snapshot.connector_id) || !Array.isArray(snapshot.workspaces)) invalid();
           const workspace = JSON.stringify([snapshot.connector_id, snapshot.workspaces]);
-          if (workspace !== previousWorkspace) {
-            await this.onSnapshot(snapshot);
-            try { await applyBrowserSitesSnapshot?.(snapshot); } catch { /* previews stay usable */ }
+          const applySnapshot = workspace !== previousWorkspace;
+          let sequence = null;
+          if (applySnapshot) {
             previousWorkspace = workspace;
+            sequence = ++this.controlSequence;
+            // Fast, synchronous fence before the slow application starts: a wake
+            // may ingest immediately but must not submit in a route whose control
+            // snapshot is still pending.
+            this.onSnapshotQueued?.(snapshot, sequence);
           }
           const version = snapshot.model_settings_version;
           this.hasModelVersion = typeof version === 'string' && /^[a-f0-9]{64}$/i.test(version);
           const refresh = uuid(snapshot.model_catalog_refresh_id) ? snapshot.model_catalog_refresh_id : null;
           const requested = refresh && refresh !== previousCatalogRefresh ? refresh : null;
-          if (requested || (this.hasModelVersion && version !== previousModelVersion))
-            this.onModelSettingsChange?.(requested);
+          const modelChanged = Boolean(requested || (this.hasModelVersion && version !== previousModelVersion));
           previousModelVersion = version;
           previousCatalogRefresh = refresh;
+          if (applySnapshot || modelChanged) {
+            const modelToken = modelChanged ? ++this.modelNoticeSequence : null;
+            if (modelToken !== null) this.pendingModelTokens.add(modelToken);
+            this.snapshotChain = this.snapshotChain.then(async () => {
+              try {
+                if (token.stale || stopEpoch !== this.stopEpoch) return;
+                if (applySnapshot) {
+                  await this.onSnapshot(snapshot, sequence);
+                  // Control intents are applied; release the native-input fence before
+                  // optional preview synchronization, which cannot invalidate a route.
+                  this.onSnapshotSettled?.(snapshot, sequence);
+                  try { await this.applyBrowserSites?.(snapshot); } catch { /* previews stay usable */ }
+                }
+                // Model settings follow their control snapshot, preserving the old
+                // frame order instead of notifying ahead of a slow/failed apply.
+                if (modelChanged) this.onModelSettingsChange?.(requested);
+              } finally {
+                if (modelToken !== null) this.pendingModelTokens.delete(modelToken);
+              }
+            }).catch(error => {
+              token.stale = true;
+              this.pendingModelTokens.clear();
+              if (!snapshotError) {
+                snapshotError = error;
+                try { Promise.resolve(this.onError?.(error)).catch(() => {}); } catch { /* best-effort report */ }
+              }
+              connection.abort();
+            });
+          }
           attempt = 0;
         }
       } catch (error) {
+        token.stale = true;
         if (signal.aborted) return;
-        await this.onError?.(error);
+        if (!snapshotError) await this.onError?.(error);
       } finally {
+        signal.removeEventListener('abort', abortConnection);
         this.hasModelVersion = false;
+        this.pendingModelTokens.clear();
       }
       if (signal.aborted) return;
       try { await delay(this.backoffMs[Math.min(attempt++, this.backoffMs.length - 1)], undefined, { signal }); }
@@ -123,7 +180,14 @@ export class WorkspaceIntentSubscription {
   }
   async stop() {
     this.wanted = false;
+    // Invalidate queued control work before draining: a stopped subscription must
+    // not apply a snapshot after shutdown began.
+    this.stopEpoch++;
+    this.pendingModelTokens.clear();
+    this.hasModelVersion = false;
     this.controller?.abort();
     await this.running;
+    // Preserve shutdown ordering for work already queued; the chain never rejects.
+    await this.snapshotChain;
   }
 }

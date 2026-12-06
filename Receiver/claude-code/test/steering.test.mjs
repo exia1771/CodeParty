@@ -54,6 +54,13 @@ test('Claude timing separates queued input from owned model progress', async t =
   await tick();
   assert.deepEqual(events.map(event => event.event), ['native-prompt-waiting', 'native-prompt-accepted']);
   native.q.emit({ type: 'stream_event', user_message_uuids: [first.uuid],
+    event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '' } } });
+  native.q.emit({ type: 'stream_event', user_message_uuids: [first.uuid],
+    event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: '' } } });
+  await tick();
+  assert.equal(events.some(event => event.event === 'native-prompt-first-progress'), false,
+    'empty Claude deltas are not meaningful E5');
+  native.q.emit({ type: 'stream_event', user_message_uuids: [first.uuid],
     event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'PRIVATE_REASONING' } } });
   native.q.emit(assistant([{ type: 'text', text: 'PRIVATE_REPLY' }]));
   native.q.emit(result({ user_message_uuids: [first.uuid] }));

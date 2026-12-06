@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { createActions, parseDescribe } from '../server.mjs';
 import { followVersion } from '../../common/native-harness.mjs';
 import * as settingsUi from '../app/src/lib/settings.ts';
@@ -131,6 +134,61 @@ test('saving a follow choice sends the normalized value with its version on stdi
   await assert.rejects(actions.nativeFollow({ target: 'dsh-acp', follow: { home: 'relative' }, expectedVersion: version }), { status: 400 });
   await assert.rejects(actions.nativeFollow({ target: 'dsh-acp', follow: null, expectedVersion: 'stale\n' }), { status: 400 });
   await assert.rejects(actions.nativeFollow({ target: 'codex-app-server', follow: null, expectedVersion: version }), { status: 400 });
+});
+
+test('follow info and a successful save expose the target state and mark restart only after writing', async t => {
+  const configDir = await mkdtemp(path.join(os.tmpdir(), 'native-follow-'));
+  t.after(() => rm(configDir, { recursive: true, force: true }));
+  const version = 'b'.repeat(64);
+  const shown = {
+    saved: { follow: { home: configDir, profile: null }, invalid: false, version },
+    detected: { sources: [{ home: configDir, profile: null, label: configDir, providers: ['opencode-go'], credentials: 'ok' }] },
+  };
+  const outputs = {
+    'follow show': { ok: true, code: 0, output: JSON.stringify(shown) },
+    ['follow set ' + version]: { ok: true, code: 0, output: '' },
+  };
+  const calls = [];
+  const run = async (args, input, options) => {
+    calls.push({ args, input, timeoutMs: options?.timeoutMs });
+    if (args[0] === 'describe') {
+      return { ok: true, code: 0, output: [
+        'hub\thttp://127.0.0.1:5617',
+        'systemd\tyes',
+        'integration\tdsh-acp\tDSH\tDEEPSEEK_API_KEY\t\t\t\tfollow',
+        `target\tdsh-acp\tharnesshub-dsh-connector\t${configDir}\t${configDir}-data\t${configDir}.service`,
+        'integration\tcodex-app-server\tCodex\t\tdevice\tCODEX_BIN\texperimental\tmodels',
+        `target\tcodex-app-server\tharnesshub-codex\t${configDir}-c\t${configDir}-c-data\t${configDir}-c.service`,
+        '',
+      ].join('\n') };
+    }
+    const key = args.slice(1).join(' ');
+    return outputs[key] ?? { ok: true, code: 0, output: '' };
+  };
+  const actions = createActions({ run });
+
+  assert.deepEqual(await actions.nativeFollowInfo('dsh-acp'), { ok: true, ...shown });
+  assert.equal(calls.at(-1).args.join(' '), 'dsh-acp follow show');
+
+  outputs['follow show'] = { ok: false, code: 1, output: 'synthetic scan failure' };
+  assert.deepEqual(await actions.nativeFollowInfo('dsh-acp'), { ok: false, output: 'synthetic scan failure' });
+  outputs['follow show'] = { ok: true, code: 0, output: 'not json' };
+  assert.match((await actions.nativeFollowInfo('dsh-acp')).output, /无效|Invalid/);
+
+  const marker = path.join(configDir, 'restart-required.json');
+  const saved = await actions.nativeFollow({ target: 'dsh-acp', follow: { home: configDir, profile: null }, expectedVersion: version });
+  assert.equal(saved.ok, true, saved.output);
+  assert.deepEqual(calls.at(-1).args, ['dsh-acp', 'follow', 'set', version]);
+  assert.deepEqual(JSON.parse(calls.at(-1).input), { home: configDir, profile: null });
+  assert.equal(JSON.parse(await readFile(marker, 'utf8')).reason, 'follow');
+
+  await rm(marker);
+  outputs['follow set ' + version] = { ok: false, code: 1, output: 'synthetic version conflict' };
+  assert.deepEqual(await actions.nativeFollow({ target: 'dsh-acp', follow: null, expectedVersion: version }),
+    { ok: false, output: 'synthetic version conflict' });
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+
+  await assert.rejects(actions.nativeFollowInfo('codex-app-server'), { status: 400 });
 });
 
 test('importing offered models adds new rows, optionally refreshes levels and drops models the Harness lacks', () => {

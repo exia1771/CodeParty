@@ -285,12 +285,17 @@ export class ModelSettingsControl {
     if (target.source === 'native_default') {
       if (!this.routeOverrides) return true;
       if (!this.#needsRevert(previous, sessionId)) {
-        if (sessionId && !this.applying.has(key)) this.states.set(key, { sessionId, revision: 0, sig, target, state: 'applied' });
+        if (sessionId && !this.applying.has(key)
+          && !(previous?.sessionId === sessionId && previous.state === 'applied' && previous.revision === 0 && previous.sig === sig)) {
+          this.states.set(key, { sessionId, revision: 0, sig, target, state: 'applied' });
+        }
         return !this.applying.has(key);
       }
     }
     if (sessionId && !this.applying.has(key) && this.available(target)
       && previous?.sessionId === sessionId && previous.state === 'applied' && sameNativeSettings(previous.target, target)) {
+      // Preserve object identity when nothing changed so Connector doesn't treat the readback as a state transition.
+      if (previous.revision === target.revision && previous.sig === sig && same(previous.target, target)) return true;
       this.states.set(key, { sessionId, revision: target.revision, sig, target, state: 'applied' });
       return true;
     }

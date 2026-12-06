@@ -30,6 +30,7 @@
 ```bash
 node ui/app/scripts/mock-server.mjs                                    # http://127.0.0.1:5629/
 node ui/app/scripts/mock-server.mjs --empty --port 5630                # 预览首次使用的空状态引导页
+node ui/app/scripts/mock-server.mjs --ready                            # 所有合成实例均为就绪状态
 node ui/app/scripts/mock-server.mjs --lang en                          # 指定初始演示语言（auto | zh-CN | en，或访问 ?lang=en）
 ```
 

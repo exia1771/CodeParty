@@ -36,11 +36,14 @@ const approvalReason = (value, fallback) => APPROVAL_REASONS.has(value) ? value 
 // Image types Claude accepts as base64 image blocks.
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
+const nonEmptyText = value => typeof value === 'string' && value.length > 0 ? value : null;
+
 function streamProgressKind(event) {
-  if (event?.type === 'content_block_start' && event.content_block?.type === 'tool_use') return 'tool';
+  if (event?.type === 'content_block_start' && event.content_block?.type === 'tool_use')
+    return nonEmptyText(event.content_block.id) ? 'tool' : null;
   if (event?.type !== 'content_block_delta') return null;
-  if (event.delta?.type === 'text_delta') return 'reply';
-  if (event.delta?.type === 'thinking_delta') return 'reasoning';
+  if (event.delta?.type === 'text_delta') return nonEmptyText(event.delta.text) ? 'reply' : null;
+  if (event.delta?.type === 'thinking_delta') return nonEmptyText(event.delta.thinking) ? 'reasoning' : null;
   return null;
 }
 

@@ -1,6 +1,7 @@
 import { isExternalManaged, isRunning, restart, restartLabel, start, startLabel, stop, stopLabel } from '../actions.tsx';
 import { resolvedLang, t } from '../i18n.ts';
 import { busy, run, selectTab, state, tab, TABS } from '../store.ts';
+import { readinessOf } from '../lib/readiness.ts';
 import type { Integration, Target } from '../types.ts';
 import { Icon } from './icons.tsx';
 import { Beacon, Button, relativeTime, TONE_LABEL } from './ui.tsx';
@@ -21,6 +22,11 @@ export function Header({ integration, target }: { integration: Integration; targ
   const externalManaged = isExternalManaged(target);
   const tabs = availableTabs(integration, target);
   const experimental = target.experimental || integration.experimental;
+  const readiness = readinessOf(integration, target, state.value?.credentialSaved ?? false, t);
+  const issue = readiness.items.find(item => item.severity !== 'ready');
+  const health = readiness.state === 'ready' ? t('全部就绪', 'All ready')
+    : [readiness.blocking ? t(`${readiness.blocking} 阻塞`, `${readiness.blocking} blocker(s)`) : '',
+      readiness.attention ? t(`${readiness.attention} 待确认`, `${readiness.attention} to confirm`) : ''].filter(Boolean).join(' · ');
   return (
     <header class={`instance-head glass tone-${target.status.tone}`}>
       <div class="instance-top">
@@ -33,6 +39,11 @@ export function Header({ integration, target }: { integration: Integration; targ
           <p class="instance-status">
             <strong class={`tone-text-${target.status.tone}`}>{TONE_LABEL[target.status.tone]}</strong>
             {target.status.text !== TONE_LABEL[target.status.tone] && <span>{target.status.text}</span>}
+            <button type="button" class={`readiness-pill is-${readiness.state}`} onClick={() => selectTab('overview')}
+              title={issue?.title ?? t('全部就绪', 'All ready')}>
+              <Icon name={readiness.state === 'ready' ? 'check' : readiness.state === 'blocked' ? 'alert' : 'info'} size={13} />
+              <span>{health}</span>
+            </button>
           </p>
           <p class="instance-meta">
             <span>{integration.description}</span>

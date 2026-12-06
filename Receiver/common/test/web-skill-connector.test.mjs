@@ -196,6 +196,9 @@ async function steerHarness(t, body) {
   f.route.waiting = new Set();
   const updates = [], deliveries = [];
   f.fake.store.snapshot = () => ({ queue: [item] });
+  f.fake.store.queueItems = ({ projectId, states } = {}) => [item]
+    .filter(other => (projectId === undefined || other.projectId === projectId)
+      && (!states || states.includes(other.state)));
   f.fake.store.updateEvent = async (eventId, change) => { updates.push({ eventId, change }); };
   f.fake.ownsItem = () => true;
   f.fake.leaseValid = () => true;

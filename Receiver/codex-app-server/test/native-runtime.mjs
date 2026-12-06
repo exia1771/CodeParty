@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NativeRuntime, upstreamTurnFailure } from '../src/native/runtime.mjs';
+import { startPromptTiming } from '../../common/prompt-timing.mjs';
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url));
 async function setup(t, mode = 'normal', options = {}) {
@@ -74,6 +75,9 @@ test('a slow prompt logs each waiting stage accurately and ignores non-progress 
       runtime._notification('item/agentMessage/delta', { threadId, turnId: 'stale-turn', delta: 'PRIVATE_STALE_REPLY' });
       runtime._notification('item/started', { threadId, turnId, item: { type: 'userMessage', id: 'user' } });
       runtime._notification('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last: { outputTokens: 0 } } });
+      runtime._notification('item/agentMessage/delta', { threadId, turnId, delta: '' });
+      assert.equal(events.some(event => event.event === 'native-prompt-first-progress'), false,
+        'empty agent delta is not meaningful E5');
     }
     t.mock.timers.tick(14_999);
     assert.equal(events.some(event => event.event === 'native-prompt-waiting'), false);
@@ -1855,4 +1859,27 @@ test('0.172 surfaces a settings/update rejection and a readback mismatch instead
       error => ['CODEX_REQUEST_FAILED', 'CODEX_UNSUPPORTED'].includes(error.code), mode);
     assert.equal((await events()).some(item => item.method === 'thread/resume'), false, mode);
   }
+});
+
+test('empty and incomplete Codex frames do not consume the first E5', async () => {
+  const runtime = new NativeRuntime({ executable: process.execPath, home: tmpdir(), workspace: tmpdir(),
+    token: 'synthetic-secret', hubUrl: 'http://127.0.0.1:65500' });
+  const events = [];
+  const timing = startPromptTiming((event, fields) => events.push({ event, ...fields }));
+  const turn = { owned: true, terminal: false, id: 'synthetic-turn', early: new Map(), timing };
+  runtime.threads.set('synthetic-thread', { active: turn });
+  const emit = (method, params) => runtime._notification(method, { threadId: 'synthetic-thread', turnId: turn.id, ...params });
+  emit('item/agentMessage/delta', { delta: '' });
+  emit('item/reasoning/summaryTextDelta', { delta: '' });
+  emit('item/reasoning/textDelta', { delta: '' });
+  emit('item/completed', { item: { type: 'reasoning', summary: [], content: [] } });
+  emit('item/started', { item: { type: 'commandExecution' } });
+  runtime._observePromptProgress('thread/tokenUsage/updated', { threadId: 'synthetic-thread', turnId: turn.id,
+    tokenUsage: { last: { outputTokens: 5 } } });
+  assert.equal(events.some(event => event.event === 'native-prompt-first-progress'), false);
+  emit('item/agentMessage/delta', { delta: 'synthetic reply' });
+  assert.deepEqual(events.filter(event => event.event === 'native-prompt-first-progress').map(event => event.kind), ['reply']);
+  emit('item/agentMessage/delta', { delta: '' });
+  assert.equal(events.filter(event => event.event === 'native-prompt-first-progress').length, 1);
+  timing.close();
 });

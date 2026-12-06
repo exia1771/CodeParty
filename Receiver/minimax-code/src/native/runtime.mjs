@@ -1035,9 +1035,13 @@ export class NativeRuntime extends EventEmitter {
     const turn = thread.activeTurn;
 
     if (turn) {
-      turn.timing?.accept();
+      // ACP session/updates include input echoes, usage and context-only frames;
+      // only a meaningful progress frame is evidence that native work started.
       const progressKind = acpPromptProgressKind(update);
-      if (progressKind) turn.timing?.progress(progressKind, tick);
+      if (progressKind) {
+        turn.timing?.accept();
+        turn.timing?.progress(progressKind, tick);
+      }
     }
 
     switch (update.sessionUpdate) {
