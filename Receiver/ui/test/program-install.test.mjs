@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -59,7 +59,11 @@ test('install a verified previous download, rediscover it after restart and pass
   const request = { integration, sourceId: 'npm', execute: true, autoInstall: true, requestId: randomUUID() };
   await writeFile(archive, 'changed');
   await assert.rejects(actions.harnessProgramDownload(request), /校验值|checksum|integrity/i);
-  assert.equal(actions.programDownloadProgress(request.requestId).download.state, 'failed');
+  const failedRequestId = request.requestId;
+  const failed = actions.programDownloadProgress(failedRequestId).download;
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.error?.code, 'DOWNLOAD_FAILED');
+  assert.match(failed.error?.message ?? '', /校验值|checksum|integrity/i);
   assert.deepEqual(await actions.candidates(integration), []);
   await writeFile(archive, bytes);
   request.requestId = randomUUID();
@@ -71,6 +75,11 @@ test('install a verified previous download, rediscover it after restart and pass
   assert.equal(installed.kind, 'installed', installed.output);
   assert.equal((await actions.harnessProgramDownload(request)).kind, 'installed');
   assert.equal(downloads, 2);
+  assert.deepEqual((await readdir(path.join(env.HARNESSHUB_UPDATE_STATE_DIR, 'programs', integration)))
+    .filter(name => name.startsWith('.install-')), []);
+  const retained = actions.programDownloads().find(item => item.request_id === failedRequestId);
+  assert.equal(retained?.state, 'failed');
+  assert.match(retained?.error?.message ?? '', /校验值|checksum|integrity/i);
   const restarted = createActions({ env, run });
   const [program] = await restarted.candidates(integration);
   assert.equal(program.version, version);
