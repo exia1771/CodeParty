@@ -512,7 +512,7 @@ public sealed partial class AdminService : IAdminService
                 _ = context.Session.Query<Team>().SingleOrDefault(t => t.Id == teamId)
                     ?? throw Fail.NotFound("Team");
 
-                var memberCount = context.Session.Query<Agent>().Count(a => a.TeamId == teamId);
+                var memberCount = CountOrdinaryTeamAgents(context.Session, teamId);
                 if (memberCount >= BusinessLimits.TeamMembers)
                 {
                     throw Fail.Validation(
@@ -960,7 +960,7 @@ public sealed partial class AdminService : IAdminService
                 var name = DiscoveryValidation.Text(command.Name, "name", 1, ReceiverDiscoveryRules.MaxNameLength);
                 var role = TeamRoleRules.Resolve(context.Session, record.TeamId, command.Role);
                 var avatar = DiscoveryValidation.OptionalText(command.AvatarRef, "avatar_ref", 500);
-                var memberCount = context.Session.Query<Agent>().Count(a => a.TeamId == record.TeamId);
+                var memberCount = CountOrdinaryTeamAgents(context.Session, record.TeamId);
                 if (memberCount >= BusinessLimits.TeamMembers)
                 {
                     throw Fail.Validation(
@@ -1409,7 +1409,7 @@ public sealed partial class AdminService : IAdminService
                 }
 
                 var existing = context.Session.Query<ProjectMember>()
-                    .Where(member => member.ProjectId == projectId)
+                    .Where(member => member.ProjectId == projectId && member.ScopeBranchId == null)
                     .Select(member => member.AgentId)
                     .ToHashSet();
                 var additions = requested.Where(agentId => !existing.Contains(agentId)).ToArray();
@@ -1494,7 +1494,7 @@ public sealed partial class AdminService : IAdminService
                 var selections = rawSelections.ToArray();
 
                 var existing = context.Session.Query<ProjectMember>()
-                    .Where(member => member.ProjectId == projectId)
+                    .Where(member => member.ProjectId == projectId && member.ScopeBranchId == null)
                     .ToDictionary(member => member.AgentId);
                 if (existing.Count + selections.Count(item => !existing.ContainsKey(item.AgentId)) > BusinessLimits.TeamMembers)
                 {
@@ -2271,6 +2271,16 @@ public sealed partial class AdminService : IAdminService
 
     private static bool IsBranchClone(IDataSession session, Guid agentId) =>
         session.QueryNoTracking<FriendCloneState>().Any(clone => clone.AgentId == agentId);
+
+    private static int CountOrdinaryTeamAgents(IDataSession session, Guid teamId)
+    {
+        // Branch clones have independent Agent identities for historical accounting,
+        // but are not entries in the team's ordinary friend catalog.
+        var branchCloneIds = session.QueryNoTracking<FriendCloneState>()
+            .Where(clone => clone.TeamId == teamId)
+            .Select(clone => clone.AgentId);
+        return session.Query<Agent>().Count(agent => agent.TeamId == teamId && !branchCloneIds.Contains(agent.Id));
+    }
 
     private static int CountActiveAgents(IDataSession session, Guid teamId, string roleKey)
     {

@@ -122,6 +122,7 @@ public static class ServiceCollectionExtensions
             // Runs after the SDK assembles the tool collection: publish the typed questions schema
             // once per host without touching the shared collection at request time.
             services.PostConfigure<McpServerOptions>(HarnessHubMcpTools.EnsureTypedDecisionQuestionsSchema);
+            services.PostConfigure<McpServerOptions>(HarnessHubMcpTools.EnsureObjectParameterSchemas);
         }
 
         return services;

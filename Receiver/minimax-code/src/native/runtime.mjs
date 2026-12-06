@@ -17,6 +17,7 @@ import { collectSecretValues, secretRedactor } from '../../../common/secret-reda
 import { confirmNativeCompletion } from '../../../common/turn-controls.mjs';
 import { countLineDiff, countTextLines } from '../../../common/work-log.mjs';
 import { normalizeRegion } from '../config.mjs';
+import { fetchMiniMaxBalance, resolvePaygRegion } from '../quotas.mjs';
 import { buildMcodeEnv, ensureIsolatedHome } from './environment.mjs';
 import { extensionsSupported, formatConfiguredExtensionServers, formatHttpMcpServer, formatStdioMcpServer } from './extensions.mjs';
 import { AcpPeer } from './peer.mjs';
@@ -258,6 +259,7 @@ export class NativeRuntime extends EventEmitter {
   #defaultEffort = null;
   #processModePinned = false;
   #probeProviders;
+  #quotaCredential = null;
 
   constructor(options = {}) {
     super();
@@ -406,7 +408,7 @@ export class NativeRuntime extends EventEmitter {
       this.extensionsMeta = init._meta?.['minimax-code/extensions'] ?? null;
 
       if (this.verifyAuth && resolvedHome) {
-        await verifyAuthReady({
+        const ready = await verifyAuthReady({
           home: resolvedHome,
           env,
           apiKeyEnv: this.apiKeyEnv,
@@ -414,6 +416,11 @@ export class NativeRuntime extends EventEmitter {
           executable: this.executable,
           probeProviders: this.#probeProviders,
         });
+        // Track only the configured key actually forwarded to the API-key
+        // runtime. Never read OAuth secrets or quota from an unrelated login.
+        if (['api_key', 'api_key_env'].includes(ready.method) && env.MINIMAX_API_KEY?.startsWith('sk-api-')) {
+          this.#quotaCredential = { apiKey: env.MINIMAX_API_KEY, home: resolvedHome, region: normalizeRegion(effectiveRegion) };
+        }
       }
 
       const probeCwd = path.resolve(this.workspace || resolvedHome || process.cwd());
@@ -446,6 +453,7 @@ export class NativeRuntime extends EventEmitter {
   async stop() {
     this.beginShutdown();
     this.#started = false;
+    this.#quotaCredential = null;
     const threads = [...this.#threads.values()];
     this.#threads.clear();
     for (const thread of threads) {
@@ -463,6 +471,14 @@ export class NativeRuntime extends EventEmitter {
       await unlink(this.#instructionsFile).catch(() => {});
       this.#instructionsFile = null;
     }
+  }
+
+  async readQuotaSnapshot() {
+    const credential = this.#quotaCredential;
+    if (!credential) throw Object.assign(new Error('MINIMAX_QUOTA_UNSUPPORTED'), { code: 'unsupported' });
+    const region = await resolvePaygRegion(credential.home, credential.region);
+    const meters = await fetchMiniMaxBalance({ region, apiKey: credential.apiKey, fetchImpl: this.options.quotaFetchImpl });
+    return { observed_at: new Date().toISOString(), stale_after_seconds: 900, meters };
   }
 
   modelCatalog() {

@@ -82,7 +82,7 @@ node .\scripts\windows-service.mjs minimax-code status
 | 权限模式 / 审批 | 受限，未宣称原生会话权限 | 原生 `permissionMode` 是 process 作用域，`sessionPermissionModes = false`；启动时只接受并校验原生 `default`，不宣称 `session_permission_modes` / `live_permission_modes` supported，也不把审批卡等同于完整工作区沙箱。通道 MCP 工具自动放行；其余实际触发权限请求的工具走接受/拒绝（accept → `allow_once`，decline → 优先 `reject_once`），绝不提供 `allow_always`。原生策略可能在没有回调时自动放行部分工具，Receiver 只约束实际触发审批的调用 |
 | 任务清单 / 计划 | 假 peer 已验证 | 解析 `todowrite` 与 ACP `plan` 到工作面板 |
 | 原生扩展目录 | 不支持 | `extensionsSupported() = false`；不提供扩展商店或全局扩展目录。共享 MCP 本机绑定不属于原生扩展目录 |
-| 独立配额查询 | 不支持 | `readQuotaSnapshot` 未实现，无配额入口 |
+| 独立配额查询 | 按量余额（已实测中国区） | 使用实例已有的 `sk-api-` Key 查询所在地区钱包 `available_amount`，走公共额度同步；国际区端点、Token Plan 配额及仅 OAuth 登录额度尚未实测，不支持的来源不伪报为零。 |
 | `structured_question` | 不支持 | 未声明 |
 | Steering | 不支持 | `steeringUnsupported = true`，未把扩展元数据当作已验证能力 |
 | 图片 / 多模态 | 未实机验证 | 协议声明 `image: true`，未跑真实图片回合 |

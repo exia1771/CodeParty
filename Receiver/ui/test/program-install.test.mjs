@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -80,6 +80,45 @@ test('install a verified previous download, rediscover it after restart and pass
   assert.ok((await restarted.install({ integration, bin: program.path })).ok);
   assert.equal(chosen, program.path);
   assert.match(await readFile(chosen, 'utf8'), /1\.2\.3/);
+});
+
+test('MiniMax Code auto-install accepts a large archive without a size cap and rejects empty archives', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'managed-minimax-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const env = { ...process.env, HARNESSHUB_UPDATE_STATE_DIR: dir, HARNESSHUB_NPM_PREFIX: path.join(dir, 'npm-prefix') };
+  const npmDir = path.join(env.HARNESSHUB_NPM_PREFIX, process.platform === 'win32' ? '' : 'lib', 'node_modules', 'npm', 'bin');
+  const id = randomUUID(), version = '0.8.2', integration = 'minimax-code';
+  const target = path.join(dir, 'downloads', id);
+  const archive = path.join(target, `minimax-ai-code-${version}.tgz`);
+  await mkdir(target, { recursive: true });
+  await mkdir(npmDir, { recursive: true });
+  await writeFile(archive, '');
+  const mib = 1024 * 1024;
+  const hash = createHash('sha512'), block = Buffer.alloc(mib);
+  const archiveMiB = 257;
+  for (let i = 0; i < archiveMiB; i++) hash.update(block);
+  const digest = 'sha512-' + hash.digest('base64');
+  await writeFile(path.join(npmDir, 'npm-cli.js'), `
+    const fs = require('node:fs'), path = require('node:path'), args = process.argv.slice(2);
+    if (args.join(' ') === 'view @minimax-ai/code@0.8.2 dist.integrity --json') console.log(JSON.stringify(${JSON.stringify(digest)}));
+    else if (args[0] === 'install' && args.includes('--global=false') && fs.statSync(args.at(-1)).size === ${archiveMiB * mib}) {
+      const pkg = path.join(process.cwd(), 'node_modules/@minimax-ai/code');
+      fs.mkdirSync(pkg, { recursive: true });
+      fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@minimax-ai/code', version: '0.8.2', bin: { mcode: 'bin.js' } }));
+      fs.writeFileSync(path.join(pkg, 'bin.js'), "console.log('0.8.2')");
+    } else process.exitCode = 1;
+  `);
+  const run = async args => args[0] === 'describe'
+    ? { ok: true, output: 'hub\thttp://127.0.0.1:5617\nintegration\tminimax-code\tMiniMax Code\t\t\tMCODE_BIN\t\t' }
+    : { ok: true, output: '' };
+  const actions = createActions({ env, run, platform: 'linux', programDownloader: async () => ({
+    ok: true, kind: 'npm-package', file_path: archive, version,
+  }) });
+  const request = () => ({ integration, sourceId: 'npm', execute: true, autoInstall: true, requestId: randomUUID() });
+  await assert.rejects(actions.harnessProgramDownload(request()), /程序包为空|archive is empty/);
+  await truncate(archive, archiveMiB * mib);
+  assert.equal((await actions.harnessProgramDownload(request())).kind, 'installed');
+  assert.equal((await actions.candidates(integration))[0].version, version);
 });
 
 test('native Windows uses the same fixed official source instead of disabling downloads', async () => {

@@ -215,6 +215,22 @@ public sealed class McpModelSurfaceTests : IClassFixture<ServerTestFixture>
                 JsonSerializer.Serialize(modelTool.JsonSchema, HarnessJson.Options));
         }
 
+        // MiniMax Code 0.8.2 rejects the whole tools/list if any top-level
+        // parameter schema is boolean. JsonElement's unrestricted `true`
+        // schema must be represented by its equivalent empty object.
+        foreach (var tool in legacyTools.Values.Concat(modelTools.Values))
+        {
+            if (!tool.JsonSchema.TryGetProperty("properties", out var properties)) continue;
+            foreach (var property in properties.EnumerateObject())
+                Assert.Equal(JsonValueKind.Object, property.Value.ValueKind);
+        }
+        foreach (var name in new[] { "friends_clone", "interactions_create", "interactions_withdraw", "session_tasks_set" })
+        {
+            var payload = modelTools[name].JsonSchema.GetProperty("properties").GetProperty("payload");
+            Assert.Empty(payload.EnumerateObject());
+            Assert.Contains(modelTools[name].JsonSchema.GetProperty("required").EnumerateArray(), value => value.GetString() == "payload");
+        }
+
         // decision_evaluate advertises questions as an array of typed objects with snake_case fields,
         // so MCP clients serialize a JSON array instead of encoding the list as one string.
         var questionsSchema = modelTools["decision_evaluate"].JsonSchema

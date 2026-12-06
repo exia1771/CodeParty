@@ -5,6 +5,7 @@ using HarnessHub.Application;
 using HarnessHub.Application.Security;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
@@ -638,6 +639,51 @@ public sealed class ReceiverDiscoveryTests : IClassFixture<ServerTestFixture>
         Assert.Equal(BusinessErrorCodes.ValidationError, full.Code);
         Assert.Empty((await Admin.GetTeamConnectorsAsync(team.TeamId)).Connectors);
         Assert.Equal(DiscoveryStatuses.Pending, Assert.Single((await Admin.GetDiscoveredReceiversAsync(team.TeamId)).Receivers).Status);
+    }
+
+    [Fact]
+    public async Task Historical_and_active_branch_clones_do_not_consume_ordinary_friend_slots()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var teamId = world.Team.TeamId;
+        var project = world.Project;
+        var queries = fixture.GetService<IQueryService>();
+        var source = (await queries.GetMembersAsync(project.ProjectId)).Members
+            .Single(member => member.AgentId == world.Developer.Agent.AgentId);
+        for (var index = 0; index < 16; index++)
+        {
+            var clone = (await Admin.CreateFriendCloneAsync(project.ProjectId, new CreateFriendCloneCommand
+            {
+                SourceMembershipId = source.MembershipId,
+                BranchId = project.ActiveBranchId!.Value,
+                ExpectedBranchRevision = project.BranchRevision,
+                Name = $"Temporary friend {index}"
+            }, fixture.Options())).Data;
+            if (index == 0)
+                await Admin.RemoveProjectMemberAsync(project.ProjectId, clone.AgentId, fixture.Options());
+        }
+
+        Assert.Equal(2, (await Admin.GetTeamAgentsAsync(teamId)).Agents.Count);
+        var manual = (await Admin.CreateAgentAsync(teamId, new CreateAgentCommand
+        {
+            Name = "Manual friend", Role = string.Empty, Responsibilities = string.Empty
+        }, fixture.Options())).Data;
+        await Admin.AddProjectMembersAsync(project.ProjectId,
+            new AddProjectMembersCommand { AgentIds = [manual.AgentId] }, fixture.Options());
+
+        var (_, token) = await IssueAsync(teamId);
+        var discoveryId = await AnnounceIdAsync(CreateClient(token), Body(Guid.NewGuid(), NewToken()));
+        var accepted = (await Admin.AcceptDiscoveredReceiverAsync(discoveryId,
+            new AcceptDiscoveredReceiverCommand { Name = "Discovered friend", Role = string.Empty }, fixture.Options())).Data;
+        await Admin.InviteProjectMembersAsync(project.ProjectId, new InviteProjectMembersCommand
+        {
+            Members = [new InviteMemberSelection { AgentId = accepted.Agent.AgentId, ConnectorId = accepted.Connector.ConnectorId }]
+        }, fixture.Options());
+
+        Assert.Equal(4, (await Admin.GetTeamAgentsAsync(teamId)).Agents.Count);
+        var members = (await queries.GetMembersAsync(project.ProjectId)).Members;
+        Assert.Equal(4, members.Count(member => member.ScopeBranchId is null));
+        Assert.Equal(15, members.Count(member => member.ScopeBranchId is not null));
     }
 
     [Fact]

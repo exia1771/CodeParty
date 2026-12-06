@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { msg } from './locale.mjs';
 import { isProgramDownloadVersion, programProviderForIntegration } from './program-providers.mjs';
@@ -11,7 +14,6 @@ import { programTransferEnv, trackTransferProgress } from './program-transfer.mj
 
 const exec = promisify(execFile);
 const downloadId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const maxArchiveBytes = 64 * 1024 * 1024;
 const invalid = message => Object.assign(new Error(message), { status: 400 });
 function installSpec(integration, lang = null) {
   const provider = programProviderForIntegration(integration);
@@ -69,24 +71,34 @@ async function installNpmArchive({ stateDir, npmEntry, version, id, lang = null 
   if (typeof id !== 'string' || !downloadId.test(id)) throw invalid(msg('请选择本机已下载的程序包。', 'Choose a locally downloaded package.', lang));
   const file = path.join(stateDir, 'downloads', id, spec.prefix + version + '.tgz');
   const info = await lstat(file).catch(() => null);
-  if (!info?.isFile() || info.nlink !== 1 || info.size > maxArchiveBytes ||
+  if (!info?.isFile() || info.nlink !== 1 ||
       path.relative(await realpath(stateDir), await realpath(file)) !== path.relative(stateDir, file))
     throw invalid(msg('下载包缺失或已改变，请重新选择。', 'The downloaded package is missing or changed; choose again.', lang));
-  const bytes = await readFile(file);
-  if (!bytes.length || bytes.length > maxArchiveBytes) throw invalid(msg('程序包为空或超过 64 MiB。', 'Package archive is empty or exceeds 64 MiB.', lang));
+  const emptyArchive = () => invalid(msg('程序包为空。', 'Package archive is empty.', lang));
+  if (!info.size) throw emptyArchive();
   if (!npmEntry) throw invalid(msg('当前管理服务找不到 npm，请使用带 npm 的 Node.js 启动管理页。', 'npm was not found; start the console with Node.js that includes npm.', lang));
   const stage = options.cwd;
-  // Verify the exact bytes used for installation against the official npm metadata.
+  // Stream larger archives into the private stage and verify the exact bytes
+  // used for installation without buffering the entire tarball in memory.
+  const archive = path.join(stage, 'program.tgz');
+  const hash = createHash('sha512');
+  let size = 0;
+  await pipeline(createReadStream(file), new Transform({
+    transform(chunk, encoding, callback) {
+      size += chunk.length;
+      hash.update(chunk);
+      callback(null, chunk);
+    },
+  }), createWriteStream(archive, { mode: 0o600, flags: 'wx' }));
+  if (!size) throw emptyArchive();
   const result = await exec(process.execPath, [npmEntry, 'view', packageName + '@' + version, 'dist.integrity', '--json'],
     { ...options, timeout: 60000 }).catch(() => {
     throw invalid(msg('无法读取程序包校验值，请检查 npm 网络或程序代理后重试。', 'Could not read package integrity checksum; check npm network or program proxy and retry.', lang));
   });
-  const digest = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
+  const digest = 'sha512-' + hash.digest('base64');
   if (result.stdout.trim() !== JSON.stringify(digest)) {
     throw invalid(msg('文件与所选程序版本的 npm 校验值不一致，请重新下载。', 'Downloaded archive checksum does not match npm metadata; download again.', lang));
   }
-  const archive = path.join(stage, 'program.tgz');
-  await writeFile(archive, bytes, { mode: 0o600, flag: 'wx' });
   try {
     await exec(process.execPath, [npmEntry, 'install', '--prefix', stage, '--global=false', '--engine-strict',
       '--no-save', '--package-lock=false', '--no-audit', '--no-fund', archive], { ...options, timeout: 15 * 60 * 1000 });

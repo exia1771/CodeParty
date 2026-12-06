@@ -82,7 +82,7 @@ Signing out clears the isolated home's OAuth state and the API-key reference in 
 | Permission modes / approvals | Limited; no native session-permission claim | Native `permissionMode` is process-scoped and `sessionPermissionModes = false`. Startup accepts and verifies native `default` only; the receiver does not claim `session_permission_modes` / `live_permission_modes` supported, and treats approval cards as tool approvals rather than a complete workspace sandbox. Channel MCP tools are auto-allowed; other tools that actually raise a permission request use accept/decline (accept → `allow_once`, decline → `reject_once` preferred), never `allow_always`. Native policy may auto-allow some tools without a callback; the receiver only constrains calls that actually request approval |
 | Tasks / plan | Verified with a fake peer | Parses `todowrite` and ACP `plan` into the work panel |
 | Native extension catalog | Not supported | `extensionsSupported() = false`; no extension store or global catalog. Shared MCP bindings are not the native extension catalog |
-| Standalone quota query | Not supported | `readQuotaSnapshot` is not implemented; no quota entry |
+| Standalone quota query | PAYG balance (CN measured) | Existing configured `sk-api-` key reads the regional wallet's `available_amount` through the shared quota sync. The international endpoint, Token Plan quotas and OAuth-only quota remain unverified; unsupported sources are not reported as zero. |
 | `structured_question` | Not supported | Not declared |
 | Steering | Not supported | `steeringUnsupported = true`; advertised extension metadata is not treated as verified capability |
 | Images / multimodal | Unverified | The protocol advertises `image: true`; no live image turn has run |
