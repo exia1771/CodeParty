@@ -26,7 +26,8 @@ public interface IMessageChannel
 /// <param name="BranchConflict">The service answered BRANCH_CONFLICT: the conversation moved to another branch before this send.</param>
 public sealed record SendOutcome(SendState State, Guid? MessageId = null, string? Error = null,
     bool BranchConflict = false, bool RestoreDraft = false,
-    Guid? WorkspaceRecoveryMembershipId = null, Guid? WorkspaceRecoveryBranchId = null);
+    Guid? WorkspaceRecoveryMembershipId = null, Guid? WorkspaceRecoveryBranchId = null,
+    DateTimeOffset? ServerCreatedAt = null);
 
 internal delegate void ComposerMessageSent(ThreadViewModel? thread, MessageItemViewModel message, Task? confirmation);
 
@@ -1678,7 +1679,7 @@ public sealed partial class GroupViewModel : ObservableObject
         }
 
         var date = at.ToLocalTime().Date;
-        while (insertAt > 0 && Items[insertAt - 1] is DayDividerViewModel divider && divider.Date > date)
+        while (insertAt > 0 && Items[insertAt - 1] is DayDividerViewModel divider && divider.Date != date)
         {
             insertAt--;
         }
@@ -1711,7 +1712,7 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private static DateTimeOffset? CreatedAtOf(ChatItemViewModel item) => item switch
     {
-        MessageItemViewModel message => message.CreatedAt,
+        MessageItemViewModel message => message.ServerCreatedAt ?? message.CreatedAt,
         InteractionCardViewModel interaction => interaction.CreatedAt,
         DecisionCardViewModel decision => decision.CreatedAt,
         TaskCardViewModel task => task.CreatedAt,
@@ -2559,6 +2560,7 @@ public sealed partial class GroupViewModel : ObservableObject
         // The command result is authoritative; if an event refresh already appended the server copy
         // (or attached this id elsewhere), drop that duplicate.
         message.MessageId ??= outcome.MessageId;
+        message.ServerCreatedAt ??= outcome.ServerCreatedAt;
         if (message.MessageId is { } id && items.Contains(message))
         {
             foreach (var duplicate in items.OfType<MessageItemViewModel>().Where(other => other != message && other.MessageId == id).ToList())

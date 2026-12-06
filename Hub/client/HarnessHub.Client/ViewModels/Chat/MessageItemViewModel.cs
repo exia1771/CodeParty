@@ -52,6 +52,8 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     // Attention events must identify the message's actual branch, not whichever branch happens to be on screen.
     internal bool HasAttentionBranch { get; set; }
     internal Guid? AttentionBranchId { get; set; }
+    /// <summary>Server commit timestamp once confirmed; preserves displayed local clock time while letting gap insertion compare server order.</summary>
+    internal DateTimeOffset? ServerCreatedAt { get; set; }
 
     public override bool CanReply => true;
 

@@ -48,7 +48,8 @@ internal static class MessagePipelineBaselineChecks
             LogOutcome(await RunRepro7_CrossBranchWatermarkIsolationAsync()),
             LogOutcome(await RunRepro8_PointFailureMidGapRootsAndRepliesAsync()),
             LogOutcome(await RunRepro9_OldHubParallelPoint404AndUiSerializationAsync()),
-            LogOutcome(await RunRepro10_ClockSkewOptimisticSendAndMidGapBackfillAsync())
+            LogOutcome(await RunRepro10_ClockSkewOptimisticSendAndMidGapBackfillAsync()),
+            LogOutcome(await RunRepro11_ClockAheadHeldGapAndCatchUpOrderingAsync())
         };
 
         Console.WriteLine();
@@ -973,6 +974,152 @@ internal static class MessagePipelineBaselineChecks
         var passed = failedTailOk && partAOrderOk && noDupLocalOk && partBOrderOk && crossOk;
         var detail = $"failed_tail={failedTailOk} partA={partAOrderOk}({string.Join(",", finalBodies)}) dedup={noDupLocalOk} partB={partBOrderOk} cross_day={crossOk}(td1_first={sawTd1BeforeYGap},items={itemsCross.Count})";
         return new ScenarioOutcome("Repro10_ClockSkewOptimisticSendAndMidGapBackfill", passed, detail);
+    }
+
+    private static async Task<ScenarioOutcome> RunRepro11_ClockAheadHeldGapAndCatchUpOrderingAsync()
+    {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+
+        // Part A: client clock +1h ahead of monotonic server; while earlier gap recovery is held,
+        // local send confirms and a subsequent fastpath live friend root arrives — live must stay at tail
+        // both while recovery is held and after the earlier gap resolves.
+        using var fixture = new PipelineFixture(pageSize: 10);
+        var srvBase = fixture.Project.CreatedAt;
+        var seed = fixture.CommitRoot(fixture.B1, fromFriend: true, "seed", createdAtOverride: srvBase.AddSeconds(1));
+        var group = fixture.CreateGroup();
+        using var connection = new ProjectConnection(fixture.Gateway, group, dispatcher, _ => { });
+        await connection.StartAsync();
+        await WaitUntilAsync(() => connection.IsLoaded && fixture.Streams.Starts(fixture.ProjectId) == 1
+            && group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == seed.MessageId), 5000);
+
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.HoldPage = held;
+        fixture.OnPageReadStarted = () => started.TrySetResult();
+        fixture.FailNextCommitLookup = true;
+        var gap = fixture.CommitRoot(fixture.B1, fromFriend: true, "earlier-gap", createdAtOverride: srvBase.AddSeconds(2));
+        string[] beforeRelease;
+        Guid? localId;
+        try
+        {
+            await WaitUntilAsync(() => fixture.FailedLookups >= 1, 5000);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            group.Draft = "local-send";
+            group.SendCommand.Execute(null);
+            var local = group.Items.LastOrDefault() as MessageItemViewModel;
+            await WaitUntilAsync(() => local is { SendState: SendState.Received, MessageId: not null }, 5000);
+            localId = local!.MessageId;
+
+            var live = fixture.CommitRoot(fixture.B1, fromFriend: true, "live-after-local", createdAtOverride: srvBase.AddSeconds(4));
+            await WaitUntilAsync(() => group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == live.MessageId), 5000);
+            beforeRelease = group.Items.OfType<MessageItemViewModel>().Select(m => m.Body).ToArray();
+        }
+        finally
+        {
+            held.TrySetResult();
+            fixture.OnPageReadStarted = null;
+        }
+        await WaitUntilAsync(() => group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == gap.MessageId), 8000);
+        await Task.Delay(80);
+        var finalA = group.Items.OfType<MessageItemViewModel>().Select(m => m.Body).ToArray();
+        var heldOrderOk = beforeRelease.SequenceEqual(["seed", "local-send", "live-after-local"]);
+        var finalOrderAOk = finalA.SequenceEqual(["seed", "earlier-gap", "local-send", "live-after-local"]);
+        var dedupAOk = group.Items.OfType<MessageItemViewModel>().Count(m => m.MessageId == localId) == 1;
+
+        // Part B: client clock +1h ahead; both earlier-gap and live-after-catchup miss fastpath and arrive
+        // together in contiguous catch-up after local-send is already confirmed on the timeline.
+        using var fixtureCatchUp = new PipelineFixture(pageSize: 10);
+        var srvBaseB = fixtureCatchUp.Project.CreatedAt;
+        var seedB = fixtureCatchUp.CommitRoot(fixtureCatchUp.B1, fromFriend: true, "seed-b", createdAtOverride: srvBaseB.AddSeconds(1));
+        var groupB = fixtureCatchUp.CreateGroup();
+        using var connB = new ProjectConnection(fixtureCatchUp.Gateway, groupB, dispatcher, _ => { });
+        await connB.StartAsync();
+        await WaitUntilAsync(() => connB.IsLoaded && fixtureCatchUp.Streams.Starts(fixtureCatchUp.ProjectId) == 1
+            && groupB.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == seedB.MessageId), 5000);
+
+        var heldB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startedB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixtureCatchUp.HoldPage = heldB;
+        fixtureCatchUp.OnPageReadStarted = () => startedB.TrySetResult();
+        fixtureCatchUp.FailNextCommitLookup = true;
+        var gapB = fixtureCatchUp.CommitRoot(fixtureCatchUp.B1, fromFriend: true, "gap-b", createdAtOverride: srvBaseB.AddSeconds(2));
+        try
+        {
+            await WaitUntilAsync(() => fixtureCatchUp.FailedLookups >= 1, 5000);
+            await startedB.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            groupB.Draft = "local-b";
+            groupB.SendCommand.Execute(null);
+            var localB = groupB.Items.LastOrDefault() as MessageItemViewModel;
+            await WaitUntilAsync(() => localB is { SendState: SendState.Received, MessageId: not null }, 5000);
+
+            fixtureCatchUp.FailNextCommitLookup = true;
+            var liveB = fixtureCatchUp.CommitRoot(fixtureCatchUp.B1, fromFriend: true, "live-after-catchup", createdAtOverride: srvBaseB.AddSeconds(4));
+            await WaitUntilAsync(() => fixtureCatchUp.FailedLookups >= 2, 5000);
+        }
+        finally
+        {
+            heldB.TrySetResult();
+            fixtureCatchUp.OnPageReadStarted = null;
+        }
+        await WaitUntilAsync(() =>
+        {
+            var bodies = groupB.Items.OfType<MessageItemViewModel>().Select(m => m.Body).ToArray();
+            return bodies.Contains("gap-b") && bodies.Contains("live-after-catchup");
+        }, 8000);
+        await Task.Delay(80);
+        var finalB = groupB.Items.OfType<MessageItemViewModel>().Select(m => m.Body).ToArray();
+        var catchUpOrderOk = finalB.SequenceEqual(["seed-b", "gap-b", "local-b", "live-after-catchup"]);
+
+        // Part C: earlier gap replayed via SSE reconnect after later live root is already shown
+        // still inserts chronologically before local-send and live.
+        using var fixtureReplay = new PipelineFixture(pageSize: 10);
+        var srvBaseC = fixtureReplay.Project.CreatedAt;
+        var seedC = fixtureReplay.CommitRoot(fixtureReplay.B1, fromFriend: true, "seed-c", createdAtOverride: srvBaseC.AddSeconds(1));
+        var groupC = fixtureReplay.CreateGroup();
+        using var connC = new ProjectConnection(fixtureReplay.Gateway, groupC, dispatcher, _ => { });
+        await connC.StartAsync();
+        await WaitUntilAsync(() => connC.IsLoaded && fixtureReplay.Streams.Starts(fixtureReplay.ProjectId) == 1
+            && groupC.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == seedC.MessageId), 5000);
+
+        var heldC = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startedC = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixtureReplay.HoldPage = heldC;
+        fixtureReplay.OnPageReadStarted = () => startedC.TrySetResult();
+        fixtureReplay.FailNextCommitLookup = true;
+        var gapC = fixtureReplay.CommitRoot(fixtureReplay.B1, fromFriend: true, "gap-c", createdAtOverride: srvBaseC.AddSeconds(2));
+        string[] replayBodies;
+        bool beforeReplayMissingGap;
+        try
+        {
+            await WaitUntilAsync(() => fixtureReplay.FailedLookups >= 1, 5000);
+            await startedC.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            groupC.Draft = "local-c";
+            groupC.SendCommand.Execute(null);
+            var localC = groupC.Items.LastOrDefault() as MessageItemViewModel;
+            await WaitUntilAsync(() => localC is { SendState: SendState.Received, MessageId: not null }, 5000);
+
+            var liveC = fixtureReplay.CommitRoot(fixtureReplay.B1, fromFriend: true, "live-c", createdAtOverride: srvBaseC.AddSeconds(4));
+            await WaitUntilAsync(() => groupC.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == liveC.MessageId), 5000);
+            beforeReplayMissingGap = !groupC.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == gapC.MessageId);
+
+            await connC.SuspendAsync();
+            await connC.ResumeAsync(background: false);
+            await WaitUntilAsync(() => groupC.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == gapC.MessageId), 5000);
+            replayBodies = groupC.Items.OfType<MessageItemViewModel>().Select(m => m.Body).ToArray();
+        }
+        finally
+        {
+            heldC.TrySetResult();
+            fixtureReplay.OnPageReadStarted = null;
+        }
+        var replayOrderOk = beforeReplayMissingGap && replayBodies.SequenceEqual(["seed-c", "gap-c", "local-c", "live-c"]);
+
+        var passed = heldOrderOk && finalOrderAOk && dedupAOk && catchUpOrderOk && replayOrderOk;
+        var detail = $"held=({string.Join(",", beforeRelease)}) finalA=({string.Join(",", finalA)}) finalB=({string.Join(",", finalB)}) replay=({string.Join(",", replayBodies)})";
+        return new ScenarioOutcome("Repro11_ClockAheadHeldGapAndCatchUpOrdering", passed, detail);
     }
 
     private static double ElapsedMs(long startTicks, long endTicks) =>

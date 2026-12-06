@@ -583,6 +583,7 @@ public sealed partial class ProjectConnection
                         if (exactCursor is { } exact)
                         {
                             branchPageCursors[targetBranchKey] = Math.Max(branchPageCursors.GetValueOrDefault(targetBranchKey), exact);
+                            shownRootSeq = Math.Max(shownRootSeq, exact);
                             if (unappliedByBranch.TryGetValue(targetBranchKey, out var targetBucket))
                             {
                                 foreach (var seq in targetBucket.Keys.Where(seq => seq <= exact).ToList())

@@ -83,7 +83,7 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
             });
             return result is null
                 ? new SendOutcome(SendState.Failed, Error: Loc.T("Conn.0011"), RestoreDraft: true)
-                : new SendOutcome(SendState.Received, result.Data.MessageId);
+                : new SendOutcome(SendState.Received, result.Data.MessageId, ServerCreatedAt: result.Data.CreatedAt);
         }
         catch (HarnessHubBusinessException exception) when (exception.Code == BusinessErrorCodes.BranchConflict)
         {
@@ -224,6 +224,7 @@ public sealed partial class ProjectConnection : IDisposable
     private int drainRunning;
     private int drainDirty;
     private readonly List<Guid> pendingFastRootIds = [];
+    private readonly Dictionary<Guid, long> fastRootSeqs = [];
     private readonly Dictionary<Guid, Guid> pendingFastReplyThreads = [];
     private readonly HashSet<Guid> pendingFastIdSet = [];
     private bool fastFetchRunning;
@@ -241,6 +242,7 @@ public sealed partial class ProjectConnection : IDisposable
     // Per-branch message page cursors avoid advancing global SSE or another branch's unread watermark from a single-branch page read.
     private readonly Dictionary<Guid, long> branchPageCursors = [];
     private readonly HashSet<Guid> contiguousRootIds = [];
+    private long shownRootSeq;
     private bool rootGapOpen;
     private Guid? timelineRebuildBranchKey;
     private readonly List<(ProjectEventView Event, long Generation)> stagedRebuildEvents = [];
@@ -469,6 +471,7 @@ public sealed partial class ProjectConnection : IDisposable
             eventCursor = baselineCursor;
             unreadReplayThrough = baselineCursor;
             branchPageCursors[BranchBucketKey(ShownBranchId)] = baselineCursor;
+            shownRootSeq = Math.Max(shownRootSeq, baselineCursor);
             var pageCompletedAt = Volatile.Read(ref pageCompletedTicks);
             legacyRootGapCheckAfter = exactPageCursor is null && snapshot.EventCursor > 0
                 && pageCompletedAt > 0 && pageCompletedAt <= snapshotCompletedTicks
@@ -531,6 +534,8 @@ public sealed partial class ProjectConnection : IDisposable
         {
             // A consumed event is read only after its queried root reached this timeline. In
             // particular, a blocked page must remain unread when handed to a background watcher.
+            shownRootSeq = Math.Max(shownRootSeq, seq);
+            fastRootSeqs.Remove(bucket[seq]);
             if (!suspended && !inBackground)
             {
                 if (branch is { } shownBranch) group.MarkBranchRead(shownBranch, seq);
@@ -793,6 +798,8 @@ public sealed partial class ProjectConnection : IDisposable
 
             group.ResetTimeline(timelineBranchId);
             contiguousRootIds.Clear();
+            fastRootSeqs.Clear();
+            shownRootSeq = 0;
             rootGapOpen = false;
             interactionCards.Clear();
             interactionReads.Clear();
@@ -1171,12 +1178,16 @@ public sealed partial class ProjectConnection : IDisposable
                 }
                 else if (inViewedBranch)
                 {
-                    if (!IsShown(projectEvent.EntityId))
+                    if (IsShown(projectEvent.EntityId))
+                    {
+                        shownRootSeq = Math.Max(shownRootSeq, projectEvent.Seq);
+                    }
+                    else
                     {
                         UnappliedFor(ShownBranchId)[projectEvent.Seq] = projectEvent.EntityId;
                         if (pointFetchSupported)
                         {
-                            EnqueueFastRoot(projectEvent.EntityId);
+                            EnqueueFastRoot(projectEvent.EntityId, projectEvent.Seq);
                             fastRootQueued = true;
                         }
                         else
@@ -1319,8 +1330,9 @@ public sealed partial class ProjectConnection : IDisposable
         }
     }
 
-    private void EnqueueFastRoot(Guid messageId)
+    private void EnqueueFastRoot(Guid messageId, long seq)
     {
+        fastRootSeqs[messageId] = seq;
         if (pendingFastIdSet.Add(messageId))
             pendingFastRootIds.Add(messageId);
     }
@@ -1334,6 +1346,7 @@ public sealed partial class ProjectConnection : IDisposable
     private void ClearPendingFastFetch()
     {
         pendingFastRootIds.Clear();
+        fastRootSeqs.Clear();
         pendingFastReplyThreads.Clear();
         pendingFastIdSet.Clear();
         fastFetchDirty = false;
@@ -1517,7 +1530,7 @@ public sealed partial class ProjectConnection : IDisposable
                         }
                         roots = prepared.Items.ToList();
                     }
-                    AppendNewMessages(roots, allowOutOfOrder: rootGapOpen);
+                    AppendNewMessages(roots);
                 }
 
                 foreach (var reply in replies)
@@ -1643,6 +1656,7 @@ public sealed partial class ProjectConnection : IDisposable
 
     private void RemoveMissingUnappliedId(Guid messageId)
     {
+        fastRootSeqs.Remove(messageId);
         foreach (var bucket in unappliedByBranch.Values)
         {
             foreach (var seq in bucket.Where(pair => pair.Value == messageId).Select(pair => pair.Key).ToList())
@@ -2571,6 +2585,7 @@ public sealed partial class ProjectConnection : IDisposable
             if (latest.EventCursor is { } exactLatest)
             {
                 branchPageCursors[latestKey] = Math.Max(branchPageCursors.GetValueOrDefault(latestKey), exactLatest);
+                shownRootSeq = Math.Max(shownRootSeq, exactLatest);
                 // The explicit gap fallback replaced the shown reading window with a consistent latest page.
                 if (unappliedByBranch.TryGetValue(latestKey, out var shownBucket))
                 {
@@ -2602,6 +2617,10 @@ public sealed partial class ProjectConnection : IDisposable
     {
         foreach (var message in newest)
         {
+            if (InShownBranch(message) && group.FindTimelineMessage(message.MessageId) is { ServerCreatedAt: null } existing)
+            {
+                existing.ServerCreatedAt = message.CreatedAt;
+            }
             if (IsShown(message.MessageId) || !InShownBranch(message))
             {
                 continue;
@@ -2609,9 +2628,11 @@ public sealed partial class ProjectConnection : IDisposable
 
             if (ConfirmLocalMessage(group.UnconfirmedTimelineMessages, message)) continue;
 
+            var isOutOfOrderGapFill = fromContiguousCatchUp || allowOutOfOrder
+                || (fastRootSeqs.TryGetValue(message.MessageId, out var fastSeq) && fastSeq <= shownRootSeq);
             var item = ToRoot(message);
             item.IsNew = true;
-            if (fromContiguousCatchUp || allowOutOfOrder)
+            if (isOutOfOrderGapFill)
                 group.InsertTimelineChronologically(item, message.CreatedAt);
             else
                 group.AppendTimeline(item, message.CreatedAt);
@@ -2646,6 +2667,7 @@ public sealed partial class ProjectConnection : IDisposable
             string.Equals(message.ClientMessageId.ToString("N"), stored.ClientMessageId, StringComparison.Ordinal));
         if (local is null) return false;
         local.MessageId = stored.MessageId;
+        local.ServerCreatedAt = stored.CreatedAt;
         local.AttachmentCommitUnconfirmed = false;
         local.SendError = null;
         local.SendState = SendState.Received;
