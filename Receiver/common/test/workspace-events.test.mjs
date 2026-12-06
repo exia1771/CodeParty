@@ -322,3 +322,88 @@ test('SSE authentication and malformed frames produce fixed error codes without 
     });
   }
 });
+
+test('pending model version flag is raised immediately on SSE arrival and cleared on settle, error/reconnect, and stop', async t => {
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  const connectorId = '22222222-2222-4222-8222-222222222222';
+  const makeSnap = version => ({ connector_id: connectorId, receiver_instance_id: instanceId, workspaces: [], model_settings_version: version });
+  const v1 = 'a'.repeat(64);
+  const v2 = 'b'.repeat(64);
+  let gate = Promise.withResolvers();
+  let streamCount = 0;
+  const hub = await server(t, (_, response) => {
+    streamCount++;
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (streamCount === 1) {
+      response.write(`event: workspace_intents\ndata: ${JSON.stringify(makeSnap(v1))}\n\n`);
+      response.write(`event: workspace_intents\ndata: ${JSON.stringify(makeSnap(v2))}\n\n`);
+    } else {
+      response.write(`event: workspace_intents\ndata: ${JSON.stringify(makeSnap(v2))}\n\n`);
+    }
+  });
+
+  let snapCalls = 0;
+  let modelCalls = 0;
+  const subscription = new WorkspaceIntentSubscription({
+    hub,
+    instanceId,
+    onSnapshot: async () => {
+      snapCalls++;
+      if (snapCalls === 1) await gate.promise;
+    },
+    onModelSettingsChange: () => { modelCalls++; },
+    onError: () => {},
+    backoffMs: [5, 5],
+  });
+  t.after(() => subscription.stop());
+  subscription.start();
+
+  await until(() => snapCalls === 1 && subscription.modelNoticeSequence >= 1);
+  assert.equal(subscription.hasPendingModelVersion, true, 'must expose pending model version while snapshotChain is blocked');
+  assert.equal(modelCalls, 0);
+
+  gate.resolve();
+  await until(() => modelCalls >= 1 && subscription.hasPendingModelVersion === false);
+
+  // If the connection fails while a model change is still pending behind a slow snapshot,
+  // pendingModelTokens and hasModelVersion reset cleanly until the reconnect frame settles.
+  gate = Promise.withResolvers();
+  const v3 = 'c'.repeat(64);
+  const v4 = 'd'.repeat(64);
+  let reconnectHubCalls = 0;
+  const errHub = await server(t, (_, response) => {
+    reconnectHubCalls++;
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (reconnectHubCalls === 1) {
+      response.write(`event: workspace_intents\ndata: ${JSON.stringify(makeSnap(v3))}\n\n`);
+      response.write(`event: workspace_intents\ndata: ${JSON.stringify(makeSnap(v4))}\n\n`);
+    } else {
+      response.write(`event: workspace_intents\ndata: ${JSON.stringify(makeSnap(v4))}\n\n`);
+    }
+  });
+  let errSnaps = 0;
+  let errModels = 0;
+  const errSub = new WorkspaceIntentSubscription({
+    hub: errHub,
+    instanceId,
+    onSnapshot: async () => {
+      errSnaps++;
+      if (errSnaps === 1) {
+        await gate.promise;
+        throw Object.assign(new Error('boom'), { code: 'SYNTHETIC_ERR' });
+      }
+    },
+    onModelSettingsChange: () => { errModels++; },
+    onError: () => {},
+    backoffMs: [5, 5],
+  });
+  t.after(() => errSub.stop());
+  errSub.start();
+  await until(() => errSnaps === 1 && errSub.hasPendingModelVersion === true);
+  gate.resolve();
+  await until(() => errModels >= 1 && errSnaps >= 2 && errSub.hasPendingModelVersion === false);
+
+  await subscription.stop();
+  assert.equal(subscription.hasPendingModelVersion, false);
+  assert.equal(subscription.hasModelVersion, false);
+});

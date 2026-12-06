@@ -67,7 +67,10 @@ export class WorkspaceIntentSubscription {
     this.snapshotChain = Promise.resolve();
     this.controlSequence = 0;
     this.stopEpoch = 0;
+    this.modelNoticeSequence = 0;
+    this.pendingModelTokens = new Set();
   }
+  get hasPendingModelVersion() { return this.pendingModelTokens.size > 0; }
   start() {
     this.wanted = true;
     if (this.running) {
@@ -131,20 +134,27 @@ export class WorkspaceIntentSubscription {
           previousModelVersion = version;
           previousCatalogRefresh = refresh;
           if (applySnapshot || modelChanged) {
+            const modelToken = modelChanged ? ++this.modelNoticeSequence : null;
+            if (modelToken !== null) this.pendingModelTokens.add(modelToken);
             this.snapshotChain = this.snapshotChain.then(async () => {
-              if (token.stale || stopEpoch !== this.stopEpoch) return;
-              if (applySnapshot) {
-                await this.onSnapshot(snapshot, sequence);
-                // Control intents are applied; release the native-input fence before
-                // optional preview synchronization, which cannot invalidate a route.
-                this.onSnapshotSettled?.(snapshot, sequence);
-                try { await this.applyBrowserSites?.(snapshot); } catch { /* previews stay usable */ }
+              try {
+                if (token.stale || stopEpoch !== this.stopEpoch) return;
+                if (applySnapshot) {
+                  await this.onSnapshot(snapshot, sequence);
+                  // Control intents are applied; release the native-input fence before
+                  // optional preview synchronization, which cannot invalidate a route.
+                  this.onSnapshotSettled?.(snapshot, sequence);
+                  try { await this.applyBrowserSites?.(snapshot); } catch { /* previews stay usable */ }
+                }
+                // Model settings follow their control snapshot, preserving the old
+                // frame order instead of notifying ahead of a slow/failed apply.
+                if (modelChanged) this.onModelSettingsChange?.(requested);
+              } finally {
+                if (modelToken !== null) this.pendingModelTokens.delete(modelToken);
               }
-              // Model settings follow their control snapshot, preserving the old
-              // frame order instead of notifying ahead of a slow/failed apply.
-              if (modelChanged) this.onModelSettingsChange?.(requested);
             }).catch(error => {
               token.stale = true;
+              this.pendingModelTokens.clear();
               if (!snapshotError) {
                 snapshotError = error;
                 try { Promise.resolve(this.onError?.(error)).catch(() => {}); } catch { /* best-effort report */ }
@@ -161,6 +171,7 @@ export class WorkspaceIntentSubscription {
       } finally {
         signal.removeEventListener('abort', abortConnection);
         this.hasModelVersion = false;
+        this.pendingModelTokens.clear();
       }
       if (signal.aborted) return;
       try { await delay(this.backoffMs[Math.min(attempt++, this.backoffMs.length - 1)], undefined, { signal }); }
@@ -172,6 +183,8 @@ export class WorkspaceIntentSubscription {
     // Invalidate queued control work before draining: a stopped subscription must
     // not apply a snapshot after shutdown began.
     this.stopEpoch++;
+    this.pendingModelTokens.clear();
+    this.hasModelVersion = false;
     this.controller?.abort();
     await this.running;
     // Preserve shutdown ordering for work already queued; the chain never rejects.

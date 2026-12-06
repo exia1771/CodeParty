@@ -113,12 +113,19 @@ export class CodexExtensions {
       ...(intent.definition_versions != null ? { definition_versions: { ...intent.definition_versions } } : {}) }, names,
       fingerprint: inventory.fingerprint, dynamic: allowDynamicExtensions === true, selectedSkillPaths };
   }
-  async checkDefinitions() {
-    const current = await loadExtensionDefinitions(this.definitions);
-    if (current.some((item, index) => item.definition_version !== this.catalog.entries[index].definition_version)) throw extensionFault('EXTENSIONS_CATALOG_CHANGED');
+  async checkDefinitions(selectedIds = null) {
+    const subset = selectedIds
+      ? this.definitions.filter(item => selectedIds.has(item.extension_id))
+      : this.definitions;
+    if (!subset.length) return;
+    const current = await loadExtensionDefinitions(subset);
+    const byId = new Map(this.catalog.entries.map(entry => [entry.extension_id, entry.definition_version]));
+    if (current.some(item => item.definition_version !== byId.get(item.extension_id))) throw extensionFault('EXTENSIONS_CATALOG_CHANGED');
   }
-  async verify(request, threadId, state, { checkInventory = true } = {}) {
-    await this.checkDefinitions();
+  async verify(request, threadId, state, { checkInventory = true, prefetchedStatusPages = null } = {}) {
+    const selectedIds = state?.intent?.definition_versions != null || state?.dynamic === true
+      ? new Set(state.intent?.extension_ids ?? []) : null;
+    await this.checkDefinitions(selectedIds);
     if (checkInventory) {
       const currentInventory = await this.inventory(request, state.cwd);
       if (state.dynamic === true) {
@@ -135,7 +142,9 @@ export class CodexExtensions {
     const seen = new Set();
     let hubToolsConfirmed = false;
     for (let page = 0; page < 20; page++) {
-      const status = await request('mcpServerStatus/list', { threadId, limit: 100, ...(cursor ? { cursor } : {}) });
+      const status = Array.isArray(prefetchedStatusPages) && page === 0 && !cursor
+        ? prefetchedStatusPages[0]
+        : await request('mcpServerStatus/list', { threadId, limit: 100, ...(cursor ? { cursor } : {}) });
       if (!Array.isArray(status?.data)) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');
       for (const server of status.data) {
         if (typeof server.name !== 'string' || seen.has(server.name)) throw fault('EXTENSIONS_UNCONFIRMED', 'mcp_inventory');

@@ -899,6 +899,7 @@ export class Connector {
         }
         route.signature = null;
         await this.report(route).catch(error => this.handleFailure(error));
+        this.wakeAfterControl(route);
       },
     });
   }
@@ -917,6 +918,7 @@ export class Connector {
     if (route.workspaceControlPending) return false;
     if (!this.workspaceReports)
       return !route.threadId || this.runtime.getPermissionMode?.(route.threadId) !== 'full_access';
+    if (route.pendingWorkspaceIntent && newerWorkspaceIntent(route.pendingWorkspaceIntent, route.binding.workspace)) return false;
     return !route.workspaceApplying && route.workspace?.receipt?.state === 'ready'
       && this.workspaceReceiptMatches(route.workspace.receipt, route.binding.workspace)
       && sameWorkspace(route.workspace, this.desiredWorkspace(route));
@@ -1126,7 +1128,10 @@ export class Connector {
     const operation = Promise.resolve().then(() => this.applyWorkspaceInner(route));
     route.workspaceApplyActive = operation;
     try { await operation; }
-    finally { if (route.workspaceApplyActive === operation) route.workspaceApplyActive = null; }
+    finally {
+      if (route.workspaceApplyActive === operation) route.workspaceApplyActive = null;
+      this.wakeAfterControl(route);
+    }
   }
 
   async applyWorkspaceInner(route) {
@@ -2237,13 +2242,34 @@ export class Connector {
     this.workSync.poll();
   }
 
+  wakeAfterControl(route) {
+    if (!route?.controlWakePending || !this.current(route) || route.frozen || !this.nativeReady) return;
+    route.controlWakePending = false;
+    this.scheduleRoute(route, 0, { skipInboxPull: true });
+  }
+
+  syncModelNotice() {
+    const seq = this.workspaceSubscription?.modelNoticeSequence ?? 0;
+    if (seq > (this.noticedModelSequence ?? 0)) {
+      this.noticedModelSequence = seq;
+      this.modelSettings.noticeIntentChanged();
+    }
+    return seq;
+  }
+
+  hasPendingModelNotice() {
+    this.syncModelNotice();
+    return Boolean(this.modelSettings.awaitingLatestIntent
+      || (this.workspaceSubscription?.modelNoticeSequence ?? 0) > (this.syncedModelSequence ?? 0));
+  }
+
   configureWorkspaceSubscription() {
     const enabled = !this.stopped && this.nativeReady && this.workspaceReports && this.interactionEntries.receiver_workspace_events === true;
     this.workspaceSubscription ??= new WorkspaceIntentSubscription({ hub: this.hub, instanceId: this.instanceId,
       onSnapshotQueued: (snapshot, sequence) => this.markWorkspaceControlPending(snapshot, sequence),
       onSnapshotSettled: (_snapshot, sequence) => this.settleWorkspaceControl(sequence),
       onSnapshot: (snapshot, sequence) => this.receiveWorkspaceSnapshot(snapshot, sequence), onModelSettingsChange: refreshId => {
-        this.modelSettings.noticeIntentChanged();
+        this.syncModelNotice();
         if (refreshId) return this.track(this.syncSavedModelCatalog(refreshId)
           .catch(error => this.handleFailure(error)).finally(() => this.requestModelSettingsSync()));
         this.requestModelSettingsSync();
@@ -2282,6 +2308,10 @@ export class Connector {
           const anchor = active.find(route => !route.extraBranch) ?? active[0];
           try {
             await this.pullInbox(anchor, null, () => !this.stopped && this.nativeReady && this.projectRoutes(id).length > 0);
+            if (this.interactionEntries?.inbox_wake === true) {
+              const cursor = this.store.cursor(id);
+              this.steeringReads.set(id, { at: performance.now(), pending: false, after: cursor, promise: Promise.resolve(cursor) });
+            }
           } catch (error) {
             if ([403, 404].includes(error?.status)) {
               if (error.status === 404 && this.harness.goneLogEvent) this.log.warn(this.harness.goneLogEvent, { projectId: id });
@@ -2296,6 +2326,7 @@ export class Connector {
           // Events are now persisted locally; wake every active branch of this project
           // to process its own items without issuing duplicate per-branch inbox GETs.
           for (const route of this.projectRoutes(id)) {
+            route.steering?.nudge?.();
             this.scheduleRoute(route, 0, { skipInboxPull: true });
           }
         }
@@ -2308,7 +2339,8 @@ export class Connector {
   /** Fence native input on routes whose control intent is still queued. Inbox
    * pulls may continue so events are durably received; only submission waits. */
   markWorkspaceControlPending(snapshot, sequence) {
-    if (!this.branchSessionsOn() || sequence == null || !Array.isArray(snapshot?.workspaces)) return;
+    const branchSessions = this.branchSessionsOn();
+    if ((!branchSessions && !this.workspaceReports) || sequence == null || !Array.isArray(snapshot?.workspaces)) return;
     const items = new Map();
     for (const item of snapshot.workspaces) {
       const branchId = item?.branch_id ?? item?.workspace?.branch_id ?? null;
@@ -2320,8 +2352,11 @@ export class Connector {
       const branchId = route.binding.workspace?.branch_id ?? null;
       const key = `${route.binding.project.project_id.toLowerCase()}:${route.binding.membershipId.toLowerCase()}:${branchId?.toLowerCase() ?? ''}`;
       const item = items.get(key);
-      const changed = !item || !item.workspace || !Number.isSafeInteger(item.workspace.generation)
-        || newerWorkspaceIntent(item.workspace, route.binding.workspace);
+      const changed = branchSessions
+        ? (!item || !item.workspace || !Number.isSafeInteger(item.workspace.generation)
+          || newerWorkspaceIntent(item.workspace, route.binding.workspace))
+        : Boolean(item?.workspace && Number.isSafeInteger(item.workspace.generation)
+          && newerWorkspaceIntent(item.workspace, route.binding.workspace));
       route.workspaceControlSequence = sequence;
       route.workspaceControlPending = changed;
     }
@@ -2388,7 +2423,11 @@ export class Connector {
     while (this.current(route) && route.pendingWorkspaceIntent) {
       // Waiting for local native work must not hold the stream or another route.
       // Keep only the latest requested generation; no HTTP polling occurs here.
-      if (route.workspaceApplyActive || route.workspaceApplying || this.modelSettings.applying.has(route)) {
+      if (route.workspaceApplyActive) {
+        await route.workspaceApplyActive.catch(() => {});
+        continue;
+      }
+      if (route.workspaceApplying || this.modelSettings.applying.has(route)) {
         await delay(25, undefined, { signal: this.abort.signal });
         continue;
       }
@@ -2400,6 +2439,7 @@ export class Connector {
       route.signature = null;
       await this.applyWorkspace(route);
     }
+    this.wakeAfterControl(route);
   }
 
   configureEndpointProfile(meta) {
@@ -2613,7 +2653,8 @@ export class Connector {
       catch { throw fault('MODEL_SETTINGS_DEFERRED'); }
       check();
     }
-    return await this.applyModelSettings(route, selected);
+    try { return await this.applyModelSettings(route, selected); }
+    finally { this.track(Promise.resolve().then(() => this.wakeAfterControl(route))); }
   }
 
   async applyModelSettings(route, selected) {
@@ -3011,6 +3052,7 @@ export class Connector {
   }
 
   async syncModelSettings() {
+    const noticeBefore = this.syncModelNotice();
     if (this.modelSettings.serviceTiers && this.nativeReady && !this.modelSettings.syncing) {
       const epoch = this.modelSettings.epoch;
       const evidence = await this.runtime.readModelServiceTiers?.();
@@ -3021,6 +3063,9 @@ export class Connector {
     // extra command round trip on the path from an intent notification to native apply.
     await this.modelSettings.sync({ hub: this.hub, instanceId: this.instanceId, renew: () => this.leaseValid() || this.renew(),
       routes: () => this.modelRoutes(), apply: (record, selected) => this.applyModelSettingsWhenIdle(record.key, selected) });
+    if (this.modelSettings.synced && !this.modelSettings.awaitingLatestIntent) {
+      this.syncedModelSequence = Math.max(this.syncedModelSequence ?? 0, noticeBefore);
+    }
     for (const key of [...this.modelSettings.states.keys()]) {
       if (!this.current(key)) this.forgetModelSession(key);
     }
@@ -3194,17 +3239,43 @@ export class Connector {
   async pollRoute(route, { skipInboxPull = false } = {}) {
     if (!this.current(route)) return;
     if (this.workspaceReports) await this.applyWorkspace(route);
-    try {
-      if (!await this.report(route)) { if (!skipInboxPull) await this.pullInbox(route); await this.retireWorkspaceCutoff(route); return; }
-    } catch (error) {
-      if (error.code !== 'NETWORK' || this.leaseValid()) throw error;
-      if (!skipInboxPull) await this.pullInbox(route);
+    const id = route.binding.project.project_id;
+    let deferredReport = Boolean(
+      this.leaseValid()
+      && this.workspaceReady(route)
+      && !route.frozen
+      && this.nativeReady
+      && route.signature != null
+      && this.modelSessionConfigured(route)
+      && !this.hasPendingModelNotice()
+      && this.nextQueued(route),
+    );
+    if (!deferredReport) {
+      try {
+        if (!await this.report(route)) { if (!skipInboxPull) await this.pullInbox(route); await this.retireWorkspaceCutoff(route); return; }
+      } catch (error) {
+        if (error.code !== 'NETWORK' || this.leaseValid()) throw error;
+        if (!skipInboxPull) await this.pullInbox(route);
+        return;
+      }
+    }
+    if (route.frozen || !this.nativeReady) {
+      if (deferredReport) await this.report(route);
       return;
     }
-    if (route.frozen || !this.nativeReady) return;
-    if (!this.workspaceReady(route)) { if (!skipInboxPull) await this.pullInbox(route); await this.retireWorkspaceCutoff(route); return; }
-    if (!await this.ensureLivePermissions(route)) { if (!skipInboxPull) await this.pullInbox(route); return; }
-    const id = route.binding.project.project_id;
+    if (!this.workspaceReady(route)) {
+      if (deferredReport) await this.report(route);
+      if (!skipInboxPull) await this.pullInbox(route);
+      await this.retireWorkspaceCutoff(route);
+      route.controlWakePending = true;
+      return;
+    }
+    if (!await this.ensureLivePermissions(route)) {
+      if (deferredReport) await this.report(route);
+      if (!skipInboxPull) await this.pullInbox(route);
+      route.controlWakePending = true;
+      return;
+    }
     if (!skipInboxPull) {
       try { await this.pullInbox(route); }
       catch (error) {
@@ -3230,21 +3301,33 @@ export class Connector {
       return;
     }
     this.syncModelEpoch();
-    if (this.modelSettings.enabled && !this.modelSessionConfigured(route)
+    if (this.modelSettings.enabled && (!this.modelSessionConfigured(route) || this.hasPendingModelNotice())
       && this.modelSettings.states.get(route)?.state !== 'failed') await this.syncModelSettings();
     if (!this.current(route)) return;
-    if (!await this.ensureModelSettings(route)) return;
+    if (!await this.ensureModelSettings(route)) {
+      if (deferredReport) await this.report(route);
+      route.controlWakePending = true;
+      return;
+    }
+    route.controlWakePending = false;
     if (this.harness.preopenSession && !this.workspaceReports && !route.threadId) await this.preopenSession(route);
     if (!this.current(route)) return;
-    await this.acknowledge(id);
-    await this.flushEventFailures(route);
-    if (route.retryAt && performance.now() < route.retryAt) { await this.report(route); return; }
+    if (route.retryAt && performance.now() < route.retryAt) {
+      await this.acknowledge(id);
+      await this.flushEventFailures(route);
+      await this.report(route);
+      return;
+    }
     for (;;) {
       if (!this.current(route) || route.frozen || !this.nativeReady) return;
-      if (!this.workspaceReady(route)) return;
+      if (!this.workspaceReady(route)) {
+        if (deferredReport) await this.report(route);
+        return;
+      }
       if (await this.programMaintenanceActive()) { await this.observeProgramInstance(); return; }
       const item = this.nextQueued(route);
       if (!item) break;
+      deferredReport = false;
       if (this.workspaceReports && route.binding.workspace.generation > 0 && item.seq <= route.binding.workspace.history_after_event_seq) {
         await this.store.updateEvent(item.eventId, { state: 'skipped', reason: 'session_restarted' });
         await this.advance(id, item.seq);
@@ -3259,6 +3342,10 @@ export class Connector {
         continue;
       }
       if (route.retryAt && performance.now() < route.retryAt) break;
+    }
+    if (!this.stopped && this.leaseValid()) {
+      await this.acknowledge(id);
+      await this.flushEventFailures(route);
     }
     await this.idleFollowup(route);
     if (this.modelSettings.enabled && !this.modelSettings.confirmed(route, route.threadId, this.modelIdentity(route)))
@@ -3446,14 +3533,35 @@ export class Connector {
       && route.binding.workspace?.generation === state.workspace?.generation
       && route.binding.workspace?.branch_id === state.workspace?.branchId
       && route.binding.workspace?.request_id === state.workspace?.requestId;
+    let draining = false, rerun = false, rerunSkipPull = false;
+    const drain = async (skipPull = false) => {
+      if (!current()) return;
+      if (draining) {
+        rerun = true;
+        rerunSkipPull = rerunSkipPull && skipPull;
+        return;
+      }
+      draining = true;
+      try {
+        do {
+          rerun = false;
+          const noPull = skipPull;
+          skipPull = false;
+          rerunSkipPull = true;
+          if (!current()) break;
+          if (execution.nativeStarted && !route.waiting.size && !this.runtime.steeringUnsupported) {
+            if (!noPull) state.after = Math.max(state.after, await this.pullSteeringInbox(route, state, current));
+            if (current()) await this.trySteer(route, state, current);
+          }
+          skipPull = rerunSkipPull;
+        } while (rerun && current() && !this.runtime.steeringUnsupported);
+      } catch (error) { await this.handleFailure(error); }
+      finally { draining = false; }
+    };
+    state.nudge = () => { if (current()) void this.track(drain(true)); };
     const tick = async () => {
       if (!current()) return;
-      try {
-        if (execution.nativeStarted && !route.waiting.size && !this.runtime.steeringUnsupported) {
-          state.after = Math.max(state.after, await this.pullSteeringInbox(route, state, current));
-          if (current()) await this.trySteer(route, state, current);
-        }
-      } catch (error) { await this.handleFailure(error); }
+      await drain(false);
       if (current() && !this.runtime.steeringUnsupported) this.later(tick, Math.min(this.config.poll.inboxMs, STEER_INBOX_INTERVAL));
     };
     this.later(tick, 0);
@@ -4220,22 +4328,33 @@ export class Connector {
     if (!await this.validateExtensionSelection(route)) return;
     // Inbox/report reads may outlive the tick's directory check. Each new source
     // attempt must still enter the workspace that produced its ready receipt.
-    if (this.workspaceReports) await this.applyWorkspace(route);
+    if (this.workspaceReports && (!route.threadId || !this.workspaceReady(route)
+      || !route.workspaceResolved?.nativePath || !sameWorkspace(route.workspace, this.desiredWorkspace(route)))) {
+      await this.applyWorkspace(route);
+    }
     if (!this.workspaceReady(route)) return;
     // Refresh durable intent at the input boundary, with queued overrides kept
-    // pending until the already admitted work finishes.
-    await this.syncModelSettings();
-    if (!await this.ensureModelSettings(route)) return;
+    // pending until the already admitted work finishes. On SSE model-version Hubs,
+    // an already synced+configured route relies on model_settings_version wakeups
+    // (including versions already received on the stream ahead of slow snapshotChain work).
+    if (!this.workspaceSubscription?.hasModelVersion || !this.modelSettings.synced
+      || this.hasPendingModelNotice() || !this.modelSessionConfigured(route)) {
+      await this.syncModelSettings();
+    }
+    if (!await this.ensureModelSettings(route)) { route.controlWakePending = true; return; }
     if (this.modelSettings.applying.has(route) || [...this.modelSettings.applying.keys()].some(key =>
-      this.modelSessionConfigured(key) && this.modelSettings.states.get(key)?.target?.source === 'override')) return;
+      this.modelSessionConfigured(key) && this.modelSettings.states.get(key)?.target?.source === 'override')) {
+      route.controlWakePending = true;
+      return;
+    }
     const modelRevision = this.modelSettings.runningSignature(route, route.threadId);
     const modelIdentity = this.modelIdentity(route);
     const desiredRevision = this.modelSettings.signature(modelIdentity);
     const admittedFollowup = followup !== null || this.hasBackgroundContinuation(route);
     const sameRunningModel = () => modelRevision === this.modelSettings.runningSignature(route, route.threadId)
-      && (route.modelFirstInputPending !== true || !this.modelSettings.enabled || !this.modelSettings.awaitingLatestIntent)
+      && (route.modelFirstInputPending !== true || !this.modelSettings.enabled || !this.hasPendingModelNotice())
       && (admittedFollowup || (route.modelFirstInputPending !== true && this.modelSettings.selectionFor(modelIdentity).source === 'override')
-        || desiredRevision === this.modelSettings.signature(modelIdentity));
+        || (!this.hasPendingModelNotice() && desiredRevision === this.modelSettings.signature(modelIdentity)));
     route.executing = true;
     await this.observeProgramInstance();
     if (!followup && await this.programMaintenanceActive()) {
@@ -4389,6 +4508,7 @@ export class Connector {
         if (attachmentStatus) route.attachmentStatus = attachmentStatus;
         const beforeInput = async () => {
           execution.nativeStarted = true;
+          steering?.nudge?.();
           if (execution.stopRequested || sourceStopped || !await this.report(route) || execution.stopRequested
             || sourceStopped || !this.current(route) || route.threadId !== threadId
             || route.binding.workspace?.generation !== generation || !this.workspaceReady(route)
@@ -4618,7 +4738,11 @@ export class Connector {
       if (!await this.validateExtensionSelection(route, { inputBoundary: true })) {
         throw Object.assign(fault('EXTENSIONS_CATALOG_CHANGED'), { nativeInputNotSubmitted: true });
       }
-      if (!await this.report(route) || !this.current(route)) {
+      if (!(this.harness.activeTurnAfterNativeStart !== true
+        && this.harness.inFlightBeforeNativeIsQueued !== true
+        && route.signature != null
+        && !route.sourceMessage?.extension_mentions?.length)
+        && (!await this.report(route) || !this.current(route))) {
         // A branch route reports through its base route; the refusal flag lives there.
         const reportingRoute = this.routes.get(route.binding.project.project_id) ?? route;
         if (!followup && this.current(route) && reportingRoute.participationStale) {

@@ -163,11 +163,11 @@ export class DshExtensions {
     const current = await loadExtensionDefinitions(selected);
     if (current.some(item => item.definition_version !== selected.find(value => value.extension_id === item.extension_id)?.definition_version)) throw extensionFault('EXTENSIONS_CATALOG_CHANGED');
   }
-  async verify(process, sessionId, state, intent = null, builtinServers = ['HarnessHub']) {
+  async verify(process, sessionId, state, intent = null, builtinServers = ['HarnessHub'], { prefetchedInventory = null } = {}) {
     if (intent) selectExtensions(this.definitions, intent, extensionCatalog(this.definitions, true).version);
     await this.checkSelected(state.selected);
     await this.checkSelected(state.staged);
-    const inventory = await process.inventory(sessionId);
+    const inventory = prefetchedInventory ?? await process.inventory(sessionId);
     // Match the receiver-owned servers actually supplied at session open as well as
     // the selected extensions. The attachment bridge is a built-in MCP too.
     const names = [...builtinServers, ...state.servers.map(server => server.name)];
