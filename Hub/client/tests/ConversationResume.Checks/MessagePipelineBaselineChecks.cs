@@ -47,7 +47,8 @@ internal static class MessagePipelineBaselineChecks
             LogOutcome(await RunRepro6_BranchSwitchHeldPageVsLiveFastpathAsync()),
             LogOutcome(await RunRepro7_CrossBranchWatermarkIsolationAsync()),
             LogOutcome(await RunRepro8_PointFailureMidGapRootsAndRepliesAsync()),
-            LogOutcome(await RunRepro9_OldHubParallelPoint404AndUiSerializationAsync())
+            LogOutcome(await RunRepro9_OldHubParallelPoint404AndUiSerializationAsync()),
+            LogOutcome(await RunRepro10_ClockSkewOptimisticSendAndMidGapBackfillAsync())
         };
 
         Console.WriteLine();
@@ -864,6 +865,116 @@ internal static class MessagePipelineBaselineChecks
         }
     }
 
+    private static async Task<ScenarioOutcome> RunRepro10_ClockSkewOptimisticSendAndMidGapBackfillAsync()
+    {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+
+        // Part A: server timestamps are +10..14m ahead of local client clock; a local failed send & retry
+        // must append to tail (not jump before server messages) while a +12m mid-gap backfill still inserts between +10m and +14m.
+        using var fixture = new PipelineFixture(pageSize: 2);
+        var t0 = DateTimeOffset.UtcNow.AddMinutes(10);
+        var m0 = fixture.CommitRoot(fixture.B1, fromFriend: true, "skew-m0", createdAtOverride: t0);
+        var group = fixture.CreateGroup();
+        using var connection = new ProjectConnection(fixture.Gateway, group, dispatcher, _ => { });
+        await connection.StartAsync();
+        await WaitUntilAsync(() => connection.IsLoaded
+            && group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == m0.MessageId)
+            && fixture.Streams.Starts(fixture.ProjectId) == 1, 5000);
+
+        fixture.FailNextCommitLookup = true;
+        var m1 = fixture.CommitRoot(fixture.B1, fromFriend: true, "skew-m1-gap", createdAtOverride: t0.AddMinutes(2));
+        await WaitUntilAsync(() => fixture.FailedLookups >= 1, 5000);
+        var m2 = fixture.CommitRoot(fixture.B1, fromFriend: true, "skew-m2-fast", createdAtOverride: t0.AddMinutes(4));
+        await WaitUntilAsync(() => group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == m2.MessageId), 5000);
+
+        fixture.FailNextSend = true;
+        group.Draft = "local-skew-behind";
+        group.SendCommand.Execute(null);
+        var localBehind = group.Items.LastOrDefault() as MessageItemViewModel;
+        var failedTailOk = localBehind is not null && localBehind.Body == "local-skew-behind"
+            && localBehind.CreatedAt < m0.CreatedAt;
+        await WaitUntilAsync(() => localBehind is { IsFailed: true }, 5000);
+        localBehind!.RetryCommand!.Execute(null);
+        await WaitUntilAsync(() => localBehind.SendState == SendState.Received && localBehind.MessageId is not null
+            && group.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == m1.MessageId), 8000);
+        await Task.Delay(80);
+
+        var finalBodies = group.Items.OfType<MessageItemViewModel>().Select(m => m.Body).ToList();
+        var partAOrderOk = finalBodies.SequenceEqual(["skew-m0", "skew-m1-gap", "skew-m2-fast", "local-skew-behind"]);
+        var noDupLocalOk = group.Items.OfType<MessageItemViewModel>().Count(m => m.MessageId == localBehind.MessageId) == 1;
+
+        // Part B: client clock ahead of server (+2h), followed by live friend reply on contiguous fastpath:
+        // reply must follow local send at tail instead of jumping before local send.
+        using var fixtureAhead = new PipelineFixture(pageSize: 10);
+        var srvBase = DateTimeOffset.UtcNow.AddHours(-2);
+        var b0 = fixtureAhead.CommitRoot(fixtureAhead.B1, fromFriend: true, "ahead-m0", createdAtOverride: srvBase);
+        var groupAhead = fixtureAhead.CreateGroup();
+        using var connAhead = new ProjectConnection(fixtureAhead.Gateway, groupAhead, dispatcher, _ => { });
+        await connAhead.StartAsync();
+        await WaitUntilAsync(() => connAhead.IsLoaded
+            && groupAhead.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == b0.MessageId)
+            && fixtureAhead.Streams.Starts(fixtureAhead.ProjectId) == 1, 5000);
+
+        groupAhead.Draft = "local-skew-ahead";
+        groupAhead.SendCommand.Execute(null);
+        var localAhead = groupAhead.Items.LastOrDefault() as MessageItemViewModel;
+        await WaitUntilAsync(() => localAhead is { SendState: SendState.Received, MessageId: not null }, 5000);
+        var b1 = fixtureAhead.CommitRoot(fixtureAhead.B1, fromFriend: true, "friend-live-after", createdAtOverride: srvBase.AddMinutes(5));
+        await WaitUntilAsync(() => groupAhead.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == b1.MessageId), 5000);
+        var partBOrderOk = groupAhead.Items.OfType<MessageItemViewModel>().Select(m => m.Body)
+            .SequenceEqual(["ahead-m0", "local-skew-ahead", "friend-live-after"]);
+
+        // Part C: cross-day gap backfill via real ProjectConnection keeps day dividers unique, recomputes IsGroupStart, and leaves tail lastItemDate intact.
+        var localNow = DateTimeOffset.Now;
+        var today = localNow.Date;
+        var yesterday = today.AddDays(-1);
+        using var fixtureCross = new PipelineFixture(pageSize: 5);
+        var y0 = fixtureCross.CommitRoot(fixtureCross.B1, fromFriend: true, "yest-1",
+            createdAtOverride: new DateTimeOffset(yesterday.AddHours(14), localNow.Offset));
+        var groupCross = fixtureCross.CreateGroup();
+        using var connCross = new ProjectConnection(fixtureCross.Gateway, groupCross, dispatcher, _ => { });
+        await connCross.StartAsync();
+        await WaitUntilAsync(() => connCross.IsLoaded
+            && groupCross.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == y0.MessageId)
+            && fixtureCross.Streams.Starts(fixtureCross.ProjectId) == 1, 5000);
+
+        fixtureCross.FailNextCommitLookup = true;
+        var yGap = fixtureCross.CommitRoot(fixtureCross.B1, fromFriend: true, "yest-gap",
+            createdAtOverride: new DateTimeOffset(yesterday.AddHours(14).AddMinutes(1), localNow.Offset));
+        await WaitUntilAsync(() => fixtureCross.FailedLookups >= 1, 5000);
+        var td1 = fixtureCross.CommitRoot(fixtureCross.B1, fromFriend: true, "today-1",
+            createdAtOverride: new DateTimeOffset(today.AddSeconds(1), localNow.Offset));
+        var sawTd1BeforeYGap = false;
+        await WaitUntilAsync(() =>
+        {
+            var hasTd1 = groupCross.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == td1.MessageId);
+            if (hasTd1 && !groupCross.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == yGap.MessageId))
+                sawTd1BeforeYGap = true;
+            return hasTd1;
+        }, 5000);
+        await WaitUntilAsync(() => groupCross.Items.OfType<MessageItemViewModel>().Any(m => m.MessageId == yGap.MessageId), 8000);
+
+        groupCross.Draft = "today-local";
+        groupCross.SendCommand.Execute(null);
+        var localToday = groupCross.Items.LastOrDefault() as MessageItemViewModel;
+        await WaitUntilAsync(() => localToday is { SendState: SendState.Received, MessageId: not null }, 5000);
+        await Task.Delay(80);
+
+        var itemsCross = groupCross.Items.ToList();
+        var crossOk = sawTd1BeforeYGap && itemsCross.Count == 7
+            && itemsCross[0] is HistoryEdgeViewModel
+            && itemsCross[1] is DayDividerViewModel div0 && div0.Date == yesterday
+            && itemsCross[2] is MessageItemViewModel mY0 && mY0.MessageId == y0.MessageId && mY0.IsGroupStart
+            && itemsCross[3] is MessageItemViewModel mYGap && mYGap.MessageId == yGap.MessageId && !mYGap.IsGroupStart
+            && itemsCross[4] is DayDividerViewModel div1 && div1.Date == today
+            && itemsCross[5] is MessageItemViewModel mTd1 && mTd1.MessageId == td1.MessageId && mTd1.IsGroupStart
+            && itemsCross[6] is MessageItemViewModel mTdLocal && mTdLocal.MessageId == localToday!.MessageId && mTdLocal.IsGroupStart;
+
+        var passed = failedTailOk && partAOrderOk && noDupLocalOk && partBOrderOk && crossOk;
+        var detail = $"failed_tail={failedTailOk} partA={partAOrderOk}({string.Join(",", finalBodies)}) dedup={noDupLocalOk} partB={partBOrderOk} cross_day={crossOk}(td1_first={sawTd1BeforeYGap},items={itemsCross.Count})";
+        return new ScenarioOutcome("Repro10_ClockSkewOptimisticSendAndMidGapBackfill", passed, detail);
+    }
+
     private static double ElapsedMs(long startTicks, long endTicks) =>
         (endTicks - startTicks) * 1000.0 / Stopwatch.Frequency;
 
@@ -935,6 +1046,7 @@ internal static class MessagePipelineBaselineChecks
         public int DispatcherThreadId;
         public bool FailNextThreadPage;
         public bool FailNextEventRead;
+        public bool FailNextSend;
         public string? LastStatus;
 
         public int SnapshotReads;
@@ -983,6 +1095,11 @@ internal static class MessagePipelineBaselineChecks
             var commands = ServiceProxy.Make<ICommandService>((method, args) =>
             {
                 if (method.Name != nameof(ICommandService.SendMessageAsync)) throw new NotSupportedException(method.Name);
+                if (FailNextSend)
+                {
+                    FailNextSend = false;
+                    throw new IOException("synthetic send timeout");
+                }
                 var cmd = (SendMessageCommand)args![1]!;
                 var committed = CommitRoot(cmd.BranchId ?? B1, fromFriend: false, cmd.Body, cmd.ClientMessageId);
                 return Task.FromResult(new CommandResult<SendMessageResult>
@@ -1033,7 +1150,7 @@ internal static class MessagePipelineBaselineChecks
         }
 
         public (Guid MessageId, long Seq, long CommittedAtTicks, DateTimeOffset CreatedAt) CommitRoot(
-            Guid? branchId, bool fromFriend, string body, string? clientMessageId = null)
+            Guid? branchId, bool fromFriend, string body, string? clientMessageId = null, DateTimeOffset? createdAtOverride = null)
         {
             var id = Guid.NewGuid();
             MessageView view;
@@ -1048,7 +1165,7 @@ internal static class MessagePipelineBaselineChecks
                     FailNextCommitLookup = false;
                     failOnceForMessageIds.Add(id);
                 }
-                var at = Project.CreatedAt.AddSeconds(messages.Count + 1);
+                var at = createdAtOverride ?? Project.CreatedAt.AddSeconds(messages.Count + 1);
                 view = new MessageView
                 {
                     MessageId = id, ProjectId = ProjectId, ThreadId = id, BranchId = branchId,

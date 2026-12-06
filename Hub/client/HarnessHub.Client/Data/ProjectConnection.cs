@@ -456,7 +456,7 @@ public sealed partial class ProjectConnection : IDisposable
                         && (!timelineHasOlderCursor || timelineOldestCreatedAt is null || message.CreatedAt >= timelineOldestCreatedAt.Value))
                     .OrderBy(message => message.CreatedAt)
                     .ToList();
-                if (recentInBranch.Count > 0) AppendNewMessages(recentInBranch);
+                if (recentInBranch.Count > 0) AppendNewMessages(recentInBranch, allowOutOfOrder: true);
             }
 
             group.ThreadOpener = OpenThreadAsync;
@@ -1517,7 +1517,7 @@ public sealed partial class ProjectConnection : IDisposable
                         }
                         roots = prepared.Items.ToList();
                     }
-                    AppendNewMessages(roots);
+                    AppendNewMessages(roots, allowOutOfOrder: rootGapOpen);
                 }
 
                 foreach (var reply in replies)
@@ -1767,7 +1767,7 @@ public sealed partial class ProjectConnection : IDisposable
                 return;
             if (timelineHasOlderCursor && timelineOldestCreatedAt is { } oldest && message.CreatedAt < oldest)
                 return;
-            AppendNewMessages([message]);
+            AppendNewMessages([message], allowOutOfOrder: true);
         }
         catch (OperationCanceledException) { }
         catch (Exception) { }
@@ -2598,7 +2598,7 @@ public sealed partial class ProjectConnection : IDisposable
         }
     }
 
-    private void AppendNewMessages(IReadOnlyList<MessageView> newest, bool fromContiguousCatchUp = false)
+    private void AppendNewMessages(IReadOnlyList<MessageView> newest, bool fromContiguousCatchUp = false, bool allowOutOfOrder = false)
     {
         foreach (var message in newest)
         {
@@ -2611,7 +2611,10 @@ public sealed partial class ProjectConnection : IDisposable
 
             var item = ToRoot(message);
             item.IsNew = true;
-            group.AppendTimeline(item, message.CreatedAt);
+            if (fromContiguousCatchUp || allowOutOfOrder)
+                group.InsertTimelineChronologically(item, message.CreatedAt);
+            else
+                group.AppendTimeline(item, message.CreatedAt);
             if (incomingMention is null && item is MessageItemViewModel appended)
             {
                 group.NoteIncoming(appended);

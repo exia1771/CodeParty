@@ -1649,40 +1649,38 @@ public sealed partial class GroupViewModel : ObservableObject
         Items.Add(item);
     }
 
-    /// <summary>Appends a dated item (or inserts chronologically when recovering an earlier gap), inserting a day label ("今天" / "昨天" / date) when needed.</summary>
+    /// <summary>Appends a dated item at the end of the timeline, inserting a day label ("今天" / "昨天" / date) when needed.</summary>
     public void AppendTimeline(ChatItemViewModel item, DateTimeOffset at)
     {
         var date = at.ToLocalTime().Date;
-        var lastAt = LastDatedItemAt();
-        if (lastAt is null || at >= lastAt.Value)
+        if (lastItemDate != date)
         {
-            if (lastItemDate != date)
-            {
-                Items.Add(new DayDividerViewModel(date));
-                lastItemDate = date;
-            }
+            Items.Add(new DayDividerViewModel(date));
+            lastItemDate = date;
+        }
 
-            Append(item);
+        Append(item);
+    }
+
+    /// <summary>Inserts a server item chronologically when recovering an earlier gap, leaving trailing items (e.g. clock-skewed local sends) at the tail.</summary>
+    internal void InsertTimelineChronologically(ChatItemViewModel item, DateTimeOffset at)
+    {
+        var insertAt = 0;
+        while (insertAt < Items.Count && (CreatedAtOf(Items[insertAt]) is not { } existingAt || existingAt <= at))
+        {
+            insertAt++;
+        }
+
+        if (insertAt == Items.Count)
+        {
+            AppendTimeline(item, at);
             return;
         }
 
-        var insertAt = Items.Count;
-        while (insertAt > 0)
+        var date = at.ToLocalTime().Date;
+        while (insertAt > 0 && Items[insertAt - 1] is DayDividerViewModel divider && divider.Date > date)
         {
-            var previous = Items[insertAt - 1];
-            if (previous is HistoryEdgeViewModel) break;
-            if (CreatedAtOf(previous) is { } prevAt)
-            {
-                if (prevAt <= at) break;
-                insertAt--;
-                continue;
-            }
-            if (previous is DayDividerViewModel divider && divider.Date > date)
-            {
-                insertAt--;
-                continue;
-            }
-            break;
+            insertAt--;
         }
 
         DayDividerViewModel? precedingDivider = null;
@@ -1709,15 +1707,6 @@ public sealed partial class GroupViewModel : ObservableObject
         {
             after.IsGroupStart = StartsGroup(item, after);
         }
-    }
-
-    private DateTimeOffset? LastDatedItemAt()
-    {
-        for (var i = Items.Count - 1; i >= 0; i--)
-        {
-            if (CreatedAtOf(Items[i]) is { } at) return at;
-        }
-        return null;
     }
 
     private static DateTimeOffset? CreatedAtOf(ChatItemViewModel item) => item switch
