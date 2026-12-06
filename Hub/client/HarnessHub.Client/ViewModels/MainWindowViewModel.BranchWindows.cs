@@ -14,6 +14,8 @@ namespace HarnessHub.Client.ViewModels;
 public sealed partial class MainWindowViewModel
 {
     private readonly Dictionary<(Guid Project, Guid Branch), GroupViewModel> branchViews = [];
+    private readonly Dictionary<(Guid Project, Guid Branch), string> branchDrafts = [];
+    private readonly HashSet<(Guid Project, Guid Branch)> forgottenBranchDrafts = [];
     private readonly List<ChatWindowViewModel> popOutWindows = [];
     private readonly Dictionary<Guid, HashSet<Guid>> reportedForeground = [];
     private bool foregroundScheduled;
@@ -114,6 +116,12 @@ public sealed partial class MainWindowViewModel
             PinnedBranchId = branchId,
             BranchViewSource = source
         };
+        if (branchDrafts.TryGetValue((projectId, branchId), out var savedDraft)) view.Draft = savedDraft;
+        view.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName != nameof(GroupViewModel.Draft) || forgottenBranchDrafts.Contains((projectId, branchId))) return;
+            RememberBranchDraft(projectId, branchId, view.Draft);
+        };
         view.ApplyDetails(source.Name, source.Repository, source.DefaultBranch, source.ProjectVersion, source.ExecutionApproval, source.ReviewPolicy,
             source.NotifyUnmentionedMembers, source.AllowHarnessAcceptanceRequests, source.AvatarRef);
         view.SetReceiversLocked(source.ReceiversLocked);
@@ -136,12 +144,41 @@ public sealed partial class MainWindowViewModel
         return view;
     }
 
+    private void RestoreBranchDrafts()
+    {
+        foreach (var pair in uiSnapshot.BranchDrafts) branchDrafts[pair.Key] = pair.Value;
+    }
+
+    private void RememberBranchDraft(Guid projectId, Guid branchId, string? text)
+    {
+        var key = (projectId, branchId);
+        if (string.IsNullOrWhiteSpace(text)) branchDrafts.Remove(key);
+        else branchDrafts[key] = text;
+        if (UiState is { } store) store.SetBranchDraft(projectId, branchId, text);
+    }
+
+    private void FlushBranchDraft(GroupViewModel view)
+    {
+        if (view is not { IsBranchView: true, ProjectId: { } projectId, PinnedBranchId: { } branchId }) return;
+        if (forgottenBranchDrafts.Contains((projectId, branchId))) return;
+        var text = view.Draft;
+        if (string.IsNullOrWhiteSpace(text)) branchDrafts.Remove((projectId, branchId));
+        else branchDrafts[(projectId, branchId)] = text;
+        if (UiState is { } store) store.FlushBranchDraft(projectId, branchId, text);
+    }
+
     /// <summary>A live connection of this conversation saw a branch deleted: a window pinned to it closes.</summary>
     private void OnBranchRemoved(Guid? projectId, Guid branchId)
     {
+        if (projectId is { } project)
+        {
+            forgottenBranchDrafts.Add((project, branchId));
+            branchDrafts.Remove((project, branchId));
+            UiState?.ForgetBranchDraft(project, branchId);
+        }
         if (lastOpenedPopOut is { } last && last.ProjectId == projectId && last.PinnedBranchId == branchId)
             NoteMainChatOpened();
-        if (projectId is { } project && branchViews.TryGetValue((project, branchId), out var view)) ConversationRemoved?.Invoke(view);
+        if (projectId is { } projectForView && branchViews.TryGetValue((projectForView, branchId), out var view)) ConversationRemoved?.Invoke(view);
     }
 
     /// <summary>The conversation left the list (deleted, archived): its branch windows close with it.</summary>
@@ -194,7 +231,10 @@ public sealed partial class MainWindowViewModel
         popOutWindows.Remove(window);
         if (window.SelectedGroup is { IsBranchView: true, ProjectId: { } project, PinnedBranchId: { } branch }
             && branchViews.TryGetValue((project, branch), out var view) && ReferenceEquals(view, window.SelectedGroup))
+        {
+            FlushBranchDraft(view);
             branchViews.Remove((project, branch));
+        }
         ScheduleForegroundReport();
     }
 

@@ -39,6 +39,7 @@
 
     <x:Static x:Key="Brush.Bubble.Other" Member="SystemColors.WindowBrush" />
     <x:Static x:Key="Brush.Bubble.OtherBorder" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Bubble.ContinuationBorder" Member="SystemColors.WindowTextBrush" />
     <x:Static x:Key="Brush.Bubble.Mine" Member="SystemColors.WindowBrush" />
     <x:Static x:Key="Brush.Bubble.MineBorder" Member="SystemColors.HighlightBrush" />
     <x:Static x:Key="Brush.Bubble.MineText" Member="SystemColors.WindowTextBrush" />

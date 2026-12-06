@@ -38,6 +38,7 @@
 
     <SolidColorBrush x:Key="Brush.Bubble.Other" Color="#252B26" />
     <SolidColorBrush x:Key="Brush.Bubble.OtherBorder" Color="#323A33" />
+    <SolidColorBrush x:Key="Brush.Bubble.ContinuationBorder" Color="#00000000" />
     <SolidColorBrush x:Key="Brush.Bubble.Mine" Color="#203A30" />
     <SolidColorBrush x:Key="Brush.Bubble.MineBorder" Color="#2F5345" />
     <SolidColorBrush x:Key="Brush.Bubble.MineText" Color="#E6EBE5" />

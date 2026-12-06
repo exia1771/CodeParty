@@ -1417,6 +1417,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             // Read once, off the Dispatcher, before any conversation is listed.
             uiSnapshot = await uiState.LoadAsync();
             if (isShuttingDown) return;
+            RestoreBranchDrafts();
             startupWindow = uiSnapshot.LastWindow;
         }
 
@@ -2506,6 +2507,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             {
                 if (group.ProjectId is { } projectId) uiState.FlushDraft(projectId, group.Draft);
             }
+            foreach (var pair in branchDrafts)
+                uiState.FlushBranchDraft(pair.Key.Project, pair.Key.Branch, pair.Value);
         }
 
         if (server is not null)
