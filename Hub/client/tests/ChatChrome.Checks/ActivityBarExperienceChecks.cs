@@ -4,10 +4,13 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Receivers;
 
 internal static class ActivityBarExperienceChecks
 {
@@ -127,7 +130,7 @@ internal static class ActivityBarExperienceChecks
 
             var endedGroup = new GroupViewModel("合成结束组", "", [Colors.Teal, Colors.Gray], [a, b], new Channel());
             var ended = new ActivityRowViewModel("ended");
-            ended.Set(a, a.Name, "思考中", false, null, null, null, null, null, null, "", "thinking");
+            ended.Set(a, a.Name, Loc.T("Usage.0033"), false, null, null, null, null, null, null, "", "thinking");
             ended.Stop(a, DateTimeOffset.Now);
             var endedIdle = new ActivityRowViewModel("ended-idle");
             endedIdle.ShowMember(b);
@@ -173,7 +176,80 @@ internal static class ActivityBarExperienceChecks
             finally { emptyWindow.Close(); }
         }
         finally { window.Close(); Drain(); }
-        Console.WriteLine("PASS: waiting/blocked text+border, idle low emphasis, compact +N (other check), direct flyout and narrow bar");
+        CheckE5AndNarrowActivityStates();
+        Console.WriteLine("PASS: waiting/blocked text+border, idle low emphasis, compact +N (other check), direct flyout, E5/retrying/420-narrow en/zh, and narrow bar");
+    }
+
+    private static void CheckE5AndNarrowActivityStates()
+    {
+        var previousLanguage = AppLocalization.Current.Choice;
+        var now = DateTimeOffset.UtcNow;
+        var legacyFriend = WorkPanelChecks.Friend("合成A旧版", Colors.Teal, Colors.CadetBlue);
+        var e5Friend = WorkPanelChecks.Friend("合成E5", Colors.SteelBlue, Colors.CadetBlue);
+        var retryFriend = WorkPanelChecks.Friend("合成重试", Colors.Coral, Colors.Goldenrod);
+        legacyFriend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActivitySince = now.AddSeconds(-20), ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        e5Friend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "act-e5", StartedAt = now.AddSeconds(-15), NativeProgressAt = now.AddSeconds(-4) },
+            ActivitySince = now.AddSeconds(-15), ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        retryFriend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "act-retry", StartedAt = now.AddSeconds(-10), NativeProgressAt = now.AddSeconds(-2) },
+            Error = new ReceiverError { Code = ReceiverErrorCodes.AgentUpstreamUnavailable, At = now },
+            ActivitySince = now.AddSeconds(-10), ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+
+        var group = new GroupViewModel("合成E5窄窗", "", [Colors.Teal, Colors.Coral], [legacyFriend, e5Friend, retryFriend], new Channel());
+        group.Thinking.Update([legacyFriend, e5Friend, retryFriend]);
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 420, 620);
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+            Drain();
+            var bar = (FrameworkElement)view.FindName("ActivityBar");
+            var overflow = (Button)view.FindName("ActivityOverflow");
+            var layout = view.ActivityLayout!;
+            var unconfirmedRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, legacyFriend));
+            var workingRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, e5Friend));
+            var retryingRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, retryFriend));
+            Assert(bar.IsVisible && bar.ActualHeight is >= 70 and <= 80 && layout.HasOverflow && Equals(overflow.Content, "+2"),
+                $"420 narrow E5 activity bar failed compact layout (height={bar.ActualHeight:0}, overflow={overflow.Content})");
+            AssertCircleBounds(overflow);
+            AssertClickable(overflow);
+            Assert(unconfirmedRow.Status == "processing" && unconfirmedRow.StateText == "处理中 · 原生进展未确认" && !unconfirmedRow.HasElapsed
+                && workingRow.Status == "thinking" && workingRow.StateText == "工作中" && workingRow.HasElapsed
+                && retryingRow.Status == "retrying" && retryingRow.StateText == "连不上服务，重试中",
+                $"zh E5 activity rows mismatched: legacy='{unconfirmedRow.StateText}'/{unconfirmedRow.Status}, e5='{workingRow.StateText}'/{workingRow.Status}, retry='{retryingRow.StateText}'/{retryingRow.Status}");
+
+            var narrowRowGrid = RowFor(bar, unconfirmedRow);
+            Assert(ReferenceEquals(layout.Rows[0], unconfirmedRow)
+                && Equals(Descendants<Border>(narrowRowGrid).Single(b => b.Name == "Frame").BorderBrush, view.FindResource("Brush.BorderStrong"))
+                && !Equals(Descendants<Border>(narrowRowGrid).Single(b => b.Name == "Frame").BorderBrush, view.FindResource("Brush.AccentStrong")),
+                "legacy unconfirmed processing pill falsely drew confirmed working accent border");
+
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            group.Thinking.Update([legacyFriend, e5Friend, retryFriend]);
+            Drain();
+            Assert(unconfirmedRow.StateText == "Processing · Progress unconfirmed"
+                && workingRow.StateText == "Working"
+                && retryingRow.StateText == "Server unreachable, retrying",
+                $"en-US E5 activity rows mismatched: legacy='{unconfirmedRow.StateText}', e5='{workingRow.StateText}', retry='{retryingRow.StateText}'");
+        }
+        finally
+        {
+            group.Thinking.Reset();
+            AppLocalization.Current.Apply(previousLanguage);
+            window.Close();
+            Drain();
+        }
     }
 
     private static void Add(GroupViewModel group, params ActivityRowViewModel[] rows)

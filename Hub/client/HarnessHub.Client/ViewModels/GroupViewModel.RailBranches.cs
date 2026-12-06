@@ -87,9 +87,10 @@ public sealed partial class GroupViewModel
 
     private static int RailAttention(ConversationBranchItemViewModel item) => item.Session switch
     {
-        { Waiting: > 0 } => 3,
-        { Blocked: > 0 } or { ModelUnavailable: > 0 } => 2,
-        { Working: > 0 } => 1,
+        { Waiting: > 0 } => 4,
+        { Retrying: > 0 } or { Blocked: > 0 } or { ModelUnavailable: > 0 } => 3,
+        { Working: > 0 } => 2,
+        { ProcessingUnconfirmed: > 0 } => 1,
         _ => 0
     };
 

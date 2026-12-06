@@ -1760,15 +1760,18 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     public string SessionText => session?.Text ?? Loc.T("Branch.0162");
     public string SessionTone => session?.Tone ?? "off";
 
-    /// <summary>One visible row status for waiting, working, blocked or model trouble; idle rows keep the time.</summary>
+    /// <summary>One visible row status for waiting, retrying, working, unconfirmed processing, blocked or model trouble; idle rows keep the time.</summary>
     public bool HasRailAttention => session is { } summary
-        && (summary.Waiting > 0 || summary.Working > 0 || summary.Blocked > 0 || summary.ModelUnavailable > 0);
+        && (summary.Waiting > 0 || summary.Retrying > 0 || summary.Working > 0
+            || summary.ProcessingUnconfirmed > 0 || summary.Blocked > 0 || summary.ModelUnavailable > 0);
 
-    /// <summary>Priority tone follows the same waiting &gt; working &gt; blocked &gt; model order as SessionText.</summary>
+    /// <summary>Priority tone follows the same waiting &gt; retrying &gt; working &gt; processing &gt; blocked &gt; model order as SessionText.</summary>
     public string RailStatusTone => session switch
     {
         { Waiting: > 0 } => "waiting",
+        { Retrying: > 0 } => "retrying",
         { Working: > 0 } => "working",
+        { ProcessingUnconfirmed: > 0 } => "processing",
         { Blocked: > 0 } => "blocked",
         { ModelUnavailable: > 0 } => "model",
         _ => "none"

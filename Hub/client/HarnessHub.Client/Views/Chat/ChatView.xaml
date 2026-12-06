@@ -2064,6 +2064,11 @@
                                         <DataTrigger Binding="{Binding Status}" Value="thinking">
                                             <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
                                         </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="processing">
+                                            <Setter TargetName="Wash" Property="Opacity" Value="0.35" />
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                        </DataTrigger>
                                         <!-- 待确认/重试：文字和图标先说明状态，颜色只做辅助。 -->
                                         <DataTrigger Binding="{Binding Status}" Value="waiting">
                                             <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />

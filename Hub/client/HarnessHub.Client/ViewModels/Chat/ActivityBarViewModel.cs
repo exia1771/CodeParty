@@ -507,7 +507,8 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             : entry.ProgressConfirmed ? Loc.T("Usage.0033")
             : Loc.T("Member.TurnProcessingUnconfirmed");
         row.Set(member, member.Name, state, entry.Retrying,
-            stepBadge, step is null ? null : $"Step {step.Index}", step?.Text, running?.KindIcon, activity, running?.HasCommand == true ? running.Command : running?.Title, elapsed);
+            stepBadge, step is null ? null : $"Step {step.Index}", step?.Text, running?.KindIcon, activity, running?.HasCommand == true ? running.Command : running?.Title, elapsed,
+            entry.ProgressConfirmed ? "thinking" : "processing");
     }
 
     /// <summary>While some chat view shows the bar it reads the work snapshots: record pills need them even when nobody works now.</summary>
@@ -647,7 +648,7 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     public string Name => name;
     public string StateText => state;
     /// <summary>
-    /// The status identifier for automation and tooltips: thinking / retrying / stopped / paused / waiting / idle / unavailable / blocked / last.
+    /// The status identifier for automation and tooltips: thinking / processing / retrying / stopped / paused / waiting / idle / unavailable / blocked / last.
     /// </summary>
     public string Status => HasWorkspaceWarning ? "blocked"
         : retrying ? "retrying"

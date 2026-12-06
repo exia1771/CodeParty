@@ -171,6 +171,12 @@
                 <DataTrigger Binding="{Binding RailStatusTone}" Value="waiting">
                     <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="retrying">
+                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="processing">
+                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding RailStatusTone}" Value="blocked">
                     <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
                 </DataTrigger>

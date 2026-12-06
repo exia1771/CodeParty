@@ -1219,9 +1219,12 @@ internal static partial class WorkPanelChecks
         new() { Id = "7", Text = "合成：汇报", Status = "pending" }
     ];
 
-    private static void Responding(MemberViewModel member, ReceiverRuntime? runtime = null) => member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+    private static void Responding(MemberViewModel member, ReceiverRuntime? runtime = null, DateTimeOffset? nativeProgressAt = null) => member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
     {
         Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+        ActiveTurn = nativeProgressAt is { } confirmedAt
+            ? new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "e5-" + Guid.NewGuid().ToString("N"), StartedAt = DateTimeOffset.UtcNow.AddSeconds(-75), NativeProgressAt = confirmedAt }
+            : null,
         ActivitySince = DateTimeOffset.UtcNow.AddSeconds(-75), ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5), Runtime = runtime
     }, true, DateTimeOffset.UtcNow));
 
@@ -1281,8 +1284,17 @@ internal static partial class WorkPanelChecks
             var workingB = layout.Rows.Single(row => row.Name == b.Name);
             var workingBGrid = rows.Single(row => ReferenceEquals(row.DataContext, workingB));
             var workingBDetail = Descendants<TextBlock>(workingBGrid).Single(text => text.Name == "RowDetail");
-            Assert(workingBDetail.IsVisible && workingBDetail.Text == "思考中",
-                $"a working row without a task did not state its live status (text='{workingBDetail.Text}')");
+            Assert(workingBDetail.IsVisible && workingBDetail.Text == "处理中 · 原生进展未确认"
+                && workingB.Status == "processing" && !workingB.HasElapsed
+                && Equals(Descendants<Border>(workingBGrid).Single(border => border.Name == "Frame").BorderBrush, chat.FindResource("Brush.BorderStrong")),
+                $"pre-E5 unconfirmed row did not show honest processing state (text='{workingBDetail.Text}', status='{workingB.Status}')");
+            Responding(b, nativeProgressAt: DateTimeOffset.UtcNow.AddSeconds(-3));
+            UpdateThinkers([a, b]);
+            Drain();
+            Assert(workingBDetail.IsVisible && workingBDetail.Text == "工作中"
+                && workingB.Status == "thinking" && workingB.HasElapsed
+                && Equals(Descendants<Border>(workingBGrid).Single(border => border.Name == "Frame").BorderBrush, chat.FindResource("Brush.AccentStrong")),
+                $"E5 confirmed row did not switch to working state (text='{workingBDetail.Text}', status='{workingB.Status}')");
             var idleD = layout.Rows.Single(row => row.Name == d.Name);
             var idleDGrid = rows.Single(row => ReferenceEquals(row.DataContext, idleD));
             Assert(Descendants<Border>(idleDGrid).Single(border => border.Name == "Wash").Opacity == 0

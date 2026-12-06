@@ -2077,6 +2077,9 @@
             <DataTrigger Binding="{Binding Status}" Value="thinking">
                 <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Working}" />
             </DataTrigger>
+            <DataTrigger Binding="{Binding Status}" Value="processing">
+                <Setter Property="Fill" Value="{DynamicResource Brush.Connection.Busy}" />
+            </DataTrigger>
             <DataTrigger Binding="{Binding Status}" Value="retrying">
                 <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Waiting}" />
             </DataTrigger>
