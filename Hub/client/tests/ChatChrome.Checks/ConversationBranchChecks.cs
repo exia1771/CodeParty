@@ -84,6 +84,8 @@ internal static partial class ConversationBranchChecks
         CheckMemberPopOutUsesLatestDirectBranch();
         CheckViewRaces(screenshots);
         CheckNewBranchActivityIsolation(screenshots);
+        CheckEndSwitchToNewEmptyBranchRace(screenshots);
+        CheckEmptyBranchHintStates();
         CheckStaleOutcomeExecutionFence();
         CheckBranchNotificationRaces();
         CheckEmptyBranchFolder();
@@ -1336,6 +1338,411 @@ internal static partial class ConversationBranchChecks
     }
 
     /// <summary>
+    /// Isolated UX-00.03 entry for the single A-end + switch-to-new-empty-B deterministic race fixture.
+    /// </summary>
+    internal static void RunEndSwitchToNewEmptyBranchRace(string? screenshots)
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckEndSwitchToNewEmptyBranchRace(screenshots);
+        Console.WriteLine("PASS: UX-00.03 A-end switch-to-new-empty-B race (stale reads + 3s StopDelay tail + empty/late isolation + return)");
+    }
+
+    /// <summary>
+    /// UX-00.03 deterministic race: ending a turn on A concurrently with switching to a brand-new empty
+    /// branch B (both during in-flight snapshot/session reads and inside Thinking's 3s StopDelay tail)
+    /// must render B's clean empty state and all member avatars/dots with zero A end markers, resist
+    /// late A arrivals, and recover A's real idle state upon returning. Uses gated hub reads and a
+    /// deterministic clock (no wall-clock sleep guessing).
+    /// </summary>
+    private static void CheckEndSwitchToNewEmptyBranchRace(string? screenshots)
+    {
+        var clock = new DeterministicClock(DateTimeOffset.UtcNow);
+        using var hub = new BranchHub();
+        var group = new GroupViewModel("合成A结束切B空会话竞态群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [],
+            new ProjectMessageChannel(hub.Gateway, hub.ProjectId), clock) { ProjectId = hub.ProjectId };
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        var branches = group.Branches!;
+        WaitFor(() => branches.IsListLoaded && group.Members.Count == 5 && group.TurnControls is not null
+            && branches.ViewedBranchId == hub.B1 && !group.IsHistoryLoading, "initial branch B1 projection");
+
+        var friend = group.Members.Single(member => member.Name == "小岚");
+        hub.SetBaseActiveTurn("小岚", clock.GetUtcNow().AddSeconds(-15), "act-race-1");
+        Pump(connection.RefreshAsync());
+        WaitFor(() => group.Thinking.IsVisible
+            && group.Activity.AllRows.SingleOrDefault(row => ReferenceEquals(row.Member, friend))?.IsWorking == true
+            && group.TurnControls!.Targets.Count == 1, "active turn act-race-1 in B1");
+
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window
+        {
+            Content = chat, Width = 1980, Height = 720, ShowActivated = false, ShowInTaskbar = false,
+            Title = "Synthetic A-end switch-to-empty-B race"
+        };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        var openCleanups = new List<Action>();
+        try
+        {
+            var messageHistory = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(messageHistory);
+            Drain();
+            var windowDpi = System.Windows.Media.VisualTreeHelper.GetDpi(chat);
+            Console.WriteLine(
+                $"DIAG [Race window metrics]: reqWidth=1980, winActual={window.ActualWidth:F1}x{window.ActualHeight:F1}, " +
+                $"clientWidth={chat.ActualWidth:F1}, historyArea={messageHistory.ActualWidth:F1}, " +
+                $"activityWidth={chat.ActivityWidth:F1}, bandWidth={chat.ActivityLayout?.BandWidth:F1}, " +
+                $"capacity={chat.ActivityLayout?.Capacity}, rows={chat.ActivityLayout?.Rows.Count}, " +
+                $"dpi={windowDpi.DpiScaleX:F2}x/{windowDpi.DpiScaleY:F2} ({windowDpi.PixelsPerInchX:F0}x{windowDpi.PixelsPerInchY:F0} ppi)");
+
+            // Case 1: A ends on the Hub while stale active snapshot/sessions reads are in-flight and
+            // switching immediately to brand-new empty branch B (page also held until stale reads settle).
+            branches.CreateCommand.Execute(null);
+            WaitFor(() => !branches.IsBusy && branches.Branches.Any(item => item.BranchId == hub.Created),
+                "create fresh empty branch B1_empty");
+            var emptyB = hub.Created;
+
+            var (staleSnapEntered, staleSnapTask, releaseStaleSnap) = hub.HoldNextSnapshot();
+            var staleSnapReleased = false;
+            openCleanups.Add(() => { staleSnapReleased = true; releaseStaleSnap(); });
+
+            var (staleSessEntered, staleSessTask, releaseStaleSess) = hub.HoldNextSessionsWithEntered();
+            var staleSessReleased = false;
+            openCleanups.Add(() => { staleSessReleased = true; releaseStaleSess(); });
+
+            var inFlightRefresh = connection.RefreshAsync();
+            var inFlightSessions = branches.RefreshSessionsAsync();
+            Pump(Task.WhenAll(staleSnapEntered, staleSessEntered));
+
+            var heldEmptyBPage = new TaskCompletionSource<PageResult<MessageView>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var emptyBPageEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            openCleanups.Add(() => heldEmptyBPage.TrySetResult(new PageResult<MessageView> { Items = [] }));
+            hub.HoldBranchPage = (emptyB, heldEmptyBPage);
+            hub.BranchPageEntered = emptyBPageEntered;
+
+            var endedAt1 = clock.GetUtcNow();
+            hub.EndBaseActiveTurn("小岚", endedAt1, "act-race-1");
+            hub.EmitReceiverUpdate();
+            branches.RequestSwitchCommand.Execute(Row(branches, emptyB));
+            Drain();
+
+            Assert(branches.ViewedBranchId == emptyB
+                && staleSnapEntered.IsCompleted && staleSessEntered.IsCompleted
+                && !staleSnapReleased && !staleSessReleased
+                && !staleSnapTask.IsCompleted && !staleSessTask.IsCompleted
+                && !inFlightRefresh.IsCompleted && !inFlightSessions.IsCompleted,
+                $"Case 1 gate proof failed before releasing stale reads (viewed={branches.ViewedBranchId == emptyB}, " +
+                $"snapEntered={staleSnapEntered.IsCompleted}, sessEntered={staleSessEntered.IsCompleted}, " +
+                $"snapDone={staleSnapTask.IsCompleted}, sessDone={staleSessTask.IsCompleted}, " +
+                $"refreshDone={inFlightRefresh.IsCompleted}, sessionsDone={inFlightSessions.IsCompleted})");
+
+            staleSnapReleased = true;
+            releaseStaleSnap();
+            staleSessReleased = true;
+            releaseStaleSess();
+            Pump(emptyBPageEntered.Task);
+            Assert(!heldEmptyBPage.Task.IsCompleted, "Case 1 empty B page completed before explicit release");
+            Assert(branches.ViewedBranchId == emptyB && group.IsHistoryLoading
+                && !group.ShowsEmptyBranch && !((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible,
+                "Case 1 loading state showed EmptyBranchHint prematurely");
+            LogEmptyBranchState(chat, group, branches, "Case 1 loading empty B while page held");
+            heldEmptyBPage.TrySetResult(new PageResult<MessageView> { Items = [] });
+            Pump(Task.WhenAll(inFlightRefresh, inFlightSessions));
+            WaitFor(() => branches.ViewedBranchId == emptyB && !branches.IsBusy && !group.IsHistoryLoading,
+                "empty branch B settled after stale reads");
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            Drain();
+            AssertEmptyBranchActivityAndView(chat, group, branches, emptyB, "Case 1 empty B right after concurrent A-end switch");
+            Save(window, screenshots, "activity-end-switch-empty-b.png");
+
+            // Advance past StopDelay deterministically and inject late A end outcome + B1 reply while viewing empty B.
+            clock.Advance(TimeSpan.FromSeconds(4));
+            group.Thinking.RefreshClock();
+            Drain();
+            hub.SetBaseIdleWithOutcome("小岚", endedAt1, "act-race-1");
+            hub.EmitReceiverUpdate();
+            hub.LeakOldBranchOnce = hub.B1;
+            hub.EmitFriendMessage("小岚", hub.B1, "A 迟到结束消息");
+            WaitFor(() => Row(branches, hub.B1).UnreadCount == 1, "late A reply counted on B1 unread while on B");
+            Pump(connection.ResyncAsync());
+            Pump(branches.RefreshSessionsAsync());
+            Drain();
+            AssertEmptyBranchActivityAndView(chat, group, branches, emptyB, "Case 1 empty B after >3s clock and late A outcome/reply");
+
+            // Case 2: Return to A (B1), start act-race-2, enter Thinking's 3s tail without advancing the clock,
+            // switch immediately to a second empty branch B2 while its own GetSnapshotAsync (with A's end receipt) is held,
+            // verify empty B2 both before and after advancing >3s StopDelay + snapshot resolution, then return to A.
+            branches.RequestSwitchCommand.Execute(Row(branches, hub.B1));
+            WaitFor(() => branches.ViewedBranchId == hub.B1 && !branches.IsBusy && !group.IsHistoryLoading,
+                "return to branch B1 after Case 1");
+            Pump(connection.RefreshAsync());
+            Pump(branches.RefreshSessionsAsync());
+            Drain();
+            LogEmptyBranchState(chat, group, branches, "Case 1 return to non-empty active B1");
+            Assert(branches.BranchRevision == 1, $"expected BranchRevision=1 without server switch bump, got {branches.BranchRevision}");
+            Assert(!group.ShowsEmptyBranch && !((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible,
+                "returning to A (B1) kept EmptyBranchHint visible");
+            Assert(Bodies(group).Contains("A 迟到结束消息") && Row(branches, hub.B1).UnreadCount == 0,
+                "returning to A (B1) dropped late A message or kept unread count");
+            Assert(!group.Thinking.IsVisible && group.TurnControls!.Targets.Count == 0 && !group.TurnControls.IsCompactVisible,
+                "returning to idle A kept active thinking or turn controls");
+            var returnedFriend = group.Activity.AllRows.Single(row => ReferenceEquals(row.Member, friend));
+            Assert(returnedFriend is { IsIdle: true, IsWorking: false, IsStopped: false, HasActivity: false, AvatarConnection: ConnectionState.Ready },
+                $"returning to idle A manufactured an end/working pill (idle={returnedFriend.IsIdle}, working={returnedFriend.IsWorking}, stopped={returnedFriend.IsStopped}, activity='{returnedFriend.ActivityText}')");
+
+            hub.SetBaseActiveTurn("小岚", clock.GetUtcNow().AddSeconds(-5), "act-race-2");
+            Pump(connection.RefreshAsync());
+            WaitFor(() => group.Thinking.IsVisible
+                && group.Activity.AllRows.SingleOrDefault(row => ReferenceEquals(row.Member, friend))?.IsWorking == true
+                && group.TurnControls!.Targets.Count == 1, "act-race-2 working in B1");
+
+            branches.CreateCommand.Execute(null);
+            WaitFor(() => !branches.IsBusy && branches.Branches.Any(item => item.BranchId == hub.Created && item.BranchId != emptyB),
+                "create second empty branch B2");
+            var emptyB2 = hub.Created;
+
+            var endedAt2 = clock.GetUtcNow();
+            hub.EndBaseActiveTurn("小岚", endedAt2, "act-race-2");
+            Pump(connection.RefreshAsync());
+            Assert(!friend.Receiver.IsResponding && group.Thinking.IsVisible
+                && group.Activity.AllRows.Single(row => ReferenceEquals(row.Member, friend)).IsWorking,
+                "fixture did not enter deterministic 3s Thinking StopDelay tail on A");
+
+            var (tailSnapEntered, tailSnapTask, releaseTailSnap) = hub.HoldNextSnapshot();
+            var tailSnapReleased = false;
+            openCleanups.Add(() => { tailSnapReleased = true; releaseTailSnap(); });
+
+            branches.RequestSwitchCommand.Execute(Row(branches, emptyB2));
+            Pump(tailSnapEntered);
+            WaitFor(() => branches.ViewedBranchId == emptyB2 && !group.IsHistoryLoading,
+                "empty B2 timeline ready while end snapshot held");
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            Drain();
+            Assert(tailSnapEntered.IsCompleted && !tailSnapReleased && !tailSnapTask.IsCompleted,
+                $"Case 2 gate proof failed at mid-check: entered={tailSnapEntered.IsCompleted}, released={tailSnapReleased}, done={tailSnapTask.IsCompleted}");
+            AssertEmptyBranchActivityAndView(chat, group, branches, emptyB2, "Case 2 empty B2 mid-3s-tail before snapshot resolves");
+            Save(window, screenshots, "activity-end-tail-switch-empty-b2.png");
+
+            clock.Advance(TimeSpan.FromSeconds(4));
+            group.Thinking.RefreshClock();
+            Drain();
+            Assert(tailSnapEntered.IsCompleted && !tailSnapReleased && !tailSnapTask.IsCompleted,
+                "Case 2 tail snapshot completed unexpectedly before explicit release");
+            tailSnapReleased = true;
+            releaseTailSnap();
+            Pump(connection.RefreshAsync());
+            WaitFor(() => branches.ViewedBranchId == emptyB2 && !branches.IsBusy && !group.IsHistoryLoading,
+                "empty B2 settled after snapshot resolves");
+            Drain();
+            AssertEmptyBranchActivityAndView(chat, group, branches, emptyB2, "Case 2 empty B2 after >3s clock and A-end snapshot resolves");
+
+            branches.RequestSwitchCommand.Execute(Row(branches, hub.B1));
+            WaitFor(() => branches.ViewedBranchId == hub.B1 && !branches.IsBusy && !group.IsHistoryLoading,
+                "return to branch B1 after Case 2");
+            Pump(connection.RefreshAsync());
+            Drain();
+            var finalRow = group.Activity.AllRows.Single(row => ReferenceEquals(row.Member, friend));
+            Assert(finalRow is { IsIdle: true, IsWorking: false, IsStopped: false, HasActivity: false, AvatarConnection: ConnectionState.Ready },
+                "final return to A did not recover clean idle state");
+            hub.SetOnline("小岚", false);
+            Pump(connection.RefreshAsync());
+            WaitFor(() => !group.Activity.AllRows.Single(row => ReferenceEquals(row.Member, friend)).IsWorking, "expired check");
+            var expiredRow = group.Activity.AllRows.Single(row => ReferenceEquals(row.Member, friend));
+            Assert(!expiredRow.IsStopped && expiredRow.AvatarConnection == ConnectionState.Lost,
+                $"expired receiver became stopped or kept Ready dot (stopped={expiredRow.IsStopped}, dot={expiredRow.AvatarConnection})");
+        }
+        finally
+        {
+            hub.HoldBranchPage = null;
+            hub.BranchPageEntered = null;
+            foreach (var cleanup in openCleanups)
+            {
+                cleanup();
+            }
+            window.Close();
+            Drain();
+        }
+    }
+
+    private static void CheckEmptyBranchHintStates()
+    {
+        using var hub = new BranchHub();
+        var b1Index = hub.Branches.FindIndex(item => item.BranchId == hub.B1);
+        hub.Branches[b1Index] = hub.Branches[b1Index] with { MessageCount = 0 };
+        hub.Messages[hub.B1].Clear();
+
+        var group = new GroupViewModel("合成空分支状态群", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [],
+            new ProjectMessageChannel(hub.Gateway, hub.ProjectId)) { ProjectId = hub.ProjectId };
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        var branches = group.Branches!;
+        WaitFor(() => branches.IsListLoaded && branches.ViewedBranchId == hub.B1 && !group.IsHistoryLoading,
+            "initial empty primary branch projection");
+
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window
+        {
+            Content = chat, Width = 960, Height = 680, ShowActivated = false, ShowInTaskbar = false,
+            Title = "Synthetic EmptyBranchHint state regression"
+        };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        TaskCompletionSource<PageResult<MessageView>>? pendingEmptyPage = null;
+        try
+        {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            Drain();
+            LogEmptyBranchState(chat, group, branches, "Regression: initial empty primary B1");
+            Assert(branches.BranchRevision == 1 && branches.ViewedBranch is { Ordinal: 1, IsActive: true }
+                && !group.Items.OfType<MessageItemViewModel>().Any(),
+                "initial default primary fixture state mismatch");
+            Assert(!group.ShowsEmptyBranch && !((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible,
+                "initial default empty primary branch should keep EmptyBranchHint collapsed");
+
+            branches.CreateCommand.Execute(null);
+            WaitFor(() => !branches.IsBusy && branches.Branches.Any(item => item.BranchId == hub.Created),
+                "create revision-1 non-primary empty branch");
+            var nonPrimaryEmpty = hub.Created;
+            Assert(branches.BranchRevision == 1 && branches.ViewedBranchId == hub.B1
+                && !group.ShowsEmptyBranch && !((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible,
+                "CreateOnly changed revision or prematurely showed EmptyBranchHint on primary B1");
+
+            var heldPage = new TaskCompletionSource<PageResult<MessageView>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pageEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            pendingEmptyPage = heldPage;
+            hub.HoldBranchPage = (nonPrimaryEmpty, heldPage);
+            hub.BranchPageEntered = pageEntered;
+
+            branches.RequestSwitchCommand.Execute(Row(branches, nonPrimaryEmpty));
+            Pump(pageEntered.Task);
+            WaitFor(() => branches.ViewedBranchId == nonPrimaryEmpty && group.IsHistoryLoading,
+                "loading state on revision-1 non-primary empty branch");
+            Drain();
+            LogEmptyBranchState(chat, group, branches, "Regression: loading non-primary empty branch");
+            Assert(group.IsHistoryLoading && !group.ShowsEmptyBranch && !((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible,
+                "EmptyBranchHint became visible while branch history was still loading");
+
+            pendingEmptyPage = null;
+            heldPage.TrySetResult(new PageResult<MessageView> { Items = [] });
+            WaitFor(() => branches.ViewedBranchId == nonPrimaryEmpty && !group.IsHistoryLoading,
+                "loaded revision-1 non-primary empty branch");
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            Drain();
+            LogEmptyBranchState(chat, group, branches, "Regression: loaded rev-1 non-primary empty branch");
+            Assert(branches.BranchRevision == 1 && branches.IsListLoaded
+                && branches.ViewedBranch is { IsActive: false, Ordinal: > 1 }
+                && !group.Items.OfType<MessageItemViewModel>().Any(),
+                "loaded non-primary empty branch metadata mismatch");
+            Assert(group.ShowsEmptyBranch && ((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible,
+                "loaded revision-1 CreateOnly non-primary empty branch did not present EmptyBranchHint");
+
+            branches.RequestSwitchCommand.Execute(Row(branches, hub.B1));
+            WaitFor(() => branches.ViewedBranchId == hub.B1 && !group.IsHistoryLoading,
+                "return to initial empty primary branch");
+            Drain();
+            LogEmptyBranchState(chat, group, branches, "Regression: back to initial empty primary B1");
+            Assert(branches.ViewedBranch is { Ordinal: 1, IsActive: true }
+                && !group.ShowsEmptyBranch && !((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible,
+                "returning to initial empty primary B1 showed EmptyBranchHint");
+
+            branches.RequestSwitchCommand.Execute(Row(branches, hub.B2));
+            WaitFor(() => branches.ViewedBranchId == hub.B2 && !group.IsHistoryLoading
+                && group.Items.OfType<MessageItemViewModel>().Any(),
+                "non-empty branch B2 loaded");
+            Drain();
+            LogEmptyBranchState(chat, group, branches, "Regression: non-empty branch B2");
+            Assert(!group.ShowsEmptyBranch && !((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible,
+                "non-empty branch presented EmptyBranchHint");
+
+            Console.WriteLine("PASS: EmptyBranchHint state regression (initial primary hidden, loading hidden, rev-1 non-primary empty visible, non-empty hidden)");
+        }
+        finally
+        {
+            hub.HoldBranchPage = null;
+            hub.BranchPageEntered = null;
+            pendingEmptyPage?.TrySetResult(new PageResult<MessageView> { Items = [] });
+            window.Close();
+            Drain();
+        }
+    }
+
+    private static void LogEmptyBranchState(ChatView chat, GroupViewModel group, ConversationBranchesViewModel branches, string phase)
+    {
+        var viewed = branches.ViewedBranch;
+        var itemTypes = group.Items.Count == 0
+            ? "none"
+            : string.Join(",", group.Items.Select(item => item.GetType().Name));
+        var hintVisible = ((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible;
+        var layout = chat.ActivityLayout;
+        var history = chat.FindName("MessageHistory") as FrameworkElement;
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(chat);
+        Console.WriteLine(
+            $"DIAG [{phase}]: rev={branches.BranchRevision}, viewed={branches.ViewedBranchId} " +
+            $"(loaded={branches.IsListLoaded}, ordinal={viewed?.Ordinal}, isActive={viewed?.IsActive}), " +
+            $"items={group.Items.Count} [{itemTypes}], ShowsEmptyBranch={group.ShowsEmptyBranch}, EmptyBranchHintVisible={hintVisible}, " +
+            $"clientWidth={chat.ActualWidth:F1}, historyArea={history?.ActualWidth:F1}, activityWidth={chat.ActivityWidth:F1}, " +
+            $"bandWidth={layout?.BandWidth:F1}, slots={layout?.Rows.Count}/{layout?.Capacity}, overflow={layout?.OverflowText ?? "none"}, " +
+            $"dpi={dpi.DpiScaleX:F2} ({dpi.PixelsPerInchX:F0} ppi)");
+    }
+
+    private static void AssertEmptyBranchActivityAndView(ChatView chat, GroupViewModel group, ConversationBranchesViewModel branches, Guid expectedBranchId, string phase)
+    {
+        LogEmptyBranchState(chat, group, branches, phase);
+        Assert(branches.IsSupported && !branches.HasNoBranches && branches.IsListLoaded
+            && branches.ViewedBranch is { } viewed && viewed.BranchId == expectedBranchId && !viewed.IsActive,
+            $"{phase}: viewed branch identity mismatch (supported={branches.IsSupported}, noBranches={branches.HasNoBranches}, loaded={branches.IsListLoaded}, viewed={branches.ViewedBranch?.BranchId}, active={branches.ViewedBranch?.IsActive})");
+        Assert(branches.ViewedBranchId == expectedBranchId && !branches.IsBusy && !group.IsHistoryLoading,
+            $"{phase}: unexpected branch/loading state (viewed={branches.ViewedBranchId}, busy={branches.IsBusy}, loading={group.IsHistoryLoading})");
+        Assert(group.ShowsEmptyBranch && ((FrameworkElement)chat.FindName("EmptyBranchHint")).IsVisible
+            && !group.Items.OfType<MessageItemViewModel>().Any(),
+            $"{phase}: empty branch did not present EmptyBranchHint with zero messages");
+        Assert(!group.Thinking.IsVisible && string.IsNullOrEmpty(group.Thinking.Text)
+            && group.TurnControls!.Targets.Count == 0 && !group.TurnControls.IsCompactVisible,
+            $"{phase}: active thinking or stop control leaked into empty branch (thinking='{group.Thinking.Text}', targets={group.TurnControls!.Targets.Count})");
+        Assert(group.Activity.AllRows.Count == 5, $"{phase}: expected 5 member rows, got {group.Activity.AllRows.Count}");
+        foreach (var row in group.Activity.AllRows)
+        {
+            Assert(row.HasMember && row.IsIdle && !row.IsStopped && !row.IsWorking && !row.IsRecord
+                && !row.HasActivity && !row.HasStep && !row.HasTurn && row.ElapsedText.Length == 0,
+                $"{phase}: member '{row.Name}' leaked execution/end marker on empty branch (idle={row.IsIdle}, stopped={row.IsStopped}, working={row.IsWorking}, activity='{row.ActivityText}', step='{row.StepBadge}')");
+            var expectedDot = row.Name == "青禾" ? ConnectionState.Lost : ConnectionState.Ready;
+            Assert(row.AvatarConnection == expectedDot,
+                $"{phase}: member '{row.Name}' dot expected {expectedDot}, got {row.AvatarConnection}");
+            if (row.Name != "青禾")
+                Assert(row.InlineText is null, $"{phase}: online idle member '{row.Name}' had unexpected inline text '{row.InlineText}'");
+        }
+        var bar = (FrameworkElement)chat.FindName("ActivityBar");
+        var layout = chat.ActivityLayout!;
+        var overflow = (Button)chat.FindName("ActivityOverflow");
+        Assert(bar.IsVisible && layout.Rows.Count == ActivityBarViewModel.MaxRows && layout.HasOverflow
+            && layout.OverflowText == "+2" && overflow.IsVisible && Equals(overflow.Content, "+2"),
+            $"{phase}: activity bar overflow expected '+2' over 3 slots (rows={layout.Rows.Count}, text='{layout.OverflowText}', visible={overflow.IsVisible}, content='{overflow.Content}')");
+        var realized = Descendants<Grid>(bar).Where(grid => grid.Name == "ActivityRow").ToArray();
+        Assert(realized.Length == layout.Rows.Count,
+            $"{phase}: expected {layout.Rows.Count} realized ActivityRow visuals, got {realized.Length}");
+        foreach (var grid in realized)
+        {
+            var row = (ActivityRowViewModel)grid.DataContext;
+            var avatar = Descendants<HarnessHub.Client.Controls.Avatar>(grid).Single(item => item.Name == "ActivityAvatar");
+            var wash = Descendants<Border>(grid).Single(border => border.Name == "Wash");
+            var metrics = Descendants<Grid>(grid).Single(panel => panel.Name == "RowMetrics");
+            var turn = Descendants<Button>(grid).Single(button => button.Name == "ActivityTurn");
+            var detail = Descendants<TextBlock>(grid).Single(text => text.Name == "RowDetail").Text ?? string.Empty;
+            Assert(avatar.Connection == row.AvatarConnection && wash.Opacity == 0
+                && metrics.Visibility == Visibility.Collapsed && turn.Visibility != Visibility.Visible
+                && !detail.Contains("结束", StringComparison.Ordinal) && !detail.Contains("已停止", StringComparison.Ordinal),
+                $"{phase}: realized ActivityRow '{row.Name}' showed non-idle visuals (dot={avatar.Connection}, wash={wash.Opacity}, metrics={metrics.Visibility}, detail='{detail}')");
+        }
+    }
+
+    private sealed class DeterministicClock(DateTimeOffset initial) : TimeProvider
+    {
+        private DateTimeOffset current = initial;
+        public void Advance(TimeSpan delta) => current += delta;
+        public override DateTimeOffset GetUtcNow() => current;
+    }
+
+    /// <summary>
     /// A thinking entry can outlive ActiveTurn for three seconds. An earlier turn's last_outcome must
     /// not be re-attributed to the execution that just started, and a real new receipt must still show.
     /// </summary>
@@ -2146,9 +2553,12 @@ internal static partial class ConversationBranchChecks
         public bool RejectNextSend;
         private readonly Dictionary<(Guid Membership, Guid Branch), BranchSessionView> rows = [];
         private TaskCompletionSource<BranchSessionListView>? heldSessions;
+        private (TaskCompletionSource<ProjectSnapshotView> Result, TaskCompletionSource Entered)? heldSnapshot;
+        private (TaskCompletionSource<BranchSessionListView> Result, TaskCompletionSource Entered)? heldSessionsWithSignal;
         private TaskCompletionSource<ConversationBranchesView>? heldBranchList;
         public readonly List<RequestReceiverTurnStopCommand> TurnStops = [];
         public (Guid Branch, TaskCompletionSource<PageResult<MessageView>> Page)? HoldBranchPage;
+        public TaskCompletionSource? BranchPageEntered;
         public List<Guid> BranchPageCalls = [];
         public long Revision = 1;
         public readonly Dictionary<Guid, List<MessageView>> Messages = [];
@@ -2196,7 +2606,7 @@ internal static partial class ConversationBranchChecks
             var queries = SearchChecksProxy.Make<IQueryService>((method, args) => method.Name switch
             {
                 nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
-                nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(Snapshot()),
+                nameof(IQueryService.GetSnapshotAsync) => ReadSnapshot(),
                 nameof(IQueryService.GetMessagesAsync) => Task.FromResult(Page()),
                 nameof(IQueryService.GetMessageAsync) => Task.FromResult(Messages.Values.SelectMany(items => items).Single(message => message.MessageId == (Guid)args![1]!)),
                 nameof(IQueryService.GetBranchMessagesAsync) => ReadBranchPage((Guid)args![1]!),
@@ -2360,6 +2770,9 @@ internal static partial class ConversationBranchChecks
             if (HoldBranchPage is { } hold && hold.Branch == branch)
             {
                 HoldBranchPage = null;
+                var entered = BranchPageEntered;
+                BranchPageEntered = null;
+                entered?.TrySetResult();
                 return hold.Page.Task;
             }
             return Task.FromResult(Page(branch));
@@ -2401,7 +2814,7 @@ internal static partial class ConversationBranchChecks
         private MemberView Member(string name, bool online) => new()
         {
             AgentId = Guid.NewGuid(), MembershipId = Guid.NewGuid(), ParticipationConnectorId = Guid.NewGuid(), Name = name, Role = "developer", Responsibilities = "",
-            Permissions = PermissionNames.All.ToArray(), Archived = false, Version = 1, ActiveRunCount = 0,
+            Permissions = PermissionNames.All.ToArray(), Archived = false, Version = 1, ActiveRunCount = 0, ActiveConnectorCount = 1,
             Receiver = Receiver(online, ReceiverActivities.Idle, workspaceSessions: true, branches: true),
             Workspace = new ReceiverWorkspaceView { Generation = 0, State = "ready", HistoryAfterEventSeq = 0, BranchId = B1 }
         };
@@ -2814,6 +3227,12 @@ internal static partial class ConversationBranchChecks
                 FailNextPermissionSessionRead = false;
                 throw new InvalidOperationException("Synthetic permission refresh failure");
             }
+            if (heldSessionsWithSignal is { } heldSignal)
+            {
+                heldSessionsWithSignal = null;
+                heldSignal.Entered.TrySetResult();
+                return heldSignal.Result.Task;
+            }
             var held = heldSessions;
             heldSessions = null;
             return held?.Task ?? Task.FromResult(Sessions());
@@ -2825,6 +3244,35 @@ internal static partial class ConversationBranchChecks
             var held = new TaskCompletionSource<BranchSessionListView>(TaskCreationOptions.RunContinuationsAsynchronously);
             heldSessions = held;
             return () => held.SetResult(current);
+        }
+
+        public (Task Entered, Task ResultTask, Action Release) HoldNextSessionsWithEntered()
+        {
+            var current = Sessions();
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var result = new TaskCompletionSource<BranchSessionListView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            heldSessionsWithSignal = (result, entered);
+            return (entered.Task, result.Task, () => result.TrySetResult(current));
+        }
+
+        private Task<ProjectSnapshotView> ReadSnapshot()
+        {
+            if (heldSnapshot is { } held)
+            {
+                heldSnapshot = null;
+                held.Entered.TrySetResult();
+                return held.Result.Task;
+            }
+            return Task.FromResult(Snapshot());
+        }
+
+        public (Task Entered, Task ResultTask, Action Release) HoldNextSnapshot()
+        {
+            var current = Snapshot();
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var result = new TaskCompletionSource<ProjectSnapshotView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            heldSnapshot = (result, entered);
+            return (entered.Task, result.Task, () => result.TrySetResult(current));
         }
 
         private Task<ConversationBranchesView> ReadBranchList()

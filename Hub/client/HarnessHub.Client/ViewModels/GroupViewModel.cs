@@ -1900,6 +1900,16 @@ public sealed partial class GroupViewModel : ObservableObject
         {
             if (args.PropertyName == nameof(ConversationBranchesViewModel.IsSupported)) ResetRailBranchTipFromLive(branches);
             RaiseRailBranchTip();
+        }
+        if (args.PropertyName is nameof(ConversationBranchesViewModel.ActiveTitle)
+            or nameof(ConversationBranchesViewModel.IsSupported)
+            or nameof(ConversationBranchesViewModel.IsListLoaded)
+            or nameof(ConversationBranchesViewModel.BranchRevision)
+            or nameof(ConversationBranchesViewModel.ViewedBranch)
+            or nameof(ConversationBranchesViewModel.ViewedBranchId)
+            or nameof(ConversationBranchesViewModel.IsViewingPrimary)
+            or null or "")
+        {
             OnPropertyChanged(nameof(ShowsEmptyBranch));
             OnPropertyChanged(nameof(EmptyBranchText));
         }
@@ -1953,7 +1963,9 @@ public sealed partial class GroupViewModel : ObservableObject
     public bool HasBranchReferences => BranchReferences.Count > 0;
 
     /// <summary>A branch without messages yet (e.g. just created): the timeline says so instead of looking broken.</summary>
-    public bool ShowsEmptyBranch => Branches is { IsSupported: true, HasNoBranches: false, BranchRevision: > 1 } && !IsHistoryLoading
+    public bool ShowsEmptyBranch => Branches is { IsSupported: true, HasNoBranches: false, IsListLoaded: true, ViewedBranch: { } viewed }
+        && (Branches.BranchRevision > 1 || !viewed.IsActive)
+        && !IsHistoryLoading
         && !Items.Any(item => item is not HistoryEdgeViewModel and not DayDividerViewModel);
 
     public string EmptyBranchText => Loc.F("Shell.0055", Branches?.ActiveTitle ?? Loc.T("Shell.0054"));
