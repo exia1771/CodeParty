@@ -509,6 +509,38 @@ test('busy steer wakes immediately via inbox_wake nudge well under 250ms while n
   assert.equal(f.runtime.prompts.length, 2);
 });
 
+test('a steer the native runtime rejects or cannot confirm stays queued and runs once as a normal turn', async t => {
+  for (const outcome of ['rejected', 'unconfirmed']) {
+    const f = await setupHarness(t, { flavor: 'codex', hasModelVersion: true });
+    const held = Promise.withResolvers();
+    let promptStarted = false;
+    f.runtime.promptStartedResolve = () => { promptStarted = true; };
+    f.runtime.heldPrompt = held;
+    let steerAttempts = 0;
+    f.runtime.steer = async () => {
+      steerAttempts++;
+      if (outcome === 'unconfirmed') throw Object.assign(new Error('synthetic steer transport loss'), { code: 'NETWORK' });
+      return false;
+    };
+
+    const first = f.sendMessage({ body: 'Active turn before lost steer' });
+    await until(() => promptStarted);
+
+    const steer = f.sendMessage({ body: `Steer ${outcome}`, steering: true });
+    await until(() => steerAttempts === 1);
+    await until(() => f.store.event(steer.eventId)?.state === 'queued');
+    assert.equal(f.store.event(steer.eventId)?.reason ?? null,
+      outcome === 'unconfirmed' ? 'steering_unconfirmed' : null);
+    assert.equal(f.connector.routes.get(ID.project).steeredInput, null, 'a lost steer never publishes a receipt');
+
+    held.resolve();
+    await until(() => f.store.event(first.eventId)?.state === 'completed'
+      && f.store.event(steer.eventId)?.state === 'completed' && !f.connector.routes.get(ID.project).executing);
+    assert.equal(f.runtime.prompts.length, 2, 'the lost steer runs exactly once as its own turn');
+    assert.equal(f.runtime.prompts[1].text.includes(`Steer ${outcome}`), true);
+  }
+});
+
 test('DSH keeps per-turn setPermissionMode and queued in_flight reporting while cutting duplicate inbox pull', async t => {
   const f = await setupHarness(t, { flavor: 'dsh', hasModelVersion: true });
   const warmup = f.sendMessage({ body: 'DSH warmup' });
