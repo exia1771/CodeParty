@@ -83,6 +83,8 @@ public sealed class RequestDiagnostics(IRequestDiagnosticSink sink)
 
     public long LockedTotal => Interlocked.Read(ref lockedTotal);
 
+    public string? CurrentRequestId => current.Value?.RequestId;
+
     public RequestScope Begin(string requestId, string method, string route)
     {
         var parent = current.Value;
@@ -98,6 +100,19 @@ public sealed class RequestDiagnostics(IRequestDiagnosticSink sink)
     public void SetOperation(string service, string operation)
     {
         if (current.Value is { } state)
+        {
+            state.Service = service;
+            state.Operation = operation;
+        }
+    }
+
+    /// <summary>
+    /// Records a fallback canonical service and operation only when an endpoint has not
+    /// already recorded one for the current request.
+    /// </summary>
+    public void SetOperationIfUnset(string service, string operation)
+    {
+        if (current.Value is { Service: null, Operation: null } state)
         {
             state.Service = service;
             state.Operation = operation;

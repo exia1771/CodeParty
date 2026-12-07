@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using HarnessHub.Application.Abstractions;
+using HarnessHub.Application.Diagnostics;
 using HarnessHub.Application.Errors;
 using HarnessHub.Application.Security;
 using HarnessHub.Application.Events;
@@ -29,6 +30,7 @@ public sealed class CommandExecutor
     private readonly IEventNotifier notifier;
     private readonly ReceiverInboxNotifier inboxNotifier;
     private readonly IClock clock;
+    private readonly RequestDiagnostics? diagnostics;
     private static readonly IReadOnlyDictionary<string, string> OperationPermissions =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -135,7 +137,8 @@ public sealed class CommandExecutor
         IConnectorAuthenticator authenticator,
         IEventNotifier notifier,
         ReceiverInboxNotifier inboxNotifier,
-        IClock clock)
+        IClock clock,
+        RequestDiagnostics? diagnostics = null)
     {
         this.sessions = sessions;
         this.accessor = accessor;
@@ -143,6 +146,7 @@ public sealed class CommandExecutor
         this.notifier = notifier;
         this.inboxNotifier = inboxNotifier;
         this.clock = clock;
+        this.diagnostics = diagnostics;
     }
 
     public Task<CommandResult<T>> ExecuteAsync<T>(
@@ -222,6 +226,7 @@ public sealed class CommandExecutor
         Func<CommandContext, Task>? authorize,
         object? requestIdentity = null)
     {
+        diagnostics?.SetOperationIfUnset("commands", operation);
         CommandValidation.IdempotencyKey(options.IdempotencyKey);
 
         var principal = accessor.Current;
@@ -270,7 +275,8 @@ public sealed class CommandExecutor
 
         var requestHash = CanonicalJson.HashRequest(projectId, ContractInfo.Version, operation, requestIdentity ?? payload);
         var commandId = Guid.NewGuid();
-        var effectiveRequestId = requestId ?? "req-" + Guid.NewGuid().ToString("N");
+        var effectiveRequestId = (!string.IsNullOrWhiteSpace(requestId) ? requestId : diagnostics?.CurrentRequestId)
+            ?? "req-" + Guid.NewGuid().ToString("N");
 
         if (projectId is { } directoryProjectId)
             await TaskConversations.CheckDirectoryAsync(sessions, directoryProjectId, clock.UtcNow, cancellationToken);
