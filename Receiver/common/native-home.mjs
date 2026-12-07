@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { access, readFile, realpath, stat, writeFile, rename, unlink } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,6 +77,60 @@ export async function detectNativeHomeSources(raw, section, env = process.env) {
   const files = await Promise.all(profiles[section].files.map(name => stat(path.join(home, name)).catch(() => null)));
   if (!files.some(info => info?.isFile())) return { sources: [] };
   return { sources: [{ home, profile: null, label: home, providers: [], credentials: 'unknown' }] };
+}
+
+// Manual candidates are management-page preferences, not native_follow settings.
+// Keep them beside config.json so older adapter config schemas remain valid.
+const manualSourcesFile = configDir => path.join(configDir, 'native-follow-sources.json');
+
+async function manualSource(raw, section, input) {
+  if (!Object.hasOwn(profiles, section) || !isPath(input) || input.length > 4096) return null;
+  if (process.platform === 'win32' && !/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(input)) return null;
+  const info = await stat(input).catch(() => null);
+  const files = profiles[section].files;
+  if (!info || (!info.isDirectory() && !(info.isFile() && files.includes(path.basename(input))))) return null;
+  if (info.isFile() && !await access(input, constants.R_OK).then(() => true, () => false)) return null;
+  const home = await localHome(info.isDirectory() ? input : path.dirname(input), raw[section]?.home);
+  if (!home) return null;
+  const actual = await realpath(home);
+  // Same file-presence detection as the automatic scan, plus readability. Never parse or return credentials.
+  const usable = await Promise.all(files.map(async name => {
+    const file = path.join(actual, name);
+    return (await stat(file).catch(() => null))?.isFile() && await access(file, constants.R_OK).then(() => true, () => false);
+  }));
+  return usable.some(Boolean) ? { home: actual, profile: null, label: actual, providers: [], credentials: 'unknown' } : null;
+}
+
+export async function readManualNativeSources(configDir, section) {
+  if (!Object.hasOwn(profiles, section)) return [];
+  const saved = await readFile(manualSourcesFile(configDir), 'utf8').then(JSON.parse, error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  if (!Array.isArray(saved) || !saved.length) return [];
+  const raw = JSON.parse(await readFile(path.join(configDir, 'config.json'), 'utf8'));
+  const sources = await Promise.all(saved.slice(0, 32).map(home => manualSource(raw, section, home)));
+  return [...new Map(sources.filter(Boolean).map(source => [source.home, source])).values()];
+}
+
+/** Validate on the Receiver host, persist only the canonical directory (not the active follow choice). */
+export async function addManualNativeSource(configDir, section, input) {
+  const raw = JSON.parse(await readFile(path.join(configDir, 'config.json'), 'utf8'));
+  const source = await manualSource(raw, section, input);
+  if (!source) throw Object.assign(new Error(msg(
+    '配置路径无效：请输入接收端主机上存在且可读的 Harness 配置文件或目录，不能使用接收端自己的配置目录。',
+    'Invalid config path: enter an existing readable Harness config file or directory on the receiver host, separate from the receiver home.',
+  )), { status: 400 });
+  const existing = await readManualNativeSources(configDir, section);
+  const homes = [...new Set([...existing.map(item => item.home), source.home])];
+  if (homes.length > 32) throw Object.assign(new Error(msg('最多可添加 32 个配置目录。', 'At most 32 config directories can be added.')), { status: 400 });
+  const file = manualSourcesFile(configDir);
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, JSON.stringify(homes, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    await rename(temp, file);
+  } finally { await unlink(temp).catch(() => {}); }
+  return source;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

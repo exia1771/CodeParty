@@ -38,23 +38,33 @@ codeparty-receiver up
 
 Windows PowerShell 使用 `npm.cmd` 与 `codeparty-receiver.cmd`。
 
-在 `Receiver/` 目录生成安装包并安装（已有 `.tgz` 可跳过打包，直接使用实际文件路径）：
+### 从源码构建并安装（包括尚未发布的功能）
+
+想使用本地仓库最新代码时，需要重新构建并安装本地 tarball。`npm install -g @codeparty/receiver@latest` 只会取得 npm 已发布版本，`git pull` 或重启总控也不会替换已经安装的 npm 包。
+
+先在仓库的 `Receiver/` 目录构建（已有新 `.tgz` 可跳过打包），停止原总控后，使用**同一台主机、同一用户、同一 npm prefix** 安装：
 
 - Windows PowerShell：
 
   ```powershell
-  node packaging/pack.mjs --build-ui
-  npm.cmd install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
+  node packaging/pack.mjs --build-ui --require-entry
+  $version = node -p "require('./package.json').version"
+  npm.cmd install -g "./packaging/out/codeparty-receiver-$version.tgz"
+  npm.cmd ls -g @codeparty/receiver --depth=0
   codeparty-receiver.cmd up
   ```
 
 - Linux / WSL2：
 
   ```bash
-  node packaging/pack.mjs --build-ui
-  npm install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
+  node packaging/pack.mjs --build-ui --require-entry
+  version=$(node -p "require('./package.json').version")
+  npm install -g "./packaging/out/codeparty-receiver-$version.tgz"
+  npm ls -g @codeparty/receiver --depth=0
   codeparty-receiver up
   ```
+
+如果原安装使用自定义 prefix（例如 Linux / WSL2 中的 `~/.local`），安装和查询都应加上 `--prefix "$HOME/.local"`，并核对 `command -v codeparty-receiver` 指向的实际入口；Windows 用 `Get-Command codeparty-receiver.cmd` 核对。不要把 Windows 安装与 WSL2 安装混用。未提交源码可以生成供本机使用的开发包（manifest 可能标记 `publishable: false`），不代表可以发布到 npm。即使 `package.json` 版本号未变化，安装刚构建的 tarball 也会替换程序代码。
 
 其他统一命令如下（Windows PowerShell 可使用 `codeparty-receiver.cmd`）：
 
@@ -139,13 +149,7 @@ Windows PowerShell 使用 `codeparty-receiver.cmd up` 和相同参数。Windows 
 
 在原总控终端按 `Ctrl+C` 停止，使用同一 npm prefix 执行 `npm install -g @codeparty/receiver@<版本>`（或安装对应版本 tarball），再运行 `codeparty-receiver up`。升级与回退仅替换程序包，不覆盖用户配置、凭据和状态。
 
-若从源码重新打包，在 `Receiver/` 中执行：
-
-```bash
-node packaging/pack.mjs --build-ui
-npm install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
-codeparty-receiver up
-```
+若要升级到尚未发布的本地源码，按[从源码构建并安装](#从源码构建并安装包括尚未发布的功能)重新打包、安装实际生成的 `.tgz`，再按原端口和 Hub 地址启动总控。
 
 Windows 使用 `npm.cmd` 和 `codeparty-receiver.cmd`。只重启运行中的单个实例可执行 `codeparty-receiver dsh-acp restart`，无需重装 npm 包。
 
