@@ -327,10 +327,12 @@ internal static partial class Program
                 EntityId = Guid.NewGuid(), CreatedAt = DateTimeOffset.UtcNow,
                 Payload = JsonSerializer.SerializeToElement(new { author_agent_id = author })
             };
-            Invoke(watcher, "Handle", Seen(7));
+            // Match GroupWatcher.RunAsync: capture the gateway generation for this stream.
+            var streamGeneration = fixture.Gateway.Generation;
+            Invoke(watcher, "Handle", Seen(7), streamGeneration);
             await Task.Delay(120);
             Assert(group.UnreadCount == 0, "an event at the read-through sequence raised unread again");
-            Invoke(watcher, "Handle", Seen(8));
+            Invoke(watcher, "Handle", Seen(8), streamGeneration);
             await Until(() => group.UnreadCount == 1);
             // This event was injected directly into the watcher, outside the live connection's real
             // cursor. Settle that independent replay fixture before exercising physical row clicks.
