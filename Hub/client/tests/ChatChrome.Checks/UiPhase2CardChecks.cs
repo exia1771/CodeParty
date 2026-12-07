@@ -215,10 +215,7 @@ internal static class UiPhase2CardChecks
                     || name.StartsWith("消息", StringComparison.Ordinal))).ToArray();
             Assert(amounts.Length == 3 && amounts.All(text => text.TextAlignment == TextAlignment.Right),
                 "context composition amounts must be right-aligned and retain their full accessible names");
-            Assert(Descendants<StackPanel>(composition).Any(panel => panel.Width is <= 166.5 and > 120)
-                && !Descendants<TextBlock>(composition).Any(text => text.Text.Contains("更新于", StringComparison.Ordinal)
-                    || text.Text.Contains("构成估算", StringComparison.Ordinal) || text.Text.Contains("窗口", StringComparison.Ordinal)),
-                "context popup must use the compact composition-only layout");
+            AssertCompactComposition(composition, amounts);
             Click(toggle); Pump();
             Assert(!popup.IsOpen, "context click did not close the in-app popup");
             Invoke(toggle);
@@ -288,15 +285,40 @@ internal static class UiPhase2CardChecks
             var valueLabels = Descendants<TextBlock>(valueBody).Where(text => AutomationProperties.GetName(text) is { Length: > 0 }).ToArray();
             Assert(valueLabels.Length == 3 && valueLabels.Select(text => text.Text).SequenceEqual(
                 new[] { known.Context.SystemAmount, known.Context.ToolsAmount, known.Context.MessageAmount })
-                && valueLabels.All(text => text.ActualWidth >= text.DesiredSize.Width - .5
-                    && text.TranslatePoint(new Point(text.ActualWidth, 0), valueBody).X <= valueBody.ActualWidth + .5),
-                "estimated context amounts were clipped or changed in the compact popup");
+                && valueLabels.Select(AutomationProperties.GetName).SequenceEqual(
+                    new[] { known.Context.SystemText, known.Context.ToolsText, known.Context.MessageText }),
+                "estimated context amounts or full accessible names changed in the compact popup");
+            AssertCompactComposition(valueBody, valueLabels);
             if (output is not null) SaveContextPopup(popup, output);
             Escape((UIElement)popup.Child);
             Assert(!popup.IsOpen, "Escape from inside the popup did not close it");
         }
         finally { window.Close(); Pump(); }
         Assert(!popup.IsOpen && !otherPopup.IsOpen, "unloaded avatar left a detached popup open");
+    }
+
+    private static void AssertCompactComposition(FrameworkElement body, TextBlock[] values)
+    {
+        body.UpdateLayout();
+        var dpi = VisualTreeHelper.GetDpi(body);
+        Assert(body.ActualWidth is >= 188 and <= 220.5
+            && Descendants<StackPanel>(body).Any(panel => panel.ActualWidth >= 187.5 && panel.ActualWidth <= body.ActualWidth + .5)
+            && !Descendants<TextBlock>(body).Any(text => text.Text.Contains("更新于", StringComparison.Ordinal)
+                || text.Text.Contains("构成估算", StringComparison.Ordinal) || text.Text.Contains("窗口", StringComparison.Ordinal)),
+            "context popup is not a compact composition-only layout");
+        Assert(values.Length == 3 && values.All(text =>
+        {
+            var metrics = new FormattedText(text.Text, System.Globalization.CultureInfo.CurrentUICulture,
+                text.FlowDirection, new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch),
+                text.FontSize, text.Foreground, dpi.PixelsPerDip);
+            var left = text.TranslatePoint(new Point(), body).X;
+            var right = text.TranslatePoint(new Point(text.ActualWidth, 0), body).X;
+            return text.IsVisible && text.ActualHeight >= metrics.Height - .5
+                && text.TextAlignment == TextAlignment.Right && !string.IsNullOrWhiteSpace(AutomationProperties.GetName(text))
+                && text.ActualWidth >= metrics.WidthIncludingTrailingWhitespace + text.Padding.Left + text.Padding.Right - .5
+                && left >= -.5 && right <= body.ActualWidth + .5;
+        }), "context composition values were clipped, hidden, misaligned or lost accessible names");
+        Console.WriteLine($"CONTEXT POPUP width={body.ActualWidth:F1} DIP; values={string.Join(",", values.Select(text => $"{text.ActualWidth:F1}"))}; DPI={dpi.PixelsPerInchX:F0}x{dpi.PixelsPerInchY:F0}");
     }
 
     private static void SaveContextPopup(System.Windows.Controls.Primitives.Popup popup, string output)

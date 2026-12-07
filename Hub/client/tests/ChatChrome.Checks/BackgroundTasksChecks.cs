@@ -1707,25 +1707,41 @@ internal static class BackgroundTasksChecks
             HarnessHub.Client.Behaviors.Motion.SetUserReduced(false);
             if (!HarnessHub.Client.Behaviors.Motion.IsReduced)
             {
+                var transitionWatch = Stopwatch.StartNew();
                 Invoke(openButton);
                 Drain();
                 Assert(card.IsShowingBackgroundTasks && card.LastTransitionAnimated,
                     "long-list slide-in did not animate when reduced motion was off");
-                Pause(320);
                 var membersHost = (FrameworkElement)card.FindName("GroupHost");
-                Assert(panel.Visibility == Visibility.Visible && membersHost.Visibility == Visibility.Collapsed
-                    && panel.CacheMode is null && membersHost.CacheMode is null,
-                    "long-list slide-in did not settle or left BitmapCache active");
+                // As with the ordinary in-card animation check, completion follows the loaded/layout pass.
+                // This is a bounded final-state check, not a wall-clock performance threshold.
+                try
+                {
+                    WaitFor(() => panel.Visibility == Visibility.Visible && membersHost.Visibility == Visibility.Collapsed
+                        && panel.CacheMode is null && membersHost.CacheMode is null,
+                        3000, () => "long-list slide-in did not settle or left BitmapCache active");
+                }
+                finally
+                {
+                    Console.WriteLine($"DIAG: long-list slide-in observation={transitionWatch.Elapsed.TotalMilliseconds:0.0}ms; panel={panel.Visibility}; members={membersHost.Visibility}; cachesCleared={panel.CacheMode is null && membersHost.CacheMode is null}");
+                }
 
                 var backBtn = (Button)panel.FindName("BackButton");
+                transitionWatch.Restart();
                 Invoke(backBtn);
                 Drain();
                 Assert(!card.IsShowingBackgroundTasks && card.LastTransitionAnimated,
                     "long-list slide-back did not animate when reduced motion was off");
-                Pause(320);
-                Assert(membersHost.Visibility == Visibility.Visible && panel.Visibility == Visibility.Collapsed
-                    && panel.CacheMode is null && membersHost.CacheMode is null,
-                    "long-list slide-back did not settle or left BitmapCache active");
+                try
+                {
+                    WaitFor(() => membersHost.Visibility == Visibility.Visible && panel.Visibility == Visibility.Collapsed
+                        && panel.CacheMode is null && membersHost.CacheMode is null,
+                        3000, () => "long-list slide-back did not settle or left BitmapCache active");
+                }
+                finally
+                {
+                    Console.WriteLine($"DIAG: long-list slide-back observation={transitionWatch.Elapsed.TotalMilliseconds:0.0}ms; members={membersHost.Visibility}; panel={panel.Visibility}; cachesCleared={panel.CacheMode is null && membersHost.CacheMode is null}");
+                }
             }
             HarnessHub.Client.Behaviors.Motion.SetUserReduced(true);
 

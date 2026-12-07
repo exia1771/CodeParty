@@ -590,6 +590,7 @@ internal static class Program
         try
         {
             ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)view.FindName("MessageHistory"));
+            var statusCase = 0;
             foreach (var (activity, error, status, activeTurn, expected, state) in new[]
             {
                 (ReceiverActivities.Responding, (string?)null, ReceiverStatuses.Live, (ReceiverActiveTurn?)null, "处理中 · 原生进展未确认", ConnectionState.Busy),
@@ -611,8 +612,33 @@ internal static class Program
                 group.Thinking.Update([member]);
                 Drain();
                 Assert(member.ChatStatusText == expected, "friend receiver status disagreed: " + expected);
-                Assert(member.ChatStatusState == state, "header dot disagrees with state " + expected);
-                Assert(!((FrameworkElement)view.FindName("ActivityBar")).IsVisible, "private chat repeats thinking above input");
+                Assert(member.ChatStatusState == state, "member connection state disagrees with " + expected);
+                // The pill replaces the old standalone thinking line, and owns the private stop/resume entrance
+                // when a real target exists (ReceiverTurnControlsChecks.SingleAsync/ResumeAsync).
+                var bar = (FrameworkElement)view.FindName("ActivityBar");
+                var row = group.Activity.AllRows.Single(item => ReferenceEquals(item.Member, member));
+                var visibleRows = Descendants<Grid>(bar).Where(item => item.Name == "ActivityRow" && item.IsVisible).ToArray();
+                Assert(bar.IsVisible && visibleRows.Length == 1 && ReferenceEquals(visibleRows[0].DataContext, row),
+                    "private chat did not show exactly its own activity pill");
+                var detail = Descendants<TextBlock>(visibleRows[0]).Single(item => item.Name == "RowDetail");
+                Assert(!row.HasInline || detail.IsVisible && detail.Text == row.InlineText
+                    && Descendants<TextBlock>(view).Count(text => text.IsVisible && text.ActualHeight > 0 && text.Text == detail.Text) == 1,
+                    "private chat lost or duplicated its visible activity status");
+                var toggle = Descendants<Button>(visibleRows[0]).Single(item => item.Name == "ActivityTurn");
+                Assert(row.TurnAction is null && !toggle.IsVisible,
+                    "private status-only fixture invented a stop/resume target");
+                // The deliberately transparent, non-interactive live-region announcement must remain available
+                // to assistive technology, but is not a second visible thinking line.
+                var announcements = Descendants<TextBlock>(view).Where(text =>
+                    !string.IsNullOrEmpty(group.Thinking.Announcement) && text.Text == group.Thinking.Announcement).ToArray();
+                foreach (var text in announcements)
+                    Console.WriteLine($"ANNOUNCEMENT visual: name={text.Name}; actualHeight={text.ActualHeight:F2}; height={text.Height}; transparent={text.Foreground is SolidColorBrush { Color.A: 0 }}; hitTest={text.IsHitTestVisible}; isPillDetail={ReferenceEquals(text, detail)}");
+                Assert(!announcements.Any(text => !ReferenceEquals(text, detail) && text.IsVisible && text.ActualHeight > .5
+                    && text.Opacity > 0 && text.Foreground is not SolidColorBrush { Color.A: 0 }),
+                    "private chat rendered a second standalone thinking announcement");
+                var dpi = VisualTreeHelper.GetDpi(view);
+                Console.WriteLine($"PRIVATE STATUS case={statusCase}; member={expected}; pill={row.Status}; visibleRows={visibleRows.Length}; stopVisible={toggle.IsVisible}; DPI={dpi.PixelsPerInchX:F0}x{dpi.PixelsPerInchY:F0}");
+                Save(window, output, $"private-status-{statusCase++}.png");
             }
             Assert(view.FindName("DirectStatusLine") is null
                 && view.FindName("DirectStatusDot") is null
