@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { access, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -254,6 +254,7 @@ test('endpoint validation preserves Win32 named pipes and rejects escaped or sym
   assert.equal(validEndpointAddress('C:\\Users\\test\\work\\not-a-pipe', 'C:\\Users\\test\\work', 'pipe', 'win32'), false);
   assert.equal(validEndpointAddress(winPipe, '/tmp/work', 'pipe', 'linux'), false);
   assert.equal(validEndpointAddress('/tmp/other/a.sock', '/tmp/work', 'unix', 'linux'), false);
+  assert.equal(validEndpointAddress('/tmp/work/other/a.sock', '/tmp/work', 'unix', 'linux'), false);
   assert.equal(validEndpointAddress('/tmp/work/.harness/cli/a.sock', '/tmp/work', 'unix', 'linux'), true);
 
   if (process.platform === 'win32') return;
@@ -289,4 +290,92 @@ test('endpoint validation preserves Win32 named pipes and rejects escaped or sym
   const symRes = await requestCliSession({ sessionFile: craftedSymlinkFile, action: 'help', cwd: longWork });
   assert.equal(symRes.ok, false);
   assert.equal(symRes.code, 'CLI_CONNECT_FAILED');
+});
+
+test('unsafe existing CLI directories are rejected without changing permissions on short or long paths', async t => {
+  if (process.platform === 'win32') return t.skip('POSIX directory mode check');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'hh-cli-unsafe-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const envFor = (workspace, stateDir) => ({
+    HARNESSHUB_STATE_DIR: stateDir, HARNESSHUB_WORKSPACE: workspace,
+    HARNESSHUB_PROJECT_ID: id(1), HARNESSHUB_MEMBERSHIP_ID: id(2),
+    HARNESSHUB_LOCAL_CONTEXT: JSON.stringify({ projectId: id(1), membershipId: id(2), installationId: id(3),
+      hubInstanceId: id(4), connectorId: id(5), kind: 'dsh-acp', generation: 1, branchId: id(6), requestId: id(7) }),
+  });
+
+  // 1. Unsafe existing state/cli-sessions directory stays untouched and rejects startCliSession.
+  const work1 = path.join(root, 'work1');
+  const state1 = path.join(root, 'state1');
+  const unsafeStateCli = path.join(state1, 'cli-sessions');
+  await mkdir(work1, { recursive: true });
+  await mkdir(unsafeStateCli, { recursive: true });
+  await chmod(unsafeStateCli, 0o755);
+  await assert.rejects(
+    startCliSession({ env: envFor(work1, state1), createBridge: async () => ({}), callTool: async () => ({}) }),
+    { code: 'CLI_UNSAFE_DIR' });
+  assert.equal((await stat(unsafeStateCli)).mode & 0o777, 0o755);
+
+  // 2. Unsafe existing workspace/.harness/cli directory stays untouched on both short and long paths.
+  for (const label of ['s', 'l'.repeat(95)]) {
+    const work = path.join(root, label);
+    const state = path.join(root, `state-${label.slice(0, 6)}`);
+    const unsafeCliDir = path.join(work, '.harness', 'cli');
+    await mkdir(unsafeCliDir, { recursive: true });
+    await mkdir(state, { recursive: true });
+    await chmod(unsafeCliDir, 0o755);
+    await assert.rejects(
+      startCliSession({ env: envFor(work, state), createBridge: async () => ({}), callTool: async () => ({}) }),
+      { code: 'CLI_UNSAFE_DIR' });
+    assert.equal((await stat(unsafeCliDir)).mode & 0o777, 0o755);
+  }
+
+  // 3. Client refuses to connect if an active .harness/cli directory becomes unsafe (0755) on short or long paths.
+  for (const sub of ['c', 'long-workspace-folder-'.repeat(4)]) {
+    const subRoot = path.join(root, `client-${sub.slice(0, 8)}`);
+    const f = await fixtureInWorkspace(t, subRoot, path.join(subRoot, sub));
+    await chmod(path.dirname(f.server.address), 0o755);
+    const refused = await requestCliSession({ sessionFile: f.server.sessionFile, action: 'help', cwd: f.workspace });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.code, 'CLI_CONNECT_FAILED');
+    assert.equal((await stat(path.dirname(f.server.address))).mode & 0o777, 0o755);
+    await chmod(path.dirname(f.server.address), 0o700);
+    await f.server.close();
+  }
+});
+
+test('long-path timeout cleans up connecting/active state and leaves no leaked dirfds or altered cwd', async t => {
+  if (process.platform !== 'linux') return t.skip('Linux /proc/self/fd check');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'hh-cli-fd-'));
+  const workspace = path.join(root, 'nested-fd-check-'.repeat(7), 'site');
+  const stateDir = path.join(root, 'state');
+  await mkdir(workspace, { recursive: true });
+  await mkdir(stateDir, { recursive: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const beforeCwd = process.cwd();
+  const fdsBefore = (await readdir('/proc/self/fd')).length;
+
+  const env = { HARNESSHUB_STATE_DIR: stateDir, HARNESSHUB_WORKSPACE: workspace,
+    HARNESSHUB_PROJECT_ID: id(1), HARNESSHUB_MEMBERSHIP_ID: id(2),
+    HARNESSHUB_LOCAL_CONTEXT: JSON.stringify({ projectId: id(1), membershipId: id(2), installationId: id(3),
+      hubInstanceId: id(4), connectorId: id(5), kind: 'dsh-acp', generation: 1, branchId: id(6), requestId: id(7) }) };
+  let hold;
+  const server = await startCliSession({ env, createBridge: async () => ({}),
+    callTool: async () => await new Promise(resolve => { hold = resolve; }) });
+  t.after(() => { hold?.({}); return server.close(); });
+  const paths = webCliPaths({ stateDir, workspace, projectId: id(1), membershipId: id(2), branchId: id(6) });
+  await writeWebSkillGrant({ paths, requestId: id(7), workspace, actions: ['web.publish'], actionId, sourceMessageId: id(30) });
+
+  const timedOut = await requestCliSession({
+    sessionFile: server.sessionFile, action: 'publish',
+    args: { root: 'site', entry: 'index.html', title: 'Timeout' }, cwd: workspace, timeoutMs: 30,
+  });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.code, 'CLI_TIMEOUT');
+  hold?.({});
+  await server.close();
+  assert.equal(process.cwd(), beforeCwd);
+  // Allow closed libuv handles a tick to finalize before counting /proc/self/fd entries.
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const fdsAfter = (await readdir('/proc/self/fd')).length;
+  assert.ok(fdsAfter <= fdsBefore, `expected no leaked fds (before=${fdsBefore}, after=${fdsAfter})`);
 });

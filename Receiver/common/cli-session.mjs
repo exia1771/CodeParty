@@ -2,7 +2,7 @@
 // state, so CLI commands must talk to it instead of starting a second browser.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { chmod, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -168,26 +168,71 @@ export function validEndpointAddress(address, workspace, transport = null, platf
   if (platform === 'win32') {
     return (transport == null || transport === 'pipe') && address.startsWith('\\\\.\\pipe\\');
   }
+  const expectedDir = path.join(path.resolve(workspace), '.harness', 'cli');
   return (transport == null || transport === 'unix')
     && !address.startsWith('\\\\.\\pipe\\')
     && path.isAbsolute(address)
-    && inside(workspace, address);
+    && path.dirname(path.resolve(address)) === expectedDir;
 }
 
-let cwdLock = Promise.resolve();
-function serializeCwd(task) {
-  const run = cwdLock.then(task, task);
-  cwdLock = run.catch(() => {});
-  return run;
+function checkPrivateMode(info, label) {
+  if (process.platform === 'win32') return;
+  if ((info.mode & 0o077) !== 0) {
+    throw Object.assign(new Error(`${label} must be private (0700/0600).`), { code: 'CLI_UNSAFE_DIR' });
+  }
+  if (typeof process.getuid === 'function' && info.uid !== process.getuid()) {
+    throw Object.assign(new Error(`${label} owner mismatch.`), { code: 'CLI_UNSAFE_DIR' });
+  }
+}
+
+async function ensurePrivateDirectory(targetPath, { create = true } = {}) {
+  const resolved = path.resolve(targetPath);
+  if (create) {
+    await mkdir(resolved, { mode: 0o700 }).catch(error => {
+      if (error?.code !== 'EEXIST') throw error;
+    });
+  }
+  const info = await lstat(resolved);
+  if (!info.isDirectory()) {
+    throw Object.assign(new Error('CLI directory cannot be a symlink or file.'), { code: 'CLI_UNSAFE_DIR' });
+  }
+  checkPrivateMode(info, 'CLI directory');
+  return resolved;
+}
+
+async function ensureWorkspaceCliDirectory(socketDir) {
+  const harnessDir = path.dirname(socketDir);
+  await mkdir(harnessDir, { mode: 0o700 }).catch(error => {
+    if (error?.code !== 'EEXIST') throw error;
+  });
+  const harnessInfo = await lstat(harnessDir);
+  if (!harnessInfo.isDirectory()
+    || (process.platform !== 'win32' && typeof process.getuid === 'function' && harnessInfo.uid !== process.getuid())) {
+    throw Object.assign(new Error('Workspace .harness directory is invalid.'), { code: 'CLI_UNSAFE_DIR' });
+  }
+  return await ensurePrivateDirectory(socketDir, { create: true });
+}
+
+async function verifyPrivateSocket(socketPath) {
+  const socketDir = path.dirname(socketPath);
+  const harnessDir = path.dirname(socketDir);
+  const harnessInfo = await lstat(harnessDir);
+  if (!harnessInfo.isDirectory()
+    || (typeof process.getuid === 'function' && harnessInfo.uid !== process.getuid())) {
+    throw Object.assign(new Error('Workspace .harness directory is invalid.'), { code: 'CLI_UNSAFE_DIR' });
+  }
+  await ensurePrivateDirectory(socketDir, { create: false });
+  const sockInfo = await lstat(socketPath);
+  if (!sockInfo.isSocket()) {
+    throw Object.assign(new Error('CLI endpoint is not a domain socket.'), { code: 'CLI_UNSAFE_DIR' });
+  }
+  checkPrivateMode(sockInfo, 'CLI socket');
 }
 
 async function withUnixSocketTarget(socketPath, operation) {
-  if (process.platform === 'win32' || Buffer.byteLength(socketPath, 'utf8') <= UNIX_PATH_MAX) {
-    return await operation(socketPath);
-  }
-  const dir = path.dirname(socketPath);
-  const name = path.basename(socketPath);
-  if (process.platform === 'linux') {
+  if (process.platform === 'linux' && Buffer.byteLength(socketPath, 'utf8') > UNIX_PATH_MAX) {
+    const dir = path.dirname(socketPath);
+    const name = path.basename(socketPath);
     // Keep the socket inside workspace/.harness/cli without mutating process.cwd() or
     // hitting Linux's 108-byte sun_path limit on long or multi-byte UTF-8 workspace paths.
     const flags = fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0) | (fsConstants.O_NOFOLLOW ?? 0);
@@ -198,25 +243,7 @@ async function withUnixSocketTarget(socketPath, operation) {
       await dirHandle.close().catch(() => {});
     }
   }
-  return await serializeCwd(async () => {
-    const previous = process.cwd();
-    process.chdir(dir);
-    try {
-      return await operation(name);
-    } finally {
-      process.chdir(previous);
-    }
-  });
-}
-
-async function connectCliSocket(address) {
-  return await withUnixSocketTarget(address, target => new Promise((resolve, reject) => {
-    const socket = net.connect(target);
-    const onConnect = () => { socket.off('error', onError); resolve(socket); };
-    const onError = error => { socket.off('connect', onConnect); socket.destroy(); reject(error); };
-    socket.once('connect', onConnect);
-    socket.once('error', onError);
-  }));
+  return await operation(socketPath);
 }
 
 export async function startCliSession({ env = process.env, callTool, createBridge } = {}) {
@@ -229,10 +256,8 @@ export async function startCliSession({ env = process.env, callTool, createBridg
   // Keep the socket beside the workspace, in the already-private .harness tree,
   // so the shell reaches the same endpoint without exposing it to web artifacts.
   const socketDir = paths.sessionDir;
-  await mkdir(paths.dir, { recursive: true, mode: 0o700 });
-  if (process.platform !== 'win32') await chmod(paths.dir, 0o700).catch(() => {});
-  await mkdir(socketDir, { recursive: true, mode: 0o700 });
-  if (process.platform !== 'win32') await chmod(socketDir, 0o700).catch(() => {});
+  await ensurePrivateDirectory(paths.dir, { create: true });
+  await ensureWorkspaceCliDirectory(socketDir);
   const token = randomBytes(24).toString('hex');
   const sessionId = randomBytes(8).toString('hex');
   // Every endpoint is independent: tests or two Receivers may bind the same logical
@@ -311,10 +336,35 @@ export async function requestCliSession({ sessionFile, action, args = {}, cwd = 
       resolve(value);
     };
     const timer = setTimeout(() => finish({ ok: false, code: 'CLI_TIMEOUT', exit: EXIT.UNAVAILABLE, message: 'Receiver 会话未响应。' }), timeoutMs);
-    void connectCliSocket(descriptor.address).then(connected => {
-      if (settled) { connected.destroy(); return; }
-      socket = connected;
-      socket.on('data', chunk => {
+    const failConnect = error => finish({
+      ok: false,
+      code: error?.code === 'ENOENT' ? 'CLI_SESSION_UNAVAILABLE' : 'CLI_CONNECT_FAILED',
+      exit: EXIT.UNAVAILABLE,
+      message: '当前 Receiver 会话不可达。',
+    });
+    void (async () => {
+      if (process.platform !== 'win32') await verifyPrivateSocket(descriptor.address);
+      if (settled) return;
+      const connected = await withUnixSocketTarget(descriptor.address, target => {
+        if (settled) return null;
+        return new Promise((resolveSocket, rejectSocket) => {
+          const client = net.connect(target);
+          socket = client;
+          const cleanup = () => {
+            client.off('connect', onConnect);
+            client.off('error', onError);
+            client.off('close', onClose);
+          };
+          const onConnect = () => { cleanup(); resolveSocket(client); };
+          const onError = error => { cleanup(); client.destroy(); rejectSocket(error); };
+          const onClose = () => { cleanup(); rejectSocket(Object.assign(new Error('CLI connection closed'), { code: 'CLI_CONNECT_FAILED' })); };
+          client.once('connect', onConnect);
+          client.once('error', onError);
+          client.once('close', onClose);
+        });
+      });
+      if (!connected || settled) { connected?.destroy(); return; }
+      connected.on('data', chunk => {
         buffer += chunk;
         if (buffer.length > MAX_REQUEST_BYTES) return finish({ ok: false, code: 'CLI_RESPONSE_TOO_LARGE', exit: EXIT.UNAVAILABLE });
         const newline = buffer.indexOf('\n');
@@ -322,12 +372,10 @@ export async function requestCliSession({ sessionFile, action, args = {}, cwd = 
         try { finish(JSON.parse(buffer.slice(0, newline))); }
         catch { finish({ ok: false, code: 'CLI_PROTOCOL_ERROR', exit: EXIT.INVALID }); }
       });
-      socket.on('error', error => finish({ ok: false, code: error.code === 'ENOENT' ? 'CLI_SESSION_UNAVAILABLE' : 'CLI_CONNECT_FAILED',
-        exit: EXIT.UNAVAILABLE, message: '当前 Receiver 会话不可达。' }));
-      socket.on('end', () => finish({ ok: false, code: 'CLI_SESSION_UNAVAILABLE', exit: EXIT.UNAVAILABLE }));
-      socket.write(`${JSON.stringify({ token: descriptor.token, action, args })}\n`);
-    }, error => finish({ ok: false, code: error.code === 'ENOENT' ? 'CLI_SESSION_UNAVAILABLE' : 'CLI_CONNECT_FAILED',
-      exit: EXIT.UNAVAILABLE, message: '当前 Receiver 会话不可达。' }));
+      connected.on('error', failConnect);
+      connected.on('end', () => finish({ ok: false, code: 'CLI_SESSION_UNAVAILABLE', exit: EXIT.UNAVAILABLE }));
+      connected.write(`${JSON.stringify({ token: descriptor.token, action, args })}\n`);
+    })().catch(failConnect);
   });
 }
 
