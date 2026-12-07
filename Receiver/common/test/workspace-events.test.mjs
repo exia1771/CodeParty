@@ -258,10 +258,12 @@ test('stopping a subscription does not apply already-queued control snapshots', 
 test('a failed snapshot application is reported and reconnects for a fresh snapshot', async t => {
   const instanceId = '11111111-1111-4111-8111-111111111111';
   const snapshot = { connector_id: '22222222-2222-4222-8222-222222222222', receiver_instance_id: instanceId, workspaces: [] };
+  let connections = 0;
   const hub = await server(t, (_, response) => {
+    connections += 1;
     response.writeHead(200, { 'content-type': 'text/event-stream' });
+    // Keep streams open so only the failed snapshot abort triggers reconnect and the fresh connection stays active.
     response.write(`event: workspace_intents\ndata: ${JSON.stringify(snapshot)}\n\n`);
-    response.end();
   });
   let calls = 0;
   const errors = [];
@@ -270,7 +272,9 @@ test('a failed snapshot application is reported and reconnects for a fresh snaps
     onError: error => errors.push(error.code), backoffMs: [1, 2] });
   t.after(() => subscription.stop());
   subscription.start();
-  for (let attempt = 0; attempt < 100 && (calls < 2 || errors.length < 1); attempt++) await delay(5);
+  await until(() => calls >= 2 && errors.length >= 1);
+  await delay(20);
+  assert.equal(connections, 2);
   assert.equal(calls, 2);
   assert.deepEqual(errors, ['SYNTHETIC_SNAPSHOT_FAILURE']);
 });
