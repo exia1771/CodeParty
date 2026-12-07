@@ -358,7 +358,7 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
             var clientKey1 = "k1-" + Guid.NewGuid().ToString("N");
             var clientKey2 = "k2-" + Guid.NewGuid().ToString("N");
             var clientKey3 = "k3-" + Guid.NewGuid().ToString("N");
-            var (reqId1, m1, m1Start, m1End) = await PostConnectorSendAsync(
+            var (reqId1, m1, m1HttpStart, m1HttpEnd) = await PostConnectorSendAsync(
                 leadClient,
                 projectId,
                 new SendMessageCommand { Body = $"{privateMarker}-m1", ClientMessageId = clientKey1 });
@@ -371,7 +371,7 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
                     ClientMessageId = clientKey2,
                     ParentMessageId = m1.Data.MessageId
                 });
-            var (reqId3, m3, _, m3End) = await PostConnectorSendAsync(
+            var (reqId3, m3, _, m3HttpEnd) = await PostConnectorSendAsync(
                 leadClient,
                 projectId,
                 new SendMessageCommand { Body = $"{privateMarker}-m3", ClientMessageId = clientKey3 });
@@ -392,7 +392,7 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
                     nextDesktopTask = desktopEnumerator.MoveNextAsync().AsTask();
                 }
             }
-            var sseDone = Stopwatch.GetTimestamp();
+            var sseDrainedAt = Stopwatch.GetTimestamp();
 
             var connectorSeen = new List<ProjectEventView>(3);
             while (connectorSeen.Count < 3)
@@ -458,15 +458,16 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
                 Assert.False(data.TryGetProperty("desktop_interaction", out _));
             }
 
-            // Monotonic same-host observation ordering (synthetic local Kestrel readiness check, not a perf gate).
-            Assert.True(m1End >= m1Start);
-            Assert.True(sseDone >= m3End);
+            // Local test-process HTTP/SSE observation windows (not SQLite commit instants or true commit->SSE write intervals).
+            Assert.True(m1HttpEnd >= m1HttpStart);
+            Assert.True(sseDrainedAt >= m3HttpEnd);
             Assert.True(pointQueryEnd >= pointQueryStart);
             Assert.NotEqual(reqId1, reqId2);
             Assert.NotEqual(reqId2, reqId3);
             output.WriteLine(
-                $"KESTREL SYNTHETIC READINESS (poll=5000ms): m1_commit={ElapsedMs(m1Start, m1End):F2}ms | " +
-                $"burst_to_desktop_sse={ElapsedMs(m3End, sseDone):F2}ms | " +
+                $"KESTREL SYNTHETIC SMOKE TIMINGS (poll=5000ms, HTTP/client clock only): " +
+                $"m1_http_roundtrip={ElapsedMs(m1HttpStart, m1HttpEnd):F2}ms | " +
+                $"post_third_http_to_sse_drain={ElapsedMs(m3HttpEnd, sseDrainedAt):F2}ms | " +
                 $"point_query={ElapsedMs(pointQueryStart, pointQueryEnd):F2}ms");
 
             // Permission boundaries over real TCP Kestrel.
@@ -484,10 +485,16 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
                 Assert.Equal(HttpStatusCode.Unauthorized, wrongResp.StatusCode);
             }
 
-            // Concurrent WAL writes vs branch-page/batch reads: same-tx (Items, EventCursor) snapshot consistency.
-            var concurrentWrites = new List<SendMessageResult>(10);
-            var capturedSnapshots = new System.Collections.Concurrent.ConcurrentBag<(long Cursor, Guid[] RootIds)>();
-            using var readerStop = new CancellationTokenSource();
+            // Concurrent WAL writes vs branch-page/batch reads: deterministically barriered mid-write snapshot
+            // plus concurrent reads verifying same-tx (Items, EventCursor) snapshot consistency without adding a post-write fallback snapshot.
+            var capturedSnapshots = new System.Collections.Concurrent.ConcurrentBag<(bool IsMidWrite, long Cursor, Guid[] RootIds)>();
+            var firstHalfIds = new List<Guid>(5);
+            long midWriteCursor = 0;
+            long lastWriteCursor = 0;
+            using var concurrentTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var readerStop = CancellationTokenSource.CreateLinkedTokenSource(concurrentTimeout.Token);
+            var midWritesCommitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var midReadCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             var writerTask = Task.Run(async () =>
             {
@@ -500,20 +507,54 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
                         {
                             Body = $"{privateMarker}-concurrent-{i}",
                             ClientMessageId = $"conc-{i}-{Guid.NewGuid():N}"
-                        });
-                    concurrentWrites.Add(sent.Data);
+                        },
+                        concurrentTimeout.Token);
+
+                    if (i < 5)
+                    {
+                        firstHalfIds.Add(sent.Data.MessageId);
+                    }
+                    if (i == 4)
+                    {
+                        midWriteCursor = sent.EventCursor;
+                        midWritesCommitted.TrySetResult();
+                        await midReadCompleted.Task.WaitAsync(concurrentTimeout.Token);
+                    }
+                    if (i == 9)
+                    {
+                        lastWriteCursor = sent.EventCursor;
+                    }
                 }
             });
 
             var readerTask = Task.Run(async () =>
             {
+                await midWritesCommitted.Task.WaitAsync(readerStop.Token);
+
+                var midPage = await queries.GetBranchMessagesAsync(projectId, mainBranchId, null, null, readerStop.Token);
+                var midCursor = Assert.IsType<long>(midPage.EventCursor);
+                var midRootIds = midPage.Items.Select(item => item.MessageId).ToArray();
+                Assert.True(midCursor >= midWriteCursor);
+                Assert.Equal(7, midRootIds.Length);
+                foreach (var expectedId in firstHalfIds)
+                {
+                    Assert.Contains(expectedId, midRootIds);
+                }
+                var midBatch = await queries.GetMessagesByIdsAsync(projectId, firstHalfIds, readerStop.Token);
+                Assert.Equal(5, midBatch.Items.Count);
+                Assert.True(midBatch.EventCursor >= midCursor);
+                capturedSnapshots.Add((true, midCursor, midRootIds));
+
+                midReadCompleted.TrySetResult();
+
                 while (!readerStop.IsCancellationRequested)
                 {
                     var page = await queries.GetBranchMessagesAsync(projectId, mainBranchId, null, null, readerStop.Token);
                     var cursor = Assert.IsType<long>(page.EventCursor);
-                    capturedSnapshots.Add((cursor, page.Items.Select(item => item.MessageId).ToArray()));
+                    var rootIds = page.Items.Select(item => item.MessageId).ToArray();
+                    capturedSnapshots.Add((false, cursor, rootIds));
 
-                    var ids = page.Items.Take(5).Select(item => item.MessageId).ToArray();
+                    var ids = rootIds.Take(5).ToArray();
                     if (ids.Length > 0)
                     {
                         var batchCheck = await queries.GetMessagesByIdsAsync(projectId, ids, readerStop.Token);
@@ -523,14 +564,33 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
                 }
             });
 
-            await writerTask;
-            // Capture at least one final read after the last concurrent write commits.
+            try
+            {
+                var firstFinished = await Task.WhenAny(writerTask, readerTask);
+                if (firstFinished == readerTask)
+                {
+                    concurrentTimeout.Cancel();
+                    await readerTask;
+                }
+
+                await writerTask;
+                readerStop.Cancel();
+                try { await readerTask; }
+                catch (OperationCanceledException) when (readerStop.IsCancellationRequested) { }
+            }
+            finally
+            {
+                readerStop.Cancel();
+                concurrentTimeout.Cancel();
+                midWritesCommitted.TrySetCanceled();
+                midReadCompleted.TrySetCanceled();
+                try { await Task.WhenAll(writerTask, readerTask); }
+                catch when (writerTask.IsFaulted || readerTask.IsFaulted || writerTask.IsCanceled || readerTask.IsCanceled) { }
+            }
+
             var finalPage = await queries.GetBranchMessagesAsync(projectId, mainBranchId, null, null);
-            var finalCursor = Assert.IsType<long>(finalPage.EventCursor);
-            capturedSnapshots.Add((finalCursor, finalPage.Items.Select(item => item.MessageId).ToArray()));
-            readerStop.Cancel();
-            try { await readerTask; }
-            catch (OperationCanceledException) when (readerStop.IsCancellationRequested) { }
+            Assert.Equal(12, finalPage.Items.Count);
+            Assert.True(finalPage.EventCursor >= lastWriteCursor);
 
             await using (var db = await app.Services.GetRequiredService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None))
             {
@@ -544,8 +604,8 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
                     .ToDictionary(row => row.Id, row => row.Seq);
 
                 Assert.Equal(12, mainRootEvents.Count);
-                Assert.NotEmpty(capturedSnapshots);
-                foreach (var (cursor, rootIds) in capturedSnapshots)
+                Assert.Contains(capturedSnapshots, s => s.IsMidWrite && s.Cursor < lastWriteCursor && s.RootIds.Length == 7);
+                foreach (var (_, cursor, rootIds) in capturedSnapshots)
                 {
                     foreach (var visibleId in rootIds)
                     {
@@ -599,10 +659,11 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
         }
     }
 
-    private static async Task<(string RequestId, CommandResult<SendMessageResult> Result, long StartTicks, long EndTicks)> PostConnectorSendAsync(
+    private static async Task<(string RequestId, CommandResult<SendMessageResult> Result, long HttpStartTicks, long HttpEndTicks)> PostConnectorSendAsync(
         HttpClient client,
         Guid projectId,
-        SendMessageCommand command)
+        SendMessageCommand command,
+        CancellationToken cancellationToken = default)
     {
         var envelope = new CommandEnvelope
         {
@@ -619,16 +680,16 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
         };
         request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
 
-        var start = Stopwatch.GetTimestamp();
-        using var response = await client.SendAsync(request);
-        var end = Stopwatch.GetTimestamp();
+        var httpStart = Stopwatch.GetTimestamp();
+        using var response = await client.SendAsync(request, cancellationToken);
+        var httpEnd = Stopwatch.GetTimestamp();
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         var headerRequestId = response.Headers.GetValues("X-Request-Id").Single();
-        var result = await response.Content.ReadFromJsonAsync<CommandResult<SendMessageResult>>(HarnessJson.Options);
+        var result = await response.Content.ReadFromJsonAsync<CommandResult<SendMessageResult>>(HarnessJson.Options, cancellationToken);
         Assert.NotNull(result);
         Assert.Equal(headerRequestId, result.RequestId);
-        return (headerRequestId, result, start, end);
+        return (headerRequestId, result, httpStart, httpEnd);
     }
 
     private static async Task ReadConnectedAsync(StreamReader reader, CancellationToken cancellationToken)
