@@ -24,6 +24,8 @@ const downloadPhase = args.includes('--download-retrying') ? 'retrying' : args.i
 const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
 const V = c => c.repeat(64);
 const pick = (lang, zh, en) => (lang === 'zh-CN' ? zh : en);
+const manualNativeSources = new Map();
+const mockFollowChoices = new Map();
 
 const settings = (section, extra = {}) => ({
   section, model: null, reasoning_effort: null, version: V('a'),
@@ -89,9 +91,10 @@ function buildState(lang) {
     integrations: [
       {
         name: 'codex-app-server', description: pick(lang, 'Codex（app-server 原生接入）', 'Codex (app-server integration)'), secrets: [], login: ['device', 'browser', 'api_key'],
-        binVar: 'CODEX_BIN', experimental: codexExperimental, native: ['models'], targets: empty ? [] : [
+        binVar: 'CODEX_BIN', experimental: codexExperimental, native: ['follow', 'models'], targets: empty ? [] : [
           target(lang, {
             target: 'codex-app-server', service: 'harnesshub-codex-connector', experimental: codexExperimental,
+            nativeFollow: { follow: mockFollowChoices.get('codex-app-server') ?? null, invalid: false, version: V('f') },
             login: { state: 'signed_in', summary: pick(lang, 'ChatGPT 账号', 'ChatGPT account') }, proxy: { url: 'http://127.0.0.1:7890', noProxy: '127.0.0.1,localhost,::1' },
             customEnv: {
               version: V('2'),
@@ -116,6 +119,7 @@ function buildState(lang) {
           }),
           target(lang, {
             target: 'codex-app-server@review', service: 'harnesshub-codex-connector-review', instance: 'review', experimental: codexExperimental,
+            nativeFollow: { follow: mockFollowChoices.get('codex-app-server@review') ?? null, invalid: false, version: V('f') },
             login: { state: 'signed_out', summary: '' }, active: 'failed', settings: settings('codex', { models: [], prices: [] }),
             extensions: { version: V('d'), exclusive: true, definitions: [] },
             status: { tone: 'error', text: pick(lang, '还没有登录 Harness 自己的账号：点“登录”。', 'Not signed in to the Harness account yet: open Credentials & Proxy to sign in.'), detail: 'codex login required' }, lastEventAt: ago(95),
@@ -215,12 +219,24 @@ const actions = {
   },
   nativeFollowInfo: async target => ({ ok: true, saved: target === 'dsh-acp@work'
       ? { follow: { home: '/home/demo/.dsh', profile: 'web' }, invalid: false, version: V('e') }
-      : { follow: null, invalid: false, version: V('f') },
-    detected: { sources: [
+      : { follow: mockFollowChoices.get(target) ?? null, invalid: false, version: V('f') },
+    detected: { sources: target.startsWith('codex') ? (manualNativeSources.get(target) ?? []) : [
       { home: '/home/demo/.dsh', profile: 'web', label: '~/.dsh / web', providers: ['opencode-go', 'openrouter'], credentials: 'ok' },
       { home: '/home/demo/.dsh', profile: 'tui', label: '~/.dsh / tui', providers: [], credentials: 'ok', note: msg('这个 profile 没有自定义 provider，只共享已保存的 Key', 'This profile has no custom providers and only shares saved keys') },
     ] } }),
-  nativeFollow: ok('已设为跟随本机配置。重启接收端后生效。', 'Set to follow local setup. Restart the receiver to apply.'),
+  nativeFollowAddSource: async ({ target, path }) => {
+    // Synthetic paths only; the actual host filesystem is never read by the demo.
+    if (!/^\/(?:[^/]+\/)*[^/]+\/config\.toml$/.test(path)) return { ok: false, output: msg('演示：请输入绝对配置文件路径。', 'Demo: enter an absolute config.toml path.') };
+    const home = path.slice(0, -'/config.toml'.length);
+    const source = { home, profile: null, label: home, providers: [], credentials: 'unknown' };
+    const previous = manualNativeSources.get(target) ?? [];
+    if (!previous.some(item => item.home === home)) manualNativeSources.set(target, [...previous, source]);
+    return { ok: true, source };
+  },
+  nativeFollow: async ({ target, follow }) => {
+    mockFollowChoices.set(target, follow);
+    return { ok: true, output: msg('已保存跟随设置。重启接收端后生效。', 'Follow setting saved. Restart the receiver to apply.') };
+  },
   stopLogins: () => {},
 };
 

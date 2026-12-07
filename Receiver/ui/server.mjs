@@ -18,6 +18,7 @@ import { loadExtensionDefinitions, normalizeExtensions, extensionConfigVersion, 
 import { asNativeCandidate, discoverNativeExtensions, reconcileNativeExtensions, settleImportedDefinitions } from '../common/native-extensions.mjs';
 import { readSharedMcpCache, sharedDefinitions, normalizeSharedBindings, sharedBindingsVersion, stateDirOf } from '../common/shared-mcp.mjs';
 import { followOf, followVersion, normalizeFollow } from '../common/native-harness.mjs';
+import { addManualNativeSource, readManualNativeSources } from '../common/native-home.mjs';
 import { accessToken, connectionSettings } from '../common/connection-settings.mjs';
 import { globalCustomEnvConfigFile, readCustomEnvState, saveCustomEnv, validateCustomEnvInput } from '../common/custom-env.mjs';
 import { configuredBrowseRootsState, inspectBrowseRoots, normalizeConfiguredBrowseRoots, PROFILE_ROOTS_MAX, readEndpointProfileSnapshot } from '../common/endpoint-profile.mjs';
@@ -1995,9 +1996,30 @@ export function createActions(options = {}) {
       if (!integration.native.includes('follow')) throw badRequest(msg(`${integration.name} 不支持跟随本机配置。`, `${integration.name} does not support following a local setup.`));
       const result = await run([target, 'follow', 'show'], '', { env, timeoutMs: 60000 });
       if (!result.ok) return { ok: false, output: result.output || msg('读取跟随设置失败。', 'Failed to read local follow settings.') };
-      try { return { ok: true, ...JSON.parse(result.output.split('\n').at(-1)) }; }
+      try {
+        const payload = JSON.parse(result.output.split('\n').at(-1));
+        const section = integrationByName(integration.name)?.section;
+        const instance = integration.targets.find(item => item.target === target);
+        const manual = await readManualNativeSources(instance.configDir, section);
+        if (manual.length) {
+          const sources = payload.detected?.sources ?? [];
+          payload.detected = { ...payload.detected, sources: [...sources, ...manual.filter(item => !sources.some(source => source.home === item.home && source.profile === item.profile))] };
+        }
+        return { ok: true, ...payload };
+      }
       catch { return { ok: false, output: msg('跟随设置格式无效。', 'Invalid local follow settings payload.') }; }
     },
+
+    nativeFollowAddSource: body => serial(async () => {
+      const integration = await installedTarget(body.target);
+      const section = integrationByName(integration.name)?.section;
+      if (!integration.native.includes('follow') || !['codex', 'claude'].includes(section)) {
+        throw badRequest(msg('此接入不支持手动添加配置目录。', 'This integration does not support manually adding config directories.'));
+      }
+      const instance = integration.targets.find(item => item.target === body.target);
+      const source = await addManualNativeSource(instance.configDir, section, body.path);
+      return { ok: true, source };
+    }),
 
     nativeFollow: body => serial(async () => {
       const integration = await installedTarget(body.target);
@@ -2154,6 +2176,7 @@ export function createServer({
             settings: 'settings', extensions: 'extensions', 'shared-bindings': 'sharedBindings',
             'extensions/discover': 'extensionsDiscover', 'extensions/import': 'extensionsImport',
             login: 'login', 'login-code': 'loginCode', 'login-cancel': 'loginCancel', 'native-follow': 'nativeFollow',
+            'native-follow/add-source': 'nativeFollowAddSource',
             'harness-update-check': 'harnessUpdateCheck', 'harness-update-check-all': 'harnessUpdateCheckAll',
             'harness-update-allow': 'harnessUpdateAllow', 'harness-update-maintenance': 'harnessUpdateMaintenance',
             'harness-update-request': 'harnessUpdateRequest', 'harness-update-cancel': 'harnessUpdateCancel',

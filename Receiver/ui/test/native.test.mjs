@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createActions, parseDescribe } from '../server.mjs';
 import { followVersion } from '../../common/native-harness.mjs';
@@ -137,7 +137,7 @@ test('saving a follow choice sends the normalized value with its version on stdi
 });
 
 test('follow info and a successful save expose the target state and mark restart only after writing', async t => {
-  const configDir = await mkdtemp(path.join(os.tmpdir(), 'native-follow-'));
+  const configDir = await mkdtemp(path.join(tmpdir(), 'native-follow-'));
   t.after(() => rm(configDir, { recursive: true, force: true }));
   const version = 'b'.repeat(64);
   const shown = {
@@ -189,6 +189,59 @@ test('follow info and a successful save expose the target state and mark restart
   await assert.rejects(readFile(marker), { code: 'ENOENT' });
 
   await assert.rejects(actions.nativeFollowInfo('codex-app-server'), { status: 400 });
+});
+
+test('manual native config paths are validated on the Receiver host, persisted per instance, and stay unselected', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'hh-manual-native-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const receiver = path.join(root, 'receiver');
+  const other = path.join(root, 'other-receiver');
+  const claudeReceiver = path.join(root, 'claude-receiver');
+  const claudeNative = path.join(root, 'claude-setup');
+  const native = path.join(root, 'native setup');
+  const empty = path.join(root, 'empty');
+  const dedicated = path.join(root, 'dedicated');
+  for (const dir of [receiver, other, claudeReceiver, claudeNative, native, empty, dedicated]) await mkdir(dir);
+  const config = JSON.stringify({ codex: { home: dedicated }, models: [{ model_id: 'unchanged' }] });
+  for (const dir of [receiver, other]) await writeFile(path.join(dir, 'config.json'), config);
+  await writeFile(path.join(claudeReceiver, 'config.json'), JSON.stringify({ claude: { home: dedicated } }));
+  const claudeFile = path.join(claudeNative, 'settings.json');
+  await writeFile(claudeFile, '{}');
+  const file = path.join(native, 'config.toml');
+  await writeFile(file, 'model = "synthetic-model"\n');
+  await writeFile(path.join(native, 'other.txt'), 'not a native config');
+  await writeFile(path.join(dedicated, 'config.toml'), 'model = "dedicated"\n');
+  const shown = { saved: { follow: null, version: followVersion({}) }, detected: { sources: [] } };
+  const run = async args => ({ ok: true, code: 0, output: args[0] === 'describe' ? [
+    'integration\tcodex-app-server\tCodex\t\tdevice\tCODEX_BIN\t\tfollow models',
+    `target\tcodex-app-server\tsvc\t${receiver}\t${root}\t`,
+    `target\tcodex-app-server@other\tsvc2\t${other}\t${root}\t`,
+    'integration\tclaude-code\tClaude\t\tapi_key\t\t\tfollow models',
+    `target\tclaude-code\tsvc4\t${claudeReceiver}\t${root}\t`,
+    'integration\tdsh-acp\tDSH\t\t\t\t\tfollow models',
+    `target\tdsh-acp\tsvc3\t${other}\t${root}\t`,
+  ].join('\n') : JSON.stringify(shown) });
+  const actions = createActions({ run });
+  const target = 'codex-app-server';
+  for (const invalid of ['relative/config.toml', empty, path.join(native, 'missing.toml'), path.join(native, 'other.txt'), dedicated]) {
+    await assert.rejects(actions.nativeFollowAddSource({ target, path: invalid }), { status: 400 });
+  }
+  await assert.rejects(actions.nativeFollowAddSource({ target: 'dsh-acp', path: file }), { status: 400 });
+  assert.deepEqual((await actions.nativeFollowInfo(target)).detected.sources, []);
+  const added = await actions.nativeFollowAddSource({ target, path: file });
+  assert.equal(added.ok, true);
+  assert.deepEqual(added.source, { home: await realpath(native), profile: null, label: await realpath(native), providers: [], credentials: 'unknown' });
+  assert.equal(await readFile(path.join(receiver, 'config.json'), 'utf8'), config, 'adding a candidate must not alter active follow settings');
+  await actions.nativeFollowAddSource({ target, path: native });
+  const reopened = createActions({ run });
+  assert.deepEqual((await reopened.nativeFollowInfo(target)).detected.sources, [added.source]);
+  assert.deepEqual((await reopened.nativeFollowInfo('codex-app-server@other')).detected.sources, []);
+  await assert.rejects(actions.nativeFollowAddSource({ target: 'claude-code', path: file }), { status: 400 });
+  const claude = await actions.nativeFollowAddSource({ target: 'claude-code', path: claudeFile });
+  assert.equal(claude.source.home, await realpath(claudeNative));
+  assert.deepEqual((await reopened.nativeFollowInfo('claude-code')).detected.sources, [claude.source]);
+  await rm(file);
+  assert.deepEqual((await reopened.nativeFollowInfo(target)).detected.sources, [], 'removed config file is no longer offered');
 });
 
 test('importing offered models adds new rows, optionally refreshes levels and drops models the Harness lacks', () => {

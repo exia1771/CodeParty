@@ -3,12 +3,13 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api.ts';
 import { isExternalManaged, restart } from '../actions.tsx';
 import { Icon } from '../components/icons.tsx';
-import { Button, Notice, Section } from '../components/ui.tsx';
+import { Button, Field, Modal, Notice, Section } from '../components/ui.tsx';
 import { t } from '../i18n.ts';
 import { busy, notify, run } from '../store.ts';
 import type { Integration, NativeFollow as Follow, NativeSource, Target } from '../types.ts';
 
 interface Info { ok: boolean; output?: string; saved?: { follow: Follow | null; invalid: boolean; version: string }; detected?: { sources: NativeSource[]; failed?: boolean } }
+interface AddSourceResult { ok: boolean; output?: string; source?: NativeSource }
 
 function credentialBadge(cred: NativeSource['credentials']): { text: string; tone: string } {
   switch (cred) {
@@ -31,6 +32,10 @@ export function NativeFollow({ integration, target }: { integration: Integration
   const [info, setInfo] = useState<Info | null>(null);
   const [choice, setChoice] = useState<Follow | null>(saved);
   const [pendingRestart, setPendingRestart] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [configPath, setConfigPath] = useState('');
+  const [addError, setAddError] = useState('');
+  const [adding, setAdding] = useState(false);
 
   const load = async () => {
     setInfo(null);
@@ -51,6 +56,26 @@ export function NativeFollow({ integration, target }: { integration: Integration
   const harness = HARNESS_NAMES[integration.name] ?? integration.name;
   const followLabel = t(`${target.target} 跟随本机配置`, `Follow local config for ${target.target}`);
   const stopLabel = t(`${target.target} 停止跟随`, `Stop following local config for ${target.target}`);
+  const addSource = async () => {
+    if (adding || !configPath.trim()) return;
+    setAdding(true);
+    setAddError('');
+    try {
+      const result = await api<AddSourceResult>('/api/native-follow/add-source', { target: target.target, path: configPath.trim() });
+      if (!result.ok || !result.source) {
+        setAddError(result.output ?? t('配置路径检测失败。', 'Config path check failed.'));
+        return;
+      }
+      const source = result.source;
+      setInfo(current => {
+        const previous = current?.detected?.sources ?? [];
+        return { ...current, ok: current?.ok ?? true, detected: { ...current?.detected, sources: previous.some(item => same(item, source)) ? previous : [...previous, source] } };
+      });
+      setAddOpen(false);
+    } catch (error) {
+      setAddError(error instanceof Error ? error.message : t('配置路径检测失败。', 'Config path check failed.'));
+    } finally { setAdding(false); }
+  };
   const save = async () => {
     const version = target.nativeFollow?.version;
     if (!version) return notify(false, t('跟随本机配置', 'Follow Local Config'), t('请重新载入后再保存。', 'Reload before saving.'));
@@ -66,7 +91,10 @@ export function NativeFollow({ integration, target }: { integration: Integration
           <>在 {harness} 里配置一次 provider 和 Key，接收端直接用。接收端仍用自己的目录和会话；每次启动只读取所选配置里的 <strong>provider</strong> 与<strong>已保存的 Key</strong>，MCP、Skill 不会带过来。{harness} 单独使用不受影响。</>,
           <>Reuse your local {harness} <strong>providers</strong> and <strong>saved keys</strong> while keeping this receiver’s own workspace and sessions. MCPs and Skills are not inherited, and standalone {harness} usage is unaffected.</>,
         )}
-      actions={<Button size="sm" variant="ghost" icon="restart" onClick={load}>{t('重新查找', 'Rescan')}</Button>}>
+      actions={<>
+        {useDirectory && <Button size="sm" variant="ghost" icon="plus" disabled={info === null} onClick={() => { setConfigPath(''); setAddError(''); setAddOpen(true); }}>{t('手动添加配置', 'Add Config Path')}</Button>}
+        <Button size="sm" variant="ghost" icon="restart" disabled={adding} onClick={load}>{t('重新查找', 'Rescan')}</Button>
+      </>}>
       <div class="kv-line"><span>{useDirectory ? t('已选目录', 'Selected directory') : t('现在', 'Current')}</span>
         {useDirectory
           ? <strong class="native-config-path">{saved ? label(saved) : t('接收端专用配置', 'Receiver-dedicated config')}</strong>
@@ -119,6 +147,14 @@ export function NativeFollow({ integration, target }: { integration: Integration
         {(pendingRestart || dirty) && <span class="muted">{t('保存后重启接收端生效。', 'Restart the receiver after saving to apply.')}</span>}
         {pendingRestart && !dirty && !isExternalManaged(target) && <Button icon="restart" onClick={async () => { await restart(target); setPendingRestart(false); }}>{t('立即重启', 'Restart Now')}</Button>}
       </div>
+      {addOpen && <Modal title={t('手动添加配置路径', 'Add Config Path')} icon="folder" size="sm" onClose={() => { if (!adding) setAddOpen(false); }} footer={<>
+        <Button disabled={adding} onClick={() => setAddOpen(false)}>{t('取消', 'Cancel')}</Button>
+        <Button variant="primary" icon="check" busy={adding} disabled={!configPath.trim()} onClick={addSource}>{t('保存', 'Save')}</Button>
+      </>}>
+        <Field label={t('配置文件绝对路径', 'Absolute config file path')} hint={t('输入接收端所在主机的配置文件或配置目录路径，保存时会检测。', 'Enter a config file or directory path on the receiver host. It will be checked when saved.')} error={addError || null}>
+          <input class="input mono" type="text" spellcheck={false} data-autofocus value={configPath} disabled={adding} placeholder={harness === 'Codex' ? '…/.codex/config.toml' : '…/.claude/settings.json'} onInput={event => { setConfigPath(event.currentTarget.value); setAddError(''); }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void addSource(); } }} />
+        </Field>
+      </Modal>}
     </Section>
   );
 }

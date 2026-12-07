@@ -38,23 +38,33 @@ codeparty-receiver up
 
 Use `npm.cmd` and `codeparty-receiver.cmd` in Windows PowerShell.
 
-Build and install from `Receiver/` (skip packaging if you already have a `.tgz`; use its actual path):
+### Build & Install from Source (Including Unpublished Features)
+
+To use the latest local checkout, build and install a new local tarball. `npm install -g @codeparty/receiver@latest` retrieves only the published npm version; neither `git pull` nor restarting the supervisor replaces the installed npm package.
+
+Build from the repository's `Receiver/` directory (skip packaging if you already have the new `.tgz`), stop the existing supervisor, then install on the **same host, as the same user, with the same npm prefix**:
 
 - Windows PowerShell:
 
   ```powershell
-  node packaging/pack.mjs --build-ui
-  npm.cmd install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
+  node packaging/pack.mjs --build-ui --require-entry
+  $version = node -p "require('./package.json').version"
+  npm.cmd install -g "./packaging/out/codeparty-receiver-$version.tgz"
+  npm.cmd ls -g @codeparty/receiver --depth=0
   codeparty-receiver.cmd up
   ```
 
 - Linux / WSL2:
 
   ```bash
-  node packaging/pack.mjs --build-ui
-  npm install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
+  node packaging/pack.mjs --build-ui --require-entry
+  version=$(node -p "require('./package.json').version")
+  npm install -g "./packaging/out/codeparty-receiver-$version.tgz"
+  npm ls -g @codeparty/receiver --depth=0
   codeparty-receiver up
   ```
+
+If the existing installation uses a custom prefix (for example `~/.local` under Linux / WSL2), pass `--prefix "$HOME/.local"` to both the install and version-list commands. Check the actual entry point with `command -v codeparty-receiver` (Windows: `Get-Command codeparty-receiver.cmd`). Windows and WSL2 installations are separate. Uncommitted source can produce a local development package (`publishable: false` in its manifest); this does not authorize npm publication. Installing the newly built tarball replaces program code even when its `package.json` version is unchanged.
 
 Other unified commands (use the `codeparty-receiver.cmd` shim in Windows PowerShell):
 
@@ -139,13 +149,7 @@ The following names apply only to instances installed by legacy system service s
 
 Stop the supervisor with `Ctrl+C`, run `npm install -g @codeparty/receiver@<version>` (or install the corresponding tarball) using the same npm prefix, and start `codeparty-receiver up` again. Upgrades and rollbacks replace program files without overwriting user configuration, credentials, or state.
 
-To build a new tarball from source, run from `Receiver/`:
-
-```bash
-node packaging/pack.mjs --build-ui
-npm install -g ./packaging/out/codeparty-receiver-0.1.1.tgz
-codeparty-receiver up
-```
+To upgrade to unpublished local source, follow [Build & Install from Source](#build--install-from-source-including-unpublished-features), install the actual generated `.tgz`, and start the supervisor with its previous port and Hub address.
 
 Use `npm.cmd` and `codeparty-receiver.cmd` on Windows. To restart just one running instance, use `codeparty-receiver dsh-acp restart`; no package reinstall is needed.
 
