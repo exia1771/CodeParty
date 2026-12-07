@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cliEndpointAddress, startCliSession } from '../cli-session.mjs';
+import { cliEndpointAddress, requestCliSession, startCliSession, validEndpointAddress } from '../cli-session.mjs';
 import { webCliPaths, webSkillDoneActions, writeWebSkillGrant } from '../web-skill.mjs';
 
 const CLI = fileURLToPath(new URL('../../scripts/receiver-cli.mjs', import.meta.url));
@@ -24,17 +24,16 @@ const actionId = 'e00000000000040008000000000000008';
 const outputKey = `act:${actionId}:50`;
 const previewId = '11111111-1111-4111-8111-111111111111';
 
-async function fixture(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'hh-cli-session-'));
-  const workspace = path.join(root, 'work');
+async function fixtureInWorkspace(t, root, workspace, extraContext = {}) {
   const stateDir = path.join(root, 'state');
-  await mkdir(workspace);
-  await mkdir(stateDir);
+  await mkdir(workspace, { recursive: true });
+  await mkdir(stateDir, { recursive: true });
   t.after(() => rm(root, { recursive: true, force: true }));
+  const branchId = extraContext.branchId ?? id(6);
   const env = { HARNESSHUB_STATE_DIR: stateDir, HARNESSHUB_WORKSPACE: workspace,
     HARNESSHUB_PROJECT_ID: id(1), HARNESSHUB_MEMBERSHIP_ID: id(2),
     HARNESSHUB_LOCAL_CONTEXT: JSON.stringify({ projectId: id(1), membershipId: id(2), installationId: id(3),
-      hubInstanceId: id(4), connectorId: id(5), kind: 'dsh-acp', generation: 1, branchId: id(6), requestId: id(7) }) };
+      hubInstanceId: id(4), connectorId: id(5), kind: 'dsh-acp', generation: 1, branchId, requestId: id(7), ...extraContext }) };
   const calls = [];
   const server = await startCliSession({ env, createBridge: async () => ({}),
     callTool: async (bridge, name, args) => {
@@ -47,8 +46,13 @@ async function fixture(t) {
       throw new Error('unexpected tool');
     } });
   t.after(() => server.close());
-  const paths = webCliPaths({ stateDir, projectId: id(1), membershipId: id(2), branchId: id(6) });
-  return { root, workspace, env, calls, server, paths };
+  const paths = webCliPaths({ stateDir, workspace, projectId: id(1), membershipId: id(2), branchId });
+  return { root, workspace, stateDir, env, calls, server, paths };
+}
+
+async function fixture(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'hh-cli-session-'));
+  return await fixtureInWorkspace(t, root, path.join(root, 'work'));
 }
 
 function runCli(args, cwd) {
@@ -136,4 +140,153 @@ test('publish without a delivered action id is denied before any tool call', asy
   assert.equal(denied.code, 3);
   assert.equal(JSON.parse(denied.stdout).code, 'CLI_OUTPUT_IDENTITY_MISSING');
   assert.equal(f.calls.length, 0);
+});
+
+test('ordinary long workspace paths bind inside .harness/cli and clean up on close', async t => {
+  if (process.platform === 'win32') return t.skip('POSIX sun_path length test');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'hh-cli-long-'));
+  const workspace = path.join(root, 'nested-project-workspace', 'team-repo-directory-exceeding-standard-unix-socket-length-limit', 'site-root');
+  const f = await fixtureInWorkspace(t, root, workspace);
+  assert.ok(Buffer.byteLength(f.server.address, 'utf8') > 120);
+  assert.equal((await stat(path.dirname(f.server.address))).mode & 0o777, 0o700);
+  assert.equal((await stat(f.server.address)).mode & 0o777, 0o600);
+  await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace, actions: ['web.publish'], actionId, sourceMessageId: id(30) });
+  const publish = await runCli(['web', 'publish', '--session', f.server.sessionFile, '--dir', 'site',
+    '--entry', 'index.html', '--title', 'LongWorkspace'], workspace);
+  assert.equal(publish.code, 0, publish.stdout + publish.stderr);
+  assert.equal(JSON.parse(publish.stdout).result.client_message_id, outputKey);
+  await f.server.close();
+  await assert.rejects(access(f.server.sessionFile), { code: 'ENOENT' });
+  await assert.rejects(access(f.server.address), { code: 'ENOENT' });
+});
+
+test('non-ASCII UTF-8 workspaces whose byte length exceeds sun_path bind and clean up', async t => {
+  if (process.platform === 'win32') return t.skip('POSIX multi-byte UTF-8 sun_path length test');
+  // Use a short base directory so UTF-16 char length stays below 103 while UTF-8 byte length exceeds 108.
+  const root = await mkdtemp('/tmp/hh-');
+  const workspace = path.join(root, '工作区中文项目'.repeat(3));
+  const f = await fixtureInWorkspace(t, root, workspace);
+  assert.ok(f.server.address.length <= 103, `expected char length <= 103, got ${f.server.address.length}`);
+  assert.ok(Buffer.byteLength(f.server.address, 'utf8') > 108,
+    `expected UTF-8 byte length > 108, got ${Buffer.byteLength(f.server.address, 'utf8')}`);
+  await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace, actions: ['web.publish'], actionId, sourceMessageId: id(30) });
+  const publish = await runCli(['web', 'publish', '--session', f.server.sessionFile, '--dir', 'site',
+    '--entry', 'index.html', '--title', 'Utf8Workspace'], workspace);
+  assert.equal(publish.code, 0, publish.stdout + publish.stderr);
+  assert.equal(JSON.parse(publish.stdout).result.client_message_id, outputKey);
+  await f.server.close();
+  await assert.rejects(access(f.server.sessionFile), { code: 'ENOENT' });
+  await assert.rejects(access(f.server.address), { code: 'ENOENT' });
+});
+
+test('short POSIX socket paths remain functional and clean up directly', async t => {
+  if (process.platform === 'win32') return t.skip('POSIX short path test');
+  const root = await mkdtemp('/tmp/hhs-');
+  const f = await fixtureInWorkspace(t, root, path.join(root, 'w'));
+  assert.ok(Buffer.byteLength(f.server.address, 'utf8') <= 103,
+    `expected short socket <= 103 bytes, got ${Buffer.byteLength(f.server.address, 'utf8')}`);
+  await writeWebSkillGrant({ paths: f.paths, requestId: id(7), workspace: f.workspace, actions: ['web.publish'], actionId, sourceMessageId: id(30) });
+  const publish = await runCli(['web', 'publish', '--session', f.server.sessionFile, '--dir', 'site',
+    '--entry', 'index.html', '--title', 'ShortWorkspace'], f.workspace);
+  assert.equal(publish.code, 0, publish.stdout + publish.stderr);
+  await f.server.close();
+  await assert.rejects(access(f.server.sessionFile), { code: 'ENOENT' });
+  await assert.rejects(access(f.server.address), { code: 'ENOENT' });
+});
+
+test('two concurrent sessions keep independent sockets and clean up without breaking siblings', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'hh-cli-two-'));
+  const workspace = path.join(root, 'shared-long-workspace-folder-for-concurrent-sessions-exceeding-limit');
+  const stateDir = path.join(root, 'state');
+  await mkdir(workspace, { recursive: true });
+  await mkdir(stateDir, { recursive: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const makeEnv = branchId => ({ HARNESSHUB_STATE_DIR: stateDir, HARNESSHUB_WORKSPACE: workspace,
+    HARNESSHUB_PROJECT_ID: id(1), HARNESSHUB_MEMBERSHIP_ID: id(2),
+    HARNESSHUB_LOCAL_CONTEXT: JSON.stringify({ projectId: id(1), membershipId: id(2), installationId: id(3),
+      hubInstanceId: id(4), connectorId: id(5), kind: 'dsh-acp', generation: 1, branchId, requestId: id(7) }) });
+  const calls = [];
+  const callTool = async (_bridge, name, args) => {
+    calls.push({ name, args });
+    return { message_id: id(20), artifact_id: id(21), revision: 'b'.repeat(64), parent_revision: null,
+      title: args.title, entry: args.entry, file_count: 1, total_bytes: 10, client_message_id: args.client_message_id, attachments: [] };
+  };
+  const [first, second] = await Promise.all([
+    startCliSession({ env: makeEnv(id(6)), createBridge: async () => ({}), callTool }),
+    startCliSession({ env: makeEnv(id(16)), createBridge: async () => ({}), callTool }),
+  ]);
+  t.after(async () => { await first.close(); await second.close(); });
+  assert.notEqual(first.sessionFile, second.sessionFile);
+  assert.notEqual(first.address, second.address);
+  await writeWebSkillGrant({ paths: webCliPaths({ stateDir, workspace, projectId: id(1), membershipId: id(2), branchId: id(6) }),
+    requestId: id(7), workspace, actions: ['web.publish'], actionId, sourceMessageId: id(30) });
+  await writeWebSkillGrant({ paths: webCliPaths({ stateDir, workspace, projectId: id(1), membershipId: id(2), branchId: id(16) }),
+    requestId: id(7), workspace, actions: ['web.publish'], actionId, sourceMessageId: id(31) });
+
+  const firstRes = await runCli(['web', 'publish', '--session', first.sessionFile, '--dir', 'site', '--entry', 'index.html', '--title', 'First'], workspace);
+  const secondRes = await runCli(['web', 'publish', '--session', second.sessionFile, '--dir', 'site', '--entry', 'index.html', '--title', 'Second'], workspace);
+  assert.equal(firstRes.code, 0, firstRes.stdout + firstRes.stderr);
+  assert.equal(secondRes.code, 0, secondRes.stdout + secondRes.stderr);
+
+  await first.close();
+  if (process.platform !== 'win32') await assert.rejects(access(first.address), { code: 'ENOENT' });
+  await assert.rejects(access(first.sessionFile), { code: 'ENOENT' });
+  const secondStillAlive = await runCli(['web', 'publish', '--session', second.sessionFile, '--dir', 'site', '--entry', 'index.html', '--title', 'SecondStill'], workspace);
+  assert.equal(secondStillAlive.code, 0, secondStillAlive.stdout + secondStillAlive.stderr);
+
+  // Replacement session on the same logical key keeps its descriptor intact when the superseded session closes.
+  const replacement = await startCliSession({ env: makeEnv(id(16)), createBridge: async () => ({}), callTool });
+  t.after(() => replacement.close());
+  assert.equal(replacement.sessionFile, second.sessionFile);
+  assert.notEqual(replacement.address, second.address);
+  await second.close();
+  if (process.platform !== 'win32') await assert.rejects(access(second.address), { code: 'ENOENT' });
+  const replacementRes = await runCli(['web', 'publish', '--session', replacement.sessionFile, '--dir', 'site', '--entry', 'index.html', '--title', 'Replacement'], workspace);
+  assert.equal(replacementRes.code, 0, replacementRes.stdout + replacementRes.stderr);
+  await replacement.close();
+  await assert.rejects(access(replacement.sessionFile), { code: 'ENOENT' });
+  if (process.platform !== 'win32') await assert.rejects(access(replacement.address), { code: 'ENOENT' });
+});
+
+test('endpoint validation preserves Win32 named pipes and rejects escaped or symlinked sockets', async t => {
+  const winPipe = cliEndpointAddress({ key: 'p_m_b', sessionDir: 'C:\\Users\\test\\work\\.harness\\cli' }, 'sess1234', 'win32');
+  assert.equal(validEndpointAddress(winPipe, 'C:\\Users\\test\\work', 'pipe', 'win32'), true);
+  assert.equal(validEndpointAddress('C:\\Users\\test\\work\\not-a-pipe', 'C:\\Users\\test\\work', 'pipe', 'win32'), false);
+  assert.equal(validEndpointAddress(winPipe, '/tmp/work', 'pipe', 'linux'), false);
+  assert.equal(validEndpointAddress('/tmp/other/a.sock', '/tmp/work', 'unix', 'linux'), false);
+  assert.equal(validEndpointAddress('/tmp/work/.harness/cli/a.sock', '/tmp/work', 'unix', 'linux'), true);
+
+  if (process.platform === 'win32') return;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'hh-cli-sec-'));
+  const workspace = path.join(root, 'work');
+  const outside = path.join(root, 'outside');
+  await mkdir(path.join(workspace, '.harness'), { recursive: true });
+  await mkdir(outside, { recursive: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const craftedFile = path.join(workspace, '.harness', 'crafted.json');
+  await writeFile(craftedFile, JSON.stringify({
+    version: 1, session_id: 's1', token: 't1', transport: 'unix',
+    address: path.join(outside, 'escape.sock'), workspace, expires_at: Date.now() + 60_000,
+  }));
+  const escaped = await requestCliSession({ sessionFile: craftedFile, action: 'help', cwd: workspace });
+  assert.equal(escaped.ok, false);
+  assert.equal(escaped.code, 'CLI_SESSION_INVALID');
+
+  // A symlinked .harness/cli directory must not be traversed by long-path dirfd open.
+  const longWork = path.join(root, 'a'.repeat(90));
+  await mkdir(path.join(longWork, '.harness'), { recursive: true });
+  try {
+    await symlink(outside, path.join(longWork, '.harness', 'cli'));
+  } catch (error) {
+    if (error.code === 'EPERM' || error.code === 'EACCES') return t.skip('symlinks unavailable');
+    throw error;
+  }
+  const craftedSymlinkFile = path.join(longWork, '.harness', 'cli', 's.json');
+  await writeFile(craftedSymlinkFile, JSON.stringify({
+    version: 1, session_id: 's2', token: 't2', transport: 'unix',
+    address: path.join(longWork, '.harness', 'cli', '123456789012345678901234.sock'), workspace: longWork, expires_at: Date.now() + 60_000,
+  }));
+  const symRes = await requestCliSession({ sessionFile: craftedSymlinkFile, action: 'help', cwd: longWork });
+  assert.equal(symRes.ok, false);
+  assert.equal(symRes.code, 'CLI_CONNECT_FAILED');
 });

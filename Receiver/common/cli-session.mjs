@@ -1,7 +1,8 @@
 // Per-native-session local CLI endpoint. The MCP stdio process owns the live draft
 // state, so CLI commands must talk to it instead of starting a second browser.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { chmod, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -25,6 +26,7 @@ export const WEB_CLI_USAGE = `Code Party Receiver — 显式网页作品命令
 
 const MAX_REQUEST_BYTES = 64 * 1024;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const UNIX_PATH_MAX = 103;
 const ACTION_TOOL = {
   publish: 'web_artifact_publish',
   receive: 'web_artifact_receive',
@@ -161,6 +163,62 @@ export function cliEndpointAddress(paths, sessionId, platform = process.platform
   return path.join(paths.sessionDir, `${createHash('sha256').update(`${paths.key}:${sessionId}`).digest('hex').slice(0, 24)}.sock`);
 }
 
+export function validEndpointAddress(address, workspace, transport = null, platform = process.platform) {
+  if (typeof address !== 'string' || !address || address.includes('\0')) return false;
+  if (platform === 'win32') {
+    return (transport == null || transport === 'pipe') && address.startsWith('\\\\.\\pipe\\');
+  }
+  return (transport == null || transport === 'unix')
+    && !address.startsWith('\\\\.\\pipe\\')
+    && path.isAbsolute(address)
+    && inside(workspace, address);
+}
+
+let cwdLock = Promise.resolve();
+function serializeCwd(task) {
+  const run = cwdLock.then(task, task);
+  cwdLock = run.catch(() => {});
+  return run;
+}
+
+async function withUnixSocketTarget(socketPath, operation) {
+  if (process.platform === 'win32' || Buffer.byteLength(socketPath, 'utf8') <= UNIX_PATH_MAX) {
+    return await operation(socketPath);
+  }
+  const dir = path.dirname(socketPath);
+  const name = path.basename(socketPath);
+  if (process.platform === 'linux') {
+    // Keep the socket inside workspace/.harness/cli without mutating process.cwd() or
+    // hitting Linux's 108-byte sun_path limit on long or multi-byte UTF-8 workspace paths.
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0) | (fsConstants.O_NOFOLLOW ?? 0);
+    const dirHandle = await open(dir, flags);
+    try {
+      return await operation(`/proc/self/fd/${dirHandle.fd}/${name}`);
+    } finally {
+      await dirHandle.close().catch(() => {});
+    }
+  }
+  return await serializeCwd(async () => {
+    const previous = process.cwd();
+    process.chdir(dir);
+    try {
+      return await operation(name);
+    } finally {
+      process.chdir(previous);
+    }
+  });
+}
+
+async function connectCliSocket(address) {
+  return await withUnixSocketTarget(address, target => new Promise((resolve, reject) => {
+    const socket = net.connect(target);
+    const onConnect = () => { socket.off('error', onError); resolve(socket); };
+    const onError = error => { socket.off('connect', onConnect); socket.destroy(); reject(error); };
+    socket.once('connect', onConnect);
+    socket.once('error', onError);
+  }));
+}
+
 export async function startCliSession({ env = process.env, callTool, createBridge } = {}) {
   const binding = bindingOf(env);
   const paths = binding ? webCliPaths({ stateDir: binding.stateDir, workspace: binding.workspace,
@@ -172,7 +230,9 @@ export async function startCliSession({ env = process.env, callTool, createBridg
   // so the shell reaches the same endpoint without exposing it to web artifacts.
   const socketDir = paths.sessionDir;
   await mkdir(paths.dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') await chmod(paths.dir, 0o700).catch(() => {});
   await mkdir(socketDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') await chmod(socketDir, 0o700).catch(() => {});
   const token = randomBytes(24).toString('hex');
   const sessionId = randomBytes(8).toString('hex');
   // Every endpoint is independent: tests or two Receivers may bind the same logical
@@ -199,15 +259,21 @@ export async function startCliSession({ env = process.env, callTool, createBridg
       }
     })();
   });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(address, () => { server.off('error', reject); resolve(); });
-  });
+  try {
+    await withUnixSocketTarget(address, target => new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(target, () => { server.off('error', reject); resolve(); });
+    }));
+  } catch (error) {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); }).catch(() => {});
+    throw error;
+  }
   if (process.platform !== 'win32') await chmod(address, 0o600).catch(() => {});
   await writeFile(paths.sessionFile, JSON.stringify(descriptor), { mode: 0o600 });
   await chmod(paths.sessionFile, 0o600).catch(() => {});
   return {
     sessionFile: paths.sessionFile,
+    address,
     close: async () => {
       await new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); });
       const current = JSON.parse(await readFile(paths.sessionFile, 'utf8').catch(() => 'null'));
@@ -222,8 +288,9 @@ export async function requestCliSession({ sessionFile, action, args = {}, cwd = 
   let descriptor;
   try { descriptor = JSON.parse(await readFile(path.resolve(sessionFile), 'utf8')); }
   catch { return { ok: false, code: 'CLI_SESSION_NOT_FOUND', exit: EXIT.UNAVAILABLE, message: '当前会话没有可用的 CLI 会话文件。' }; }
-  if (!descriptor || descriptor.version !== 1 || typeof descriptor.address !== 'string' || typeof descriptor.token !== 'string'
-    || typeof descriptor.workspace !== 'string' || !path.isAbsolute(descriptor.workspace))
+  if (!descriptor || descriptor.version !== 1 || typeof descriptor.token !== 'string' || !descriptor.token
+    || typeof descriptor.workspace !== 'string' || !path.isAbsolute(descriptor.workspace)
+    || !validEndpointAddress(descriptor.address, descriptor.workspace, descriptor.transport ?? null))
     return { ok: false, code: 'CLI_SESSION_INVALID', exit: EXIT.UNAVAILABLE, message: 'CLI 会话文件格式无效。' };
   if (!Number.isFinite(descriptor.expires_at) || Date.now() > descriptor.expires_at)
     return { ok: false, code: 'CLI_SESSION_EXPIRED', exit: EXIT.EXPIRED, message: 'CLI 会话文件已过期；请重新打开会话。' };
@@ -233,22 +300,34 @@ export async function requestCliSession({ sessionFile, action, args = {}, cwd = 
   if (action !== 'help' && resolvedCwd !== path.resolve(descriptor.workspace))
     return { ok: false, code: 'CLI_WORKSPACE_ROOT_REQUIRED', exit: EXIT.DENIED, message: '请在当前会话工作区根目录运行该命令。' };
   return await new Promise(resolve => {
-    const socket = net.connect(descriptor.address);
+    let socket = null;
     let buffer = '';
-    const timer = setTimeout(() => { socket.destroy(); resolve({ ok: false, code: 'CLI_TIMEOUT', exit: EXIT.UNAVAILABLE, message: 'Receiver 会话未响应。' }); }, timeoutMs);
-    const finish = value => { clearTimeout(timer); socket.destroy(); resolve(value); };
-    socket.on('connect', () => socket.write(`${JSON.stringify({ token: descriptor.token, action, args })}\n`));
-    socket.on('data', chunk => {
-      buffer += chunk;
-      if (buffer.length > MAX_REQUEST_BYTES) return finish({ ok: false, code: 'CLI_RESPONSE_TOO_LARGE', exit: EXIT.UNAVAILABLE });
-      const newline = buffer.indexOf('\n');
-      if (newline < 0) return;
-      try { finish(JSON.parse(buffer.slice(0, newline))); }
-      catch { finish({ ok: false, code: 'CLI_PROTOCOL_ERROR', exit: EXIT.INVALID }); }
-    });
-    socket.on('error', error => finish({ ok: false, code: error.code === 'ENOENT' ? 'CLI_SESSION_UNAVAILABLE' : 'CLI_CONNECT_FAILED',
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket?.destroy();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish({ ok: false, code: 'CLI_TIMEOUT', exit: EXIT.UNAVAILABLE, message: 'Receiver 会话未响应。' }), timeoutMs);
+    void connectCliSocket(descriptor.address).then(connected => {
+      if (settled) { connected.destroy(); return; }
+      socket = connected;
+      socket.on('data', chunk => {
+        buffer += chunk;
+        if (buffer.length > MAX_REQUEST_BYTES) return finish({ ok: false, code: 'CLI_RESPONSE_TOO_LARGE', exit: EXIT.UNAVAILABLE });
+        const newline = buffer.indexOf('\n');
+        if (newline < 0) return;
+        try { finish(JSON.parse(buffer.slice(0, newline))); }
+        catch { finish({ ok: false, code: 'CLI_PROTOCOL_ERROR', exit: EXIT.INVALID }); }
+      });
+      socket.on('error', error => finish({ ok: false, code: error.code === 'ENOENT' ? 'CLI_SESSION_UNAVAILABLE' : 'CLI_CONNECT_FAILED',
+        exit: EXIT.UNAVAILABLE, message: '当前 Receiver 会话不可达。' }));
+      socket.on('end', () => finish({ ok: false, code: 'CLI_SESSION_UNAVAILABLE', exit: EXIT.UNAVAILABLE }));
+      socket.write(`${JSON.stringify({ token: descriptor.token, action, args })}\n`);
+    }, error => finish({ ok: false, code: error.code === 'ENOENT' ? 'CLI_SESSION_UNAVAILABLE' : 'CLI_CONNECT_FAILED',
       exit: EXIT.UNAVAILABLE, message: '当前 Receiver 会话不可达。' }));
-    socket.on('end', () => { if (!buffer) finish({ ok: false, code: 'CLI_SESSION_UNAVAILABLE', exit: EXIT.UNAVAILABLE }); });
   });
 }
 
