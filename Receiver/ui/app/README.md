@@ -36,6 +36,20 @@ node ui/app/scripts/mock-server.mjs --lang en                          # 指定�
 
 `scripts/mock-server.mjs` 使用纯内存模拟状态与演示动作，不会修改任何本机接收端实例。
 
+## 可选浏览器验收检查
+
+构建前端后，在 `Receiver/` 目录运行 `ui/test/admin-readiness-browser.test.mjs`，验证 420 CSS 像素窄窗中的实际渲染与操作。两个环境变量分别指向已有的本机 Playwright Core ESM 入口（`index.mjs`）和 Chromium 可执行文件；检查本身不安装依赖。
+
+```bash
+RECEIVER_UI_TEST_BROWSER_MODULE=/absolute/path/to/playwright-core/index.mjs \
+RECEIVER_UI_TEST_BROWSER_BIN=/absolute/path/to/chromium \
+node --test ui/test/admin-readiness-browser.test.mjs
+```
+
+Windows PowerShell 使用 `$env:RECEIVER_UI_TEST_BROWSER_MODULE`、`$env:RECEIVER_UI_TEST_BROWSER_BIN` 设置同名变量后运行 Node；WSL 的临时浏览器配置目录（`TMPDIR`）须位于 Linux 文件系统，勿使用 Windows 挂载盘。两个变量均未设置时明确跳过；均已设置时浏览器启动失败即为测试失败，不计作跳过。
+
+检查通过实际本机 HTTP 服务提供构建产物，使用纯内存模拟动作，覆盖更新确认前键盘取消、明确未提交失败及原服务恢复、回执未确认时保留维护状态，以及跟随本机配置版本冲突后恢复保存且不自动重启。它不使用真实 Harness、凭证、公共下载、安装器或系统服务；实际 OS 输入/DPI、安装和系统托管仍须独立验收。
+
 ## 目录结构
 
 | 位置 | 内容 |

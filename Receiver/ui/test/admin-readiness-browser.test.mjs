@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { createServer } from '../server.mjs';
+
+// Opt in with an existing Playwright Core module entry and a Chromium executable.
+// No installed Receiver, real Hub, Harness account, system service or network download is used.
+const modulePath = process.env.RECEIVER_UI_TEST_BROWSER_MODULE;
+const browserPath = process.env.RECEIVER_UI_TEST_BROWSER_BIN;
+const options = { skip: !modulePath && !browserPath ? 'isolated Chromium test is opt-in' : false, timeout: 45_000 };
+const targetId = 'codex-app-server@acceptance';
+const oldVersion = '1.2.3';
+const newVersion = '1.3.0';
+const followVersion = 'a'.repeat(64);
+const nextFollowVersion = 'b'.repeat(64);
+const source = { home: '/synthetic/native setup', profile: null, label: '/synthetic/native setup', providers: [], credentials: 'unknown' };
+
+function fixture({ ambiguous = false } = {}) {
+  const calls = [];
+  const install = {
+    version: 1, harness: 'codex', install_id: 'hi_synthetic', source: 'npm-global', entry_point: '/synthetic/bin/codex',
+    installed_version: oldVersion, running_version: oldVersion, candidate_version: newVersion,
+    update: { state: 'available', available: true, supported: true, adapter: 'npm' },
+    running: { instances: 1, busy: false, maintenance: false },
+    instances: { alive: 1, stale: 0, busy: false, queued: 0, background: 0, waiting: 0, confirmed_idle: true, instances: [] },
+  };
+  const target = {
+    target: targetId, service: 'synthetic-receiver', instance: 'acceptance', active: 'active', mainPid: 42001,
+    mode: 'token', secrets: {}, extensionSecrets: [], needsMigration: false, login: null,
+    proxy: null, proxyReady: true, experimental: null, executable: install.entry_point,
+    settings: null, extensions: null, status: { tone: 'ok', text: 'Synthetic ready' }, lastEventAt: null,
+    nativeFollow: { follow: null, invalid: false, version: followVersion }, updates: install,
+  };
+  const state = {
+    hub: { url: 'http://127.0.0.1:5617', reachable: true, discovery: true }, credentialSaved: true, systemd: false,
+    updates: { allow_execute: true, programs: [{ integration: 'codex-app-server', harness: 'codex', display_name: 'Codex', downloads: [] }], jobs: { active: [], recent: [] } },
+    integrations: [{ name: 'codex-app-server', description: 'Synthetic Codex', secrets: [], login: [], binVar: 'CODEX_BIN', experimental: null, native: ['follow'], targets: [target] }],
+  };
+  let followAttempts = 0;
+  const actions = {
+    harnessUpdateMaintenance: async body => {
+      calls.push({ action: 'maintenance', ...body });
+      install.running.maintenance = body.active;
+      return { ok: true, active: body.active };
+    },
+    action: async body => {
+      calls.push({ ...body });
+      assert.equal(body.target, targetId);
+      assert.ok(['stop', 'start'].includes(body.action), 'fixture does not authorize any other lifecycle action');
+      const running = body.action === 'start';
+      target.active = running ? 'active' : 'inactive';
+      target.mainPid = running ? 42002 : 0;
+      install.instances.alive = install.running.instances = running ? 1 : 0;
+      return { ok: true };
+    },
+    harnessUpdateRequest: async body => {
+      calls.push({ action: 'request', ...body });
+      return ambiguous ? { ok: false, output: 'SYNTHETIC_RECEIPT_LOST' }
+        : { ok: false, job_submitted: false, output: 'SYNTHETIC_PRE_SUBMISSION_REFUSAL' };
+    },
+    nativeFollowInfo: async () => ({ ok: true, saved: target.nativeFollow, detected: { sources: [source] } }),
+    nativeFollow: async body => {
+      calls.push({ action: 'follow', ...body });
+      if (++followAttempts === 1) {
+        target.nativeFollow.version = nextFollowVersion;
+        return { ok: false, output: 'SYNTHETIC_FOLLOW_CONFLICT' };
+      }
+      assert.equal(body.expectedVersion, nextFollowVersion);
+      target.nativeFollow = { follow: body.follow, invalid: false, version: 'c'.repeat(64) };
+      target.restartRequired = true;
+      target.restartReason = 'follow';
+      return { ok: true, output: 'Synthetic follow saved' };
+    },
+    stopLogins: () => {},
+  };
+  return { calls, state, target, install, actions };
+}
+
+async function withPage(t, f, run) {
+  assert.ok(modulePath && browserPath, 'set both RECEIVER_UI_TEST_BROWSER_MODULE and RECEIVER_UI_TEST_BROWSER_BIN');
+  const { chromium } = await import(pathToFileURL(modulePath).href);
+  const { server } = createServer({ port: 0, lang: 'en', actions: f.actions, state: async () => f.state });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    t.diagnostic(`Chromium ${browser.version()}, 420 CSS px; synthetic loopback only`);
+    const context = await browser.newContext({ viewport: { width: 420, height: 900 }, locale: 'en-US', reducedMotion: 'reduce' });
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const page = await context.newPage();
+    page.setDefaultTimeout(12_000);
+    await run(page, origin + '/?lang=en');
+  } finally {
+    await browser?.close();
+    server.closeAllConnections();
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+async function openUpdate(page, base) {
+  await page.goto(base);
+  await page.getByRole('button', { name: /Program Updates/ }).click();
+  const update = page.getByRole('button', { name: 'Update Codex', exact: true });
+  await update.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Confirm Update', exact: true }).waitFor();
+  assert.match(await dialog.innerText(), /1\.3\.0.*receivers/s);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 420);
+  assert.equal(await dialog.evaluate(el => el.contains(document.activeElement)), true);
+  return { dialog, update };
+}
+
+test('narrow Program Updates: Escape cancels without mutation; confirmed rejection restores original service', options, async t => {
+  const f = fixture();
+  await withPage(t, f, async (page, base) => {
+    const { dialog, update } = await openUpdate(page, base);
+    assert.deepEqual(f.calls, []);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    // Preact's unmount effect restores focus after the dialog disappears from DOM.
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Update Codex');
+    assert.deepEqual(f.calls, []);
+    await page.keyboard.press('Enter');
+    await dialog.getByRole('button', { name: 'Confirm Update', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: /SYNTHETIC_PRE_SUBMISSION_REFUSAL/ }).waitFor();
+    await update.waitFor();
+    assert.equal(await update.isEnabled(), true);
+    assert.deepEqual(f.calls.map(call => call.action), ['maintenance', 'stop', 'request', 'maintenance', 'start']);
+    const [mark, , request, clear] = f.calls;
+    assert.equal(mark.active, true);
+    assert.equal(clear.active, false);
+    assert.equal(mark.target, targetId);
+    assert.equal(clear.target, targetId);
+    assert.equal(mark.reason, `ui:${request.requestId}`);
+    assert.equal(clear.reason, mark.reason);
+    assert.equal(request.target, targetId);
+    assert.equal(request.expectedInstalledVersion, oldVersion);
+    assert.equal(request.toVersion, newVersion);
+    assert.equal(request.execute, true);
+    assert.deepEqual(request.restoreTargets, [targetId]);
+    assert.equal(f.target.active, 'active');
+    assert.equal(f.install.installed_version, oldVersion);
+  });
+});
+
+test('unconfirmed update receipt leaves maintenance held without local clear, restart or resubmission', options, async t => {
+  const f = fixture({ ambiguous: true });
+  await withPage(t, f, async (page, base) => {
+    const { dialog } = await openUpdate(page, base);
+    await dialog.getByRole('button', { name: 'Confirm Update', exact: true }).click();
+    const warning = page.getByRole('alert').filter({ hasText: /SYNTHETIC_RECEIPT_LOST/ });
+    await warning.waitFor();
+    assert.match(await warning.innerText(), /maintenance lock retained/i);
+    assert.deepEqual(f.calls.map(call => call.action), ['maintenance', 'stop', 'request']);
+    assert.equal(f.install.running.maintenance, true);
+    assert.equal(f.target.active, 'inactive');
+    assert.equal(await page.getByRole('button', { name: /^Update All/ }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Check Updates', exact: true }).isEnabled(), true);
+  });
+});
+
+test('NativeFollow preserves selection after failed CAS, reloads version and only offers explicit restart after successful save', options, async t => {
+  const f = fixture();
+  await withPage(t, f, async (page, base) => {
+    await page.goto(base + `#/${targetId}/access`);
+    const group = page.getByRole('radiogroup', { name: 'Follow source' });
+    // The label is the accessible radio name; use a name match rather than a CSS implementation detail.
+    const radio = group.getByRole('radio', { name: /synthetic\/native setup/ });
+    await radio.check();
+    const save = page.getByRole('button', { name: 'Save Follow Setting', exact: true });
+    await save.focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('alert').filter({ hasText: /SYNTHETIC_FOLLOW_CONFLICT/ }).waitFor();
+    assert.equal(await radio.isChecked(), true);
+    assert.equal(f.target.nativeFollow.follow, null);
+    assert.equal(await page.getByRole('button', { name: 'Restart Now', exact: true }).count(), 0);
+    await save.click();
+    const followSection = page.locator('section.section').filter({ has: group });
+    await followSection.getByRole('button', { name: 'Restart Now', exact: true }).waitFor();
+    assert.deepEqual(f.calls.map(call => call.action), ['follow', 'follow']);
+    assert.deepEqual(f.calls.map(call => call.expectedVersion), [followVersion, nextFollowVersion]);
+    assert.deepEqual(f.calls.at(-1).follow, { home: source.home, profile: null });
+    assert.equal(f.target.restartRequired, true);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 420);
+    assert.equal(await save.isDisabled(), true);
+  });
+});

@@ -36,6 +36,20 @@ node ui/app/scripts/mock-server.mjs --lang en                          # Set ini
 
 `scripts/mock-server.mjs` uses in-memory mock state and simulated actions and never modifies real receiver instances on your machine.
 
+## Opt-in browser acceptance checks
+
+After building the UI, run `ui/test/admin-readiness-browser.test.mjs` from `Receiver/` to exercise the rendered page at 420 CSS pixels. Point both environment variables at an existing local Playwright Core ESM entry (`index.mjs`) and Chromium executable; no dependency is installed by the check itself.
+
+```bash
+RECEIVER_UI_TEST_BROWSER_MODULE=/absolute/path/to/playwright-core/index.mjs \
+RECEIVER_UI_TEST_BROWSER_BIN=/absolute/path/to/chromium \
+node --test ui/test/admin-readiness-browser.test.mjs
+```
+
+On Windows set the same variables with `$env:RECEIVER_UI_TEST_BROWSER_MODULE` and `$env:RECEIVER_UI_TEST_BROWSER_BIN` before invoking Node. Under WSL use a Linux-filesystem temporary profile (`TMPDIR`), not a mounted Windows drive. When neither variable is set these checks are explicitly skipped; with both set, launching the browser is part of the test, not a skip condition.
+
+The test serves the built UI via the actual loopback HTTP server with in-memory fixture actions. It checks keyboard cancellation before any update mutation, confirmed pre-submission rejection and restoration, maintenance retention on an unconfirmed receipt, and NativeFollow's version-conflict recovery without an automatic restart. No real Harness, credential, public download, installer, or system service is used; real OS input/DPI and installation or service lifecycle still require independent acceptance.
+
 ## Directory Layout
 
 | Path | Description |
