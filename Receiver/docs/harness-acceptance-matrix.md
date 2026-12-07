@@ -4,7 +4,7 @@
 
 ## 口径
 
-- 真实 CLI 证据一律来自隔离 `HOME` / 原生数据目录 + loopback 合成模型端点，没有真实账号、OAuth、真实模型或外网；只能证明协议与生命周期，不能证明真实模型质量、真实 Hub 联调或正式性能。
+- 真实 CLI 证据都使用隔离 `HOME` / 原生数据目录和 loopback 合成模型端点，均无真实账号、OAuth 或真实模型。隔离强度按实际证据区分：Codex / MiniMax 早期 smoke 与 DSH 探针另有 bwrap / unshare 网络隔离（E1、E3）；Claude 只把模型端点指向 loopback 合成服务，未做硬网络隔离（E2）。两者都只能证明协议与生命周期，不能证明真实模型质量、真实 Hub 联调或正式性能。
 - `✅`：真实 CLI 且经连接器 / FakeHub 端到端观察到该行为。
 - `🟦`：真实 CLI 直接协议或适配器 runtime 观察到，但未走完整 Hub / 连接器链路（无 ACK、队列等端到端观测）。
 - `🟧`：只有确定性 fixture / mock 测试，未在真实 CLI 上重复。
@@ -20,7 +20,8 @@
 | 执行 | `execution_id` | `TurnControls.begin`，见报告 `active_turn` | stop / cancel 的精确目标 |
 | 原生会话 | `threadId`（Codex thread、ACP session） | `runtime.open` | warm / resume 的身份 |
 | 原生回合 | 适配器 turn id（Codex `turn.id`、steer target 等） | 各 `src/native/runtime.mjs` | steer 只能绑定当前回合 |
-| 原生受理 | `native-prompt-accepted`（日志 `prompt-start`） | `common/prompt-timing.mjs` | 原生已接收输入，不等首个模型事件 |
+| 连接器提交边界 | 日志 `prompt-start`（`onInputSubmitted`） | `Connector.processItem` | 连接器已把输入交给 runtime，不等于原生已确认受理 |
+| 原生确认受理 | `native-prompt-accepted`（按适配器语义） | Codex `_beginNativeTurn`、Claude lifecycle `started`、MiniMax 首个有效进展；DSH / Antigravity 无独立 accept | 适配器确认收到输入的时间点，与 `prompt-start` 分开记录；DSH / Antigravity 只能以首个进展或终态为准 |
 | 原生首事件 | `native-prompt-first-progress`，`kind` ∈ `reasoning / reply / tool / plan` | 各 runtime 的分类回调 | 首个可见进展；15s 未到告警 `native-prompt-waiting` |
 | 首事件回执 | `active_turn.native_progress_at` | `Connector.noteNativeProgress` | 只记录一次，且受动作 / 分支 / 请求 / 代次围栏 |
 | 原生结束 | `native-prompt-ended`、`turn-done` | `common/prompt-timing.mjs`、`processItem` | 终态、`progressSeen`、outcome |
@@ -41,10 +42,13 @@
 
 | 观测 | Codex | Claude Code | DSH | MiniMax Code | Antigravity |
 | --- | --- | --- | --- | --- | --- |
-| 原生首事件分类与顺序 | 🟦 E1（`turn/started` → `item/started`）+ 🟧 E4 | 🟧 E8 | 🟧 E7（连接器侧；真实日志未记录首事件字段） | 🟧 E7（runtime 已接线，无适配器专项用例） | 🟧 E11 |
+| 原生首事件分类与顺序 | 🟦 E1（仅原始事件顺序：`turn/started` → `item/started`；`userMessage` 是回显）+ 🟧 E4 | 🟧 E8 | 🟧 E7（连接器侧；真实日志未记录首事件字段） | 🟧 E7（runtime 已接线，无适配器专项用例） | 🟧 E11 |
 | 首事件只记一次、身份围栏 | 🟧 E7 | 🟧 E7 | 🟧 E7 | 🟧 E7 | 🟧 E7 |
 | ACK 只在终态后推进 | 🟧 E4 | 🟧 E4（共享连接器） | ✅ E3（`acksThroughCursor: 7`） | 🟧 E4 | 🟧 E4 |
-| ACK 失败不置位、原键重试 | 🟧 E13 | 🟧 E13 | 🟧 E13 | 🟧 E13 | 🟧 E13 |
+| ACK 同一游标失败不置位、原键重试 | 🟧 E13 | 🟧 E13 | 🟧 E13 | 🟧 E13 | 🟧 E13 |
+
+> E1 的 `item/started` 包含 `userMessage` 回显，只证明真实原始事件顺序，不是有效首进展；分类与首进展时间戳以 E4 / E7 / E8 / E11 的确定性用例为准。
+
 
 ## 确定性检查入口
 
@@ -72,8 +76,8 @@
 
 盘点后，cold / warm / busy、队列、cancel 和首事件大多已有共享连接器或适配器用例，未重复补测。确认缺失两处：
 
-1. **steer 在 native 拒绝（`false`）或抛错（未确认）后的降级路径**：消息必须回到队列、不发布 steering 回执、随后作为普通回合恰好执行一次。新增用例覆盖两种结果，避免以后把“steer 丢失”误判为已投递（`delivery-criticalpath.test.mjs`）。
-2. **ACK 发送契约**：游标去重、失败不置位并按原键重试、无租约不发送、401 上抛。此前只有间接的“终态后 ACK 一次”断言，失败路径无专项用例（新增 `inbox-ack.test.mjs`）。
+1. **steer 在 native 拒绝（`false`）或抛错（未确认）后的降级路径**：fixture 证明的是——连接器把消息放回队列、不发布 steering 回执，并在当前回合结束后作为普通回合**再调用一次**（`runtime.prompts` 仅一次）。不能据此推断回执丢失时真实 native 未曾接收该输入；真实端仍需用原生回执与幂等核对（`delivery-criticalpath.test.mjs`）。
+2. **ACK 发送契约**：同一游标去重、失败不置位并按原键重试、无租约不发送、401 上抛。原键重试只适用于**同一游标**；游标前进后是新的累计 ACK，不是对旧游标的重复。此前只有间接的“终态后 ACK 一次”断言，失败路径无专项用例（新增 `inbox-ack.test.mjs`）。
 
 ## bench 口径
 
