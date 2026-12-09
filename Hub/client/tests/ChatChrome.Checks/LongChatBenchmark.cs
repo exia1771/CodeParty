@@ -257,7 +257,9 @@ internal static class LongChatBenchmark
         var multiBlock = prefix + "\n\n## 固定标题\n\n- 列表一\n- 列表二\n\n```csharp\nvar sample = 1;\n```\n\n"
             + "| 列A | 列B |\n| --- | --- |\n| 1 | 2 |\n\n[固定链接](https://example.com/fixed)\n\n" + tail;
         var multiGroup = NewGroup("固定测试多块长文");
-        var multiMessage = new MessageItemViewModel(null, multiBlock, DateTimeOffset.Now);
+        // Non-null author keeps RichText.IsPlainText=false: this case covers rich multi-block markdown,
+        // not the own-message plain-text path (Author is null => IsMine => IsPlainText).
+        var multiMessage = new MessageItemViewModel(Author(), multiBlock, DateTimeOffset.Now);
         multiGroup.Append(multiMessage);
         var multiView = await ShowAsync(multiGroup);
         try
