@@ -15,6 +15,7 @@ import {
   globalCustomEnvConfigFile, readEffectiveCustomEnv,
 } from '../common/custom-env.mjs';
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
+import { isLockOwnerAlive } from '../common/lock-owner.mjs';
 import { msg, normalizeLang } from '../common/locale.mjs';
 import { installedPrograms } from '../common/program-install.mjs';
 import { programPathMismatch, providerResolvedExecutable, resolveProgramExecutable } from '../common/program-providers.mjs';
@@ -1512,35 +1513,31 @@ export function redactProxyEntries(proxyMap) {
   };
 }
 
-export function isProcessAlive(pid) {
-  const num = Number(pid);
-  if (!Number.isInteger(num) || num <= 0) return false;
-  try {
-    process.kill(num, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
-}
+export { isProcessAlive } from '../common/lock-owner.mjs';
 
 const INCOMPLETE_LOCK_GRACE_MS = 5000;
 const INCOMPLETE_LOCK_WAIT_MS = 400;
 
 async function readLockSnapshot(lockFile) {
   let raw = '';
-  let info = null;
+  let mtimeMs = 0;
+  let handle;
   try {
-    [raw, info] = await Promise.all([readFile(lockFile, 'utf8'), stat(lockFile)]);
+    handle = await open(lockFile, 'r');
+    raw = await handle.readFile('utf8');
+    ({ mtimeMs } = await handle.stat());
   } catch (error) {
     if (error?.code === 'ENOENT') return { missing: true, raw: '', parsed: null, mtimeMs: 0 };
     throw error;
+  } finally {
+    await handle?.close();
   }
   let parsed = null;
   try {
     const candidate = JSON.parse(raw);
     if (candidate && typeof candidate === 'object') parsed = candidate;
   } catch { /* incomplete or corrupt JSON */ }
-  return { missing: false, raw, parsed, mtimeMs: info.mtimeMs };
+  return { missing: false, raw, parsed, mtimeMs };
 }
 
 async function waitForReadableLock(lockFile, { waitMs = INCOMPLETE_LOCK_WAIT_MS, incompleteGraceMs = INCOMPLETE_LOCK_GRACE_MS } = {}) {
@@ -1622,7 +1619,7 @@ export async function acquireInstanceLock(instance, {
 
     const snap = await waitForReadableLock(instance.lockFile, { waitMs: waitIncompleteMs, incompleteGraceMs });
     if (snap.missing) continue;
-    if (snap.parsed?.pid && isProcessAlive(snap.parsed.pid)) {
+    if (snap.parsed?.pid && await isLockOwnerAlive(snap.parsed.pid, snap.mtimeMs)) {
       throw runtimeFault('INSTANCE_LOCKED', `Instance ${instance.target} is already running (pid ${snap.parsed.pid}, mode ${snap.parsed.mode || 'unknown'}).`, 409, {
         lock: snap.parsed,
       });
@@ -1639,7 +1636,10 @@ export async function acquireInstanceLock(instance, {
     } catch (error) {
       if (error?.code === 'EEXIST') {
         const guardSnap = await readLockSnapshot(cleanupFile);
-        if (!guardSnap.missing && (guardSnap.parsed?.pid ? !isProcessAlive(guardSnap.parsed.pid) : Math.max(0, Date.now() - guardSnap.mtimeMs) >= incompleteGraceMs)) {
+        const staleGuard = guardSnap.parsed?.pid
+          ? !(await isLockOwnerAlive(guardSnap.parsed.pid, guardSnap.mtimeMs))
+          : Date.now() - guardSnap.mtimeMs >= incompleteGraceMs;
+        if (!guardSnap.missing && staleGuard) {
           await rm(cleanupFile, { force: true }).catch(() => {});
         } else {
           await delay(30);
@@ -1653,7 +1653,7 @@ export async function acquireInstanceLock(instance, {
       await guardHandle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }), 'utf8');
       const recheck = await waitForReadableLock(instance.lockFile, { waitMs: 50, incompleteGraceMs });
       if (!recheck.missing) {
-        if (recheck.parsed?.pid && isProcessAlive(recheck.parsed.pid)) {
+        if (recheck.parsed?.pid && await isLockOwnerAlive(recheck.parsed.pid, recheck.mtimeMs)) {
           throw runtimeFault('INSTANCE_LOCKED', `Instance ${instance.target} is already running (pid ${recheck.parsed.pid}, mode ${recheck.parsed.mode || 'unknown'}).`, 409, {
             lock: recheck.parsed,
           });
@@ -1674,6 +1674,6 @@ export async function acquireInstanceLock(instance, {
 export async function inspectInstanceLock(instance, { waitMs = 150, incompleteGraceMs = INCOMPLETE_LOCK_GRACE_MS } = {}) {
   const snap = await waitForReadableLock(instance.lockFile, { waitMs, incompleteGraceMs });
   if (snap.missing || !snap.parsed?.pid) return null;
-  if (!isProcessAlive(snap.parsed.pid)) return null;
+  if (!(await isLockOwnerAlive(snap.parsed.pid, snap.mtimeMs))) return null;
   return snap.parsed;
 }

@@ -2,10 +2,11 @@
 // each Harness publishes through its own authenticated Hub MCP connection.
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, writeFile, unlink } from 'node:fs/promises';
+import { open, readFile, writeFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { normalizeHubUrl } from './hub-auth-scope.mjs';
+import { isLockOwnerAlive } from './lock-owner.mjs';
 import { msg } from './locale.mjs';
 import { modelMcpSurfaceEnabled } from './hub-mcp.mjs';
 import { HubClient } from './hub/http.mjs';
@@ -156,12 +157,18 @@ export async function acquireStateLock(dir) {
       return file;
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      const holder = Number((await readFile(file, 'utf8').catch(() => '')).trim());
-      let alive = false;
-      if (Number.isInteger(holder) && holder > 0) {
-        try { process.kill(holder, 0); alive = true; } catch (caught) { alive = caught.code === 'EPERM'; }
+      const lock = await open(file, 'r').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!lock) continue;
+      try {
+        const holder = Number((await lock.readFile('utf8')).trim());
+        const { mtimeMs } = await lock.stat();
+        if (holder !== process.pid && await isLockOwnerAlive(holder, mtimeMs)) throw fault('INSTANCE_LOCKED');
+      } finally {
+        await lock.close();
       }
-      if (alive && holder !== process.pid) throw fault('INSTANCE_LOCKED');
       await unlink(file).catch(() => {});
     }
   }

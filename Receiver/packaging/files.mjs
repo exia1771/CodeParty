@@ -30,6 +30,7 @@ export const REQUIRED_FILES = Object.freeze([
   'ui/server.mjs',
   'ui/dist/index.html',
   'common/connector.mjs',
+  'common/lock-owner.mjs',
   'common/browser-preview.mjs',
   'common/web-skill.mjs',
   'common/cli-session.mjs',

@@ -4,18 +4,20 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { acquireStateLock } from '../../common/connector.mjs';
 import {
   DEFAULT_HUB_URL,
   acquireInstanceLock,
   buildInstanceEnvironment,
   initializeInstanceConfig,
+  inspectInstanceLock,
   inspectOptionalCapabilities,
   isProcessAlive,
   parseTargetName,
@@ -738,6 +740,28 @@ test('bare environment without HUB_URL or UI_PORT defaults to Hub 5617 and conso
   const inst = targetInstance(resolveSharedPaths(bareEnv, { root: bareRoot }), 'dsh-acp@bare');
   const cfg = JSON.parse(await readFile(inst.configFile, 'utf8'));
   assert.equal(cfg.hub.base_url, 'http://127.0.0.1:5617');
+});
+
+test('Linux Receiver reclaims pre-boot locks even if their PID is now in use', { skip: process.platform !== 'linux' }, async t => {
+  const root = await makeTempRoot(t);
+  const inst = targetInstance(resolveSharedPaths(process.env, { root }), 'dsh-acp');
+  await mkdir(inst.dataDir, { recursive: true });
+  const stateLock = path.join(inst.dataDir, 'connector.lock');
+  await writeFile(stateLock, String(process.ppid));
+  await writeFile(inst.lockFile, JSON.stringify({ pid: process.ppid }));
+
+  await assert.rejects(() => acquireStateLock(inst.dataDir), { code: 'INSTANCE_LOCKED' });
+  await assert.rejects(() => acquireInstanceLock(inst), { code: 'INSTANCE_LOCKED' });
+  assert.equal((await inspectInstanceLock(inst)).pid, process.ppid);
+
+  const beforeBoot = new Date('2000-01-01T00:00:00Z');
+  await Promise.all([stateLock, inst.lockFile].map(file => utimes(file, beforeBoot, beforeBoot)));
+  assert.equal(await inspectInstanceLock(inst), null);
+  assert.equal(await acquireStateLock(inst.dataDir), stateLock);
+  assert.equal(await readFile(stateLock, 'utf8'), String(process.pid));
+  const lock = await acquireInstanceLock(inst);
+  assert.equal((await inspectInstanceLock(inst)).pid, process.pid);
+  await lock.release();
 });
 
 test('acquireInstanceLock preserves empty/corrupt locks and allows only one winner in real two-process races', async t => {
