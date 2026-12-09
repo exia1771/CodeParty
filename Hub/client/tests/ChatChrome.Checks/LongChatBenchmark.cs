@@ -136,7 +136,10 @@ internal static class LongChatBenchmark
 
                 // Read displacement after the natural frame/legacy 30 ms wait: VSP may rebase
                 // offsets when estimated heights settle, and reading before layout reports zero.
+                // The page gesture's scroll/layout turn can still be queued below Normal priority;
+                // yield at Input so the sample observes the gesture outcome, not an in-flight layout.
                 await Task.Delay(30);
+                await FlushAsync(viewer, DispatcherPriority.Input);
                 var after = viewer.VerticalOffset;
                 var afterTop = VisibleTopIndexTimed(panel, list, viewer, topSamples);
                 var extentAfter = viewer.ScrollableHeight;
