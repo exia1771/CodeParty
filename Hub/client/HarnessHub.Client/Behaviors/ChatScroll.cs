@@ -310,6 +310,8 @@ public static class ChatScroll
         private bool unseenCheckPending;
         private EventHandler? readerScrollFrame;
         private EventHandler? contentSettleFrame;
+        private EventHandler? contentSettleLayout;
+        private bool inContentSettleLayout;
         private readonly Dictionary<FrameworkElement, int> renderingBodies = [];
         private int contentUpdateSerial;
         private Action? revealCanceled;
@@ -437,11 +439,18 @@ public static class ChatScroll
             });
         }
 
+        private void StopContentSettle()
+        {
+            if (contentSettleLayout is not null) list.LayoutUpdated -= contentSettleLayout;
+            contentSettleLayout = null;
+            if (contentSettleFrame is not null) CompositionTarget.Rendering -= contentSettleFrame;
+            contentSettleFrame = null;
+        }
+
         private void CancelPending()
         {
             StopReaderScrollWait();
-            if (contentSettleFrame is not null) CompositionTarget.Rendering -= contentSettleFrame;
-            contentSettleFrame = null;
+            StopContentSettle();
             var canceled = revealCanceled;
             revealCanceled = null;
             operation++;
@@ -546,13 +555,19 @@ public static class ChatScroll
             });
         }
 
+        private double CurrentVerticalOffset() =>
+            viewer is null ? 0
+            : FindDescendant<VirtualizingPanel>(list) is IScrollInfo scrollInfo && ReferenceEquals(scrollInfo.ScrollOwner, viewer)
+                ? scrollInfo.VerticalOffset
+                : viewer.VerticalOffset;
+
         private IDisposable HoldContentPosition()
         {
             if (viewer is null || !list.IsLoaded || readerScrollPending || revealing || held || following)
                 return new ContentUpdateHold(() => { });
             var current = operation;
             var pinned = atBottom;
-            var offset = viewer.VerticalOffset;
+            var offset = CurrentVerticalOffset();
             var first = VisibleItems(-1).FirstOrDefault();
             var outer = first.Item is { } item ? list.ItemContainerGenerator.ContainerFromItem(item) as FrameworkElement : null;
             // A whole expanded thread is one virtualized row. Its root top does not move when an
@@ -575,21 +590,34 @@ public static class ChatScroll
 
         private void ScheduleContentSettle(int current, FrameworkElement? anchor, object? identity, double? top, double offset, int pass)
         {
-            if (current != operation || !list.IsLoaded || viewer is null || contentSettleFrame is not null) return;
-            // Chunk construction already invalidated the document. Let WPF batch its native
-            // measure/arrange once instead of forcing another full pass per append at DataBind.
-            contentSettleFrame = (_, _) =>
+            if (current != operation || !list.IsLoaded || viewer is null || contentSettleFrame is not null || contentSettleLayout is not null || pending is not null) return;
+            if (inContentSettleLayout)
             {
-                if (current != operation || !list.IsLoaded) return;
-                if (contentSettleFrame is not null) CompositionTarget.Rendering -= contentSettleFrame;
-                contentSettleFrame = null;
-                pending = list.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+                pending = list.Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
                 {
                     if (current != operation || !list.IsLoaded) return;
                     pending = null;
-                    SettleContentUpdate(current, anchor, identity, top, offset, pass);
+                    SettleContentUpdate(current, anchor, identity, top, offset, pass, finalizeOnClear: true);
                 });
+                return;
+            }
+            // Chunk construction already invalidated the document. Settle on LayoutUpdated so WPF batches
+            // measure/arrange before Rendering runs; finalize held=false at Rendering once no drift remains.
+            contentSettleLayout = (_, _) =>
+            {
+                if (inContentSettleLayout) return;
+                if (current != operation || !list.IsLoaded) { StopContentSettle(); return; }
+                inContentSettleLayout = true;
+                try { SettleContentUpdate(current, anchor, identity, top, offset, pass, finalizeOnClear: false); }
+                finally { inContentSettleLayout = false; }
             };
+            contentSettleFrame = (_, _) =>
+            {
+                StopContentSettle();
+                if (current != operation || !list.IsLoaded) return;
+                SettleContentUpdate(current, anchor, identity, top, offset, pass, finalizeOnClear: true);
+            };
+            list.LayoutUpdated += contentSettleLayout;
             CompositionTarget.Rendering += contentSettleFrame;
             list.InvalidateVisual();
         }
@@ -610,22 +638,33 @@ public static class ChatScroll
             return null;
         }
 
-        private void SettleContentUpdate(int current, FrameworkElement? anchor, object? identity, double? top, double offset, int pass)
+        private void SettleContentUpdate(int current, FrameworkElement? anchor, object? identity, double? top, double offset, int pass, bool finalizeOnClear = true)
         {
             if (viewer is null || current != operation || !list.IsLoaded) return;
             if (!list.IsMeasureValid || !list.IsArrangeValid || !viewer.IsMeasureValid || !viewer.IsArrangeValid)
             {
-                ScheduleContentSettle(current, anchor, identity, top, offset, pass);
+                if (finalizeOnClear) ScheduleContentSettle(current, anchor, identity, top, offset, pass);
                 return;
             }
+            var currentOffset = CurrentVerticalOffset();
             // Appending semantic blocks grows the end of a row. Preserve its TOP, including a
             // negative top for a tall message, rather than following the row's growing bottom.
             var delta = anchor is not null && top is { } previousTop && ReferenceEquals(anchor.DataContext, identity)
                 && list.IsAncestorOf(anchor) && anchor.IsVisible
                 ? anchor.TranslatePoint(default, viewer).Y - previousTop
-                : offset - viewer.VerticalOffset;
-            if (Math.Abs(delta) < .5 || pass >= MaxSettlePasses) { held = false; atBottom = false; return; }
-            viewer.ScrollToVerticalOffset(viewer.VerticalOffset + delta);
+                : offset - currentOffset;
+            if (Math.Abs(delta) < .5 || pass >= MaxSettlePasses)
+            {
+                if (finalizeOnClear || pass >= MaxSettlePasses)
+                {
+                    StopContentSettle();
+                    held = false;
+                    atBottom = false;
+                }
+                return;
+            }
+            StopContentSettle();
+            viewer.ScrollToVerticalOffset(currentOffset + delta);
             ScheduleContentSettle(current, anchor, identity, top, offset, pass + 1);
         }
 

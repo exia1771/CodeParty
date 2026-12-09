@@ -138,6 +138,7 @@ internal static class Program
             AssertBottom(viewer, "unload/reload");
             CheckMessageReveal(list, viewer);
             CheckContentUpdate(list, viewer);
+            CheckContentSettleBeforeRender(application);
             CheckUnseenVisibilityDismissal(list, viewer);
             CardExpansionChecks.Run();
             Console.WriteLine("PASS: message reveal over pending follow/hold, tall target geometry, cancellation/wheel; rapid source reset before render, stale history cancellation, history anchoring, unread count, unseen visibility dismissal with trailing blank space, pinned append/resize, short-chat no-op wheel and reload");
@@ -402,6 +403,111 @@ internal static class Program
         RenderTurn(list);
         Assert(Math.Abs(viewer.VerticalOffset - chosen) < 1 && viewer.ScrollableHeight - chosen > 100,
             "a stale renderer anchor revived after wheel input or enabled bottom follow");
+        Console.WriteLine("PASS: ChatScroll settle preserves anchor and offset");
+    }
+
+    private static void CheckContentSettleBeforeRender(Application application)
+    {
+        var list = new ListBox
+        {
+            Style = (Style)application.FindResource("ChatList"),
+            ItemTemplate = (DataTemplate)XamlReader.Parse("""
+                <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                    <Border Height="{Binding Height}" Padding="8" Background="AliceBlue">
+                        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                    </Border>
+                </DataTemplate>
+                """),
+        };
+        ChatScroll.SetIsEnabled(list, true);
+        var window = new Window
+        {
+            Width = 520,
+            Height = 430,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "ChatScroll progressive settle before render check",
+            Content = list,
+        };
+        try
+        {
+            var items = Messages("settle", 40, 100);
+            list.ItemsSource = items;
+            window.Show();
+            Drain(list);
+            var viewer = Find<ScrollViewer>(list) ?? throw new InvalidOperationException("Settle check viewer missing");
+            viewer.ScrollToVerticalOffset(600);
+            Drain(list);
+
+            var anchor = VisibleAnchor(list, viewer).Item;
+            var anchorIndex = items.IndexOf((Message)anchor);
+            Assert(anchorIndex >= 1, "expected non-zero visible anchor index");
+            var anchorRow = (FrameworkElement)(list.ItemContainerGenerator.ContainerFromIndex(anchorIndex)
+                ?? throw new InvalidOperationException("visible anchor row not realized"));
+            var anchorBody = Find<Border>(anchorRow) ?? throw new InvalidOperationException("anchor body border missing");
+            var previousTop = anchorRow.TranslatePoint(default, viewer).Y;
+            var beforeOffset = viewer.VerticalOffset;
+
+            var callbackDrifts = new List<double>();
+            var callbackOffsets = new List<double>();
+            var callbackAnchorValid = new List<bool>();
+            TimeSpan? lastRenderingTime = null;
+            var frame = new DispatcherFrame();
+            EventHandler renderHandler = (_, args) =>
+            {
+                if (args is not RenderingEventArgs rendering || lastRenderingTime == rendering.RenderingTime) return;
+                lastRenderingTime = rendering.RenderingTime;
+                var currentContainer = list.ItemContainerGenerator.ContainerFromItem(anchor) as FrameworkElement;
+                callbackAnchorValid.Add(ReferenceEquals(currentContainer, anchorRow)
+                    && ReferenceEquals(anchorRow.DataContext, anchor)
+                    && list.IsAncestorOf(anchorRow)
+                    && anchorRow.IsVisible);
+                callbackDrifts.Add(anchorRow.TranslatePoint(default, viewer).Y - previousTop);
+                callbackOffsets.Add(viewer.VerticalOffset);
+                if (callbackDrifts.Count >= 3) frame.Continue = false;
+                else list.InvalidateVisual();
+            };
+            var timeout = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
+            timeout.Tick += (_, _) => frame.Continue = false;
+            CompositionTarget.Rendering += renderHandler;
+            try
+            {
+                // Reproduce layout-time extent growth accompanied by a pre-settle scroll offset shift
+                // (as observed on tall rich rows in long chat) and verify the first distinct RenderingTime callback is already settled.
+                using (ChatScroll.HoldContentUpdate(anchorBody))
+                {
+                    anchorBody.Height += 420;
+                    viewer.ScrollToVerticalOffset(beforeOffset + 320);
+                }
+                timeout.Start();
+                list.InvalidateVisual();
+                Dispatcher.PushFrame(frame);
+            }
+            finally
+            {
+                timeout.Stop();
+                CompositionTarget.Rendering -= renderHandler;
+            }
+
+            Console.WriteLine($"Content settle anchor drift per distinct RenderingTime callback: {string.Join(", ", callbackDrifts.Select(d => d.ToString("F2")))} (offsets: {string.Join(", ", callbackOffsets.Select(o => o.ToString("F1")))}; expected={beforeOffset:F1}; sameAnchor={callbackAnchorValid.Count(valid => valid)}/{callbackAnchorValid.Count})");
+            Assert(callbackDrifts.Count == 3, "three distinct RenderingTime callbacks were not observed after content update");
+            Assert(callbackAnchorValid.All(valid => valid), "anchor identity was not preserved across distinct RenderingTime callbacks");
+            Assert(callbackDrifts.All(drift => Math.Abs(drift) < 1) && callbackOffsets.All(off => Math.Abs(off - beforeOffset) < 1),
+                $"a distinct RenderingTime callback observed un-settled anchor/offset before settle: drifts=[{string.Join(", ", callbackDrifts.Select(d => d.ToString("F2")))}], offsets=[{string.Join(", ", callbackOffsets.Select(o => o.ToString("F1")))}] (expected={beforeOffset:F1})");
+
+            // Also verify a no-layout HoldContentUpdate scope does not strand held=true via the Rendering fallback.
+            using (ChatScroll.HoldContentUpdate(anchorBody)) { }
+            RenderTurn(list);
+            var holdState = typeof(ChatScroll).GetField("StateProperty", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null) as DependencyProperty;
+            var stateObj = list.GetValue(holdState!);
+            var heldAfterNoOp = (bool)stateObj!.GetType().GetField("held", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(stateObj)!;
+            Assert(!heldAfterNoOp, "no-layout HoldContentUpdate stranded held=true");
+            Console.WriteLine("PASS: progressive content settle anchor preserved on first distinct RenderingTime callback");
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     private static void Complete(Task task, FrameworkElement element)
