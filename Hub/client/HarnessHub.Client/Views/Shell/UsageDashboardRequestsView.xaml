@@ -195,13 +195,15 @@
                         <ColumnDefinition x:Name="ReqKpiCol1" Width="*" />
                         <ColumnDefinition x:Name="ReqKpiCol2" Width="*" />
                         <ColumnDefinition x:Name="ReqKpiCol3" Width="*" />
+                        <ColumnDefinition x:Name="ReqKpiCol4" Width="*" />
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <Border x:Name="ReqCountCard" Grid.Column="0" Grid.Row="0" Padding="18,14"
+                    <Border x:Name="ReqCountCard" Grid.Column="0" Grid.Row="0" Padding="16,14"
                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
                             Background="Transparent" ToolTip="{Binding RequestCountTooltip}"
                             AutomationProperties.HelpText="{Binding RequestCountTooltip}">
@@ -222,7 +224,7 @@
                         </StackPanel>
                     </Border>
 
-                    <Border x:Name="ReqTokenCard" Grid.Column="1" Grid.Row="0" Padding="18,14"
+                    <Border x:Name="ReqTokenCard" Grid.Column="1" Grid.Row="0" Padding="16,14"
                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
                             Background="Transparent" ToolTip="{Binding RequestTotalTokens.TooltipText}"
                             AutomationProperties.HelpText="{Binding RequestTotalTokens.TooltipText}">
@@ -253,7 +255,7 @@
                         </StackPanel>
                     </Border>
 
-                    <Border x:Name="ReqCostCard" Grid.Column="2" Grid.Row="0" Padding="18,14"
+                    <Border x:Name="ReqCostCard" Grid.Column="2" Grid.Row="0" Padding="16,14"
                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
                             Background="Transparent" ToolTip="{Binding RequestCostTooltip}"
                             AutomationProperties.HelpText="{Binding RequestCostTooltip}">
@@ -275,8 +277,8 @@
                         </StackPanel>
                     </Border>
 
-                    <Border x:Name="ReqLatencyCard" Grid.Column="3" Grid.Row="0" Padding="18,14"
-                            BorderThickness="0" Background="Transparent"
+                    <Border x:Name="ReqLatencyCard" Grid.Column="3" Grid.Row="0" Padding="16,14"
+                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0" Background="Transparent"
                             ToolTip="{Binding RequestLatencyTooltip}"
                             AutomationProperties.HelpText="{Binding RequestLatencyTooltip}">
                         <StackPanel>
@@ -286,6 +288,27 @@
                                        Typography.NumeralAlignment="Tabular" FontSize="24" FontWeight="Bold"
                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
                             <TextBlock Text="{Binding RequestLatencySubtitle}" Style="{StaticResource Text.Caption}"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
+                                       TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border x:Name="ReqCacheHitCard" Grid.Column="4" Grid.Row="0" Padding="16,14"
+                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0" Background="Transparent"
+                            ToolTip="{Binding RequestCacheRead.TooltipText}"
+                            AutomationProperties.HelpText="{Binding RequestCacheRead.TooltipText}">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <Border DockPanel.Dock="Right" Style="{StaticResource RequestStateBadge}"
+                                        Visibility="{Binding RequestCacheRead.StateBadge, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{Binding RequestCacheRead.StateBadge}" FontSize="10" Foreground="{DynamicResource Brush.TextMuted}" />
+                                </Border>
+                                <TextBlock Text="{loc:T Usage.Requests.KpiCacheRead}" Style="{StaticResource Text.Caption}" FontSize="12" FontWeight="SemiBold" />
+                            </DockPanel>
+                            <TextBlock x:Name="ReqCacheHitValueText" Text="{Binding RequestCacheRead.PrimaryText}" FontFamily="{StaticResource Font.Display}"
+                                       Typography.NumeralAlignment="Tabular" FontSize="24" FontWeight="Bold"
+                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding RequestCacheRead.SubtitleText}" Style="{StaticResource Text.Caption}"
                                        Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
                                        TextTrimming="CharacterEllipsis" />
                         </StackPanel>
@@ -412,6 +435,16 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
 
+                            <DataGridTemplateColumn x:Name="ReqCacheReadColumn" Header="{loc:T Usage.Requests.Col.CacheRead}" Width="Auto" MinWidth="66">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding CacheReadText}" ToolTip="{Binding CacheReadTooltip}"
+                                                   AutomationProperties.HelpText="{Binding CacheReadTooltip}"
+                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
                             <DataGridTemplateColumn Header="{loc:T Usage.0335}" Width="Auto" MinWidth="84">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -527,6 +560,16 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding OutputTokensText}" ToolTip="{Binding OutputTokensTooltip}"
+                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <DataGridTemplateColumn x:Name="GroupCacheReadColumn" Header="{loc:T Usage.Requests.Col.CacheRead}" Width="Auto" MinWidth="74">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding CacheReadText}" ToolTip="{Binding CacheReadTooltip}"
+                                                   AutomationProperties.HelpText="{Binding CacheReadTooltip}"
                                                    Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>

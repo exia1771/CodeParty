@@ -29,16 +29,13 @@ public sealed record UsageCacheHitDisplay(
 /// </summary>
 internal static class UsageCacheHitPresentation
 {
-    public static UsageCacheHitDisplay EmptyUnknown(bool isRequestScope = false)
+    public static UsageCacheHitDisplay EmptyUnknown()
     {
-        var tip = isRequestScope
-            ? $"{Loc.T("Usage.CacheHit.TooltipMissingSummary")}\n{Loc.T("Usage.CacheHit.TooltipRequestSummaryScopeNote")}"
-            : Loc.T("Usage.CacheHit.TooltipMissingSummary");
         return new UsageCacheHitDisplay(
             PrimaryText: "—",
             StateBadge: Loc.T("Update.0057"),
             SubtitleText: Loc.T("Usage.CacheHit.NoSamples"),
-            TooltipText: tip,
+            TooltipText: Loc.T("Usage.CacheHit.TooltipMissingSummary"),
             HitRate: null,
             IsKnown: false,
             IsEstimated: false,
@@ -49,10 +46,24 @@ internal static class UsageCacheHitPresentation
             ExactRatioText: null);
     }
 
-    public static UsageCacheHitDisplay FormatSummary(UsageCacheHitSummary? summary, bool isRequestScope = false)
+    public static UsageCacheHitDisplay EmptyUnknownRequestTokens() => new(
+        PrimaryText: "—",
+        StateBadge: Loc.T("Update.0057"),
+        SubtitleText: Loc.T("Usage.Requests.CacheRead.NoPairedSamples"),
+        TooltipText: $"{Loc.T("Usage.Requests.CacheRead.TooltipMissing")}{Environment.NewLine}{Loc.T("Usage.Requests.CacheRead.TooltipScopeNote")}",
+        HitRate: null,
+        IsKnown: false,
+        IsEstimated: false,
+        IsPartial: false,
+        HasBar: false,
+        FillStar: new GridLength(0, GridUnitType.Pixel),
+        RemainderStar: new GridLength(1, GridUnitType.Star),
+        ExactRatioText: null);
+
+    public static UsageCacheHitDisplay FormatSummary(UsageCacheHitSummary? summary)
     {
         if (summary is null)
-            return EmptyUnknown(isRequestScope);
+            return EmptyUnknown();
 
         if (summary.SampleCount <= 0)
         {
@@ -65,7 +76,6 @@ internal static class UsageCacheHitPresentation
                     ? Loc.F("Usage.CacheHit.TooltipZeroPairedRecords", summary.RecordCount.ToString("N0", CultureInfo.InvariantCulture))
                     : Loc.T("Usage.CacheHit.TooltipMissingSummary")
             };
-            if (isRequestScope) lines.Add(Loc.T("Usage.CacheHit.TooltipRequestSummaryScopeNote"));
             if (FormatSourceSummary(summary.Sources, summary.EstimatedSources) is { Length: > 0 } srcLine)
                 lines.Add(srcLine);
 
@@ -109,7 +119,7 @@ internal static class UsageCacheHitPresentation
         }
 
         if (corePercent is null || rate is not { } validRate)
-            return EmptyUnknown(isRequestScope);
+            return EmptyUnknown();
 
         var isEstimated = summary.EstimatedSampleCount > 0
             || string.Equals(summary.Quality, "estimated", StringComparison.OrdinalIgnoreCase);
@@ -145,17 +155,7 @@ internal static class UsageCacheHitPresentation
             tipLines.Add(Loc.F("Usage.CacheHit.TooltipTokensLine", FormatBigExact(exactC), FormatBigExact(exactI)));
         }
 
-        var sampleLine = Loc.F("Usage.CacheHit.TooltipSamplesLine",
-            summary.SampleCount.ToString("N0", CultureInfo.InvariantCulture),
-            summary.RecordCount.ToString("N0", CultureInfo.InvariantCulture));
-        if (summary.EstimatedSampleCount > 0)
-            sampleLine += Loc.F("Usage.CacheHit.TooltipEstimatedSamplesSuffix", summary.EstimatedSampleCount.ToString("N0", CultureInfo.InvariantCulture));
-        tipLines.Add(sampleLine);
-
-        if (FormatSourceSummary(summary.Sources, summary.EstimatedSources) is { Length: > 0 } sourcesText)
-            tipLines.Add(sourcesText);
-        if (isRequestScope)
-            tipLines.Add(Loc.T("Usage.CacheHit.TooltipRequestSummaryScopeNote"));
+        AppendSamplesAndSources(tipLines, summary);
         tipLines.Add(Loc.T("Usage.CacheHit.TooltipRuleNote"));
 
         var (fillStar, remainderStar) = ComputeBarStars(validRate);
@@ -175,48 +175,133 @@ internal static class UsageCacheHitPresentation
             ExactRatioText: exactRatio);
     }
 
-    public static (string Text, string Tooltip, double? HitRate, bool IsKnown, bool IsEstimated) FormatRequestRow(
-        string? coverage,
-        CounterValue inputCounter,
-        CounterValue cachedCounter,
-        CounterValue? cacheWriteCounter = null)
+    /// <summary>
+    /// Formats request-page <see cref="UsageCacheHitSummary"/> as cached-read token counts (no cache hit rate %)
+    /// while making filtered-scope paired sample coverage explicit.
+    /// </summary>
+    public static UsageCacheHitDisplay FormatRequestSummaryTokens(UsageCacheHitSummary? summary)
     {
-        var hasValidWrite = cacheWriteCounter is { Value: >= 0, Quality: MetricQuality.Reported or MetricQuality.Estimated };
-        var writeNote = hasValidWrite
-            ? Loc.F("Usage.CacheHit.TooltipCacheWriteNote",
-                cacheWriteCounter!.Value!.Value.ToString("N0", CultureInfo.InvariantCulture),
-                MetricText.QualityLabel(cacheWriteCounter.Quality))
-            : null;
+        if (summary is null)
+            return EmptyUnknownRequestTokens();
 
-        if (!string.Equals(coverage, "self", StringComparison.Ordinal)
-            || inputCounter.Quality is not (MetricQuality.Reported or MetricQuality.Estimated)
-            || cachedCounter.Quality is not (MetricQuality.Reported or MetricQuality.Estimated)
-            || inputCounter.Value is not > 0
-            || cachedCounter.Value is not >= 0
-            || cachedCounter.Value.Value > inputCounter.Value.Value)
+        if (summary.SampleCount <= 0 || !TryParseNonNegative(summary.CachedInputTokens, out var cachedBig))
         {
-            var missingTip = writeNote is null
-                ? Loc.T("Usage.CacheHit.TooltipRequestMissing")
-                : $"{Loc.T("Usage.CacheHit.TooltipRequestMissing")}\n{writeNote}";
-            return ("—", missingTip, null, false, false);
+            var subtitle = summary.RecordCount > 0
+                ? Loc.F("Usage.CacheHit.NoPairedRecords", MetricText.Readable(summary.RecordCount))
+                : Loc.T("Usage.Requests.CacheRead.NoPairedSamples");
+            var lines = new List<string>
+            {
+                summary.RecordCount > 0
+                    ? Loc.F("Usage.Requests.CacheRead.TooltipZeroPaired", summary.RecordCount.ToString("N0", CultureInfo.InvariantCulture))
+                    : Loc.T("Usage.Requests.CacheRead.TooltipMissing"),
+                Loc.T("Usage.Requests.CacheRead.TooltipScopeNote")
+            };
+            if (FormatSourceSummary(summary.Sources, summary.EstimatedSources) is { Length: > 0 } srcLine)
+                lines.Add(srcLine);
+
+            return new UsageCacheHitDisplay(
+                PrimaryText: "—",
+                StateBadge: Loc.T("Update.0057"),
+                SubtitleText: subtitle,
+                TooltipText: string.Join(Environment.NewLine, lines),
+                HitRate: null,
+                IsKnown: false,
+                IsEstimated: false,
+                IsPartial: summary.RecordCount > 0,
+                HasBar: false,
+                FillStar: new GridLength(0, GridUnitType.Pixel),
+                RemainderStar: new GridLength(1, GridUnitType.Star),
+                ExactRatioText: null);
         }
 
-        var (corePercent, rate) = FormatExactRatio(cachedCounter.Value.Value, inputCounter.Value.Value);
-        var estimated = inputCounter.Quality == MetricQuality.Estimated || cachedCounter.Quality == MetricQuality.Estimated;
-        var text = (estimated ? "≈" : string.Empty) + corePercent;
+        var isEstimated = summary.EstimatedSampleCount > 0
+            || string.Equals(summary.Quality, "estimated", StringComparison.OrdinalIgnoreCase);
+        var isPartial = string.Equals(summary.Completeness, "partial", StringComparison.OrdinalIgnoreCase)
+            || (summary.RecordCount > 0 && summary.SampleCount < summary.RecordCount);
 
-        var lines = new List<string>
+        var primary = (isEstimated ? "≈" : string.Empty) + ReadableBigTokens(cachedBig);
+        var badge = isPartial
+            ? Loc.T("Usage.Requests.CacheRead.BadgePartialPaired")
+            : isEstimated ? Loc.T("Ui.0099") : Loc.T("Usage.Requests.CacheRead.BadgePaired");
+
+        var subtitleText = isPartial && summary.RecordCount > 0
+            ? Loc.F("Usage.Requests.CacheRead.PartialPairedSubtitle",
+                MetricText.Readable(summary.SampleCount),
+                MetricText.Readable(summary.RecordCount))
+            : Loc.F("Usage.Requests.CacheRead.PairedSubtitle",
+                MetricText.Readable(summary.SampleCount));
+
+        var qualityLabel = isEstimated ? Loc.T("Ui.0099") : Loc.T("Usage.0245");
+        var tipLines = new List<string>
         {
-            Loc.F("Usage.CacheHit.RequestTooltipTitle", text),
-            Loc.F("Usage.CacheHit.TooltipRequestTokensLine",
-                cachedCounter.Value.Value.ToString("N0", CultureInfo.InvariantCulture),
-                MetricText.QualityLabel(cachedCounter.Quality),
-                inputCounter.Value.Value.ToString("N0", CultureInfo.InvariantCulture),
-                MetricText.QualityLabel(inputCounter.Quality))
+            Loc.F("Usage.Requests.CacheRead.TooltipHeader", FormatBigExact(cachedBig), qualityLabel)
         };
-        if (writeNote is not null) lines.Add(writeNote);
+        if (TryParseNonNegative(summary.InputTokens, out var exactInput))
+            tipLines.Add(Loc.F("Usage.Requests.CacheRead.TooltipPairedInput", FormatBigExact(exactInput)));
 
-        return (text, string.Join(Environment.NewLine, lines), rate, true, estimated);
+        AppendSamplesAndSources(tipLines, summary);
+        tipLines.Add(Loc.T("Usage.Requests.CacheRead.TooltipScopeNote"));
+
+        return new UsageCacheHitDisplay(
+            PrimaryText: primary,
+            StateBadge: badge,
+            SubtitleText: subtitleText,
+            TooltipText: string.Join(Environment.NewLine, tipLines),
+            HitRate: null,
+            IsKnown: true,
+            IsEstimated: isEstimated,
+            IsPartial: isPartial,
+            HasBar: false,
+            FillStar: new GridLength(0, GridUnitType.Pixel),
+            RemainderStar: new GridLength(1, GridUnitType.Star),
+            ExactRatioText: null);
+    }
+
+    /// <summary>
+    /// Formats an individual request row's cached-read hit tokens directly from <c>Entry.Usage.CachedInputTokens</c>
+    /// (preserving real 0, marking estimated with "≈", using "—" when unknown, and never counting cache writes).
+    /// </summary>
+    public static (string Text, string Tooltip, bool IsKnown, bool IsEstimated) FormatRequestRowTokens(
+        CounterValue? cachedCounter,
+        CounterValue? cacheWriteCounter = null)
+    {
+        var writeNote = cacheWriteCounter is { Value: { } writeCount and >= 0, Quality: (MetricQuality.Reported or MetricQuality.Estimated) and var writeQuality }
+            ? Loc.F("Usage.Requests.CacheRead.RowTooltipCacheWrite",
+                writeCount.ToString("N0", CultureInfo.InvariantCulture),
+                MetricText.QualityLabel(writeQuality))
+            : null;
+
+        if (cachedCounter is not { Value: { } count and >= 0, Quality: (MetricQuality.Reported or MetricQuality.Estimated) and var quality })
+        {
+            var missingTip = writeNote is null
+                ? Loc.T("Usage.Requests.CacheRead.RowTooltipUnknown")
+                : $"{Loc.T("Usage.Requests.CacheRead.RowTooltipUnknown")}{Environment.NewLine}{writeNote}";
+            return ("—", missingTip, false, false);
+        }
+
+        var estimated = quality == MetricQuality.Estimated;
+        var text = (estimated ? "≈" : string.Empty) + MetricText.Readable(count);
+        var tip = Loc.F(
+            "Usage.Requests.CacheRead.RowTooltipValue",
+            count.ToString("N0", CultureInfo.InvariantCulture),
+            MetricText.QualityLabel(quality));
+        if (writeNote is not null)
+            tip += $"{Environment.NewLine}{writeNote}";
+
+        return (text, tip, true, estimated);
+    }
+
+    private static void AppendSamplesAndSources(List<string> tipLines, UsageCacheHitSummary summary)
+    {
+        var sampleLine = Loc.F("Usage.CacheHit.TooltipSamplesLine",
+            summary.SampleCount.ToString("N0", CultureInfo.InvariantCulture),
+            summary.RecordCount.ToString("N0", CultureInfo.InvariantCulture));
+        if (summary.EstimatedSampleCount > 0)
+            sampleLine += Loc.F("Usage.CacheHit.TooltipEstimatedSamplesSuffix", summary.EstimatedSampleCount.ToString("N0", CultureInfo.InvariantCulture));
+        tipLines.Add(sampleLine);
+
+        if (FormatSourceSummary(summary.Sources, summary.EstimatedSources) is { Length: > 0 } sourcesText)
+            tipLines.Add(sourcesText);
     }
 
     internal static (string PercentText, double Rate) FormatExactRatio(BigInteger cached, BigInteger input)
