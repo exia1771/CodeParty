@@ -82,6 +82,7 @@ public sealed class OverviewTileLayout : Panel
     private OverviewTilePlan plan;
     private OverviewTileLayoutStore? store;
     private double lastFolderRowHeight = 46d;
+    private Rect defaultAvoidRect = Rect.Empty;
     private readonly Dictionary<OverviewTileRole, OverviewTileLayoutStore.TilePlacement> savedPlacements = [];
     private readonly Dictionary<OverviewTileRole, Rect> activeOverrides = [];
     private readonly Dictionary<OverviewTileRole, Rect> arrangedRects = [];
@@ -257,6 +258,22 @@ public sealed class OverviewTileLayout : Panel
         savedPlacements.Clear();
         InvalidateMeasure();
         return store?.ClearAllAsync() ?? Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Sets an obstacle rectangle (such as the compact +N button) in this layout's coordinates that
+    /// uncustomized default tile placement shifts around without restricting user drags or saved positions.
+    /// </summary>
+    internal void SetDefaultAvoidRect(Rect rect)
+    {
+        var normalized = rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0 ? Rect.Empty : rect;
+        if (CloseRect(defaultAvoidRect, normalized)) return;
+        defaultAvoidRect = normalized;
+        if (!activeOverrides.ContainsKey(OverviewTileRole.Friends)
+            && !savedPlacements.ContainsKey(OverviewTileRole.Friends))
+        {
+            InvalidateMeasure();
+        }
     }
 
     /// <summary>Reloads saved placements from <see cref="Store"/> without dropping an in-flight drag/resize.</summary>
@@ -526,7 +543,57 @@ public sealed class OverviewTileLayout : Panel
             return ClampRect(new Rect(saved.X, saved.Y, saved.Width, height), hostSize, minSize, ClampMargin);
         }
 
+        return AvoidDefaultObstacle(defaultRect, hostSize, minSize);
+    }
+
+    private Rect AvoidDefaultObstacle(Rect defaultRect, Size hostSize, Size minSize)
+    {
+        if (defaultAvoidRect.IsEmpty || hostSize.Width <= 0 || hostSize.Height <= 0)
+        {
+            return defaultRect;
+        }
+
+        var obstacle = Rect.Inflate(defaultAvoidRect, 4, 6);
+        if (!defaultRect.IntersectsWith(obstacle))
+        {
+            return defaultRect;
+        }
+
+        var marginX = hostSize.Width > 2 * ClampMargin + 40
+            ? ClampMargin
+            : Math.Max(0, Math.Min(ClampMargin, hostSize.Width / 8));
+        var marginY = hostSize.Height > 2 * ClampMargin + 40
+            ? ClampMargin
+            : Math.Max(0, Math.Min(ClampMargin, hostSize.Height / 8));
+
+        var aboveY = obstacle.Top - defaultRect.Height;
+        if (aboveY >= marginY)
+        {
+            return ClampRect(new Rect(defaultRect.X, aboveY, defaultRect.Width, defaultRect.Height), hostSize, minSize, ClampMargin);
+        }
+
+        var belowY = obstacle.Bottom;
+        if (belowY + defaultRect.Height <= hostSize.Height - marginY)
+        {
+            return ClampRect(new Rect(defaultRect.X, belowY, defaultRect.Width, defaultRect.Height), hostSize, minSize, ClampMargin);
+        }
+
+        var leftX = obstacle.Left - defaultRect.Width;
+        if (leftX >= marginX)
+        {
+            return ClampRect(new Rect(leftX, defaultRect.Y, defaultRect.Width, defaultRect.Height), hostSize, minSize, ClampMargin);
+        }
+
         return defaultRect;
+    }
+
+    private static bool CloseRect(Rect a, Rect b)
+    {
+        if (a.IsEmpty || b.IsEmpty) return a.IsEmpty && b.IsEmpty;
+        return Math.Abs(a.X - b.X) <= 0.25
+            && Math.Abs(a.Y - b.Y) <= 0.25
+            && Math.Abs(a.Width - b.Width) <= 0.25
+            && Math.Abs(a.Height - b.Height) <= 0.25;
     }
 
     private void MeasureChild(UIElement? child, OverviewTileRole role)

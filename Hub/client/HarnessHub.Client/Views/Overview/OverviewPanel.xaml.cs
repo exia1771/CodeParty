@@ -8,6 +8,7 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Client.Views.Chat;
 using Microsoft.Win32;
 using HarnessHub.Client.Localization;
 
@@ -99,6 +100,7 @@ public partial class OverviewPanel : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs args)
     {
+        Tiles.SetDefaultAvoidRect(Rect.Empty);
         FriendsList.SetHostBackgroundAttachment(false);
         UpdateWorkWatch(forceRelease: true);
         if (!storeAssignedExplicitly)
@@ -144,12 +146,36 @@ public partial class OverviewPanel : UserControl
 
     private void OnVisibleChanged(object sender, DependencyPropertyChangedEventArgs args)
     {
+        if (args.NewValue is false) Tiles.SetDefaultAvoidRect(Rect.Empty);
         UpdateWorkWatch();
         if (args.NewValue is not false || Keyboard.FocusedElement is not DependencyObject focused || !IsAncestorOf(focused)) return;
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
             if (!IsVisible && Keyboard.FocusedElement is DependencyObject still && IsAncestorOf(still)) FocusStranded?.Invoke(this, EventArgs.Empty);
         });
+    }
+
+    /// <summary>
+    /// Aligns the floating tiles overlay below <paramref name="chat"/>'s header while keeping its bottom edge
+    /// at the window bottom so both tiles share the full draggable area (including over the composer).
+    /// Passes the exposed +N bounds only as a default-placement hint without clipping or restricting user drags.
+    /// </summary>
+    public void SyncChatOverlay(ChatView chat)
+    {
+        chat.BodyInsetRight = 0;
+        var top = chat.IsVisible && chat.Header.IsVisible
+            ? chat.Header.ActualHeight + chat.Header.Margin.Top + chat.Header.Margin.Bottom
+            : 0;
+        if (Math.Abs(Margin.Top - top) > 0.25 || Math.Abs(Margin.Bottom) > 0.25)
+        {
+            Margin = new Thickness(0, top, 0, 0);
+        }
+
+        var avoidRect = IsVisible && Tiles.IsVisible && Tiles.ActualWidth > 0 && Tiles.ActualHeight > 0
+            && chat.TryGetExposedActivityOverflowBounds(Tiles, out var bounds)
+            ? bounds
+            : Rect.Empty;
+        Tiles.SetDefaultAvoidRect(avoidRect);
     }
 
     /// <summary>

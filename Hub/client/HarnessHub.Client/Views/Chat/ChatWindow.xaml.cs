@@ -152,16 +152,7 @@ public partial class ChatWindow : Window
     }
 
     /// <summary>Floating tiles overlay the chat below its header without reducing chat width.</summary>
-    private void UpdateChatInset()
-    {
-        Chat.BodyInsetRight = 0;
-        var top = Chat.Header.IsVisible ? Chat.Header.ActualHeight + Chat.Header.Margin.Top + Chat.Header.Margin.Bottom : 0;
-        var bottom = Chat.ActivityOverflowBottomInset();
-        if (Math.Abs(OverviewPane.Margin.Top - top) > 0.25 || Math.Abs(OverviewPane.Margin.Bottom - bottom) > 0.25)
-        {
-            OverviewPane.Margin = new Thickness(0, top, 0, bottom);
-        }
-    }
+    private void UpdateChatInset() => OverviewPane.SyncChatOverlay(Chat);
 
     private void RememberWidth()
     {

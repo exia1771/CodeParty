@@ -920,16 +920,7 @@ public partial class MainWindow : Window
     /// The floating tiles overlay sits directly over the chat body below the header; chat width stays constant
     /// (<c>BodyInsetRight = 0</c>) regardless of whether the tiles are visible.
     /// </summary>
-    private void UpdateChatInset()
-    {
-        ChatView.BodyInsetRight = 0;
-        var top = ChatView.IsVisible ? ChatView.Header.ActualHeight + ChatView.Header.Margin.Top + ChatView.Header.Margin.Bottom : 0;
-        var bottom = ChatView.ActivityOverflowBottomInset();
-        if (Math.Abs(OverviewPane.Margin.Top - top) > 0.25 || Math.Abs(OverviewPane.Margin.Bottom - bottom) > 0.25)
-        {
-            OverviewPane.Margin = new Thickness(0, top, 0, bottom);
-        }
-    }
+    private void UpdateChatInset() => OverviewPane.SyncChatOverlay(ChatView);
 
     /// <summary>The pane reaching the top-right corner keeps a slot free in its header for the caption buttons.</summary>
     private void ApplyCaptionInset(bool chatReachesCorner)
