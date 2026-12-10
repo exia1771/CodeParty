@@ -18,6 +18,7 @@ using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.KeyVault;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Members;
@@ -580,8 +581,12 @@ internal static class BrowserSitesChecks
             WaitFor(() => editorWindow.IsVisible && editorWindow.ActualWidth > 0 && editorWindow.ActualHeight > 0,
                 4000, () => "BrowserSiteEditorWindow layout ready");
             Drain();
-            Assert(editorVm.SelectedMember is not null && !editorVm.HasError && editorVm.SelectedAccount?.EntryId == activeHttpsEntryId,
-                "BrowserSiteEditorWindow did not hold selected friend, origin, and synthetic account before screenshot");
+            Assert(editorVm.SelectedMember is not null
+                    && !editorVm.HasError
+                    && editorVm.SelectedAccount?.EntryId == activeHttpsEntryId
+                    && editorVm.ShowDeviceBindingsSection
+                    && editorVm.SelectedDevicesCount == 1,
+                "BrowserSiteEditorWindow did not hold selected friend, origin, synthetic account, and paired device before screenshot");
             Save(editorWindow, screenshots, "browser-site-editor-linked-light.png");
             SwitchPalette("Dark");
             Drain();
@@ -775,17 +780,81 @@ internal static class BrowserSitesChecks
             var reuseDialog = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
             reuseDialog.Left = -16000;
             reuseDialog.Top = -16000;
+            Assert(fullVm.SiteEditor!.DeviceRows.Count == 2
+                && fullVm.SiteEditor.DeviceRows.Single(row => row.ConnectorId == codexDeviceId).IsSelected
+                && !fullVm.SiteEditor.DeviceRows.Single(row => row.ConnectorId == extraDeviceId).IsSelected,
+                "BrowserSiteEditorWindow did not preserve exact bound device selection on existing narrow grant");
             fullVm.SiteEditor!.SelectedAccount = fullVm.SiteEditor.AvailableAccounts.First(option => option.EntryId == activeHttpsEntryId);
             InvokeButton((Button)reuseDialog.FindName("SaveButton"));
             WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen, 4000, () => "saved link while reusing narrow grant");
             Assert(sitesSource.SavedGrants.Count == grantsCountBeforeReuse,
                 "saving site link must reuse existing active grant without overwriting device bindings, expiry, or extra purposes");
 
-            // Unbound-device warning text must stay accurate (never claim pairing later activates automatically).
+            // Pending unbound grant (DeviceBindings = []) must surface warning and allow binding newly paired devices directly inside BrowserSiteEditorWindow.
+            var pendingGrantId = Guid.NewGuid();
+            var grantsCountBeforePendingBind = sitesSource.SavedGrants.Count;
+            sitesSource.SeedWebsiteAccount(new BrowserSiteAccountChoice(
+                activeHttpsEntryId, 5, "https://app.example.com", "工作门户", "w***@example.com", KeyVaultEntryStatuses.Active,
+                [
+                    new KeyVaultGrantView
+                    {
+                        GrantId = pendingGrantId,
+                        EntryId = activeHttpsEntryId,
+                        Version = 3,
+                        AgentId = codexAgentId,
+                        ScopeKind = KeyVaultScopeKinds.Project,
+                        ProjectId = projectId,
+                        AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin, "manual"],
+                        ConsumerKey = KeyVaultConsumerKeys.ReceiverBrowserLogin,
+                        SiteOrigin = "https://app.example.com",
+                        Status = KeyVaultGrantStatuses.Active,
+                        ExpiresAt = DateTimeOffset.UtcNow.AddDays(5),
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                        DeviceBindings = []
+                    }
+                ]));
+            var callsBeforePendingBindReload = sitesSource.GetCalls;
+            InvokeButton(reloadBtn);
+            WaitFor(() => sitesSource.GetCalls > callsBeforePendingBindReload
+                    && !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").HasDeviceWarning,
+                4000, () => "unbound active grant surfaced device warning");
+            fullVm.Rows.Single(r => r.Origin == "https://app.example.com").EditCommand.Execute(null);
+            WaitFor(() => fullVm.IsEditorOpen, 4000, () => "edit opened to bind devices for pending grant");
+            var bindDialog = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
+            bindDialog.Left = -16000;
+            bindDialog.Top = -16000;
+            Assert(fullVm.SiteEditor!.ShowDeviceBindingsSection
+                && fullVm.SiteEditor.ShowsPendingDeviceBindingHint
+                && fullVm.SiteEditor.SelectedDevicesCount == 0
+                && fullVm.SiteEditor.DeviceRows.Count == 2,
+                "BrowserSiteEditorWindow did not prompt pending device binding with paired receivers");
+            WaitFor(() => Descendants<CheckBox>(bindDialog).Any(cb =>
+                    cb.IsEnabled && cb.DataContext is KeyVaultDeviceSelectionRow row && row.ConnectorId == codexDeviceId),
+                4000, () => "device binding CheckBox rendered in BrowserSiteEditorWindow");
+            var firstDeviceCheckBox = Descendants<CheckBox>(bindDialog).First(cb =>
+                cb.IsEnabled && cb.DataContext is KeyVaultDeviceSelectionRow row && row.ConnectorId == codexDeviceId);
+            ((IToggleProvider)new CheckBoxAutomationPeer(firstDeviceCheckBox).GetPattern(PatternInterface.Toggle)!).Toggle();
+            Drain();
+            Assert(fullVm.SiteEditor.SelectedDevicesCount == 1 && !fullVm.SiteEditor.ShowsPendingDeviceBindingHint,
+                "toggling paired device checkbox did not select receiver in BrowserSiteEditorWindow");
+            InvokeButton((Button)bindDialog.FindName("SaveButton"));
+            WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen && sitesSource.SavedGrants.Count == grantsCountBeforePendingBind + 1,
+                4000, () => "binding device from BrowserSiteEditorWindow updated existing grant");
+            var boundGrantCmd = sitesSource.SavedGrants[^1].Command;
+            Assert(boundGrantCmd.GrantId == pendingGrantId
+                && boundGrantCmd.ScopeKind == KeyVaultScopeKinds.Project
+                && boundGrantCmd.AllowedPurposes.SequenceEqual([KeyVaultWebsitePurposes.BrowserLogin, "manual"])
+                && boundGrantCmd.AllowedReceiverConnectorIds?.SequenceEqual([codexDeviceId]) == true
+                && !fullVm.Rows.Single(r => r.Origin == "https://app.example.com").HasDeviceWarning,
+                "binding pending device from BrowserSiteEditorWindow failed to preserve grant scope/purposes or clear row warning");
+
+            // Unbound-device warning text must stay accurate (never claim pairing later activates automatically or point to deleted grant UI).
             var noDeviceWarning = Loc.T("Preview.0310");
             Assert(!noDeviceWarning.Contains("自动生效", StringComparison.Ordinal)
-                && noDeviceWarning.Contains("网站账号", StringComparison.Ordinal),
-                $"Preview.0310 must not claim auto-activation upon later pairing; got '{noDeviceWarning}'");
+                && !noDeviceWarning.Contains("网站账号", StringComparison.Ordinal)
+                && noDeviceWarning.Contains("编辑", StringComparison.Ordinal),
+                $"Preview.0310 must guide users to bind here without claiming auto-activation; got '{noDeviceWarning}'");
 
             // Remove single row for 哈基米 -> empty list confirmation on that friend.
             var geminiRow = fullVm.Rows.Single(r => r.MembershipId == geminiMemberId && r.Origin == "https://mail.example.com");
@@ -1273,6 +1342,16 @@ internal static class BrowserSitesChecks
             }
         }
         return null;
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
     }
 
     private static void InvokeButton(Button button)

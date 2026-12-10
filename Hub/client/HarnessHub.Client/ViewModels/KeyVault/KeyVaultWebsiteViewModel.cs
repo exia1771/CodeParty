@@ -27,6 +27,10 @@ public sealed record KeyVaultWebsiteAccount(
 {
     public bool IsHttpOnly => WebsiteOriginPolicy.IsHttpOrigin(SiteOrigin);
     public bool IsStoreOnlyOrigin => IsHttpOnly || !WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin(SiteOrigin, out _);
+    public bool HasUsernameHint => !string.IsNullOrWhiteSpace(UsernameHint);
+    public bool ShowNonActiveStatusBadge => !string.Equals(Status, KeyVaultStatuses.Active, StringComparison.Ordinal);
+    public bool IsPendingApproval => string.Equals(Status, KeyVaultStatuses.PendingApproval, StringComparison.Ordinal);
+    public bool CanRevoke => !string.Equals(Status, KeyVaultStatuses.Revoked, StringComparison.Ordinal);
     public string DisplayNameWithHint => string.IsNullOrWhiteSpace(UsernameHint)
         ? Label
         : $"{Label} · {UsernameHint}";
@@ -37,6 +41,13 @@ public sealed record KeyVaultWebsiteAccount(
     public string LastUsedLabel => LastUsedAt is { } value
         ? Loc.F("KeyVault.Website.LastUsedFormat", value.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))
         : Loc.T("KeyVault.Website.NeverUsed");
+    public string CompactMetadataLine => $"{SecretLabel} · {LastUsedLabel}";
+    public string ApproveTooltip => Loc.F("KeyVault.Website.RowApproveTooltip", Label, ActionTargetDetail);
+    public string EditTooltip => Loc.F("KeyVault.Website.RowEditTooltip", Label, ActionTargetDetail);
+    public string RevokeTooltip => Loc.F("KeyVault.Website.RowRevokeTooltip", Label, ActionTargetDetail);
+    public string DeleteTooltip => Loc.F("KeyVault.Website.RowDeleteTooltip", Label, ActionTargetDetail);
+
+    private string ActionTargetDetail => string.IsNullOrWhiteSpace(UsernameHint) ? SiteOrigin : UsernameHint;
 }
 
 public sealed record KeyVaultWebsiteGroup(
@@ -558,12 +569,6 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     private bool busy;
     private bool opened;
     private KeyVaultWebsiteAccountEditor? accountEditor;
-    private KeyVaultGrantEditor? grantEditor;
-    private IReadOnlyList<KeyVaultFriendItem> friends = [];
-    private IReadOnlyList<KeyVaultDeviceChoiceItem> devices = [];
-    private string? usageCursor;
-    private bool showAllSiteUsage = true;
-    private long usageRequestGeneration;
     private long currentGeneration;
     private object? currentScope;
     private bool currentSupported;
@@ -581,37 +586,28 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         currentDeviceBindingsSupported = source?.SupportsDeviceBindings == true;
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
         NewAccountCommand = new RelayCommand(StartNewAccount, () => IsSupported && !busy && AccountEditor is null);
-        EditAccountCommand = new RelayCommand(() =>
+        EditAccountCommand = new RelayCommand(parameter =>
         {
-            if (SelectedAccount is { } account) StartEditAccount(account);
-        }, () => SelectedAccount is not null && !busy && AccountEditor is null);
+            if (ResolveTargetAccount(parameter) is { } account) StartEditAccount(account);
+        }, parameter => ResolveTargetAccount(parameter) is not null && !busy && AccountEditor is null);
         SaveAccountCommand = new RelayCommand(() => _ = SaveAccountAsync(), () => AccountEditor is { IsSaving: false });
         CancelAccountCommand = new RelayCommand(CloseAccountEditor, () => AccountEditor is { IsSaving: false });
-        DeleteAccountCommand = new RelayCommand(() => _ = DeleteAccountAsync(), () => SelectedAccount is not null && !busy);
-        RevokeAccountCommand = new RelayCommand(() => _ = RevokeAccountAsync(), () => SelectedAccount is { Status: not KeyVaultStatuses.Revoked } && !busy);
-        ApproveAccountCommand = new RelayCommand(() => _ = ApproveAccountAsync(), () => SelectedAccount is { Status: KeyVaultStatuses.PendingApproval } && !busy);
-        NewGrantCommand = new RelayCommand(StartNewGrant, () => SelectedAccount is { Status: not KeyVaultStatuses.Revoked, IsStoreOnlyOrigin: false } && friends.Count > 0 && !busy);
-        EditGrantCommand = new RelayCommand(parameter =>
+        DeleteAccountCommand = new RelayCommand(parameter =>
         {
-            if (parameter is KeyVaultGrantItem grant) StartEditGrant(grant);
-        }, parameter => parameter is KeyVaultGrantItem && !busy);
-        SaveGrantCommand = new RelayCommand(() => _ = SaveGrantAsync(), () => GrantEditor is { IsSaving: false });
-        CancelGrantCommand = new RelayCommand(CloseGrantEditor, () => GrantEditor is { IsSaving: false });
-        RevokeGrantCommand = new RelayCommand(parameter =>
+            if (ResolveTargetAccount(parameter) is { } account) _ = DeleteAccountAsync(account);
+        }, parameter => ResolveTargetAccount(parameter) is not null && !busy);
+        RevokeAccountCommand = new RelayCommand(parameter =>
         {
-            if (parameter is KeyVaultGrantItem grant) _ = RevokeGrantAsync(grant);
-        });
-        RefreshUsageCommand = new RelayCommand(() => _ = LoadUsageAsync(), () => SelectedAccount is not null && !busy);
-        LoadMoreUsageCommand = new RelayCommand(() => _ = LoadMoreUsageAsync(), () => HasMoreUsage && !busy);
-        ToggleUsageScopeCommand = new RelayCommand(() =>
+            if (ResolveTargetAccount(parameter) is { } account) _ = RevokeAccountAsync(account);
+        }, parameter => ResolveTargetAccount(parameter) is { CanRevoke: true } && !busy);
+        ApproveAccountCommand = new RelayCommand(parameter =>
         {
-            showAllSiteUsage = !showAllSiteUsage;
-            OnPropertyChanged(nameof(ShowAllSiteUsage));
-            OnPropertyChanged(nameof(UsageScopeLabel));
-            ResetUsage();
-            _ = LoadUsageAsync();
-        }, () => SelectedAccount is not null && !busy);
-        ObserveLanguage();
+            if (ResolveTargetAccount(parameter) is { IsPendingApproval: true } account) _ = ApproveAccountAsync(account);
+        }, parameter => ResolveTargetAccount(parameter) is { IsPendingApproval: true } && !busy);
+        ObserveLanguage(
+            nameof(UnavailableText),
+            nameof(SelectedDeviceBindingsSummary));
+        AppLocalization.Current.PropertyChanged += OnLocalizationChanged;
     }
 
     public Func<ConfirmRequest, Task<bool>>? ConfirmDelete { get; set; }
@@ -622,10 +618,6 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     public bool ShowsLoginNotConnected => IsSupported && !SupportsDeviceBindings;
     public bool ShowsDeviceBindingSummary => IsSupported && SupportsDeviceBindings && HasSelection && SelectedAccount is { IsHttpOnly: false };
     public string SelectedDeviceBindingsSummary => BuildDeviceBindingsSummary(SelectedAccount);
-    public string SelectedScopeText => SelectedAccount is { IsHttpOnly: true }
-        ? Loc.T("KeyVault.Website.HttpScopeValue")
-        : Loc.T("KeyVault.Website.ScopeValue");
-    public bool ShowsGrantsSection => SelectedAccount is not { IsHttpOnly: true } || HasGrants;
     public string UnavailableText => Loc.T("KeyVault.Website.Unavailable");
     public ObservableCollection<KeyVaultWebsiteGroup> Groups { get; } = [];
 
@@ -647,14 +639,9 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         {
             if (!SetProperty(ref selectedAccount, value)) return;
             OnPropertyChanged(nameof(HasSelection));
-            OnPropertyChanged(nameof(HasGrants));
-            OnPropertyChanged(nameof(ShowsGrantsSection));
             OnPropertyChanged(nameof(ShowsDeviceBindingSummary));
             OnPropertyChanged(nameof(SelectedDeviceBindingsSummary));
-            OnPropertyChanged(nameof(SelectedScopeText));
             CommandManager.InvalidateRequerySuggested();
-            ResetUsage();
-            if (value is not null) _ = LoadUsageAsync();
         }
     }
 
@@ -704,14 +691,6 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     public ICommand DeleteAccountCommand { get; }
     public ICommand RevokeAccountCommand { get; }
     public ICommand ApproveAccountCommand { get; }
-    public ICommand NewGrantCommand { get; }
-    public ICommand EditGrantCommand { get; }
-    public ICommand SaveGrantCommand { get; }
-    public ICommand CancelGrantCommand { get; }
-    public ICommand RevokeGrantCommand { get; }
-    public ICommand RefreshUsageCommand { get; }
-    public ICommand LoadMoreUsageCommand { get; }
-    public ICommand ToggleUsageScopeCommand { get; }
 
     public KeyVaultWebsiteAccountEditor? AccountEditor
     {
@@ -727,31 +706,6 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     }
 
     public bool IsAccountEditorOpen => AccountEditor is not null;
-
-    public KeyVaultGrantEditor? GrantEditor
-    {
-        get => grantEditor;
-        private set
-        {
-            if (SetProperty(ref grantEditor, value))
-            {
-                OnPropertyChanged(nameof(IsGrantEditorOpen));
-                CommandManager.InvalidateRequerySuggested();
-            }
-        }
-    }
-
-    public bool IsGrantEditorOpen => GrantEditor is not null;
-    public IReadOnlyList<KeyVaultFriendItem> Friends => friends;
-    public IReadOnlyList<KeyVaultDeviceChoiceItem> Devices => devices;
-    public ObservableCollection<KeyVaultUsageItem> Usage { get; } = [];
-    public bool HasUsage => Usage.Count > 0;
-    public bool HasMoreUsage => usageCursor is not null;
-    public bool ShowAllSiteUsage => showAllSiteUsage;
-    public string UsageScopeLabel => showAllSiteUsage
-        ? Loc.T("KeyVault.Website.UsageSite")
-        : Loc.T("KeyVault.Website.UsageAccount");
-    public bool HasGrants => SelectedAccount?.Grants is { Count: > 0 };
 
     internal void MarkClosed() => opened = false;
 
@@ -806,28 +760,6 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             }
             OnPropertyChanged(nameof(ShowsDeviceBindingSummary));
             OnPropertyChanged(nameof(SelectedDeviceBindingsSummary));
-            try
-            {
-                friends = await source.GetFriendsAsync(CancellationToken.None);
-            }
-            catch (Exception)
-            {
-                friends = [];
-            }
-            if (!IsCurrent(generation, scope)) return;
-            OnPropertyChanged(nameof(Friends));
-            try
-            {
-                devices = source.SupportsDeviceBindings
-                    ? await source.GetDevicesAsync(CancellationToken.None)
-                    : [];
-            }
-            catch (Exception)
-            {
-                devices = [];
-            }
-            if (!IsCurrent(generation, scope)) return;
-            OnPropertyChanged(nameof(Devices));
             CommandManager.InvalidateRequerySuggested();
             StatusText = focusNotice ?? (Groups.Count > 0 ? Loc.F("KeyVault.Website.Loaded", Groups.Count) : string.Empty);
             OnPropertyChanged(nameof(HasGroups));
@@ -874,11 +806,6 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         pendingFocusAccountLabel = null;
         IsBusy = false;
         ClearSensitiveDraft();
-        friends = [];
-        devices = [];
-        OnPropertyChanged(nameof(Friends));
-        OnPropertyChanged(nameof(Devices));
-        ResetUsage();
         Groups.Clear();
         SelectedGroup = null;
         SelectedAccount = null;
@@ -903,8 +830,6 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             editor.ClearSensitive();
             AccountEditor = null;
         }
-
-        GrantEditor = null;
     }
 
     private void StartNewAccount()
@@ -914,7 +839,6 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             EditorRequested?.Invoke();
             return;
         }
-        GrantEditor = null;
         AccountEditor = new KeyVaultWebsiteAccountEditor();
         AccountEditor.Reset();
         EditorRequested?.Invoke();
@@ -927,8 +851,13 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             EditorRequested?.Invoke();
             return;
         }
-        GrantEditor = null;
-        var siblings = SelectedGroup?.Accounts
+        var ownerGroup = FindOwnerGroup(account);
+        if (ownerGroup is not null)
+        {
+            SelectedGroup = ownerGroup;
+            SelectedAccount = account;
+        }
+        var siblings = ownerGroup?.Accounts
             .Where(item => string.Equals(item.Label, account.Label, StringComparison.Ordinal))
             .ToList() ?? [];
         if (siblings.All(item => item.AccountId != account.AccountId))
@@ -1041,17 +970,25 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }
     }
 
-    internal async Task DeleteAccountAsync()
+    internal async Task DeleteAccountAsync(KeyVaultWebsiteAccount? target = null)
     {
-        if (source is null || SelectedAccount is not { } account || IsBusy) return;
+        if (source is null || (target ?? SelectedAccount) is not { } account || IsBusy) return;
+        if (FindOwnerGroup(account) is { } ownerGroup)
+        {
+            SelectedGroup = ownerGroup;
+            SelectedAccount = account;
+        }
         var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
 
         if (ConfirmDelete is { } confirm)
         {
+            var body = string.IsNullOrWhiteSpace(account.UsernameHint)
+                ? Loc.F("KeyVault.Website.DeleteConfirmBody", account.Label, account.SiteOrigin)
+                : Loc.F("KeyVault.Website.DeleteConfirmBodyWithUser", account.Label, account.UsernameHint, account.SiteOrigin);
             var confirmed = await confirm(new ConfirmRequest(
                 Loc.T("KeyVault.Website.DeleteConfirmTitle"),
-                Loc.F("KeyVault.Website.DeleteConfirmBody", account.Label, account.SiteOrigin),
+                body,
                 Loc.T("KeyVault.Website.Delete"),
                 async () =>
                 {
@@ -1087,9 +1024,9 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }
     }
 
-    internal async Task ApproveAccountAsync()
+    internal async Task ApproveAccountAsync(KeyVaultWebsiteAccount? target = null)
     {
-        if (source is null || SelectedAccount is not { } account) return;
+        if (source is null || (target ?? SelectedAccount) is not { } account) return;
         var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
@@ -1109,9 +1046,9 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }
     }
 
-    internal async Task RevokeAccountAsync()
+    internal async Task RevokeAccountAsync(KeyVaultWebsiteAccount? target = null)
     {
-        if (source is null || SelectedAccount is not { } account) return;
+        if (source is null || (target ?? SelectedAccount) is not { } account) return;
         var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         IsBusy = true;
@@ -1131,138 +1068,35 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }
     }
 
-    internal async Task LoadUsageAsync()
-    {
-        if (source is null || SelectedAccount is not { } account) return;
-        var generation = CurrentStamp();
-        var scope = source.ScopeIdentity;
-        var request = ++usageRequestGeneration;
-        var allSites = showAllSiteUsage;
-        try
-        {
-            var page = await source.GetUsageAsync(account.SiteOrigin, allSites ? null : account.AccountId, null, CancellationToken.None);
-            if (!IsUsageRequestCurrent(generation, scope, request, allSites) || SelectedAccount?.AccountId != account.AccountId) return;
-            Usage.Clear();
-            usageCursor = page.NextCursor;
-            foreach (var item in page.Items) Usage.Add(item);
-            OnPropertyChanged(nameof(HasUsage));
-            OnPropertyChanged(nameof(HasMoreUsage));
-        }
-        catch (Exception)
-        {
-            if (IsUsageRequestCurrent(generation, scope, request, allSites)) StatusText = Loc.T("KeyVault.Website.LoadFailed");
-        }
-    }
+    private KeyVaultWebsiteAccount? ResolveTargetAccount(object? parameter) =>
+        parameter as KeyVaultWebsiteAccount ?? SelectedAccount;
 
-    internal async Task LoadMoreUsageAsync()
-    {
-        if (source is null || SelectedAccount is not { } account || usageCursor is not { } cursor) return;
-        var generation = CurrentStamp();
-        var scope = source.ScopeIdentity;
-        var request = usageRequestGeneration;
-        var allSites = showAllSiteUsage;
-        try
-        {
-            var page = await source.GetUsageAsync(account.SiteOrigin, allSites ? null : account.AccountId, cursor, CancellationToken.None);
-            if (!IsUsageRequestCurrent(generation, scope, request, allSites)
-                || SelectedAccount?.AccountId != account.AccountId || usageCursor != cursor) return;
-            foreach (var item in page.Items) Usage.Add(item);
-            usageCursor = page.NextCursor;
-            OnPropertyChanged(nameof(HasUsage));
-            OnPropertyChanged(nameof(HasMoreUsage));
-        }
-        catch (Exception)
-        {
-            if (IsUsageRequestCurrent(generation, scope, request, allSites)) StatusText = Loc.T("KeyVault.Website.LoadFailed");
-        }
-    }
+    private KeyVaultWebsiteGroup? FindOwnerGroup(KeyVaultWebsiteAccount account) =>
+        Groups.FirstOrDefault(group => group.Accounts.Any(item => item.AccountId == account.AccountId))
+        ?? Groups.FirstOrDefault(group => string.Equals(group.PrimaryOrigin, account.SiteOrigin, StringComparison.OrdinalIgnoreCase));
 
-    private void ResetUsage()
+    private void OnLocalizationChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
-        usageRequestGeneration++;
-        Usage.Clear();
-        usageCursor = null;
-        OnPropertyChanged(nameof(HasUsage));
-        OnPropertyChanged(nameof(HasMoreUsage));
+        if (Groups.Count == 0) return;
+        var selectedAccountId = SelectedAccount?.AccountId;
+        var selectedOrigin = SelectedGroup?.PrimaryOrigin;
+        for (var i = 0; i < Groups.Count; i++)
+        {
+            Groups[i] = Groups[i] with { };
+        }
+        if (selectedOrigin is not null)
+        {
+            var matchedGroup = Groups.FirstOrDefault(g => string.Equals(g.PrimaryOrigin, selectedOrigin, StringComparison.OrdinalIgnoreCase));
+            if (matchedGroup is not null)
+            {
+                selectedGroup = matchedGroup;
+                if (selectedAccountId is { } id)
+                    selectedAccount = matchedGroup.Accounts.FirstOrDefault(a => a.AccountId == id) ?? selectedAccount;
+            }
+        }
+        if (opened)
+            StatusText = Loc.F("KeyVault.Website.Loaded", Groups.Count);
     }
-
-    private void StartNewGrant()
-    {
-        if (SelectedAccount is not { } account) return;
-        if (AccountEditor is { } editor)
-        {
-            editor.ClearSensitive();
-            AccountEditor = null;
-        }
-        var nextEditor = new KeyVaultGrantEditor();
-        nextEditor.Reset(account.AccountId, account.Version, grant: null, Friends, account.SiteOrigin, SupportsDeviceBindings, devices);
-        GrantEditor = nextEditor;
-    }
-
-    private void StartEditGrant(KeyVaultGrantItem grant)
-    {
-        if (SelectedAccount is not { } account) return;
-        if (AccountEditor is { } editor)
-        {
-            editor.ClearSensitive();
-            AccountEditor = null;
-        }
-        var nextEditor = new KeyVaultGrantEditor();
-        nextEditor.Reset(account.AccountId, account.Version, grant, Friends, account.SiteOrigin, SupportsDeviceBindings, devices);
-        GrantEditor = nextEditor;
-    }
-
-    private void CloseGrantEditor()
-    {
-        if (GrantEditor is { IsSaving: true }) return;
-        GrantEditor = null;
-    }
-
-    internal async Task SaveGrantAsync()
-    {
-        if (source is null || GrantEditor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
-        var generation = CurrentStamp();
-        var scope = source.ScopeIdentity;
-        editor.IsSaving = true;
-        try
-        {
-            await source.SaveGrantAsync(editor.EntryId, editor.GrantId, editor.ExpectedVersion, draft, CancellationToken.None);
-            if (!IsCurrent(generation, scope) || !ReferenceEquals(GrantEditor, editor)) return;
-            GrantEditor = null;
-            await RefreshAsync();
-        }
-        catch (Exception exception)
-        {
-            if (IsCurrent(generation, scope) && ReferenceEquals(GrantEditor, editor))
-                editor.Error = exception is HarnessHubBusinessException
-                    ? UiError.From(exception).Message
-                    : Loc.T("KeyVault.Error.SaveGrant");
-        }
-        finally
-        {
-            editor.IsSaving = false;
-        }
-    }
-
-    internal async Task RevokeGrantAsync(KeyVaultGrantItem grant)
-    {
-        if (source is null) return;
-        var generation = CurrentStamp();
-        var scope = source.ScopeIdentity;
-        try
-        {
-            await source.RevokeGrantAsync(grant.EntryId, grant.GrantId, grant.Version, CancellationToken.None);
-            if (!IsCurrent(generation, scope)) return;
-            await RefreshAsync();
-        }
-        catch (Exception)
-        {
-            if (IsCurrent(generation, scope)) StatusText = Loc.T("KeyVault.Website.LoadFailed");
-        }
-    }
-
-    private bool IsUsageRequestCurrent(ConnectionStamp generation, object? scope, long request, bool allSites) =>
-        IsCurrent(generation, scope) && request == usageRequestGeneration && allSites == showAllSiteUsage;
 
     private readonly record struct ConnectionStamp(long Generation, long CapabilityEpoch);
 

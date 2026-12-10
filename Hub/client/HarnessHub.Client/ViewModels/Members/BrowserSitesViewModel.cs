@@ -4,6 +4,8 @@ using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels.KeyVault;
+using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.KeyVault;
@@ -56,6 +58,14 @@ internal interface IBrowserSitesSource
     Task<IReadOnlyList<Guid>> GetFriendReceiverConnectorIdsAsync(Guid projectId, Guid agentId, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<Guid>>([]);
 
+    async Task<IReadOnlyList<KeyVaultDeviceChoiceItem>> GetFriendDeviceChoicesAsync(Guid projectId, Guid agentId, CancellationToken cancellationToken)
+    {
+        var ids = await GetFriendReceiverConnectorIdsAsync(projectId, agentId, cancellationToken);
+        return ids.Where(id => id != Guid.Empty)
+            .Select(id => new KeyVaultDeviceChoiceItem(id, agentId, id.ToString("N")[..8], id, string.Empty, IsOnline: true))
+            .ToArray();
+    }
+
     Task SaveAccountGrantAsync(Guid entryId, SaveKeyVaultGrantCommand command, CommandOptions options, CancellationToken cancellationToken) =>
         throw new NotSupportedException("Key Vault website accounts are unavailable.");
 
@@ -107,6 +117,23 @@ internal sealed class GatewayBrowserSitesSource(ServiceGateway gateway) : IBrows
 
     public async Task<IReadOnlyList<Guid>> GetFriendReceiverConnectorIdsAsync(Guid projectId, Guid agentId, CancellationToken cancellationToken)
     {
+        var connectors = await GetFriendReceiverConnectorsAsync(projectId, agentId, cancellationToken);
+        return connectors
+            .Where(connector => connector.RevokedAt is null)
+            .Select(connector => connector.ConnectorId)
+            .Distinct()
+            .Take(KeyVaultContract.MaxDevicesPerGrant)
+            .ToArray();
+    }
+
+    public async Task<IReadOnlyList<KeyVaultDeviceChoiceItem>> GetFriendDeviceChoicesAsync(Guid projectId, Guid agentId, CancellationToken cancellationToken)
+    {
+        var connectors = await GetFriendReceiverConnectorsAsync(projectId, agentId, cancellationToken);
+        return connectors.Select(KeyVaultGatewayMapper.MapDeviceChoice).ToArray();
+    }
+
+    private async Task<IReadOnlyList<ConnectorView>> GetFriendReceiverConnectorsAsync(Guid projectId, Guid agentId, CancellationToken cancellationToken)
+    {
         if (!gateway.SupportsKeyVaultDeviceBindings || projectId == Guid.Empty || agentId == Guid.Empty)
             return [];
 
@@ -117,12 +144,8 @@ internal sealed class GatewayBrowserSitesSource(ServiceGateway gateway) : IBrows
         var connectors = await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(teamId.Value, cancellationToken));
         return connectors.Connectors
             .Where(connector => connector.ConnectorId != Guid.Empty
-                && connector.RevokedAt is null
                 && connector.AgentId == agentId
                 && string.Equals(connector.EntryType, "receiver", StringComparison.OrdinalIgnoreCase))
-            .Select(connector => connector.ConnectorId)
-            .Distinct()
-            .Take(KeyVaultContract.MaxDevicesPerGrant)
             .ToArray();
     }
 
@@ -208,6 +231,8 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
     private string origin;
     private BrowserSiteAccountOption selectedAccount;
     private IReadOnlyList<BrowserSiteAccountOption> availableAccounts = [BrowserSiteAccountOption.None()];
+    private KeyVaultGrantView? loadedGrant;
+    private HashSet<Guid> initialSelectedDeviceIds = [];
     private string? error;
     private bool isSaving;
 
@@ -230,7 +255,8 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
         ObserveLanguage(
             nameof(DialogTitle),
             nameof(AccountSectionHint),
-            nameof(EmptyMatchingAccountsText));
+            nameof(EmptyMatchingAccountsText),
+            nameof(DeviceSelectionSummary));
 
         RefreshAvailableAccounts(editingRow?.BoundAccount?.EntryId);
     }
@@ -241,6 +267,8 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
     public BrowserSiteRowViewModel? EditingRow => editingRow;
     public IReadOnlyList<BrowserSiteMemberChoice> MemberChoices { get; }
     public bool SupportsWebsiteAccounts => parent.SupportsWebsiteAccounts;
+    public bool SupportsDeviceBindings => parent.SupportsDeviceBindings;
+    public ObservableCollection<KeyVaultDeviceSelectionRow> DeviceRows { get; } = [];
 
     public string DialogTitle => IsEditing ? Loc.T("Preview.0300") : Loc.T("Preview.0299");
     public string AccountSectionHint => Loc.T("Preview.0303");
@@ -253,6 +281,7 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
         {
             if (!SetProperty(ref selectedMember, value)) return;
             Error = null;
+            RefreshDeviceRows();
         }
     }
 
@@ -289,8 +318,34 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
             var coerced = value ?? BrowserSiteAccountOption.None();
             if (!SetProperty(ref selectedAccount, coerced)) return;
             Error = null;
+            RefreshDeviceRows();
         }
     }
+
+    public bool ShowDeviceBindingsSection =>
+        SupportsWebsiteAccounts
+        && SupportsDeviceBindings
+        && !SelectedAccount.IsNone
+        && SelectedMember is { AgentId: var agentId } && agentId != Guid.Empty
+        && WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin(Origin, out _);
+
+    public int SelectedDevicesCount => DeviceRows.Count(row => row.IsSelectable && row.IsSelected);
+    public string DeviceSelectionSummary => Loc.F("KeyVault.GrantEditor.DevicesCount", SelectedDevicesCount, KeyVaultContract.MaxDevicesPerGrant);
+    public bool HasDeviceRows => ShowDeviceBindingsSection && DeviceRows.Count > 0;
+    public bool ShowsNoDevicesForFriend => ShowDeviceBindingsSection && DeviceRows.Count == 0;
+    public bool ShowsPendingDeviceBindingHint => ShowDeviceBindingsSection
+        && DeviceRows.Any(row => row.IsSelectable)
+        && loadedGrant is { DeviceBindings.Count: 0 }
+        && SelectedDevicesCount == 0;
+    public bool ShowsUnselectedDeviceHint => ShowDeviceBindingsSection
+        && DeviceRows.Any(row => row.IsSelectable)
+        && SelectedDevicesCount == 0
+        && !ShowsPendingDeviceBindingHint;
+
+    internal IReadOnlyList<Guid> SelectedDeviceIds => KeyVaultDeviceSelectionHelper.GetSelectedConnectorIds(DeviceRows);
+
+    internal bool HasDeviceBindingChangeFor(KeyVaultGrantView grant) =>
+        ReferenceEquals(loadedGrant, grant) && !initialSelectedDeviceIds.SetEquals(SelectedDeviceIds);
 
     public string? Error
     {
@@ -348,6 +403,74 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
         selectedAccount = matched ?? list[0];
         OnPropertyChanged(nameof(SelectedAccount));
         OnPropertyChanged(nameof(ShowNoMatchingAccountsHint));
+        RefreshDeviceRows();
+    }
+
+    private void RefreshDeviceRows()
+    {
+        DeviceRows.Clear();
+        loadedGrant = null;
+        initialSelectedDeviceIds = [];
+
+        if (ShowDeviceBindingsSection
+            && SelectedAccount.EntryId is { } entryId
+            && SelectedMember is { AgentId: var agentId }
+            && WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin(Origin, out var normalizedOrigin))
+        {
+            var allDevices = parent.GetFriendDeviceChoices(agentId);
+            var activeGrant = parent.FindActiveMatchingGrant(entryId, agentId, normalizedOrigin);
+            HashSet<Guid> selectedIds;
+            IReadOnlyList<KeyVaultGrantDeviceItem> existingBindings;
+
+            if (activeGrant is not null)
+            {
+                loadedGrant = activeGrant;
+                selectedIds = activeGrant.DeviceBindings
+                    .Select(device => device.ConnectorId)
+                    .Where(id => id != Guid.Empty)
+                    .ToHashSet();
+                existingBindings = activeGrant.DeviceBindings
+                    .Select(device => new KeyVaultGrantDeviceItem(device.ConnectorId, device.InstallationId, device.DisplayName))
+                    .ToArray();
+            }
+            else
+            {
+                selectedIds = allDevices
+                    .Where(device => device.AgentId == agentId && device.CanBind)
+                    .Take(KeyVaultContract.MaxDevicesPerGrant)
+                    .Select(device => device.ConnectorId)
+                    .ToHashSet();
+                existingBindings = [];
+            }
+
+            KeyVaultDeviceSelectionHelper.PopulateRows(
+                DeviceRows,
+                agentId,
+                allDevices,
+                selectedIds,
+                existingBindings,
+                includeMissingBindings: activeGrant is not null,
+                NotifyDeviceSelectionChanged);
+
+            initialSelectedDeviceIds = DeviceRows
+                .Where(row => row.IsSelectable && row.IsSelected)
+                .Select(row => row.ConnectorId)
+                .ToHashSet();
+        }
+
+        NotifyDeviceSelectionChanged();
+    }
+
+    private void NotifyDeviceSelectionChanged()
+    {
+        OnPropertyChanged(nameof(ShowDeviceBindingsSection));
+        OnPropertyChanged(nameof(SelectedDevicesCount));
+        OnPropertyChanged(nameof(DeviceSelectionSummary));
+        OnPropertyChanged(nameof(HasDeviceRows));
+        OnPropertyChanged(nameof(ShowsNoDevicesForFriend));
+        OnPropertyChanged(nameof(ShowsPendingDeviceBindingHint));
+        OnPropertyChanged(nameof(ShowsUnselectedDeviceHint));
+        CommandManager.InvalidateRequerySuggested();
     }
 }
 
@@ -368,6 +491,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
     private readonly BrowserSiteAccountPreferencesStore? preferencesStore;
     private readonly Guid? initialPreferredMembershipId;
     private readonly Dictionary<Guid, MemberSiteState> memberStates = new();
+    private readonly Dictionary<Guid, IReadOnlyList<KeyVaultDeviceChoiceItem>> friendDeviceChoices = new();
     private IReadOnlyList<BrowserSiteAccountChoice> websiteAccounts = [];
 
     private CancellationTokenSource? loadCancellation;
@@ -437,6 +561,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
 
     public bool IsSupported => source.IsSupported;
     public bool SupportsWebsiteAccounts => source.SupportsWebsiteAccounts;
+    public bool SupportsDeviceBindings => source.SupportsDeviceBindings;
     public bool HasMembers => MemberChoices.Count > 0;
     public bool HasRows => Rows.Count > 0;
     public bool ShowEmptyState => IsSupported && HasMembers && !IsLoading && !HasRows && !HasFatalError;
@@ -597,12 +722,27 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
                 .Select(member => FetchMemberSitesAsync(member, cts.Token))
                 .ToArray();
             var accountsTask = FetchWebsiteAccountsSafeAsync(cts.Token);
+            var deviceTasks = SupportsWebsiteAccounts && SupportsDeviceBindings
+                ? MemberChoices
+                    .Select(member => member.AgentId)
+                    .Where(agentId => agentId != Guid.Empty)
+                    .Distinct()
+                    .Select(agentId => FetchFriendDevicesSafeAsync(agentId, cts.Token))
+                    .ToArray()
+                : [];
 
             await Task.WhenAll(siteTasks);
             await accountsTask;
+            if (deviceTasks.Length > 0) await Task.WhenAll(deviceTasks);
 
             if (cts.IsCancellationRequested || disposed || sequence != loadSequence || !IsSameConnection())
                 return;
+
+            foreach (var deviceTask in deviceTasks)
+            {
+                var (agentId, choices) = await deviceTask;
+                friendDeviceChoices[agentId] = choices;
+            }
 
             var failedNames = new List<string>();
             foreach (var task in siteTasks)
@@ -693,6 +833,39 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
         }
     }
 
+    private async Task<(Guid AgentId, IReadOnlyList<KeyVaultDeviceChoiceItem> Devices)> FetchFriendDevicesSafeAsync(
+        Guid agentId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var devices = await source.GetFriendDeviceChoicesAsync(ProjectId, agentId, cancellationToken);
+            return (agentId, devices);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return (agentId, []);
+        }
+    }
+
+    internal IReadOnlyList<KeyVaultDeviceChoiceItem> GetFriendDeviceChoices(Guid agentId) =>
+        agentId != Guid.Empty && friendDeviceChoices.TryGetValue(agentId, out var devices)
+            ? devices
+            : [];
+
+    internal KeyVaultGrantView? FindActiveMatchingGrant(Guid entryId, Guid agentId, string normalizedOrigin)
+    {
+        var account = websiteAccounts.FirstOrDefault(item => item.EntryId == entryId);
+        if (account is null || agentId == Guid.Empty) return null;
+
+        return FindActiveBranchGrants(account, agentId, normalizedOrigin).FirstOrDefault()
+            ?? FindActiveAnyMatchingGrants(account, agentId, normalizedOrigin).FirstOrDefault();
+    }
+
     internal IReadOnlyList<BrowserSiteAccountChoice> GetMatchingActiveAccounts(string normalizedOrigin)
     {
         if (!SupportsWebsiteAccounts || !WebsiteOriginPolicy.IsHttpsOrigin(normalizedOrigin))
@@ -771,6 +944,12 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
                 editor.Error = Loc.T("Preview.0322");
                 return false;
             }
+
+            if (SupportsDeviceBindings && editor.SelectedDeviceIds.Count > KeyVaultContract.MaxDevicesPerGrant)
+            {
+                editor.Error = Loc.F("KeyVault.GrantEditor.DevicesTooMany", KeyVaultContract.MaxDevicesPerGrant);
+                return false;
+            }
         }
 
         editor.SetSaving(true);
@@ -843,7 +1022,8 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
                 targetMember,
                 normalizedOrigin,
                 editingRow,
-                chosenAccount);
+                chosenAccount,
+                editor);
 
             if (preferencesStore is not null)
             {
@@ -940,7 +1120,8 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
         BrowserSiteMemberChoice targetMember,
         string normalizedOrigin,
         BrowserSiteRowViewModel? editingRow,
-        BrowserSiteAccountChoice? chosenAccount)
+        BrowserSiteAccountChoice? chosenAccount,
+        BrowserSiteEditorViewModel editor)
     {
         if (!SupportsWebsiteAccounts) return null;
 
@@ -982,21 +1163,65 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
 
             if (matchingGrant is not null)
             {
-                if (source.SupportsDeviceBindings && matchingGrant.DeviceBindings.Count == 0)
+                if (source.SupportsDeviceBindings && editor.HasDeviceBindingChangeFor(matchingGrant))
+                {
+                    var selectedIds = editor.SelectedDeviceIds;
+                    if (selectedIds.Count == 0)
+                        warnings.Add(Loc.T("Preview.0310"));
+
+                    try
+                    {
+                        await source.SaveAccountGrantAsync(
+                            chosenAccount.EntryId,
+                            new SaveKeyVaultGrantCommand
+                            {
+                                GrantId = matchingGrant.GrantId,
+                                ExpectedVersion = chosenAccount.EntryVersion,
+                                AgentId = matchingGrant.AgentId,
+                                ScopeKind = matchingGrant.ScopeKind,
+                                ProjectId = matchingGrant.ProjectId,
+                                BranchId = matchingGrant.BranchId,
+                                AllowedPurposes = matchingGrant.AllowedPurposes.Count > 0
+                                    ? matchingGrant.AllowedPurposes
+                                    : [KeyVaultWebsitePurposes.BrowserLogin],
+                                ConsumerKey = matchingGrant.ConsumerKey,
+                                SiteOrigin = matchingGrant.SiteOrigin,
+                                Note = matchingGrant.Note,
+                                ExpiresAt = matchingGrant.ExpiresAt,
+                                AllowedReceiverConnectorIds = selectedIds
+                            },
+                            new CommandOptions { IdempotencyKey = $"browser-site-grant-save-{Guid.NewGuid():N}" },
+                            CancellationToken.None);
+                    }
+                    catch (Exception exception)
+                    {
+                        warnings.Add(Loc.F("Preview.0318", UiError.From(exception).Message));
+                    }
+                }
+                else if (source.SupportsDeviceBindings && matchingGrant.DeviceBindings.Count == 0)
+                {
                     warnings.Add(Loc.T("Preview.0310"));
+                }
             }
             else
             {
                 IReadOnlyList<Guid> connectorIds = [];
                 if (source.SupportsDeviceBindings)
                 {
-                    try
+                    if (editor.ShowDeviceBindingsSection)
                     {
-                        connectorIds = await source.GetFriendReceiverConnectorIdsAsync(ProjectId, targetMember.AgentId, CancellationToken.None);
+                        connectorIds = editor.SelectedDeviceIds;
                     }
-                    catch
+                    else
                     {
-                        connectorIds = [];
+                        try
+                        {
+                            connectorIds = await source.GetFriendReceiverConnectorIdsAsync(ProjectId, targetMember.AgentId, CancellationToken.None);
+                        }
+                        catch
+                        {
+                            connectorIds = [];
+                        }
                     }
 
                     if (connectorIds.Count == 0)
