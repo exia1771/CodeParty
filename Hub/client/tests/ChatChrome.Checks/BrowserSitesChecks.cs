@@ -576,6 +576,17 @@ internal static class BrowserSitesChecks
             editorVm = fullVm.SiteEditor!;
             editorVm.Origin = "https://app.example.com";
             editorVm.SelectedAccount = editorVm.AvailableAccounts.First(option => option.EntryId == activeHttpsEntryId);
+            WaitFor(() => editorWindow.IsVisible && editorWindow.ActualWidth > 0 && editorWindow.ActualHeight > 0,
+                4000, () => "BrowserSiteEditorWindow layout ready");
+            Drain();
+            Assert(editorVm.SelectedMember is not null && !editorVm.HasError && editorVm.SelectedAccount?.EntryId == activeHttpsEntryId,
+                "BrowserSiteEditorWindow did not hold selected friend, origin, and synthetic account before screenshot");
+            Save(editorWindow, screenshots, "browser-site-editor-linked-light.png");
+            SwitchPalette("Dark");
+            Drain();
+            Save(editorWindow, screenshots, "browser-site-editor-linked-dark.png");
+            SwitchPalette("Light");
+            Drain();
             InvokeButton((Button)editorWindow.FindName("SaveButton"));
             WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen && fullVm.Rows.Count == 4,
                 4000, () => $"saved new site with linked account (rows={fullVm.Rows.Count})");

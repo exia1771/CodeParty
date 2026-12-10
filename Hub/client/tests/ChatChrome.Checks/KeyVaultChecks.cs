@@ -1361,6 +1361,34 @@ internal static class KeyVaultChecks
                 && websiteEditor.Password == "retained-website-secret"
                 && window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Count() == 1,
                 "a repeated website create replaced the open editor or lost its sensitive draft");
+
+            var siteOriginBox = (TextBox)websiteDialog.FindName("SiteOriginBox");
+            var displayNameBox = (TextBox)websiteDialog.FindName("DisplayNameBox");
+            var addCredentialButton = (Button)websiteDialog.FindName("AddCredentialButton");
+            siteOriginBox.Text = "https://portal.example.com";
+            displayNameBox.Text = "合成工作门户";
+            var addCredentialPeer = new ButtonAutomationPeer(addCredentialButton);
+            ((IInvokeProvider)addCredentialPeer.GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => websiteEditor.CredentialRows.Count == 2 && Descendants<PasswordBox>(websiteDialog).Count() == 2,
+                "website multi-credential rows ready");
+            websiteEditor.CredentialRows[0].Username = "alice@example.com";
+            websiteEditor.CredentialRows[1].Username = "bob@example.com";
+            var passwordBoxes = Descendants<PasswordBox>(websiteDialog).ToList();
+            passwordBoxes[0].Password = "synthetic-password-01";
+            passwordBoxes[1].Password = "synthetic-password-02";
+            WaitStable(websiteDialog);
+            Assert(websiteEditor.SiteOrigin == "https://portal.example.com"
+                && websiteEditor.DisplayName == "合成工作门户"
+                && websiteEditor.CredentialRows[0].Password == "synthetic-password-01"
+                && websiteEditor.CredentialRows[1].Password == "synthetic-password-02",
+                "website multi-credential editor controls did not sync back to view-model");
+            Save(websiteDialog, screenshots, "key-vault-website-editor-multi.png");
+            WithPalette("Dark", () =>
+            {
+                WaitStable(websiteDialog);
+                Save(websiteDialog, screenshots, "key-vault-website-editor-multi-dark.png");
+            });
+
             navKeyVaultCredentials.IsChecked = true;
             Drain();
             WaitFor(() => keyVault.ShowCredentialsSection && keyVault.Entries.Count == 1,
@@ -1424,14 +1452,15 @@ internal static class KeyVaultChecks
             WaitFor(() => !keyVault.Websites.IsUnavailable, "website capability restore after dialog close");
 
             keyVault.Websites.NewAccountCommand.Execute(null);
-            keyVault.Websites.AccountEditor!.Password = "synthetic-settings-secret-2";
+            var closingWebsiteEditor = keyVault.Websites.AccountEditor!;
+            closingWebsiteEditor.Password = "synthetic-settings-secret-2";
             var closingWebsiteDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
-            keyVault.Websites.AccountEditor.IsSaving = true;
+            closingWebsiteEditor.IsSaving = true;
             closingWebsiteDialog.Close();
             Drain();
-            Assert(closingWebsiteDialog.IsVisible && keyVault.Websites.AccountEditor is not null,
+            Assert(closingWebsiteDialog.IsVisible && ReferenceEquals(keyVault.Websites.AccountEditor, closingWebsiteEditor),
                 "closing WebsiteAccountEditorWindow must be blocked while IsSaving == true");
-            keyVault.Websites.AccountEditor.IsSaving = false;
+            closingWebsiteEditor.IsSaving = false;
             window.Close();
             Drain();
             Assert(keyVault.Websites.AccountEditor is null && !closingWebsiteDialog.IsVisible,
