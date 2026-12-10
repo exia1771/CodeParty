@@ -2,14 +2,16 @@
 // resources come from a validated in-memory artifact at a synthetic origin; no URL supplied by
 // a model is ever navigated and no real user's browser, profile or debugging endpoint is used.
 import { createHash, randomUUID } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { existsSync, readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { packWebArtifact, validWebArtifactPath } from './web-artifacts.mjs';
 import { msg } from './locale.mjs';
 import { BrowserPreviewStream, DEFAULT_STREAM_SETTINGS, MAX_FRAME_BYTES, jpegQualityFor, qualityLadder } from './browser-frame-stream.mjs';
 import { PreviewControl } from './browser-control.mjs';
-import { SitePolicyError, navigationAllowed, normalizeSiteAuthorizations, reportEntry, resourceAllowed, validateSiteTarget } from './browser-sites.mjs';
+import { SitePolicyError, isPrivateHost, navigationAllowed, normalizeSiteAuthorizations, reportEntry, resourceAllowed, validateSiteTarget } from './browser-sites.mjs';
 import { authorizeBrowserLoginFill, prepareBrowserLogin } from './browser-login.mjs';
 
 const WIDTH = 1280, HEIGHT = 720;
@@ -17,6 +19,7 @@ const IDLE_INTERVAL_MS = 5000, HEARTBEAT_MS = 20000;
 const DRAFT_INTERVAL_MS = 1500, MAX_DRAFT_SOURCE_BYTES = 64 * 1024;
 const MAX_DRAFTS_PER_ROUTE = 4;
 const ACTION_TIMEOUT_MS = 5000, NAVIGATION_TIMEOUT_MS = 10000, REPORT_TIMEOUT_MS = 5000;
+const DNS_TTL_MS = 60000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const requireBrowser = createRequire(new URL('./browser-preview/package.json', import.meta.url));
 const BROWSER_ENGINE_PACKAGE = 'playwright-core';
@@ -295,7 +298,36 @@ async function serveArtifact(preview, route) {
     headers: PREVIEW_HEADERS, body: method === 'HEAD' ? Buffer.alloc(0) : bytes }).catch(() => {});
 }
 
-/** Every request of an external page is checked: documents per hop stay on approved sites, subresources stay public-only. */
+/**
+ * Every request of an external page is checked: documents per hop stay on approved sites,
+ * subresources stay public-only.
+ *
+ * Hostname classification is not a network boundary by itself: a public-looking name can resolve to
+ * a loopback/LAN address (including DNS rebinding). Resolve before continuing and fail closed when
+ * any answer is private. The browser still performs its own lookup afterwards, so this narrows the
+ * window rather than making the destination provable; the documented residual risk stays honest.
+ */
+async function destinationIsPublic(preview, rawUrl) {
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { return false; }
+  if (preview.allowLoopback && (preview.testOrigins ?? []).includes(parsed.origin)) return true;
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host)) return true; // literal addresses were already classified by the site policy
+  const cache = preview.dnsCache ??= new Map();
+  const cached = cache.get(host);
+  if (cached && Date.now() - cached.at < DNS_TTL_MS) return cached.public;
+  let recorded;
+  try {
+    const resolver = preview.resolver ?? (name => dnsLookup(name, { all: true }));
+    const answers = await resolver(host);
+    const addresses = (Array.isArray(answers) ? answers : [answers])
+      .map(item => typeof item === 'string' ? item : item?.address).filter(value => typeof value === 'string' && value);
+    recorded = addresses.length > 0 && addresses.every(address => !isPrivateHost(address));
+  } catch { recorded = false; }
+  cache.set(host, { at: Date.now(), public: recorded });
+  return recorded;
+}
+
 /** Re-read the bound authorization set at most every 2s, so revocation reaches an open tab. */
 async function refreshSiteAuthorizations(preview) {
   if (typeof preview.siteSource !== 'function' || preview.revoked) return;
@@ -340,6 +372,7 @@ async function guardSiteRequest(preview, route) {
     const authorization = (preview.authorizations ?? []).find(site => site.origin === origin) ?? preview.authorization;
     allowed = resourceAllowed(url, authorization, options);
   }
+  if (allowed) allowed = await destinationIsPublic(preview, url);
   if (!allowed) {
     preview.blockedRequests = (preview.blockedRequests ?? 0) + 1;
     await route.abort('blockedbyclient').catch(() => {});
@@ -832,7 +865,7 @@ async function openSite(bridge, binding, request, options) {
     targetUrl: target.url, authorizations: sites,
     authorization: sites.find(site => site.origin === target.origin),
     siteOrigin: target.origin, entry: target.entry, allowLoopback: options.allowLoopback === true,
-    testOrigins: options.testOrigins ?? [],
+    testOrigins: options.testOrigins ?? [], resolver: options.resolver ?? null,
     siteSource: typeof options.siteAuthorizations === 'function'
       ? () => options.siteAuthorizations(bridge)
       : (typeof bridge.hub?.browserSites === 'function'
@@ -1189,7 +1222,7 @@ async function releaseInput(preview, release) {
 /** The only model-callable actions; no generic Playwright API, eval, URL navigation or shell. */
 export async function callBrowserPreviewTool(bridge, name, args, { signal, launchEngine = launchBrowserPreviewEngine,
   idleIntervalMs = IDLE_INTERVAL_MS, heartbeatMs = HEARTBEAT_MS, draftIntervalMs = DRAFT_INTERVAL_MS,
-  webSocketFactory, siteAuthorizations, allowLoopback = false, testOrigins = [] } = {}) {
+  webSocketFactory, siteAuthorizations, allowLoopback = false, testOrigins = [], resolver } = {}) {
   const webDraft = isWebDraftTool(name);
   if (!isBrowserPreviewTool(name) && !webDraft) throw invalid('未知浏览器预览工具。');
   cancelled(signal);
@@ -1209,7 +1242,7 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
       { launchEngine, signal, idleIntervalMs, heartbeatMs, webSocketFactory });
     if (name === 'browser_open_site') return await openSite(bridge, binding, request,
       { launchEngine, signal, idleIntervalMs, heartbeatMs, webSocketFactory, siteAuthorizations,
-        allowLoopback, testOrigins });
+        allowLoopback, testOrigins, resolver });
     const preview = installed.get(binding.key);
     if (!preview || preview.closed || preview.id !== request.preview_id) throw noPreview();
     preview.bridge = bridge;

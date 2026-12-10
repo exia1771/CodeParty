@@ -100,6 +100,8 @@ function makeRoute(url, { method = 'GET', navigation = false } = {}) {
   };
 }
 
+const PUBLIC_DNS = async () => [{ address: '93.184.216.34', family: 4 }];
+
 async function fixture(t) {
   const scratch = path.resolve(process.env.HARNESSHUB_TEST_SCRATCH ?? os.tmpdir());
   const root = await mkdtemp(path.join(scratch, 'hh-browser-preview-'));
@@ -603,7 +605,8 @@ test('external sites open only through a trusted authorization set and keep the 
   const f = await fixture(t), engine = fakeEngine();
   const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } } };
   const callSite = (args, options = {}) => callBrowserPreviewTool(bridge, 'browser_open_site', args,
-    { ...idleLong, launchEngine: engine.launch, siteAuthorizations: async () => [{ origin: 'https://example.com',
+    { ...idleLong, launchEngine: engine.launch, resolver: PUBLIC_DNS,
+      siteAuthorizations: async () => [{ origin: 'https://example.com',
       resource_origins: ['https://static.example.com'] }], ...options });
 
   await assert.rejects(callSite({ url: 'https://example.com/page?token=secret#frag', title: 'Synthetic site' },
@@ -666,10 +669,35 @@ test('browser_observe never exposes form values and marks password/OTP fields', 
   await call(f, 'browser_close', { preview_id: receipt.preview_id }, engine);
 });
 
+test('a hostname that resolves to a private address is denied before it loads', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } } };
+  const resolver = async host => {
+    if (host === 'metadata.example') return [{ address: '169.254.169.254', family: 4 }];
+    if (host === 'broken.example') throw new Error('synthetic resolver failure');
+    return [{ address: '93.184.216.34', family: 4 }];
+  };
+  const options = { ...idleLong, launchEngine: engine.launch, resolver,
+    siteAuthorizations: async () => [{ origin: 'https://rebind.example', resource_origins: [] }] };
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: 'https://rebind.example/page', title: 'Rebind' }, options);
+
+  const metadata = makeRoute('https://metadata.example/app.js');
+  await engine.routes.http(metadata);
+  assert.equal(metadata.aborted, true, 'a private DNS answer must abort the request');
+  const broken = makeRoute('https://broken.example/app.js');
+  await engine.routes.http(broken);
+  assert.equal(broken.aborted, true, 'resolution failure fails closed');
+  const publicCdn = makeRoute('https://cdn.example.net/app.js');
+  await engine.routes.http(publicCdn);
+  assert.equal(publicCdn.continued, true);
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
+});
+
 test('reloading an external page refreshes the live tab instead of the local artifact', async t => {
   const f = await fixture(t), engine = fakeEngine();
   const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } } };
-  const options = { ...idleLong, launchEngine: engine.launch,
+  const options = { ...idleLong, launchEngine: engine.launch, resolver: PUBLIC_DNS,
     siteAuthorizations: async () => [{ origin: 'https://example.com', resource_origins: [] }] };
   const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
     { url: 'https://example.com/login', title: 'Synthetic site' }, options);
@@ -688,7 +716,7 @@ test('the default site provider pulls the bound authorization set from the Hub',
   const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } },
     hub: { ...f.hub, async browserSites(query) { asked = query; return [{ origin: 'https://example.com', resource_origins: [] }]; } } };
   const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
-    { url: 'https://example.com/page', title: 'Bound site' }, { ...idleLong, launchEngine: engine.launch });
+    { url: 'https://example.com/page', title: 'Bound site' }, { ...idleLong, launchEngine: engine.launch, resolver: PUBLIC_DNS });
   assert.equal(receipt.reported, true);
   assert.equal(asked.projectId, PROJECT);
   assert.equal(asked.membershipId, MEMBER);
@@ -702,7 +730,7 @@ test('removing the current document origin while another site remains closes the
   let revision = 1, sites = [{ origin: 'https://a.example', resource_origins: [] }];
   const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } },
     hub: { ...f.hub, async browserSites() { return { revision, sites }; } } };
-  const options = { ...idleLong, launchEngine: engine.launch };
+  const options = { ...idleLong, launchEngine: engine.launch, resolver: PUBLIC_DNS };
   const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
     { url: 'https://a.example/start', title: 'Site A' }, options);
   revision = 2;
@@ -723,7 +751,7 @@ test('an idle external tab still closes when its document origin is revoked', as
   const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } },
     hub: { ...f.hub, async browserSites() { return { revision, sites }; } } };
   const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
-    { url: 'https://a.example/start', title: 'Idle revoke' }, { ...idleLong, launchEngine: engine.launch });
+    { url: 'https://a.example/start', title: 'Idle revoke' }, { ...idleLong, launchEngine: engine.launch, resolver: PUBLIC_DNS });
   revision = 2;
   sites = [{ origin: 'https://b.example', resource_origins: [] }];
   await delay(2300);
