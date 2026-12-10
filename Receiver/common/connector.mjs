@@ -2879,12 +2879,39 @@ export class Connector {
   }
 
   memoryStoreFor(route) {
-    const local = this.nativeRoute(route).localContext;
-    const workspace = route.workspaceResolved?.directory;
+    // Only the live route object carries binding/workspaceResolved. A request projection
+    // must never be passed here, and a route that changed since polling is refused.
+    if (!route || typeof route !== 'object' || !this.current(route) || !route.threadId
+      || route.workspace?.receipt?.state !== 'ready') return null;
+    const generation = route.binding?.workspace?.generation;
+    if (!Number.isSafeInteger(generation) || generation < 0) return null;
+    let local, workspace;
+    try {
+      local = this.nativeRoute(route).localContext;
+      workspace = route.workspaceResolved?.directory;
+    } catch { return null; }
     if (!local || !workspace) return null;
     const store = createMemoryStore({ ...local, workspace },
       { secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] });
-    return { list: scope => store.managementList({ scope }), read: args => store.managementRead(args) };
+    return {
+      list: async scope => {
+        const canView = await this.memoryReadAuthorized();
+        return store.managementList({ scope }, { canView });
+      },
+      read: async args => {
+        const authorized = await this.memoryReadAuthorized();
+        return store.managementRead(args, { authorized });
+      },
+    };
+  }
+
+  async memoryReadAuthorized() {
+    if (this.config?.memoryManagementRead === true) return true;
+    if (typeof this.config?.configFile !== 'string') return false;
+    try {
+      const config = JSON.parse(await readFile(this.config.configFile, 'utf8'));
+      return config?.memoryManagementRead === true;
+    } catch { return false; }
   }
 
   async syncMemoryManagement() {
@@ -2892,8 +2919,9 @@ export class Connector {
     const routes = [...this.routes.values()]
       .filter(route => this.current(route) && route.threadId && route.workspace?.receipt?.state === 'ready'
         && route.binding.workspace?.generation != null && this.nativeRoute(route)?.localContext?.memoryRoot)
-      .map(route => ({ key: this.routeKey(route), projectId: route.binding.project.project_id,
-        membershipId: route.binding.membershipId, generation: route.binding.workspace.generation,
+      .map(route => ({ key: this.routeKey(route), actual: route,
+        projectId: route.binding.project.project_id, membershipId: route.binding.membershipId,
+        generation: route.binding.workspace.generation,
         workspaceRequestId: route.binding.workspace.request_id ?? null }));
     await this.memoryManagement.sync({ hub: this.hub, routes,
       onError: (route, error) => this.log.warn('memory-management-sync-failed', { code: safeCode(error),

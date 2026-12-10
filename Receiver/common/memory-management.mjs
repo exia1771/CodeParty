@@ -9,6 +9,7 @@ const CODE = error => {
   if (code === 'MEMORY_CORRUPT' || code === 'MEMORY_LIMIT') return 'corrupt';
   if (code === 'MEMORY_SENSITIVE_CONTENT' || code === 'MEMORY_FORBIDDEN' || code === 'MEMORY_CONFLICT') return 'forbidden';
   if (code === 'MEMORY_NOT_FOUND') return 'not_found';
+  if (code === 'MEMORY_STALE') return 'stale';
   if (code === 'MEMORY_TOO_LARGE') return 'too_large';
   if (code === 'MEMORY_BUSY') return 'busy';
   if (code === 'MEMORY_UNSUPPORTED') return 'unsupported';
@@ -38,6 +39,12 @@ export class MemoryManagement {
   /** Sends the previous receipt (if any) and executes at most one new request per route. */
   async sync({ hub, routes = [], onError = () => {} }) {
     if (!this.enabled || !this.instanceId) return;
+    // Drop expired receipts and identities that no current route owns; otherwise a
+    // replaced generation would keep directory metadata in memory forever.
+    const active = new Set(routes.map(route => this.#identity(route)));
+    for (const [identity, pending] of this.pending) {
+      if (pending.expiresAt <= this.#now() || !active.has(identity)) this.pending.delete(identity);
+    }
     for (const route of routes) {
       if (this.#now() >= (route.expiresAt ?? Infinity)) continue;
       try { await this.#syncRoute(hub, route); }
@@ -45,11 +52,19 @@ export class MemoryManagement {
     }
   }
 
+  #identity(route) {
+    return [route.projectId, route.membershipId, route.generation,
+      route.workspaceRequestId ?? '', this.instanceId].join('\0');
+  }
+
   async #syncRoute(hub, route) {
-    const pending = this.pending.get(route.key);
+    // A receipt is bound to the exact generation/request/instance; a replaced route
+    // must never deliver an old directory answer to its successor.
+    const identity = this.#identity(route);
+    const pending = this.pending.get(identity);
     let receipt = null;
     if (pending) {
-      if (pending.expiresAt <= this.#now()) this.pending.delete(route.key);
+      if (pending.expiresAt <= this.#now()) this.pending.delete(identity);
       else receipt = pending.result;
     }
     const response = await hub.post(`/api/v1/projects/${route.projectId}/receiver-memory/sync`, {
@@ -59,11 +74,11 @@ export class MemoryManagement {
       workspace_request_id: route.workspaceRequestId ?? null,
       ...(receipt ? { receipt } : {}),
     });
-    if (receipt) this.pending.delete(route.key);
+    if (receipt) this.pending.delete(identity);
     const request = response?.request;
     if (!request || this.#now() >= Date.parse(request.expires_at ?? '')) return;
     const result = await this.#execute(route, request);
-    if (result) this.pending.set(route.key, { result, expiresAt: Date.parse(request.expires_at) });
+    if (result) this.pending.set(identity, { result, expiresAt: Date.parse(request.expires_at) });
   }
 
   async #execute(route, request) {
@@ -75,7 +90,7 @@ export class MemoryManagement {
       || request.generation !== route.generation
       || (request.workspace_request_id ?? null) !== (route.workspaceRequestId ?? null)) return failed('stale');
     let store;
-    try { store = await this.#storeFor(route); }
+    try { store = await this.#storeFor(route.actual ?? route); }
     catch { return failed('unavailable'); }
     if (!store) return failed('unavailable');
     try {

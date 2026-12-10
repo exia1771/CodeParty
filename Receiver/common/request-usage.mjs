@@ -168,6 +168,8 @@ export class RequestUsageLedger {
       }
       // The parent turn linkage is immutable; a different parent is not an update.
       if (existing.entry_id !== entryId) continue;
+      // The first observed native stop time wins; a replay must not move the request date.
+      if (existing.occurred_at) next.occurred_at = existing.occurred_at;
       if (contentOf(existing) === contentOf(next)) continue;
       this.#state.items[requestId] = { ...existing, ...next, revision: existing.revision + 1 };
       changed += 1;

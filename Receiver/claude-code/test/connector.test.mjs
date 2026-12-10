@@ -11,7 +11,7 @@ import { Store } from '../../dsh-acp/src/store.mjs';
 import { currentLang, msg } from '../../common/locale.mjs';
 import { CLAUDE_HARNESS } from '../src/harness.mjs';
 import { NativeRuntime } from '../src/native/runtime.mjs';
-import { assistant, fakeSdk, result, system, toolResult } from './fake-sdk.mjs';
+import { assistant, fakeSdk, result, streamEvent, system, toolResult } from './fake-sdk.mjs';
 
 const ids = Array.from({ length: 16 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
 const [projectId, membershipId, agentId, connectorId, eventId, messageId, cardId] = ids;
@@ -393,8 +393,10 @@ test('a completed Claude turn syncs one request row only after the turn ACK', as
   const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-claude-request-'));
   const store = await Store.open(path.join(dir, 'state'));
   const sdk = fakeSdk({ onInput: async q => {
+    q.emit(streamEvent({ type: 'message_start', message: { id: 'msg_api_1', model: 'claude-synthetic' } }));
     q.emit(assistant([{ type: 'text', text: 'done' }], { id: 'msg_api_1', model: 'claude-synthetic',
       usage: { input_tokens: 10, cache_read_input_tokens: 2, cache_creation_input_tokens: 1, output_tokens: 5 } }));
+    q.emit(streamEvent({ type: 'message_stop' }));
     q.emit(result({ usage: { input_tokens: 10, output_tokens: 5 }, result: 'done' }));
   } });
   const config = { harness: CLAUDE_HARNESS, hub: { baseUrl: 'http://synthetic.invalid', token: 'SYNTHETIC_TOKEN' },
@@ -440,7 +442,8 @@ test('a completed Claude turn syncs one request row only after the turn ACK', as
   assert.equal(request.ttft_ms, null);
   assert.equal(request.http_status, null);
   assert.equal(request.cost, null);
-  assert.equal(request.occurred_at, null);
+  assert.ok(Date.parse(request.occurred_at) > 0, 'message_stop supplies a real observed termination time');
+  assert.ok(Date.parse(request.occurred_at) >= Date.now() - 60_000);
   assert.equal(request.usage.coverage, 'self');
   assert.equal(request.usage.input_tokens.value, 13);
   assert.equal(request.usage.cached_input_tokens.value, 2);

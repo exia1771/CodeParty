@@ -4,7 +4,7 @@ import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NativeRuntime, sessionTotals, usageCounters, workItem, planOf } from '../src/native/runtime.mjs';
-import { assistant, fakeSdk, result, toolResult, DEFAULT_INIT } from './fake-sdk.mjs';
+import { assistant, fakeSdk, result, streamEvent, toolResult, DEFAULT_INIT } from './fake-sdk.mjs';
 import { CLAUDE_HARNESS } from '../src/harness.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -509,11 +509,47 @@ test('main-thread assistant responses expose a namespaced request row; subagents
   assert.equal(requests[0].source, 'claude.sdk.assistant_message');
   assert.equal(requests[0].status, 'succeeded');
   assert.equal(requests[0].model.model_id, 'claude-synthetic');
-  assert.equal(requests[0].counters.inputTokens, 13);
-  assert.equal(requests[0].counters.cachedInputTokens, 2);
-  assert.equal(requests[0].counters.cacheWriteInputTokens, 1);
+  assert.equal(requests[0].counters.input, 13);
+  assert.equal(requests[0].counters.cached, 2);
+  assert.equal(requests[0].counters.written, 1);
   assert.equal(requests[0].occurredAt, null, 'no request clock is invented from a display timestamp');
   assert.equal(JSON.stringify(requests[0]).includes('subagent answer'), false);
+  await runtime.stop();
+});
+
+test('request counters keep missing fields unknown, real zeros real, and only a stop pairs the time', async () => {
+  const { runtime } = await runtimeWith({ onInput: async q => {
+    q.emit(streamEvent({ type: 'message_start', message: { id: 'msg_missing', model: 'claude-synthetic' } }));
+    q.emit(assistant([{ type: 'text', text: 'missing cache' }], { id: 'msg_missing',
+      usage: { input_tokens: 10, output_tokens: 7 } }));
+    q.emit(streamEvent({ type: 'message_stop' }));
+    q.emit(assistant([{ type: 'text', text: 'explicit zero' }], { id: 'msg_zero',
+      usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 } }));
+    q.emit(assistant([{ type: 'text', text: 'synthetic error' }], { id: 'msg_error', error: 'overloaded',
+      usage: { input_tokens: 99, output_tokens: 99 } }));
+    q.emit(result({ usage: { input_tokens: 10, output_tokens: 7 }, result: 'done' }));
+  } });
+  await runtime.start();
+  const id = await runtime.open();
+  const requests = collect(runtime, 'request-usage');
+  await runtime.prompt(id, 'hi');
+
+  const missing = requests.filter(item => item.nativeRequestId === 'msg_missing');
+  assert.equal(missing.length, 2, 'the assistant frame and its stop update the same request');
+  assert.equal(missing[0].occurredAt, null);
+  assert.ok(missing[1].occurredAt, 'message_stop is the observed native termination');
+  assert.equal(missing[1].counters.input, null, 'cache fields are unknown, not zero');
+  assert.equal(missing[1].counters.cached, null);
+  assert.equal(missing[1].counters.written, null);
+  assert.equal(missing[1].counters.output, 7);
+
+  const zero = requests.find(item => item.nativeRequestId === 'msg_zero');
+  assert.equal(zero.counters.input, 10);
+  assert.equal(zero.counters.cached, 0);
+  assert.equal(zero.counters.written, 0);
+  assert.equal(zero.counters.output, 0);
+  assert.equal(requests.some(item => item.nativeRequestId === 'msg_error'), false,
+    'a synthetic SDK error frame is not a provider response');
   await runtime.stop();
 });
 

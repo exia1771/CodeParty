@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { RequestUsageLedger, RequestUsageSync, requestUsageId, requestUsageKey } from '../request-usage.mjs';
+import { RequestUsageLedger, RequestUsageSync, normalizeRequest, requestUsageId, requestUsageKey } from '../request-usage.mjs';
 
 const sessionKey = 'a'.repeat(64);
 const entryId = 'b'.repeat(64);
@@ -21,6 +21,18 @@ test('request identity is namespaced, stable and matches the Hub hashing rule', 
   assert.notEqual(key, requestUsageKey('other.harness', 'msg_synthetic_1'));
   assert.equal(requestUsageId(sessionKey, key),
     createHash('sha256').update(`${sessionKey}:${key}`).digest('hex'));
+});
+
+test('normalizing missing request counters keeps unknown instead of zero', () => {
+  const row = normalizeRequest({ entryId, requestKey: requestUsageKey('claude.sdk.assistant_message', 'msg_missing'),
+    source: 'claude.sdk.assistant_message', model: null, status: 'succeeded',
+    counters: { input: null, output: 7, cached: null, written: null, reasoning: null },
+    occurredAt: null, observedAt: observed });
+  assert.equal(row.usage.input_tokens.value, null);
+  assert.equal(row.usage.input_tokens.quality, 'unknown');
+  assert.equal(row.usage.output_tokens.value, 7);
+  assert.equal(row.usage.cached_input_tokens.value, null);
+  assert.equal(row.usage.cache_write_input_tokens.value, null);
 });
 
 test('request rows wait for the parent turn ACK and only a changed snapshot bumps revision', async t => {
@@ -46,6 +58,13 @@ test('request rows wait for the parent turn ACK and only a changed snapshot bump
   assert.equal(first[0].cost, null);
   assert.equal(first[0].started_at, null);
   assert.equal(first[0].occurred_at, '2026-12-10T11:59:58.000Z');
+
+  // A replay with a later local clock must not move the request date.
+  await ledger.recordTurnRequests({ ...base, observedAt: '2026-12-10T12:00:04.000Z',
+    requests: [request({ occurredAt: '2026-12-10T12:00:04.000Z' })] });
+  const replay = await ledger.pending({ hubInstanceId: 'hub', connectorId, parentAcknowledged: async () => true });
+  assert.equal(replay[0].occurred_at, '2026-12-10T11:59:58.000Z');
+  assert.equal(replay[0].revision, 1);
 
   // A repeated identical observation is a resend, not a new revision.
   await ledger.recordTurnRequests({ ...base, requests: [request()], observedAt: '2026-12-10T12:00:05.000Z' });
