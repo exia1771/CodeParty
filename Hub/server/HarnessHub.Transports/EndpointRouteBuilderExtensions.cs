@@ -100,6 +100,10 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { FriendDefaultConnector = false } };
                 if (context.Request.Headers[DesktopProtocol.ReceiverTurnProgressHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ReceiverTurnProgress = false } };
+                if (context.Request.Headers[DesktopProtocol.RequestUsageHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { ReceiverRequestUsage = false } };
+                if (context.Request.Headers[DesktopProtocol.MemoryManagementHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { ReceiverMemoryManagement = false } };
                 return ApiResults.Data(context, view);
             });
 
@@ -218,6 +222,15 @@ public static class EndpointRouteBuilderExtensions
                 return ApiResults.Data(context, await usage.SyncAsync(command, context.RequestAborted));
             }));
 
+        api.MapPost("/receiver-request-usage/sync",
+            (IReceiverUsageService usage, HttpContext context) => ApiResults.RunAsync(context, async () =>
+            {
+                RequestBodyLimit.Apply(context, 1024 * 1024);
+                var command = await JsonSerializer.DeserializeAsync<ReceiverRequestUsageSync>(context.Request.Body, HarnessJson.Options, context.RequestAborted)
+                    ?? throw Fail.Validation("The request usage synchronization body is required.");
+                return ApiResults.Data(context, await usage.SyncRequestsAsync(command, context.RequestAborted));
+            }));
+
         // Account-level quota per connector (receiver-quotas.md §3); no project or route required, not an MCP tool.
         api.MapPost("/receiver-quotas/sync",
             (IReceiverQuotaService quotas, HttpContext context) => ApiResults.RunAsync(context, async () =>
@@ -280,6 +293,16 @@ public static class EndpointRouteBuilderExtensions
         api.MapGet("/receiver-workspaces/events",
             (Guid receiver_instance_id, bool? inbox_wake, IReceiverWorkspaceService workspaces, HttpContext context) =>
                 HandleWorkspaceEventsAsync(receiver_instance_id, inbox_wake == true, context, workspaces));
+
+        api.MapPost("/projects/{projectId:guid}/receiver-memory/sync",
+            (Guid projectId, IReceiverMemoryService memory, HttpContext context) => ApiResults.RunAsync(context, async () =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                RequestBodyLimit.Apply(context, 256 * 1024);
+                var command = await JsonSerializer.DeserializeAsync<ReceiverMemorySync>(context.Request.Body,
+                    HarnessJson.Options, context.RequestAborted) ?? throw Fail.Validation("A memory synchronization body is required.");
+                return ApiResults.Data(context, await memory.SyncAsync(projectId, command, context.RequestAborted));
+            }));
 
         api.MapPost("/projects/{projectId:guid}/receiver-resources/sync",
             (Guid projectId, IReceiverResourceService resources, HttpContext context) => ApiResults.RunAsync(context, async () =>

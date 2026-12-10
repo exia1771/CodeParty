@@ -289,6 +289,14 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverUsageLedger { get; init; }
 
+    [JsonPropertyName("receiver_request_usage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiverRequestUsage { get; init; }
+
+    [JsonPropertyName("receiver_memory_management")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiverMemoryManagement { get; init; }
+
     [JsonPropertyName("receiver_endpoint_profiles")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverEndpointProfiles { get; init; }

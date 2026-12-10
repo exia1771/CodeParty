@@ -3,7 +3,7 @@ using HarnessHub.Contracts.Queries;
 
 namespace HarnessHub.Contracts.Admin;
 
-public sealed record UsageDashboardQuery
+public record UsageDashboardQuery
 {
     public const string UnknownModelId = "__unknown__";
 

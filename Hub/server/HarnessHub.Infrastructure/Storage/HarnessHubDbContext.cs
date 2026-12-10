@@ -107,6 +107,7 @@ public sealed class HarnessHubDbContext : DbContext
     public DbSet<KeyVaultAuditLog> KeyVaultAuditLogs => Set<KeyVaultAuditLog>();
 
     public DbSet<ReceiverCostScopeState> ReceiverCostScopes => Set<ReceiverCostScopeState>();
+    public DbSet<ReceiverRequestUsageState> ReceiverRequestUsage => Set<ReceiverRequestUsageState>();
     public DbSet<ReceiverUsageEntryState> ReceiverUsageEntries => Set<ReceiverUsageEntryState>();
     public DbSet<FriendCloneState> FriendClones => Set<FriendCloneState>();
     public DbSet<FriendCloneName> FriendCloneNames => Set<FriendCloneName>();

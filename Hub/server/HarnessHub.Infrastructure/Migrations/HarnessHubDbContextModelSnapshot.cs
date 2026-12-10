@@ -3448,6 +3448,51 @@ namespace HarnessHub.Infrastructure.Migrations
                     b.ToTable("receiver_reports", (string)null);
                 });
 
+            modelBuilder.Entity("HarnessHub.Domain.ReceiverRequestUsageState", b =>
+                {
+                    b.Property<string>("ConnectorId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("connector_id");
+
+                    b.Property<string>("RequestId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("request_id");
+
+                    b.Property<string>("EntryId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("entry_id");
+
+                    b.Property<string>("EntryJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("entry_json");
+
+                    b.Property<string>("RequestKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("request_key");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("revision");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("source");
+
+                    b.HasKey("ConnectorId", "RequestId");
+
+                    b.HasIndex("ConnectorId", "EntryId");
+
+                    b.ToTable("receiver_request_usage", (string)null);
+                });
+
             modelBuilder.Entity("HarnessHub.Domain.ReceiverRuntimeSnapshot", b =>
                 {
                     b.Property<string>("ProjectId")
@@ -5253,6 +5298,15 @@ namespace HarnessHub.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("ProjectId", "AgentId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.ReceiverRequestUsageState", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.ReceiverUsageEntryState", null)
+                        .WithMany()
+                        .HasForeignKey("ConnectorId", "EntryId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

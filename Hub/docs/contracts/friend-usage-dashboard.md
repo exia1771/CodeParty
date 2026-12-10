@@ -33,3 +33,40 @@ Receiver 优先上报触发该轮次的投递分支。旧 Receiver 省略 `branc
 ## 验证
 
 使用测试租户跑两轮普通聊天，核对按好友、模型和日期的归因。重放两轮并重启 Receiver，核对数值保持一致。缺模型和缺日期各覆盖一条，验证筛选以及全历史桶。核对终身累计估算的原币金额与折算显示、日期筛选不改变终身口径，以及跨租户访问被拒绝。
+
+## 模型请求明细（部分覆盖）
+
+完成轮 ledger 和请求 ledger 是两个独立统计口径。请求行只能来自可识别的原生模型请求/响应，不能按轮数、token 总量、工具数或聊天消息拆分。首期支持已有完成轮的部分真实请求；没有响应身份、未完成/失败/取消的父轮、旧 Receiver、无法稳定归因的请求不产行。没有样本不是 API 请求数为零。请求行不叠加到轮、Run、终身用量/费用。
+
+### Receiver 上报
+
+新 Receiver 读取 `GET /api/v1/meta` 时带 `X-HarnessHub-Request-Usage: 1`，仅在 `entries.receiver_request_usage=true` 时使用 `POST /api/v1/receiver-request-usage/sync`。缺少 opt-in 时 Hub 省略新 meta，兼容严格旧 DTO；旧 Hub 不提供标志，新端继续现有轮账。
+
+`ReceiverRequestUsageSync` 每批 0–64 行，限 1 MiB，使用当前 connector 认证与活租约 `receiver_instance_id`。每行：
+
+- `entry_id`：已 ACK 的完成轮 ID。请求在本地可靠队列中与同一轮的原生身份或 ledger 已分配的持久序号关联；先轮 ACK 后请求。缺父返回 NotFound，本地保留待发，不伪造轮 completion。Hub 从已验证父轮继承项目、成员、好友、分支、connector 和团队，禁止移动到另一轮。
+- `request_key`：SHA-256 小写十六进制，带来源命名空间的稳定 native request/response ID 的散列；不允许凭轮 ID、SDK 合成 UUID 或单次轮内计数猜测身份。`request_id=SHA256(session_key + ":" + request_key)`，以 authenticated connector + request_id 去重，与重连/receiver instance 无关。
+- `revision`：正 JS 安全整数，首次为 1，更新内容才递增。完整快照；相同 revision+相同内容 ACK，相同 revision+不同内容冲突，旧 revision 不覆盖新数据（ACK 返回当前 revision）。父轮、request_key、source 不可变。重发不得重新生成 observed_at 或 revision。
+- `source`：固定、可追溯的本机投影标识；不含 native ID/路径/凭据/请求或响应正文。`model` 仅真实该请求模型；缺省未知。
+- `started_at` / `occurred_at`：确实可观测到的请求开始/终止时间（原生事件可观测终止，非 HTTP 服务端时间），未知 null。`observed_at` 是采样时间，不能替代请求时间。普通请求日期按 occurred_at，UTC [from,to)。缺时间全历史保留、日期筛选排除并统计 unknown_dates_excluded。
+- `usage`：现有 ReceiverRuntimeUsage, coverage=self，逐请求 counter 含 value/quality/source，未提供为 unknown/unsupported+null，真实 0 可报告。缓存和推理分别为子集，不重复叠加。禁止用 session/turn 累积值或相邻快照差冒充请求。
+- `duration_ms`、`ttft_ms`、`http_status`：nullable CounterValue。非空值只接受 reported；duration 是真实完整请求开始到结束，TTFT 是真实请求开始到首 token，HTTP status 仅真实 100–599。缺数据 null；不使用轮耗时、首条 Hub 文字、响应阶段耗时、轮完成->200。status=unknown/succeeded/failed/cancelled，须有该请求真实终态证据，与 HTTP code 独立。
+- `cost`：可空 ReceiverCostEstimate，仅真实逐请求 token 和配置计价快照计算的估算；不是 provider 实际账单。不分摊轮总价，未知 null。
+
+ACK 为 `{connector_id,accepted:[{request_id,revision}]}`。失败 ACK 不删本地 pending。Hub 请求表仅存上述安全计量或身份散列，不存模型输入输出、推理正文、credential 或原始 native IDs。
+
+### 桌面查询
+
+`IAdminService.GetRequestUsageAsync(teamId, RequestUsageQuery)` 由独立桌面认证 RPC 调用。桌面 meta 同 header opt-in。查询继承 UsageDashboardQuery 的日期、模型、好友（克隆向源好友聚合、旧 clone 筛选兼容）、归档口径；offset>=0，limit 1–500（默认 100）。响应 RequestUsageView 的 coverage 固定 partial，Totals / Friends / ByModel / ByDay 按已匹配的完整数据集聚合，不随分页改变；Rows 按 occurred_at 降序、connector_id/request_id 稳定排序分页，带父轮关联与实际 agent_id/source_agent_id。*count 指已观察请求样本*，status_counts/http_status_counts 分别聚合（缺状态为 unknown），耗时平均仅按非空 reported 样本并附 sample_count。费用按币种分别汇总、缺样本标 partial；没有币种数据不造 0。请求模式只呈现这些指标，不与旧轮/Run/lifetime 合计。查询不要求存在请求数据，旧历史无样本应明确部分覆盖。
+
+### 首期 native evidence
+
+| Harness | 可观察请求身份/用量 | 计时、状态与限制 |
+| --- | --- | --- |
+| Claude SDK 0.3.319 / native 2.1.319 | main-thread API assistant message body.id + 最终逐 message usage；合成隔离原生 probe 10 个调用对应 10 个 message.id/message_start/final usage | 未见请求开始/HTTP code；TTFT/完整请求 duration 未知。轮 result duration_api_ms/cost/api_error_status 非请求字段。无 response ID 的失败/重试不计、subagent 不冒计。 |
+| Codex | threadId/turnId + last/total usage snapshot | 无已核实稳定请求 ID，不产行。 |
+| Antigravity agy 1.5.28 | usage_update used/size、result usage 轮累计（multi calls 合成 probe 已核实） | 无逐请求 ID，不产行；TUI 分类不等于 ACP 分类。 |
+| MiniMax Code 0.8.2 | usage_update 上下文、session/prompt 轮级 usage | 无已核实逐请求 ID，不产行。 |
+| DSH ACP | ttftMs/ttftSteps 乃会话累计 | 非逐请求，不产行。 |
+
+原生探针是隔离 HOME 的合成 loopback 模型服务，不是真实账号或网络计费验收。现有轮/请求各自独立；首期明确不覆盖父轮失败/中断时的已发生请求，后续如有真正证据可新增独立历史归因，不改变完成轮语义。

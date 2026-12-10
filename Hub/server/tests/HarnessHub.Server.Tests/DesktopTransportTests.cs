@@ -68,6 +68,65 @@ public sealed class DesktopTransportTests(ServerTestFixture fixture) : IClassFix
         Assert.Same(result.ApplicationInfo, remote.Create<IApplicationInfoQuery>().GetApplicationInfo());
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Request_usage_and_memory_meta_fields_are_independently_opt_in(bool usage, bool memory)
+    {
+        using var publicRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta");
+        using var desktopRequest = DesktopRequest(HttpMethod.Get, "/connection");
+        foreach (var request in new[] { publicRequest, desktopRequest })
+        {
+            if (usage) request.Headers.Add(DesktopProtocol.RequestUsageHeader, DesktopProtocol.Version);
+            if (memory) request.Headers.Add(DesktopProtocol.MemoryManagementHeader, DesktopProtocol.Version);
+            using var response = await fixture.Client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+            var entries = (request == publicRequest ? json.GetProperty("data") : json.GetProperty("meta")).GetProperty("entries");
+            Assert.Equal(usage, entries.TryGetProperty("receiver_request_usage", out var usageFlag));
+            Assert.Equal(memory, entries.TryGetProperty("receiver_memory_management", out var memoryFlag));
+            if (usage) Assert.True(usageFlag.GetBoolean());
+            if (memory) Assert.True(memoryFlag.GetBoolean());
+        }
+    }
+
+    [Fact]
+    public async Task Request_usage_and_memory_are_desktop_only_RPC_methods()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        using var client = fixture.App.GetTestClient();
+        await using var remote = Factory(client);
+        var meta = await remote.ProbeAsync();
+        Assert.True(meta.Meta.Entries.ReceiverRequestUsage);
+        Assert.True(meta.Meta.Entries.ReceiverMemoryManagement);
+        var usage = await remote.Create<IAdminService>().GetRequestUsageAsync(world.Team.TeamId, new());
+        Assert.Equal("partial", usage.Coverage);
+        Assert.Empty(usage.Rows);
+        foreach (var (service, method) in new[]
+        {
+            ("admin", typeof(IAdminService).GetMethod(nameof(IAdminService.GetRequestUsageAsync))!),
+            ("memory", typeof(IReceiverMemoryService).GetMethod(nameof(IReceiverMemoryService.ReadAsync))!)
+        })
+        {
+            using var request = DesktopRequest(HttpMethod.Post, "/rpc/" + service, world.Developer.Token);
+            request.Content = JsonContent.Create(new DesktopCall { Method = DesktopProtocol.MethodKey(method), Arguments = [] },
+                options: HarnessJson.Options);
+            using var response = await fixture.Client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+        using var noSync = DesktopRequest(HttpMethod.Post, "/rpc/memory");
+        noSync.Content = JsonContent.Create(new DesktopCall
+        {
+            Method = DesktopProtocol.MethodKey(typeof(IReceiverMemoryService).GetMethod(nameof(IReceiverMemoryService.SyncAsync))!),
+            Arguments = []
+        }, options: HarnessJson.Options);
+        using var rejected = await fixture.Client.SendAsync(noSync);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, await ErrorCodeAsync(rejected));
+    }
+
     [Fact]
     public async Task Branch_workspaces_are_visible_only_to_desktops_that_opt_in()
     {

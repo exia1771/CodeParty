@@ -8,6 +8,8 @@ When adding or modifying MCP tools, read the [MCP Tool Design & Context Budget G
 
 | File | Purpose |
 | --- | --- |
+| [friend-usage-dashboard.md](friend-usage-dashboard.md) | Completed-turn ledger and independent, partial-coverage request usage |
+| [receiver-memory-management.md](receiver-memory-management.md) | Desktop-only Memory directory and an explicitly authorized, transient read |
 | [decision-api.md](decision-api.md) | Hub Decision API v1: single-active tenant Provider, named presets, group rules and standalone proxy, desktop admin/RPC, MCP closed evaluation, and compatibility/error semantics |
 | [mcp-tool-help.md](mcp-tool-help.md) | Hub MCP read-only `tool_help(topic)` and `meta.entries.tool_help` (`X-HarnessHub-Tool-Help: 1` opt-in), 12 static topic formats, and structural compatibility across the 25 tools |
 | [runtime-report.schema.json](runtime-report.schema.json) | Draft 2020-12 JSON Schema for full node runtime report snapshots, types, and nullability constraints |

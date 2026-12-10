@@ -271,6 +271,10 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ReceiverDirectoryAbsolute = false, ReceiverEndpointWait = false } };
         if (context.Request.Headers[DesktopProtocol.ConversationReceiverWorkspacesHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ConversationReceiverWorkspaces = false } };
+        if (context.Request.Headers[DesktopProtocol.RequestUsageHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverRequestUsage = false } };
+        if (context.Request.Headers[DesktopProtocol.MemoryManagementHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ReceiverMemoryManagement = false } };
         if (!SupportsConversationFeatures(context))
             meta = meta with { Entries = meta.Entries with
             {

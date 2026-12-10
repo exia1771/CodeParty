@@ -16,7 +16,7 @@ namespace HarnessHub.Application.Services;
 /// Connector-scoped, append-only usage ledger for completed ordinary-chat turns. The token
 /// consumer is the reporting Receiver, never the trigger message's author.
 /// </summary>
-public sealed class ReceiverUsageService(IDataSessionFactory sessions, IPrincipalAccessor accessor, IClock clock) : IReceiverUsageService
+public sealed partial class ReceiverUsageService(IDataSessionFactory sessions, IPrincipalAccessor accessor, IClock clock) : IReceiverUsageService
 {
     private static readonly Regex Key64 = new(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
 

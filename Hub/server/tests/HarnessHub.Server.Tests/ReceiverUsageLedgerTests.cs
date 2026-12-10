@@ -330,6 +330,151 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         Assert.Equal(225, includingArchived.TotalTokens.Value);
     }
 
+
+    [Fact]
+    public async Task Request_rows_are_independent_paginated_and_revision_idempotent()
+    {
+        var receiver = await CreateAsync();
+        await Renew(receiver);
+        var at = fixture.Clock.UtcNow;
+        var turn1 = Entry(receiver, "request-turn-1", 100, 50, at, "fixture", "m");
+        var turn2 = Entry(receiver, "request-turn-2", 70, 30, at.AddMinutes(1), "fixture", "m");
+        var legacy = Entry(receiver, "request-legacy", 10, 5, at, "fixture", "m");
+        var first = Request(turn1, "first", 12, 3, at) with
+        {
+            DurationMs = Counter(400), TtftMs = Counter(200), HttpStatus = Counter(503), Status = "failed", Cost = RequestCost("0.1")
+        };
+        var second = Request(turn1, "second", 20, 7, at) with { Status = "succeeded", Cost = RequestCost("0.2") };
+        var third = Request(turn2, "third", 2, 1, null);
+        using (var premature = await SendRequests(receiver, first))
+            Assert.Equal(HttpStatusCode.NotFound, premature.StatusCode);
+        await Accept(receiver, turn1, turn2, legacy);
+        await AcceptRequests(receiver, first, second, third);
+        await AcceptRequests(receiver, first);
+        var newer = first with { Revision = 2, Usage = first.Usage with { InputTokens = Counter(14) } };
+        await AcceptRequests(receiver, newer);
+        await AcceptRequests(receiver, first); // old revision cannot roll back
+        using (var conflict = await SendRequests(receiver, newer with { Status = "unknown" }))
+            Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        using (var invalid = await SendRequests(receiver, newer with { Revision = 3, HttpStatus = Counter(0) }))
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        var all = await Admin.GetRequestUsageAsync(receiver.TeamId, new() { Limit = 1 });
+        Assert.Equal("partial", all.Coverage);
+        Assert.Equal(3, all.Totals.RequestCount);
+        Assert.Equal(47, all.Totals.TotalTokens.Value);
+        var cost = Assert.Single(all.Totals.CostByCurrency);
+        Assert.Equal("USD", cost.Currency);
+        Assert.Equal("0.3", cost.Amount);
+        Assert.Equal("partial", cost.Completeness);
+        Assert.Equal(400, all.Totals.AverageDurationMs);
+        Assert.Equal(1, all.Totals.DurationSampleCount);
+        Assert.Equal(200, all.Totals.AverageTtftMs);
+        Assert.Equal(1, all.Totals.TtftSampleCount);
+        Assert.Equal(1, all.Totals.HttpStatusCounts["503"]);
+        Assert.Equal(2, all.Totals.HttpStatusCounts["unknown"]);
+        Assert.Single(all.Rows);
+        var secondPage = await Admin.GetRequestUsageAsync(receiver.TeamId, new() { Limit = 2, Offset = 1 });
+        Assert.Equal(3, secondPage.Totals.RequestCount);
+        Assert.Equal(2, secondPage.Rows.Count);
+        Assert.DoesNotContain(all.Rows[0].Entry.RequestId, secondPage.Rows.Select(row => row.Entry.RequestId));
+        var filtered = await Admin.GetRequestUsageAsync(receiver.TeamId, new()
+        {
+            AgentIds = [receiver.AgentId], ModelId = "m", From = at, To = at.AddMinutes(1)
+        });
+        Assert.Equal(2, filtered.Totals.RequestCount);
+        Assert.Equal(1, filtered.UnknownDatesExcluded);
+        Assert.Equal(1, filtered.Totals.StatusCounts["failed"]);
+        Assert.Equal(1, filtered.Totals.StatusCounts["succeeded"]);
+        Assert.Equal(2, Assert.Single(filtered.Friends).Totals.RequestCount);
+        Assert.Equal(2, Assert.Single(filtered.ByModel).Totals.RequestCount);
+        Assert.Equal(2, Assert.Single(filtered.ByDay).Totals.RequestCount);
+        var turns = await Admin.GetUsageDashboardAsync(receiver.TeamId, new());
+        Assert.Equal(265, turns.TotalTokens.Value);
+        Assert.Empty(turns.CostByCurrency);
+        Assert.Empty(turns.LifetimeCostByCurrency);
+        Assert.Equal(3, turns.TurnCount);
+        var other = await CreateAsync();
+        await Renew(other);
+        using (var foreign = await SendRequests(other, first))
+            Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Empty((await Admin.GetRequestUsageAsync(other.TeamId, new())).Rows);
+    }
+
+    [Fact]
+    public async Task Request_identity_cannot_move_to_another_turn_or_fake_http_status()
+    {
+        var receiver = await CreateAsync();
+        await Renew(receiver);
+        var at = fixture.Clock.UtcNow;
+        var first = Entry(receiver, "first-turn", 30, 5, at);
+        var secondTurnKey = Sha("second-turn");
+        var second = first with { TurnKey = secondTurnKey, EntryId = EntryId(first.SessionKey, secondTurnKey) };
+        await Accept(receiver, first, second);
+        var request = Request(first, "native-request", 3, 4, at);
+        await AcceptRequests(receiver, request);
+        using var moved = await SendRequests(receiver, request with { EntryId = second.EntryId, Revision = 2 });
+        Assert.Equal(HttpStatusCode.Conflict, moved.StatusCode);
+        using var fakeStatus = await SendRequests(receiver, request with
+        {
+            Revision = 2,
+            HttpStatus = Counter(200) with { Quality = MetricQuality.Estimated }
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, fakeStatus.StatusCode);
+        using var fakeTtft = await SendRequests(receiver, request with
+        {
+            Revision = 2,
+            TtftMs = Counter(10) with { Quality = MetricQuality.Estimated }
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, fakeTtft.StatusCode);
+        using var fakeDuration = await SendRequests(receiver, request with
+        {
+            Revision = 2,
+            DurationMs = Counter(100) with { Quality = MetricQuality.Estimated }
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, fakeDuration.StatusCode);
+        var all = await Admin.GetRequestUsageAsync(receiver.TeamId, new());
+        Assert.Null(Assert.Single(all.Rows).Entry.HttpStatus);
+        Assert.Null(Assert.Single(all.Rows).Entry.DurationMs);
+        Assert.Null(all.Totals.AverageDurationMs);
+        Assert.Null(all.Totals.AverageTtftMs);
+        Assert.Equal(1, all.Totals.RequestCount);
+    }
+
+    private static ReceiverCostEstimate RequestCost(string amount) => new()
+    {
+        Amounts = [new() { Currency = "USD", Amount = amount }], Quality = "estimated", Completeness = "complete",
+        Source = "receiver.configured_prices", ModelId = "m", PricingVersion = Sha("price")
+    };
+
+    private static ReceiverRequestUsageEntry Request(ReceiverUsageEntry parent, string seed, long input, long output, DateTimeOffset? at)
+    {
+        var key = Sha(seed);
+        return new()
+        {
+            EntryId = parent.EntryId, RequestKey = key, RequestId = EntryId(parent.SessionKey, key), Revision = 1,
+            Source = "fixture.request", Model = parent.Model, OccurredAt = at, ObservedAt = parent.ObservedAt,
+            Usage = parent.Usage with { InputTokens = Counter(input), OutputTokens = Counter(output) }
+        };
+    }
+
+    private Task<HttpResponseMessage> SendRequests(Receiver receiver, params ReceiverRequestUsageEntry[] entries) =>
+        receiver.Client.PostAsync("/api/v1/receiver-request-usage/sync", new StringContent(JsonSerializer.Serialize(
+            new ReceiverRequestUsageSync { ReceiverInstanceId = receiver.InstanceId, Entries = entries }, HarnessJson.Options),
+            Encoding.UTF8, "application/json"));
+
+    private async Task AcceptRequests(Receiver receiver, params ReceiverRequestUsageEntry[] entries)
+    {
+        using var response = await SendRequests(receiver, entries);
+        var json = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, json);
+        using var doc = JsonDocument.Parse(json);
+        var accepted = doc.RootElement.GetProperty("data").GetProperty("accepted").EnumerateArray().ToArray();
+        Assert.Equal(entries.Length, accepted.Length);
+        foreach (var entry in entries)
+            Assert.Contains(accepted, ack => ack.GetProperty("request_id").GetString() == entry.RequestId &&
+                ack.GetProperty("revision").GetInt64() >= entry.Revision);
+    }
+
     private async Task<Receiver> CreateAsync()
     {
         fixture.Clock.Offset = TimeSpan.Zero;

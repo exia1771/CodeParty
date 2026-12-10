@@ -104,6 +104,8 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverCostEstimates = true,
                 ReceiverLifetimeCosts = true,
                 ReceiverUsageLedger = true,
+                ReceiverRequestUsage = true,
+                ReceiverMemoryManagement = true,
                 ReceiverEndpointProfiles = true,
                 ReceiverDirectoryVerify = true,
                 ReceiverDirectoryAbsolute = true,

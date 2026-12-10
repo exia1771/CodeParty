@@ -30,7 +30,7 @@ public sealed partial class CommandService
         ReceiverCapabilityKeys.Load, ReceiverCapabilityKeys.Close, ReceiverCapabilityKeys.Cancel,
         ReceiverCapabilityKeys.MultiSession, ReceiverCapabilityKeys.NativePermission,
         ReceiverCapabilityKeys.StructuredQuestion, ReceiverCapabilityKeys.RichContent, ReceiverCapabilityKeys.WorkspaceSessions,
-        ReceiverCapabilityKeys.TaskConversations, ReceiverCapabilityKeys.TurnControls, ReceiverCapabilityKeys.WorkspaceResources,
+        ReceiverCapabilityKeys.TaskConversations, ReceiverCapabilityKeys.TurnControls, ReceiverCapabilityKeys.WorkspaceResources, ReceiverCapabilityKeys.MemoryManagement,
         ReceiverCapabilityKeys.ConversationBranches, ReceiverCapabilityKeys.BranchSessions, ReceiverCapabilityKeys.SessionPermissionModes,
         ReceiverCapabilityKeys.LivePermissionModes);
 

@@ -40,6 +40,8 @@ public static class DesktopProtocol
     public const string KeyVaultDeviceBindingsHeader = "X-HarnessHub-Key-Vault-Device-Bindings";
     public const string FriendDefaultConnectorHeader = "X-HarnessHub-Friend-Default-Connector";
     public const string ReceiverTurnProgressHeader = "X-HarnessHub-Receiver-Turn-Progress";
+    public const string RequestUsageHeader = "X-HarnessHub-Request-Usage";
+    public const string MemoryManagementHeader = "X-HarnessHub-Memory-Management";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";
 
@@ -52,7 +54,8 @@ public static class DesktopProtocol
         ["commands"] = typeof(ICommandService),
         ["meta"] = typeof(IMetaQuery),
         ["application"] = typeof(IApplicationInfoQuery),
-        ["resources"] = typeof(IReceiverResourceService)
+        ["resources"] = typeof(IReceiverResourceService),
+        ["memory"] = typeof(IReceiverMemoryService)
     };
 
     public static string MethodKey(MethodInfo method) => method.Name + "(" + string.Join(",",
@@ -68,6 +71,8 @@ public static class DesktopProtocol
                 // legacy-data maintenance remain available; this RPC boundary must not restart that workflow.
                 nameof(IAdminService.OpenTaskConversationAsync) or nameof(IAdminService.ArchiveTaskConversationAsync) or
                 nameof(IAdminService.RestoreTaskConversationAsync) or nameof(IAdminService.MarkTaskDirectoryUnavailableAsync));
+        if (method.DeclaringType == typeof(IReceiverMemoryService))
+            return method.Name is nameof(IReceiverMemoryService.ListAsync) or nameof(IReceiverMemoryService.ReadAsync);
         if (method.DeclaringType == typeof(IReceiverResourceService))
             return method.Name == nameof(IReceiverResourceService.BrowseAsync);
         if (method.DeclaringType == typeof(ICommandService))
