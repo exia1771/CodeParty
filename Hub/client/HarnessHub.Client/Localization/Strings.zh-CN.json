@@ -4358,7 +4358,7 @@
   "KeyVault.Website.Editor.RowLabel": "凭据 #{0}",
   "KeyVault.Website.Editor.PasswordKeepHint": "留空以保留原密码",
   "KeyVault.Website.Editor.PendingDeleteBadge": "保存后删除",
-  "KeyVault.Website.Editor.PartialSaveFailed": "保存凭据「{0}」失败：{1}",
+  "KeyVault.Website.Editor.PartialSaveFailed": "已保存部分修改并同步最新状态，但后续凭据保存失败：{0}；核对下方未保存项后可重试。",
   "KeyVault.Website.Editor.SummaryLine": "{0} · {1} 组账号",
   "KeyVault.Website.Usage": "使用记录",
   "KeyVault.Website.LoginNotConnected": "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。",

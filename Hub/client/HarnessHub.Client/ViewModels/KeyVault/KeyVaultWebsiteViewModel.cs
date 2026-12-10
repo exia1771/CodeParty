@@ -374,6 +374,22 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
         out IReadOnlyList<KeyVaultWebsiteAccountDraft> upserts,
         out IReadOnlyList<(Guid EntryId, int ExpectedVersion, string Display)> deletes)
     {
+        if (!TryBuildRowOperations(out var upsertPairs, out var deletePairs))
+        {
+            upserts = [];
+            deletes = [];
+            return false;
+        }
+
+        upserts = upsertPairs.Select(pair => pair.Draft).ToArray();
+        deletes = deletePairs.Select(pair => (pair.EntryId, pair.ExpectedVersion, pair.Display)).ToArray();
+        return true;
+    }
+
+    internal bool TryBuildRowOperations(
+        out IReadOnlyList<(KeyVaultWebsiteCredentialRow Row, KeyVaultWebsiteAccountDraft Draft)> upserts,
+        out IReadOnlyList<(KeyVaultWebsiteCredentialRow Row, Guid EntryId, int ExpectedVersion, string Display)> deletes)
+    {
         upserts = [];
         deletes = [];
 
@@ -397,7 +413,7 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
             return false;
         }
 
-        var builtUpserts = new List<KeyVaultWebsiteAccountDraft>(activeRows.Length);
+        var builtUpserts = new List<(KeyVaultWebsiteCredentialRow Row, KeyVaultWebsiteAccountDraft Draft)>(activeRows.Length);
         foreach (var row in activeRows)
         {
             var user = row.Username?.Trim() ?? string.Empty;
@@ -420,7 +436,7 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
                 ? row.ExistingPurposes.ToArray()
                 : [KeyVaultWebsitePurposes.BrowserLogin];
 
-            builtUpserts.Add(new KeyVaultWebsiteAccountDraft(
+            var draft = new KeyVaultWebsiteAccountDraft(
                 row.EntryId,
                 row.ExpectedVersion,
                 origin,
@@ -430,18 +446,94 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
                 purposes,
                 replace ? user : null,
                 replace ? pass : null,
-                replace));
+                replace);
+            builtUpserts.Add((row, draft));
         }
 
         var builtDeletes = CredentialRows
             .Where(row => row.MarkedForDelete && row.EntryId is not null)
-            .Select(row => (row.EntryId!.Value, row.ExpectedVersion, row.UsernameHint ?? name))
+            .Select(row => (row, row.EntryId!.Value, row.ExpectedVersion, row.UsernameHint ?? name))
             .ToArray();
 
         Error = null;
         upserts = builtUpserts;
         deletes = builtDeletes;
         return true;
+    }
+
+    internal void ApplyPartialCommitResults(
+        IEnumerable<KeyVaultWebsiteGroup> latestGroups,
+        string targetOrigin,
+        HashSet<Guid> priorEntryIds,
+        HashSet<KeyVaultWebsiteCredentialRow> committedUpdates,
+        IReadOnlyList<KeyVaultWebsiteCredentialRow> committedCreates,
+        HashSet<KeyVaultWebsiteCredentialRow> committedDeletes)
+    {
+        var allAccounts = latestGroups.SelectMany(group => group.Accounts).ToArray();
+        var refreshedGroupAccounts = latestGroups
+            .Where(group => string.Equals(group.PrimaryOrigin, targetOrigin, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(group => group.Accounts)
+            .ToArray();
+
+        var freshCreatedAccounts = refreshedGroupAccounts
+            .Where(account => !priorEntryIds.Contains(account.AccountId))
+            .ToList();
+        var createMatchIndex = 0;
+
+        for (var i = CredentialRows.Count - 1; i >= 0; i--)
+        {
+            if (committedDeletes.Contains(CredentialRows[i]))
+            {
+                CredentialRows[i].ClearSensitive();
+                CredentialRows.RemoveAt(i);
+            }
+        }
+
+        for (var i = 0; i < CredentialRows.Count; i++)
+        {
+            var row = CredentialRows[i];
+            if (committedUpdates.Contains(row) && row.EntryId is { } existingId)
+            {
+                var refreshed = allAccounts.FirstOrDefault(account => account.AccountId == existingId);
+                row.ClearSensitive();
+                if (refreshed is not null)
+                {
+                    CredentialRows[i] = new KeyVaultWebsiteCredentialRow(refreshed, i + 1, ToggleRemoveRow, () => !IsSaving);
+                }
+                else
+                {
+                    CredentialRows.RemoveAt(i);
+                    i--;
+                }
+            }
+        }
+
+        foreach (var createdRow in committedCreates)
+        {
+            var index = CredentialRows.IndexOf(createdRow);
+            if (index < 0) continue;
+
+            KeyVaultWebsiteAccount? matchedAccount = null;
+            if (createMatchIndex < freshCreatedAccounts.Count)
+            {
+                matchedAccount = freshCreatedAccounts[createMatchIndex++];
+            }
+
+            createdRow.ClearSensitive();
+            if (matchedAccount is not null)
+            {
+                CredentialRows[index] = new KeyVaultWebsiteCredentialRow(matchedAccount, index + 1, ToggleRemoveRow, () => !IsSaving);
+            }
+            else if (CredentialRows.Count(row => !object.ReferenceEquals(row, createdRow) && !row.MarkedForDelete) >= 1)
+            {
+                CredentialRows.RemoveAt(index);
+            }
+        }
+
+        RefreshRowStates();
+        OnPropertyChanged(nameof(EntryId));
+        OnPropertyChanged(nameof(ExpectedVersion));
+        OnPropertyChanged(nameof(Title));
     }
 }
 
@@ -845,26 +937,37 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
 
     internal async Task SaveAccountAsync()
     {
-        if (source is null || AccountEditor is not { } editor || !editor.TryBuildOperations(out var upserts, out var deletes))
+        if (source is null || AccountEditor is not { } editor || !editor.TryBuildRowOperations(out var upserts, out var deletes))
             return;
 
         var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
+        var priorEntryIds = Groups
+            .SelectMany(group => group.Accounts)
+            .Select(account => account.AccountId)
+            .ToHashSet();
+        var targetOrigin = upserts[0].Draft.SiteOrigin;
+        var committedUpdates = new HashSet<KeyVaultWebsiteCredentialRow>();
+        var committedCreates = new List<KeyVaultWebsiteCredentialRow>();
+        var committedDeletes = new HashSet<KeyVaultWebsiteCredentialRow>();
+
         editor.IsSaving = true;
         var anyCommitted = false;
         try
         {
-            foreach (var draft in upserts.Where(item => item.EntryId is not null))
+            foreach (var pair in upserts.Where(item => item.Draft.EntryId is not null))
             {
-                await source.SaveAccountAsync(draft, CancellationToken.None);
+                await source.SaveAccountAsync(pair.Draft, CancellationToken.None);
                 anyCommitted = true;
+                committedUpdates.Add(pair.Row);
                 if (!IsCurrent(generation, scope) || !ReferenceEquals(AccountEditor, editor)) return;
             }
 
-            foreach (var draft in upserts.Where(item => item.EntryId is null))
+            foreach (var pair in upserts.Where(item => item.Draft.EntryId is null))
             {
-                await source.SaveAccountAsync(draft, CancellationToken.None);
+                await source.SaveAccountAsync(pair.Draft, CancellationToken.None);
                 anyCommitted = true;
+                committedCreates.Add(pair.Row);
                 if (!IsCurrent(generation, scope) || !ReferenceEquals(AccountEditor, editor)) return;
             }
 
@@ -872,10 +975,11 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             {
                 await source.DeleteAccountAsync(deleteTarget.EntryId, deleteTarget.ExpectedVersion, CancellationToken.None);
                 anyCommitted = true;
+                committedDeletes.Add(deleteTarget.Row);
                 if (!IsCurrent(generation, scope) || !ReferenceEquals(AccountEditor, editor)) return;
             }
 
-            pendingFocusSiteOrigin = upserts[0].SiteOrigin;
+            pendingFocusSiteOrigin = targetOrigin;
             pendingFocusAccountLabel = null;
             editor.ClearSensitive();
             editor.IsSaving = false;
@@ -884,17 +988,42 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }
         catch (Exception exception)
         {
+            var detail = UiError.From(exception).Message;
+            if (anyCommitted && IsCurrent(generation, scope))
+            {
+                pendingFocusSiteOrigin = targetOrigin;
+                pendingFocusAccountLabel = null;
+                try
+                {
+                    await RefreshAsync();
+                }
+                catch
+                {
+                    // Keep editor open with best-known committed state if refresh itself fails.
+                }
+            }
+
             if (IsCurrent(generation, scope) && ReferenceEquals(AccountEditor, editor))
             {
                 editor.IsSaving = false;
-                var detail = UiError.From(exception).Message;
-                editor.Error = anyCommitted
-                    ? Loc.F("KeyVault.Website.Editor.PartialSaveFailed", editor.DisplayName, detail)
-                    : (string.IsNullOrWhiteSpace(detail) ? Loc.T("KeyVault.Website.Editor.SaveFailed") : detail);
+                if (anyCommitted)
+                {
+                    editor.ApplyPartialCommitResults(
+                        Groups,
+                        targetOrigin,
+                        priorEntryIds,
+                        committedUpdates,
+                        committedCreates,
+                        committedDeletes);
+                    editor.Error = Loc.F("KeyVault.Website.Editor.PartialSaveFailed", detail);
+                }
+                else
+                {
+                    editor.Error = string.IsNullOrWhiteSpace(detail)
+                        ? Loc.T("KeyVault.Website.Editor.SaveFailed")
+                        : detail;
+                }
             }
-
-            if (anyCommitted && IsCurrent(generation, scope))
-                await RefreshAsync();
         }
         finally
         {

@@ -4358,7 +4358,7 @@
   "KeyVault.Website.Editor.RowLabel": "Credential #{0}",
   "KeyVault.Website.Editor.PasswordKeepHint": "Leave blank to keep stored password",
   "KeyVault.Website.Editor.PendingDeleteBadge": "Deletes on save",
-  "KeyVault.Website.Editor.PartialSaveFailed": "Failed saving credential \"{0}\": {1}",
+  "KeyVault.Website.Editor.PartialSaveFailed": "Saved earlier changes and synced latest state, but another credential failed: {0}. Review the remaining row(s) below and retry.",
   "KeyVault.Website.Editor.SummaryLine": "{0} · {1} credential(s)",
   "KeyVault.Website.Usage": "Usage",
   "KeyVault.Website.LoginNotConnected": "Web sign-in is not connected yet; this screen only manages accounts, grants and usage records. It does not sign in automatically.",

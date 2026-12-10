@@ -305,6 +305,87 @@ internal static class KeyVaultChecks
         Pump(model.Websites.DeleteAccountAsync());
         Assert(websiteSource.DeletedAccounts.Count == 2, "DeleteAccountAsync did not reach source");
 
+        // Partial multi-row save failure: 1st row succeeds (create -> EntryId/Version synced; update -> Version bumped) while 2nd row fails; retry must not duplicate or use stale version.
+        var partialCreate1Id = Guid.NewGuid();
+        var partialCreate2Id = Guid.NewGuid();
+        var failSecondCreate = true;
+        var createdEntries = new List<KeyVaultWebsiteAccount>();
+        websiteSource.Groups = [];
+        websiteSource.SavedAccounts.Clear();
+        websiteSource.OnSaveAccount = draft =>
+        {
+            if (draft.EntryId is null)
+            {
+                if (draft.Username == "u2" && failSecondCreate)
+                    throw new InvalidOperationException("Simulated 2nd-row failure.");
+                var id = draft.Username == "u1" ? partialCreate1Id : partialCreate2Id;
+                createdEntries.Add(new KeyVaultWebsiteAccount(
+                    id,
+                    draft.DisplayName,
+                    draft.Username + "***",
+                    draft.SiteOrigin,
+                    KeyVaultStatuses.Active,
+                    true,
+                    0,
+                    null,
+                    Version: 1,
+                    InternalAccountLabel: $"acct-{id.ToString("N")[..6]}"));
+            }
+            else
+            {
+                var idx = createdEntries.FindIndex(item => item.AccountId == draft.EntryId);
+                Assert(idx >= 0 && createdEntries[idx].Version == draft.ExpectedVersion,
+                    $"retry/update used stale version: expected={createdEntries.ElementAtOrDefault(idx)?.Version}, got={draft.ExpectedVersion}");
+                createdEntries[idx] = createdEntries[idx] with
+                {
+                    Version = createdEntries[idx].Version + 1,
+                    Label = draft.DisplayName
+                };
+            }
+
+            websiteSource.Groups =
+            [
+                new KeyVaultWebsiteGroup("partial.example.com", ["https://partial.example.com"], createdEntries.ToArray())
+            ];
+            return Task.CompletedTask;
+        };
+        Pump(model.Websites.RefreshAsync());
+        model.Websites.NewAccountCommand.Execute(null);
+        var partialEditor = model.Websites.AccountEditor!;
+        partialEditor.SiteOrigin = "https://partial.example.com";
+        partialEditor.DisplayName = "双组测试";
+        partialEditor.CredentialRows[0].Username = "u1";
+        partialEditor.CredentialRows[0].Password = "synthetic-p1";
+        partialEditor.AddRow();
+        partialEditor.CredentialRows[1].Username = "u2";
+        partialEditor.CredentialRows[1].Password = "synthetic-p2";
+        Pump(model.Websites.SaveAccountAsync());
+        Assert(model.Websites.AccountEditor is { IsSaving: false }
+            && !string.IsNullOrWhiteSpace(model.Websites.AccountEditor.Error)
+            && createdEntries.Count == 1
+            && model.Websites.AccountEditor.CredentialRows.Count == 2
+            && model.Websites.AccountEditor.CredentialRows[0].IsExisting
+            && model.Websites.AccountEditor.CredentialRows[0].EntryId == partialCreate1Id
+            && model.Websites.AccountEditor.CredentialRows[0].ExpectedVersion == 1
+            && string.IsNullOrEmpty(model.Websites.AccountEditor.CredentialRows[0].Username)
+            && string.IsNullOrEmpty(model.Websites.AccountEditor.CredentialRows[0].Password)
+            && model.Websites.AccountEditor.CredentialRows[1].IsNew
+            && model.Websites.AccountEditor.CredentialRows[1].Username == "u2"
+            && model.Websites.AccountEditor.CredentialRows[1].Password == "synthetic-p2",
+            "partial save failure did not convert committed create row or preserve remaining unsaved row");
+
+        failSecondCreate = false;
+        model.Websites.AccountEditor!.DisplayName = "双组测试-已重试";
+        Pump(model.Websites.SaveAccountAsync());
+        Assert(model.Websites.AccountEditor is null
+            && createdEntries.Count == 2
+            && createdEntries.All(item => item.Label == "双组测试-已重试")
+            && websiteSource.SavedAccounts.Count(draft => draft.EntryId is null && draft.Username == "u1") == 1
+            && websiteSource.SavedAccounts.Count(draft => draft.EntryId == partialCreate1Id && draft.ExpectedVersion == 1 && !draft.ReplaceSecret) == 1
+            && websiteSource.SavedAccounts.Count(draft => draft.EntryId is null && draft.Username == "u2") == 1,
+            "retrying after partial failure duplicated the committed row or missed updating it with synced Version");
+        websiteSource.OnSaveAccount = null;
+
         // Restore HTTPS group & selection before subsequent revoke/grant checks.
         websiteSource.Groups = originalGroups;
         Pump(model.Websites.RefreshAsync());
@@ -1919,6 +2000,7 @@ internal static class KeyVaultChecks
         public string? UsageNextCursor { get; set; }
         public List<UsageCall> UsageCalls { get; } = [];
         public IReadOnlyList<KeyVaultWebsiteGroup> Groups { get; set; } = [];
+        public Func<KeyVaultWebsiteAccountDraft, Task>? OnSaveAccount { get; set; }
         public List<KeyVaultWebsiteAccountDraft> SavedAccounts { get; } = [];
         public List<(Guid EntryId, int Version)> DeletedAccounts { get; } = [];
         public List<(Guid EntryId, int Version)> RevokedAccounts { get; } = [];
@@ -1934,10 +2016,10 @@ internal static class KeyVaultChecks
             return Groups;
         }
 
-        public Task SaveAccountAsync(KeyVaultWebsiteAccountDraft draft, CancellationToken cancellationToken)
+        public async Task SaveAccountAsync(KeyVaultWebsiteAccountDraft draft, CancellationToken cancellationToken)
         {
+            if (OnSaveAccount is not null) await OnSaveAccount(draft);
             SavedAccounts.Add(draft);
-            return Task.CompletedTask;
         }
 
         public Task DeleteAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken)
