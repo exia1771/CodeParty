@@ -311,7 +311,8 @@ internal static class ActivityBarExperienceChecks
             [estimatedFriend, exactFriend, unknownFriend], new Channel());
         group.Thinking.Update([estimatedFriend, exactFriend, unknownFriend]);
 
-        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var fixture = new ChatFixture(group);
+        var view = new ChatView { DataContext = fixture };
         var window = Show(view, 1980, 620);
         try
         {
@@ -349,7 +350,8 @@ internal static class ActivityBarExperienceChecks
 
             Save(window, output, "activity-throughput-prefix-light.png");
 
-            // Narrow width forces overflow into ActivityOverflowView, which should also display "≈27.3 tok/s".
+            // C15 replaces the independent overflow window with the existing member tile.
+            // Keep the C11 pill assertions above and verify the current narrow-window entry.
             window.Width = 420;
             Drain();
             var overflowBtn = (Button)view.FindName("ActivityOverflow");
@@ -357,13 +359,12 @@ internal static class ActivityBarExperienceChecks
             ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(overflowBtn)
                 .GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
             Drain();
-            var overflowWindow = view.ActivityMembersWindow!;
-            var overflowEstimated = Descendants<TextBlock>(overflowWindow)
-                .FirstOrDefault(t => t.Name == "OverflowThroughput" && t.Text == "≈27.3 tok/s");
-            Assert(overflowEstimated is not null && overflowEstimated.IsVisible,
-                "ActivityOverflowView did not display '≈27.3 tok/s' for estimated overflow row");
-            overflowWindow.Close();
+            Assert(fixture.IsMembersTileVisible && !Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible),
+                "narrow throughput +N did not show the existing member tile or opened another window");
+            ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(overflowBtn)
+                .GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
             Drain();
+            Assert(!fixture.IsMembersTileVisible, "narrow throughput +N did not hide the existing member tile");
 
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             group.Thinking.Update([estimatedFriend, exactFriend, unknownFriend]);
