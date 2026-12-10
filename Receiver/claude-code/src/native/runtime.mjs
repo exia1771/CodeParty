@@ -1229,6 +1229,16 @@ export class NativeRuntime extends EventEmitter {
       thread.seenMessages.set(key, counters);
       if (thread.seenMessages.size > 2000) thread.seenMessages.delete(thread.seenMessages.keys().next().value);
       thread.last = counters;
+      // One main-thread API response, keyed by its native message id. Several streamed
+      // frames share that id; the connector keeps the latest usage snapshot and only
+      // links it to the turn once the turn ledger stores an entry.
+      if (turn?.id && text(body.id)) {
+        this.emit('request-usage', { threadId: thread.id, turnId: turn.id, nativeRequestId: body.id,
+          source: 'claude.sdk.assistant_message', model: text(body.model) ? { model_id: body.model } : null,
+          status: message.error ? 'failed' : message.aborted === true ? 'cancelled' : 'succeeded',
+          // The SDK timestamp is a content-block display stamp, not a request start/end clock.
+          counters, occurredAt: null });
+      }
     }
     if (!turn) return;
     if (typeof message.error === 'string') turn.assistantError = message.error;

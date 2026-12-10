@@ -25,6 +25,7 @@ import { LivePermissionControl } from './live-permissions.mjs';
 import { CostLedger, costSessionKey } from './cost-estimates.mjs';
 import { CostSync } from './cost-sync.mjs';
 import { UsageLedger, UsageSync, costFor, usageCounters } from './usage-ledger.mjs';
+import { RequestUsageLedger, RequestUsageSync } from './request-usage.mjs';
 import { QuotaSync } from './quota-sync.mjs';
 import { TurnControls } from './turn-controls.mjs';
 import { WorkLog, WorkStore, WorkSync, workSessionKey } from './work-log.mjs';
@@ -270,6 +271,8 @@ export class Connector {
     this.costSync = new CostSync(this.costLedger);
     this.usageLedger = new UsageLedger(store.dir);
     this.usageSync = new UsageSync(this.usageLedger);
+    this.requestUsageLedger = new RequestUsageLedger(store.dir);
+    this.requestUsageSync = new RequestUsageSync(this.requestUsageLedger);
     this.quotaSync = new QuotaSync();
     this.runtime.on('quota-changed', () => {
       this.quotaSync.changed();
@@ -348,6 +351,20 @@ export class Connector {
           if (this.current(route)) await this.report(route).catch(error => this.handleFailure(error));
         }, 250);
       }
+    });
+    this.runtime.on('request-usage', data => {
+      const route = [...this.routes.values()].find(item => item.threadId === data.threadId);
+      if (!route || !this.current(route) || typeof data.turnId !== 'string' || !data.turnId
+        || typeof data.nativeRequestId !== 'string' || !data.nativeRequestId) return;
+      route.requestUsage ??= new Map();
+      const list = route.requestUsage.get(data.turnId) ?? [];
+      // One row per native response id; a later copy carries the newer usage snapshot.
+      const next = list.filter(item => item.nativeRequestId !== data.nativeRequestId);
+      next.push({ nativeRequestId: data.nativeRequestId, source: data.source, model: data.model,
+        status: data.status, counters: data.counters, occurredAt: data.occurredAt });
+      if (!route.requestUsage.has(data.turnId) && route.requestUsage.size >= 64)
+        route.requestUsage.delete(route.requestUsage.keys().next().value);
+      route.requestUsage.set(data.turnId, next);
     });
     for (const [event, method] of [['native-turn-started', 'beginNativeTurn'], ['native-turn-completed', 'finishNativeTurn'], ['metric-item', 'setItem'], ['metric-gap', 'invalidateMetrics'], ['model-rerouted', 'setRoutedModel']]) {
       this.runtime.on(event, data => {
@@ -452,6 +469,8 @@ export class Connector {
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
+    this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
+    this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
     this.runtimeV2Reports = meta.entries?.receiver_runtime_v2 === true;
     this.outputThroughputReports = meta.entries?.receiver_output_throughput === true;
     this.outputThroughputCheckpoints = this.outputThroughputReports && meta.entries?.receiver_output_throughput_checkpoints === true;
@@ -611,6 +630,8 @@ export class Connector {
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
+    this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
+    this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
     this.runtimeV2Reports = meta.entries?.receiver_runtime_v2 === true;
     this.outputThroughputReports = meta.entries?.receiver_output_throughput === true;
     this.outputThroughputCheckpoints = this.outputThroughputReports && meta.entries?.receiver_output_throughput_checkpoints === true;
@@ -3134,7 +3155,7 @@ export class Connector {
     const cost = model && sample.costCounters && !sample.costModelChanged
       ? costFor(this.costLedger.prices, model.model_id, sample.costCounters, sample.costModelId)
       : null;
-    await this.usageLedger.recordTurn({
+    const recorded = await this.usageLedger.recordTurn({
       hubInstanceId: this.usageSync.hubInstanceId,
       connectorId: this.usageSync.connectorId ?? route.binding.connectorId,
       projectId: route.binding.project.project_id,
@@ -3154,6 +3175,21 @@ export class Connector {
       outputThroughput: data.outputThroughput ?? sample.outputThroughput ?? null,
       observedAt: new Date(),
     });
+    // Request rows only reference a stored completed turn. They wait for its ACK in
+    // RequestUsageSync; a failed/interrupted turn never records one and its buffer is dropped.
+    const observations = route.requestUsage?.get(data.turnId) ?? [];
+    route.requestUsage?.delete(data.turnId);
+    if (recorded?.entry && observations.length) {
+      await this.requestUsageLedger.recordTurnRequests({
+        hubInstanceId: this.usageSync.hubInstanceId,
+        connectorId: this.usageSync.connectorId ?? route.binding.connectorId,
+        entryId: recorded.entry.entry_id,
+        sessionKey: recorded.entry.session_key,
+        requests: observations,
+      }).catch(error => {
+        this.log.warn('request-usage-record-failed', { code: safeCode(error) });
+      });
+    }
   }
 
   async syncUsage() {
@@ -3166,6 +3202,15 @@ export class Connector {
       this.log.warn('usage-sync-failed', { code: safeCode(error),
         ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
         ...(field && USAGE_VALIDATION_FIELD.test(field) ? { field } : {}) });
+    }
+    if (!this.requestUsageEnabled) return;
+    try {
+      await this.requestUsageSync.sync({ hub: this.hub, connectorId: this.usageSync.connectorId,
+        parentAcknowledged: entryId => this.usageLedger.isAcknowledged(entryId) });
+    } catch (error) {
+      if (error?.status === 401) throw error;
+      this.log.warn('request-usage-sync-failed', { code: safeCode(error),
+        ...(Number.isInteger(error?.status) ? { status: error.status } : {}) });
     }
   }
 

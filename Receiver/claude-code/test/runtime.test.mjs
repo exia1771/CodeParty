@@ -491,6 +491,32 @@ test('the result carries the SDK API duration and main-loop output count for thr
   assert.equal(usage.at(-1).tokenUsage.total.outputTokens, 7, 'the existing cumulative delta is unchanged');
 });
 
+test('main-thread assistant responses expose a namespaced request row; subagents do not', async () => {
+  const { runtime } = await runtimeWith({ onInput: async q => {
+    q.emit(assistant([{ type: 'text', text: 'done' }], { id: 'msg_api_1', model: 'claude-synthetic',
+      timestamp: '2026-12-10T11:00:00.000Z',
+      usage: { input_tokens: 10, cache_read_input_tokens: 2, cache_creation_input_tokens: 1, output_tokens: 7 } }));
+    q.emit(assistant([{ type: 'text', text: 'subagent answer' }], { id: 'msg_subagent', parent: 'helper',
+      usage: { input_tokens: 50, output_tokens: 50 } }));
+    q.emit(result({ usage: { input_tokens: 10, output_tokens: 7 }, result: 'done' }));
+  } });
+  await runtime.start();
+  const id = await runtime.open();
+  const requests = collect(runtime, 'request-usage');
+  await runtime.prompt(id, 'hi');
+  assert.equal(requests.length, 1, 'one main-thread response, no subagent row');
+  assert.equal(requests[0].nativeRequestId, 'msg_api_1');
+  assert.equal(requests[0].source, 'claude.sdk.assistant_message');
+  assert.equal(requests[0].status, 'succeeded');
+  assert.equal(requests[0].model.model_id, 'claude-synthetic');
+  assert.equal(requests[0].counters.inputTokens, 13);
+  assert.equal(requests[0].counters.cachedInputTokens, 2);
+  assert.equal(requests[0].counters.cacheWriteInputTokens, 1);
+  assert.equal(requests[0].occurredAt, null, 'no request clock is invented from a display timestamp');
+  assert.equal(JSON.stringify(requests[0]).includes('subagent answer'), false);
+  await runtime.stop();
+});
+
 test('turnOutputTokens sums only our own results, once each, and is unknown when one lacks a count', async () => {
   const { runtime } = await runtimeWith({ onInput: async q => {
     q.emit(assistant([{ type: 'text', text: 'done' }], { id: 'm1', usage: { input_tokens: 10, output_tokens: 7 } }));

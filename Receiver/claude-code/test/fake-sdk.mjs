@@ -76,9 +76,10 @@ export function fakeSdk({ init = DEFAULT_INIT, sessions = {}, onInput = null, in
   return sdk;
 }
 
-export const assistant = (content, { id = `msg_${Math.random().toString(36).slice(2)}`, usage = null, error, parent = null } = {}) => ({
+export const assistant = (content, { id = `msg_${Math.random().toString(36).slice(2)}`, usage = null, error, parent = null, model, timestamp } = {}) => ({
   type: 'assistant', parent_tool_use_id: parent, uuid: `u-${id}`, session_id: 's',
-  message: { id, role: 'assistant', content, ...(usage ? { usage } : {}) }, ...(error ? { error } : {}) });
+  message: { id, role: 'assistant', content, ...(model ? { model } : {}), ...(usage ? { usage } : {}) },
+  ...(error ? { error } : {}), ...(timestamp ? { timestamp } : {}) });
 
 export const toolResult = (id, { error = false } = {}) => ({
   type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: error, content: 'output' }] } });

@@ -388,3 +388,62 @@ test('Claude background completion resumes the same session with a valid active-
   assert.equal(store.event(eventId).state, 'completed');
   assert.equal(sdk.queries.filter(query => query.inputs.length).length, 1);
 });
+
+test('a completed Claude turn syncs one request row only after the turn ACK', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-claude-request-'));
+  const store = await Store.open(path.join(dir, 'state'));
+  const sdk = fakeSdk({ onInput: async q => {
+    q.emit(assistant([{ type: 'text', text: 'done' }], { id: 'msg_api_1', model: 'claude-synthetic',
+      usage: { input_tokens: 10, cache_read_input_tokens: 2, cache_creation_input_tokens: 1, output_tokens: 5 } }));
+    q.emit(result({ usage: { input_tokens: 10, output_tokens: 5 }, result: 'done' }));
+  } });
+  const config = { harness: CLAUDE_HARNESS, hub: { baseUrl: 'http://synthetic.invalid', token: 'SYNTHETIC_TOKEN' },
+    claude: { executable: null, home: path.join(dir, 'home'), workspace: path.join(dir, 'work'), model: null, reasoningEffort: null, windows: null },
+    stateDir: store.dir, poll: { inboxMs: 15, discoveryMs: 10000, backoffMs: [1], promptTimeoutMs: null, permissionTimeoutMs: 2000, failureBackoffMs: 20 } };
+  const runtime = new NativeRuntime({ ...config.claude, token: config.hub.token, hubUrl: config.hub.baseUrl, log, sdk });
+  const hub = fakeHub();
+  const basePost = hub.post.bind(hub);
+  hub.usage = { turns: [], requests: [], order: [] };
+  hub.meta = async () => ({ hub_instance_id: ids[15], entries: { receiver_reports: true, action_outputs: true,
+    message_lookup: true, receiver_work: true, receiver_usage_ledger: true, receiver_request_usage: true } });
+  hub.post = async (url, body) => {
+    if (url.endsWith('/receiver-usage/sync')) {
+      hub.usage.turns.push(structuredClone(body));
+      hub.usage.order.push('turn');
+      return { connector_id: connectorId, accepted: body.entries.map(entry => ({ entry_id: entry.entry_id })) };
+    }
+    if (url.endsWith('/receiver-request-usage/sync')) {
+      hub.usage.requests.push(structuredClone(body));
+      hub.usage.order.push('request');
+      return { connector_id: connectorId, accepted: body.entries.map(entry => ({ request_id: entry.request_id, revision: entry.revision })) };
+    }
+    return basePost(url, body);
+  };
+  let instance;
+  t.after(async () => { await instance?.stop(); await rm(dir, { recursive: true, force: true }); });
+  instance = await createConnector({ config, hub, runtime, store, log });
+  hub.message();
+  await until(() => store.event(eventId)?.state === 'completed');
+  await until(() => hub.usage.requests.some(body => body.entries.length > 0), 5000);
+
+  const turnEntry = hub.usage.turns.flatMap(body => body.entries).find(entry => entry.entry_id);
+  assert.ok(turnEntry, 'the completed turn must be acknowledged first');
+  const requestBody = hub.usage.requests.find(body => body.entries.length > 0);
+  const request = requestBody.entries[0];
+  assert.equal(request.entry_id, turnEntry.entry_id);
+  assert.match(request.request_id, /^[a-f0-9]{64}$/);
+  assert.match(request.request_key, /^[a-f0-9]{64}$/);
+  assert.equal(request.revision, 1);
+  assert.equal(request.source, 'claude.sdk.assistant_message');
+  assert.equal(request.status, 'succeeded');
+  assert.equal(request.duration_ms, null);
+  assert.equal(request.ttft_ms, null);
+  assert.equal(request.http_status, null);
+  assert.equal(request.cost, null);
+  assert.equal(request.occurred_at, null);
+  assert.equal(request.usage.coverage, 'self');
+  assert.equal(request.usage.input_tokens.value, 13);
+  assert.equal(request.usage.cached_input_tokens.value, 2);
+  assert.equal(JSON.stringify(request).includes('msg_api_1'), false, 'the native response id never leaves the receiver');
+  assert.deepEqual(hub.usage.order.slice(-2), ['turn', 'request'], 'the request batch follows the turn ACK');
+});
