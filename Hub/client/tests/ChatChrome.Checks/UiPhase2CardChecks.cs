@@ -23,7 +23,7 @@ internal static class UiPhase2CardChecks
         CheckReadPersistence();
         CheckContextCard(output);
         CheckChevronAnimation();
-        Console.WriteLine("PASS: phase-two cards debounce stop only, deduplicate branch unread/replay, persist independent read positions and expand context only on click");
+        Console.WriteLine("PASS: phase-two cards debounce stop only, deduplicate branch unread/replay, persist independent read positions and keep context composition visible on the hover card");
     }
 
     private static void CheckDebounce()
@@ -158,186 +158,153 @@ internal static class UiPhase2CardChecks
     {
         var member = WorkPanelChecks.Friend("合成上下文", Colors.CadetBlue, Colors.SteelBlue);
         var card = new MemberRuntimeCardViewModel(member, null);
-        Assert(double.IsNaN(card.ContextFirstShare) && card.Context.CompositionNote.Contains("未上报"), "missing context invented a zero");
+        Assert(double.IsNaN(card.ContextFirstShare) && card.Context.CompositionNote.Contains("未上报") && !card.Context.HasBreakdown
+            && card.Context.CompositionGapText == card.Context.CompositionNote, "missing context invented a zero or hid its reason");
         var template = (DataTemplate)Application.Current.FindResource("MemberRuntimeCardTemplate");
         var content = (FrameworkElement)template.LoadContent();
-        var otherContent = (FrameworkElement)template.LoadContent();
         content.DataContext = card;
-        otherContent.DataContext = card; // The cached member runtime card is shared across avatar views.
-        var panel = new StackPanel { Orientation = Orientation.Horizontal };
-        panel.Children.Add(content); panel.Children.Add(otherContent);
-        var window = new Window { Content = panel, Width = 680, Height = 560, ShowActivated = false, ShowInTaskbar = false };
+        var window = new Window { Content = content, SizeToContent = SizeToContent.WidthAndHeight, ShowActivated = false, ShowInTaskbar = false };
         void Pump() => window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() => { }));
-        void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        void Invoke(Button button)
-        {
-            var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
-            ((System.Windows.Automation.Provider.IInvokeProvider)peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)).Invoke();
-            Pump();
-        }
-        void Escape(UIElement element)
-        {
-            element.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
-                PresentationSource.FromVisual(element), 0, System.Windows.Input.Key.Escape)
-                { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
-        }
-        window.Show();
-        var popup = (System.Windows.Controls.Primitives.Popup)content.FindName("ContextCompositionPopup");
-        var otherPopup = (System.Windows.Controls.Primitives.Popup)otherContent.FindName("ContextCompositionPopup");
-        // Input ordering is under test; remove decorative close animation. Closed itself may still be dispatched later.
-        popup.PopupAnimation = otherPopup.PopupAnimation = System.Windows.Controls.Primitives.PopupAnimation.None;
-        var diagnosedClose = false;
-        void CloseForPlacementPress(Button button)
-        {
-            var closed = false;
-            EventHandler? observed = null;
-            observed = (_, _) => { closed = true; popup.Closed -= observed; };
-            popup.Closed += observed;
-            PopupToggle.SetNextCloseInput(button, PopupToggle.CloseInput.PlacementPress);
-            popup.IsOpen = false;
-            if (!diagnosedClose) Console.WriteLine($"context_popup_closed_deferred={!closed}");
-            diagnosedClose = true;
-        }
-        try
-        {
-            window.UpdateLayout();
-            Pump();
-            var toggle = (Button)content.FindName("ContextCompositionToggle");
-            var otherToggle = (Button)otherContent.FindName("ContextCompositionToggle");
-            Assert(ReferenceEquals(PopupToggle.GetTarget(toggle), popup) && ReferenceEquals(PopupToggle.GetTarget(otherToggle), otherPopup)
-                && !popup.IsOpen && !otherPopup.IsOpen, "context views do not own separate initially closed popups");
-            Click(toggle); Pump();
-            Assert(popup.IsOpen && !otherPopup.IsOpen, "one avatar opened the other view's context popup");
-            var composition = (FrameworkElement)popup.Child;
-            var amounts = Descendants<TextBlock>(composition).Where(text =>
-                AutomationProperties.GetName(text) is { Length: > 0 } name &&
-                (name.StartsWith("系统", StringComparison.Ordinal) || name.StartsWith("工具", StringComparison.Ordinal)
-                    || name.StartsWith("消息", StringComparison.Ordinal))).ToArray();
-            Assert(amounts.Length == 3 && amounts.All(text => text.TextAlignment == TextAlignment.Right),
-                "context composition amounts must be right-aligned and retain their full accessible names");
-            AssertCompactComposition(composition, amounts);
-            Click(toggle); Pump();
-            Assert(!popup.IsOpen, "context click did not close the in-app popup");
-            Invoke(toggle);
-            Assert(popup.IsOpen, "the next context activation did not immediately reopen");
-            Escape(toggle);
-            Assert(!popup.IsOpen, "Escape did not close the context popup");
-            Invoke(toggle);
-            Assert(popup.IsOpen, "Escape armed a delay that swallowed the next activation");
-            PopupToggle.SetNextCloseInput(toggle, PopupToggle.CloseInput.Other);
-            popup.IsOpen = false;
-            Invoke(toggle);
-            Assert(popup.IsOpen, "outside dismissal swallowed the next activation");
-
-            CloseForPlacementPress(toggle);
-            Click(toggle); // No Dispatcher turn: the native Closed callback has not run yet.
-            Assert(!popup.IsOpen, "MouseUp/Click before the native Closed callback reopened the dismissed popup");
-            Click(toggle); // Reopen before the old native close callback is delivered too.
-            Pump();
-            Assert(popup.IsOpen, "a deferred native Closed callback poisoned the next legitimate activation");
-
-            CloseForPlacementPress(toggle);
-            Pump(); // A held press may span arbitrarily many Dispatcher turns before MouseUp/Click.
-            Click(toggle); Pump();
-            Assert(!popup.IsOpen, "the same placement press reopened the popup after dismissing it");
-            Invoke(toggle);
-            Assert(popup.IsOpen, "the click after the consumed placement press could not reopen");
-
-            CloseForPlacementPress(toggle);
-            toggle.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
-                { RoutedEvent = System.Windows.Input.Mouse.PreviewMouseUpEvent });
-            Pump(); Invoke(toggle);
-            Assert(popup.IsOpen, "canceled mouse release left a stale suppression for the next click");
-            CloseForPlacementPress(toggle);
-            toggle.RaiseEvent(new System.Windows.Input.MouseEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0)
-                { RoutedEvent = System.Windows.Input.Mouse.LostMouseCaptureEvent });
-            Pump(); Invoke(toggle);
-            Assert(popup.IsOpen, "lost mouse capture left a stale suppression for the next click");
-
-            CloseForPlacementPress(toggle);
-            Pump(); Invoke(otherToggle);
-            Assert(otherPopup.IsOpen && !popup.IsOpen, "a close guard in one avatar suppressed or opened the other shared-model view");
-            Click(otherToggle); Invoke(otherToggle);
-            Assert(otherPopup.IsOpen, "the second avatar's next activation was not independent");
-            Click(toggle); Pump();
-            Assert(!popup.IsOpen, "another avatar consumed this view's own placement guard");
-            Invoke(toggle);
-            Assert(popup.IsOpen, "the first avatar did not recover after its guard was consumed");
-            // The compact value column must fit real estimated amounts, not only the short unknown placeholder.
-            popup.IsOpen = otherPopup.IsOpen = false;
-            Pump();
-            CounterValue Estimate(long value) => new() { Value = value, Quality = MetricQuality.Estimated, Source = "synthetic" };
-            var known = new MemberRuntimeCardViewModel(member, new ChatRuntimeViewModel(new ReceiverRuntime
+        CounterValue Estimate(long value) => new() { Value = value, Quality = MetricQuality.Estimated, Source = "synthetic" };
+        MemberRuntimeCardViewModel Card(ReceiverContextBreakdown breakdown, string model, string effort) =>
+            new(member, new ChatRuntimeViewModel(new ReceiverRuntime
             {
                 ObservedAt = DateTimeOffset.UtcNow,
+                Model = new RuntimeModel { Id = model, Basis = ModelBasis.Effective },
+                Reasoning = new RuntimeReasoning { EffortRaw = effort, Basis = ReasoningBasis.Configured },
                 Context = new ReceiverRuntimeContext
                 {
                     UsedTokens = Estimate(626000),
                     WindowTokens = new WindowValue { Value = 1048576, Quality = MetricQuality.Reported, Source = "synthetic" },
                     Basis = ContextBasis.EstimatedWindow,
-                    Breakdown = new ReceiverContextBreakdown
-                    { SystemTokens = Estimate(698), ToolsTokens = Estimate(141000), MessageTokens = Estimate(484302) }
+                    Breakdown = breakdown
                 }
             }, true));
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            Pump();
+            var legend = (FrameworkElement)content.FindName("ContextLegend");
+            var note = (TextBlock)content.FindName("ContextCompositionNote");
+            var modelText = (TextBlock)content.FindName("ModelNameText");
+            var badge = (FrameworkElement)content.FindName("ReasoningBadge");
+            // The card lives in a ToolTip host: any press dismisses it, so the composition must not hide behind a click.
+            Assert(content.FindName("ContextCompositionToggle") is null && content.FindName("ContextCompositionPopup") is null
+                && !Descendants<System.Windows.Controls.Primitives.Popup>(content).Any(),
+                "the hover card still hides its composition behind a click that closes the ToolTip host");
+            Assert(!legend.IsVisible && note.IsVisible && note.Text == card.Context.CompositionNote,
+                "an unreported composition did not show its reason instead of a legend");
+
+            const string longModel = "anthropic/claude-sonnet-4-5-20250929-thinking-extended-preview";
+            var known = Card(new ReceiverContextBreakdown { SystemTokens = Estimate(698), ToolsTokens = Estimate(141000), MessageTokens = Estimate(484302) },
+                longModel, "xhigh-extended-budget");
             content.DataContext = known;
-            Pump(); Invoke(toggle); Pump();
-            var valueBody = (FrameworkElement)popup.Child;
-            var valueLabels = Descendants<TextBlock>(valueBody).Where(text => AutomationProperties.GetName(text) is { Length: > 0 }).ToArray();
-            Assert(valueLabels.Length == 3 && valueLabels.Select(text => text.Text).SequenceEqual(
-                new[] { known.Context.SystemAmount, known.Context.ToolsAmount, known.Context.MessageAmount })
-                && valueLabels.Select(AutomationProperties.GetName).SequenceEqual(
-                    new[] { known.Context.SystemText, known.Context.ToolsText, known.Context.MessageText }),
-                "estimated context amounts or full accessible names changed in the compact popup");
-            AssertCompactComposition(valueBody, valueLabels);
-            if (output is not null) SaveContextPopup(popup, output);
-            Escape((UIElement)popup.Child);
-            Assert(!popup.IsOpen, "Escape from inside the popup did not close it");
+            Pump(); content.UpdateLayout();
+            var amounts = Descendants<TextBlock>(legend).Where(text => AutomationProperties.GetName(text) is { Length: > 0 }).ToArray();
+            Assert(legend.IsVisible && !note.IsVisible && amounts.Length == 3
+                && amounts.Select(text => text.Text).SequenceEqual(new[] { known.Context.SystemAmount, known.Context.ToolsAmount, known.Context.MessageAmount })
+                && amounts.Select(AutomationProperties.GetName).SequenceEqual(new[] { known.Context.SystemText, known.Context.ToolsText, known.Context.MessageText }),
+                "the persistent legend lost a category, its amount or its full accessible name");
+            AssertFits(content, amounts, "context legend amounts");
+            var lineHeight = modelText.FontSize * modelText.FontFamily.LineSpacing;
+            Assert(modelText.Text == longModel && modelText.ActualHeight > lineHeight * 1.5 && modelText.TextTrimming == TextTrimming.None,
+                "a long model name was trimmed instead of wrapping to its full text");
+            Assert(badge.TranslatePoint(new Point(), content).Y >= modelText.TranslatePoint(new Point(0, modelText.ActualHeight), content).Y - .5,
+                "the reasoning badge is not on its own line below the model name");
+            AssertFits(content, new[] { modelText }.Concat(Descendants<TextBlock>(badge)).ToArray(), "model / reasoning lines");
+            Console.WriteLine($"RUNTIME CARD width={content.ActualWidth:F1} DIP; model height={modelText.ActualHeight:F1}; legend={string.Join(",", amounts.Select(text => $"{text.ActualWidth:F1}"))}");
+            if (output is not null) SaveCardThemes(content, output, "avatar-runtime-card-composition");
+
+            var partial = Card(new ReceiverContextBreakdown { SystemTokens = Estimate(698), ToolsTokens = new CounterValue { Quality = MetricQuality.Unknown }, MessageTokens = Estimate(484302) },
+                "gpt-5", "high");
+            content.DataContext = partial;
+            Pump(); content.UpdateLayout();
+            Assert(legend.IsVisible && note.IsVisible && note.Text == partial.Context.CompositionNote && !partial.Context.HasComposition
+                && !Descendants<TextBlock>(legend).Any(text => text.Text == "0"),
+                "a partial composition looked complete or turned an unknown part into zero");
+            if (output is not null) SaveCardThemes(content, output, "avatar-runtime-card-partial");
+
+            content.DataContext = card;
+            Pump(); content.UpdateLayout();
+            if (output is not null) SaveCardThemes(content, output, "avatar-runtime-card-missing");
         }
         finally { window.Close(); Pump(); }
-        Assert(!popup.IsOpen && !otherPopup.IsOpen, "unloaded avatar left a detached popup open");
     }
 
-    private static void AssertCompactComposition(FrameworkElement body, TextBlock[] values)
+    private static void AssertFits(FrameworkElement body, TextBlock[] values, string what)
     {
-        body.UpdateLayout();
         var dpi = VisualTreeHelper.GetDpi(body);
-        Assert(body.ActualWidth is >= 188 and <= 220.5
-            && Descendants<StackPanel>(body).Any(panel => panel.ActualWidth >= 187.5 && panel.ActualWidth <= body.ActualWidth + .5)
-            && !Descendants<TextBlock>(body).Any(text => text.Text.Contains("更新于", StringComparison.Ordinal)
-                || text.Text.Contains("构成估算", StringComparison.Ordinal) || text.Text.Contains("窗口", StringComparison.Ordinal)),
-            "context popup is not a compact composition-only layout");
-        Assert(values.Length == 3 && values.All(text =>
+        Assert(values.Length > 0 && values.All(text =>
         {
             var metrics = new FormattedText(text.Text, System.Globalization.CultureInfo.CurrentUICulture,
                 text.FlowDirection, new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch),
-                text.FontSize, text.Foreground, dpi.PixelsPerDip);
+                text.FontSize, text.Foreground, dpi.PixelsPerDip) { MaxTextWidth = Math.Max(1, text.ActualWidth) };
             var left = text.TranslatePoint(new Point(), body).X;
             var right = text.TranslatePoint(new Point(text.ActualWidth, 0), body).X;
             return text.IsVisible && text.ActualHeight >= metrics.Height - .5
-                && text.TextAlignment == TextAlignment.Right && !string.IsNullOrWhiteSpace(AutomationProperties.GetName(text))
-                && text.ActualWidth >= metrics.WidthIncludingTrailingWhitespace + text.Padding.Left + text.Padding.Right - .5
                 && left >= -.5 && right <= body.ActualWidth + .5;
-        }), "context composition values were clipped, hidden, misaligned or lost accessible names");
-        Console.WriteLine($"CONTEXT POPUP width={body.ActualWidth:F1} DIP; values={string.Join(",", values.Select(text => $"{text.ActualWidth:F1}"))}; DPI={dpi.PixelsPerInchX:F0}x{dpi.PixelsPerInchY:F0}");
+        }), what + " were clipped, hidden or overflowed the 300 DIP card");
     }
 
-    private static void SaveContextPopup(System.Windows.Controls.Primitives.Popup popup, string output)
+    private static void SaveCardThemes(FrameworkElement card, string output, string name)
     {
-        if (popup.Child is not FrameworkElement child) return;
-        child.UpdateLayout();
-        var dpi = VisualTreeHelper.GetDpi(child);
+        var dicts = Application.Current.Resources.MergedDictionaries;
+        var original = dicts.FirstOrDefault(dictionary => dictionary.Source?.OriginalString.Contains("Themes/Palette.", StringComparison.OrdinalIgnoreCase) == true);
+        try
+        {
+            foreach (var palette in new[] { "Light", "Dark" })
+            {
+                var next = new ResourceDictionary { Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml") };
+                var current = dicts.FirstOrDefault(dictionary => dictionary.Source?.OriginalString.Contains("Themes/Palette.", StringComparison.OrdinalIgnoreCase) == true);
+                if (current is not null) dicts[dicts.IndexOf(current)] = next; else dicts.Add(next);
+                card.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() => { }));
+                card.UpdateLayout();
+                Settle(card);
+                SaveCard(card, output, $"{name}-{palette.ToLowerInvariant()}.png");
+            }
+        }
+        finally
+        {
+            var current = dicts.FirstOrDefault(dictionary => dictionary.Source?.OriginalString.Contains("Themes/Palette.", StringComparison.OrdinalIgnoreCase) == true);
+            if (original is not null && current is not null) dicts[dicts.IndexOf(current)] = original;
+        }
+    }
+
+    /// <summary>Lets the bar's 420 ms share tween finish so the capture shows the settled proportions.</summary>
+    private static void Settle(FrameworkElement card)
+    {
+        var frame = new System.Windows.Threading.DispatcherFrame();
+        var timer = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromMilliseconds(600), System.Windows.Threading.DispatcherPriority.Background,
+            (sender, _) => { ((System.Windows.Threading.DispatcherTimer)sender!).Stop(); frame.Continue = false; }, card.Dispatcher);
+        timer.Start();
+        System.Windows.Threading.Dispatcher.PushFrame(frame);
+    }
+
+    /// <summary>Renders the production card template on the hover-card surface brush, padded like the ToolTip shell.</summary>
+    private static void SaveCard(FrameworkElement card, string output, string fileName)
+    {
+        var dpi = VisualTreeHelper.GetDpi(card);
+        const double pad = 14;
+        var width = card.ActualWidth + pad * 2;
+        var height = card.ActualHeight + pad * 2;
+        var visual = new DrawingVisual();
+        using (var context = visual.RenderOpen())
+        {
+            context.DrawRoundedRectangle((Brush)Application.Current.FindResource("Brush.Tip"),
+                new Pen((Brush)Application.Current.FindResource("Brush.Border"), 1), new Rect(0.5, 0.5, width - 1, height - 1), 16, 16);
+            context.DrawRectangle(new VisualBrush(card), null, new Rect(pad, pad, card.ActualWidth, card.ActualHeight));
+        }
         var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(
-            (int)Math.Ceiling((child.ActualWidth + child.Margin.Left + child.Margin.Right) * dpi.DpiScaleX),
-            (int)Math.Ceiling((child.ActualHeight + child.Margin.Top + child.Margin.Bottom) * dpi.DpiScaleY),
+            (int)Math.Ceiling(width * dpi.DpiScaleX), (int)Math.Ceiling(height * dpi.DpiScaleY),
             dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
-        bitmap.Render(child);
+        bitmap.Render(visual);
         var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
         encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
         Directory.CreateDirectory(output);
-        using var stream = File.Create(Path.Combine(output, "avatar-context-popup.png"));
+        using var stream = File.Create(Path.Combine(output, fileName));
         encoder.Save(stream);
     }
-
 
     private static void CheckChevronAnimation()
     {
