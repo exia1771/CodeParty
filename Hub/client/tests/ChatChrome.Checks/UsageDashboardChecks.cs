@@ -1971,9 +1971,14 @@ internal static class UsageDashboardChecks
             WaitFor(() => reqVm.HasRequestLoadedView && !reqVm.IsRequestsLoading, "Request usage initial load");
             Drain();
 
-            // 1. Verify strict separation from turn totals & partial honesty notices
+            // 1. Verify strict separation from turn totals & partial honesty notices + model merge with existing turn models
             Assert(reqVm.SummaryTotalTokens.PrimaryText == turnSummaryBefore,
                 "Request tab mutated Turn summary totals");
+            Assert(reqVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5")
+                && reqVm.ModelOptions.Any(o => o.Provider == "anthropic" && o.ModelId == "claude-sonnet-4-6")
+                && reqVm.ModelOptions.Any(o => o.Provider == "anthropic" && o.ModelId == "claude-sonnet-4-5")
+                && reqVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5.4"),
+                "Requests load with non-empty turn models failed to preserve turn models or merge request models");
             Assert(reqVm.ShowRequestPartialNotice
                 && reqVm.RequestCoverageBadge == Loc.T("Usage.Requests.CoveragePartialBadge")
                 && reqVm.HasUnknownDatesExcluded
@@ -2226,6 +2231,75 @@ internal static class UsageDashboardChecks
                 UsageHub.Metric(6_460, "estimated", "complete"))));
             Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
             Assert(reqVm.RequestHasSplit, "Comparable complete estimated token pair must allow RequestHasSplit");
+
+            // 10. Verify distinct request models (including same ModelId under different Provider) merge into
+            //     non-empty Turn model dropdown when unfiltered, remain selectable by provider+modelId,
+            //     and skip re-merging while a model filter is active
+            var mergeVm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, fixedRates);
+            Pump(mergeVm.EnsureLoadedAsync());
+            Assert(mergeVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5")
+                && !mergeVm.ModelOptions.Any(o => o.Provider == "openrouter" && o.ModelId == "gpt-5")
+                && !mergeVm.ModelOptions.Any(o => o.Provider == "google" && o.ModelId == "gemini-2.5-pro"),
+                "Precondition failed: Overview turn models must start non-empty without request-only models");
+
+            var providerCollideTotals = MakeEdgeTotals(
+                UsageHub.Metric(1_200, "reported", "complete"),
+                UsageHub.Metric(400, "reported", "complete"),
+                UsageHub.Metric(1_600, "reported", "complete"));
+            RequestUsageQuery? lastMergedReqQuery = null;
+            hub.CustomRequestQueryHandler = q =>
+            {
+                lastMergedReqQuery = q;
+                var groups = string.Equals(q.ModelProvider, "openrouter", StringComparison.Ordinal) && string.Equals(q.ModelId, "gpt-5", StringComparison.Ordinal)
+                    ? new[]
+                    {
+                        new RequestUsageGroup { Provider = "openrouter", ModelId = "gpt-5", Totals = providerCollideTotals }
+                    }
+                    : new[]
+                    {
+                        new RequestUsageGroup { Provider = "openrouter", ModelId = "gpt-5", Totals = providerCollideTotals },
+                        new RequestUsageGroup { Provider = "google", ModelId = "gemini-2.5-pro", Totals = providerCollideTotals }
+                    };
+                return Task.FromResult(new RequestUsageView
+                {
+                    TeamId = hub.TeamId,
+                    GeneratedAt = DateTimeOffset.UtcNow,
+                    Coverage = "partial",
+                    Totals = providerCollideTotals,
+                    Friends = [],
+                    ByModel = groups,
+                    ByDay = [],
+                    Rows = [],
+                    Offset = q.Offset,
+                    Limit = q.Limit,
+                    UnknownDatesExcluded = 0
+                });
+            };
+
+            mergeVm.IsRequestsTab = true;
+            WaitFor(() => mergeVm.HasRequestLoadedView && !mergeVm.IsRequestsLoading, "Merge distinct request models after non-empty turn load");
+            Assert(mergeVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5")
+                && mergeVm.ModelOptions.Any(o => o.Provider == "anthropic" && o.ModelId == "claude-sonnet-4-6")
+                && mergeVm.ModelOptions.Any(o => o.Provider == "openrouter" && o.ModelId == "gpt-5")
+                && mergeVm.ModelOptions.Any(o => o.Provider == "google" && o.ModelId == "gemini-2.5-pro"),
+                "Unfiltered request load must merge distinct request models and disambiguate same ModelId by provider while retaining turn models");
+
+            var openRouterGpt5 = mergeVm.ModelOptions.Single(o => o.Provider == "openrouter" && o.ModelId == "gpt-5");
+            mergeVm.SelectedModelOption = openRouterGpt5;
+            WaitFor(() => !mergeVm.IsRequestsLoading
+                && lastMergedReqQuery?.ModelProvider == "openrouter"
+                && lastMergedReqQuery?.ModelId == "gpt-5",
+                "Select merged request model disambiguated by provider");
+            Assert(mergeVm.ModelOptions.Any(o => o.Provider == "google" && o.ModelId == "gemini-2.5-pro")
+                && mergeVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5"),
+                "Active model filter must preserve unfiltered known model options");
+
+            Pump(mergeVm.SetModelFilterAsync(null, null, null));
+            WaitFor(() => !mergeVm.IsRequestsLoading
+                && !mergeVm.HasActiveModelFilter
+                && lastMergedReqQuery?.ModelId is null
+                && lastMergedReqQuery?.ModelProvider is null,
+                "Reset model filter on Requests tab");
             hub.CustomRequestQueryHandler = null;
         }
         finally

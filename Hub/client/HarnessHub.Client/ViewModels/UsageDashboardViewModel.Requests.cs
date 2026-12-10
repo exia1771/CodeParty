@@ -443,11 +443,8 @@ public sealed partial class UsageDashboardViewModel
             if (seq != requestSequence) return;
 
             MergeRequestFriendsIntoCache(view.Friends);
-            if (knownModels.Count == 0 && string.IsNullOrWhiteSpace(activeModelId))
-            {
-                MergeRequestModelsIntoCache(view.ByModel);
+            if (string.IsNullOrWhiteSpace(activeModelId) && MergeRequestModelsIntoCache(view.ByModel))
                 RebuildModelOptions();
-            }
 
             currentRequestView = view;
             requestOffset = view.Offset;
@@ -818,24 +815,30 @@ public sealed partial class UsageDashboardViewModel
             RebuildFriendOptions();
     }
 
-    private void MergeRequestModelsIntoCache(IReadOnlyList<RequestUsageGroup> models)
+    private bool MergeRequestModelsIntoCache(IReadOnlyList<RequestUsageGroup> models)
     {
+        var added = false;
         foreach (var m in models)
         {
-            var isUnknown = string.IsNullOrWhiteSpace(m.ModelId);
-            var key = isUnknown ? UsageDashboardQuery.UnknownModelId : $"{m.Provider}:{m.ModelId}";
+            var isUnknown = string.IsNullOrWhiteSpace(m.ModelId)
+                || string.Equals(m.ModelId, UsageDashboardQuery.UnknownModelId, StringComparison.Ordinal);
+            var provider = isUnknown || string.IsNullOrWhiteSpace(m.Provider) ? null : m.Provider;
+            var modelId = isUnknown ? UsageDashboardQuery.UnknownModelId : m.ModelId;
+            var key = isUnknown ? UsageDashboardQuery.UnknownModelId : $"{provider}:{modelId}";
             if (!knownModels.ContainsKey(key))
             {
                 var label = isUnknown
                     ? Loc.T("Usage.0124")
-                    : string.IsNullOrWhiteSpace(m.Provider) ? m.ModelId! : $"{m.Provider} / {m.ModelId}";
+                    : provider is null ? modelId! : $"{provider} / {modelId}";
                 knownModels[key] = new UsageModelFilterOption(
-                    isUnknown ? null : m.Provider,
-                    isUnknown ? UsageDashboardQuery.UnknownModelId : m.ModelId,
+                    provider,
+                    modelId,
                     isUnknown,
                     label);
+                added = true;
             }
         }
+        return added;
     }
 
     private static (string Name, string? Badge, string Tooltip) ResolveGroupFriend(
