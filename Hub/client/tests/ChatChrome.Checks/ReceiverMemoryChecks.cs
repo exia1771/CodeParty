@@ -174,11 +174,13 @@ internal static class ReceiverMemoryChecks
         var inst1b = Guid.NewGuid();
         var inst2 = Guid.NewGuid();
         var agentId = Guid.NewGuid();
+        var cloneAgentId = Guid.NewGuid();
 
-        var tConn1P1 = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P1", Guid.NewGuid(), agentId, agentId, "Sol", false, null, conn1, inst1, 1, null);
-        var tConn1P2 = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P2", Guid.NewGuid(), agentId, agentId, "Sol", false, null, conn1, inst1, 1, null);
-        var tConn2 = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P3", Guid.NewGuid(), agentId, agentId, "Sol", false, null, conn2, inst2, 1, null);
-        var tConn1NewInst = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P4", Guid.NewGuid(), agentId, agentId, "Sol", false, null, conn1, inst1b, 1, null);
+        var tConn1P1 = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P1", Guid.NewGuid(), agentId, "Sol", false, null, conn1, inst1, 1, null);
+        var tConn1P2 = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P2", Guid.NewGuid(), agentId, "Sol", false, null, conn1, inst1, 1, null);
+        var tConn2 = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P3", Guid.NewGuid(), agentId, "Sol", false, null, conn2, inst2, 1, null);
+        var tConn1NewInst = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P4", Guid.NewGuid(), agentId, "Sol", false, null, conn1, inst1b, 1, null);
+        var tCloneSameConn = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P1", Guid.NewGuid(), cloneAgentId, "Sol (branch)", true, null, conn1, inst1, 1, null);
 
         // 1. Same (ConnectorId, ReceiverInstanceId, root_id, key) deduplicates cleanly across routes and keeps newer revision
         var sameReceiverRows = vm.BuildDirectoryItems(
@@ -252,6 +254,53 @@ internal static class ReceiverMemoryChecks
             && twoInstanceRows.Any(r => r.LocationLabel.Contains($"{conn1.ToString("N")[..8]}/{inst1.ToString("N")[..4]}", StringComparison.Ordinal))
             && twoInstanceRows.Any(r => r.LocationLabel.Contains($"{conn1.ToString("N")[..8]}/{inst1b.ToString("N")[..4]}", StringComparison.Ordinal)),
             "Distinct ReceiverInstanceIds on the same ConnectorId must retain both rows with instance suffix");
+
+        // 4. Branch clone retains independent friend scope even if sharing connector/instance & root_id
+        var cloneSeparateRows = vm.BuildDirectoryItems(
+        [
+            (tConn1P1, new ReceiverMemoryResult
+            {
+                RequestId = Guid.NewGuid(),
+                State = "ready",
+                Scope = "friend",
+                RootId = sharedRoot,
+                Entries = [new ReceiverMemoryEntry { Key = "k_clone", Revision = 2, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-3), CanView = false }]
+            }),
+            (tCloneSameConn, new ReceiverMemoryResult
+            {
+                RequestId = Guid.NewGuid(),
+                State = "ready",
+                Scope = "friend",
+                RootId = sharedRoot,
+                Entries = [new ReceiverMemoryEntry { Key = "k_clone", Revision = 9, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1), CanView = false }]
+            })
+        ]);
+        Assert(cloneSeparateRows.Count == 2,
+            $"Branch clone must preserve an independent friend scope from its source friend; got {cloneSeparateRows.Count}");
+
+        // 5. Same friend, two valid roots on distinct connectors show opaque root disambiguator
+        var otherRoot = new string('b', 64);
+        var multiRootRows = vm.BuildDirectoryItems(
+        [
+            (tConn1P1, new ReceiverMemoryResult
+            {
+                RequestId = Guid.NewGuid(),
+                State = "ready",
+                Scope = "friend",
+                RootId = sharedRoot,
+                Entries = [new ReceiverMemoryEntry { Key = "multi_root_note", Revision = 3, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-2), CanView = false }]
+            }),
+            (tConn2, new ReceiverMemoryResult
+            {
+                RequestId = Guid.NewGuid(),
+                State = "ready",
+                Scope = "friend",
+                RootId = otherRoot,
+                Entries = [new ReceiverMemoryEntry { Key = "multi_root_note", Revision = 4, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1), CanView = false }]
+            })
+        ]);
+        Assert(multiRootRows.Count == 2 && multiRootRows.All(r => r.LocationLabel.Contains("根 ", StringComparison.Ordinal)),
+            "Multi-root entries on the same friend must retain both rows with opaque root suffix");
     }
 
     private static void CheckDirectoryOnlyUiAndScreenshots(string? screenshots)
@@ -483,10 +532,10 @@ internal static class ReceiverMemoryChecks
                 && sameRootFriendRows.Any(r => r.LocationLabel.Contains($"接收端 {f.SolSecondConnectorId.ToString("N")[..8]}", StringComparison.Ordinal)),
                 $"Two different connectors returning same friend root_id + key must remain 2 distinct rows; got {sameRootFriendRows.Count}");
 
-            // 5. Same friend, different valid roots (rootA & rootB) show multi-root disambiguator suffix!
-            var multiRootFriendRows = vm.FilteredItems.Where(i => i.Scope == "friend" && i.Key == "multi_root_note").ToList();
-            Assert(multiRootFriendRows.Count == 2 && multiRootFriendRows.All(r => r.LocationLabel.Contains("根 ", StringComparison.Ordinal)),
-                "Multi-root friend entries must both appear with short opaque root_id disambiguator");
+            // 5. Clone keeps independent friend scope (same Key across SolAgentId & SolCloneAgentId remains separate!)
+            var cloneFriendRows = vm.FilteredItems.Where(i => i.Scope == "friend" && i.Key == "multi_root_note").ToList();
+            Assert(cloneFriendRows.Count == 2,
+                $"Source friend and clone must remain separate in friend scope; got {cloneFriendRows.Count}");
 
             // 6. Test scope pills & search filter
             vm.IsScopeFriend = true;
@@ -538,6 +587,23 @@ internal static class ReceiverMemoryChecks
                     && rowViewButtons.All(b => !b.IsEnabled && Equals(b.ToolTip, Loc.T("Memory.ViewUnavailableReason"))),
                     "Visual View buttons for can_view=false entries must render disabled with explicit reason tooltip");
                 Assert(readCalls == 0, "Directory-only pass must never invoke ReadAsync");
+
+                // Also verify direct programmatic ViewerViewModel.LoadAsync refuses !CanView without making a ReadAsync RPC!
+                var directViewer = new ReceiverMemoryViewerViewModel(
+                    new ServiceGateway(
+                        ContextMenuServiceProxy.Make<IQueryService>((m, _) => throw new NotSupportedException(m.Name)),
+                        ContextMenuServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+                        ContextMenuServiceProxy.Make<IAdminService>((m, _) => throw new NotSupportedException(m.Name)),
+                        ContextMenuServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name)),
+                        entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ReceiverMemoryManagement = true },
+                        memory: memory),
+                    vm.FilteredItems.First());
+                Pump(directViewer.LoadAsync());
+                Assert(readCalls == 0
+                    && !directViewer.HasContent
+                    && string.IsNullOrEmpty(directViewer.Content)
+                    && directViewer.Error == Loc.T("Memory.ViewUnavailableReason"),
+                    "ReceiverMemoryViewerViewModel.LoadAsync must guard !CanView and make 0 ReadAsync RPCs");
             }
             else
             {

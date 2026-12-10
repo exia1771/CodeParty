@@ -34,7 +34,6 @@ internal sealed record ReceiverMemoryRouteTarget(
     string ProjectName,
     Guid MembershipId,
     Guid AgentId,
-    Guid CanonicalAgentId,
     string AgentName,
     bool IsClone,
     string? BranchLabel,
@@ -185,7 +184,7 @@ public sealed class ReceiverMemoryViewerViewModel : ObservableObject
     {
         this.gateway = gateway;
         this.item = item;
-        RetryCommand = new RelayCommand(() => _ = LoadAsync(), () => !IsLoading && !closed);
+        RetryCommand = new RelayCommand(() => _ = LoadAsync(), () => item.CanView && !IsLoading && !closed);
         ObserveLanguage(nameof(Title), nameof(MetaText), nameof(ReadOnlyNote));
     }
 
@@ -242,6 +241,13 @@ public sealed class ReceiverMemoryViewerViewModel : ObservableObject
     public async Task LoadAsync()
     {
         if (closed || IsLoading) return;
+        if (!item.CanView)
+        {
+            Content = string.Empty;
+            Error = Loc.T("Memory.ViewUnavailableReason");
+            return;
+        }
+
         loadCts?.Cancel();
         loadCts?.Dispose();
         var cts = new CancellationTokenSource();
@@ -780,8 +786,8 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
                 }
             }
 
-            // Friend scope: once per unique (CanonicalAgentId, ConnectorId, ReceiverInstanceId)
-            foreach (var group in readyTargets.GroupBy(t => (t.CanonicalAgentId, t.ConnectorId, t.ReceiverInstanceId)))
+            // Friend scope: once per unique (AgentId, ConnectorId, ReceiverInstanceId) so clones keep an independent friend scope.
+            foreach (var group in readyTargets.GroupBy(t => (t.AgentId, t.ConnectorId, t.ReceiverInstanceId)))
             {
                 var target = group.First();
                 var (ok, result, failStatus) = await TryListAsync(target, "friend");
@@ -927,11 +933,11 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             .ToHashSet();
         var friendRoots = rawResults
             .Where(pair => pair.Result.Scope == "friend" && ValidRootId(pair.Result.RootId))
-            .GroupBy(pair => pair.Target.CanonicalAgentId)
+            .GroupBy(pair => pair.Target.AgentId)
             .ToDictionary(g => g.Key, g => g.Select(pair => pair.Result.RootId!).ToHashSet(StringComparer.Ordinal));
         var friendReceivers = rawResults
             .Where(pair => pair.Result.Scope == "friend" && pair.Result.Entries is { Count: > 0 })
-            .GroupBy(pair => pair.Target.CanonicalAgentId)
+            .GroupBy(pair => pair.Target.AgentId)
             .ToDictionary(
                 g => g.Key,
                 g => g.Select(pair => (pair.Target.ConnectorId, pair.Target.ReceiverInstanceId)).ToHashSet());
@@ -949,7 +955,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             }
 
             if (scope == "friend"
-                && friendReceivers.TryGetValue(target.CanonicalAgentId, out var set)
+                && friendReceivers.TryGetValue(target.AgentId, out var set)
                 && set.Count > 1)
             {
                 var multiInstance = set.Count(r => r.ConnectorId == target.ConnectorId) > 1;
@@ -972,7 +978,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
                     ? scope switch
                     {
                         "conversation" => $"conv:{target.ProjectId:N}:{target.MembershipId:N}:{target.ConnectorId:N}:{target.ReceiverInstanceId:N}:{rootId}:{entry.Key}",
-                        "friend" => $"friend:{target.CanonicalAgentId:N}:{target.ConnectorId:N}:{target.ReceiverInstanceId:N}:{rootId}:{entry.Key}",
+                        "friend" => $"friend:{target.AgentId:N}:{target.ConnectorId:N}:{target.ReceiverInstanceId:N}:{rootId}:{entry.Key}",
                         "global" => $"global:{target.ConnectorId:N}:{target.ReceiverInstanceId:N}:{rootId}:{entry.Key}",
                         _ => null
                     }
@@ -1011,7 +1017,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             var showRootSuffix = item.Result.Scope switch
             {
                 "global" => globalRoots.Count > 1,
-                "friend" => friendRoots.TryGetValue(item.Target.CanonicalAgentId, out var set) && set.Count > 1,
+                "friend" => friendRoots.TryGetValue(item.Target.AgentId, out var set) && set.Count > 1,
                 _ => false
             };
             var receiverDisambiguator = ResolveReceiverDisambiguator(item.Target, item.Result.Scope);
@@ -1166,7 +1172,6 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             snap.ProjectName,
             member.MembershipId,
             member.AgentId,
-            member.SourceAgentId ?? member.AgentId,
             agentName,
             member.ScopeBranchId is not null || member.SourceAgentId is not null,
             snap.BranchLabel,
