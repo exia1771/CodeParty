@@ -66,6 +66,13 @@ internal static class KeyVaultGatewayMapper
         audit.DeviceInstallationId,
         audit.DeviceDisplayName);
 
+    // Discovery uses the Harness profile ID as EntryType, while manual pairing uses "receiver".
+    // A server-projected endpoint identity, not the entry type or host fingerprint, proves pairing.
+    public static bool IsReceiverDeviceCandidate(ConnectorView connector) =>
+        connector.ConnectorId != Guid.Empty &&
+        (connector.ReceiverInstallationId is { } installationId && installationId != Guid.Empty ||
+         connector.ReceiverPending || string.Equals(connector.EntryType, "receiver", StringComparison.OrdinalIgnoreCase));
+
     public static KeyVaultDeviceChoiceItem MapDeviceChoice(ConnectorView connector)
     {
         var metadata = ConnectorContractFields.Read(connector);

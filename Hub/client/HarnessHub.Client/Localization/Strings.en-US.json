@@ -3569,7 +3569,7 @@
   "Preview.0321": "Saving is in progress; please wait.",
   "Preview.0322": "Selected account is no longer active.",
   "Preview.0323": "This site origin is already approved for the selected friend.",
-  "Preview.0324": "Active grant has no device bound yet; select paired receiver devices and save to enable browser_login.",
+  "Preview.0324": "This grant has no device bound; browser_login is unavailable. Edit, select paired receiver devices and save.",
   "Preview.0325": "Matched grant scope: Current branch only",
   "Preview.0326": "Matches an existing project-wide grant; updating devices here applies across all branches in this project.",
   "Preview.0327": "Matches an existing all-authorized-sessions grant; updating devices here applies across all sessions for this friend.",

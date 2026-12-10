@@ -119,7 +119,7 @@ internal sealed class GatewayBrowserSitesSource(ServiceGateway gateway) : IBrows
     {
         var connectors = await GetFriendReceiverConnectorsAsync(projectId, agentId, cancellationToken);
         return connectors
-            .Where(connector => connector.RevokedAt is null)
+            .Where(connector => connector.RevokedAt is null && connector.ReceiverInstallationId is { } installationId && installationId != Guid.Empty)
             .Select(connector => connector.ConnectorId)
             .Distinct()
             .Take(KeyVaultContract.MaxDevicesPerGrant)
@@ -143,9 +143,7 @@ internal sealed class GatewayBrowserSitesSource(ServiceGateway gateway) : IBrows
 
         var connectors = await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(teamId.Value, cancellationToken));
         return connectors.Connectors
-            .Where(connector => connector.ConnectorId != Guid.Empty
-                && connector.AgentId == agentId
-                && string.Equals(connector.EntryType, "receiver", StringComparison.OrdinalIgnoreCase))
+            .Where(connector => connector.AgentId == agentId && KeyVaultGatewayMapper.IsReceiverDeviceCandidate(connector))
             .ToArray();
     }
 
@@ -214,7 +212,7 @@ internal sealed class BrowserSiteRowViewModel : ObservableObject
         ? string.Empty
         : Loc.F("Preview.0315", InvalidationNotice);
 
-    public string DeviceWarningText => HasDeviceWarning ? Loc.T("Preview.0310") : string.Empty;
+    public string DeviceWarningText => HasDeviceWarning ? Loc.T("Preview.0324") : string.Empty;
     public string RevisionLabel => Loc.F("Preview.0290", Revision);
     public string EditAutomationName => $"{Loc.T("Preview.0314")} {Origin} ({Member.DisplayName})";
     public string RemoveAutomationName => $"{Loc.T("Preview.0271")} {Origin} ({Member.DisplayName})";
@@ -1220,7 +1218,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
                 {
                     var selectedIds = editor.SelectedDeviceIds;
                     if (selectedIds.Count == 0)
-                        warnings.Add(Loc.T("Preview.0310"));
+                        warnings.Add(Loc.T("Preview.0324"));
 
                     try
                     {
@@ -1253,7 +1251,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
                 }
                 else if (source.SupportsDeviceBindings && matchingGrant.DeviceBindings.Count == 0)
                 {
-                    warnings.Add(Loc.T("Preview.0310"));
+                    warnings.Add(Loc.T("Preview.0324"));
                 }
             }
             else
@@ -1278,7 +1276,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
                     }
 
                     if (connectorIds.Count == 0)
-                        warnings.Add(Loc.T("Preview.0310"));
+                        warnings.Add(Loc.T("Preview.0324"));
                 }
 
                 try

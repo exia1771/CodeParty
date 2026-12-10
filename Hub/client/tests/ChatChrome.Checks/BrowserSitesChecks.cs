@@ -24,6 +24,7 @@ using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Members;
 using HarnessHub.Client.Views.Preview;
 using HarnessHub.Contracts;
+using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
@@ -44,6 +45,7 @@ internal static class BrowserSitesChecks
             AppLocalization.Current.Apply(LanguageChoice.ZhCn);
             CheckLayoutViewportDowngradeAndAckLoss(tempRoot);
             CheckBrowserSitesUiGateAndCasWorkflow(tempRoot, screenshots);
+            CheckDiscoveredReceiverDeviceChoices(screenshots);
             CheckWebsiteAccountsShortcut(screenshots);
             Console.WriteLine("PASS: BrowserSitesChecks (layout-viewport-v1 Viewport state/stats + click scaling, DowngradeReason=legacy_viewer + EffectiveMaxFrameBytes auto-restore, sequence_gap queue abort, SupportsBrowserInteractive menu/toolbar gates, flat all-friends BrowserSitesWindow + BrowserSiteEditorWindow linked account/grant/invalidation/CAS/partial-load/focus lifecycle, WebsiteAccounts shortcut)");
         }
@@ -52,6 +54,100 @@ internal static class BrowserSitesChecks
             BrowserPreviewWindow.CloseAll();
             AppLocalization.Current.Apply(originalLanguage);
         }
+    }
+
+    private static void CheckDiscoveredReceiverDeviceChoices(string? screenshots)
+    {
+        var projectId = Guid.NewGuid();
+        var teamId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var entryId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var members = new[]
+        {
+            new BrowserSiteMemberChoice(Guid.NewGuid(), "Codex", AgentId: Guid.NewGuid()),
+            new BrowserSiteMemberChoice(Guid.NewGuid(), "Claude", AgentId: Guid.NewGuid())
+        };
+        var paired = members.Select((member, index) => new ConnectorView
+        {
+            ConnectorId = Guid.NewGuid(), AgentId = member.AgentId,
+            EntryType = index == 0 ? "codex-app-server" : "claude-code",
+            DisplayName = $"{member.DisplayName} · 同一台工作站", ReceiverInstallationId = Guid.NewGuid(),
+            ReceiverDeviceFingerprint = "synthetic-shared-workstation", ReceiverPathKind = "windows", IsReceiverOnline = true,
+            ProjectAllowlist = [], Capabilities = []
+        }).ToArray();
+        var pending = paired[1] with { ConnectorId = Guid.NewGuid(), ReceiverInstallationId = null, ReceiverPending = true, DisplayName = "待配对设备" };
+        var other = paired[1] with { ConnectorId = Guid.NewGuid(), EntryType = "mcp", ReceiverInstallationId = null, ReceiverDeviceFingerprint = null };
+        var entry = new KeyVaultEntryView
+        {
+            EntryId = entryId, Version = 1, SecretVersion = 1, DisplayName = "合成网站账号", Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount, SiteOrigin = "https://example.com", OwnerKind = KeyVaultOwnerKinds.User,
+            AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin], Status = KeyVaultEntryStatuses.Active, SecretHealth = KeyVaultSecretHealthStates.Ok,
+            HasSecret = true, HasUsername = true, HasPassword = true, Consumable = true, ConsumptionStatus = KeyVaultConsumptionStatuses.NoRegisteredConsumer,
+            SupportedConsumers = [], ActiveLeaseCount = 0, CreatedAt = now, UpdatedAt = now,
+            Grants = members.Select(member => new KeyVaultGrantView
+            {
+                GrantId = Guid.NewGuid(), EntryId = entryId, Version = 1, AgentId = member.AgentId,
+                ScopeKind = KeyVaultScopeKinds.Branch, ProjectId = projectId, BranchId = branchId,
+                AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin], ConsumerKey = KeyVaultConsumerKeys.ReceiverBrowserLogin,
+                SiteOrigin = "https://example.com", Status = KeyVaultGrantStatuses.Active, CreatedAt = now, UpdatedAt = now
+            }).ToArray()
+        };
+        var gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => method.Name == nameof(IQueryService.GetProjectsAsync)
+                ? Task.FromResult(new ProjectsResult { Projects = [new ProjectView { ProjectId = projectId, TeamId = teamId, Name = "测试项目", Version = 1, DispatchPaused = false, CreatedAt = now }] })
+                : throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
+            {
+                nameof(IAdminService.GetTeamConnectorsAsync) => Task.FromResult(new ConnectorsResult { Connectors = [.. paired, pending, other] }),
+                nameof(IAdminService.GetKeyVaultCatalogAsync) => Task.FromResult(new KeyVaultCatalogView { Consumers = [], Entries = [entry], ActiveSessions = [] }),
+                nameof(IAdminService.GetBrowserSitesAsync) => Task.FromResult(new BrowserSiteAuthorizationSetView
+                {
+                    ProjectId = projectId, MembershipId = (Guid)args![1]!, BranchId = branchId, Revision = 1,
+                    Sites = [new BrowserSiteAuthorization { Origin = "https://example.com" }]
+                }),
+                _ => throw new NotSupportedException(method.Name)
+            }),
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = false, EventStream = true, ReceiverBrowserInteractive = true,
+                KeyVault = true, KeyVaultWebsiteAccounts = true, KeyVaultDeviceBindings = true });
+        var websiteSource = new GatewayKeyVaultWebsiteSource(gateway, () => Task.FromResult<Guid?>(teamId));
+        var deviceTask = websiteSource.GetDevicesAsync(CancellationToken.None);
+        WaitFor(() => deviceTask.IsCompleted, 4000, () => "load website device catalog");
+        var devices = deviceTask.GetAwaiter().GetResult();
+        Assert(devices.Count == 3 && paired.All(connector => devices.Any(device => device.ConnectorId == connector.ConnectorId && device.CanBind))
+            && devices.Any(device => device.ConnectorId == pending.ConnectorId && !device.CanBind),
+            "paired discovery connectors from different Harnesses on the same host must be eligible; pending and unrelated connectors must not be selectable");
+
+        var browserSource = new GatewayBrowserSitesSource(gateway);
+        var connectorIdsTask = browserSource.GetFriendReceiverConnectorIdsAsync(projectId, paired[1].AgentId, CancellationToken.None);
+        WaitFor(() => connectorIdsTask.IsCompleted, 4000, () => "load paired grant candidates for selected friend");
+        Assert(connectorIdsTask.GetAwaiter().GetResult().SequenceEqual([paired[1].ConnectorId]), "grant candidates must exclude pending or unrelated connectors");
+        var model = new BrowserSitesViewModel(browserSource, projectId, branchId, "设备枚举测试", members);
+        var window = BrowserSitesWindow.Open(null, model);
+        try
+        {
+            WaitFor(() => !model.IsBusy && model.Rows.Count == 2, 4000, () => "load all discovered friends through gateway");
+            foreach (var connector in paired)
+            {
+                var row = model.Rows.Single(item => item.AgentId == connector.AgentId);
+                Assert(row.HasDeviceWarning && row.DeviceWarningText == Loc.T("Preview.0324"), "unbound grant must report missing binding, not missing pairing");
+                row.EditCommand.Execute(null);
+                WaitFor(() => model.SiteEditor is not null && window.OwnedWindows.OfType<BrowserSiteEditorWindow>().Any(), 4000, () => "open discovered friend site editor");
+                var editor = model.SiteEditor!;
+                Assert(editor.DeviceRows.Count(item => item.IsSelectable) == 1 && editor.DeviceRows.Single(item => item.IsSelectable).ConnectorId == connector.ConnectorId,
+                    "site editor must show only the selected friend's paired device, irrespective of harness entry_type");
+                Assert(editor.ShowsPendingDeviceBindingHint && editor.SelectedDevicesCount == 0, "existing grant must not be silently bound");
+                var dialog = window.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
+                dialog.UpdateLayout();
+                Drain();
+                Save(dialog, screenshots, $"browser-site-discovered-{connector.EntryType}.png");
+                dialog.Close();
+                Drain();
+            }
+        }
+        finally { window.Close(); Drain(); }
     }
 
     private static void CheckLayoutViewportDowngradeAndAckLoss(string tempRoot)

@@ -132,8 +132,7 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
         if (team is not { } teamId) return [];
         var connectors = await gateway.AdminAsync(admin => admin.GetTeamConnectorsAsync(teamId, cancellationToken));
         return connectors.Connectors
-            .Where(connector => connector.ConnectorId != Guid.Empty
-                && string.Equals(connector.EntryType, "receiver", StringComparison.OrdinalIgnoreCase))
+            .Where(KeyVaultGatewayMapper.IsReceiverDeviceCandidate)
             .Select(KeyVaultGatewayMapper.MapDeviceChoice)
             .ToArray();
     }
