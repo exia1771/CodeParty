@@ -712,6 +712,50 @@ internal static class BrowserSitesChecks
             Drain();
             Assert(!fullVm.IsEditorOpen && !editDialog.IsVisible, "RequestCancel when idle must close BrowserSiteEditorWindow");
 
+            // Linking an account that already holds an active narrower grant (single bound device out of 2 paired, custom purposes/expiry) must reuse it untouched.
+            var extraDeviceId = Guid.NewGuid();
+            var grantsCountBeforeReuse = sitesSource.SavedGrants.Count;
+            sitesSource.SeedFriendDevices(codexAgentId, [codexDeviceId, extraDeviceId]);
+            sitesSource.SeedWebsiteAccount(new BrowserSiteAccountChoice(
+                activeHttpsEntryId, 4, "https://app.example.com", "工作门户", "w***@example.com", KeyVaultEntryStatuses.Active,
+                [
+                    new KeyVaultGrantView
+                    {
+                        GrantId = Guid.NewGuid(),
+                        EntryId = activeHttpsEntryId,
+                        Version = 2,
+                        AgentId = codexAgentId,
+                        ScopeKind = KeyVaultScopeKinds.Project,
+                        ProjectId = projectId,
+                        AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin, "manual"],
+                        ConsumerKey = KeyVaultConsumerKeys.ReceiverBrowserLogin,
+                        SiteOrigin = "https://app.example.com",
+                        Status = KeyVaultGrantStatuses.Active,
+                        ExpiresAt = DateTimeOffset.UtcNow.AddDays(3),
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Devices = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, DisplayName = "Locked Device" }]
+                    }
+                ]));
+            InvokeButton(reloadBtn);
+            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").BoundAccount?.EntryId == activeHttpsEntryId,
+                4000, () => "reloaded existing narrow grant before link-reuse test");
+            fullVm.Rows.Single(r => r.Origin == "https://app.example.com").EditCommand.Execute(null);
+            WaitFor(() => fullVm.IsEditorOpen, 4000, () => "edit reopened for narrow-grant reuse check");
+            var reuseDialog = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
+            reuseDialog.Left = -16000;
+            reuseDialog.Top = -16000;
+            fullVm.SiteEditor!.SelectedAccount = fullVm.SiteEditor.AvailableAccounts.First(option => option.EntryId == activeHttpsEntryId);
+            InvokeButton((Button)reuseDialog.FindName("SaveButton"));
+            WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen, 4000, () => "saved link while reusing narrow grant");
+            Assert(sitesSource.SavedGrants.Count == grantsCountBeforeReuse,
+                "saving site link must reuse existing active grant without overwriting device bindings, expiry, or extra purposes");
+
+            // Unbound-device warning text must stay accurate (never claim pairing later activates automatically).
+            var noDeviceWarning = Loc.T("Preview.0310");
+            Assert(!noDeviceWarning.Contains("自动生效", StringComparison.Ordinal)
+                && noDeviceWarning.Contains("网站账号", StringComparison.Ordinal),
+                $"Preview.0310 must not claim auto-activation upon later pairing; got '{noDeviceWarning}'");
+
             // Remove single row for 哈基米 -> empty list confirmation on that friend.
             var geminiRow = fullVm.Rows.Single(r => r.MembershipId == geminiMemberId && r.Origin == "https://mail.example.com");
             geminiRow.RemoveCommand.Execute(null);

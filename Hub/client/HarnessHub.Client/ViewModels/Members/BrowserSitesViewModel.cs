@@ -977,43 +977,40 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
 
         if (chosenAccount is not null && targetMember.AgentId != Guid.Empty)
         {
-            IReadOnlyList<Guid> connectorIds = [];
-            if (source.SupportsDeviceBindings)
-            {
-                try
-                {
-                    connectorIds = await source.GetFriendReceiverConnectorIdsAsync(ProjectId, targetMember.AgentId, CancellationToken.None);
-                }
-                catch
-                {
-                    connectorIds = [];
-                }
-
-                if (connectorIds.Count == 0)
-                    warnings.Add(Loc.T("Preview.0310"));
-            }
-
             var matchingGrant = FindActiveBranchGrants(chosenAccount, targetMember.AgentId, normalizedOrigin).FirstOrDefault()
                 ?? FindActiveAnyMatchingGrants(chosenAccount, targetMember.AgentId, normalizedOrigin).FirstOrDefault();
 
-            var needsSaveGrant = matchingGrant is null
-                || (source.SupportsDeviceBindings
-                    && connectorIds.Count > 0
-                    && !connectorIds.All(id => matchingGrant.Devices.Any(device => device.ConnectorId == id)));
-
-            if (needsSaveGrant)
+            if (matchingGrant is not null)
             {
+                if (source.SupportsDeviceBindings && matchingGrant.Devices.Count == 0)
+                    warnings.Add(Loc.T("Preview.0310"));
+            }
+            else
+            {
+                IReadOnlyList<Guid> connectorIds = [];
+                if (source.SupportsDeviceBindings)
+                {
+                    try
+                    {
+                        connectorIds = await source.GetFriendReceiverConnectorIdsAsync(ProjectId, targetMember.AgentId, CancellationToken.None);
+                    }
+                    catch
+                    {
+                        connectorIds = [];
+                    }
+
+                    if (connectorIds.Count == 0)
+                        warnings.Add(Loc.T("Preview.0310"));
+                }
+
                 try
                 {
-                    var useExistingGrant = matchingGrant is not null
-                        && string.Equals(matchingGrant.ScopeKind, KeyVaultScopeKinds.Branch, StringComparison.Ordinal);
-
                     await source.SaveAccountGrantAsync(
                         chosenAccount.EntryId,
                         new SaveKeyVaultGrantCommand
                         {
-                            GrantId = useExistingGrant ? matchingGrant!.GrantId : null,
-                            ExpectedVersion = useExistingGrant ? chosenAccount.EntryVersion : null,
+                            GrantId = null,
+                            ExpectedVersion = null,
                             AgentId = targetMember.AgentId,
                             ScopeKind = BranchId is not null ? KeyVaultScopeKinds.Branch : KeyVaultScopeKinds.Project,
                             ProjectId = ProjectId,

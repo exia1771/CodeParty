@@ -3554,7 +3554,7 @@
   "Preview.0307": "Previously linked account origin changed or no longer matches this site and has been unlinked.",
   "Preview.0308": "Previously linked account lost its active grant for this friend and has been unlinked.",
   "Preview.0309": "Failed to load approved sites for {0}; edits for failed friends are locked to prevent overwriting.",
-  "Preview.0310": "No paired receiver devices for this friend yet; browser_login stays inactive until a device is paired.",
+  "Preview.0310": "No paired or bound receiver devices for this friend yet; browser_login stays inactive until a device is bound on the grant in Website accounts.",
   "Preview.0311": "Select a target friend.",
   "Preview.0312": "Enter a valid HTTPS origin (e.g. https://app.example.com) with no path or query.",
   "Preview.0313": "Loading failed for this friend's approved sites. Refresh before editing.",

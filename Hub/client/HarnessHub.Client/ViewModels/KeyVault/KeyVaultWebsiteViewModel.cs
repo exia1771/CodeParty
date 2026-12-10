@@ -3,6 +3,7 @@ using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.KeyVault;
 
 namespace HarnessHub.Client.ViewModels.KeyVault;
@@ -25,6 +26,7 @@ public sealed record KeyVaultWebsiteAccount(
     string? InternalAccountLabel = null)
 {
     public bool IsHttpOnly => WebsiteOriginPolicy.IsHttpOrigin(SiteOrigin);
+    public bool IsStoreOnlyOrigin => IsHttpOnly || !WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin(SiteOrigin, out _);
     public string DisplayNameWithHint => string.IsNullOrWhiteSpace(UsernameHint)
         ? Label
         : $"{Label} · {UsernameHint}";
@@ -580,7 +582,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         DeleteAccountCommand = new RelayCommand(() => _ = DeleteAccountAsync(), () => SelectedAccount is not null && !busy);
         RevokeAccountCommand = new RelayCommand(() => _ = RevokeAccountAsync(), () => SelectedAccount is { Status: not KeyVaultStatuses.Revoked } && !busy);
         ApproveAccountCommand = new RelayCommand(() => _ = ApproveAccountAsync(), () => SelectedAccount is { Status: KeyVaultStatuses.PendingApproval } && !busy);
-        NewGrantCommand = new RelayCommand(StartNewGrant, () => SelectedAccount is { Status: not KeyVaultStatuses.Revoked, IsHttpOnly: false } && friends.Count > 0 && !busy);
+        NewGrantCommand = new RelayCommand(StartNewGrant, () => SelectedAccount is { Status: not KeyVaultStatuses.Revoked, IsStoreOnlyOrigin: false } && friends.Count > 0 && !busy);
         EditGrantCommand = new RelayCommand(parameter =>
         {
             if (parameter is KeyVaultGrantItem grant) StartEditGrant(grant);
@@ -1221,10 +1223,12 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             GrantEditor = null;
             await RefreshAsync();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             if (IsCurrent(generation, scope) && ReferenceEquals(GrantEditor, editor))
-                editor.Error = Loc.T("KeyVault.Error.SaveGrant");
+                editor.Error = exception is HarnessHubBusinessException
+                    ? UiError.From(exception).Message
+                    : Loc.T("KeyVault.Error.SaveGrant");
         }
         finally
         {
