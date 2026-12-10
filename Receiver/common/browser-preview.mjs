@@ -295,7 +295,7 @@ async function serveArtifact(preview, route) {
     headers: PREVIEW_HEADERS, body: method === 'HEAD' ? Buffer.alloc(0) : bytes }).catch(() => {});
 }
 
-/** Every request of an external page is checked: documents per hop, subresources per authorization. */
+/** Every request of an external page is checked: documents per hop stay on approved sites, subresources stay public-only. */
 /** Re-read the bound authorization set at most every 2s, so revocation reaches an open tab. */
 async function refreshSiteAuthorizations(preview) {
   if (typeof preview.siteSource !== 'function' || preview.revoked) return;

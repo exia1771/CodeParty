@@ -1503,17 +1503,13 @@ public sealed class KeyVaultTests : IAsyncLifetime
         }, desktopHttp);
         var admin = remote.Create<IAdminService>();
 
+        // Storage accepts public and intranet http(s) addresses; only malformed or ambiguous
+        // origins stay rejected (scheme, path, query, fragment, userinfo, wildcard, trailing dot).
         var invalidOrigins = new[]
         {
             "",
-            "http://example.com",
             "javascript:alert(1)",
-            "https://127.0.0.1",
-            "https://169.254.169.254",
-            "https://[::1]",
-            "https://localhost",
-            "https://portal.local",
-            "https://intranet.internal",
+            "ftp://example.com",
             "https://*.example.com",
             "https://user:pass@example.com",
             "https://example.com/login",
@@ -1543,22 +1539,7 @@ public sealed class KeyVaultTests : IAsyncLifetime
             Assert.Equal(BusinessErrorCodes.ValidationError, ex.Code);
         }
 
-        // Reject missing account_label on website_account, mismatched site_domain, unsupported kind, site_origin on general, and secret in origin/label.
-        var missingLabelEx = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.CreateKeyVaultEntryAsync(
-            new CreateKeyVaultEntryCommand
-            {
-                DisplayName = "Missing Label",
-                AccountLabel = "   ",
-                Kind = KeyVaultCredentialKinds.UsernamePassword,
-                Category = KeyVaultEntryCategories.WebsiteAccount,
-                SiteOrigin = "https://example.com",
-                Credentials = new()
-                {
-                    Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
-                    Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
-                }
-            }, fixture.Options()));
-        Assert.Equal(BusinessErrorCodes.ValidationError, missingLabelEx.Code);
+        // Reject mismatched site_domain, unsupported kind, site_origin on general, and secret in origin/label.
 
         await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.CreateKeyVaultEntryAsync(
             new CreateKeyVaultEntryCommand
@@ -1733,6 +1714,84 @@ public sealed class KeyVaultTests : IAsyncLifetime
         Assert.DoesNotContain(SyntheticUsername, catalogJson, StringComparison.Ordinal);
         Assert.DoesNotContain(SyntheticPassword, catalogJson, StringComparison.Ordinal);
         Assert.DoesNotContain(SyntheticRotatedPassword, catalogJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Website_accounts_accept_intranet_http_and_generate_labels_for_compact_editor()
+    {
+        using var desktopHttp = fixture.App.GetTestClient();
+        await using var remote = new RemoteServiceFactory(new DesktopConnectionOptions
+        {
+            ServerUrl = "http://localhost",
+            AccessToken = ServerTestFixture.DesktopToken
+        }, desktopHttp);
+        var admin = remote.Create<IAdminService>();
+
+        CreateKeyVaultEntryCommand Compact(string origin, string displayName) => new()
+        {
+            DisplayName = displayName,
+            Kind = KeyVaultCredentialKinds.UsernamePassword,
+            Category = KeyVaultEntryCategories.WebsiteAccount,
+            SiteOrigin = origin,
+            Credentials = new()
+            {
+                Username = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticUsername },
+                Password = new() { Action = KeyVaultSecretActions.Replace, Value = SyntheticPassword }
+            }
+        };
+
+        // The compact editor only sends address, name and credentials: same site + same display name
+        // still produces two independent accounts with distinct generated labels.
+        var first = (await admin.CreateKeyVaultEntryAsync(Compact("https://portal.example.com", "公司后台"), fixture.Options())).Data;
+        var second = (await admin.CreateKeyVaultEntryAsync(Compact("https://portal.example.com/", "公司后台"), fixture.Options())).Data;
+        Assert.StartsWith("acct-", first.AccountLabel, StringComparison.Ordinal);
+        Assert.StartsWith("acct-", second.AccountLabel, StringComparison.Ordinal);
+        Assert.NotEqual(first.AccountLabel, second.AccountLabel);
+        Assert.Equal("portal.example.com", first.SiteDomain);
+
+        // Intranet HTTP is storable; it is a grouping/display key, not a browsing or autofill grant.
+        var intranet = (await admin.CreateKeyVaultEntryAsync(Compact("http://192.168.10.24:8080", "内网运维"), fixture.Options())).Data;
+        Assert.Equal("http://192.168.10.24:8080", intranet.SiteOrigin);
+        Assert.Equal("192.168.10.24", intranet.SiteDomain);
+        var local = (await admin.CreateKeyVaultEntryAsync(Compact("http://localhost:7001", "本地调试"), fixture.Options())).Data;
+        Assert.Equal("http://localhost:7001", local.SiteOrigin);
+
+        // Omitting account_label on update keeps the generated value instead of clearing it.
+        var updated = (await admin.UpdateKeyVaultEntryAsync(first.EntryId, new UpdateKeyVaultEntryCommand
+        {
+            ExpectedVersion = first.Version,
+            DisplayName = first.DisplayName
+        }, fixture.Options())).Data;
+        Assert.Equal(first.AccountLabel, updated.AccountLabel);
+
+        // An editor that echoes site_domain without site_origin must still save the intranet account.
+        var intranetUpdated = (await admin.UpdateKeyVaultEntryAsync(intranet.EntryId, new UpdateKeyVaultEntryCommand
+        {
+            ExpectedVersion = intranet.Version,
+            DisplayName = "内网运维（已改名）",
+            SiteDomain = "192.168.10.24"
+        }, fixture.Options())).Data;
+        Assert.Equal("http://192.168.10.24:8080", intranetUpdated.SiteOrigin);
+        Assert.Equal(intranet.AccountLabel, intranetUpdated.AccountLabel);
+
+        // Storage never becomes an autofill permission: granting an intranet HTTP account is refused.
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var grantErr = await Assert.ThrowsAsync<HarnessHubBusinessException>(() => admin.SaveKeyVaultGrantAsync(
+            intranet.EntryId, new SaveKeyVaultGrantCommand
+            {
+                AgentId = world.Developer.Agent.AgentId,
+                ScopeKind = KeyVaultScopeKinds.AnyAuthorizedSession,
+                AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin]
+            }, fixture.Options()));
+        Assert.Equal(BusinessErrorCodes.ValidationError, grantErr.Code);
+
+        var catalog = await admin.GetKeyVaultCatalogAsync();
+        var intranetGroup = Assert.Single(catalog.WebsiteDomains, d => d.SiteDomain == "192.168.10.24");
+        Assert.Equal(["http://192.168.10.24:8080"], intranetGroup.Origins);
+        var exampleGroup = Assert.Single(catalog.WebsiteDomains, d => d.SiteDomain == "portal.example.com");
+        Assert.Equal(2, exampleGroup.TotalAccounts);
+        Assert.Contains(first.EntryId, exampleGroup.EntryIds);
+        Assert.Contains(second.EntryId, exampleGroup.EntryIds);
     }
 
     [Fact]

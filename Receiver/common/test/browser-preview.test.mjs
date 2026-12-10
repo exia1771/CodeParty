@@ -620,9 +620,13 @@ test('external sites open only through a trusted authorization set and keep the 
   const approved = makeRoute('https://static.example.com/app.js');
   await engine.routes.http(approved);
   assert.equal(approved.continued, true);
-  const unauthorized = makeRoute('https://evil-cdn.example/app.js');
-  await engine.routes.http(unauthorized);
-  assert.equal(unauthorized.aborted, true);
+  // Public subresources of an approved document load without per-host approval; private ones do not.
+  const crossOriginCdn = makeRoute('https://cdn.example.net/app.js');
+  await engine.routes.http(crossOriginCdn);
+  assert.equal(crossOriginCdn.continued, true);
+  const privateResource = makeRoute('https://127.0.0.1/app.js');
+  await engine.routes.http(privateResource);
+  assert.equal(privateResource.aborted, true);
   const redirect = makeRoute('https://evil.example/login', { navigation: true });
   await engine.routes.http(redirect);
   assert.equal(redirect.aborted, true);

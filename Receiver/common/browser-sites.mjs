@@ -1,6 +1,7 @@
 // External-site policy for Browser Use. The Receiver never trusts a model-provided URL and never
-// invents an allowlist: the Hub delivers the sites a user approved for this bound session, each
-// with the resource origins that site really needs. Missing authorization fails closed.
+// invents an allowlist: the Hub delivers the sites a user approved for this bound session. The
+// site list bounds documents and navigation; public subresources of an approved page load without
+// per-host approval. Missing authorization fails closed.
 //
 // Loopback HTTP exists only for an explicit synthetic test double; production rejects loopback,
 // private networks and cloud metadata hosts for both documents and subresources.
@@ -133,7 +134,12 @@ export function navigationAllowed(raw, authorizations, options = {}) {
   } catch { return false; }
 }
 
-/** Subresources are limited to the site itself or resource origins the user approved for it. */
+/**
+ * Subresources of an authorized document load from any public origin. The approved site list stays
+ * a document/navigation boundary: a page may pull its own CDN, fonts, scripts or API traffic without
+ * the user enumerating every host, but that never turns a resource origin into a browsable site.
+ * Private, loopback and credential-bearing URLs stay rejected for production pages.
+ */
 export function resourceAllowed(raw, authorization, options = {}) {
   try {
     const url = parse(raw);
@@ -141,7 +147,6 @@ export function resourceAllowed(raw, authorization, options = {}) {
     const test = loopbackTestOrigin(url, options.allowLoopback, options.testOrigins);
     if (url.protocol !== 'https:' && !test) return false;
     if (isPrivateHost(url.hostname) && !test) return false;
-    if (!authorization) return false;
-    return url.origin === authorization.origin || authorization.resource_origins.includes(url.origin);
+    return Boolean(authorization);
   } catch { return false; }
 }

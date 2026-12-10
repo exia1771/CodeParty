@@ -1367,6 +1367,28 @@ public sealed class BrowserPreviewInteractiveTests(ServerTestFixture fixture) : 
     }
 
     [Fact]
+    public async Task Browser_sites_accept_omitted_resource_origins()
+    {
+        using var route = await RouteAsync();
+        var saved = (await Admin.SetBrowserSitesAsync(route.ProjectId, new SetBrowserSitesCommand
+        {
+            MembershipId = route.MembershipId,
+            BranchId = route.BranchId,
+            ExpectedRevision = 0,
+            Sites =
+            [
+                new() { Origin = "https://compact.example.com" },
+                new() { Origin = "https://second.example.com", ResourceOrigins = [] }
+            ]
+        }, fixture.Options())).Data;
+
+        Assert.Equal(2, saved.Sites.Count);
+        Assert.All(saved.Sites, site => Assert.Empty(site.ResourceOrigins));
+        Assert.Contains(saved.Sites, site => site.Origin == "https://compact.example.com");
+        Assert.Contains(saved.Sites, site => site.Origin == "https://second.example.com");
+    }
+
+    [Fact]
     public async Task Loopback_browser_origins_and_browser_sites_opt_in_only()
     {
         await using var loopbackFixture = new ServerTestFixture

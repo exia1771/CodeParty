@@ -54,15 +54,24 @@ test('the synthetic loopback test double needs an explicit test origin', () => {
   assert.throws(() => validateSiteTarget('http://localhost:9123/', sites, options), SitePolicyError);
 });
 
-test('subresources are limited to same origin plus explicitly approved resource origins', () => {
+test('an authorized document may load public subresources without an explicit origin allowlist', () => {
   const tieba = SITES[0];
   assert.equal(resourceAllowed('https://tieba.baidu.com/a.js', tieba), true);
   assert.equal(resourceAllowed('https://static.tieba.baidu.com/a.js', tieba), true);
-  assert.equal(resourceAllowed('https://evil-cdn.example/a.js', tieba), false);
-  assert.equal(resourceAllowed('https://example.com/a.js', tieba), false);
-  assert.equal(resourceAllowed('https://user:pw@static.tieba.baidu.com/a.js', tieba), false);
+  assert.equal(resourceAllowed('https://cdn.example.net/a.js', tieba), true);
+  assert.equal(resourceAllowed('https://example.com/a.js', tieba), true);
+  assert.equal(resourceAllowed('https://user:pw@cdn.example.net/a.js', tieba), false);
   assert.equal(resourceAllowed('file:///etc/passwd', tieba), false);
   assert.equal(resourceAllowed('data:image/png;base64,AAA', tieba), false);
+  // A resource origin still needs an authorized document to hang off; it never becomes a site.
+  assert.equal(resourceAllowed('https://cdn.example.net/a.js', null), false);
+});
+
+test('resource permission never widens the browsable site set', () => {
+  const tieba = SITES[0];
+  assert.equal(resourceAllowed('https://example.com/a.js', tieba), true);
+  assert.equal(navigationAllowed('https://example.com/', [tieba]), false);
+  assert.equal(navigationAllowed('https://evil.example/login', SITES), false);
 });
 
 test('navigation checks apply to every redirect hop, not just the first URL', () => {

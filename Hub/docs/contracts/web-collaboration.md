@@ -75,7 +75,7 @@
   - 当任一非交互 WS 订阅或旧 HTTP `ReadBrowserPreviewAsync` 租约存在时，Hub 向支持原画的 Receiver 下发 `settings(quality="sharp", max_frame_bytes=786432)`（仅对支持原画的 Receiver 附 `max_frame_bytes`），`stream` 暴露 `downgrade_reason="legacy_viewer"` 与 `effective_max_frame_bytes=786432`（对旧端隐藏，且不覆盖 `requested.quality`）；旧观察者全部退出或租约到期后自动推回 `"original"`。HTTP `ReadBrowserPreviewAsync` 绝不返回超 `768 KiB` 帧或错配类型，优先短暂等待降档后新帧或回退最近一帧 `<= 768 KiB` 有界帧。
 - **外站配置同步与回环开关**：
   - 外站交互预览复用 `kind = "browser"`，扩展 `BrowserPreviewReport.entry` 允许规范 `https://...`（生产默认禁回环/私网，仅显式配置测试开关 `HarnessHubServerOptions.AllowLoopbackBrowserOrigins=true` 时允许回环 HTTP），`web-draft` 仍严格仅限本地 `.html`/`.htm`。
-  - 桌面 RPC `IAdminService.GetBrowserSitesAsync` / `SetBrowserSitesAsync` 维护每条路由（`ProjectMember` / `BranchSession`）最多 16 站、每站最多 32 个 `resource_origins`；Receiver 可通过 `GET /api/v1/projects/{project_id}/browser-sites` 拉取，或在携带 `X-HarnessHub-Browser-Interactive: 1` 时由 `GET /api/v1/receiver-workspaces` 与工作区 SSE `GET /api/v1/receiver-workspaces/events`（`event: workspace_intents`）按路由推送最新 `browser_sites` 快照（含单调 `revision`）；未携带该头的老端自动省略 `browser_sites`。
+  - 桌面 RPC `IAdminService.GetBrowserSitesAsync` / `SetBrowserSitesAsync` 维护每条路由（`ProjectMember` / `BranchSession`）最多 16 个站点；`BrowserSiteAuthorization.resource_origins` 保持字段兼容但可为空/省略，不再是授权前提（旧端提交的显式列表继续接受并存盘）。Receiver 对已授权站点的公开网络子资源（脚本、样式、图片、字体、XHR 等）直接放行，不再要求用户枚举资源 Origin；顶层导航与子文档仍只允许已授权站点，私网、回环、凭据 URL 继续拒绝，资源放行不构成独立站点访问权限。Receiver 可通过 `GET /api/v1/projects/{project_id}/browser-sites` 拉取，或在携带 `X-HarnessHub-Browser-Interactive: 1` 时由 `GET /api/v1/receiver-workspaces` 与工作区 SSE `GET /api/v1/receiver-workspaces/events`（`event: workspace_intents`）按路由推送最新 `browser_sites` 快照（含单调 `revision`）；未携带该头的老端自动省略 `browser_sites`。
 
 ## 7. HTML 文件预览独立卡片与默认交互窗口（2026-12-04）
 

@@ -196,9 +196,9 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     siteOrigin: command.SiteOrigin);
 
                 var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
-                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(
-                    command.AccountLabel,
-                    required: entry.Category == KeyVaultEntryCategories.WebsiteAccount);
+                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
+                if (accountLabel is null && entry.Category == KeyVaultEntryCategories.WebsiteAccount)
+                    accountLabel = entry.AccountLabel ?? GenerateWebsiteAccountLabel(entry.Id);
                 var description = KeyVaultSanitizer.NormalizeDescription(command.Description);
                 var purposes = KeyVaultSanitizer.NormalizePurposes(command.AllowedPurposes, requireNonEmpty: false, "allowed_purposes");
 
@@ -231,7 +231,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
                         nextSiteOrigin = entry.SiteOrigin;
                         if (!string.IsNullOrWhiteSpace(command.SiteDomain))
                         {
-                            var explicitDomain = KeyVaultSanitizer.NormalizeSiteDomain(command.SiteDomain, "site_domain");
+                            var explicitDomain = KeyVaultSanitizer.NormalizeWebsiteHost(command.SiteDomain, "site_domain");
                             if (!string.Equals(explicitDomain, entry.SiteDomain, StringComparison.Ordinal))
                                 throw Fail.Validation("Provide matching site_origin when changing the website domain.", "site_domain");
                         }
@@ -685,6 +685,19 @@ public sealed partial class KeyVaultService : IKeyVaultService
                 string? grantSiteOrigin = null;
                 if (entry.Category == KeyVaultEntryCategories.WebsiteAccount)
                 {
+                    // Saved intranet/HTTP accounts are storage-only: a grant is an autofill permission
+                    // and stays limited to public HTTPS origins.
+                    try
+                    {
+                        _ = KeyVaultSanitizer.NormalizeHttpsSiteOrigin(entry.SiteOrigin, "site_origin");
+                    }
+                    catch (HarnessHubBusinessException)
+                    {
+                        throw Fail.Validation(
+                            "Only public HTTPS website accounts can be granted for browser login.",
+                            "site_origin");
+                    }
+
                     if (!string.IsNullOrWhiteSpace(command.SiteOrigin))
                     {
                         var (_, requestedOrigin) = KeyVaultSanitizer.NormalizeHttpsSiteOrigin(command.SiteOrigin, "site_origin");
@@ -872,10 +885,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
             : KeyVaultSanitizer.ValidateCategory(query.Category, defaultToGeneral: false);
         var filterDomain = string.IsNullOrWhiteSpace(query.SiteDomain)
             ? null
-            : KeyVaultSanitizer.NormalizeSiteDomain(query.SiteDomain, "site_domain");
+            : KeyVaultSanitizer.NormalizeWebsiteHost(query.SiteDomain, "site_domain");
         string? filterOrigin = null;
         if (!string.IsNullOrWhiteSpace(query.SiteOrigin))
-            (_, filterOrigin) = KeyVaultSanitizer.NormalizeHttpsSiteOrigin(query.SiteOrigin, "site_origin");
+            (_, filterOrigin) = KeyVaultSanitizer.NormalizeWebsiteSiteOrigin(query.SiteOrigin, "site_origin");
 
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         IQueryable<KeyVaultUsageLog> q = session.QueryNoTracking<KeyVaultUsageLog>();
@@ -954,10 +967,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
             : KeyVaultSanitizer.ValidateCategory(query.Category, defaultToGeneral: false);
         var filterDomain = string.IsNullOrWhiteSpace(query.SiteDomain)
             ? null
-            : KeyVaultSanitizer.NormalizeSiteDomain(query.SiteDomain, "site_domain");
+            : KeyVaultSanitizer.NormalizeWebsiteHost(query.SiteDomain, "site_domain");
         string? filterOrigin = null;
         if (!string.IsNullOrWhiteSpace(query.SiteOrigin))
-            (_, filterOrigin) = KeyVaultSanitizer.NormalizeHttpsSiteOrigin(query.SiteOrigin, "site_origin");
+            (_, filterOrigin) = KeyVaultSanitizer.NormalizeWebsiteSiteOrigin(query.SiteOrigin, "site_origin");
 
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         IQueryable<KeyVaultAuditLog> q = session.QueryNoTracking<KeyVaultAuditLog>();
@@ -1026,10 +1039,10 @@ public sealed partial class KeyVaultService : IKeyVaultService
             : KeyVaultSanitizer.ValidateCategory(category, defaultToGeneral: false);
         var filterDomain = string.IsNullOrWhiteSpace(siteDomain)
             ? null
-            : KeyVaultSanitizer.NormalizeSiteDomain(siteDomain, "site_domain");
+            : KeyVaultSanitizer.NormalizeWebsiteHost(siteDomain, "site_domain");
         string? filterOrigin = null;
         if (!string.IsNullOrWhiteSpace(siteOrigin))
-            (_, filterOrigin) = KeyVaultSanitizer.NormalizeHttpsSiteOrigin(siteOrigin, "site_origin");
+            (_, filterOrigin) = KeyVaultSanitizer.NormalizeWebsiteSiteOrigin(siteOrigin, "site_origin");
 
         var principal = accessor.Current;
         await using var session = await sessions.BeginWriteAsync(cancellationToken);
@@ -1260,9 +1273,9 @@ public sealed partial class KeyVaultService : IKeyVaultService
                     command.AllowedPurposes);
 
                 var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
-                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(
-                    command.AccountLabel,
-                    required: entry.Category == KeyVaultEntryCategories.WebsiteAccount);
+                var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
+                if (accountLabel is null && entry.Category == KeyVaultEntryCategories.WebsiteAccount)
+                    accountLabel = entry.AccountLabel ?? GenerateWebsiteAccountLabel(entry.Id);
                 var description = KeyVaultSanitizer.NormalizeDescription(command.Description);
                 var purposes = KeyVaultSanitizer.NormalizePurposes(command.AllowedPurposes, requireNonEmpty: false, "allowed_purposes");
 
@@ -1421,9 +1434,12 @@ public sealed partial class KeyVaultService : IKeyVaultService
             command.SiteOrigin,
             command.SiteDomain);
         var displayName = KeyVaultSanitizer.ValidateDisplayName(command.DisplayName);
-        var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(
-            command.AccountLabel,
-            required: category == KeyVaultEntryCategories.WebsiteAccount);
+        var entryId = Guid.NewGuid();
+        var accountLabel = KeyVaultSanitizer.NormalizeAccountLabel(command.AccountLabel);
+        // The compact website-account editor only asks for address, name and credentials; when the
+        // caller omits account_label the server keeps a stable non-sensitive identifier per entry.
+        if (accountLabel is null && category == KeyVaultEntryCategories.WebsiteAccount)
+            accountLabel = GenerateWebsiteAccountLabel(entryId);
         var description = KeyVaultSanitizer.NormalizeDescription(command.Description);
         var purposes = KeyVaultSanitizer.NormalizePurposes(command.AllowedPurposes, requireNonEmpty: false, "allowed_purposes");
 
@@ -1448,7 +1464,7 @@ public sealed partial class KeyVaultService : IKeyVaultService
         }
 
         var entry = KeyVaultEntry.Create(
-            Guid.NewGuid(),
+            entryId,
             displayName,
             accountLabel,
             kind,
@@ -1937,6 +1953,9 @@ public sealed partial class KeyVaultService : IKeyVaultService
     private static bool GrantMatchesEntryBinding(KeyVaultGrant grant, KeyVaultEntry entry) =>
         entry.Category != KeyVaultEntryCategories.WebsiteAccount ||
         string.Equals(grant.SiteOrigin, entry.SiteOrigin, StringComparison.Ordinal);
+
+    /// <summary>Stable, non-sensitive label for website accounts created without an explicit one.</summary>
+    private static string GenerateWebsiteAccountLabel(Guid entryId) => $"acct-{entryId:N}"[..17];
 
     private static void EnsureUniqueWebsiteAccountLabel(
         IDataSession session,

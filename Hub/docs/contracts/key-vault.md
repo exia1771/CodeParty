@@ -47,12 +47,13 @@
 - **分类与域名/起源模型**：
   - 条目分类 `category` ∈ `{ "general", "website_account" }`；既有无网站绑定的 `token`、`api_key`、`username_password` 旧条目默认为 `general`（`site_domain = null`、`site_origin = null`），迁移后保留原有密文 `secret_version` 与管理/授权能力，不得为其附加网站起源。
   - `website_account` 条目强制为 `kind = "username_password"`，只写加密存储真实 `username` 与 `password`：
-    - `account_label` 对 `website_account` 为**必填**且非敏感区分标签（`1..120` 字符），**在同一归一化 `site_domain` 下忽略大小写唯一**（重复按 `422 VALIDATION_ERROR` 拒绝），禁止填入真实用户名或密码明文；`general` 旧条目保持 `account_label` 可选且无唯一性约束。
+    - `account_label` 对 `website_account` 为**可选**非敏感区分标签（≤120 字符），禁止填入真实用户名或密码明文；省略时服务端生成稳定非敏感标识（`acct-` 加条目 ID 前 12 位十六进制），更新时省略保持原值。显式提交的标签仍在同一归一化 `site_domain` 下忽略大小写唯一（重复按 `422 VALIDATION_ERROR` 拒绝），历史标签与唯一性约束不受影响；`general` 旧条目保持 `account_label` 可选且无唯一性约束。
     - `username_hint` 为写入或轮换 `username` 时生成的不可逆固定掩码提示（例如 `a••••@••••`、`o••••1` 或短值 `••••`），仅持久化于条目元数据并在桌面端返回；**绝不**在好友端暴露 `username_hint`、原始用户名或密文。
     - `last_used_at` 与域名分组 `latest_used_at` 仅统计非 `denied` 的实际消费会话时间（无实际消费记录时为 `null`）；好友列表与元数据读取绝不推进 `last_used_at`。
-  - **明确 HTTPS 起源绑定（`site_origin` + `site_domain`）**：
-    - `site_origin` 必须为规范 HTTPS 起源（`https://<ascii-host>[:port]`）：仅允许 `https` 协议，域名经 IDN 转 ASCII 小写，剥离默认 `:443` 端口，禁止通配符（`*`）、路径、查询串、片段、userinfo（`@`）、反斜杠、控制字符、空白、显式 `:80` 端口、裸 IPv4/IPv6 字面量、`localhost` 与 `.local`/`.localhost`/`.internal`/`.home.arpa` 本地域名，长度 `<= 270`。
-    - `site_domain` 为归一化小写 ASCII 域名主机（`<= 253` 字符）；若调用方显式提交 `site_domain`，必须与 `site_origin` 的解析主机精确一致，否则按 `VALIDATION_ERROR`（422）拒绝。
+  - **网站账号的地址存储（`site_origin` + `site_domain`）**：
+    - 存储边界与浏览/代填边界不同：`site_origin` 接受规范 `http://` 与 `https://` 起源，包含内网私网 IPv4/IPv6、`localhost` 与 `.local`/`.internal` 等内网主机（Exia 明确的内网 HTTP 场景），默认端口省略、非默认端口保留；禁止通配符（`*`）、路径、查询串、片段、userinfo（`@`）、反斜杠、控制字符与空白，长度 `<= 270`。该地址仅用于分组与展示，**不**授予网络访问、站点浏览或凭据代填权限。
+    - `site_domain` 为归一化小写主机键（域名或 IP 字面量，`<= 253` 字符）；若调用方显式提交 `site_domain`，必须与 `site_origin` 的解析主机精确一致，否则按 `VALIDATION_ERROR`（422）拒绝。
+    - 授权与自动代填继续只认公网 HTTPS：`KeyVaultGrant` 的 `site_origin` 绑定、`browser_login` 的 `document_origin == form_origin == entry.site_origin` 校验均不因 HTTP 账号存储而放宽。
     - 同一 `site_domain` / `site_origin` 下允许共存多个专用账号（通过 `display_name`、可选非敏感 `account_label` 与 `entry_id` 区分）。桌面 `KeyVaultCatalogView.website_domains` 与好友 `KeyVaultFriendCatalogView.website_domains` 按 `site_domain` 汇总，且好友侧**仅统计当前会话已授权或自建待审可见的条目**，不泄露同域名未授权账号的存在性或数量。
 - **起源绑定授权与变更隔离**：
   - 为 `website_account` 创建或更新 `KeyVaultGrant` 时，推荐用途常量为 `browser_login`（`KeyVaultWebsitePurposes.BrowserLogin`），且授权记录必须锁定到条目当前的 `site_origin`（若提交 `site_origin` 参数，必须与 `entry.site_origin` 规范等价，跨起源输入一律拒绝；为 `general` 条目授权时禁止传入 `site_origin`）。

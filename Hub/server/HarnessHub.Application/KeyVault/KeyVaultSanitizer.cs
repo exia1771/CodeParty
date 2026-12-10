@@ -26,6 +26,9 @@ internal static partial class KeyVaultSanitizer
     [GeneratedRegex(@"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$", RegexOptions.CultureInvariant)]
     private static partial Regex WebsiteDomainRegex();
 
+    [GeneratedRegex(@"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$", RegexOptions.CultureInvariant)]
+    private static partial Regex WebsiteHostRegex();
+
     public static string ValidateKind(string? kind)
     {
         var normalized = kind?.Trim();
@@ -147,6 +150,115 @@ internal static partial class KeyVaultSanitizer
         return (siteDomain, siteOrigin);
     }
 
+    /// <summary>
+    /// Website-account storage boundary. Unlike the browsing/grant origin (HTTPS only), a saved
+    /// account may point at an intranet HTTP address. This value is only a grouping/display key:
+    /// it grants no network access and never authorizes browser_login.
+    /// </summary>
+    public static (string SiteDomain, string SiteOrigin) NormalizeWebsiteSiteOrigin(
+        string? rawOrigin,
+        string field = "site_origin")
+    {
+        if (string.IsNullOrWhiteSpace(rawOrigin))
+            throw Fail.Validation($"{field} is required.", field);
+
+        var trimmed = rawOrigin.Trim();
+        if (trimmed.Length > KeyVaultContract.MaxSiteOriginChars ||
+            trimmed.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) ||
+            trimmed.Contains('\\', StringComparison.Ordinal) ||
+            trimmed.Contains('@', StringComparison.Ordinal) ||
+            trimmed.Contains('*', StringComparison.Ordinal) ||
+            trimmed.Contains('?', StringComparison.Ordinal) ||
+            trimmed.Contains('#', StringComparison.Ordinal))
+        {
+            throw Fail.Validation($"{field} must be an exact http(s) origin without whitespace, userinfo, query, fragment, or wildcards.", field);
+        }
+
+        if (ContainsSecretPattern(trimmed))
+            throw Fail.Validation("Website origin must not contain credential patterns.", field);
+
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
+            (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+             !string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)) ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment) ||
+            !string.Equals(uri.AbsolutePath, "/", StringComparison.Ordinal) ||
+            uri.Port <= 0 ||
+            uri.Port > 65535 ||
+            (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) && uri.Port == 80))
+        {
+            throw Fail.Validation($"{field} must be an exact http(s) origin without path, query, or fragment (e.g. http://192.168.1.10:8080).", field);
+        }
+
+        var scheme = uri.Scheme.ToLowerInvariant();
+        var rawHost = uri.DnsSafeHost;
+        var siteDomain = NormalizeWebsiteHost(rawHost, field);
+        var isIpv6 = IPAddress.TryParse(siteDomain, out var parsed) &&
+            parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+        var formattedDomain = isIpv6 ? $"[{siteDomain}]" : siteDomain;
+        var defaultPort = scheme == Uri.UriSchemeHttps ? 443 : 80;
+        var siteOrigin = uri.Port == defaultPort ? $"{scheme}://{formattedDomain}" : $"{scheme}://{formattedDomain}:{uri.Port}";
+        if (siteOrigin.Length > KeyVaultContract.MaxSiteOriginChars || ContainsSecretPattern(siteOrigin))
+            throw Fail.Validation($"{field} exceeds allowed length or contains invalid content.", field);
+
+        return (siteDomain, siteOrigin);
+    }
+
+    /// <summary>Host key for saved website accounts: intranet names and IP literals are allowed.</summary>
+    public static string NormalizeWebsiteHost(string? rawHost, string field = "site_domain")
+    {
+        if (string.IsNullOrWhiteSpace(rawHost))
+            throw Fail.Validation($"{field} is required.", field);
+
+        var trimmed = rawHost.Trim().Trim('[', ']');
+        if (trimmed.Length == 0 ||
+            trimmed.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) ||
+            trimmed.Contains('*', StringComparison.Ordinal) ||
+            trimmed.Contains('/', StringComparison.Ordinal) ||
+            trimmed.Contains('\\', StringComparison.Ordinal) ||
+            trimmed.Contains('@', StringComparison.Ordinal) ||
+            trimmed.Contains(':', StringComparison.Ordinal) && !IPAddress.TryParse(trimmed, out _) ||
+            trimmed.Contains('?', StringComparison.Ordinal) ||
+            trimmed.Contains('#', StringComparison.Ordinal) ||
+            trimmed.EndsWith('.'))
+        {
+            throw Fail.Validation($"{field} must be a valid website host without scheme, port, path, or wildcards.", field);
+        }
+
+        if (IPAddress.TryParse(trimmed, out var address))
+        {
+            var canonical = address.ToString();
+            return address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+                ? canonical.ToLowerInvariant()
+                : canonical;
+        }
+
+        string ascii;
+        try
+        {
+            ascii = AsciiIdn.GetAscii(trimmed).ToLowerInvariant();
+        }
+        catch (ArgumentException)
+        {
+            throw Fail.Validation($"{field} is not a valid website host.", field);
+        }
+
+        if (ascii.Length == 0 ||
+            ascii.Length > KeyVaultContract.MaxSiteDomainChars ||
+            ascii.EndsWith('.') ||
+            ContainsSecretPattern(ascii) ||
+            !WebsiteHostRegex().IsMatch(ascii) ||
+            ascii == "invalid" ||
+            ascii.EndsWith(".invalid", StringComparison.Ordinal) ||
+            ascii == "localhost.localdomain")
+        {
+            throw Fail.Validation($"{field} is not a valid website host.", field);
+        }
+
+        return ascii;
+    }
+
     public static (string? SiteDomain, string? SiteOrigin) ValidateAndNormalizeWebsiteBinding(
         string category,
         string kind,
@@ -165,10 +277,10 @@ internal static partial class KeyVaultSanitizer
         if (kind != KeyVaultCredentialKinds.UsernamePassword)
             throw Fail.Validation("website_account entries must use credential kind username_password.", "kind");
 
-        var (siteDomain, siteOrigin) = NormalizeHttpsSiteOrigin(rawOrigin, "site_origin");
+        var (siteDomain, siteOrigin) = NormalizeWebsiteSiteOrigin(rawOrigin, "site_origin");
         if (!string.IsNullOrWhiteSpace(rawDomain))
         {
-            var explicitDomain = NormalizeSiteDomain(rawDomain, "site_domain");
+            var explicitDomain = NormalizeWebsiteHost(rawDomain, "site_domain");
             if (!string.Equals(explicitDomain, siteDomain, StringComparison.Ordinal))
                 throw Fail.Validation("site_domain must match the domain host of site_origin.", "site_domain");
         }

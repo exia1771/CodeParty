@@ -100,14 +100,16 @@ internal static class BrowserSitePolicies
             if (!seenSites.Add(normalizedOrigin))
                 throw Fail.Validation($"Duplicate browser site origin '{normalizedOrigin}'.", "sites");
 
-            if (site.ResourceOrigins is null)
-                throw Fail.Validation("resource_origins must be an array.", "sites");
-            if (site.ResourceOrigins.Count > BrowserSiteLimits.MaxResourceOriginsPerSite)
+            // Resource origins are optional: an approved site may load its own public CDN/font/API
+            // traffic without the user enumerating hosts. Older desktops still send explicit lists;
+            // keep accepting and storing them for compatibility, but never require one.
+            var requestedResources = site.ResourceOrigins;
+            if (requestedResources is { Count: > BrowserSiteLimits.MaxResourceOriginsPerSite })
                 throw Fail.Validation($"At most {BrowserSiteLimits.MaxResourceOriginsPerSite} resource origins are allowed per site.", "sites");
 
-            var resources = new List<string>(site.ResourceOrigins.Count);
+            var resources = new List<string>(requestedResources?.Count ?? 0);
             var seenResources = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var resource in site.ResourceOrigins)
+            foreach (var resource in requestedResources ?? [])
             {
                 if (!TryNormalizeSiteOrigin(resource, allowLoopback, out var normalizedResource) || normalizedResource is null)
                     throw Fail.Validation("Browser resource origin must be a valid normalized HTTPS origin.", "sites");
