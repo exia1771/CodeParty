@@ -32,6 +32,8 @@
 
                     <TextBlock Text="{loc:T KeyVault.Website.Editor.Origin}" Style="{StaticResource Text.Caption}" Margin="0,12,0,4" />
                     <TextBox x:Name="SiteOriginBox"
+                             Style="{StaticResource FormTextBox}"
+                             FontFamily="{DynamicResource Font.Code}" FontSize="12.5" Padding="10,6" MinHeight="34"
                              Text="{Binding SiteOrigin, UpdateSourceTrigger=PropertyChanged}" MaxLength="270"
                              IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}"
                              AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Origin}" />
@@ -44,6 +46,8 @@
 
                     <TextBlock Text="{loc:T KeyVault.Website.Editor.DisplayName}" Style="{StaticResource Text.Caption}" Margin="0,12,0,4" />
                     <TextBox x:Name="DisplayNameBox"
+                             Style="{StaticResource FormTextBox}"
+                             FontSize="12.5" Padding="10,6" MinHeight="34"
                              Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100"
                              IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}"
                              AutomationProperties.Name="{loc:T KeyVault.Website.Editor.DisplayName}" />
@@ -93,12 +97,16 @@
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0" Margin="0,0,6,0">
                                                 <TextBlock Text="{loc:T KeyVault.Website.Editor.Username}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                                                <TextBox Text="{Binding Username, UpdateSourceTrigger=PropertyChanged}" MaxLength="320"
+                                                <TextBox Style="{StaticResource FormTextBox}"
+                                                         FontSize="12.5" Padding="10,5" MinHeight="32"
+                                                         Text="{Binding Username, UpdateSourceTrigger=PropertyChanged}" MaxLength="320"
                                                          AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Username}" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Margin="6,0,0,0">
                                                 <TextBlock Text="{loc:T KeyVault.Website.Editor.Password}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                                                <PasswordBox PasswordChanged="OnSecretChanged" Unloaded="OnPasswordBoxUnloaded"
+                                                <PasswordBox Style="{StaticResource FormPasswordBox}"
+                                                             FontSize="12.5" Padding="10,5" MinHeight="32"
+                                                             PasswordChanged="OnSecretChanged" Unloaded="OnPasswordBoxUnloaded"
                                                              AutomationProperties.Name="{loc:T KeyVault.Website.Editor.Password}" />
                                             </StackPanel>
                                         </Grid>

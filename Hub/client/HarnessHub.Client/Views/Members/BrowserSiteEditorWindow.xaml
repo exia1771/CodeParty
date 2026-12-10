@@ -47,6 +47,7 @@
                     <TextBox x:Name="OriginBox"
                              Text="{Binding Origin, UpdateSourceTrigger=PropertyChanged}"
                              Style="{StaticResource Secondary.CodeEditorBox}"
+                             AcceptsReturn="False"
                              MaxLength="255"
                              ToolTip="{loc:T Preview.0273}"
                              IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}"

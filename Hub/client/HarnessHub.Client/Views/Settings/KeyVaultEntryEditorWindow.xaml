@@ -35,7 +35,8 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,0,6,0">
                             <TextBlock Text="{loc:T KeyVault.Editor.Name}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                            <TextBox x:Name="DisplayNameBox" Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100" />
+                            <TextBox x:Name="DisplayNameBox" Style="{StaticResource FormTextBox}" FontSize="12.5" Padding="10,6" MinHeight="34"
+                                     Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Margin="6,0,0,0">
                             <TextBlock Text="{loc:T KeyVault.Editor.Kind}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
@@ -48,26 +49,33 @@
                         </StackPanel>
                     </Grid>
                     <TextBlock Text="{loc:T KeyVault.Editor.Account}" Style="{StaticResource Text.Caption}" Margin="0,10,0,4" />
-                    <TextBox Text="{Binding AccountLabel, UpdateSourceTrigger=PropertyChanged}" MaxLength="120" />
+                    <TextBox Style="{StaticResource FormTextBox}" FontSize="12.5" Padding="10,6" MinHeight="34"
+                             Text="{Binding AccountLabel, UpdateSourceTrigger=PropertyChanged}" MaxLength="120" />
                     <TextBlock Text="{loc:T KeyVault.Editor.Purposes}" Style="{StaticResource Text.Caption}" Margin="0,10,0,4" />
-                    <TextBox Text="{Binding PurposesText, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBox Style="{StaticResource FormTextBox}" FontSize="12.5" Padding="10,6" MinHeight="34"
+                             Text="{Binding PurposesText, UpdateSourceTrigger=PropertyChanged}" />
                     <TextBlock Text="{loc:T KeyVault.Editor.Description}" Style="{StaticResource Text.Caption}" Margin="0,10,0,4" />
-                    <TextBox Text="{Binding Description, UpdateSourceTrigger=PropertyChanged}" MaxLength="1000" AcceptsReturn="True"
+                    <TextBox Style="{StaticResource FormTextBox}" FontSize="12.5" Padding="10,6"
+                             Text="{Binding Description, UpdateSourceTrigger=PropertyChanged}" MaxLength="1000" AcceptsReturn="True"
                              MinHeight="52" TextWrapping="Wrap" />
 
                     <StackPanel Visibility="{Binding IsToken, Converter={StaticResource VisibleWhen}}">
                         <TextBlock Text="{loc:T KeyVault.Editor.Token}" Style="{StaticResource Text.Caption}" Margin="0,10,0,4" />
-                        <PasswordBox x:Name="TokenBox" PasswordChanged="OnSecretChanged" Tag="token" />
+                        <PasswordBox x:Name="TokenBox" Style="{StaticResource FormPasswordBox}" FontSize="12.5" Padding="10,6" MinHeight="34"
+                                     PasswordChanged="OnSecretChanged" Tag="token" />
                     </StackPanel>
                     <StackPanel Visibility="{Binding IsApiKey, Converter={StaticResource VisibleWhen}}">
                         <TextBlock Text="{loc:T KeyVault.Editor.ApiKey}" Style="{StaticResource Text.Caption}" Margin="0,10,0,4" />
-                        <PasswordBox x:Name="ApiKeyBox" PasswordChanged="OnSecretChanged" Tag="api_key" />
+                        <PasswordBox x:Name="ApiKeyBox" Style="{StaticResource FormPasswordBox}" FontSize="12.5" Padding="10,6" MinHeight="34"
+                                     PasswordChanged="OnSecretChanged" Tag="api_key" />
                     </StackPanel>
                     <StackPanel Visibility="{Binding IsUsernamePassword, Converter={StaticResource VisibleWhen}}">
                         <TextBlock Text="{loc:T KeyVault.Editor.Username}" Style="{StaticResource Text.Caption}" Margin="0,10,0,4" />
-                        <PasswordBox x:Name="UsernameBox" PasswordChanged="OnSecretChanged" Tag="username" />
+                        <PasswordBox x:Name="UsernameBox" Style="{StaticResource FormPasswordBox}" FontSize="12.5" Padding="10,6" MinHeight="34"
+                                     PasswordChanged="OnSecretChanged" Tag="username" />
                         <TextBlock Text="{loc:T KeyVault.Editor.Password}" Style="{StaticResource Text.Caption}" Margin="0,10,0,4" />
-                        <PasswordBox x:Name="PasswordBox" PasswordChanged="OnSecretChanged" Tag="password" />
+                        <PasswordBox x:Name="PasswordBox" Style="{StaticResource FormPasswordBox}" FontSize="12.5" Padding="10,6" MinHeight="34"
+                                     PasswordChanged="OnSecretChanged" Tag="password" />
                     </StackPanel>
                 </StackPanel>
             </ScrollViewer>

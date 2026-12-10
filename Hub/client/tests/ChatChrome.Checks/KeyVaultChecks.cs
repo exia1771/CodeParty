@@ -1398,6 +1398,13 @@ internal static class KeyVaultChecks
             WithPalette("Dark", () =>
             {
                 WaitStable(websiteDialog);
+                Assert(siteOriginBox.Template?.FindName("Frame", siteOriginBox) is Border siteFrame
+                    && siteFrame.Background is SolidColorBrush siteBrush
+                    && Luminance(siteBrush) < 0.25
+                    && passwordBoxes[0].Template?.FindName("Frame", passwordBoxes[0]) is Border pwdFrame
+                    && pwdFrame.Background is SolidColorBrush pwdBrush
+                    && Luminance(pwdBrush) < 0.25,
+                    "WebsiteAccountEditorWindow inputs did not adapt to Dark theme surface");
                 Save(websiteDialog, screenshots, "key-vault-website-editor-multi-dark.png");
             });
 

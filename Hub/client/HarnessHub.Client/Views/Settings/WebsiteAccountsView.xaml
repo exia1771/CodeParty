@@ -322,16 +322,20 @@
                 </ComboBox>
                 <StackPanel Visibility="{Binding IsProjectScope, Converter={StaticResource VisibleWhen}}">
                     <TextBlock Text="{loc:T KeyVault.GrantEditor.ProjectId}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                    <TextBox Text="{Binding ProjectIdText, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBox Style="{StaticResource FormTextBox}" FontSize="12.5" Padding="10,5" MinHeight="32"
+                             Text="{Binding ProjectIdText, UpdateSourceTrigger=PropertyChanged}" />
                 </StackPanel>
                 <StackPanel Visibility="{Binding IsBranchScope, Converter={StaticResource VisibleWhen}}">
                     <TextBlock Text="{loc:T KeyVault.GrantEditor.ProjectId}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                    <TextBox Text="{Binding ProjectIdText, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBox Style="{StaticResource FormTextBox}" FontSize="12.5" Padding="10,5" MinHeight="32"
+                             Text="{Binding ProjectIdText, UpdateSourceTrigger=PropertyChanged}" />
                     <TextBlock Text="{loc:T KeyVault.GrantEditor.BranchId}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                    <TextBox Text="{Binding BranchIdText, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBox Style="{StaticResource FormTextBox}" FontSize="12.5" Padding="10,5" MinHeight="32"
+                             Text="{Binding BranchIdText, UpdateSourceTrigger=PropertyChanged}" />
                 </StackPanel>
                 <TextBlock Text="{loc:T KeyVault.GrantEditor.Purposes}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                <TextBox Text="{Binding PurposesText, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBox Style="{StaticResource FormTextBox}" FontSize="12.5" Padding="10,5" MinHeight="32"
+                         Text="{Binding PurposesText, UpdateSourceTrigger=PropertyChanged}" />
                 <Grid Margin="0,8,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -339,7 +343,8 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Margin="0,0,6,0">
                         <TextBlock Text="{loc:T KeyVault.GrantEditor.Consumer}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                        <TextBox Text="{Binding ConsumerKey, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBox Style="{StaticResource FormTextBox}" FontSize="12.5" Padding="10,5" MinHeight="32"
+                                 Text="{Binding ConsumerKey, UpdateSourceTrigger=PropertyChanged}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Margin="6,0,0,0">
                         <TextBlock Text="{loc:T KeyVault.GrantEditor.Expires}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
@@ -347,7 +352,8 @@
                     </StackPanel>
                 </Grid>
                 <TextBlock Text="{loc:T KeyVault.GrantEditor.NoteLabel}" Style="{StaticResource Text.Caption}" Margin="0,8,0,4" />
-                <TextBox Text="{Binding Note, UpdateSourceTrigger=PropertyChanged}" MaxLength="240" />
+                <TextBox Style="{StaticResource FormTextBox}" FontSize="12.5" Padding="10,5" MinHeight="32"
+                         Text="{Binding Note, UpdateSourceTrigger=PropertyChanged}" MaxLength="240" />
                 <TextBlock Text="{Binding Error}" Foreground="{DynamicResource Brush.Warning}" FontSize="11.5"
                            Margin="0,8,0,0" TextWrapping="Wrap" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
