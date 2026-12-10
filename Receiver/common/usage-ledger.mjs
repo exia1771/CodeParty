@@ -278,9 +278,14 @@ export class UsageLedger {
     return { entry, duplicate: false };
   }
 
-  /** Pending entries for one authenticated (Hub, Connector) ownership, oldest first. */
-  async pending({ hubInstanceId, connectorId } = {}) {
+  /** True once the Hub acknowledged this turn; request rows wait for it before sending. */
+  async isAcknowledged(entryId) {
     await this.load();
+    return Object.hasOwn(this.#state.acknowledged, entryId);
+  }
+
+  /** Pending entries for one authenticated (Hub, Connector) ownership, oldest first. */
+  async pending({ hubInstanceId, connectorId } = {}) {    await this.load();
     if (typeof connectorId !== 'string' || connectorId.length === 0) return [];
     return this.#state.entries
       .filter(entry => entry.hub_instance_id === hubInstanceId && entry.connector_id === connectorId)

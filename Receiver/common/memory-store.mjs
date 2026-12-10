@@ -604,6 +604,40 @@ export function createMemoryStore(binding, { now = () => Date.now(), secretValue
         return { deleted: true, revision };
       });
     }),
+    /** Opaque local root identity; the physical path never leaves the Receiver. */
+    managementRootId(scope) {
+      const value = scopeOf(scope, false, scopes);
+      return createHash('sha256').update(JSON.stringify(['memory-root/v1', modern ? sharedRoot : root,
+        value, scopedOwner(value)])).digest('hex');
+    },
+    /** Directory-only read: canonical files, no migration, no directory creation, no body. */
+    managementList: wrap(async args => {
+      onlyFields(args, ['scope']);
+      const scope = scopeOf(args.scope, false, scopes);
+      const location = await locate(scope, false);
+      const rootId = createHash('sha256').update(JSON.stringify(['memory-root/v1', modern ? sharedRoot : root,
+        scope, scopedOwner(scope)])).digest('hex');
+      // A legacy source that is not safe to inspect must not hide readable canonical notes;
+      // it is simply omitted and reported as partial. Never read or migrate it here.
+      let legacy = null, legacyUnsafe = false;
+      if (modern && scope === 'conversation') {
+        try { legacy = await locateLegacyConversation(root, ownerParts, false); }
+        catch { legacyUnsafe = true; }
+      }
+      if (!location) return { scope, root_id: rootId, entries: [], partial: legacyUnsafe || Boolean(legacy) };
+      const current = await currentState(scope, location);
+      const at = now();
+      const entries = current.entries.filter(item => alive(item, at)).sort(rank).map(entry => ({
+        key: entry.key, revision: entry.revision, updated_at: entry.updated_at, can_view: false }));
+      // A legacy source that exists is never proven fully imported: a sealed marker can
+      // also come from a capacity/history limit. Keep canonical rows and flag the gap.
+      const partial = entries.length > MEMORY_MAX_ENTRIES || legacyUnsafe || Boolean(legacy);
+      return { scope, root_id: rootId, entries: entries.slice(0, MEMORY_MAX_ENTRIES), partial };
+    }),
+    /** No local authorization entry is shipped, so bodies stay unavailable. */
+    managementRead: wrap(async () => {
+      throw Object.assign(new Error('MEMORY_FORBIDDEN'), { code: 'MEMORY_FORBIDDEN' });
+    }),
     buildMemoryContext: wrap(async (args = {}) => {
       onlyFields(args, ['maxChars', 'maxPinnedChars']);
       const maxChars = args.maxChars ?? 2200, maxPinnedChars = args.maxPinnedChars ?? 800;

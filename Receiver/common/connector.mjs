@@ -25,6 +25,8 @@ import { LivePermissionControl } from './live-permissions.mjs';
 import { CostLedger, costSessionKey } from './cost-estimates.mjs';
 import { CostSync } from './cost-sync.mjs';
 import { UsageLedger, UsageSync, costFor, usageCounters } from './usage-ledger.mjs';
+import { RequestUsageLedger, RequestUsageSync } from './request-usage.mjs';
+import { MemoryManagement } from './memory-management.mjs';
 import { QuotaSync } from './quota-sync.mjs';
 import { TurnControls } from './turn-controls.mjs';
 import { WorkLog, WorkStore, WorkSync, workSessionKey } from './work-log.mjs';
@@ -270,6 +272,10 @@ export class Connector {
     this.costSync = new CostSync(this.costLedger);
     this.usageLedger = new UsageLedger(store.dir);
     this.usageSync = new UsageSync(this.usageLedger);
+    this.requestUsageLedger = new RequestUsageLedger(store.dir);
+    this.requestUsageSync = new RequestUsageSync(this.requestUsageLedger);
+    this.memoryManagementEnabled = false;
+    this.memoryManagement = new MemoryManagement({ storeFor: route => this.memoryStoreFor(route) });
     this.quotaSync = new QuotaSync();
     this.runtime.on('quota-changed', () => {
       this.quotaSync.changed();
@@ -348,6 +354,20 @@ export class Connector {
           if (this.current(route)) await this.report(route).catch(error => this.handleFailure(error));
         }, 250);
       }
+    });
+    this.runtime.on('request-usage', data => {
+      const route = [...this.routes.values()].find(item => item.threadId === data.threadId);
+      if (!route || !this.current(route) || typeof data.turnId !== 'string' || !data.turnId
+        || typeof data.nativeRequestId !== 'string' || !data.nativeRequestId) return;
+      route.requestUsage ??= new Map();
+      const list = route.requestUsage.get(data.turnId) ?? [];
+      // One row per native response id; a later copy carries the newer usage snapshot.
+      const next = list.filter(item => item.nativeRequestId !== data.nativeRequestId);
+      next.push({ nativeRequestId: data.nativeRequestId, source: data.source, model: data.model,
+        status: data.status, counters: data.counters, occurredAt: data.occurredAt });
+      if (!route.requestUsage.has(data.turnId) && route.requestUsage.size >= 64)
+        route.requestUsage.delete(route.requestUsage.keys().next().value);
+      route.requestUsage.set(data.turnId, next);
     });
     for (const [event, method] of [['native-turn-started', 'beginNativeTurn'], ['native-turn-completed', 'finishNativeTurn'], ['metric-item', 'setItem'], ['metric-gap', 'invalidateMetrics'], ['model-rerouted', 'setRoutedModel']]) {
       this.runtime.on(event, data => {
@@ -452,6 +472,10 @@ export class Connector {
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
+    this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
+    this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
+    this.memoryManagementEnabled = meta.entries?.receiver_memory_management === true;
+    this.memoryManagement.configure(this.memoryManagementEnabled, this.instanceId);
     this.runtimeV2Reports = meta.entries?.receiver_runtime_v2 === true;
     this.outputThroughputReports = meta.entries?.receiver_output_throughput === true;
     this.outputThroughputCheckpoints = this.outputThroughputReports && meta.entries?.receiver_output_throughput_checkpoints === true;
@@ -523,6 +547,7 @@ export class Connector {
     this.repeat(() => this.syncTurnControls(), 2000);
     this.repeat(() => this.syncQuotas(), 30000);
     this.repeat(() => this.syncUsage(), 1000);
+    this.repeat(() => this.syncMemoryManagement(), 1500);
     this.repeat(async () => this.syncWork(), 1000);
     this.repeat(() => this.syncWorkspaceResources(), 1000);
     this.configureWorkspaceSubscription();
@@ -611,6 +636,10 @@ export class Connector {
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
+    this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
+    this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
+    this.memoryManagementEnabled = meta.entries?.receiver_memory_management === true;
+    this.memoryManagement.configure(this.memoryManagementEnabled, this.instanceId);
     this.runtimeV2Reports = meta.entries?.receiver_runtime_v2 === true;
     this.outputThroughputReports = meta.entries?.receiver_output_throughput === true;
     this.outputThroughputCheckpoints = this.outputThroughputReports && meta.entries?.receiver_output_throughput_checkpoints === true;
@@ -1935,6 +1964,8 @@ export class Connector {
         payload.capabilities.branch_sessions = { state: 'supported' };
         payload.branch_sessions = branchRoutes.map(item => this.branchReport(item, branchQueues?.get(item)));
       }
+      if (this.memoryManagementEnabled && this.nativeRoute(route)?.localContext?.memoryRoot)
+        payload.capabilities.memory_management = { state: 'supported' };
       this.harness.reportPayload?.(payload, { connector: this, route });
       const signature = JSON.stringify(payload);
       if (!force && route.signature === signature && this.leaseValid()) return true;
@@ -2847,6 +2878,38 @@ export class Connector {
       extensions: route.binding.workspace?.extensions ?? route.workspace?.receipt?.extensions ?? null };
   }
 
+  memoryStoreFor(route) {
+    // Only the live route object carries binding/workspaceResolved. A request projection
+    // must never be passed here, and a route that changed since polling is refused.
+    if (!route || typeof route !== 'object' || !this.current(route) || !route.threadId
+      || route.workspace?.receipt?.state !== 'ready') return null;
+    const generation = route.binding?.workspace?.generation;
+    if (!Number.isSafeInteger(generation) || generation < 0) return null;
+    let local, workspace;
+    try {
+      local = this.nativeRoute(route).localContext;
+      workspace = route.workspaceResolved?.directory;
+    } catch { return null; }
+    if (!local || !workspace) return null;
+    const store = createMemoryStore({ ...local, workspace },
+      { secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] });
+    return { list: scope => store.managementList({ scope }), read: args => store.managementRead(args) };
+  }
+
+  async syncMemoryManagement() {
+    if (this.stopped || !this.memoryManagementEnabled) return;
+    const routes = [...this.routes.values()]
+      .filter(route => this.current(route) && route.threadId && route.workspace?.receipt?.state === 'ready'
+        && route.binding.workspace?.generation != null && this.nativeRoute(route)?.localContext?.memoryRoot)
+      .map(route => ({ key: this.routeKey(route), actual: route,
+        projectId: route.binding.project.project_id, membershipId: route.binding.membershipId,
+        generation: route.binding.workspace.generation,
+        workspaceRequestId: route.binding.workspace.request_id ?? null }));
+    await this.memoryManagement.sync({ hub: this.hub, routes,
+      onError: (route, error) => this.log.warn('memory-management-sync-failed', { code: safeCode(error),
+        ...(Number.isInteger(error?.status) ? { status: error.status } : {}) }) });
+  }
+
   /** The local index is evidence, not an instruction or a new grant. Read only
    * this route's verified binding; a missing/unavailable store never blocks a turn. */
   async withLocalMemory(route, input) {
@@ -3134,7 +3197,7 @@ export class Connector {
     const cost = model && sample.costCounters && !sample.costModelChanged
       ? costFor(this.costLedger.prices, model.model_id, sample.costCounters, sample.costModelId)
       : null;
-    await this.usageLedger.recordTurn({
+    const recorded = await this.usageLedger.recordTurn({
       hubInstanceId: this.usageSync.hubInstanceId,
       connectorId: this.usageSync.connectorId ?? route.binding.connectorId,
       projectId: route.binding.project.project_id,
@@ -3154,6 +3217,21 @@ export class Connector {
       outputThroughput: data.outputThroughput ?? sample.outputThroughput ?? null,
       observedAt: new Date(),
     });
+    // Request rows only reference a stored completed turn. They wait for its ACK in
+    // RequestUsageSync; a failed/interrupted turn never records one and its buffer is dropped.
+    const observations = route.requestUsage?.get(data.turnId) ?? [];
+    route.requestUsage?.delete(data.turnId);
+    if (recorded?.entry && observations.length) {
+      await this.requestUsageLedger.recordTurnRequests({
+        hubInstanceId: this.usageSync.hubInstanceId,
+        connectorId: this.usageSync.connectorId ?? route.binding.connectorId,
+        entryId: recorded.entry.entry_id,
+        sessionKey: recorded.entry.session_key,
+        requests: observations,
+      }).catch(error => {
+        this.log.warn('request-usage-record-failed', { code: safeCode(error) });
+      });
+    }
   }
 
   async syncUsage() {
@@ -3166,6 +3244,15 @@ export class Connector {
       this.log.warn('usage-sync-failed', { code: safeCode(error),
         ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
         ...(field && USAGE_VALIDATION_FIELD.test(field) ? { field } : {}) });
+    }
+    if (!this.requestUsageEnabled) return;
+    try {
+      await this.requestUsageSync.sync({ hub: this.hub, connectorId: this.usageSync.connectorId,
+        parentAcknowledged: entryId => this.usageLedger.isAcknowledged(entryId) });
+    } catch (error) {
+      if (error?.status === 401) throw error;
+      this.log.warn('request-usage-sync-failed', { code: safeCode(error),
+        ...(Number.isInteger(error?.status) ? { status: error.status } : {}) });
     }
   }
 

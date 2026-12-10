@@ -165,6 +165,26 @@ export function usageCounters(usage) {
     reasoningOutputTokens: null, totalTokens: input + output };
 }
 
+/**
+ * Per-response counters for the request ledger. Unlike the turn total helper this never
+ * turns a missing field into 0: a real 0 is reported, absence/invalid stays unknown, and
+ * the inclusive input total exists only when all three components are evidenced.
+ */
+export function requestUsageCounters(usage) {
+  const n = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const uncached = n(usage?.input_tokens);
+  const cached = n(usage?.cache_read_input_tokens);
+  const written = n(usage?.cache_creation_input_tokens);
+  const output = n(usage?.output_tokens);
+  return {
+    input: uncached !== null && cached !== null && written !== null ? uncached + cached + written : null,
+    output,
+    cached,
+    written,
+    reasoning: null,
+  };
+}
+
 function addCounters(left, right) {
   if (!left || !right) return left ?? null;
   const sum = {};
@@ -497,7 +517,7 @@ export class NativeRuntime extends EventEmitter {
       adaptiveThinking: entry?.supportsAdaptiveThinking === true,
       extensionManager, extensionState, extensionReceipt: null, init: null,
       hasHistory: Boolean(source), active: null, closing: null, query: null, input: null, pump: null, dead: false,
-      totals: baseline, last: null, window: null, seenMessages: new Map(), tasks: new Map(), taskTools: new Map(), foreground: new Map(),
+      totals: baseline, last: null, window: null, seenMessages: new Map(), requestStops: new Map(), requestStopEmitted: new Set(), requestLatest: new Map(), streamResponseId: null, tasks: new Map(), taskTools: new Map(), foreground: new Map(),
       helperApprovalReasons: new Map(),
       plan: new ClaudePlan(),
       lifecycle: false, acks: new Map(),
@@ -1165,6 +1185,7 @@ export class NativeRuntime extends EventEmitter {
         if (!message.parent_tool_use_id) {
           native?.timing?.progress(streamProgressKind(message.event));
           this._live(thread, native)?.stream(message.event);
+          this._streamRequestBoundary(thread, message.event);
         }
         return undefined;
       case 'command_lifecycle': return this._lifecycle(thread, turn, message);
@@ -1210,6 +1231,34 @@ export class NativeRuntime extends EventEmitter {
     }
   }
 
+  /** Pair a streamed response id with its message_stop observation, for request timing. */
+  _streamRequestBoundary(thread, event) {
+    if (!event || typeof event !== 'object') return;
+    if (event.type === 'message_start' && text(event.message?.id)) {
+      thread.streamResponseId = event.message.id;
+      return;
+    }
+    if (event.type !== 'message_stop' || !text(thread.streamResponseId)) return;
+    const id = thread.streamResponseId;
+    thread.streamResponseId = null;
+    // The first observed stop wins. A repeated stop (same active turn or a replayed
+    // frame) must not move the request date or publish another snapshot.
+    if (!thread.requestStops.has(id)) {
+      thread.requestStops.set(id, new Date().toISOString());
+      if (thread.requestStops.size > 2000) thread.requestStops.delete(thread.requestStops.keys().next().value);
+    }
+    if (thread.requestStopEmitted.has(id)) return;
+    const at = thread.requestStops.get(id);
+    const latest = thread.requestLatest.get(id);
+    if (!latest?.turnId) return;
+    thread.requestStopEmitted.add(id);
+    if (thread.requestStopEmitted.size > 2000) thread.requestStopEmitted.delete(thread.requestStopEmitted.keys().next().value);
+    // Rewrite the same request id with the observed stop; the connector keeps one snapshot.
+    this.emit('request-usage', { threadId: thread.id, turnId: latest.turnId,
+      nativeRequestId: id, source: 'claude.sdk.assistant_message', model: latest.model,
+      status: 'succeeded', counters: latest.counters, occurredAt: at });
+  }
+
   _assistant(thread, turn, message) {
     const body = message.message;
     if (!body || typeof body !== 'object') return;
@@ -1229,6 +1278,22 @@ export class NativeRuntime extends EventEmitter {
       thread.seenMessages.set(key, counters);
       if (thread.seenMessages.size > 2000) thread.seenMessages.delete(thread.seenMessages.keys().next().value);
       thread.last = counters;
+      // One main-thread API response, keyed by its native message id. Several streamed
+      // frames share that id; the connector keeps the latest usage snapshot and only
+      // links it to the turn once the turn ledger stores an entry.
+      // SDK error frames can carry a synthetic body.id/usage; they are not a verified
+      // provider response, so they never become a request row. Same for aborted streams.
+      if (turn?.id && text(body.id) && !message.error && message.aborted !== true) {
+        const model = text(body.model) ? { model_id: body.model } : null;
+        const counters = requestUsageCounters(body.usage);
+        thread.requestLatest.set(body.id, { turnId: turn.id, model, counters });
+        if (thread.requestLatest.size > 2000) thread.requestLatest.delete(thread.requestLatest.keys().next().value);
+        this.emit('request-usage', { threadId: thread.id, turnId: turn.id, nativeRequestId: body.id,
+          source: 'claude.sdk.assistant_message', model, status: 'succeeded', counters,
+          // Only a paired message_stop is a native termination observation; the assistant
+          // frame timestamp is a display stamp and is never used as the request clock.
+          occurredAt: thread.requestStops.get(body.id) ?? null });
+      }
     }
     if (!turn) return;
     if (typeof message.error === 'string') turn.assistantError = message.error;

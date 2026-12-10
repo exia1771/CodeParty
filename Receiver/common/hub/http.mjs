@@ -198,6 +198,8 @@ export class HubClient {
         'X-HarnessHub-Model-Mcp': '1',
         'X-HarnessHub-Builtin-Extensions': '1',
         'X-HarnessHub-Receiver-Turn-Progress': '1',
+        'X-HarnessHub-Request-Usage': '1',
+        'X-HarnessHub-Memory-Management': '1',
       },
     }, { signal });
     const body = await response.json();

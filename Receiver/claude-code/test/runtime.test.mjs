@@ -4,7 +4,7 @@ import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NativeRuntime, sessionTotals, usageCounters, workItem, planOf } from '../src/native/runtime.mjs';
-import { assistant, fakeSdk, result, toolResult, DEFAULT_INIT } from './fake-sdk.mjs';
+import { assistant, fakeSdk, result, streamEvent, toolResult, DEFAULT_INIT } from './fake-sdk.mjs';
 import { CLAUDE_HARNESS } from '../src/harness.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -489,6 +489,94 @@ test('the result carries the SDK API duration and main-loop output count for thr
   assert.equal(usage.at(-1).durationApiMs, 4000);
   assert.equal(usage.at(-1).resultOutputTokens, 7);
   assert.equal(usage.at(-1).tokenUsage.total.outputTokens, 7, 'the existing cumulative delta is unchanged');
+});
+
+test('main-thread assistant responses expose a namespaced request row; subagents do not', async () => {
+  const { runtime } = await runtimeWith({ onInput: async q => {
+    q.emit(assistant([{ type: 'text', text: 'done' }], { id: 'msg_api_1', model: 'claude-synthetic',
+      timestamp: '2026-12-10T11:00:00.000Z',
+      usage: { input_tokens: 10, cache_read_input_tokens: 2, cache_creation_input_tokens: 1, output_tokens: 7 } }));
+    q.emit(assistant([{ type: 'text', text: 'subagent answer' }], { id: 'msg_subagent', parent: 'helper',
+      usage: { input_tokens: 50, output_tokens: 50 } }));
+    q.emit(result({ usage: { input_tokens: 10, output_tokens: 7 }, result: 'done' }));
+  } });
+  await runtime.start();
+  const id = await runtime.open();
+  const requests = collect(runtime, 'request-usage');
+  await runtime.prompt(id, 'hi');
+  assert.equal(requests.length, 1, 'one main-thread response, no subagent row');
+  assert.equal(requests[0].nativeRequestId, 'msg_api_1');
+  assert.equal(requests[0].source, 'claude.sdk.assistant_message');
+  assert.equal(requests[0].status, 'succeeded');
+  assert.equal(requests[0].model.model_id, 'claude-synthetic');
+  assert.equal(requests[0].counters.input, 13);
+  assert.equal(requests[0].counters.cached, 2);
+  assert.equal(requests[0].counters.written, 1);
+  assert.equal(requests[0].occurredAt, null, 'no request clock is invented from a display timestamp');
+  assert.equal(JSON.stringify(requests[0]).includes('subagent answer'), false);
+  await runtime.stop();
+});
+
+test('request counters keep missing fields unknown, real zeros real, and only a stop pairs the time', async () => {
+  const { runtime } = await runtimeWith({ onInput: async q => {
+    q.emit(streamEvent({ type: 'message_start', message: { id: 'msg_missing', model: 'claude-synthetic' } }));
+    q.emit(assistant([{ type: 'text', text: 'missing cache' }], { id: 'msg_missing',
+      usage: { input_tokens: 10, output_tokens: 7 } }));
+    q.emit(streamEvent({ type: 'message_stop' }));
+    q.emit(assistant([{ type: 'text', text: 'explicit zero' }], { id: 'msg_zero',
+      usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 } }));
+    q.emit(assistant([{ type: 'text', text: 'synthetic error' }], { id: 'msg_error', error: 'overloaded',
+      usage: { input_tokens: 99, output_tokens: 99 } }));
+    q.emit(result({ usage: { input_tokens: 10, output_tokens: 7 }, result: 'done' }));
+  } });
+  await runtime.start();
+  const id = await runtime.open();
+  const requests = collect(runtime, 'request-usage');
+  await runtime.prompt(id, 'hi');
+
+  const missing = requests.filter(item => item.nativeRequestId === 'msg_missing');
+  assert.equal(missing.length, 2, 'the assistant frame and its stop update the same request');
+  assert.equal(missing[0].occurredAt, null);
+  assert.ok(missing[1].occurredAt, 'message_stop is the observed native termination');
+  assert.equal(missing[1].counters.input, null, 'cache fields are unknown, not zero');
+  assert.equal(missing[1].counters.cached, null);
+  assert.equal(missing[1].counters.written, null);
+  assert.equal(missing[1].counters.output, 7);
+
+  const zero = requests.find(item => item.nativeRequestId === 'msg_zero');
+  assert.equal(zero.counters.input, 10);
+  assert.equal(zero.counters.cached, 0);
+  assert.equal(zero.counters.written, 0);
+  assert.equal(zero.counters.output, 0);
+  assert.equal(requests.some(item => item.nativeRequestId === 'msg_error'), false,
+    'a synthetic SDK error frame is not a provider response');
+  await runtime.stop();
+});
+
+test('a repeated message_stop does not move the first observed request time', async () => {
+  const { runtime } = await runtimeWith({ onInput: async q => {
+    q.emit(streamEvent({ type: 'message_start', message: { id: 'msg_repeat', model: 'claude-synthetic' } }));
+    q.emit(assistant([{ type: 'text', text: 'first' }], { id: 'msg_repeat',
+      usage: { input_tokens: 10, cache_read_input_tokens: 1, cache_creation_input_tokens: 1, output_tokens: 5 } }));
+    q.emit(streamEvent({ type: 'message_stop' }));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    q.emit(streamEvent({ type: 'message_start', message: { id: 'msg_repeat', model: 'claude-synthetic' } }));
+    q.emit(assistant([{ type: 'text', text: 'second' }], { id: 'msg_repeat',
+      usage: { input_tokens: 10, cache_read_input_tokens: 1, cache_creation_input_tokens: 1, output_tokens: 6 } }));
+    q.emit(streamEvent({ type: 'message_stop' }));
+    q.emit(result({ usage: { input_tokens: 10, output_tokens: 6 }, result: 'done' }));
+  } });
+  await runtime.start();
+  const id = await runtime.open();
+  const requests = collect(runtime, 'request-usage');
+  await runtime.prompt(id, 'hi');
+  const rows = requests.filter(item => item.nativeRequestId === 'msg_repeat');
+  const stops = rows.map(item => item.occurredAt).filter(Boolean);
+  assert.ok(stops.length >= 1);
+  assert.equal(new Set(stops).size, 1, 'the first stop time is never replaced');
+  assert.equal(rows.some(item => item.occurredAt && item.counters.output === 6), true,
+    'the later snapshot keeps the first stop time');
+  await runtime.stop();
 });
 
 test('turnOutputTokens sums only our own results, once each, and is unknown when one lacks a count', async () => {

@@ -51,6 +51,8 @@ test('HubClient.meta opts into model_mcp_surface with X-HarnessHub-Model-Mcp: 1'
     assert.equal(captured.init.headers['X-HarnessHub-Tool-Help'], '1');
     assert.equal(captured.init.headers['X-HarnessHub-Builtin-Extensions'], '1');
     assert.equal(captured.init.headers['X-HarnessHub-Receiver-Turn-Progress'], '1');
+    assert.equal(captured.init.headers['X-HarnessHub-Request-Usage'], '1');
+    assert.equal(captured.init.headers['X-HarnessHub-Memory-Management'], '1');
     assert.equal(meta.entries.model_mcp_surface, true);
   } finally {
     globalThis.fetch = original;
