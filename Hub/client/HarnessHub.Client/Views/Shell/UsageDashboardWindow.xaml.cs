@@ -247,7 +247,7 @@ public partial class UsageDashboardWindow : Window
             KpiTokenValueText.FontSize = kpiValueFont;
             SummaryCostValueText.FontSize = kpiValueFont;
             KpiTurnValueText.FontSize = kpiValueFont;
-            KpiRunValueText.FontSize = kpiValueFont;
+            KpiCacheHitValueText.FontSize = kpiValueFont;
 
             if (kpiMode == 1)
             {
@@ -268,9 +268,9 @@ public partial class UsageDashboardWindow : Window
                 TurnKpiCard.BorderThickness = new Thickness(0, 0, 1, 0);
                 TurnKpiCard.Padding = new Thickness(12, 8, 12, 8);
 
-                Grid.SetColumn(RunKpiCard, 1); Grid.SetRow(RunKpiCard, 1);
-                RunKpiCard.BorderThickness = new Thickness(0);
-                RunKpiCard.Padding = new Thickness(12, 8, 12, 8);
+                Grid.SetColumn(CacheHitKpiCard, 1); Grid.SetRow(CacheHitKpiCard, 1);
+                CacheHitKpiCard.BorderThickness = new Thickness(0);
+                CacheHitKpiCard.Padding = new Thickness(12, 8, 12, 8);
             }
             else
             {
@@ -291,9 +291,9 @@ public partial class UsageDashboardWindow : Window
                 TurnKpiCard.BorderThickness = new Thickness(0, 0, 1, 0);
                 TurnKpiCard.Padding = new Thickness(18, 15, 18, 15);
 
-                Grid.SetColumn(RunKpiCard, 3); Grid.SetRow(RunKpiCard, 0);
-                RunKpiCard.BorderThickness = new Thickness(0);
-                RunKpiCard.Padding = new Thickness(18, 15, 18, 15);
+                Grid.SetColumn(CacheHitKpiCard, 3); Grid.SetRow(CacheHitKpiCard, 0);
+                CacheHitKpiCard.BorderThickness = new Thickness(0);
+                CacheHitKpiCard.Padding = new Thickness(18, 15, 18, 15);
             }
         }
 
@@ -356,6 +356,7 @@ public partial class UsageDashboardWindow : Window
         var vis = showExtra ? Visibility.Visible : Visibility.Collapsed;
         AvgTurnColumn.Visibility = vis;
         ThroughputColumn.Visibility = vis;
+        CacheHitColumn.Visibility = vis;
         ToggleExtraColumnsButton.Visibility = isNarrow ? Visibility.Visible : Visibility.Collapsed;
         ToggleExtraColumnsButton.Content = forceShowExtraTableColumns ? Loc.T("Usage.0340") : Loc.T("Usage.0327");
         StatusLegend.Visibility = isNarrow ? Visibility.Collapsed : Visibility.Visible;

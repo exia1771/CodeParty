@@ -51,9 +51,10 @@ internal static class UsageDashboardChecks
             railWindow.Close();
         }
 
-        // 1b. Verify ECB daily XML parsing, exact decimal cross-rate math, and isolated temp-dir cache fallback.
+        // 1b. Verify ECB daily XML parsing, exact decimal cross-rate math, isolated temp-dir cache fallback, and cache-hit formatting.
         VerifyEcbXmlAndCache();
         VerifyAdaptiveDetails();
+        VerifyCacheHitPresentation();
 
         // 2. Launch UsageDashboardWindow against synthetic multi-currency / partial / unknown / zero data with deterministic ECB snapshot.
         var fixedRates = new FixedExchangeRateProvider(new ExchangeRateSnapshot(
@@ -174,8 +175,17 @@ internal static class UsageDashboardChecks
             Assert(toolbarTop >= titleBarBottom - 0.5,
                 $"toolbar panel overlapped dedicated TitleBar (toolbarTop={toolbarTop:0.0}, titleBarBottom={titleBarBottom:0.0})");
 
-            Assert(window.FindName("DimensionSelector") is null && window.FindName("MetricSelector") is null && window.FindName("TokenSparkline") is null,
-                "removed redundant top-bar Dimension/Metric dropdowns or KPI sparklines still exist");
+            Assert(window.FindName("DimensionSelector") is null && window.FindName("MetricSelector") is null && window.FindName("TokenSparkline") is null && window.FindName("RunKpiCard") is null,
+                "removed redundant top-bar Dimension/Metric dropdowns, KPI sparklines, or legacy RunKpiCard still exist");
+            var cacheHitKpi = (FrameworkElement)window.FindName("CacheHitKpiCard");
+            var cacheHitValueText = (TextBlock)window.FindName("KpiCacheHitValueText");
+            Assert(cacheHitKpi.IsVisible && cacheHitValueText.IsVisible && vm.SummaryRunCountText == "24",
+                $"Overview CacheHitKpiCard missing or legacy RunCount data was lost (runCount='{vm.SummaryRunCountText}')");
+            Assert(vm.SummaryCacheHitPrimaryText == "≈72.2%" && cacheHitValueText.Text == "≈72.2%"
+                && vm.SummaryCacheHitBadge == "部分"
+                && vm.SummaryCacheHitSubtitle == "240k / 332k · 42/54 样本"
+                && vm.SummaryHasCacheHitBar,
+                $"Overview CacheHitKpiCard summary mismatch: primary='{vm.SummaryCacheHitPrimaryText}', badge='{vm.SummaryCacheHitBadge}', sub='{vm.SummaryCacheHitSubtitle}'");
             var navCenter = viewTabBar.TranslatePoint(new Point(0, viewTabBar.ActualHeight / 2), toolbarPanel).Y;
             foreach (var item in new FrameworkElement[] { timeCombo, friendCombo, modelCombo, topActionStrip })
             {
@@ -202,8 +212,9 @@ internal static class UsageDashboardChecks
             Assert(heatmapChart.HoveredKey == peakHeatKey && overlay.IsShowing
                 && overlay.ActiveModel!.Entries.Any(e => e.Label == "活跃度" && e.Swatch == HarnessHub.Client.Controls.ChartSwatchRole.HeatmapLevel4)
                 && overlay.ActiveModel.Entries.Any(e => e.Label == "总 Token" && e.Value == "252k")
+                && overlay.ActiveModel.Entries.Any(e => e.Label == "缓存命中率" && e.Value == "75.0%")
                 && overlay.ActiveModel.Entries.Any(e => e.Label == "费用 (CNY)" && e.Swatch == HarnessHub.Client.Controls.ChartSwatchRole.Cost),
-                "HeatmapChart hover tooltip missing intensity swatch, token values, or CNY cost");
+                "HeatmapChart hover tooltip missing intensity swatch, token values, cache hit rate, or CNY cost");
             if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-hover-heatmap.png");
             heatmapChart.ClearHover();
             Drain();
@@ -212,8 +223,9 @@ internal static class UsageDashboardChecks
                 && barTip.Title == "小岚"
                 && barTip.Entries.Any(e => e.Label == "输入" && e.Swatch == HarnessHub.Client.Controls.ChartSwatchRole.Input
                     && e.Value.EndsWith("（部分）", StringComparison.Ordinal) && e.Detail is null)
+                && barTip.Entries.Any(e => e.Label == "缓存命中率" && e.Value == "≈72.2%" && e.Swatch == HarnessHub.Client.Controls.ChartSwatchRole.CacheRead)
                 && barTip.Entries.Any(e => e.Label == "费用 (CNY)" && e.Value.StartsWith("CNY 50.69", StringComparison.Ordinal)),
-                "Ranking row missed structured RichTooltip with legend swatches and converted cost");
+                "Ranking row missed structured RichTooltip with legend swatches, cache hit rate, or converted cost");
 
             // Capture Overview Light/Dark/HighContrast screenshots.
             CaptureThemes(window, screenshots);
@@ -520,7 +532,8 @@ internal static class UsageDashboardChecks
             Assert(detailsTable.IsVisible && statusLegend.IsVisible && detailsTable.ActualHeight > 400,
                 $"Details tab DataGrid should expand to fill viewport height (got {detailsTable.ActualHeight:0.0})");
             var costCol = detailsTable.Columns.Single(c => string.Equals(c.SortMemberPath, "Cost", StringComparison.Ordinal));
-            Assert(detailsTable.Columns.Count == 10
+            var cacheCol = detailsTable.Columns.Single(c => string.Equals(c.SortMemberPath, "CacheHitRate", StringComparison.Ordinal));
+            Assert(detailsTable.Columns.Count == 11
                 && Equals(detailsTable.Columns[1].Header, "总量")
                 && Equals(detailsTable.Columns[2].Header, "输入") && Equals(detailsTable.Columns[3].Header, "输出")
                 && Equals(detailsTable.Columns[4].Header, "轮数")
@@ -528,8 +541,9 @@ internal static class UsageDashboardChecks
                 && Equals(costCol.Header, "费用 (CNY)")
                 && Equals(detailsTable.Columns[7].Header, "整轮")
                 && Equals(detailsTable.Columns[8].Header, "吞吐")
+                && Equals(cacheCol.Header, "缓存")
                 && detailsTable.Columns.All(c => !Equals(c.Header, "任务") && !Equals(c.Header, "回合") && !string.Equals(c.SortMemberPath, "AvgRunMs", StringComparison.Ordinal)),
-                $"Details columns mismatch (count={detailsTable.Columns.Count}, col4='{detailsTable.Columns[4].Header}', col5='{detailsTable.Columns[5].Header}', col7='{detailsTable.Columns[7].Header}', col8='{detailsTable.Columns[8].Header}', cost='{costCol.Header}')");
+                $"Details columns mismatch (count={detailsTable.Columns.Count}, col4='{detailsTable.Columns[4].Header}', col5='{detailsTable.Columns[5].Header}', col7='{detailsTable.Columns[7].Header}', col8='{detailsTable.Columns[8].Header}', cache='{cacheCol.Header}', cost='{costCol.Header}')");
 
             var rowA = vm.TableRows.Single(r => r.Name == "小岚");
             var rowZero = vm.TableRows.Single(r => r.Name == "阿澈");
@@ -537,19 +551,40 @@ internal static class UsageDashboardChecks
             Assert(rowA.TotalTokensText == "460k" && rowA.InputTokensText == "332k" && rowA.OutputTokensText == "127k"
                 && rowA.TurnCount == 50 && rowA.RunCount == 23
                 && rowA.CostText == "50.69" && rowA.AvgTurnText == "1.85 s" && rowA.AvgRunText == "6.4 s" && rowA.ThroughputText == "0 tok/s"
+                && rowA.CacheHitText == "≈72.2%"
                 && rowA.StatusKind == HarnessHub.Client.Controls.UsageStatusKind.Partial,
-                $"friend A adaptive cells mismatch: total='{rowA.TotalTokensText}', cost='{rowA.CostText}'");
+                $"friend A adaptive cells mismatch: total='{rowA.TotalTokensText}', cost='{rowA.CostText}', cache='{rowA.CacheHitText}'");
             Assert(rowA.TotalTokensTooltip.Contains("459,500 tokens", StringComparison.Ordinal)
                 && rowA.TotalTokensTooltip.Contains("估算", StringComparison.Ordinal)
                 && rowA.AvgTurnTooltip.Contains("1850 ms", StringComparison.Ordinal)
                 && rowA.AvgRunTooltip.Contains("6400 ms", StringComparison.Ordinal),
                 "compact values lost exact tooltip or quality information");
             Assert(rowZero.TotalTokensText == "0" && rowZero.InputTokensText == "0" && rowZero.CostText == "0"
+                && rowZero.CacheHitText == "—"
                 && rowZero.StatusKind == HarnessHub.Client.Controls.UsageStatusKind.Zero,
-                "explicit zero row should show '0' and Zero icon");
+                "explicit zero row should show '0', '—' cache hit, and Zero icon");
             Assert(rowUnknown.TotalTokensText == "—" && rowUnknown.CostText == "—" && rowUnknown.ThroughputText == "—"
+                && rowUnknown.CacheHitText == "—"
                 && rowUnknown.StatusKind == HarnessHub.Client.Controls.UsageStatusKind.Unknown,
                 "unknown row should show '—' and Unknown icon");
+
+            vm.IsTableModels = true;
+            Drain();
+            Assert(vm.TableRows.Single(r => r.Name == "openai / gpt-5").CacheHitText == "75.0%"
+                && vm.TableRows.Single(r => r.Name == "anthropic / claude-sonnet-4-6").CacheHitText == "0.0%"
+                && vm.TableRows.Single(r => r.Name == "模型未知").CacheHitText == "—",
+                "Details ByModel cache hit cells mismatch (expected 75.0%, 0.0%, —)");
+            vm.ToggleTableSort(UsageTableSortColumn.CacheHitRate);
+            Drain();
+            Assert(vm.TableRows[0].Name == "openai / gpt-5" && vm.TableRows[1].Name == "anthropic / claude-sonnet-4-6" && vm.TableRows[^1].Name == "模型未知",
+                "Details descending CacheHitRate sort order mismatch");
+            vm.ToggleTableSort(UsageTableSortColumn.CacheHitRate);
+            Drain();
+            Assert(vm.TableRows[0].Name == "anthropic / claude-sonnet-4-6" && vm.TableRows[1].Name == "openai / gpt-5" && vm.TableRows[^1].Name == "模型未知",
+                "Details ascending CacheHitRate sort order mismatch (must keep unknown at bottom)");
+            vm.IsTableFriends = true;
+            vm.ToggleTableSort(UsageTableSortColumn.TotalTokens);
+            Drain();
             Assert(rowA.CostTooltip.Contains("CNY 18.5", StringComparison.Ordinal)
                 && rowA.CostTooltip.Contains("USD 4.82", StringComparison.Ordinal)
                 && rowA.CostTooltip.Contains("2026-11-20", StringComparison.Ordinal)
@@ -673,8 +708,11 @@ internal static class UsageDashboardChecks
                 && vm.TimeWindowBadge == "UTC 今天"
                 && vm.ActiveFilterSummaryText.Contains("今天", StringComparison.Ordinal)
                 && vm.SummaryTurnCountText == "1"
-                && vm.SummaryRunCountText == "0",
-                $"Today UTC bounds or boundary count mismatch: from={todayBoundaryQuery?.From:O}, to={todayBoundaryQuery?.To:O}, turns='{vm.SummaryTurnCountText}', runs='{vm.SummaryRunCountText}', badge='{vm.TimeWindowBadge}'");
+                && vm.SummaryRunCountText == "0"
+                && vm.SummaryCacheHitPrimaryText == "—"
+                && vm.SummaryCacheHitBadge == "未知"
+                && !vm.SummaryHasCacheHitBar,
+                $"Today UTC bounds or boundary count mismatch: from={todayBoundaryQuery?.From:O}, to={todayBoundaryQuery?.To:O}, turns='{vm.SummaryTurnCountText}', runs='{vm.SummaryRunCountText}', cache='{vm.SummaryCacheHitPrimaryText}', badge='{vm.TimeWindowBadge}'");
 
             // Today · UTC empty day + interaction with friend & model filters.
             hub.ForceEmptyResponse = true;
@@ -792,11 +830,10 @@ internal static class UsageDashboardChecks
             var firstKpi = (FrameworkElement)window.FindName("FirstKpiCard");
             var costKpi = (FrameworkElement)window.FindName("CostKpiCard");
             var turnKpi = (FrameworkElement)window.FindName("TurnKpiCard");
-            var runKpi = (FrameworkElement)window.FindName("RunKpiCard");
             Assert(Grid.GetRow(firstKpi) == 0 && Grid.GetColumn(firstKpi) == 0
                 && Grid.GetRow(costKpi) == 0 && Grid.GetColumn(costKpi) == 1
                 && Grid.GetRow(turnKpi) == 1 && Grid.GetColumn(turnKpi) == 0
-                && Grid.GetRow(runKpi) == 1 && Grid.GetColumn(runKpi) == 1,
+                && Grid.GetRow(cacheHitKpi) == 1 && Grid.GetColumn(cacheHitKpi) == 1,
                 "narrow 460px KPI strip did not stay in compact 2x2 grid");
             Assert(firstKpi.ActualWidth > 170 && firstKpi.ActualWidth < 240,
                 $"narrow 2x2 KPI cell width unexpected ({firstKpi.ActualWidth:0.0})");
@@ -840,12 +877,13 @@ internal static class UsageDashboardChecks
             vm.IsDetailsTab = true;
             Drain();
             var avgTurnCol = detailsTable.Columns.Single(c => string.Equals(c.SortMemberPath, "AvgTurnMs", StringComparison.Ordinal));
+            var cacheHitCol = detailsTable.Columns.Single(c => string.Equals(c.SortMemberPath, "CacheHitRate", StringComparison.Ordinal));
             var toggleColsBtn = (Button)window.FindName("ToggleExtraColumnsButton");
-            Assert(avgTurnCol.Visibility == Visibility.Collapsed && toggleColsBtn.IsVisible,
-                "narrow Details tab did not hide low-frequency duration/throughput columns by default");
+            Assert(avgTurnCol.Visibility == Visibility.Collapsed && cacheHitCol.Visibility == Visibility.Collapsed && toggleColsBtn.IsVisible,
+                "narrow Details tab did not hide low-frequency duration/throughput/cache columns by default");
             toggleColsBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Drain();
-            Assert(avgTurnCol.Visibility == Visibility.Visible,
+            Assert(avgTurnCol.Visibility == Visibility.Visible && cacheHitCol.Visibility == Visibility.Visible,
                 "clicking ToggleExtraColumnsButton did not reveal extra columns on narrow Details tab");
 
             // 7b. C04 & C05: long model name readability (marquee in Overview ranking, wrapping in Details table, capped & tooltipped in selector)
@@ -888,6 +926,12 @@ internal static class UsageDashboardChecks
                     RunCount = 0,
                     Completeness = "complete",
                     Sources = ["receiver_usage_ledger"],
+                    CacheHits = new UsageCacheHitSummary
+                    {
+                        HitRate = null, InputTokens = null, CachedInputTokens = null,
+                        SampleCount = 0, RecordCount = 0, EstimatedSampleCount = 0,
+                        Quality = "unknown", Completeness = "unknown", Sources = [], EstimatedSources = []
+                    },
                     CostByCurrency = []
                 };
                 var activeModels = string.IsNullOrWhiteSpace(q.ModelId)
@@ -1004,8 +1048,12 @@ internal static class UsageDashboardChecks
                 Assert(vm.TimePresetOptions[0].Label == "Today · UTC"
                     && vm.TimeWindowBadge == "Today (UTC)"
                     && Equals(detailsTable.Columns[4].Header, "Turns")
+                    && Equals(cacheHitCol.Header, "Cache")
+                    && vm.SummaryCacheHitPrimaryText == "≈72.2%"
+                    && vm.SummaryCacheHitBadge == "Partial"
+                    && vm.SummaryCacheHitSubtitle == "240k / 332k · 42/54"
                     && detailsTable.Columns.All(c => !Equals(c.Header, "Tasks") && !Equals(c.Header, "Rounds")),
-                    $"en-US C05/C07 mismatch: preset='{vm.TimePresetOptions[0].Label}', badge='{vm.TimeWindowBadge}', col4='{detailsTable.Columns[4].Header}'");
+                    $"en-US C05/C07/C16 mismatch: preset='{vm.TimePresetOptions[0].Label}', badge='{vm.TimeWindowBadge}', col4='{detailsTable.Columns[4].Header}', cacheHdr='{cacheHitCol.Header}', cacheSub='{vm.SummaryCacheHitSubtitle}'");
             }
             finally
             {
@@ -1209,6 +1257,174 @@ internal static class UsageDashboardChecks
         }
     }
 
+    private static void VerifyCacheHitPresentation()
+    {
+        var previousLang = AppLocalization.Current.Choice;
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+
+            // 1. Weighted ratio across paired samples (50/400 = 12.5%) with partial coverage badge.
+            var weighted = UsageCacheHitPresentation.FormatSummary(new UsageCacheHitSummary
+            {
+                HitRate = 0.125d,
+                InputTokens = "400",
+                CachedInputTokens = "50",
+                SampleCount = 2,
+                RecordCount = 3,
+                EstimatedSampleCount = 0,
+                Quality = "reported",
+                Completeness = "partial",
+                Sources = ["receiver_usage_ledger", "run_telemetry"],
+                EstimatedSources = []
+            });
+            Assert(weighted.IsKnown && weighted.HasBar && weighted.PrimaryText == "12.5%"
+                && weighted.StateBadge == "部分"
+                && weighted.SubtitleText == "50 / 400 · 2/3 样本"
+                && weighted.TooltipText.Contains("完成轮次账本", StringComparison.Ordinal)
+                && weighted.TooltipText.Contains("运行遥测", StringComparison.Ordinal)
+                && weighted.TooltipText.Contains("cache write 不计入命中", StringComparison.Ordinal),
+                $"weighted cache hit formatting mismatch: '{weighted.PrimaryText}' / '{weighted.StateBadge}' / '{weighted.SubtitleText}'");
+
+            // 2. Non-full hit must NEVER round up to 100.0% (including huge BigInteger numerator/denominator).
+            var nearFull = UsageCacheHitPresentation.FormatSummary(new UsageCacheHitSummary
+            {
+                HitRate = 0.9999999999d,
+                InputTokens = "10000000000000000000",
+                CachedInputTokens = "9999999999999999999",
+                SampleCount = 1,
+                RecordCount = 1,
+                EstimatedSampleCount = 0,
+                Quality = "reported",
+                Completeness = "complete",
+                Sources = ["receiver_usage_ledger"],
+                EstimatedSources = []
+            });
+            Assert(nearFull.PrimaryText == "99.9%" && nearFull.StateBadge is null,
+                $"non-full hit rounded up to 100.0%: '{nearFull.PrimaryText}'");
+
+            // 3. Exact 100.0% only when cached == input.
+            var exactFull = UsageCacheHitPresentation.FormatSummary(new UsageCacheHitSummary
+            {
+                HitRate = 1.0d,
+                InputTokens = "5000",
+                CachedInputTokens = "5000",
+                SampleCount = 1,
+                RecordCount = 1,
+                EstimatedSampleCount = 0,
+                Quality = "reported",
+                Completeness = "complete",
+                Sources = ["receiver_usage_ledger"],
+                EstimatedSources = []
+            });
+            Assert(exactFull.PrimaryText == "100.0%" && exactFull.FillStar.IsStar && exactFull.RemainderStar.Value == 0d,
+                $"exact 100% cache hit mismatch: '{exactFull.PrimaryText}'");
+
+            // 4. Real 0.0% preserves bar track and "0.0%" without collapsing to missing.
+            var realZero = UsageCacheHitPresentation.FormatSummary(new UsageCacheHitSummary
+            {
+                HitRate = 0.0d,
+                InputTokens = "2500",
+                CachedInputTokens = "0",
+                SampleCount = 2,
+                RecordCount = 2,
+                EstimatedSampleCount = 0,
+                Quality = "reported",
+                Completeness = "complete",
+                Sources = ["receiver_usage_ledger"],
+                EstimatedSources = []
+            });
+            Assert(realZero.IsKnown && realZero.HasBar && realZero.PrimaryText == "0.0%"
+                && realZero.FillStar.IsAbsolute && realZero.FillStar.Value == 0d,
+                $"real zero cache hit mismatch: '{realZero.PrimaryText}'");
+
+            // 5. Estimated samples prefix with "≈" and show "估算" badge when complete.
+            var estimated = UsageCacheHitPresentation.FormatSummary(new UsageCacheHitSummary
+            {
+                HitRate = 0.5d,
+                InputTokens = "12000",
+                CachedInputTokens = "6000",
+                SampleCount = 4,
+                RecordCount = 4,
+                EstimatedSampleCount = 1,
+                Quality = "estimated",
+                Completeness = "complete",
+                Sources = ["receiver_usage_ledger", "run_telemetry"],
+                EstimatedSources = ["run_telemetry"]
+            });
+            Assert(estimated.IsEstimated && estimated.PrimaryText == "≈50.0%"
+                && estimated.StateBadge == "估算"
+                && estimated.TooltipText.Contains("运行遥测（含估算）", StringComparison.Ordinal),
+                $"estimated cache hit mismatch: '{estimated.PrimaryText}' / '{estimated.StateBadge}'");
+
+            // 6. Zero paired samples never infer 0%: show "—", "未知" badge, no bar.
+            var noSamples = UsageCacheHitPresentation.FormatSummary(new UsageCacheHitSummary
+            {
+                HitRate = null,
+                InputTokens = null,
+                CachedInputTokens = null,
+                SampleCount = 0,
+                RecordCount = 5,
+                EstimatedSampleCount = 0,
+                Quality = "unknown",
+                Completeness = "unknown",
+                Sources = [],
+                EstimatedSources = []
+            });
+            Assert(!noSamples.IsKnown && !noSamples.HasBar && noSamples.PrimaryText == "—"
+                && noSamples.StateBadge == "未知" && noSamples.SubtitleText == "无有效样本 · 5 条",
+                $"zero-sample cache hit mismatch: '{noSamples.PrimaryText}' / '{noSamples.SubtitleText}'");
+
+            // 7. Request row per-item rules: same-row self coverage, input > 0, 0 <= cached <= input, cache write excluded.
+            var reqValid = UsageCacheHitPresentation.FormatRequestRow(
+                "self",
+                new HarnessHub.Contracts.Telemetry.CounterValue { Value = 1000, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported },
+                new HarnessHub.Contracts.Telemetry.CounterValue { Value = 999, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Estimated },
+                new HarnessHub.Contracts.Telemetry.CounterValue { Value = 500, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported });
+            Assert(reqValid.IsKnown && reqValid.IsEstimated && reqValid.Text == "≈99.9%"
+                && reqValid.Tooltip.Contains("写入缓存：500 tokens", StringComparison.Ordinal),
+                $"request row valid cache hit mismatch: '{reqValid.Text}'");
+
+            var reqInconsistent = UsageCacheHitPresentation.FormatRequestRow(
+                "self",
+                new HarnessHub.Contracts.Telemetry.CounterValue { Value = 100, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported },
+                new HarnessHub.Contracts.Telemetry.CounterValue { Value = 200, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported });
+            Assert(!reqInconsistent.IsKnown && reqInconsistent.Text == "—",
+                $"request row with cached > input should be '—', got '{reqInconsistent.Text}'");
+
+            var reqZeroInput = UsageCacheHitPresentation.FormatRequestRow(
+                "self",
+                new HarnessHub.Contracts.Telemetry.CounterValue { Value = 0, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported },
+                new HarnessHub.Contracts.Telemetry.CounterValue { Value = 0, Quality = HarnessHub.Contracts.Telemetry.MetricQuality.Reported });
+            Assert(!reqZeroInput.IsKnown && reqZeroInput.Text == "—",
+                $"request row with input=0 should be '—', got '{reqZeroInput.Text}'");
+
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            var enSummary = UsageCacheHitPresentation.FormatSummary(new UsageCacheHitSummary
+            {
+                HitRate = 0.75d,
+                InputTokens = "4000",
+                CachedInputTokens = "3000",
+                SampleCount = 2,
+                RecordCount = 4,
+                EstimatedSampleCount = 0,
+                Quality = "reported",
+                Completeness = "partial",
+                Sources = ["receiver_request_usage"],
+                EstimatedSources = []
+            }, isRequestScope: true);
+            Assert(enSummary.PrimaryText == "75.0%" && enSummary.StateBadge == "Partial"
+                && enSummary.SubtitleText == "3k / 4k · 2/4"
+                && enSummary.TooltipText.Contains("Request ledger", StringComparison.Ordinal)
+                && enSummary.TooltipText.Contains("unaffected by pagination", StringComparison.Ordinal),
+                $"en-US cache hit summary mismatch: '{enSummary.PrimaryText}' / '{enSummary.SubtitleText}'");
+        }
+        finally
+        {
+            AppLocalization.Current.Apply(previousLang);
+        }
+    }
+
     private sealed class FixedExchangeRateProvider(ExchangeRateSnapshot? snapshot) : IExchangeRateProvider
     {
         public ExchangeRateSnapshot? TryReadCached() => snapshot;
@@ -1400,6 +1616,19 @@ internal static class UsageDashboardChecks
                     Completeness = "partial",
                     MissingDimensions = ["cost"],
                     Sources = ["receiver_usage_ledger", "run_telemetry"],
+                    CacheHits = new UsageCacheHitSummary
+                    {
+                        HitRate = 240_000d / 332_200d,
+                        InputTokens = "332200",
+                        CachedInputTokens = "240000",
+                        SampleCount = 42,
+                        RecordCount = 50,
+                        EstimatedSampleCount = 6,
+                        Quality = "estimated",
+                        Completeness = "partial",
+                        Sources = ["receiver_usage_ledger", "run_telemetry"],
+                        EstimatedSources = ["run_telemetry"]
+                    },
                     CostByCurrency = [Cost("USD", "4.8200", "partial"), Cost("CNY", "18.5000", "complete")],
                     LifetimeCostByCurrency = lifetime,
                     Performance = new UsageDashboardPerformanceView
@@ -1433,6 +1662,12 @@ internal static class UsageDashboardChecks
                     RunCount = 0,
                     Completeness = "complete",
                     Sources = ["receiver_usage_ledger"],
+                    CacheHits = new UsageCacheHitSummary
+                    {
+                        HitRate = null, InputTokens = null, CachedInputTokens = null,
+                        SampleCount = 0, RecordCount = 0, EstimatedSampleCount = 0,
+                        Quality = "unknown", Completeness = "unknown", Sources = [], EstimatedSources = []
+                    },
                     CostByCurrency = []
                 },
                 new()
@@ -1447,6 +1682,12 @@ internal static class UsageDashboardChecks
                     Completeness = "unknown",
                     MissingDimensions = ["usage", "cost", "model"],
                     Sources = ["run_telemetry"],
+                    CacheHits = new UsageCacheHitSummary
+                    {
+                        HitRate = null, InputTokens = null, CachedInputTokens = null,
+                        SampleCount = 0, RecordCount = 4, EstimatedSampleCount = 0,
+                        Quality = "unknown", Completeness = "unknown", Sources = [], EstimatedSources = []
+                    },
                     CostByCurrency = [],
                     Performance = new UsageDashboardPerformanceView
                     {
@@ -1486,6 +1727,12 @@ internal static class UsageDashboardChecks
                     RunCount = 14,
                     Completeness = "complete",
                     Sources = ["receiver_usage_ledger"],
+                    CacheHits = new UsageCacheHitSummary
+                    {
+                        HitRate = 0.75d, InputTokens = "200000", CachedInputTokens = "150000",
+                        SampleCount = 31, RecordCount = 31, EstimatedSampleCount = 0,
+                        Quality = "reported", Completeness = "complete", Sources = ["receiver_usage_ledger"], EstimatedSources = []
+                    },
                     CostByCurrency = [Cost("USD", "4.8200", "complete")]
                 },
                 new()
@@ -1499,6 +1746,12 @@ internal static class UsageDashboardChecks
                     RunCount = 9,
                     Completeness = "complete",
                     Sources = ["receiver_usage_ledger"],
+                    CacheHits = new UsageCacheHitSummary
+                    {
+                        HitRate = 0.0d, InputTokens = "132200", CachedInputTokens = "0",
+                        SampleCount = 19, RecordCount = 19, EstimatedSampleCount = 0,
+                        Quality = "reported", Completeness = "complete", Sources = ["receiver_usage_ledger"], EstimatedSources = []
+                    },
                     CostByCurrency = [Cost("CNY", "18.5000", "complete")]
                 },
                 new()
@@ -1512,6 +1765,12 @@ internal static class UsageDashboardChecks
                     Completeness = "partial",
                     MissingDimensions = ["usage", "cost", "model"],
                     Sources = ["run_telemetry"],
+                    CacheHits = new UsageCacheHitSummary
+                    {
+                        HitRate = null, InputTokens = null, CachedInputTokens = null,
+                        SampleCount = 0, RecordCount = 4, EstimatedSampleCount = 0,
+                        Quality = "unknown", Completeness = "unknown", Sources = [], EstimatedSources = []
+                    },
                     CostByCurrency = []
                 }
             };
@@ -1612,6 +1871,12 @@ internal static class UsageDashboardChecks
                     Completeness = "partial",
                     MissingDimensions = ["cost"],
                     Sources = ["receiver_usage_ledger", "run_telemetry"],
+                    CacheHits = new UsageCacheHitSummary
+                    {
+                        HitRate = 0.75d, InputTokens = "180000", CachedInputTokens = "135000",
+                        SampleCount = 24, RecordCount = 24, EstimatedSampleCount = 0,
+                        Quality = "reported", Completeness = "complete", Sources = ["receiver_usage_ledger"], EstimatedSources = []
+                    },
                     CostByCurrency = [Cost("USD", "3.4000", "partial"), Cost("CNY", "18.5000", "complete")]
                 },
                 new()
@@ -1673,6 +1938,19 @@ internal static class UsageDashboardChecks
                 Completeness = "partial",
                 MissingDimensions = ["cost"],
                 Sources = ["receiver_usage_ledger", "run_telemetry"],
+                CacheHits = new UsageCacheHitSummary
+                {
+                    HitRate = 240_000d / 332_200d,
+                    InputTokens = "332200",
+                    CachedInputTokens = "240000",
+                    SampleCount = 42,
+                    RecordCount = 54,
+                    EstimatedSampleCount = 6,
+                    Quality = "estimated",
+                    Completeness = "partial",
+                    Sources = ["receiver_usage_ledger", "run_telemetry"],
+                    EstimatedSources = ["run_telemetry"]
+                },
                 CostByCurrency = [Cost("USD", "4.8200", "partial"), Cost("CNY", "18.5000", "complete")],
                 LifetimeCostByCurrency = lifetime,
                 Friends = friends,

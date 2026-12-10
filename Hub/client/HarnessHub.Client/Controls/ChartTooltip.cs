@@ -13,6 +13,7 @@ public enum ChartSwatchRole
     AccentStrong,
     Accent,
     Cost,
+    CacheRead,
     Neutral,
     Warning,
     HeatmapEmpty,
@@ -531,6 +532,7 @@ public sealed class ChartTooltipOverlay : Border
             ChartSwatchRole.AccentStrong => "Brush.AccentStrong",
             ChartSwatchRole.Accent => "Brush.Accent",
             ChartSwatchRole.Cost => "Brush.Usage.CacheRead",
+            ChartSwatchRole.CacheRead => "Brush.Usage.CacheRead",
             ChartSwatchRole.Warning => "Brush.Warning",
             _ => "Brush.TextMuted"
         };
