@@ -1655,8 +1655,8 @@ public partial class ChatView : UserControl
 
     /// <summary>
     /// Returns the compact +N button's bounds in <paramref name="relativeTo"/> coordinates while it is
-    /// actually visible and uncovered inside the chat view, so an overlapping floating tile can keep
-    /// only that local button reachable without truncating the overlay canvas.
+    /// visible and uncovered inside the chat view, so uncustomized default tile layout can avoid covering +N
+    /// without truncating the overlay canvas, clipping, or restricting user drags.
     /// </summary>
     internal bool TryGetExposedActivityOverflowBounds(Visual relativeTo, out Rect bounds)
     {

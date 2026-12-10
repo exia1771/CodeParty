@@ -885,24 +885,35 @@ internal static partial class WorkPanelChecks
             Pause(120);
             Drain();
 
-            void AssertPlusNHit(Button button, Window host)
+            void AssertControlHit(FrameworkElement target, Window host, string message)
             {
-                var point = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), host);
+                var point = target.TranslatePoint(new Point(target.ActualWidth / 2, target.ActualHeight / 2), host);
                 var hit = host.InputHitTest(point) as DependencyObject;
-                while (hit is not null && !ReferenceEquals(hit, button))
+                while (hit is not null && !ReferenceEquals(hit, target))
                 {
                     hit = hit is Visual || hit is System.Windows.Media.Media3D.Visual3D
                         ? VisualTreeHelper.GetParent(hit)
                         : LogicalTreeHelper.GetParent(hit);
                 }
 
-                Assert(ReferenceEquals(hit, button), "overlapping tile obscured the local +N button");
+                Assert(ReferenceEquals(hit, target), message);
             }
 
             void ClickControl(Button button)
             {
                 button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 Drain();
+            }
+
+            void AssertTileToolbarHits(OverviewPanel pane, Window host, string label)
+            {
+                var list = (ActivityOverflowView)pane.FindName("FriendsList");
+                var invite = (Button)list.FindName("InviteButton");
+                var close = (Button)list.FindName("OverflowClose");
+                var backgroundBtn = (Button)list.FindName("BackgroundTasksOpenButton");
+                AssertControlHit(invite, host, $"{label}: InviteButton (+) was obscured");
+                AssertControlHit(close, host, $"{label}: OverflowClose (×) was obscured");
+                AssertControlHit(backgroundBtn, host, $"{label}: BackgroundTasks button was obscured");
             }
 
             void AssertDragBottomMatches(
@@ -921,6 +932,8 @@ internal static partial class WorkPanelChecks
                 var inputField = (FrameworkElement)chatView.FindName("InputField");
                 var folderHeader = (FrameworkElement)pane.FindName("FolderRow");
                 var membersHeader = (FrameworkElement)membersList.FindName("OverflowHeader");
+                var closeMembers = (Button)membersList.FindName("OverflowClose");
+                var globalToggle = (FrameworkElement)chatView.FindName("PanelToggleButton");
                 var chatWidthBefore = chatView.ActualWidth;
 
                 Assert(filesScroll.IsVisible, $"{label}: WorkspaceFilesTile did not render changed files");
@@ -928,6 +941,9 @@ internal static partial class WorkPanelChecks
                     $"{label}: +N must be visible for drag boundary check");
                 Assert(Math.Abs(pane.Margin.Bottom) < 0.5,
                     $"{label}: OverviewPane.Margin.Bottom truncated canvas ({pane.Margin.Bottom:0.0})");
+                Assert(pane.Clip is null, $"{label}: OverviewPane must not clip the overlay");
+                AssertControlHit(overflow, host, $"{label}: default tile placement did not avoid +N");
+                AssertTileToolbarHits(pane, host, label);
 
                 var chatBounds = new Rect(
                     chatView.TranslatePoint(new Point(0, 0), host),
@@ -936,7 +952,7 @@ internal static partial class WorkPanelChecks
                     inputField.TranslatePoint(new Point(0, 0), host),
                     inputField.TranslatePoint(new Point(inputField.ActualWidth, inputField.ActualHeight), host));
 
-                double DragTileToBottom(FloatingTile tile, FrameworkElement handle, OverviewTileRole role, double dx, string shotName)
+                double DragTileTo(FloatingTile tile, FrameworkElement handle, OverviewTileRole role, double dx, double dy, bool requireInputOverlap, string shotName)
                 {
                     var down = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
                     {
@@ -946,15 +962,19 @@ internal static partial class WorkPanelChecks
                     handle.RaiseEvent(down);
                     Assert(tile.HasPendingDrag, $"{label}: {role} did not arm drag from header");
                     var startPos = Mouse.GetPosition(tiles);
-                    Assert(tile.TryStepDrag(new Point(startPos.X + dx, startPos.Y + 10000), requireCapture: false),
+                    Assert(tile.TryStepDrag(new Point(startPos.X + dx, startPos.Y + dy), requireCapture: false),
                         $"{label}: {role} drag step failed");
                     Drain();
 
                     var tileRect = new Rect(
                         tile.TranslatePoint(new Point(0, 0), host),
                         tile.TranslatePoint(new Point(tile.ActualWidth, tile.ActualHeight), host));
-                    Assert(tileRect.IntersectsWith(inputBounds),
-                        $"{label}: {role} did not cover composer InputField ({tileRect} vs {inputBounds})");
+                    if (requireInputOverlap)
+                    {
+                        Assert(tileRect.IntersectsWith(inputBounds),
+                            $"{label}: {role} did not cover composer InputField ({tileRect} vs {inputBounds})");
+                    }
+                    Assert(pane.Clip is null, $"{label}: {role} drag triggered an unexpected OverviewPane.Clip");
 
                     if (!string.IsNullOrEmpty(shotName)) Save(host, screenshots, shotName);
 
@@ -970,19 +990,18 @@ internal static partial class WorkPanelChecks
                 }
 
                 // Move WorkspaceFilesTile to bottom first (reset afterwards so FriendsTile starts cleanly).
-                var workspaceBottom = DragTileToBottom(workspaceTile, folderHeader, OverviewTileRole.WorkspaceFiles, -40,
-                    $"{screenshotPrefix}-workspace-tile-drag-bottom.png");
+                var workspaceBottom = DragTileTo(workspaceTile, folderHeader, OverviewTileRole.WorkspaceFiles, -40, 10000,
+                    requireInputOverlap: true, $"{screenshotPrefix}-workspace-tile-drag-bottom.png");
                 tiles.ResetTileAsync(OverviewTileRole.WorkspaceFiles).GetAwaiter().GetResult();
                 pane.TileLayoutStore?.WaitForPendingSavesAsync().GetAwaiter().GetResult();
                 Drain();
 
                 // Now drag FriendsTile via its real OverflowHeader handle through InputField to window bottom.
-                var membersBottom = DragTileToBottom(membersTile, membersHeader, OverviewTileRole.Friends, -40,
-                    $"{screenshotPrefix}-member-tile-drag-bottom.png");
-                // Also verify dragging to left-bottom clears +N and drops any local cutout while keeping the bottom edge.
-                var membersLeftBottom = DragTileToBottom(membersTile, membersHeader, OverviewTileRole.Friends, -10000, string.Empty);
-                Assert(pane.Clip is null, $"{label}: OverviewPane kept a +N cutout after tiles cleared +N");
-                AssertPlusNHit(overflow, host);
+                var membersBottom = DragTileTo(membersTile, membersHeader, OverviewTileRole.Friends, -40, 10000,
+                    requireInputOverlap: true, $"{screenshotPrefix}-member-tile-drag-bottom.png");
+                // Also verify dragging to left-bottom stays at the bottom edge with no clip.
+                var membersLeftBottom = DragTileTo(membersTile, membersHeader, OverviewTileRole.Friends, -10000, 10000,
+                    requireInputOverlap: true, string.Empty);
 
                 var expectedBottom = chatBounds.Bottom - tiles.ClampMargin;
                 Assert(Math.Abs(membersBottom - expectedBottom) <= 1.5
@@ -993,16 +1012,42 @@ internal static partial class WorkPanelChecks
                 Assert(Math.Abs(chatView.ActualWidth - chatWidthBefore) < 0.5 && chatView.BodyInsetRight == 0,
                     $"{label}: dragging tiles altered chat width");
 
-                // Saved placement persists on disk without changing chat width or clipping.
+                // Saved placement persists on disk without changing chat width or snapping back to avoid +N.
                 var saved = tiles.GetSavedPlacement(OverviewTileRole.Friends);
                 Assert(saved is { Y: > 0 } && tiles.HasCustomPlacement(OverviewTileRole.Friends),
                     $"{label}: member tile drag position was not saved");
 
-                // Verify +N stays locally hit-testable when FriendsTile is reset back into default bottom-right position.
+                // Explicitly drag FriendsTile directly over +N: acts like a normal floating card (no cutout, no snap-away,
+                // member card's own controls + close + global toggle stay hit-testable).
+                var overflowCenterInTiles = overflow.TranslatePoint(new Point(overflow.ActualWidth / 2, overflow.ActualHeight / 2), tiles);
+                var currentMembersRect = tiles.GetTileRect(OverviewTileRole.Friends);
+                var coverDx = (overflowCenterInTiles.X - currentMembersRect.Width / 2) - currentMembersRect.X;
+                var coverDy = (overflowCenterInTiles.Y - currentMembersRect.Height / 2) - currentMembersRect.Y;
+                DragTileTo(membersTile, membersHeader, OverviewTileRole.Friends, coverDx, coverDy,
+                    requireInputOverlap: false, string.Empty);
+                var coveredRect = tiles.GetTileRect(OverviewTileRole.Friends);
+                Assert(coveredRect.Contains(overflowCenterInTiles), $"{label}: FriendsTile did not move onto +N");
+                tiles.InvalidateMeasure();
+                host.UpdateLayout();
+                Drain();
+                Assert(tiles.GetTileRect(OverviewTileRole.Friends) == coveredRect,
+                    $"{label}: layout overrode user's saved tile placement over +N");
+                Assert(pane.Clip is null, $"{label}: covering +N created a clip hole");
+                AssertTileToolbarHits(pane, host, $"{label}-over-plus-n");
+                AssertControlHit(globalToggle, host, $"{label}: global panel toggle was obscured");
+                ClickControl(closeMembers);
+                Assert(!membersTile.IsVisible, $"{label}: member card close button did not hide the card");
+                AssertControlHit(overflow, host, $"{label}: +N did not recover after closing the covering member card");
+                ClickControl(overflow);
+                Assert(membersTile.IsVisible && tiles.GetTileRect(OverviewTileRole.Friends) == coveredRect,
+                    $"{label}: +N reopen did not preserve user's saved placement");
+
+                // Resetting returns FriendsTile to default placement cleanly avoiding +N again.
                 tiles.ResetAllTilesAsync().GetAwaiter().GetResult();
                 pane.TileLayoutStore?.WaitForPendingSavesAsync().GetAwaiter().GetResult();
                 Drain();
-                AssertPlusNHit(overflow, host);
+                Assert(pane.Clip is null, $"{label}: OverviewPane.Clip non-null after reset");
+                AssertControlHit(overflow, host, $"{label}: +N not hit-testable after tile reset");
             }
 
             var mainChat = (ChatView)window.FindName("ChatView");
@@ -1014,17 +1059,19 @@ internal static partial class WorkPanelChecks
 
             AssertDragBottomMatches(window, mainChat, mainPane, "main-950x760", "c15-fix-main");
 
-            // Main narrow window (560x640): +N positive & negative toggle + local overlap hit-test + drag boundary.
+            // Main narrow window (560x640): default placement avoids +N cleanly without clipping InviteButton (+) or header.
             window.Width = window.MinWidth;
             window.Height = 640;
             Drain();
             Pause(100);
-            AssertPlusNHit(mainOverflow, window);
+            Assert(mainPane.Clip is null, "narrow MainWindow OverviewPane.Clip must be null");
+            AssertControlHit(mainOverflow, window, "narrow MainWindow +N was obscured in default layout");
+            AssertTileToolbarHits(mainPane, window, "main-narrow-560x640");
             Save(window, screenshots, "c15-fix-main-narrow-shown.png");
             ClickControl(mainOverflow);
             Assert(!mainMembers.IsVisible && mainWorkspace.IsVisible && !model.IsMembersTileVisible,
                 "narrow MainWindow +N did not hide only the member tile");
-            AssertPlusNHit(mainOverflow, window);
+            AssertControlHit(mainOverflow, window, "narrow MainWindow +N was obscured after hiding member tile");
             ClickControl(mainOverflow);
             Assert(mainMembers.IsVisible && mainWorkspace.IsVisible && model.IsMembersTileVisible,
                 "narrow MainWindow +N did not show the member tile again");
@@ -1054,18 +1101,20 @@ internal static partial class WorkPanelChecks
 
                 AssertDragBottomMatches(pop, popChat, popPane, "popout-760x640", "c15-fix-popout");
 
-                // Narrow pop-out (480x560): verify +N toggle both ways without truncating OverviewPane.
+                // Narrow pop-out (480x560): verify default placement avoids +N cleanly without clipping InviteButton (+).
                 pop.Width = pop.MinWidth;
                 pop.Height = pop.MinHeight;
                 Drain();
                 Pause(100);
                 Assert(Math.Abs(popPane.Margin.Bottom) < 0.5, "narrow popout OverviewPane.Margin.Bottom is non-zero");
-                AssertPlusNHit(popOverflow, pop);
+                Assert(popPane.Clip is null, "narrow popout OverviewPane.Clip must be null");
+                AssertControlHit(popOverflow, pop, "narrow popout +N was obscured in default layout");
+                AssertTileToolbarHits(popPane, pop, "popout-narrow-480x560");
                 Save(pop, screenshots, "c15-fix-popout-narrow-shown.png");
                 ClickControl(popOverflow);
                 Assert(!popMembers.IsVisible && popWorkspace.IsVisible && !popContext.IsMembersTileVisible,
                     "narrow popout +N did not hide only the member tile");
-                AssertPlusNHit(popOverflow, pop);
+                AssertControlHit(popOverflow, pop, "narrow popout +N was obscured after hiding member tile");
                 ClickControl(popOverflow);
                 Assert(popMembers.IsVisible && popWorkspace.IsVisible && popContext.IsMembersTileVisible,
                     "narrow popout +N did not show the member tile again");
