@@ -76,6 +76,15 @@
                                     <TextBlock Text="{loc:T KeyVault.GrantEditor.Devices}" Style="{StaticResource Secondary.FieldLabel}"
                                                VerticalAlignment="Center" />
                                 </DockPanel>
+                                <TextBlock x:Name="BranchScopeHintText" Text="{Binding ExistingGrantScopeNotice}"
+                                           Style="{StaticResource Secondary.Hint}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                           Visibility="{Binding ShowCurrentBranchScopeHint, Converter={StaticResource VisibleWhen}}" />
+                                <Border x:Name="BroadScopeBanner" Style="{StaticResource Secondary.CalloutWarning}"
+                                        Padding="10,7" Margin="0,0,0,8"
+                                        Visibility="{Binding IsBroadScopeGrant, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{Binding ExistingGrantScopeNotice}" Style="{StaticResource Text.Caption}"
+                                               TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
+                                </Border>
                                 <TextBlock Text="{loc:T Preview.0310}" Style="{StaticResource Secondary.Hint}"
                                            Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,2,0,2"
                                            Visibility="{Binding ShowsNoDevicesForFriend, Converter={StaticResource VisibleWhen}}" />
@@ -104,6 +113,13 @@
                                 <TextBlock Text="{loc:T KeyVault.GrantEditor.NoDeviceSelectedHint}" Style="{StaticResource Secondary.Hint}"
                                            Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,2,0,2"
                                            Visibility="{Binding ShowsUnselectedDeviceHint, Converter={StaticResource VisibleWhen}}" />
+                                <CheckBox x:Name="ConfirmBroadScopeCheckBox"
+                                          Style="{StaticResource ToggleSwitch}"
+                                          Margin="0,8,0,0"
+                                          IsChecked="{Binding ConfirmBroadScopeDeviceChange, Mode=TwoWay}"
+                                          Visibility="{Binding HasBroadScopeDeviceBindingChange, Converter={StaticResource VisibleWhen}}"
+                                          Content="{loc:T Preview.0328}"
+                                          AutomationProperties.Name="{loc:T Preview.0328}" />
                             </StackPanel>
                         </StackPanel>
                     </StackPanel>

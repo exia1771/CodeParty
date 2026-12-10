@@ -233,6 +233,7 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
     private IReadOnlyList<BrowserSiteAccountOption> availableAccounts = [BrowserSiteAccountOption.None()];
     private KeyVaultGrantView? loadedGrant;
     private HashSet<Guid> initialSelectedDeviceIds = [];
+    private bool confirmBroadScopeDeviceChange;
     private string? error;
     private bool isSaving;
 
@@ -256,7 +257,8 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
             nameof(DialogTitle),
             nameof(AccountSectionHint),
             nameof(EmptyMatchingAccountsText),
-            nameof(DeviceSelectionSummary));
+            nameof(DeviceSelectionSummary),
+            nameof(ExistingGrantScopeNotice));
 
         RefreshAvailableAccounts(editingRow?.BoundAccount?.EntryId);
     }
@@ -342,6 +344,34 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
         && SelectedDevicesCount == 0
         && !ShowsPendingDeviceBindingHint;
 
+    public bool HasExistingMatchedGrant => ShowDeviceBindingsSection && loadedGrant is not null;
+    public bool IsBroadScopeGrant => HasExistingMatchedGrant && loadedGrant is { } grant && parent.IsGrantBroaderThanCurrentBranch(grant);
+    public bool ShowCurrentBranchScopeHint => HasExistingMatchedGrant && !IsBroadScopeGrant;
+    public bool HasBroadScopeDeviceBindingChange => IsBroadScopeGrant && loadedGrant is { } grant && HasDeviceBindingChangeFor(grant);
+
+    public string ExistingGrantScopeNotice
+    {
+        get
+        {
+            if (loadedGrant is not { } grant) return string.Empty;
+            if (string.Equals(grant.ScopeKind, KeyVaultScopeKinds.AnyAuthorizedSession, StringComparison.Ordinal))
+                return Loc.T("Preview.0327");
+            if (string.Equals(grant.ScopeKind, KeyVaultScopeKinds.Project, StringComparison.Ordinal) && parent.BranchId is not null)
+                return Loc.T("Preview.0326");
+            return Loc.T("Preview.0325");
+        }
+    }
+
+    public bool ConfirmBroadScopeDeviceChange
+    {
+        get => confirmBroadScopeDeviceChange;
+        set
+        {
+            if (!SetProperty(ref confirmBroadScopeDeviceChange, value)) return;
+            Error = null;
+        }
+    }
+
     internal IReadOnlyList<Guid> SelectedDeviceIds => KeyVaultDeviceSelectionHelper.GetSelectedConnectorIds(DeviceRows);
 
     internal bool HasDeviceBindingChangeFor(KeyVaultGrantView grant) =>
@@ -411,6 +441,7 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
         DeviceRows.Clear();
         loadedGrant = null;
         initialSelectedDeviceIds = [];
+        confirmBroadScopeDeviceChange = false;
 
         if (ShowDeviceBindingsSection
             && SelectedAccount.EntryId is { } entryId
@@ -463,6 +494,9 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
 
     private void NotifyDeviceSelectionChanged()
     {
+        if (!HasBroadScopeDeviceBindingChange)
+            confirmBroadScopeDeviceChange = false;
+
         OnPropertyChanged(nameof(ShowDeviceBindingsSection));
         OnPropertyChanged(nameof(SelectedDevicesCount));
         OnPropertyChanged(nameof(DeviceSelectionSummary));
@@ -470,6 +504,12 @@ internal sealed class BrowserSiteEditorViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowsNoDevicesForFriend));
         OnPropertyChanged(nameof(ShowsPendingDeviceBindingHint));
         OnPropertyChanged(nameof(ShowsUnselectedDeviceHint));
+        OnPropertyChanged(nameof(HasExistingMatchedGrant));
+        OnPropertyChanged(nameof(IsBroadScopeGrant));
+        OnPropertyChanged(nameof(ShowCurrentBranchScopeHint));
+        OnPropertyChanged(nameof(HasBroadScopeDeviceBindingChange));
+        OnPropertyChanged(nameof(ExistingGrantScopeNotice));
+        OnPropertyChanged(nameof(ConfirmBroadScopeDeviceChange));
         CommandManager.InvalidateRequerySuggested();
     }
 }
@@ -866,6 +906,13 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
             ?? FindActiveAnyMatchingGrants(account, agentId, normalizedOrigin).FirstOrDefault();
     }
 
+    internal bool IsGrantBroaderThanCurrentBranch(KeyVaultGrantView grant) => grant.ScopeKind switch
+    {
+        KeyVaultScopeKinds.AnyAuthorizedSession => true,
+        KeyVaultScopeKinds.Project => BranchId is not null,
+        _ => false
+    };
+
     internal IReadOnlyList<BrowserSiteAccountChoice> GetMatchingActiveAccounts(string normalizedOrigin)
     {
         if (!SupportsWebsiteAccounts || !WebsiteOriginPolicy.IsHttpsOrigin(normalizedOrigin))
@@ -948,6 +995,12 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
             if (SupportsDeviceBindings && editor.SelectedDeviceIds.Count > KeyVaultContract.MaxDevicesPerGrant)
             {
                 editor.Error = Loc.F("KeyVault.GrantEditor.DevicesTooMany", KeyVaultContract.MaxDevicesPerGrant);
+                return false;
+            }
+
+            if (SupportsDeviceBindings && editor.HasBroadScopeDeviceBindingChange && !editor.ConfirmBroadScopeDeviceChange)
+            {
+                editor.Error = Loc.T("Preview.0329");
                 return false;
             }
         }

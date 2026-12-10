@@ -420,9 +420,9 @@ internal static class KeyVaultChecks
         };
         Pump(model.Websites.DeleteAccountAsync(originalGroups[0].Accounts[0]));
         Assert(capturedDeleteConfirm is not null
-            && capturedDeleteConfirm.Body.Contains("工作", StringComparison.Ordinal)
-            && capturedDeleteConfirm.Body.Contains("work@example.com", StringComparison.Ordinal)
-            && capturedDeleteConfirm.Body.Contains("https://example.com", StringComparison.Ordinal)
+            && capturedDeleteConfirm.Message.Contains("工作", StringComparison.Ordinal)
+            && capturedDeleteConfirm.Message.Contains("work@example.com", StringComparison.Ordinal)
+            && capturedDeleteConfirm.Message.Contains("https://example.com", StringComparison.Ordinal)
             && websiteSource.DeletedAccounts.Count == 2,
             "delete confirmation did not explicitly identify label, masked username, and site origin");
         model.Websites.ConfirmDelete = null;

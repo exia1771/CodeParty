@@ -782,17 +782,22 @@ internal static class BrowserSitesChecks
             reuseDialog.Top = -16000;
             Assert(fullVm.SiteEditor!.DeviceRows.Count == 2
                 && fullVm.SiteEditor.DeviceRows.Single(row => row.ConnectorId == codexDeviceId).IsSelected
-                && !fullVm.SiteEditor.DeviceRows.Single(row => row.ConnectorId == extraDeviceId).IsSelected,
-                "BrowserSiteEditorWindow did not preserve exact bound device selection on existing narrow grant");
+                && !fullVm.SiteEditor.DeviceRows.Single(row => row.ConnectorId == extraDeviceId).IsSelected
+                && fullVm.SiteEditor.HasExistingMatchedGrant
+                && fullVm.SiteEditor.IsBroadScopeGrant
+                && !fullVm.SiteEditor.HasBroadScopeDeviceBindingChange
+                && fullVm.SiteEditor.ExistingGrantScopeNotice == Loc.T("Preview.0326"),
+                "BrowserSiteEditorWindow did not surface Project scope notice or preserve exact bound device selection on existing narrow grant");
             fullVm.SiteEditor!.SelectedAccount = fullVm.SiteEditor.AvailableAccounts.First(option => option.EntryId == activeHttpsEntryId);
             InvokeButton((Button)reuseDialog.FindName("SaveButton"));
             WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen, 4000, () => "saved link while reusing narrow grant");
             Assert(sitesSource.SavedGrants.Count == grantsCountBeforeReuse,
                 "saving site link must reuse existing active grant without overwriting device bindings, expiry, or extra purposes");
 
-            // Pending unbound grant (DeviceBindings = []) must surface warning and allow binding newly paired devices directly inside BrowserSiteEditorWindow.
+            // Pending unbound broad grant (Project + DeviceBindings = []) must surface scope notice, require confirmation when modifying devices, and preserve grant metadata.
             var pendingGrantId = Guid.NewGuid();
             var grantsCountBeforePendingBind = sitesSource.SavedGrants.Count;
+            var setCallsBeforeBlockedSave = sitesSource.SetCalls.Count;
             sitesSource.SeedWebsiteAccount(new BrowserSiteAccountChoice(
                 activeHttpsEntryId, 5, "https://app.example.com", "工作门户", "w***@example.com", KeyVaultEntryStatuses.Active,
                 [
@@ -827,7 +832,8 @@ internal static class BrowserSitesChecks
             Assert(fullVm.SiteEditor!.ShowDeviceBindingsSection
                 && fullVm.SiteEditor.ShowsPendingDeviceBindingHint
                 && fullVm.SiteEditor.SelectedDevicesCount == 0
-                && fullVm.SiteEditor.DeviceRows.Count == 2,
+                && fullVm.SiteEditor.DeviceRows.Count == 2
+                && !fullVm.SiteEditor.HasBroadScopeDeviceBindingChange,
                 "BrowserSiteEditorWindow did not prompt pending device binding with paired receivers");
             WaitFor(() => Descendants<CheckBox>(bindDialog).Any(cb =>
                     cb.IsEnabled && cb.DataContext is KeyVaultDeviceSelectionRow row && row.ConnectorId == codexDeviceId),
@@ -836,8 +842,26 @@ internal static class BrowserSitesChecks
                 cb.IsEnabled && cb.DataContext is KeyVaultDeviceSelectionRow row && row.ConnectorId == codexDeviceId);
             ((IToggleProvider)new CheckBoxAutomationPeer(firstDeviceCheckBox).GetPattern(PatternInterface.Toggle)!).Toggle();
             Drain();
-            Assert(fullVm.SiteEditor.SelectedDevicesCount == 1 && !fullVm.SiteEditor.ShowsPendingDeviceBindingHint,
-                "toggling paired device checkbox did not select receiver in BrowserSiteEditorWindow");
+            var confirmScopeBox = (CheckBox)bindDialog.FindName("ConfirmBroadScopeCheckBox");
+            Assert(fullVm.SiteEditor.SelectedDevicesCount == 1
+                && !fullVm.SiteEditor.ShowsPendingDeviceBindingHint
+                && fullVm.SiteEditor.HasBroadScopeDeviceBindingChange
+                && confirmScopeBox.IsVisible,
+                "toggling paired device on a broad grant did not reveal scope confirmation check");
+
+            InvokeButton((Button)bindDialog.FindName("SaveButton"));
+            Drain();
+            Assert(fullVm.SiteEditor.HasError
+                && fullVm.SiteEditor.Error == Loc.T("Preview.0329")
+                && sitesSource.SetCalls.Count == setCallsBeforeBlockedSave
+                && sitesSource.SavedGrants.Count == grantsCountBeforePendingBind
+                && fullVm.IsEditorOpen,
+                "modifying broad grant devices must require explicit scope confirmation before RPC");
+
+            ((IToggleProvider)new CheckBoxAutomationPeer(confirmScopeBox).GetPattern(PatternInterface.Toggle)!).Toggle();
+            Drain();
+            Assert(fullVm.SiteEditor.ConfirmBroadScopeDeviceChange && !fullVm.SiteEditor.HasError,
+                "toggling broad scope confirmation check did not clear validation error");
             InvokeButton((Button)bindDialog.FindName("SaveButton"));
             WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen && sitesSource.SavedGrants.Count == grantsCountBeforePendingBind + 1,
                 4000, () => "binding device from BrowserSiteEditorWindow updated existing grant");
