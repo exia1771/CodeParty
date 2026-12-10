@@ -10,7 +10,6 @@
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
-                    xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
                     xmlns:members="clr-namespace:HarnessHub.Client.ViewModels.Members"
                     xmlns:views="clr-namespace:HarnessHub.Client.Views">
 
@@ -178,23 +177,16 @@
             </DockPanel>
             <Rectangle Height="1" Margin="0,9,0,8" Fill="{DynamicResource Brush.Border}" />
 
-            <!-- 模型（单行、中间省略、完整名在 ToolTip）+ 右侧思考级别徽标。2026-11-08 用户：“为啥悬浮显示没有思考级别”——
-                 徽标原来只写裸值（high / 未提供），看不出是思考级别；现在带“思考级别 · ”前缀，值只来自接收端上报的
-                 reasoning（配置 / 未确认照模型行加后缀），没上报写“未提供”、不支持写“不提供”，弱化颜色，不编造。 -->
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Text="{Binding ModelText}" FontSize="14" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                           Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center"
-                           AutomationProperties.Name="{Binding ModelToolTip}" />
-                <Border Grid.Column="1" Margin="8,0,0,0" Padding="7,2" CornerRadius="6" MaxWidth="172" Background="{DynamicResource Brush.Hover}"
-                        VerticalAlignment="Center" AutomationProperties.Name="{Binding ReasoningAccessibleText}">
-                    <TextBlock Text="{Binding ReasoningBadgeText}" Tag="{Binding ReasoningIsMissing}" Style="{StaticResource RuntimeCard.BadgeText}"
-                               MaxWidth="158" />
-                </Border>
-            </Grid>
+            <!-- 模型与思考级别上下两行（2026-12-10 C04）：悬浮卡是 ToolTip，内部的 ToolTip / 跑马灯都不可靠，
+                 所以长模型名直接按字符换行显示全名，不再中间省略。思考级别徽标放第二行，可用整卡宽度；
+                 值仍只来自接收端上报的 reasoning，没上报写“未提供”、不支持写“不提供”，弱化颜色，不编造。 -->
+            <TextBlock x:Name="ModelNameText" Text="{Binding ModelText}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"
+                       Foreground="{DynamicResource Brush.Text}" AutomationProperties.Name="{Binding ModelToolTip}" />
+            <Border x:Name="ReasoningBadge" Margin="0,4,0,0" Padding="7,2" CornerRadius="6" HorizontalAlignment="Left" Background="{DynamicResource Brush.Hover}"
+                    AutomationProperties.Name="{Binding ReasoningAccessibleText}">
+                <TextBlock Text="{Binding ReasoningBadgeText}" Tag="{Binding ReasoningIsMissing}" Style="{StaticResource RuntimeCard.BadgeText}"
+                           MaxWidth="286" TextWrapping="Wrap" TextTrimming="None" />
+            </Border>
 
             <!-- 缓存命中：优先会话累计，回退这一轮时同步显示作用域；只有真实比例才画条 -->
             <DockPanel Margin="0,8,0,0">
@@ -211,48 +203,59 @@
 
             <Rectangle Height="1" Margin="0,9,0,8" Fill="{DynamicResource Brush.Border}" />
 
-            <!-- 次要数值：上下文 / 本次会话 Token / 本次会话费用；缺失是“—”而不是 0% 或 0 -->
-            <Button x:Name="ContextCompositionToggle" behaviors:PopupToggle.Target="{Binding ElementName=ContextCompositionPopup}" Padding="0,2" Margin="0,0,0,5"
-                    Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch"
-                    AutomationProperties.Name="{loc:T Ui.0138}" AutomationProperties.HelpText="{loc:T Ui.0139}">
-                <Button.Template>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter />
-                        </Border>
-                    </ControlTemplate>
-                </Button.Template>
-                <controls:ContextBar Height="22" FirstLabel="{loc:T Ui.0140}" FirstShare="{Binding ContextFirstShare}"
+            <!-- 上下文构成（2026-12-10 C02）：悬浮卡宿主是 ToolTip，任何按下都会关掉它，原“点条弹小卡”在实际入口看不住。
+                 现在构成条下方常驻一行三列图例（系统 / 工具 / 消息 + 大小），悬停或键盘聚焦打开卡片即可持续查看，
+                 不需要再点。接收端没报构成时只显示一行原因；部分上报时未知项写“未提供”并附原因，不显示为 0。 -->
+            <StackPanel x:Name="ContextComposition" Opacity="{Binding NumbersOpacity}" Margin="0,0,0,8">
+                <!-- 构成不完整时条只画已用占比：用中性的 Meter 色，避免和下方「系统」图例同色而被读成系统占比。 -->
+                <controls:ContextBar x:Name="ContextUsageBar" Height="22" FirstLabel="{loc:T Ui.0140}" FirstShare="{Binding ContextFirstShare}"
                                      SecondShare="{Binding ContextSecondShare}" ThirdShare="{Binding ContextThirdShare}"
-                                     FirstBrush="{DynamicResource Brush.Usage.CacheWrite}" SecondBrush="{DynamicResource Brush.Usage.CacheRead}"
+                                     SecondBrush="{DynamicResource Brush.Usage.CacheRead}"
                                      ThirdBrush="{DynamicResource Brush.Usage.Output}" TrackBrush="{DynamicResource Brush.Liquid.Track}"
                                      SeparatorBrush="{DynamicResource Brush.Surface.Card}" ToolTipService.IsEnabled="False"
-                                     AutomationProperties.Name="{Binding Context.DetailText}" />
-            </Button>
-            <!-- 2026-11-11 Exia：点上下文条弹出界面内小卡片，不再在头像卡里内联展开列表。 -->
-            <Popup x:Name="ContextCompositionPopup" PlacementTarget="{Binding ElementName=ContextCompositionToggle}" Placement="Top"
-                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
-                <controls:LiquidBorder CornerRadius="14" Padding="12,10" MaxWidth="220"
-                                       Background="{DynamicResource Brush.Tip}" BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1">
-                    <StackPanel DataContext="{Binding Context}" MinWidth="188">
-                        <TextBlock Text="{loc:T Ui.0141}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
-                        <Grid Margin="0,6,0,0">
-                            <!-- 数值列 Auto：宽度按最长数值量出来，避免被固定列宽截断。 -->
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                            <TextBlock Text="{loc:T Ui.0142}" FontSize="11.5" Foreground="{DynamicResource Brush.Usage.CacheWrite}" />
-                            <TextBlock Grid.Column="1" Text="{Binding SystemAmount}" TextAlignment="Right" FontSize="11.5"
-                                       Foreground="{DynamicResource Brush.Usage.CacheWrite}" AutomationProperties.Name="{Binding SystemText}" />
-                            <TextBlock Grid.Row="1" Text="{loc:T Ui.0010}" FontSize="11.5" Margin="0,2,0,0" Foreground="{DynamicResource Brush.Usage.CacheRead}" />
-                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ToolsAmount}" TextAlignment="Right" FontSize="11.5" Margin="0,2,0,0"
-                                       Foreground="{DynamicResource Brush.Usage.CacheRead}" AutomationProperties.Name="{Binding ToolsText}" />
-                            <TextBlock Grid.Row="2" Text="{loc:T Ui.0011}" FontSize="11.5" Margin="0,2,0,0" Foreground="{DynamicResource Brush.Usage.Output}" />
-                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding MessageAmount}" TextAlignment="Right" FontSize="11.5" Margin="0,2,0,0"
-                                       Foreground="{DynamicResource Brush.Usage.Output}" AutomationProperties.Name="{Binding MessageText}" />
-                        </Grid>
+                                     AutomationProperties.Name="{Binding Context.DetailText}">
+                    <controls:ContextBar.Style>
+                        <Style TargetType="controls:ContextBar">
+                            <Setter Property="FirstBrush" Value="{DynamicResource Brush.Usage.CacheWrite}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Context.HasComposition}" Value="False">
+                                    <Setter Property="FirstBrush" Value="{DynamicResource Brush.Meter.Fill}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </controls:ContextBar.Style>
+                </controls:ContextBar>
+                <UniformGrid x:Name="ContextLegend" Rows="1" Columns="3" Margin="0,6,0,0" DataContext="{Binding Context}"
+                             Visibility="{Binding HasBreakdown, Converter={StaticResource HoverCard.VisibleWhen}}">
+                    <StackPanel Margin="0,0,6,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.CacheWrite}" VerticalAlignment="Center" />
+                            <TextBlock Text="{loc:T Ui.0142}" FontSize="11" Margin="5,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding SystemAmount}" FontSize="12" FontWeight="SemiBold" Margin="0,1,0,0" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource Brush.Text}" AutomationProperties.Name="{Binding SystemText}" />
                     </StackPanel>
-                </controls:LiquidBorder>
-            </Popup>
+                    <StackPanel Margin="3,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.CacheRead}" VerticalAlignment="Center" />
+                            <TextBlock Text="{loc:T Ui.0010}" FontSize="11" Margin="5,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding ToolsAmount}" FontSize="12" FontWeight="SemiBold" Margin="0,1,0,0" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource Brush.Text}" AutomationProperties.Name="{Binding ToolsText}" />
+                    </StackPanel>
+                    <StackPanel Margin="6,0,0,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource Brush.Usage.Output}" VerticalAlignment="Center" />
+                            <TextBlock Text="{loc:T Ui.0011}" FontSize="11" Margin="5,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding MessageAmount}" FontSize="12" FontWeight="SemiBold" Margin="0,1,0,0" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource Brush.Text}" AutomationProperties.Name="{Binding MessageText}" />
+                    </StackPanel>
+                </UniformGrid>
+                <TextBlock x:Name="ContextCompositionNote" DataContext="{Binding Context}" Text="{Binding CompositionGapText}" FontSize="11" Margin="0,5,0,0"
+                           TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextSubtle}"
+                           Visibility="{Binding CompositionGapText, Converter={StaticResource HoverCard.VisibleWhen}}" />
+            </StackPanel>
             <StackPanel Opacity="{Binding NumbersOpacity}">
                 <Grid>
                     <Grid.ColumnDefinitions>

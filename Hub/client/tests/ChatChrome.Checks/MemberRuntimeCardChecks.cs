@@ -27,7 +27,7 @@ internal static class MemberRuntimeCardChecks
         CheckHistoricalRuntime();
         CheckCurrentStepBlock();
         CheckStatusLineDedupCapAndLeftAlignment();
-        Console.WriteLine("PASS: shared member runtime card adapter keeps cache 0/100/99.9/unknown/zero-input distinct, shows empty members as dashes, middle-ellipsizes models, marks stale values, deduplicates/left-aligns hover status line and derives output throughput only from a complete sample");
+        Console.WriteLine("PASS: shared member runtime card adapter keeps cache 0/100/99.9/unknown/zero-input distinct, shows empty members as dashes, keeps full model names, marks stale values, deduplicates/left-aligns hover status line and derives output throughput only from a complete sample");
     }
 
     private static void CheckStatusLineDedupCapAndLeftAlignment()
@@ -275,9 +275,9 @@ internal static class MemberRuntimeCardChecks
         var member = Member();
         var longModel = new MemberRuntimeCardViewModel(member,
             new ChatRuntimeViewModel(Runtime(model: new RuntimeModel { Id = "claude-sonnet-4-5-20250929", Basis = ModelBasis.Effective }), true));
-        Assert(longModel.ModelText.Contains('…') && longModel.ModelText.EndsWith("20250929", StringComparison.Ordinal)
+        Assert(longModel.ModelText == "claude-sonnet-4-5-20250929"
             && longModel.ModelToolTip.Contains("claude-sonnet-4-5-20250929", StringComparison.Ordinal),
-            "a long model name did not keep its prefix / date suffix or lost the full tooltip");
+            "a long model name was shortened on the card or lost the full accessible name");
         Assert(!longModel.ModelIsMissing, "a reported model read as missing");
         Assert(longModel.ReasoningBadgeText == "思考级别 · high" && !longModel.ReasoningIsMissing
             && longModel.AccessibleText.Contains("思考级别 high", StringComparison.Ordinal),

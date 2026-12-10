@@ -14,8 +14,6 @@ namespace HarnessHub.Client.ViewModels.Members;
 /// </summary>
 public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.ObservableObject
 {
-    private const int ModelMaxLength = 22;
-
     private readonly string? modelName;
 
     public MemberRuntimeCardViewModel(
@@ -127,12 +125,12 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     public bool ModelIsMissing => !HasModel;
 
     /// <summary>
-    /// Single-line model name with a middle ellipsis so a long versioned id keeps both its family prefix and its
-    /// date suffix (claude-opus-…-20261101); the full name stays in the tooltip.
+    /// The full model name (2026-12-10 C04): the card wraps it on its own line instead of a middle ellipsis, so a
+    /// long versioned id stays readable inside the hover card where a nested tooltip cannot be relied on.
     /// </summary>
     public string ModelText => modelName is null
         ? "—"
-        : MiddleEllipsis(modelName, ModelMaxLength) + ModelSuffix;
+        : modelName + ModelSuffix;
 
     public string ModelSuffix { get; }
 
@@ -285,13 +283,4 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
     }
 
     public override string ToString() => AccessibleText;
-
-    /// <summary>Shorten by replacing the middle with "…" while keeping the family prefix and the version suffix.</summary>
-    private static string MiddleEllipsis(string text, int maxLength)
-    {
-        if (text.Length <= maxLength) return text;
-        var head = Math.Max(1, (maxLength - 1) / 2 + 2);
-        var tail = Math.Max(1, maxLength - 1 - head);
-        return text[..head] + "…" + text[^tail..];
-    }
 }

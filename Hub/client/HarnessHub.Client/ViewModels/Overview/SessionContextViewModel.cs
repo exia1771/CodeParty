@@ -82,6 +82,12 @@ public sealed class SessionContextViewModel : HarnessHub.Client.Behaviors.IStabl
     public string CompositionNote => context?.Breakdown is null ? Loc.T("Work.0094")
         : double.IsNaN(SystemShare) ? Loc.T("Work.0095")
         : Loc.T("Work.0096");
+    /// <summary>The avatar card legend shows amounts whenever any breakdown was reported.</summary>
+    public bool HasBreakdown => context?.Breakdown is not null;
+    /// <summary>Why the composition is missing or partial; null when all three parts are known.</summary>
+    public string? CompositionGapText => context?.Breakdown is null ? Loc.T("Work.0094")
+        : double.IsNaN(SystemShare) ? Loc.T("Work.0095")
+        : null;
     public string DetailText => $"{Name}，{(runtime?.IsHistorical == true ? Loc.T("Member.0176") : Loc.T("Work.0097"))}。{runtime?.ChatContextDetail ?? Loc.T("Member.0109")}。"
         + $"{runtime?.ContextPercentText}。{WindowNote}。{SystemText}，{ToolsText}，{MessageText}。"
         + Loc.T("Work.0098")
