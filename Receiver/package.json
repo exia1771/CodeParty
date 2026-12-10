@@ -1,6 +1,6 @@
 {
   "name": "@codeparty/receiver",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Run and manage local coding assistant connectors.",
   "license": "MIT",
   "repository": {
