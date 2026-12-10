@@ -189,12 +189,17 @@ internal static class UiPhase2CardChecks
             var note = (TextBlock)content.FindName("ContextCompositionNote");
             var modelText = (TextBlock)content.FindName("ModelNameText");
             var badge = (FrameworkElement)content.FindName("ReasoningBadge");
+            var bar = (ContextBar)content.FindName("ContextUsageBar");
+            Color Paint(string key) => ((SolidColorBrush)Application.Current.FindResource(key)).Color;
+            Color[] categories = [Paint("Brush.Usage.CacheWrite"), Paint("Brush.Usage.CacheRead"), Paint("Brush.Usage.Output")];
+            bool NeutralUsage() => bar.FirstBrush is SolidColorBrush { Color: var fill } && fill == Paint("Brush.Meter.Fill") && !categories.Contains(fill);
             // The card lives in a ToolTip host: any press dismisses it, so the composition must not hide behind a click.
             Assert(content.FindName("ContextCompositionToggle") is null && content.FindName("ContextCompositionPopup") is null
                 && !Descendants<System.Windows.Controls.Primitives.Popup>(content).Any(),
                 "the hover card still hides its composition behind a click that closes the ToolTip host");
             Assert(!legend.IsVisible && note.IsVisible && note.Text == card.Context.CompositionNote,
                 "an unreported composition did not show its reason instead of a legend");
+            Assert(NeutralUsage(), "an unknown composition painted occupancy in a category colour");
 
             const string longModel = "anthropic/claude-sonnet-4-5-20250929-thinking-extended-preview";
             var known = Card(new ReceiverContextBreakdown { SystemTokens = Estimate(698), ToolsTokens = Estimate(141000), MessageTokens = Estimate(484302) },
@@ -207,6 +212,8 @@ internal static class UiPhase2CardChecks
                 && amounts.Select(AutomationProperties.GetName).SequenceEqual(new[] { known.Context.SystemText, known.Context.ToolsText, known.Context.MessageText }),
                 "the persistent legend lost a category, its amount or its full accessible name");
             AssertFits(content, amounts, "context legend amounts");
+            Assert(bar.FirstBrush is SolidColorBrush { Color: var systemFill } && systemFill == categories[0],
+                "a complete composition no longer paints its system segment in the legend colour");
             var lineHeight = modelText.FontSize * modelText.FontFamily.LineSpacing;
             Assert(modelText.Text == longModel && modelText.ActualHeight > lineHeight * 1.5 && modelText.TextTrimming == TextTrimming.None,
                 "a long model name was trimmed instead of wrapping to its full text");
@@ -223,6 +230,10 @@ internal static class UiPhase2CardChecks
             Assert(legend.IsVisible && note.IsVisible && note.Text == partial.Context.CompositionNote && !partial.Context.HasComposition
                 && !Descendants<TextBlock>(legend).Any(text => text.Text == "0"),
                 "a partial composition looked complete or turned an unknown part into zero");
+            // The fallback bar is used / window only; it must not reuse the legend's 系统 colour (2026-12-10 round 2).
+            Assert(NeutralUsage() && partial.ContextFirstShare == partial.Context.UsedShare && partial.ContextSecondShare == 0 && partial.ContextThirdShare == 0
+                && partial.Context.SystemAmount == known.Context.SystemAmount && partial.Context.ToolsAmount == "未提供" && partial.ContextValue == known.ContextValue,
+                "a partial composition painted occupancy in a category colour or changed used / reported / unknown values");
             if (output is not null) SaveCardThemes(content, output, "avatar-runtime-card-partial");
 
             content.DataContext = card;
