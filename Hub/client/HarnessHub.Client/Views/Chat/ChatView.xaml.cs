@@ -1653,12 +1653,39 @@ public partial class ChatView : UserControl
         if (restoreFocus && anchor is { IsVisible: true }) anchor.Focus();
     }
 
-    /// <summary>Keep the +N button reachable when floating tiles are shown over the chat. No inset without overflow.</summary>
-    public double ActivityOverflowBottomInset()
+    /// <summary>
+    /// Returns the compact +N button's bounds in <paramref name="relativeTo"/> coordinates while it is
+    /// actually visible and uncovered inside the chat view, so an overlapping floating tile can keep
+    /// only that local button reachable without truncating the overlay canvas.
+    /// </summary>
+    internal bool TryGetExposedActivityOverflowBounds(Visual relativeTo, out Rect bounds)
     {
-        if (ActivityOverflow is not { IsVisible: true, ActualHeight: > 0 } || ActualHeight <= 0) return 0;
-        var top = ActivityOverflow.TranslatePoint(new Point(0, 0), this).Y;
-        return Math.Clamp(ActualHeight - top + 6, 0, ActualHeight);
+        bounds = Rect.Empty;
+        if (!IsVisible || SearchPalette.IsVisible || DropOverlay.IsVisible
+            || ActivityOverflow is not { IsVisible: true, ActualWidth: > 0, ActualHeight: > 0 } button
+            || !SharesVisualRoot(button, relativeTo))
+        {
+            return false;
+        }
+
+        bounds = button.TransformToVisual(relativeTo)
+            .TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
+        return bounds.Width > 0 && bounds.Height > 0;
+    }
+
+    private static bool SharesVisualRoot(DependencyObject first, DependencyObject second)
+    {
+        return ReferenceEquals(VisualRootOf(first), VisualRootOf(second));
+
+        static DependencyObject VisualRootOf(DependencyObject node)
+        {
+            while (VisualTreeHelper.GetParent(node) is { } parent)
+            {
+                node = parent;
+            }
+
+            return node;
+        }
     }
 
     // The compact +N is a shortcut to the existing floating member tile, not a second member window.

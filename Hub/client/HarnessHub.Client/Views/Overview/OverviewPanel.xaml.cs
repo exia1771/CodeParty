@@ -2,12 +2,14 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Client.Views.Chat;
 using Microsoft.Win32;
 using HarnessHub.Client.Localization;
 
@@ -22,6 +24,9 @@ public partial class OverviewPanel : UserControl
     private bool storeAssignedExplicitly;
     private ConversationWorkViewModel? watchedWork;
     private INotifyPropertyChanged? observedTileHost;
+    private bool hasOverflowCutout;
+    private Rect cachedHostBounds;
+    private Rect cachedOverflowBounds;
 
     public OverviewPanel()
     {
@@ -99,6 +104,7 @@ public partial class OverviewPanel : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs args)
     {
+        ClearOverflowCutout();
         FriendsList.SetHostBackgroundAttachment(false);
         UpdateWorkWatch(forceRelease: true);
         if (!storeAssignedExplicitly)
@@ -144,6 +150,7 @@ public partial class OverviewPanel : UserControl
 
     private void OnVisibleChanged(object sender, DependencyPropertyChangedEventArgs args)
     {
+        if (args.NewValue is false) ClearOverflowCutout();
         UpdateWorkWatch();
         if (args.NewValue is not false || Keyboard.FocusedElement is not DependencyObject focused || !IsAncestorOf(focused)) return;
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
@@ -151,6 +158,88 @@ public partial class OverviewPanel : UserControl
             if (!IsVisible && Keyboard.FocusedElement is DependencyObject still && IsAncestorOf(still)) FocusStranded?.Invoke(this, EventArgs.Empty);
         });
     }
+
+    /// <summary>
+    /// Aligns the floating tiles overlay below <paramref name="chat"/>'s header while keeping its bottom edge
+    /// at the window bottom so both tiles share the full draggable area (including over the composer).
+    /// Only when a visible tile overlaps the compact +N button is that local button circle excluded.
+    /// </summary>
+    public void SyncChatOverlay(ChatView chat)
+    {
+        chat.BodyInsetRight = 0;
+        var top = chat.IsVisible && chat.Header.IsVisible
+            ? chat.Header.ActualHeight + chat.Header.Margin.Top + chat.Header.Margin.Bottom
+            : 0;
+        if (Math.Abs(Margin.Top - top) > 0.25 || Math.Abs(Margin.Bottom) > 0.25)
+        {
+            Margin = new Thickness(0, top, 0, 0);
+        }
+
+        UpdateOverflowCutout(chat);
+    }
+
+    private void UpdateOverflowCutout(ChatView chat)
+    {
+        if (!IsVisible || ActualWidth <= 0 || ActualHeight <= 0
+            || !chat.TryGetExposedActivityOverflowBounds(this, out var overflowBounds))
+        {
+            ClearOverflowCutout();
+            return;
+        }
+
+        var hostBounds = new Rect(0, 0, ActualWidth, ActualHeight);
+        if (!hostBounds.IntersectsWith(overflowBounds)
+            || (!OverlapsTile(WorkspaceFilesTile, overflowBounds) && !OverlapsTile(FriendsTile, overflowBounds)))
+        {
+            ClearOverflowCutout();
+            return;
+        }
+
+        if (hasOverflowCutout
+            && CloseRect(cachedHostBounds, hostBounds)
+            && CloseRect(cachedOverflowBounds, overflowBounds))
+        {
+            return;
+        }
+
+        // Inflate the outer rect so tile drop shadows and outer resize thumbs are never trimmed when cutting out +N.
+        var outerRect = Rect.Inflate(hostBounds, 48, 48);
+        var radiusX = overflowBounds.Width / 2;
+        var radiusY = overflowBounds.Height / 2;
+        var center = new Point(overflowBounds.X + radiusX, overflowBounds.Y + radiusY);
+        var cutout = new CombinedGeometry(
+            GeometryCombineMode.Exclude,
+            new RectangleGeometry(outerRect),
+            new EllipseGeometry(center, radiusX, radiusY));
+        cutout.Freeze();
+        Clip = cutout;
+        hasOverflowCutout = true;
+        cachedHostBounds = hostBounds;
+        cachedOverflowBounds = overflowBounds;
+    }
+
+    private bool OverlapsTile(FloatingTile tile, Rect targetInOverlay)
+    {
+        if (tile is not { IsVisible: true, ActualWidth: > 0, ActualHeight: > 0 }) return false;
+        var bounds = tile.TransformToVisual(this).TransformBounds(new Rect(0, 0, tile.ActualWidth, tile.ActualHeight));
+        // Account for the 4-DIP outer resize thumb overhang around each tile.
+        return Rect.Inflate(bounds, 4, 4).IntersectsWith(targetInOverlay);
+    }
+
+    private void ClearOverflowCutout()
+    {
+        if (!hasOverflowCutout && Clip is null) return;
+        Clip = null;
+        hasOverflowCutout = false;
+        cachedHostBounds = Rect.Empty;
+        cachedOverflowBounds = Rect.Empty;
+    }
+
+    private static bool CloseRect(Rect a, Rect b) =>
+        Math.Abs(a.X - b.X) <= 0.25
+        && Math.Abs(a.Y - b.Y) <= 0.25
+        && Math.Abs(a.Width - b.Width) <= 0.25
+        && Math.Abs(a.Height - b.Height) <= 0.25;
 
     /// <summary>
     /// Keeps <see cref="GroupViewModel.Work"/> watched while the floating tiles overlay is visible, even when

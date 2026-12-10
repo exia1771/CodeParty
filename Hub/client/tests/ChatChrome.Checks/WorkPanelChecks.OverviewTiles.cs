@@ -29,7 +29,8 @@ internal static partial class WorkPanelChecks
         CheckFolderRowBorderlessAndDirectDrag();
         CheckFloatingTileDragResizePersistClampAndClickThrough();
         CheckOverlayWatchesWorkWhenPillsOffAndZeroFiles(screenshots);
-        Console.WriteLine("PASS: overview tiles — two floating tiles (combined folder+files without divider, direct folder-row drag incl. FolderNameText, double-click open preserved, zero-file collapse & expanded-size restore, plus friends list), click-through empty space, independent drag/8-edge resize/persistence, shrink clamping, work-watch with pills off + zero files, top ≤ 50 %, friends ≈ 35 % (≤ 40 % in short windows), workspace marquee");
+        CheckTileDragBoundaryThroughComposerToBottom(screenshots);
+        Console.WriteLine("PASS: overview tiles — two floating tiles (combined folder+files without divider, direct folder-row drag incl. FolderNameText, double-click open preserved, zero-file collapse & expanded-size restore, plus friends list), click-through empty space, independent drag/8-edge resize/persistence, shrink clamping, work-watch with pills off + zero files, top ≤ 50 %, friends ≈ 35 % (≤ 40 % in short windows), workspace marquee, full-canvas drag over composer to bottom edge with local +N toggle");
     }
 
     private static void CheckFloatingTileGeometryAndStore()
@@ -822,6 +823,263 @@ internal static partial class WorkPanelChecks
             Drain();
             Assert(!groupA.Work.IsWatched && !groupB.Work.IsWatched,
                 $"closing window leaked group.Work watch (A={groupA.Work.IsWatched}, B={groupB.Work.IsWatched})");
+        }
+        finally
+        {
+            if (window.IsVisible) window.Close();
+            model.Shutdown();
+            try { if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    private static void CheckTileDragBoundaryThroughComposerToBottom(string? screenshots)
+    {
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HarnessHub-tiles-boundary-" + Guid.NewGuid().ToString("N"));
+        var friends = Enumerable.Range(1, 5)
+            .Select(index => Friend($"成员{index:00}", Colors.CadetBlue, Colors.SteelBlue))
+            .ToArray();
+        var group = Group("合成磁贴底边群", friends);
+        var files = new[]
+        {
+            File("client/Views/Overview/OverviewPanel.xaml.cs", "modified", 14, 4, 1),
+            File("client/Views/Chat/ChatView.xaml.cs", "modified", 8, 6, 2)
+        };
+
+        var model = new MainWindowViewModel(
+            new TileWatchAppInfo(),
+            ContextMenuServiceProxy.Make<HarnessHub.Contracts.IQueryService>((method, _) => method.Name switch
+            {
+                nameof(HarnessHub.Contracts.IQueryService.GetProjectsAsync) => Task.FromResult(new HarnessHub.Contracts.Queries.ProjectsResult { Projects = [] }),
+                _ => throw new NotSupportedException(method.Name)
+            }),
+            ContextMenuServiceProxy.Make<HarnessHub.Contracts.ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            ContextMenuServiceProxy.Make<HarnessHub.Contracts.IAdminService>((method, _) => method.Name switch
+            {
+                nameof(HarnessHub.Contracts.IAdminService.GetTeamsAsync) => Task.FromResult(new HarnessHub.Contracts.Admin.TeamsResult { Teams = [] }),
+                _ => throw new NotSupportedException(method.Name)
+            }),
+            ContextMenuServiceProxy.Make<HarnessHub.Contracts.Events.IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(dir));
+        model.Settings.IsMaterialEnabled = false;
+        model.Settings.IsReducedMotion = true;
+        model.Settings.ShowFriendActivity = true;
+        model.IsRightPanelPreferred = true;
+
+        var window = new HarnessHub.Client.Views.MainWindow(model)
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Width = 950,
+            Height = 760
+        };
+        try
+        {
+            window.Show();
+            Pause(150);
+            Drain();
+            model.Groups.Add(group);
+            model.SelectedGroup = group;
+            Pause(150);
+            Drain();
+            group.Work.Apply(List(View(friends[0], "s1", 1, true, files, [], [])), Owners(friends));
+            Pause(120);
+            Drain();
+
+            void AssertPlusNHit(Button button, Window host)
+            {
+                var point = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), host);
+                var hit = host.InputHitTest(point) as DependencyObject;
+                while (hit is not null && !ReferenceEquals(hit, button))
+                {
+                    hit = hit is Visual || hit is System.Windows.Media.Media3D.Visual3D
+                        ? VisualTreeHelper.GetParent(hit)
+                        : LogicalTreeHelper.GetParent(hit);
+                }
+
+                Assert(ReferenceEquals(hit, button), "overlapping tile obscured the local +N button");
+            }
+
+            void ClickControl(Button button)
+            {
+                button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Drain();
+            }
+
+            void AssertDragBottomMatches(
+                Window host,
+                ChatView chatView,
+                OverviewPanel pane,
+                string label,
+                string screenshotPrefix)
+            {
+                var tiles = (OverviewTileLayout)pane.FindName("Tiles");
+                var workspaceTile = (FloatingTile)pane.FindName("WorkspaceFilesTile");
+                var filesScroll = (ScrollViewer)pane.FindName("OverviewScroll");
+                var membersTile = (FloatingTile)pane.FindName("FriendsTile");
+                var membersList = (ActivityOverflowView)pane.FindName("FriendsList");
+                var overflow = (Button)chatView.FindName("ActivityOverflow");
+                var inputField = (FrameworkElement)chatView.FindName("InputField");
+                var folderHeader = (FrameworkElement)pane.FindName("FolderRow");
+                var membersHeader = (FrameworkElement)membersList.FindName("OverflowHeader");
+                var chatWidthBefore = chatView.ActualWidth;
+
+                Assert(filesScroll.IsVisible, $"{label}: WorkspaceFilesTile did not render changed files");
+                Assert(overflow.IsVisible && chatView.ActivityLayout is { HasOverflow: true },
+                    $"{label}: +N must be visible for drag boundary check");
+                Assert(Math.Abs(pane.Margin.Bottom) < 0.5,
+                    $"{label}: OverviewPane.Margin.Bottom truncated canvas ({pane.Margin.Bottom:0.0})");
+
+                var chatBounds = new Rect(
+                    chatView.TranslatePoint(new Point(0, 0), host),
+                    chatView.TranslatePoint(new Point(chatView.ActualWidth, chatView.ActualHeight), host));
+                var inputBounds = new Rect(
+                    inputField.TranslatePoint(new Point(0, 0), host),
+                    inputField.TranslatePoint(new Point(inputField.ActualWidth, inputField.ActualHeight), host));
+
+                double DragTileToBottom(FloatingTile tile, FrameworkElement handle, OverviewTileRole role, double dx, string shotName)
+                {
+                    var down = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                    {
+                        RoutedEvent = Mouse.PreviewMouseDownEvent,
+                        Source = handle
+                    };
+                    handle.RaiseEvent(down);
+                    Assert(tile.HasPendingDrag, $"{label}: {role} did not arm drag from header");
+                    var startPos = Mouse.GetPosition(tiles);
+                    Assert(tile.TryStepDrag(new Point(startPos.X + dx, startPos.Y + 10000), requireCapture: false),
+                        $"{label}: {role} drag step failed");
+                    Drain();
+
+                    var tileRect = new Rect(
+                        tile.TranslatePoint(new Point(0, 0), host),
+                        tile.TranslatePoint(new Point(tile.ActualWidth, tile.ActualHeight), host));
+                    Assert(tileRect.IntersectsWith(inputBounds),
+                        $"{label}: {role} did not cover composer InputField ({tileRect} vs {inputBounds})");
+
+                    if (!string.IsNullOrEmpty(shotName)) Save(host, screenshots, shotName);
+
+                    var up = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                    {
+                        RoutedEvent = Mouse.PreviewMouseUpEvent,
+                        Source = handle
+                    };
+                    handle.RaiseEvent(up);
+                    Drain();
+                    pane.TileLayoutStore?.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+                    return tileRect.Bottom;
+                }
+
+                // Move WorkspaceFilesTile to bottom first (reset afterwards so FriendsTile starts cleanly).
+                var workspaceBottom = DragTileToBottom(workspaceTile, folderHeader, OverviewTileRole.WorkspaceFiles, -40,
+                    $"{screenshotPrefix}-workspace-tile-drag-bottom.png");
+                tiles.ResetTileAsync(OverviewTileRole.WorkspaceFiles).GetAwaiter().GetResult();
+                pane.TileLayoutStore?.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+                Drain();
+
+                // Now drag FriendsTile via its real OverflowHeader handle through InputField to window bottom.
+                var membersBottom = DragTileToBottom(membersTile, membersHeader, OverviewTileRole.Friends, -40,
+                    $"{screenshotPrefix}-member-tile-drag-bottom.png");
+                // Also verify dragging to left-bottom clears +N and drops any local cutout while keeping the bottom edge.
+                var membersLeftBottom = DragTileToBottom(membersTile, membersHeader, OverviewTileRole.Friends, -10000, string.Empty);
+                Assert(pane.Clip is null, $"{label}: OverviewPane kept a +N cutout after tiles cleared +N");
+                AssertPlusNHit(overflow, host);
+
+                var expectedBottom = chatBounds.Bottom - tiles.ClampMargin;
+                Assert(Math.Abs(membersBottom - expectedBottom) <= 1.5
+                        && Math.Abs(membersLeftBottom - expectedBottom) <= 1.5
+                        && Math.Abs(workspaceBottom - expectedBottom) <= 1.5
+                        && Math.Abs(membersBottom - workspaceBottom) <= 1.5,
+                    $"{label}: bottom drag boundaries mismatch (chatBottom={chatBounds.Bottom:0.0}, expected={expectedBottom:0.0}, member={membersBottom:0.0}, memberLeft={membersLeftBottom:0.0}, workspace={workspaceBottom:0.0})");
+                Assert(Math.Abs(chatView.ActualWidth - chatWidthBefore) < 0.5 && chatView.BodyInsetRight == 0,
+                    $"{label}: dragging tiles altered chat width");
+
+                // Saved placement persists on disk without changing chat width or clipping.
+                var saved = tiles.GetSavedPlacement(OverviewTileRole.Friends);
+                Assert(saved is { Y: > 0 } && tiles.HasCustomPlacement(OverviewTileRole.Friends),
+                    $"{label}: member tile drag position was not saved");
+
+                // Verify +N stays locally hit-testable when FriendsTile is reset back into default bottom-right position.
+                tiles.ResetAllTilesAsync().GetAwaiter().GetResult();
+                pane.TileLayoutStore?.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+                Drain();
+                AssertPlusNHit(overflow, host);
+            }
+
+            var mainChat = (ChatView)window.FindName("ChatView");
+            var mainPane = (OverviewPanel)window.FindName("OverviewPane");
+            var mainTiles = (OverviewTileLayout)mainPane.FindName("Tiles");
+            var mainOverflow = (Button)mainChat.FindName("ActivityOverflow");
+            var mainMembers = (FloatingTile)mainPane.FindName("FriendsTile");
+            var mainWorkspace = (FloatingTile)mainPane.FindName("WorkspaceFilesTile");
+
+            AssertDragBottomMatches(window, mainChat, mainPane, "main-950x760", "c15-fix-main");
+
+            // Main narrow window (560x640): +N positive & negative toggle + local overlap hit-test + drag boundary.
+            window.Width = window.MinWidth;
+            window.Height = 640;
+            Drain();
+            Pause(100);
+            AssertPlusNHit(mainOverflow, window);
+            Save(window, screenshots, "c15-fix-main-narrow-shown.png");
+            ClickControl(mainOverflow);
+            Assert(!mainMembers.IsVisible && mainWorkspace.IsVisible && !model.IsMembersTileVisible,
+                "narrow MainWindow +N did not hide only the member tile");
+            AssertPlusNHit(mainOverflow, window);
+            ClickControl(mainOverflow);
+            Assert(mainMembers.IsVisible && mainWorkspace.IsVisible && model.IsMembersTileVisible,
+                "narrow MainWindow +N did not show the member tile again");
+            Assert(!Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible),
+                "narrow MainWindow +N opened a separate member window");
+
+            window.Width = 950;
+            window.Height = 760;
+            Drain();
+            mainTiles.ResetAllTilesAsync().GetAwaiter().GetResult();
+            model.TileLayoutStore.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+            Drain();
+
+            // Pop-out ChatWindow: 760x640 and minimum narrow width (480x560).
+            var popContext = new ChatWindowViewModel(model, group);
+            var pop = new ChatWindow(popContext) { ShowActivated = false, ShowInTaskbar = false, Width = 760, Height = 640 };
+            pop.Show();
+            try
+            {
+                Drain();
+                Pause(150);
+                var popChat = (ChatView)pop.FindName("Chat");
+                var popPane = (OverviewPanel)pop.FindName("OverviewPane");
+                var popOverflow = (Button)popChat.FindName("ActivityOverflow");
+                var popMembers = (FloatingTile)popPane.FindName("FriendsTile");
+                var popWorkspace = (FloatingTile)popPane.FindName("WorkspaceFilesTile");
+
+                AssertDragBottomMatches(pop, popChat, popPane, "popout-760x640", "c15-fix-popout");
+
+                // Narrow pop-out (480x560): verify +N toggle both ways without truncating OverviewPane.
+                pop.Width = pop.MinWidth;
+                pop.Height = pop.MinHeight;
+                Drain();
+                Pause(100);
+                Assert(Math.Abs(popPane.Margin.Bottom) < 0.5, "narrow popout OverviewPane.Margin.Bottom is non-zero");
+                AssertPlusNHit(popOverflow, pop);
+                Save(pop, screenshots, "c15-fix-popout-narrow-shown.png");
+                ClickControl(popOverflow);
+                Assert(!popMembers.IsVisible && popWorkspace.IsVisible && !popContext.IsMembersTileVisible,
+                    "narrow popout +N did not hide only the member tile");
+                AssertPlusNHit(popOverflow, pop);
+                ClickControl(popOverflow);
+                Assert(popMembers.IsVisible && popWorkspace.IsVisible && popContext.IsMembersTileVisible,
+                    "narrow popout +N did not show the member tile again");
+                Assert(!Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible),
+                    "narrow popout +N opened a separate member window");
+            }
+            finally
+            {
+                pop.Close();
+                popContext.Detach();
+                Drain();
+            }
+
+            Console.WriteLine("PASS: full-canvas drag boundary matches between member and workspace tiles over composer to bottom edge in real MainWindow and ChatWindow, with local +N toggle and narrow windows");
         }
         finally
         {
