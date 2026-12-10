@@ -511,6 +511,9 @@ test('extension editor keeps drafts on external updates and saves through the au
   const local = extensionsOf({ codex: {}, extensions: definitions });
   // Claude Code verifies exclusive loading per session, so its catalog is exclusive like Codex.
   assert.equal(extensionsOf({ claude: {}, extensions: definitions }).exclusive, true);
+  // MiniMax keeps a local MCP catalog but has no verified per-session native isolation yet.
+  assert.equal(extensionsOf({ minimax: {}, extensions: definitions }).exclusive, false);
+  assert.equal(extensionsOf({ minimax: {}, extensions: definitions }).definitions.length, 1);
   assert.equal(extensionsOf({ claude: {}, extensions: definitions }).version, local.version);
   assert.equal(JSON.stringify(local).includes('FIXTURE_TOKEN'), true, 'local editor needs variable names, never values');
   const dir = await mkdtemp(path.join(tmpdir(), 'ui-extensions-'));

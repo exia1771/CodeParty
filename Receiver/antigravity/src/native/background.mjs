@@ -1,17 +1,21 @@
+import { watch as fsWatch } from 'node:fs';
+import path from 'node:path';
 import { readBackgroundArtifacts, backgroundInputDigest } from './background-artifacts.mjs';
 import { msg } from '../../../common/locale.mjs';
 import { BACKGROUND_LIMITS } from '../../../common/work-log.mjs';
 import { randomUUID } from 'node:crypto';
 
 const LIMIT = 500;
+const WATCH_DEBOUNCE_MS = 40;
+const WATCH_FALLBACK_MS = 3000;
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
 const normalStop = new Set(['NO_TOOL_CALL', 'MODEL_STOP']);
 const failedStop = new Set(['ERROR', 'MAX_STEPS_EXCEEDED']);
 
 /** Saved native state supplies observation, never approval or new execution authority. */
 export class AntigravityBackground {
-  constructor({ home, threadId, emit, isCurrent, read = readBackgroundArtifacts, pollMs = 1000, lifecycleEvents = () => [] }) {
-    Object.assign(this, { home, threadId, emit, isCurrent, read, pollMs, lifecycleEvents });
+  constructor({ home, threadId, emit, isCurrent, read = readBackgroundArtifacts, pollMs = 1000, lifecycleEvents = () => [], watch = fsWatch }) {
+    Object.assign(this, { home, threadId, emit, isCurrent, read, pollMs, lifecycleEvents, watch });
     this.calls = new Map();
     this.tasks = new Map();
     this.children = new Map();
@@ -21,6 +25,8 @@ export class AntigravityBackground {
     this.timer = null;
     this.pending = null;
     this.frontier = -1;
+    this.watcher = null;
+    this.watchTimer = null;
   }
 
   async beginTurn(turn) {
@@ -32,6 +38,7 @@ export class AntigravityBackground {
     this.enabled = enabled === true;
     if (!this.enabled) {
       clearTimeout(this.timer); this.timer = null;
+      this.#disarmWatch();
       this.calls.clear(); this.tasks.clear(); this.children.clear(); this.epoch++;
     }
   }
@@ -69,15 +76,53 @@ export class AntigravityBackground {
   tracksChild(id) { return this.children.has(id); }
 
   schedule() {
-    if (this.timer || this.closed || !this.enabled || !this.isCurrent()) return;
+    if (this.closed || !this.enabled || !this.isCurrent()) return;
     const pending = [...this.tasks.values()].some(task => !terminal(task.status) || task.awaitingIdleUntil > Date.now())
       || [...this.calls.values()].some(item => !item.call.terminal || item.name === 'invoke_subagent' && !item.taskId && Date.now() - item.observedAt < 10000);
     if (!pending) return;
+    this.#armWatch();
+    if (this.timer) return;
+    // The native writes a terminal message; watching the artifact tree makes it
+    // visible immediately. A bounded fallback query still covers a missed or
+    // unsupported filesystem event.
+    const delay = this.watcher ? Math.max(this.pollMs, WATCH_FALLBACK_MS) : this.pollMs;
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.refresh().finally(() => this.schedule());
-    }, this.pollMs);
+    }, delay);
     this.timer.unref?.();
+  }
+
+  #artifactRoot() {
+    return path.join(this.home, '.gemini', 'antigravity-cli', 'brain', this.threadId, '.system_generated');
+  }
+
+  #armWatch() {
+    if (this.watcher || this.closed || !this.enabled) return;
+    try {
+      this.watcher = this.watch(this.#artifactRoot(), { recursive: true, persistent: false }, () => this.#onArtifactChange());
+      this.watcher.on?.('error', () => this.#disarmWatch());
+    } catch {
+      // The native tree may not exist until the first step. The fallback poll
+      // retries the watch on its next turn.
+      this.watcher = null;
+    }
+  }
+
+  #disarmWatch() {
+    try { this.watcher?.close?.(); } catch { /* already closed */ }
+    this.watcher = null;
+    clearTimeout(this.watchTimer);
+    this.watchTimer = null;
+  }
+
+  #onArtifactChange() {
+    if (this.watchTimer || this.closed || !this.enabled) return;
+    this.watchTimer = setTimeout(() => {
+      this.watchTimer = null;
+      void this.refresh().catch(() => {});
+    }, WATCH_DEBOUNCE_MS);
+    this.watchTimer.unref?.();
   }
 
   /** Repair known same-session work without creating a wake source. */
@@ -333,6 +378,7 @@ export class AntigravityBackground {
   close() {
     this.closed = true;
     clearTimeout(this.timer); this.timer = null;
+    this.#disarmWatch();
     this.calls.clear(); this.tasks.clear(); this.children.clear();
   }
 }
