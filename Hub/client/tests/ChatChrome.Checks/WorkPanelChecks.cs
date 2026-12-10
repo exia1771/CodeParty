@@ -1200,6 +1200,7 @@ internal static partial class WorkPanelChecks
     {
         var a = Friend("合成好友", Colors.CadetBlue, Colors.SteelBlue);
         var group = Group("合成详情群", [a], direct: a);
+        a.UpdateConnection(1, DateTimeOffset.UtcNow, false);
         Responding(a, nativeProgressAt: DateTimeOffset.UtcNow.AddSeconds(-3));
         group.Thinking.Update([a]);
         var tasks = Tasks(a, SessionTask(a, "合成：实现任务历史", "active", "declared", 2, steps: (8, 2)));
@@ -1239,6 +1240,13 @@ internal static partial class WorkPanelChecks
                     "the details window still shows the top activity strip or the plan card repeats progress / failure text");
                 Assert(Math.Abs((Bounds(block, detail).Top + Bounds(block, detail).Bottom) / 2 - (Bounds(ring, detail).Top + Bounds(ring, detail).Bottom) / 2) <= 1,
                     "the progress ring is not vertically centred on the current task in the details window");
+                var status = (TextBlock)detail.FindName("StateText");
+                var stop = (Button)detail.FindName("StopButton");
+                var minimize = (Button)detail.FindName("DetailMinimize");
+                Assert(status.Text == a.RuntimeCard.StatusLine && status.Text == Loc.T("Usage.0033"),
+                    "work details status diverges from the shared friend status");
+                Assert(Bounds(minimize, detail).Left - Bounds(stop, detail).Right >= 5.5,
+                    "stop and minimize buttons have no coordinated gap");
                 Save((FrameworkElement)detail.FindName("DetailSurface"), screenshots, "c14-detail-window.png");
                 var activeRow = Descendants<Button>(plans).Single(button => button.DataContext is WorkPlanEntryViewModel { IsActive: true });
                 activeRow.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, activeRow));
@@ -1282,6 +1290,35 @@ internal static partial class WorkPanelChecks
                     $"appending at the bottom failed to follow the actual newest activity ({scroll.VerticalOffset:0.#}/{scroll.ScrollableHeight:0.#})");
                 Save((FrameworkElement)popup.Child, screenshots, "c14-detail-step-followed.png");
                 view.CloseFlyout(false);
+                var idle = new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle,
+                    ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+                };
+                a.UpdateReceiver(ReceiverStatusViewModel.From(idle, true, DateTimeOffset.UtcNow));
+                group.Thinking.Update([a]);
+                Drain();
+                Assert(status.Text == a.RuntimeCard.StatusLine && status.Text == Loc.T("Member.0222"),
+                    "idle live work details displayed stopped or a duplicated status");
+                Save((FrameworkElement)detail.FindName("DetailSurface"), screenshots, "c15-work-detail-idle.png");
+                detail.Width = detail.MinWidth;
+                Drain();
+                Assert(status.IsVisible && stop.IsVisible && minimize.IsVisible && Bounds(minimize, detail).Left - Bounds(stop, detail).Right >= 5.5,
+                    "narrow work details lost status or stop/minimize access");
+                Save((FrameworkElement)detail.FindName("DetailSurface"), screenshots, "c15-work-detail-narrow.png");
+                a.UpdateReceiver(ReceiverStatusViewModel.From(idle with { Status = ReceiverStatuses.Expired, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1) },
+                    true, DateTimeOffset.UtcNow));
+                Drain();
+                Assert(status.Text == a.RuntimeCard.StatusLine && status.Text == Loc.T("Member.0212"),
+                    "work details retained a stale online state after receiver expiry");
+                a.UpdateReceiver(ReceiverStatusViewModel.From(idle with
+                {
+                    Activity = ReceiverActivities.Blocked, Error = new ReceiverError { Code = ReceiverErrorCodes.AgentStartFailed, At = DateTimeOffset.UtcNow }
+                }, true, DateTimeOffset.UtcNow));
+                Drain();
+                Assert(status.Text == a.RuntimeCard.StatusLine && status.Text == Loc.T("Branch.0008"),
+                    "work details hid the true blocked state");
+
             }
             finally { detail.Close(); Drain(); }
         }
@@ -1432,11 +1469,13 @@ internal static partial class WorkPanelChecks
             Invoke(avatar);
             WaitFor(() => ReferenceEquals(profileMember, a));
             Assert(privateMember is null, "a single avatar click also opened a private chat");
-            var members = OpenActivityMembers(chat);
-            Assert(members.Layout == layout && members.Group == group && members.IsVisible,
-                "the compact +N did not open the owned all-member window");
-            members.Close();
+            Invoke(overflow);
             Drain();
+            Assert(fixture.IsMembersTileVisible && !Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible),
+                "the compact +N did not show the existing member tile or opened a second window");
+            Invoke(overflow);
+            Drain();
+            Assert(!fixture.IsMembersTileVisible, "the compact +N did not hide the member tile again");
             Invoke(step);
             WaitFor(() => ((Popup)chat.FindName("ActivityFlyout")).IsOpen);
             ((Popup)chat.FindName("ActivityFlyout")).IsOpen = false;
@@ -1526,7 +1565,7 @@ internal static partial class WorkPanelChecks
             }
             finally { cleanWindow.Close(); }
 
-            Assert(chat.ActivityMembersWindow is null, "the retired all-member window was opened by the pill bar");
+            Assert(!Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible), "the retired all-member window was opened by the pill bar");
             if (screenshots is not null) Save(window, screenshots, "activity-bar-with-plus-n.png");
         }
         finally
@@ -1534,15 +1573,7 @@ internal static partial class WorkPanelChecks
             fixture.Settings.ShowFriendActivity = true;
             window.Close();
         }
-        Console.WriteLine("PASS: activity pills hide as a band, compact +N opens the owned all-member window, avatar opens details, other segments stay actionable");
-    }
-
-    private static ActivityOverflowWindow OpenActivityMembers(ChatView chat)
-    {
-        Invoke((Button)chat.FindName("ActivityOverflow"));
-        Drain();
-        return chat.ActivityMembersWindow is { IsVisible: true } members
-            ? members : throw new InvalidOperationException("clicking +N did not open the member window");
+        Console.WriteLine("PASS: activity pills hide as a band, compact +N toggles the member tile, avatar opens details, other segments stay actionable");
     }
 
     private static void CheckActivityFlyoutHeader()

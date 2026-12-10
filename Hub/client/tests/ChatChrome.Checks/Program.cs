@@ -956,6 +956,10 @@ public sealed class ChatFixture(GroupViewModel group, ConversationSearchViewMode
     }
     public ConversationSearchViewModel? Search => search;
     public SettingsViewModel Settings { get; } = new();
+    private bool membersTileVisible;
+    public bool IsMembersTileVisible { get => membersTileVisible; private set => SetProperty(ref membersTileVisible, value); }
+    public void ShowMembersTile() => IsMembersTileVisible = true;
+    public void HideMembersTile() => IsMembersTileVisible = false;
     public bool HasGroup => true;
     public bool ShowFirstRun => false;
     public bool IsLoading => false;

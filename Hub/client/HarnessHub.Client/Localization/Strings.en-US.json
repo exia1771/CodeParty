@@ -1591,6 +1591,7 @@
   "Branch.0171": "Branch · {0} · {1}",
   "Branch.0172": "Yesterday ",
   "Chat.0068": "All members ({0})",
+  "Chat.ToggleMembersTile": "Show / hide member tile",
   "Chat.0069": "{0} more members · {1} total ({2} running)",
   "Chat.0070": "{0} more members · {1} total",
   "Chat.0071": "Resume sent; waiting for reply",

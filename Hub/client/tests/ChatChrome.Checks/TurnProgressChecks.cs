@@ -71,7 +71,7 @@ internal static class TurnProgressChecks
         AssertNoBanned(group.Thinking.Text, group.Thinking.AccessibleText, group.Thinking.Announcement, row.StateText, row.TipText, detail.StateText, detail.TitleState);
         Assert(group.Thinking.IsVisible && group.Thinking.Text == "小岚 处理中 · 原生进展未确认", $"unconfirmed thinking text fabricated clock: '{group.Thinking.Text}'");
         Assert(row.StateText == "处理中 · 原生进展未确认" && !row.HasElapsed && row.ElapsedText == string.Empty, $"activity pill fabricated elapsed for pre-E5: elapsed='{row.ElapsedText}'");
-        Assert(detail.StateText == "处理中 · 原生进展未确认" && detail.TitleState == "处理中" && !detail.HasElapsed && detail.ElapsedText == string.Empty,
+        Assert(detail.StateText == "处理中 · 原生进展未确认" && detail.TitleState == detail.StateText && !detail.HasElapsed && detail.ElapsedText == string.Empty,
             $"detail fabricated elapsed for pre-E5: state='{detail.StateText}', title='{detail.TitleState}', elapsed='{detail.ElapsedText}'");
 
         // 2. First E5 arrives on same turn: switches to 工作中 and ticks ONLY from NativeProgressAt (not StartedAt).
@@ -89,7 +89,7 @@ internal static class TurnProgressChecks
         Assert(group.Thinking.Text.StartsWith("小岚 工作中 · 6 ", StringComparison.Ordinal),
             $"E5 timer did not start from NativeProgressAt (~6s, not 40s StartedAt): '{group.Thinking.Text}'");
         Assert(row.StateText == "工作中" && row.HasElapsed, $"activity row missing confirmed working/elapsed: state='{row.StateText}', elapsed='{row.ElapsedText}'");
-        Assert(detail.StateText == "工作中" && detail.TitleState == "正在执行" && detail.HasElapsed,
+        Assert(detail.StateText == "工作中" && detail.TitleState == detail.StateText && detail.HasElapsed,
             $"detail missing confirmed working/elapsed: state='{detail.StateText}', title='{detail.TitleState}', elapsed='{detail.ElapsedText}'");
 
         // 3. Mixed group (E5 confirmed + unconfirmed) groups cleanly without banned text.

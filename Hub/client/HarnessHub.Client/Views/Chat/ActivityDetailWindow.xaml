@@ -22,7 +22,7 @@
                         VerticalAlignment="Center" Command="{x:Static SystemCommands.MinimizeWindowCommand}"
                         AutomationProperties.Name="{loc:T Ui.0123}" ToolTip="{loc:T Ui.0123}" Content="&#xE921;"
                         FontFamily="{DynamicResource Font.Icon}" FontSize="12" />
-                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,6,0">
                     <Button x:Name="StopButton" Style="{StaticResource CardSecondaryButton}" Padding="10,5" MinHeight="30" HorizontalAlignment="Right"
                             Command="{Binding TurnCommand}" ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True"
                             AutomationProperties.Name="{Binding TurnText}" AutomationProperties.HelpText="{Binding TurnTip}">
@@ -51,32 +51,15 @@
                         <ContextMenu Opened="OnAvatarMenuOpened" />
                     </Grid.ContextMenu>
                     <controls:Avatar Size="52" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
-                                     ImageSource="{Binding Member.AvatarImage}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    <!-- 状态点（不做波纹动画，2026-11-07 用户：“现在的波纹扩散特效太卡了，就是只使用状态点表示就可以”） -->
-                    <Ellipse x:Name="StatusDot" Style="{StaticResource ActivityStatusDot}" Width="16" Height="16" HorizontalAlignment="Right" VerticalAlignment="Bottom" />
+                                     ImageSource="{Binding Member.AvatarImage}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     Connection="{Binding Member.ConnectionDot}" ConnectionText="{Binding Member.ConnectionText}" />
                 </Grid>
                 <StackPanel Margin="10,0,8,0" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Name}" FontSize="17" FontWeight="SemiBold" FontFamily="{StaticResource Font.Display}" TextTrimming="CharacterEllipsis" />
-                    <StackPanel Orientation="Horizontal" Margin="0,1,0,0">
-                        <TextBlock x:Name="StateText" Text="{Binding StateText}" FontSize="12.5" behaviors:LiveRegion.IsLive="True">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsThinking}" Value="True">
-                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Info}" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsRetrying}" Value="True">
-                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
-                        <TextBlock Text="{loc:F Chat.0081, Path=ElapsedText}" FontFamily="{StaticResource Font.Code}" FontSize="11.5" Margin="0,1,0,0"
-                                   VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}"
-                                   Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
-                    </StackPanel>
+                    <TextBlock x:Name="StateText" Text="{Binding StateText}" FontSize="12.5" Margin="0,1,0,0"
+                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource Brush.TextMuted}" ToolTip="{Binding Member.ChatStatusDetail}"
+                               AutomationProperties.HelpText="{Binding Member.ChatStatusDetail}" behaviors:LiveRegion.IsLive="True" />
                 </StackPanel>
             </DockPanel>
             <!-- 工作区阻断紧凑恢复条：仅当前成员存在工作区失败或目录待选时展示 -->

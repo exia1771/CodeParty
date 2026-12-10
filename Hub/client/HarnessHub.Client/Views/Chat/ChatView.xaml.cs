@@ -1653,19 +1653,20 @@ public partial class ChatView : UserControl
         if (restoreFocus && anchor is { IsVisible: true }) anchor.Focus();
     }
 
-    /// <summary>The window opened by the compact “+N” button; one owned window per opener.</summary>
-    public ActivityOverflowWindow? ActivityMembersWindow { get; private set; }
+    /// <summary>Keep the +N button reachable when floating tiles are shown over the chat. No inset without overflow.</summary>
+    public double ActivityOverflowBottomInset()
+    {
+        if (ActivityOverflow is not { IsVisible: true, ActualHeight: > 0 } || ActualHeight <= 0) return 0;
+        var top = ActivityOverflow.TranslatePoint(new Point(0, 0), this).Y;
+        return Math.Clamp(ActualHeight - top + 6, 0, ActualHeight);
+    }
 
+    // The compact +N is a shortcut to the existing floating member tile, not a second member window.
     private void OnActivityOverflowClick(object sender, RoutedEventArgs eventArgs)
     {
-        if (ObservedGroup is not { } group || ActivityLayout is not { } layout
-            || Window.GetWindow(this) is not { } owner || DataContext is not IChatHost host) return;
-        var members = ActivityOverflowWindow.Open(owner, host, group, layout, sender as FrameworkElement);
-        ActivityMembersWindow = members;
-        members.Closed += (_, _) =>
-        {
-            if (ReferenceEquals(ActivityMembersWindow, members)) ActivityMembersWindow = null;
-        };
+        if (ObservedGroup is null || ActivityLayout is not { HasOverflow: true } || DataContext is not IChatHost host) return;
+        if (host.IsMembersTileVisible) host.HideMembersTile();
+        else host.ShowMembersTile();
     }
 
     /// <summary>The activity bar reads steps and running operations only while some chat view shows its conversation.</summary>

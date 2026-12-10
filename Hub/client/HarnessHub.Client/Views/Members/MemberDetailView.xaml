@@ -116,12 +116,10 @@
                     <StackPanel Grid.Column="1" Margin="14,0,0,8" VerticalAlignment="Bottom">
                         <TextBlock Text="{Binding DetailMember.Name}" FontFamily="{StaticResource Font.Display}" FontSize="22" FontWeight="Bold"
                                    Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding DetailMember.ConnectionText}" Style="{StaticResource Text.Caption}"
-                                   ToolTip="{Binding DetailMember.ConnectionAccessibleText}" AutomationProperties.HelpText="{Binding DetailMember.ConnectionAccessibleText}"
-                                   Visibility="{Binding DetailMember.ConnectionText, Converter={StaticResource VisibleWhen}}" />
-                        <TextBlock Text="{Binding DetailMember.ParticipationText}" Style="{StaticResource Text.Caption}" />
-                        <TextBlock Text="{Binding DetailMember.VisibleStatusText}" Style="{StaticResource Text.Caption}"
-                                   Visibility="{Binding DetailMember.VisibleStatusText, Converter={StaticResource VisibleWhen}}" />
+                        <TextBlock x:Name="CompactStatusLineText" Text="{Binding DetailMember.CompactStatusLine}" Style="{StaticResource Text.Caption}"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                   ToolTip="{Binding DetailMember.ChatStatusDetail}" AutomationProperties.HelpText="{Binding DetailMember.ChatStatusDetail}"
+                                   Visibility="{Binding DetailMember.CompactStatusLine, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
                     <Button x:Name="EditFriendButton" Grid.Column="2" Style="{StaticResource CardPrimaryButton}"
                             HorizontalAlignment="Right" VerticalAlignment="Bottom"

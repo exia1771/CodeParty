@@ -9,7 +9,7 @@ namespace HarnessHub.Client.ViewModels.Chat;
 
 /// <summary>
 /// One friend's live details, opened from a row of the activity bar (2026-11-07 user: “点击弹个窗口显示详情好了，内容就复用之前的活动历史
-/// 任务清单啥的，允许弹出多个不同的”): state and time on top, and below it the same 全景 work panel
+/// 任务清单啥的，允许弹出多个不同的”): the shared compact member status on top, and below it the same 全景 work panel
 /// (task list, execution history, task history, changed files) scoped to this friend through <see cref="Work"/>, a mirror of the
 /// conversation's work fed from the same reads. The running operation itself is read from the step's activity history below
 /// (2026-12-10 C14 removed the duplicated top strip). It keeps the work snapshots coming while open and says so when the friend stops.
@@ -31,6 +31,7 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         AgentId = member.AgentId!.Value;
         onWork = _ => Refresh();
         TurnCommand = new RelayCommand(() => { if (Member.MembershipId is { } id && controls is { } turn) _ = turn.ToggleMemberAsync(id); }, () => CanToggle);
+        Member.PropertyChanged += OnMemberChanged;
         group.Thinking.EntriesChanged += Refresh;
         group.Work.Changed += onWork;
         group.PropertyChanged += OnGroupChanged;
@@ -53,7 +54,7 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
     public string WorkspaceRecoveryLabel => WorkspaceFailure?.PrimaryActionLabel ?? Loc.T("Chat.0799");
     public string Name => Member.Name;
     /// <summary>The window title says what the header says: 正在执行 only while the friend is shown as thinking.</summary>
-    public string Title => $"{Name} · {TitleState}";
+    public string Title => string.IsNullOrEmpty(TitleState) ? Name : $"{Name} · {TitleState}";
     public string TitleState { get; private set; } = string.Empty;
 
     public bool IsThinking { get; private set; }
@@ -97,15 +98,8 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         var entry = group.Thinking.Entries.FirstOrDefault(item => item.AgentId == AgentId);
         IsThinking = entry is not null;
         IsRetrying = entry?.Retrying == true;
-        var paused = entry is null && Member.Receiver.IsPaused;
-        StateText = entry is null ? paused ? Loc.T("Member.0063") : Loc.T("Chat.0083")
-            : entry.Retrying ? Loc.T("Member.0077")
-            : entry.ProgressConfirmed ? Loc.T("Usage.0033")
-            : Loc.T("Member.TurnProcessingUnconfirmed");
-        TitleState = entry is null ? paused ? Loc.T("Member.0063") : Loc.T("Chat.0083")
-            : entry.Retrying ? Loc.T("Chat.0089")
-            : entry.ProgressConfirmed ? Loc.T("Chat.0090")
-            : Loc.T("Member.TurnProcessingShort");
+        StateText = Member.CompactStatusLine;
+        TitleState = StateText;
         ElapsedText = entry?.Since is { } since ? WorkText.Duration(now - since) : string.Empty;
         RefreshStop();
 
@@ -122,6 +116,11 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
             || (Member.MembershipId is { } mid && mid != Guid.Empty && item.MembershipId == mid));
         OnPropertyChanged(string.Empty);
         Mirror(now);
+    }
+
+    private void OnMemberChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(MemberViewModel.CompactStatusLine) or null or "") Refresh();
     }
 
     private void OnGroupChanged(object? sender, PropertyChangedEventArgs args)
@@ -178,6 +177,7 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        Member.PropertyChanged -= OnMemberChanged;
         group.Thinking.EntriesChanged -= Refresh;
         group.Work.Changed -= onWork;
         group.PropertyChanged -= OnGroupChanged;

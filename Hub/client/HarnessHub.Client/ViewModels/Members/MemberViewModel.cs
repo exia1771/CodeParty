@@ -94,6 +94,23 @@ public sealed class MemberViewModel : ObservableObject
 
     public string? ConnectionAccessibleText => Connection?.AccessibleText;
 
+    /// <summary>One compact, truthful line shared by hover, friend details and work details.</summary>
+    public string CompactStatusLine
+    {
+        get
+        {
+            if (workspace is { State: "failed" })
+                return MemberRuntimeCardViewModel.FormatStatusLine(ChatStatusText);
+            if (ConnectionDot is ConnectionState.NotConnected or ConnectionState.NotSeen or ConnectionState.Lost)
+                return MemberRuntimeCardViewModel.FormatStatusLine(ConnectionText);
+            // Preserve the actual receiver state ahead of generic connection/participation labels.
+            if (Receiver.HasReport && (ConnectionText is null || Receiver.Tone != ReceiverTone.Ready ||
+                Receiver.IsPaused || Receiver.IsCurrentTurnEnded))
+                return MemberRuntimeCardViewModel.FormatStatusLine(ChatStatusText);
+            return MemberRuntimeCardViewModel.FormatStatusLine(ConnectionText, VisibleStatusText);
+        }
+    }
+
     /// <summary>Compact direct-chat header: the current route's receiver state, else known connection state.</summary>
     public ReceiverWorkspaceView? Workspace => workspace;
 
@@ -138,6 +155,7 @@ public sealed class MemberViewModel : ObservableObject
         if (Equals(workspace, value)) return;
         workspace = value;
         OnPropertyChanged(nameof(Workspace));
+        OnPropertyChanged(nameof(CompactStatusLine));
         OnPropertyChanged(nameof(ChatStatusText));
         OnPropertyChanged(nameof(ChatStatusDetail));
         OnPropertyChanged(nameof(ChatStatusState));
@@ -169,6 +187,7 @@ public sealed class MemberViewModel : ObservableObject
         OnPropertyChanged(nameof(ConnectionDot));
         OnPropertyChanged(nameof(ConnectionText));
         OnPropertyChanged(nameof(ConnectionAccessibleText));
+        OnPropertyChanged(nameof(CompactStatusLine));
         OnPropertyChanged(nameof(ChatStatusText));
         OnPropertyChanged(nameof(ChatStatusState));
         OnPropertyChanged(nameof(ChatStatusDetail));

@@ -8,6 +8,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
@@ -437,7 +438,7 @@ internal static class SecondaryWindowsChecks
             Version = 1,
             RoleKey = "developer"
         };
-        member.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-6), true);
+        member.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-6), false);
         member.UpdateLifetimeCost(new AgentLifetimeCostView
         {
             UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-3),
@@ -519,6 +520,10 @@ internal static class SecondaryWindowsChecks
         {
             Drain();
             AssertCaption(host, "好友详情", "Person");
+            var status = (TextBlock)view.FindName("CompactStatusLineText");
+            Assert(status.IsVisible && status.TextWrapping == TextWrapping.NoWrap &&
+                status.Text == member.RuntimeCard.StatusLine && status.Text == Loc.T("Member.0222"),
+                "friend details did not use the single canonical connected/standby status");
             var edit = (Button)view.FindName("EditFriendButton");
             var origin = edit.TranslatePoint(new Point(0, 0), view);
             Assert(origin.Y >= 104 && origin.Y + edit.ActualHeight <= 150 && origin.X > view.ActualWidth * 0.6,
@@ -540,6 +545,9 @@ internal static class SecondaryWindowsChecks
             host.Height = 680;
             Drain();
             Save(host, screenshots, "member-detail-narrow.png");
+            Assert(status.IsVisible && status.Text == member.CompactStatusLine && edit.IsVisible,
+                "narrow friend details lost access to status or Edit");
+
         }
         finally
         {
