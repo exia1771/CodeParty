@@ -28,7 +28,7 @@ internal static partial class WorkPanelChecks
         CheckTilePanel(screenshots);
         CheckFolderRowBorderlessAndDirectDrag();
         CheckFloatingTileDragResizePersistClampAndClickThrough();
-        CheckOverlayWatchesWorkWhenPillsOffAndZeroFiles();
+        CheckOverlayWatchesWorkWhenPillsOffAndZeroFiles(screenshots);
         Console.WriteLine("PASS: overview tiles — two floating tiles (combined folder+files without divider, direct folder-row drag incl. FolderNameText, double-click open preserved, zero-file collapse & expanded-size restore, plus friends list), click-through empty space, independent drag/8-edge resize/persistence, shrink clamping, work-watch with pills off + zero files, top ≤ 50 %, friends ≈ 35 % (≤ 40 % in short windows), workspace marquee");
     }
 
@@ -624,13 +624,13 @@ internal static partial class WorkPanelChecks
     /// watch SelectedGroup.Work so newly arriving changed files expand the tile, and release the watch on
     /// group switch, overlay hide, or window unload.
     /// </summary>
-    private static void CheckOverlayWatchesWorkWhenPillsOffAndZeroFiles()
+    private static void CheckOverlayWatchesWorkWhenPillsOffAndZeroFiles(string? screenshots)
     {
         var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HarnessHub-tiles-watch-" + Guid.NewGuid().ToString("N"));
         var friendA = Friend("订阅甲", Colors.CadetBlue, Colors.SteelBlue);
         var friendB = Friend("订阅乙", Colors.Coral, Colors.IndianRed);
         var groupA = Group("订阅群甲", [friendA]);
-        var groupB = Group("订阅群乙", [friendB]);
+        var groupB = Group("订阅群乙", [friendB, Friend("Fixture C", Colors.Teal, Colors.CadetBlue), Friend("Fixture D", Colors.Gray, Colors.SlateGray), Friend("Fixture E", Colors.Coral, Colors.Goldenrod)]);
         var model = new MainWindowViewModel(
             new TileWatchAppInfo(),
             ContextMenuServiceProxy.Make<HarnessHub.Contracts.IQueryService>((method, _) => method.Name switch
@@ -738,6 +738,84 @@ internal static partial class WorkPanelChecks
             Drain();
             Assert(overview.IsVisible && groupB.Work.IsWatched,
                 $"showing floating tiles again did not re-subscribe group.Work watch (visible={overview.IsVisible}, watched={groupB.Work.IsWatched})");
+
+            // C15: use the real MainWindow host + its existing OverviewPanel, not a second list/window.
+            model.Settings.ShowFriendActivity = true;
+            window.Width = Math.Max(window.MinWidth, 950);
+            Drain();
+            Pause(150);
+            var overflow = (Button)chat.FindName("ActivityOverflow");
+            Assert(overflow.IsVisible && chat.ActivityLayout is { HasOverflow: true }, "narrow real MainWindow has no +N");
+            ClickTile(closeMembers);
+            Assert(!membersTile.IsVisible && combinedTile.IsVisible, "could not hide the existing member tile independently");
+            void AssertNoMemberWindow() => Assert(!Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible),
+                "+N opened a separate member window");
+            void AssertPillHit(Button button, Window host)
+            {
+                var point = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), host);
+                var hit = host.InputHitTest(point) as DependencyObject;
+                while (hit is not null && !ReferenceEquals(hit, button))
+                    hit = hit is System.Windows.Media.Visual || hit is System.Windows.Media.Media3D.Visual3D
+                        ? VisualTreeHelper.GetParent(hit) : LogicalTreeHelper.GetParent(hit);
+                Assert(ReferenceEquals(hit, button), "the member tile obscures the +N toggle");
+            }
+            AssertPillHit(overflow, window);
+            ClickTile(overflow);
+            Assert(membersTile.IsVisible && combinedTile.IsVisible && model.IsMembersTileVisible
+                && ReferenceEquals(overview.FindName("FriendsList"), membersList) && membersList.MemberRows?.Cast<object>().Count() == groupB.Members.Count,
+                "+N did not show the same complete member tile independently of workspace");
+            AssertNoMemberWindow();
+            Save(window, screenshots, "c15-member-tile-shown.png");
+            AssertPillHit(overflow, window);
+            ClickTile(overflow);
+            Assert(!membersTile.IsVisible && combinedTile.IsVisible && !model.IsMembersTileVisible, "+N did not hide only the member tile");
+            AssertNoMemberWindow();
+            Save(window, screenshots, "c15-member-tile-hidden.png");
+            ClickTile(closeWorkspace);
+            Assert(!overview.IsVisible, "both closed tiles left the overview visible");
+            ClickTile(overflow);
+            Assert(membersTile.IsVisible && !combinedTile.IsVisible && model.IsMembersTileVisible, "+N did not open only the member tile from all-hidden");
+            AssertNoMemberWindow();
+            ClickTile(overflow);
+            Assert(!overview.IsVisible, "+N did not return to all-hidden");
+
+            var popContext = new ChatWindowViewModel(model, groupB);
+            var pop = new ChatWindow(popContext) { ShowActivated = false, ShowInTaskbar = false, Width = 760, Height = 640 };
+            pop.Show();
+            try
+            {
+                Drain();
+                Pause(150);
+                var popChat = (ChatView)pop.FindName("Chat");
+                var popPane = (OverviewPanel)pop.FindName("OverviewPane");
+                var popMembers = (FloatingTile)popPane.FindName("FriendsTile");
+                var popWorkspace = (FloatingTile)popPane.FindName("WorkspaceFilesTile");
+                var popOverflow = (Button)popChat.FindName("ActivityOverflow");
+                Assert(popOverflow.IsVisible && !popPane.IsVisible, "narrow pop-out could not start with hidden tiles");
+                AssertPillHit(popOverflow, pop);
+                ClickTile(popOverflow);
+                Assert(popMembers.IsVisible && !popWorkspace.IsVisible && !model.IsMembersTileVisible,
+                    "pop-out +N changed main host or opened workspace tile");
+                AssertPillHit(popOverflow, pop);
+                AssertNoMemberWindow();
+                Save(pop, screenshots, "c15-popout-member-tile-shown.png");
+                var popList = (ActivityOverflowView)popPane.FindName("FriendsList");
+                var popScroll = (ScrollViewer)popList.FindName("OverflowScroll");
+                Assert(popList.MemberRows?.Cast<object>().Count() == groupB.Members.Count && popScroll.ScrollableHeight > 0,
+                    "narrow pop-out did not retain all members in its own scrollable tile");
+                popScroll.ScrollToEnd();
+                Drain();
+                Assert(popScroll.VerticalOffset >= popScroll.ScrollableHeight - 1, "last members are unreachable in the narrow tile");
+                Save(pop, screenshots, "c15-popout-member-tile-last.png");
+                AssertPillHit(popOverflow, pop);
+                ClickTile(popOverflow);
+                Assert(!popPane.IsVisible && !popContext.IsMembersTileVisible, "pop-out +N did not hide the tile");
+                Save(pop, screenshots, "c15-popout-member-tile-hidden.png");
+            }
+            finally { pop.Close(); popContext.Detach(); Drain(); }
+            model.Settings.ShowFriendActivity = false;
+            Drain();
+            Console.WriteLine("PASS: real main and pop-out +N toggles the exact existing member tile in both directions at narrow width, including all-hidden, hit-test reachable, no second window");
 
             // Unloading / closing window releases the watch cleanly.
             window.Close();

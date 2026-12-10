@@ -82,7 +82,7 @@
         <DockPanel>
             <!-- 头图：齐边色带 + 头像压边 + 右下编辑主按钮（固定 150px 高度，文字完全落在色带下方不透明画布上；编辑按钮仍处于 104..150 区域，满足 RailAvatarChecks） -->
             <Grid DockPanel.Dock="Top" Height="150">
-                <Border Height="66" VerticalAlignment="Top" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Brush.Border}">
+                <Border x:Name="MemberBanner" Height="66" VerticalAlignment="Top" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Brush.Border}">
                     <Border.Background>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
                             <GradientStop Offset="0" Color="{Binding DetailMember.StartColor}" />
@@ -101,29 +101,31 @@
                 <!-- 高对比度：盖住成员渐变 -->
                 <Border Height="66" VerticalAlignment="Top" IsHitTestVisible="False"
                         Background="{DynamicResource Brush.MemberOverlay}" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Brush.MemberOutline}" />
-                <Grid VerticalAlignment="Bottom" Margin="20,0,20,0">
+                <Grid Margin="20,0,20,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="66" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Border Width="122" Height="122" CornerRadius="61" Background="{DynamicResource Brush.Surface.ReadingSolid}"
+                    <Border x:Name="MemberAvatarFrame" Grid.RowSpan="2" VerticalAlignment="Bottom" Width="122" Height="122" CornerRadius="61" Background="{DynamicResource Brush.Surface.ReadingSolid}"
                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="3" Margin="0,0,0,6">
                         <controls:Avatar Size="114" Initial="{Binding DetailMember.Initial}" StartColor="{Binding DetailMember.StartColor}"
                                          EndColor="{Binding DetailMember.EndColor}" ImageSource="{Binding DetailMember.AvatarImage}"
                                          Connection="{Binding DetailMember.ConnectionDot}" ConnectionText="{Binding DetailMember.ConnectionText}" />
                     </Border>
-                    <StackPanel Grid.Column="1" Margin="14,0,0,8" VerticalAlignment="Bottom">
-                        <TextBlock Text="{Binding DetailMember.Name}" FontFamily="{StaticResource Font.Display}" FontSize="22" FontWeight="Bold"
+                    <StackPanel x:Name="MemberNameStatusGroup" Grid.Row="1" Grid.Column="1" Margin="14,8,0,0" VerticalAlignment="Top">
+                        <TextBlock x:Name="MemberNameText" Text="{Binding DetailMember.Name}" FontFamily="{StaticResource Font.Display}" FontSize="22" FontWeight="Bold"
                                    Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding DetailMember.ConnectionText}" Style="{StaticResource Text.Caption}"
-                                   ToolTip="{Binding DetailMember.ConnectionAccessibleText}" AutomationProperties.HelpText="{Binding DetailMember.ConnectionAccessibleText}"
-                                   Visibility="{Binding DetailMember.ConnectionText, Converter={StaticResource VisibleWhen}}" />
-                        <TextBlock Text="{Binding DetailMember.ParticipationText}" Style="{StaticResource Text.Caption}" />
-                        <TextBlock Text="{Binding DetailMember.VisibleStatusText}" Style="{StaticResource Text.Caption}"
-                                   Visibility="{Binding DetailMember.VisibleStatusText, Converter={StaticResource VisibleWhen}}" />
+                        <TextBlock x:Name="CompactStatusLineText" Text="{Binding DetailMember.CompactStatusLine}" Style="{StaticResource Text.Caption}"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                   ToolTip="{Binding DetailMember.ChatStatusDetail}" AutomationProperties.HelpText="{Binding DetailMember.ChatStatusDetail}"
+                                   Visibility="{Binding DetailMember.CompactStatusLine, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
-                    <Button x:Name="EditFriendButton" Grid.Column="2" Style="{StaticResource CardPrimaryButton}"
+                    <Button x:Name="EditFriendButton" Grid.RowSpan="2" Grid.Column="2" Style="{StaticResource CardPrimaryButton}"
                             HorizontalAlignment="Right" VerticalAlignment="Bottom"
                             Margin="12,0,0,7" Padding="14,6" MinHeight="32" FontSize="13"
                             Command="{Binding OpenContextFriendEditorCommand}" CommandParameter="{Binding DetailMember}"

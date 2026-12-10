@@ -67,7 +67,7 @@ public sealed class MemberRuntimeCardViewModel : HarnessHub.Client.Mvvm.Observab
 
     public ConnectionState? Connection => Member.ConnectionDot;
 
-    public string StatusLine => FormatStatusLine(Member.ConnectionText, Member.VisibleStatusText);
+    public string StatusLine => Member.CompactStatusLine;
 
     /// <summary>Deduplicates dot-separated status tokens preserving order and caps at two items.</summary>
     internal static string FormatStatusLine(params string?[] sources)

@@ -534,17 +534,10 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
     public bool IsLastKnown => !Owner.IsCurrent;
     public bool IsAllDone => Total > 0 && CompletedCount == Total;
     public double Progress => Total == 0 ? double.NaN : (double)CompletedCount / Total;
-    public string StepNumberText => StepNumber.ToString(CultureInfo.InvariantCulture);
     public string TotalText => Total.ToString(CultureInfo.InvariantCulture);
     public string StepText => $"Step {StepNumber} of {Total}";
     public string ProgressText => $"{CompletedCount}/{Total}";
     public string Title => ShowOwner ? Owner.Name : Loc.T("Chat.0098");
-
-    /// <summary>Explicit "completed 2/8 · current step 3" instead of leaving the two numbers to be inferred.</summary>
-    public string ProgressHeadline => IsAllDone ? Loc.F("Work.ProgressDone", ProgressText)
-        : Current is null ? Loc.F("Work.ProgressWaiting", ProgressText)
-        : IsLastKnown ? Loc.F("Work.ProgressLast", ProgressText, StepNumberText)
-        : Loc.F("Work.ProgressCurrent", ProgressText, StepNumberText);
 
     /// <summary>The currently-open step, or the unplanned timeline when there is no plan.</summary>
     private WorkPlanEntryViewModel? ActiveTimeline => HasPlan ? Current : UnplannedActivity;

@@ -1890,8 +1890,9 @@
                                 Width="32" Height="32" Margin="6,0,0,0" FontSize="11.5" FontWeight="SemiBold"
                                 Content="{Binding ActivityLayout.OverflowText, ElementName=Root}"
                                 Click="OnActivityOverflowClick"
-                                ToolTip="{Binding ActivityLayout.OverflowTip, ElementName=Root}"
-                                AutomationProperties.Name="{Binding ActivityLayout.OverflowHeading, ElementName=Root}"
+                                ToolTip="{loc:T Chat.ToggleMembersTile}"
+                                AutomationProperties.Name="{loc:T Chat.ToggleMembersTile}"
+                                AutomationProperties.HelpText="{Binding ActivityLayout.OverflowHeading, ElementName=Root}"
                                 Visibility="{Binding ActivityLayout.HasOverflow, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                         <ItemsControl x:Name="ActivityRows" ItemsSource="{Binding ActivityLayout.Rows, ElementName=Root}" Focusable="False"
                                       AutomationProperties.Name="{loc:T Chat.0669}">

@@ -924,9 +924,10 @@ public partial class MainWindow : Window
     {
         ChatView.BodyInsetRight = 0;
         var top = ChatView.IsVisible ? ChatView.Header.ActualHeight + ChatView.Header.Margin.Top + ChatView.Header.Margin.Bottom : 0;
-        if (Math.Abs(OverviewPane.Margin.Top - top) > 0.25)
+        var bottom = ChatView.ActivityOverflowBottomInset();
+        if (Math.Abs(OverviewPane.Margin.Top - top) > 0.25 || Math.Abs(OverviewPane.Margin.Bottom - bottom) > 0.25)
         {
-            OverviewPane.Margin = new Thickness(0, top, 0, 0);
+            OverviewPane.Margin = new Thickness(0, top, 0, bottom);
         }
     }
 

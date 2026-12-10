@@ -60,6 +60,27 @@ internal static class MemberRuntimeCardChecks
         Assert(parts.Length is >= 1 and <= 2 && parts.Distinct(StringComparer.Ordinal).Count() == parts.Length,
             $"hover card StatusLine violated dedup/max-2 rule: '{card.StatusLine}'");
 
+        member.UpdateConnection(1, DateTimeOffset.UtcNow, false);
+        Assert(card.StatusLine == member.CompactStatusLine && card.StatusLine == HarnessHub.Client.Localization.Loc.T("Member.0222"),
+            "idle live member did not use the canonical connected/standby line");
+        var expired = new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Expired, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+        };
+        member.UpdateReceiver(ReceiverStatusViewModel.From(expired, true, DateTimeOffset.UtcNow));
+        Assert(card.StatusLine == HarnessHub.Client.Localization.Loc.T("Member.0212"), "expired receiver displayed a live status");
+        member.UpdateReceiver(ReceiverStatusViewModel.From(expired with
+        {
+            Status = ReceiverStatuses.Live, Activity = ReceiverActivities.Blocked, Error = new ReceiverError { Code = ReceiverErrorCodes.AgentStartFailed, At = DateTimeOffset.UtcNow },
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+        Assert(card.StatusLine == HarnessHub.Client.Localization.Loc.T("Branch.0008"), "blocked receiver lost its actual failure state");
+        member.UpdateReceiver(ReceiverStatusViewModel.From(expired with
+        {
+            Status = ReceiverStatuses.Live, Activity = ReceiverActivities.Idle, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+
         var host = new ContentPresenter
         {
             Content = card,

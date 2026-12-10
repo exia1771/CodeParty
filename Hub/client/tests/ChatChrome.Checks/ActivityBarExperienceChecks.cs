@@ -96,11 +96,12 @@ internal static class ActivityBarExperienceChecks
             ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(narrowOverflow)
                 .GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
             Drain();
-            var membersWindow = view.ActivityMembersWindow;
-            Assert(membersWindow is { IsVisible: true } && membersWindow.Layout?.OverflowRows.Count == 3,
-                "narrow +3 did not open the all-member window with all hidden rows");
-            membersWindow!.Close();
+            Assert(fixture.IsMembersTileVisible && !Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible),
+                "narrow +3 did not show the existing member tile");
+            ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(narrowOverflow)
+                .GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
             Drain();
+            Assert(!fixture.IsMembersTileVisible, "narrow +3 did not hide the existing member tile");
             window.Width = 1980;
             Drain();
             Assert(wideOverflow.IsVisible && Equals(wideOverflow.Content, "+1") && Math.Abs(view.ActivityLayout!.BandWidth - (view.ActivityWidth - ActivityBarLayout.OverflowButtonWidth)) < .5,

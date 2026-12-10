@@ -8,6 +8,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
@@ -437,7 +438,7 @@ internal static class SecondaryWindowsChecks
             Version = 1,
             RoleKey = "developer"
         };
-        member.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-6), true);
+        member.UpdateConnection(1, DateTimeOffset.Now.AddSeconds(-6), false);
         member.UpdateLifetimeCost(new AgentLifetimeCostView
         {
             UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-3),
@@ -519,10 +520,34 @@ internal static class SecondaryWindowsChecks
         {
             Drain();
             AssertCaption(host, "好友详情", "Person");
+            var status = (TextBlock)view.FindName("CompactStatusLineText");
+            Assert(status.IsVisible && status.TextWrapping == TextWrapping.NoWrap &&
+                status.Text == member.RuntimeCard.StatusLine && status.Text == Loc.T("Member.0222"),
+                "friend details did not use the single canonical connected/standby status");
             var edit = (Button)view.FindName("EditFriendButton");
             var origin = edit.TranslatePoint(new Point(0, 0), view);
             Assert(origin.Y >= 104 && origin.Y + edit.ActualHeight <= 150 && origin.X > view.ActualWidth * 0.6,
                 $"MemberDetail EditFriendButton geometry violated (x={origin.X:0.#}, y={origin.Y:0.#}, bottom={origin.Y + edit.ActualHeight:0.#})");
+            void AssertNameStatusGeometry()
+            {
+                Rect Box(FrameworkElement element) => new(element.TranslatePoint(new Point(), view), element.RenderSize);
+                var banner = Box((Border)view.FindName("MemberBanner"));
+                var avatar = Box((Border)view.FindName("MemberAvatarFrame"));
+                var identity = Box((StackPanel)view.FindName("MemberNameStatusGroup"));
+                var name = Box((TextBlock)view.FindName("MemberNameText"));
+                var state = Box(status);
+                var action = Box(edit);
+                Assert(identity.Top >= banner.Bottom && identity.Top - banner.Bottom <= 12
+                    && name.Top >= banner.Bottom && state.Top >= name.Bottom - 0.5,
+                    $"name/status group not immediately below the banner (banner={banner.Bottom:0.#}, group={identity.Top:0.#})");
+                Assert(identity.Left >= avatar.Right + 10 && identity.Right <= action.Left + 0.5
+                    && state.Right <= action.Left + 0.5 && action.Top >= 104 && action.Bottom <= 150,
+                    $"name/status group overlaps avatar or edit action (group={identity}, avatar={avatar}, edit={action})");
+                Assert(Math.Abs(avatar.Width - 122) <= 0.5 && Math.Abs(avatar.Height - 122) <= 0.5
+                    && Math.Abs(avatar.Bottom - 144) <= 0.5,
+                    $"avatar size or baseline changed ({avatar})");
+            }
+            AssertNameStatusGeometry();
             var lifetime = (TextBlock)view.FindName("MemberLifetimeCostValue");
             var chatCost = (TextBlock)view.FindName("ChatCostValue");
             var cacheBar = (QuotaBar)view.FindName("CacheHitBar");
@@ -540,6 +565,10 @@ internal static class SecondaryWindowsChecks
             host.Height = 680;
             Drain();
             Save(host, screenshots, "member-detail-narrow.png");
+            AssertNameStatusGeometry();
+            Assert(status.IsVisible && status.Text == member.CompactStatusLine && edit.IsVisible,
+                "narrow friend details lost access to status or Edit");
+
         }
         finally
         {

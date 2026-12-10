@@ -52,6 +52,7 @@ internal static partial class WorkPanelChecks
         CheckCompactFilesTile();
         CheckEmptyAndNoPlan(screenshots);
         CheckTaskHistory(screenshots);
+        CheckActivityDetailWindow(screenshots);
         CheckActivityFlyoutHeader();
         CheckActivityBar(screenshots);
         CheckOverviewTiles(screenshots);
@@ -100,11 +101,11 @@ internal static partial class WorkPanelChecks
             var view = (SessionWorkView)panel.FindName("WorkView");
             var plans = (ItemsControl)view.FindName("PlanCards");
             var state = Descendants<TextBlock>(plans).First(text => text.Name == "PlanStateText");
-            Assert(group.Work.Plans[0].IsLastKnown && !group.Work.Plans[0].HasCurrentFailure
-                && state.Text == "上次异常：构建客户端"
-                && Equals(state.Foreground, view.FindResource("Brush.Warning"))
-                && !Equals(state.Foreground, view.FindResource("Brush.Danger")),
-                $"last-known panel painted a saved failure as live Danger (text='{state.Text}')");
+            // 2026-12-10 C14: a card with a plan no longer repeats the failure summary; the saved failure stays in the step's activity.
+            Assert(group.Work.Plans[0].IsLastKnown && !group.Work.Plans[0].HasCurrentFailure && !state.IsVisible
+                && group.Work.Plans[0].PreviousFailure is { SummaryText: "构建客户端" } previous
+                && group.Work.Plans[0].Entries.Any(entry => entry.Items.Contains(previous)),
+                $"last-known panel repeated the failure summary or lost the saved failure (text='{state.Text}')");
             Save(backdrop, screenshots, "work-last-known-failure.png");
         }
         finally { window.Close(); }
@@ -164,10 +165,9 @@ internal static partial class WorkPanelChecks
         Assert(renamed.DirectoryText.Contains("\u2192", StringComparison.Ordinal) && renamed.AccessibleName.Contains("原 ", StringComparison.Ordinal), "rename lost its previous path");
         Assert(work.Plans.Count == 1 && work.Plans[0].StepText == "Step 3 of 8" && work.Plans[0].CompletedCount == 2 && work.Plans[0].Entries[2].IsActive,
             "Step N of M did not follow the in-progress entry");
-        Assert(work.Plans[0].ProgressHeadline == "已完成 2/8 · 当前第 3 步"
-            && work.Plans[0].PriorityStateText == "异常：构建客户端" && work.Plans[0].HasCurrentFailure
+        Assert(work.Plans[0].PriorityStateText == "异常：构建客户端" && work.Plans[0].HasCurrentFailure
             && work.Plans[0].StateText.Contains("进行中", StringComparison.Ordinal),
-            $"progress text did not separate completed count/current step or prioritize the failure ({work.Plans[0].ProgressHeadline}; {work.Plans[0].PriorityStateText})");
+            $"the current failure was not prioritized ({work.Plans[0].PriorityStateText})");
 
         // A saved snapshot is not current: a failure becomes a low-emphasis "上次异常", never Danger as a live error.
         var historicalWork = new ConversationWorkViewModel();
@@ -222,11 +222,11 @@ internal static partial class WorkPanelChecks
         var paused = SamplePlan().Select(entry => entry.Status == "in_progress" ? entry with { Status = "pending" } : entry).ToArray();
         work.Apply(List(View(a, "s1", 2, true, SampleFiles(), paused, SampleSteps())), Owners(a, b));
         Assert(work.Plans[0].StepText == "Step 2 of 8" && work.Plans[0].Current is null && work.Plans[0].StateText == "等待下一步"
-            && work.Plans[0].ProgressHeadline == "已完成 2/8 · 等待下一步", "no in-progress entry did not use the completed count");
+            && work.Plans[0].ProgressText == "2/8", "no in-progress entry did not use the completed count");
         var done = SamplePlan().Select(entry => entry with { Status = "completed", CompletedAt = Now }).ToArray();
         work.Apply(List(View(a, "s1", 3, true, SampleFiles(), done, SampleSteps())), Owners(a, b));
         Assert(work.Plans[0].StepText == "Step 8 of 8" && work.Plans[0].IsAllDone && work.Plans[0].StateText == "全部完成"
-            && work.Plans[0].ProgressHeadline == "已完成 8/8 · 全部完成", "all-complete plan was not M of M");
+            && work.Plans[0].ProgressText == "8/8", "all-complete plan was not M of M");
 
         // A newer change pulses only within the same session; a reset session does not pulse everything.
         var newer = SampleFiles().Select(file => file.Path.EndsWith("OverviewPanel.xaml", StringComparison.Ordinal) ? file with { UpdatedAt = Now.AddSeconds(1), AddedLines = 20 } : file).ToArray();
@@ -371,11 +371,12 @@ internal static partial class WorkPanelChecks
             var rows = Descendants<Button>(plans).Where(button => button.DataContext is WorkPlanEntryViewModel).ToArray();
             Assert(rows.Length == 8 && rows[2].DataContext is WorkPlanEntryViewModel { IsActive: true }
                 && rows.All(row => !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(row))), "plan rows missing, unnamed or not highlighted");
-            var headline = Descendants<TextBlock>(plans).First(text => text.Name == "StepHeadline");
-            Assert(headline.Text == "已完成 2/8 · 当前第 3 步" && headline.TextWrapping == TextWrapping.Wrap, "headline is not explicit completed/current text");
+            // 2026-12-10 Exia C14: no "已完成 N/M · 当前第 K 步" next to the ring and no repeated failure summary; the failure stays in its step.
             var stateText = Descendants<TextBlock>(plans).First(text => text.Name == "PlanStateText");
-            Assert(stateText.Text == "异常：构建客户端" && Equals(stateText.Foreground, view.FindResource("Brush.Danger")),
-                $"current failure was not prioritized in the plan state (text='{stateText.Text}')");
+            Assert(!Descendants<TextBlock>(plans).Any(text => text.Name == "StepHeadline") && !stateText.IsVisible
+                && group.Work.Plans[0].CurrentFailure is { SummaryText: "构建客户端" } failure
+                && group.Work.Plans[0].Entries.Any(entry => entry.Items.Contains(failure)),
+                "the plan card still repeats its progress/failure summary or lost the step's failure");
             Assert(Descendants<RingGauge>(plans).Count() == 1
                 && !Descendants<ItemsControl>(plans).Any(item => System.Windows.Automation.AutomationProperties.GetName(item) == Loc.T("Chat.0512")),
                 "the card still renders two competing progress visuals");
@@ -583,7 +584,7 @@ internal static partial class WorkPanelChecks
             finally { Motion.SetUserReduced(false); }
         }
         finally { window.Close(); }
-        Console.WriteLine("PASS: work panel layout, Step N of M headline, lifted in-progress row, flyout open/live update/Escape/stale-close, tab watch, dark/HC/reduced");
+        Console.WriteLine("PASS: work panel layout, single progress ring, lifted in-progress row, flyout open/live update/Escape/stale-close, tab watch, dark/HC/reduced");
     }
 
     private static void CheckAllScopeAndStates(string? screenshots)
@@ -734,6 +735,13 @@ internal static partial class WorkPanelChecks
             Assert(realized > 0 && realized < 40,
                 $"80-item step timeline was not virtualized (realized {realized} of 80)");
 
+            // 2026-12-10 Exia C14: opening a step lands on its newest activity at the bottom; reading history (scrolling up) stops following.
+            var stepScroll = view.StepScrollViewer!;
+            Assert(stepScroll.ScrollableHeight > 0 && stepScroll.VerticalOffset >= stepScroll.ScrollableHeight - 2,
+                $"opening a long step did not land on its newest activity ({stepScroll.VerticalOffset:0.#}/{stepScroll.ScrollableHeight:0.#})");
+            stepScroll.ScrollToTop();
+            Drain();
+
             // Verify collapsed single-line summary preserves status, duration, ellipsis, and compact height.
             var visibleSummaries = Descendants<TextBlock>(stepItems).Where(t => t.Name == "SummaryLine" && t.IsVisible).ToArray();
             var visibleStatuses = Descendants<TextBlock>(stepItems).Where(t => t.Name == "StatusText" && t.IsVisible && !string.IsNullOrWhiteSpace(t.Text)).ToArray();
@@ -794,7 +802,6 @@ internal static partial class WorkPanelChecks
             // Keep command #0, edit #2, and tool #3 expanded, scroll mid-list, and apply a live refresh (+1 item).
             Toggle(cmdToggle);
             Drain();
-            var stepScroll = Descendants<ScrollViewer>(stepItems).First();
             stepScroll.ScrollToVerticalOffset(320);
             Drain();
             var offsetBefore = stepScroll.VerticalOffset;
@@ -816,6 +823,14 @@ internal static partial class WorkPanelChecks
                 $"live refresh reset the mid-list scroll position ({offsetBefore:0.#} -> {stepScroll.VerticalOffset:0.#})");
             Assert(ReferenceEquals(((StableSlot)stepItems.Items[10]).Item, unchangedSlotItemBefore),
                 "unchanged item #10 was unnecessarily rebound on live refresh");
+            // Back at the bottom the newest activity is followed again as new rows arrive (no extra button).
+            stepScroll.ScrollToEnd();
+            Drain();
+            var step82 = new[] { new ReceiverWorkStep { PlanEntryId = "2", Items = BuildHeavyItems(82), ItemsTruncated = true } };
+            group.Work.Apply(List(View(a, "s-long", 3, true, SampleFiles(), SamplePlan(), step82)), Owners(a));
+            Drain();
+            Assert(stepItems.Items.Count == 82 && stepScroll.ScrollableHeight > 0 && stepScroll.VerticalOffset >= stepScroll.ScrollableHeight - 2,
+                $"a step followed at the bottom did not track its newest activity ({stepScroll.VerticalOffset:0.#}/{stepScroll.ScrollableHeight:0.#})");
             view.CloseFlyout(false);
         }
         finally { window.Close(); }
@@ -953,8 +968,9 @@ internal static partial class WorkPanelChecks
                 "unplanned activity was lost or counted as a plan step");
             var plans = (ItemsControl)view.FindName("PlanCards");
             var button = Descendants<Button>(plans).Single(item => item.Name == "UnplannedActivityButton");
-            Assert(button.IsVisible && !Descendants<TextBlock>(plans).Single(item => item.Name == "StepHeadline").IsVisible,
-                "the unplanned entry was hidden or displayed fake step progress");
+            Assert(button.IsVisible && !Descendants<TextBlock>(plans).Any(item => item.Name == "StepHeadline")
+                && Descendants<TextBlock>(plans).Single(item => item.Name == "PlanStateText").IsVisible,
+                "the unplanned entry was hidden, displayed fake step progress or lost its state line");
             // 2026-11-07 user: “只要频繁在活动就肯定会有抖动”: the running operation lives in the activity bar above the composer and
             // in the popped-out window; 全景 keeps only the (newest first) execution history.
             Assert(!Descendants<Border>(plans).Any(item => item.Name == "UnplannedRunningActivity")
@@ -1111,8 +1127,9 @@ internal static partial class WorkPanelChecks
             var block = Descendants<Border>(plans).First(border => border.Name == "CurrentTaskBlock");
             Assert(block.IsVisible && System.Windows.Automation.AutomationProperties.GetName(block).StartsWith("当前任务：合成：实现任务历史", StringComparison.Ordinal),
                 "current task block missing or unnamed");
-            Assert(Bounds(block, panel).Bottom <= Bounds(Descendants<TextBlock>(plans).First(text => text.Name == "StepHeadline"), panel).Top + 0.5,
-                "current task is not above Step N of M");
+            var ring = Descendants<Grid>(plans).First(grid => grid.Name == "ProgressRing");
+            Assert(Math.Abs((Bounds(block, panel).Top + Bounds(block, panel).Bottom) / 2 - (Bounds(ring, panel).Top + Bounds(ring, panel).Bottom) / 2) <= 1,
+                "the progress ring is not vertically centred on the current task");
             var history = Descendants<Button>(plans).First(button => button.Name == "HistoryButton");
             Assert(history.IsVisible && System.Windows.Automation.AutomationProperties.GetName(history) == "任务历史，3 项", "history button missing or unnamed");
             AssertNoTextClipped(panel);
@@ -1167,12 +1184,146 @@ internal static partial class WorkPanelChecks
             Drain();
             var inferredBlock = Descendants<Border>(plans).First(border => border.Name == "CurrentTaskBlock");
             Assert(inferredBlock.IsVisible && Descendants<TextBlock>(inferredBlock).Any(text => text.Name == "OriginText" && text.Text == "推断")
-                && !Descendants<TextBlock>(plans).First(text => text.Name == "StepHeadline").IsVisible, "inferred task or no-plan card rendered wrong");
+                && !Descendants<TextBlock>(plans).Any(text => text.Name == "StepHeadline"), "inferred task or no-plan card rendered wrong");
             AssertNoTextClipped(panel);
             Save(backdrop, screenshots, "work-task-inferred-no-plan.png");
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: session tasks: current task header (声明/推断), history flyout (open/Escape/refresh in place/stale close), task-only card, dark/high-contrast");
+    }
+
+    /// <summary>
+    /// 2026-12-10 Exia C14: the friend's details window starts with the task list (no running-operation strip on top), the plan card
+    /// keeps only the current task and a vertically centred progress ring, and a step opened from it lands on its newest activity.
+    /// </summary>
+    private static void CheckActivityDetailWindow(string? screenshots)
+    {
+        var a = Friend("合成好友", Colors.CadetBlue, Colors.SteelBlue);
+        var group = Group("合成详情群", [a], direct: a);
+        a.UpdateConnection(1, DateTimeOffset.UtcNow, false);
+        Responding(a, nativeProgressAt: DateTimeOffset.UtcNow.AddSeconds(-3));
+        group.Thinking.Update([a]);
+        var tasks = Tasks(a, SessionTask(a, "合成：实现任务历史", "active", "declared", 2, steps: (8, 2)));
+        var recent = SampleSteps();
+        ReceiverWorkStep[] DetailSteps(int added = 0) =>
+        [
+            recent[0],
+            recent[1] with
+            {
+                Items = Enumerable.Range(0, 18).Select(index => Item($"earlier-{index}", "read", "completed",
+                        26 - index, 0.1, $"Synthetic earlier activity {index + 1}"))
+                    .Concat(recent[1].Items)
+                    .Concat(Enumerable.Range(1, added).Select(index => Item($"new-{index}", "read", "completed",
+                        0.1 / index, 0.01, $"Synthetic appended activity {index}"))).ToArray()
+            }
+        ];
+        void ApplyDetail(long revision, int added = 0) => group.Work.Apply(
+            List(View(a, "s1", revision, true, SampleFiles().Take(2).ToArray(), SamplePlan(), DetailSteps(added))),
+            Owners(a), tasks);
+        ApplyDetail(1);
+        var (window, _, _) = Show(group, 380, 700, "HarnessHub synthetic details owner");
+        try
+        {
+            HarnessHub.Client.Views.Chat.ActivityDetailWindow.Open(group, a, window);
+            Drain();
+            var detail = Application.Current.Windows.OfType<HarnessHub.Client.Views.Chat.ActivityDetailWindow>().Single(w => ReferenceEquals(w.Model.Member, a));
+            try
+            {
+                var view = (SessionWorkView)detail.FindName("WorkView");
+                Pause(250);
+                var plans = (ItemsControl)view.FindName("PlanCards");
+                var block = Descendants<Border>(plans).First(border => border.Name == "CurrentTaskBlock");
+                var ring = Descendants<Grid>(plans).First(grid => grid.Name == "ProgressRing");
+                Assert(detail.FindName("RunningBlock") is null && block.IsVisible && ring.IsVisible
+                    && !Descendants<TextBlock>(plans).Any(text => text.Name == "StepHeadline")
+                    && !Descendants<TextBlock>(plans).First(text => text.Name == "PlanStateText").IsVisible,
+                    "the details window still shows the top activity strip or the plan card repeats progress / failure text");
+                Assert(Math.Abs((Bounds(block, detail).Top + Bounds(block, detail).Bottom) / 2 - (Bounds(ring, detail).Top + Bounds(ring, detail).Bottom) / 2) <= 1,
+                    "the progress ring is not vertically centred on the current task in the details window");
+                var status = (TextBlock)detail.FindName("StateText");
+                var stop = (Button)detail.FindName("StopButton");
+                var minimize = (Button)detail.FindName("DetailMinimize");
+                Assert(status.Text == a.RuntimeCard.StatusLine && status.Text == Loc.T("Usage.0033"),
+                    "work details status diverges from the shared friend status");
+                Assert(Bounds(minimize, detail).Left - Bounds(stop, detail).Right >= 5.5,
+                    "stop and minimize buttons have no coordinated gap");
+                Save((FrameworkElement)detail.FindName("DetailSurface"), screenshots, "c14-detail-window.png");
+                var activeRow = Descendants<Button>(plans).Single(button => button.DataContext is WorkPlanEntryViewModel { IsActive: true });
+                activeRow.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, activeRow));
+                Drain();
+                Pause(300);
+                var popup = (Popup)view.FindName("StepFlyout");
+                var items = (ItemsControl)view.FindName("StepItems");
+                var scroll = view.StepScrollViewer!;
+                bool AtBottom() => scroll.ScrollableHeight > 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 2;
+                Assert(popup.IsOpen && items.Items.Count == 26 && AtBottom(),
+                    $"the actual details step did not open at the newest activity ({scroll.VerticalOffset:0.#}/{scroll.ScrollableHeight:0.#})");
+                Save((FrameworkElement)popup.Child, screenshots, "c14-detail-step-activity.png");
+
+                var failedRow = Descendants<ToggleButton>(items).Single(button =>
+                    button.Name == "RowToggle" && button.DataContext is WorkItemViewModel { Status: "failed" });
+                Toggle(failedRow);
+                Drain();
+                Assert(Descendants<TextBlock>(items).Any(text => text.Name == "ExitText" && text.IsVisible && text.Text.EndsWith("1", StringComparison.Ordinal))
+                    && Descendants<TextBox>(items).Any(text => text.Name == "CommandText" && text.IsVisible && text.Text.Contains("dotnet build", StringComparison.Ordinal)),
+                    "the actual details step lost the failed command or its exit code");
+                Save((FrameworkElement)popup.Child, screenshots, "c14-detail-failure-expanded.png");
+                Toggle(failedRow);
+                Drain();
+
+                scroll.ScrollToVerticalOffset(120);
+                Drain();
+                var before = scroll.VerticalOffset;
+                Assert(before > 0 && !AtBottom(), "could not scroll the details step to read older activity");
+                ApplyDetail(2, 1);
+                Drain();
+                Assert(popup.IsOpen && items.Items.Count == 27 && Math.Abs(scroll.VerticalOffset - before) < 2 && !AtBottom(),
+                    $"appending activity displaced the reader in the actual details step ({before:0.#} -> {scroll.VerticalOffset:0.#})");
+                scroll.ScrollToEnd();
+                Drain();
+                Assert(AtBottom(), "could not resume following the newest activity");
+                ApplyDetail(3, 2);
+                Drain();
+                Assert(popup.IsOpen && items.Items.Count == 28 && AtBottom()
+                    && Descendants<TextBlock>(items).Any(text => text.Name == "SummaryLine" && text.IsVisible
+                        && text.DataContext is WorkItemViewModel item && item.SummaryText == "Synthetic appended activity 2"),
+                    $"appending at the bottom failed to follow the actual newest activity ({scroll.VerticalOffset:0.#}/{scroll.ScrollableHeight:0.#})");
+                Save((FrameworkElement)popup.Child, screenshots, "c14-detail-step-followed.png");
+                view.CloseFlyout(false);
+                var idle = new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle,
+                    ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+                };
+                a.UpdateReceiver(ReceiverStatusViewModel.From(idle, true, DateTimeOffset.UtcNow));
+                group.Thinking.Update([a]);
+                Drain();
+                Assert(status.Text == a.RuntimeCard.StatusLine && status.Text == Loc.T("Member.0222"),
+                    "idle live work details displayed stopped or a duplicated status");
+                Save((FrameworkElement)detail.FindName("DetailSurface"), screenshots, "c15-work-detail-idle.png");
+                detail.Width = detail.MinWidth;
+                Drain();
+                Assert(status.IsVisible && stop.IsVisible && minimize.IsVisible && Bounds(minimize, detail).Left - Bounds(stop, detail).Right >= 5.5,
+                    "narrow work details lost status or stop/minimize access");
+                Save((FrameworkElement)detail.FindName("DetailSurface"), screenshots, "c15-work-detail-narrow.png");
+                a.UpdateReceiver(ReceiverStatusViewModel.From(idle with { Status = ReceiverStatuses.Expired, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1) },
+                    true, DateTimeOffset.UtcNow));
+                Drain();
+                Assert(status.Text == a.RuntimeCard.StatusLine && status.Text == Loc.T("Member.0212"),
+                    "work details retained a stale online state after receiver expiry");
+                a.UpdateReceiver(ReceiverStatusViewModel.From(idle with
+                {
+                    Activity = ReceiverActivities.Blocked, Error = new ReceiverError { Code = ReceiverErrorCodes.AgentStartFailed, At = DateTimeOffset.UtcNow }
+                }, true, DateTimeOffset.UtcNow));
+                Drain();
+                Assert(status.Text == a.RuntimeCard.StatusLine && status.Text == Loc.T("Branch.0008"),
+                    "work details hid the true blocked state");
+
+            }
+            finally { detail.Close(); Drain(); }
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS: actual details window has no duplicate activity/progress/failure summary, centred ring, click-to-open at newest activity, failed command/exit code, 26->27 history position retained, 27->28 resumed bottom follow");
     }
 
     private static SessionTaskListView Tasks(MemberViewModel member, params SessionTaskView[] items) =>
@@ -1318,11 +1469,13 @@ internal static partial class WorkPanelChecks
             Invoke(avatar);
             WaitFor(() => ReferenceEquals(profileMember, a));
             Assert(privateMember is null, "a single avatar click also opened a private chat");
-            var members = OpenActivityMembers(chat);
-            Assert(members.Layout == layout && members.Group == group && members.IsVisible,
-                "the compact +N did not open the owned all-member window");
-            members.Close();
+            Invoke(overflow);
             Drain();
+            Assert(fixture.IsMembersTileVisible && !Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible),
+                "the compact +N did not show the existing member tile or opened a second window");
+            Invoke(overflow);
+            Drain();
+            Assert(!fixture.IsMembersTileVisible, "the compact +N did not hide the member tile again");
             Invoke(step);
             WaitFor(() => ((Popup)chat.FindName("ActivityFlyout")).IsOpen);
             ((Popup)chat.FindName("ActivityFlyout")).IsOpen = false;
@@ -1412,7 +1565,7 @@ internal static partial class WorkPanelChecks
             }
             finally { cleanWindow.Close(); }
 
-            Assert(chat.ActivityMembersWindow is null, "the retired all-member window was opened by the pill bar");
+            Assert(!Application.Current.Windows.OfType<ActivityOverflowWindow>().Any(w => w.IsVisible), "the retired all-member window was opened by the pill bar");
             if (screenshots is not null) Save(window, screenshots, "activity-bar-with-plus-n.png");
         }
         finally
@@ -1420,15 +1573,7 @@ internal static partial class WorkPanelChecks
             fixture.Settings.ShowFriendActivity = true;
             window.Close();
         }
-        Console.WriteLine("PASS: activity pills hide as a band, compact +N opens the owned all-member window, avatar opens details, other segments stay actionable");
-    }
-
-    private static ActivityOverflowWindow OpenActivityMembers(ChatView chat)
-    {
-        Invoke((Button)chat.FindName("ActivityOverflow"));
-        Drain();
-        return chat.ActivityMembersWindow is { IsVisible: true } members
-            ? members : throw new InvalidOperationException("clicking +N did not open the member window");
+        Console.WriteLine("PASS: activity pills hide as a band, compact +N toggles the member tile, avatar opens details, other segments stay actionable");
     }
 
     private static void CheckActivityFlyoutHeader()
