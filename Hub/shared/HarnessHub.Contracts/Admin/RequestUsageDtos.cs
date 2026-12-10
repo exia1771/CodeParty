@@ -14,6 +14,10 @@ public sealed record RequestUsageQuery : UsageDashboardQuery
 
 public sealed record RequestUsageTotals
 {
+    [JsonPropertyName("cache_hits")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public UsageCacheHitSummary? CacheHits { get; init; }
+
     [JsonPropertyName("request_count")]
     public long RequestCount { get; init; }
     [JsonPropertyName("input_tokens")]

@@ -58,6 +58,10 @@ public abstract record UsageDashboardTotals
     [JsonPropertyName("sources")]
     public IReadOnlyList<string> Sources { get; init; } = [];
 
+    [JsonPropertyName("cache_hits")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public UsageCacheHitSummary? CacheHits { get; init; }
+
     [JsonPropertyName("performance")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UsageDashboardPerformanceView? Performance { get; init; }

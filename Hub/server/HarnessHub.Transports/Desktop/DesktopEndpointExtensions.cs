@@ -57,7 +57,7 @@ public static class DesktopEndpointExtensions
 
     // Desktop responses can nest these DTOs inside snapshots, search results, threads, command results and message receipts.
     // Suppress optional capability fields by DTO type so every nested envelope uses the same compatibility rules.
-    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool BuiltinExtensions, bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings, bool FriendDefaultConnector, bool TurnProgress), JsonSerializerOptions>
+    private static readonly ConcurrentDictionary<(bool Workflows, bool Unified, bool BuiltinExtensions, bool DisplayMetadata, bool WebsiteAccounts, bool DeviceBindings, bool FriendDefaultConnector, bool TurnProgress, bool CacheUsage), JsonSerializerOptions>
         DesktopJsonOptionsCache = new();
 
     private static JsonSerializerOptions CreateSuppressedOptions(
@@ -68,7 +68,8 @@ public static class DesktopEndpointExtensions
         bool omitKeyVaultWebsiteAccounts,
         bool omitKeyVaultDeviceBindings,
         bool omitFriendDefaultConnector,
-        bool omitReceiverTurnProgress) =>
+        bool omitReceiverTurnProgress,
+        bool omitCacheUsage) =>
         new(HarnessJson.Options)
         {
             TypeInfoResolver = new DefaultJsonTypeInfoResolver
@@ -85,6 +86,12 @@ public static class DesktopEndpointExtensions
                         if (omitKeyVaultDeviceBindings) ApiResults.OmitKeyVaultDeviceBindings(info);
                         if (omitFriendDefaultConnector) ApiResults.OmitFields(info, FriendDefaultConnectorFields);
                         if (omitReceiverTurnProgress) ApiResults.OmitReceiverTurnProgress(info);
+                        if (omitCacheUsage && (typeof(UsageDashboardTotals).IsAssignableFrom(info.Type) ||
+                            info.Type == typeof(RequestUsageTotals)))
+                        {
+                            var property = info.Properties.FirstOrDefault(p => p.Name == "cache_hits");
+                            if (property is not null) info.Properties.Remove(property);
+                        }
                     }
                 }
             }
@@ -121,10 +128,11 @@ public static class DesktopEndpointExtensions
         var deviceBindings = SupportsKeyVaultDeviceBindings(context);
         var friendDefaultConnector = SupportsFriendDefaultConnector(context);
         var turnProgress = SupportsReceiverTurnProgress(context);
-        if (workflows && unified && builtinExtensions && displayMetadata && websiteAccounts && deviceBindings && friendDefaultConnector && turnProgress)
+        var cacheUsage = context.Request.Headers[DesktopProtocol.CacheUsageHeader] == DesktopProtocol.Version;
+        if (workflows && unified && builtinExtensions && displayMetadata && websiteAccounts && deviceBindings && friendDefaultConnector && turnProgress && cacheUsage)
             return HarnessJson.Options;
 
-        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, builtinExtensions, displayMetadata, websiteAccounts, deviceBindings, friendDefaultConnector, turnProgress),
+        return DesktopJsonOptionsCache.GetOrAdd((workflows, unified, builtinExtensions, displayMetadata, websiteAccounts, deviceBindings, friendDefaultConnector, turnProgress, cacheUsage),
             static key => CreateSuppressedOptions(
                 omitReceiverGroupWorkflows: !key.Workflows,
                 omitUnifiedExtensions: !key.Unified,
@@ -133,7 +141,8 @@ public static class DesktopEndpointExtensions
                 omitKeyVaultWebsiteAccounts: !key.WebsiteAccounts,
                 omitKeyVaultDeviceBindings: !key.DeviceBindings,
                 omitFriendDefaultConnector: !key.FriendDefaultConnector,
-                omitReceiverTurnProgress: !key.TurnProgress));
+                omitReceiverTurnProgress: !key.TurnProgress,
+                omitCacheUsage: !key.CacheUsage));
     }
 
     public static IServiceCollection AddHarnessHubDesktopServer(this IServiceCollection services, string accessToken)
@@ -271,6 +280,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ReceiverDirectoryAbsolute = false, ReceiverEndpointWait = false } };
         if (context.Request.Headers[DesktopProtocol.ConversationReceiverWorkspacesHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ConversationReceiverWorkspaces = false } };
+        if (context.Request.Headers[DesktopProtocol.CacheUsageHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { UsageCacheHits = false } };
         if (context.Request.Headers[DesktopProtocol.RequestUsageHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverRequestUsage = false } };
         if (context.Request.Headers[DesktopProtocol.MemoryManagementHeader] != DesktopProtocol.Version)

@@ -70,3 +70,14 @@ ACK 为 `{connector_id,accepted:[{request_id,revision}]}`。失败 ACK 不删本
 | DSH ACP | ttftMs/ttftSteps 乃会话累计 | 非逐请求，不产行。 |
 
 原生探针是隔离 HOME 的合成 loopback 模型服务，不是真实账号或网络计费验收。现有轮/请求各自独立；首期明确不覆盖父轮失败/中断时的已发生请求，后续如有真正证据可新增独立历史归因，不改变完成轮语义。
+
+## 缓存命中（C16）
+
+桌面 opt-in：`X-HarnessHub-Cache-Usage: 1`，meta `entries.usage_cache_hits=true`。未声明 header 的旧端在 meta 及所有嵌套用量响应中均不接收新字段。旧 Hub 不返回能力或摘要时显示未知，不影响既有请求、轮与 Run 数据。
+
+`UsageDashboardTotals` 与 `RequestUsageTotals` 新增可空 `cache_hits`（`UsageCacheHitSummary`），适用于当前筛选范围整体及各好友、模型、UTC 日分组：
+
+- `hit_rate` 为 0..1 的加权比例（非逐行百分比平均），`input_tokens` 和 `cached_input_tokens` 是配对样本的精确非负整数字符串。仅同一观测记录有 reported/estimated 的两项且 input>0、0<=cached<=input 才计入；真实缓存读 0 合法，缓存写不计命中。无样本时三者 null。
+- `sample_count` / `record_count` 是有效配对 / 当前范围观测记录数；`estimated_sample_count` 是至少一项估算的配对数；`quality` 为 reported、estimated（至少一个估算样本）或 unknown；`completeness` 为 complete、partial 或 unknown，仅描述已观测记录的配对覆盖，不代表全部 native 请求。 `sources` / `estimated_sources` 分别列出参与有效配对 / 估算配对的数据来源（receiver_usage_ledger、run_telemetry、receiver_request_usage）。
+- 概览沿用现有轮与 Run 去重口径，排除 CoveredByRun 轮。Run 仅在完整可比的同覆盖树中参与：subtree 抑制子节点；self 要求完整子树且每个组成有合法配对，零输入零缓存的组成可累加，但整 Run 输入必须大于 0。缺失或局部 Run 不以不完整独立和推断命中。既有轮/Run、费用及终身账字段不变。
+- 请求模式的汇总使用所有匹配记录，分页只改变行；每行按自身 input/cached 计算，未知或不兼容显示未知。请求原有 partial 覆盖保持，绝不与轮/Run 相加。

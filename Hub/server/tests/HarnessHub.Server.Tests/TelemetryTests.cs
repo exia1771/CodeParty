@@ -55,6 +55,39 @@ public sealed class TelemetryTests : IClassFixture<ServerTestFixture>
     }
 
     [Fact]
+    public async Task Dashboard_cache_hits_require_complete_paired_run_coverage()
+    {
+        var (world, first) = await CreateRunAsync();
+        var zero = await CreateSecondRunAsync(world, "Cache zero");
+        var partial = await CreateSecondRunAsync(world, "Cache partial");
+        var unknown = await CreateSecondRunAsync(world, "Cache unknown");
+        foreach (var report in new[]
+        {
+            BuildReport(first.RunId, first.RootSpanId, 1, "cache-first", input: 100, cached: 50),
+            BuildReport(zero.RunId, zero.RootSpanId, 1, "cache-zero", input: 300, cached: 0, inputQuality: MetricQuality.Estimated),
+            BuildReport(partial.RunId, partial.RootSpanId, 1, "cache-partial", input: 900, cached: 700) with
+            { ChildrenVisibility = ChildrenVisibility.Partial },
+            BuildReport(unknown.RunId, unknown.RootSpanId, 1, "cache-unknown", input: 1000, cached: null)
+        })
+            await fixture.SendCommandAsync<ReportTelemetryResult>(world.Lead.Client, world.Project.ProjectId,
+                CommandOperations.TelemetryReport, report);
+
+        var all = await fixture.GetService<IAdminService>().GetUsageDashboardAsync(world.Team.TeamId, new());
+        Assert.Equal(4, all.RunCount);
+        Assert.Equal(2300, all.InputTokens.Value);
+        var summary = all.CacheHits!;
+        Assert.Equal(4, summary.RecordCount);
+        Assert.Equal(2, summary.SampleCount);
+        Assert.Equal(1, summary.EstimatedSampleCount);
+        Assert.Equal("50", summary.CachedInputTokens);
+        Assert.Equal("400", summary.InputTokens);
+        Assert.Equal(0.125, summary.HitRate);
+        Assert.Equal("partial", summary.Completeness);
+        Assert.Equal("estimated", summary.Quality);
+        Assert.Equal("run_telemetry", Assert.Single(summary.EstimatedSources));
+    }
+
+    [Fact]
     public async Task Duplicate_reports_succeed_and_conflicting_sequences_are_rejected()
     {
         var (world, run) = await CreateRunAsync();

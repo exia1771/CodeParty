@@ -74,6 +74,7 @@ public sealed partial class AdminService
     private static RequestUsageTotals SummarizeRequests(IReadOnlyList<RequestUsageRow> rows)
     {
         var input = new MetricAccumulator();
+        var cacheHits = new CacheHitAccumulator();
         var output = new MetricAccumulator();
         var durations = new List<long>();
         var ttfts = new List<long>();
@@ -81,6 +82,7 @@ public sealed partial class AdminService
         foreach (var row in rows)
         {
             var entry = row.Entry;
+            cacheHits.Add(CachePair.FromUsage(entry.Usage), "receiver_request_usage");
             input.Add(entry.Usage.InputTokens);
             output.Add(entry.Usage.OutputTokens);
             if (entry.DurationMs?.Value is { } duration) durations.Add(duration);
@@ -95,7 +97,7 @@ public sealed partial class AdminService
         }
         return new()
         {
-            RequestCount = rows.Count, InputTokens = input.ToView(), OutputTokens = output.ToView(),
+            CacheHits = cacheHits.ToView(), RequestCount = rows.Count, InputTokens = input.ToView(), OutputTokens = output.ToView(),
             TotalTokens = input.Value is { } i && output.Value is { } o
                 ? new() { Value = MetricAccumulator.SafeAdd(i, o), Quality = input.Estimated || output.Estimated ? "estimated" : "reported",
                     Completeness = input.Complete && output.Complete ? "complete" : "partial" }

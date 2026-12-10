@@ -289,6 +289,10 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverUsageLedger { get; init; }
 
+    [JsonPropertyName("usage_cache_hits")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UsageCacheHits { get; init; }
+
     [JsonPropertyName("receiver_request_usage")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverRequestUsage { get; init; }
