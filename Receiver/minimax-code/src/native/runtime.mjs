@@ -1099,6 +1099,11 @@ export class NativeRuntime extends EventEmitter {
           this.emit('usage', {
             threadId: thread.sessionId,
             turnId: turn?.turnId ?? thread.lastTurnId ?? 'context',
+            // MiniMax emits usage_update from its session.finish event, which can
+            // arrive after the prompt response. When it does, the turn's final
+            // report has already been built, so ask the connector for one refresh
+            // instead of leaving the card at the previous (or unknown) context.
+            ...(turn ? {} : { runtimeRefresh: true }),
             tokenUsage: {
               ...(thread.cumulativeTotals ? { total: { ...thread.cumulativeTotals } } : {}),
               ...(thread.lastContext.used !== null ? { last: { totalTokens: thread.lastContext.used } } : {}),

@@ -163,6 +163,7 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
       assert.deepEqual(perm, { outcome: { outcome: 'selected', optionId: 'allow-1' } });
       p.sendUpdate(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reply ready' } });
       hub.markReply();
+      setTimeout(() => p.sendUpdate(sessionId, { sessionUpdate: 'usage_update', used: 3100, size: 200000 }), 30);
       return {
         stopReason: 'end_turn',
         usage: { inputTokens: 80, cachedReadTokens: 20, cachedWriteTokens: 0, outputTokens: 15, totalTokens: 115 },
@@ -214,6 +215,13 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
   const finalReport = hub.reports.findLast(r => r.runtime?.usage?.input_tokens?.value === 100);
   assert.equal(finalReport.runtime.usage.output_tokens.value, 15);
   assert.equal(finalReport.runtime.usage.cached_input_tokens.value, 20);
+
+  // The late context update arrives after the turn's report; it must refresh the
+  // runtime block rather than leave the card at "not provided / window unknown".
+  await until(() => hub.reports.some(r => r.runtime?.context?.used_tokens?.value === 3100));
+  const contextReport = hub.reports.findLast(r => r.runtime?.context?.used_tokens?.value === 3100);
+  assert.equal(contextReport.runtime.context.window_tokens.value, 200000);
+  assert.equal(contextReport.runtime.context.basis, 'estimated_window');
 });
 
 test('Connector enforces approval card decline and cancels active turn on stop request', async t => {

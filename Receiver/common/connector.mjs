@@ -337,7 +337,11 @@ export class Connector {
       const route = [...this.routes.values()].find(item => item.threadId === data.threadId);
       if (!route || !this.current(route)) return;
       route.insights.setUsage(data);
-      if (data.callThroughput === true && this.outputThroughputCall && !route.metricReportScheduled) {
+      // A native context update can land after the turn's own report (MiniMax
+      // emits it from session.finish). Refresh the runtime block once so the card
+      // reflects the context the turn actually left behind.
+      const refreshRuntime = data.runtimeRefresh === true && this.runtimeReports;
+      if ((data.callThroughput === true && this.outputThroughputCall || refreshRuntime) && !route.metricReportScheduled) {
         route.metricReportScheduled = true;
         this.later(async () => {
           route.metricReportScheduled = false;

@@ -625,7 +625,7 @@ export function settingsOf(config, preferredSection = null) {
 }
 
 export function extensionsOf(config) {
-  if (!config?.codex && !config?.dsh && !config?.claude && !config?.antigravity) return null;
+  if (!config?.codex && !config?.dsh && !config?.claude && !config?.antigravity && !config?.minimax) return null;
   try { return { definitions: normalizeExtensions(config.extensions ?? []), version: extensionConfigVersion(config.extensions ?? []),
     // Align UI exclusive indicator with actual adapter capabilities (DSH supported on Linux; Antigravity has no exclusive native registry).
     exclusive: Boolean(config.codex || config.claude || (config.dsh && process.platform === 'linux')) }; }

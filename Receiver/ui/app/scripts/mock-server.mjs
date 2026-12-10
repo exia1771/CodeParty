@@ -146,6 +146,24 @@ function buildState(lang) {
           }),
         ],
       },
+      {
+        name: 'minimax-code', description: pick(lang, 'MiniMax Code（ACP 接入）', 'MiniMax Code (ACP integration)'), secrets: ['MINIMAX_API_KEY'], login: ['cn', 'global', 'api_key'], binVar: 'MCODE_BIN',
+        experimental: pick(lang, 'MiniMax Code ACP 是实验性接口', 'MiniMax Code ACP is an experimental integration'), native: ['models'],
+        targets: empty ? [] : [
+          target(lang, {
+            target: 'minimax-code', service: 'harnesshub-minimax-code',
+            login: { state: 'signed_in', summary: pick(lang, 'MiniMax 中国区账号', 'MiniMax CN account') },
+            workspace: '/home/demo/.local/share/harnesshub-minimax-code/workspace',
+            settings: settings('minimax', { models: [{ model_id: 'minimax/MiniMax-M2.7', reasoning_efforts: ['low', 'medium', 'high'] }], prices: [] }),
+            // Native per-session extension isolation is unverified; the catalog stays editable
+            // and the page explains that Hub import is disabled.
+            extensions: { version: V('9'), exclusive: false, definitions: [
+              { extension_id: 'team-docs', display_name: pick(lang, '团队文档', 'Team Docs'), kind: 'mcp', description: pick(lang, '团队文档检索', 'Team docs search'), mcp: { transport: 'http', url: 'https://docs.example.invalid/mcp', headers_env: {} } },
+            ] },
+            lastEventAt: ago(4),
+          }),
+        ],
+      },
     ],
   };
 }

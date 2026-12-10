@@ -48,6 +48,39 @@ test('background commands retain their origin after the main turn and emit one r
   assert.deepEqual(f.events[1].task, { status: 'completed', result: 'Synthetic command result', exitCode: 0 });
 });
 
+test('artifact watch applies a late native terminal without waiting for the fallback poll', async t => {
+  let snapshot = state();
+  const events = [];
+  let listener = null;
+  let closed = false;
+  const roots = [];
+  const observer = new AntigravityBackground({ home: '/synthetic', threadId: parent, pollMs: 60000,
+    emit: event => events.push(event), isCurrent: () => true, read: async () => snapshot,
+    watch: (root, options, callback) => {
+      roots.push(root);
+      assert.equal(options.recursive, true);
+      listener = callback;
+      return { close() { closed = true; }, on() {} };
+    } });
+  observer.configure(true);
+  t.after(() => observer.close());
+  const turn = { id: 'origin-turn', active: true };
+  observer.observe(turn, commandCall());
+  snapshot = { ...state(), steps: commandSteps() };
+  await observer.refresh();
+  assert.equal(events[0].task.status, 'running');
+  assert.deepEqual(roots, ['/synthetic/.gemini/antigravity-cli/brain/' + parent + '/.system_generated']);
+
+  turn.active = false;
+  snapshot = { ...state(), messages: [done()] };
+  listener('rename', 'messages/message.json');
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(events.at(-1).task.status, 'completed');
+  assert.equal(events.at(-1).afterTurn, true);
+  observer.close();
+  assert.equal(closed, true);
+});
+
 test('foreground completion, absent files and forged/unobserved command IDs never invent background tasks', async t => {
   const f = fixture(t);
   const turn = { id: 'turn', active: true };
