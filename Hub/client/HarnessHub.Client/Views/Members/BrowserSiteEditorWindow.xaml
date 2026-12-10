@@ -1,0 +1,130 @@
+<Window x:Class="HarnessHub.Client.Views.Members.BrowserSiteEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
+        xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        Title="{Binding DialogTitle}"
+        Width="480"
+        MinWidth="420" MaxWidth="620" MaxHeight="680"
+        SizeToContent="Height"
+        Style="{StaticResource HubWindow}"
+        behaviors:HubWindowChrome.TitleIcon="Globe"
+        behaviors:HubWindowChrome.UseBackdrop="False"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        AutomationProperties.Name="{Binding DialogTitle}">
+    <Border Style="{StaticResource Secondary.CanvasSurface}">
+        <DockPanel LastChildFill="True">
+            <Border DockPanel.Dock="Bottom" Style="{StaticResource Secondary.FooterBar}">
+                <StackPanel>
+                    <TextBlock x:Name="ErrorText" Text="{Binding Error}" Style="{StaticResource Secondary.FieldError}"
+                               Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}"
+                               Margin="0,0,0,8" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="CancelButton" Command="{Binding CancelCommand}"
+                                Style="{StaticResource CardSecondaryButton}"
+                                Margin="0,0,8,0" Content="{loc:T Common.Cancel}" />
+                        <Button x:Name="SaveButton" Command="{Binding SaveCommand}" IsDefault="True"
+                                Style="{StaticResource CardPrimaryButton}"
+                                Content="{loc:T Common.Save}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <ScrollViewer Style="{StaticResource DialogScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <Border Style="{StaticResource Secondary.SectionPanel}" Margin="20,16,20,12" Padding="16,14">
+                    <StackPanel>
+                        <TextBlock Text="{loc:T Preview.0269}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,0,0,5" />
+                        <ComboBox x:Name="FriendComboBox"
+                                  ItemsSource="{Binding MemberChoices}"
+                                  SelectedItem="{Binding SelectedMember}"
+                                  DisplayMemberPath="DisplayLabel"
+                                  Style="{StaticResource Secondary.ComboBox}"
+                                  IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}"
+                                  AutomationProperties.Name="{loc:T Preview.0269}" />
+
+                        <TextBlock Text="{loc:T Preview.0272}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
+                        <TextBox x:Name="OriginBox"
+                                 Text="{Binding Origin, UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource Secondary.CodeEditorBox}"
+                                 AcceptsReturn="False"
+                                 MaxLength="255"
+                                 ToolTip="{loc:T Preview.0273}"
+                                 IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}"
+                                 AutomationProperties.Name="{loc:T Preview.0272}" />
+
+                        <StackPanel Visibility="{Binding SupportsWebsiteAccounts, Converter={StaticResource VisibleWhen}}">
+                            <TextBlock Text="{loc:T Preview.0301}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
+                            <ComboBox x:Name="AccountComboBox"
+                                      ItemsSource="{Binding AvailableAccounts}"
+                                      SelectedItem="{Binding SelectedAccount}"
+                                      DisplayMemberPath="Label"
+                                      Style="{StaticResource Secondary.ComboBox}"
+                                      IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}"
+                                      AutomationProperties.Name="{loc:T Preview.0301}" />
+                            <TextBlock Text="{Binding AccountSectionHint}" Style="{StaticResource Secondary.Hint}" Margin="0,6,0,0"
+                                       Visibility="{Binding ShowNoMatchingAccountsHint, Converter={StaticResource CollapsedWhen}}" />
+                            <TextBlock Text="{Binding EmptyMatchingAccountsText}" Style="{StaticResource Secondary.Hint}" Margin="0,6,0,0"
+                                       Visibility="{Binding ShowNoMatchingAccountsHint, Converter={StaticResource VisibleWhen}}" />
+
+                            <StackPanel x:Name="DeviceBindingsSection" Margin="0,12,0,0"
+                                        Visibility="{Binding ShowDeviceBindingsSection, Converter={StaticResource VisibleWhen}}">
+                                <DockPanel Margin="0,0,0,5">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding DeviceSelectionSummary}"
+                                               Style="{StaticResource Secondary.Hint}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                    <TextBlock Text="{loc:T KeyVault.GrantEditor.Devices}" Style="{StaticResource Secondary.FieldLabel}"
+                                               VerticalAlignment="Center" />
+                                </DockPanel>
+                                <TextBlock x:Name="BranchScopeHintText" Text="{Binding ExistingGrantScopeNotice}"
+                                           Style="{StaticResource Secondary.Hint}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                           Visibility="{Binding ShowCurrentBranchScopeHint, Converter={StaticResource VisibleWhen}}" />
+                                <Border x:Name="BroadScopeBanner" Style="{StaticResource Secondary.CalloutWarning}"
+                                        Padding="10,7" Margin="0,0,0,8"
+                                        Visibility="{Binding IsBroadScopeGrant, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{Binding ExistingGrantScopeNotice}" Style="{StaticResource Text.Caption}"
+                                               TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
+                                </Border>
+                                <TextBlock Text="{loc:T Preview.0310}" Style="{StaticResource Secondary.Hint}"
+                                           Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,2,0,2"
+                                           Visibility="{Binding ShowsNoDevicesForFriend, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock Text="{loc:T Preview.0324}" Style="{StaticResource Secondary.Hint}"
+                                           Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                           Visibility="{Binding ShowsPendingDeviceBindingHint, Converter={StaticResource VisibleWhen}}" />
+                                <ItemsControl x:Name="DeviceRowsControl" ItemsSource="{Binding DeviceRows}"
+                                              Visibility="{Binding HasDeviceRows, Converter={StaticResource VisibleWhen}}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
+                                                    BorderThickness="1" CornerRadius="7" Padding="10,6" Margin="0,0,0,5">
+                                                <CheckBox Style="{StaticResource ToggleSwitch}" Padding="0" HorizontalContentAlignment="Stretch"
+                                                          IsChecked="{Binding IsSelected, Mode=TwoWay}" IsEnabled="{Binding IsSelectable}"
+                                                          AutomationProperties.Name="{Binding DisplayName}">
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding DisplayName}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding DetailLabel}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis"
+                                                                   Visibility="{Binding HasDetail, Converter={StaticResource VisibleWhen}}" />
+                                                    </StackPanel>
+                                                </CheckBox>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock Text="{loc:T KeyVault.GrantEditor.NoDeviceSelectedHint}" Style="{StaticResource Secondary.Hint}"
+                                           Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" Margin="0,2,0,2"
+                                           Visibility="{Binding ShowsUnselectedDeviceHint, Converter={StaticResource VisibleWhen}}" />
+                                <CheckBox x:Name="ConfirmBroadScopeCheckBox"
+                                          Style="{StaticResource ToggleSwitch}"
+                                          Margin="0,8,0,0"
+                                          IsChecked="{Binding ConfirmBroadScopeDeviceChange, Mode=TwoWay}"
+                                          Visibility="{Binding HasBroadScopeDeviceBindingChange, Converter={StaticResource VisibleWhen}}"
+                                          Content="{loc:T Preview.0328}"
+                                          AutomationProperties.Name="{loc:T Preview.0328}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>

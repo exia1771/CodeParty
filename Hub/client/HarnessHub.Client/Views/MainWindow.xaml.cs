@@ -377,11 +377,21 @@ public partial class MainWindow : Window
     }
 
     /// <summary>One "全部设置" window at a time; asking again brings it back to the front.</summary>
-    private void ShowAllSettings() =>
+    private void ShowAllSettings()
+    {
+        var explicitCaller = AllSettingsWindow.ConsumePendingReturnFocusWindow();
+        var activeWindow = Application.Current?.Windows
+            .OfType<Window>()
+            .FirstOrDefault(window => window.IsLoaded && window.IsVisible && window.IsActive && !ReferenceEquals(window, allSettingsWindow));
+        var returnTarget = explicitCaller ?? activeWindow ?? this;
+
         ShowSingletonWindow(
             ref allSettingsWindow,
             () => new AllSettingsWindow(viewModel, appearance.ApplyTitleBar),
             () => viewModel.IsAllSettingsOpen = false);
+
+        allSettingsWindow?.SetReturnFocusTarget(returnTarget);
+    }
 
     /// <summary>One global usage dashboard window at a time; asking again brings it back to the front.</summary>
     private void ShowUsageDashboard() =>
@@ -395,12 +405,7 @@ public partial class MainWindow : Window
     {
         if (slot is not null)
         {
-            if (slot.WindowState == WindowState.Minimized)
-            {
-                slot.WindowState = WindowState.Normal;
-            }
-
-            slot.Activate();
+            OwnedWindowFocus.ActivateAndFocus(slot, this);
             return;
         }
 
@@ -415,6 +420,7 @@ public partial class MainWindow : Window
         };
         slot = window;
         window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, this);
     }
 
     private string DescribeMaterial()

@@ -481,6 +481,89 @@ public sealed class KeyVaultEntryEditor : ObservableObject
     }
 }
 
+internal static class KeyVaultDeviceSelectionHelper
+{
+    public static void PopulateRows(
+        ObservableCollection<KeyVaultDeviceSelectionRow> target,
+        Guid agentId,
+        IReadOnlyList<KeyVaultDeviceChoiceItem> allDevices,
+        IReadOnlySet<Guid>? selectedIds,
+        IReadOnlyList<KeyVaultGrantDeviceItem> existingBindings,
+        bool includeMissingBindings,
+        Action onSelectionChanged)
+    {
+        target.Clear();
+        if (agentId == Guid.Empty) return;
+
+        var candidateDevices = allDevices
+            .Where(device => device.AgentId == agentId)
+            .OrderByDescending(device => device.CanBind)
+            .ThenByDescending(device => device.IsOnline == true)
+            .ThenBy(device => device.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var seen = new HashSet<Guid>();
+        foreach (var device in candidateDevices)
+        {
+            seen.Add(device.ConnectorId);
+            var isSelected = device.CanBind && selectedIds?.Contains(device.ConnectorId) == true;
+            target.Add(new KeyVaultDeviceSelectionRow(
+                device.ConnectorId,
+                device.DisplayName,
+                BuildDeviceDetail(device),
+                device.CanBind,
+                isSelected,
+                onSelectionChanged));
+        }
+
+        if (!includeMissingBindings) return;
+
+        foreach (var bound in existingBindings)
+        {
+            if (!seen.Add(bound.ConnectorId)) continue;
+            target.Add(new KeyVaultDeviceSelectionRow(
+                bound.ConnectorId,
+                bound.Label,
+                Loc.T("KeyVault.GrantEditor.DeviceUnavailable"),
+                isSelectable: false,
+                isSelected: false,
+                onSelectionChanged));
+        }
+    }
+
+    public static IReadOnlyList<Guid> GetSelectedConnectorIds(IEnumerable<KeyVaultDeviceSelectionRow> rows) =>
+        rows.Where(row => row.IsSelectable && row.IsSelected)
+            .Select(row => row.ConnectorId)
+            .ToArray();
+
+    public static string BuildDeviceDetail(KeyVaultDeviceChoiceItem device)
+    {
+        if (device.IsRevoked) return Loc.T("KeyVault.GrantEditor.DeviceRevoked");
+        if (!device.IsPaired) return Loc.T("KeyVault.GrantEditor.DeviceUnpaired");
+
+        var parts = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(device.PathKindLabel))
+        {
+            parts.Add(device.PathKindLabel.Trim());
+        }
+
+        var status = device.IsPending
+            ? Loc.T("Member.0261")
+            : device.IsOnline switch
+            {
+                true => Loc.T("Member.0246"),
+                false => Loc.T("Member.0247"),
+                null => null
+            };
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            parts.Add(status);
+        }
+
+        return string.Join(" · ", parts);
+    }
+}
+
 public sealed class KeyVaultGrantEditor : ObservableObject
 {
     private readonly Dictionary<Guid, HashSet<Guid>> selectedDevicesByFriend = [];
@@ -686,45 +769,21 @@ public sealed class KeyVaultGrantEditor : ObservableObject
 
     private void RebuildDeviceRows()
     {
-        DeviceRows.Clear();
         if (ShowDeviceBindings && Friend is { } selectedFriend)
         {
             selectedDevicesByFriend.TryGetValue(selectedFriend.AgentId, out var rememberedIds);
-            var candidateDevices = allDevices
-                .Where(device => device.AgentId == selectedFriend.AgentId)
-                .OrderByDescending(device => device.CanBind)
-                .ThenByDescending(device => device.IsOnline == true)
-                .ThenBy(device => device.DisplayName, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-
-            var seen = new HashSet<Guid>();
-            foreach (var device in candidateDevices)
-            {
-                seen.Add(device.ConnectorId);
-                var isSelected = device.CanBind && rememberedIds?.Contains(device.ConnectorId) == true;
-                DeviceRows.Add(new KeyVaultDeviceSelectionRow(
-                    device.ConnectorId,
-                    device.DisplayName,
-                    BuildDeviceDetail(device),
-                    device.CanBind,
-                    isSelected,
-                    NotifyDeviceSelectionChanged));
-            }
-
-            if (originalGrantAgentId == selectedFriend.AgentId)
-            {
-                foreach (var bound in existingBindings)
-                {
-                    if (!seen.Add(bound.ConnectorId)) continue;
-                    DeviceRows.Add(new KeyVaultDeviceSelectionRow(
-                        bound.ConnectorId,
-                        bound.Label,
-                        Loc.T("KeyVault.GrantEditor.DeviceUnavailable"),
-                        isSelectable: false,
-                        isSelected: false,
-                        NotifyDeviceSelectionChanged));
-                }
-            }
+            KeyVaultDeviceSelectionHelper.PopulateRows(
+                DeviceRows,
+                selectedFriend.AgentId,
+                allDevices,
+                rememberedIds,
+                existingBindings,
+                includeMissingBindings: originalGrantAgentId == selectedFriend.AgentId,
+                NotifyDeviceSelectionChanged);
+        }
+        else
+        {
+            DeviceRows.Clear();
         }
 
         NotifyDeviceSelectionChanged();
@@ -739,33 +798,6 @@ public sealed class KeyVaultGrantEditor : ObservableObject
         OnPropertyChanged(nameof(ShowsNoDevicesForFriend));
         OnPropertyChanged(nameof(ShowsUnselectedDeviceHint));
         CommandManager.InvalidateRequerySuggested();
-    }
-
-    private static string BuildDeviceDetail(KeyVaultDeviceChoiceItem device)
-    {
-        if (device.IsRevoked) return Loc.T("KeyVault.GrantEditor.DeviceRevoked");
-        if (!device.IsPaired) return Loc.T("KeyVault.GrantEditor.DeviceUnpaired");
-
-        var parts = new List<string>(2);
-        if (!string.IsNullOrWhiteSpace(device.PathKindLabel))
-        {
-            parts.Add(device.PathKindLabel.Trim());
-        }
-
-        var status = device.IsPending
-            ? Loc.T("Member.0261")
-            : device.IsOnline switch
-            {
-                true => Loc.T("Member.0246"),
-                false => Loc.T("Member.0247"),
-                null => null
-            };
-        if (!string.IsNullOrWhiteSpace(status))
-        {
-            parts.Add(status);
-        }
-
-        return string.Join(" · ", parts);
     }
 
     private static bool TryParseOptionalId(string text, out Guid? id)
@@ -955,6 +987,12 @@ public sealed class KeyVaultViewModel : ObservableObject
     public ICommand CancelGrantEditorCommand { get; }
     public ICommand LoadMoreUsageCommand { get; }
     public ICommand LoadMoreAuditCommand { get; }
+
+    internal void MarkClosed()
+    {
+        opened = false;
+        Websites.MarkClosed();
+    }
 
     public async Task OpenAsync()
     {
@@ -1261,6 +1299,7 @@ public sealed class KeyVaultViewModel : ObservableObject
                 await source.SaveEntryAsync(draft, editor.EntryId, editor.ExpectedVersion, CancellationToken.None);
             if (!IsCurrent(generation, scope) || !ReferenceEquals(Editor, editor)) return;
             editor.ClearSensitive();
+            editor.IsSaving = false;
             DiscardEditor();
             await RefreshAsync();
         }

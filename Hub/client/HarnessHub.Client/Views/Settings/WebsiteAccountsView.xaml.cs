@@ -12,6 +12,7 @@ public partial class WebsiteAccountsView : UserControl
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
+        Loaded += (_, _) => AttachConfirm();
         IsVisibleChanged += (_, _) =>
         {
             if (!IsVisible) model?.ClearSensitiveDraft();
@@ -28,6 +29,15 @@ public partial class WebsiteAccountsView : UserControl
         model?.ClearSensitiveDraft();
         Detach();
         model = args.NewValue as KeyVaultWebsiteViewModel;
+        AttachConfirm();
+    }
+
+    private void AttachConfirm()
+    {
+        if (model is not null && model.ConfirmDelete is null)
+        {
+            model.ConfirmDelete = request => Shell.ConfirmWindow.AskAsync(Window.GetWindow(this), request);
+        }
     }
 
     private void Detach()

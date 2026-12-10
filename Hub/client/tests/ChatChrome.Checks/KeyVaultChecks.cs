@@ -203,10 +203,33 @@ internal static class KeyVaultChecks
         Pump(model.Websites.OpenAsync());
         Assert(KeyVaultWebsiteOrigin.TryNormalize("https://EXAMPLE.com:443", out var normalizedOrigin, out var normalizedDomain)
             && normalizedOrigin == "https://example.com" && normalizedDomain == "example.com"
-            && !KeyVaultWebsiteOrigin.TryNormalize("http://example.com", out _, out _)
+            && KeyVaultWebsiteOrigin.TryNormalize("http://example.com:80", out var httpOrigin, out _)
+            && httpOrigin == "http://example.com"
+            && KeyVaultWebsiteOrigin.TryNormalize("http://192.168.1.50:8080/", out var lanOrigin, out var lanDomain)
+            && lanOrigin == "http://192.168.1.50:8080" && lanDomain == "192.168.1.50"
+            && KeyVaultWebsiteOrigin.TryNormalize("http://localhost:3000", out var localOrigin, out _)
+            && localOrigin == "http://localhost:3000"
+            && KeyVaultWebsiteOrigin.TryNormalize("http://nas.local/", out var mdnsOrigin, out _)
+            && mdnsOrigin == "http://nas.local"
+            && KeyVaultWebsiteOrigin.TryNormalizeHttps("https://example.com:443", out _, out _)
+            && KeyVaultWebsiteOrigin.TryNormalizeHttps("https://localhost", out var localHttpsOrigin, out _)
+            && localHttpsOrigin == "https://localhost"
+            && !KeyVaultWebsiteOrigin.TryNormalizeHttps("http://192.168.1.50:8080", out _, out _)
+            && KeyVaultWebsiteOrigin.TryNormalizePublicHttps("https://example.com:443", out var publicBrowserOrigin)
+            && publicBrowserOrigin == "https://example.com"
+            && WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin("https://example.com:443", out _)
+            && !KeyVaultWebsiteOrigin.TryNormalizePublicHttps("http://example.com", out _)
+            && !KeyVaultWebsiteOrigin.TryNormalizePublicHttps("https://localhost", out _)
+            && !KeyVaultWebsiteOrigin.TryNormalizePublicHttps("https://192.168.1.50", out _)
+            && !WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin("https://localhost", out _)
+            && !WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin("https://nas.local", out _)
+            && new KeyVaultWebsiteAccount(Guid.NewGuid(), "本地 HTTPS", null, "https://localhost", KeyVaultStatuses.Active, true, 0, null).IsStoreOnlyOrigin
+            && new KeyVaultWebsiteAccount(Guid.NewGuid(), "内网 HTTP", null, "http://192.168.1.50:8080", KeyVaultStatuses.Active, true, 0, null).IsStoreOnlyOrigin
+            && !new KeyVaultWebsiteAccount(Guid.NewGuid(), "公网 HTTPS", null, "https://example.com", KeyVaultStatuses.Active, true, 0, null).IsStoreOnlyOrigin
             && !KeyVaultWebsiteOrigin.TryNormalize("https://example.com/path", out _, out _)
-            && !KeyVaultWebsiteOrigin.TryNormalize("https://localhost", out _, out _),
-            "website origin normalization accepted a non-origin or non-HTTPS input");
+            && !KeyVaultWebsiteOrigin.TryNormalize("https://*.example.com", out _, out _)
+            && !KeyVaultWebsiteOrigin.TryNormalize("ftp://example.com", out _, out _),
+            "website origin normalization failed HTTP/intranet storage, HTTPS scheme, or public browser-authorization distinction");
 
         var withPort = new KeyVaultWebsiteGroup("example.com", ["https://example.com:8443"],
             [new KeyVaultWebsiteAccount(Guid.NewGuid(), "端口", null, "https://example.com:8443", KeyVaultStatuses.Active, true, 0, null)]);
@@ -225,50 +248,189 @@ internal static class KeyVaultChecks
         model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
         model.Websites.NewAccountCommand.Execute(null);
         var accountEditor = model.Websites.AccountEditor!;
-        accountEditor.SiteOrigin = "https://example.com:8443";
-        accountEditor.AccountLabel = "新账号";
-        accountEditor.DisplayName = "新账号";
-        accountEditor.Username = "user@example.com";
-        accountEditor.Password = "synthetic-password";
+        accountEditor.SiteOrigin = "http://192.168.1.50:8080/";
+        accountEditor.DisplayName = "内网服务";
+        accountEditor.CredentialRows[0].Username = "admin@lan";
+        accountEditor.CredentialRows[0].Password = "synthetic-password-1";
+        accountEditor.AddRow();
+        accountEditor.CredentialRows[1].Username = "ops@lan";
+        accountEditor.CredentialRows[1].Password = "synthetic-password-2";
         Pump(model.Websites.SaveAccountAsync());
-        Assert(websiteSource.SavedAccounts.Count == 1
-            && websiteSource.SavedAccounts[0].SiteOrigin == "https://example.com:8443"
-            && websiteSource.SavedAccounts[0].ReplaceSecret
-            && websiteSource.SavedAccounts[0].Username == "user@example.com",
-            "saving a website account did not send the normalized origin or write-only credentials");
+        Assert(websiteSource.SavedAccounts.Count == 2
+            && websiteSource.SavedAccounts.All(draft =>
+                draft.EntryId is null
+                && draft.SiteOrigin == "http://192.168.1.50:8080"
+                && draft.AccountLabel is null
+                && draft.DisplayName == "内网服务"
+                && draft.Description is null
+                && draft.ReplaceSecret)
+            && websiteSource.SavedAccounts[0].Username == "admin@lan"
+            && websiteSource.SavedAccounts[1].Username == "ops@lan"
+            && model.Websites.AccountEditor is null,
+            "saving multi-row HTTP website account did not omit AccountLabel or submit both credential drafts");
 
-        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
+        // Edit matching sibling rows sharing (SiteOrigin, DisplayName), mark one removed, add one new, keep secret on remaining row.
+        var existingRow1 = new KeyVaultWebsiteAccount(Guid.NewGuid(), "共用名称", "u1", "https://example.com", KeyVaultStatuses.Active, true, 0, null,
+            Version: 2, Description: "保留内部说明", Purposes: ["browser_login", "manual"], InternalAccountLabel: "internal-1");
+        var existingRow2 = new KeyVaultWebsiteAccount(Guid.NewGuid(), "共用名称", "u2", "https://example.com", KeyVaultStatuses.Active, true, 0, null,
+            Version: 4, Purposes: ["browser_login"], InternalAccountLabel: "internal-2");
+        websiteSource.Groups =
+        [
+            new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [existingRow1, existingRow2, originalGroups[0].Accounts[1]]),
+            new KeyVaultWebsiteGroup("192.168.1.50", ["http://192.168.1.50:8080"],
+                [new KeyVaultWebsiteAccount(Guid.NewGuid(), "内网服务", "a***", "http://192.168.1.50:8080", KeyVaultStatuses.Active, true, 0, null)])
+        ];
+        Pump(model.Websites.RefreshAsync());
+        model.Websites.SelectedGroup = model.Websites.Groups[0];
+        model.Websites.SelectedAccount = existingRow1;
         model.Websites.EditAccountCommand.Execute(null);
-        Assert(model.Websites.AccountEditor is { EntryId: not null }, "editing a website account did not open its editor");
-        model.Websites.AccountEditor!.Description = "改说明";
+        Assert(model.Websites.AccountEditor is { EntryId: not null, CredentialRows.Count: 2 },
+            "editing an account must load all sibling credential rows sharing site origin and display name");
+        var multiEditor = model.Websites.AccountEditor!;
+        multiEditor.DisplayName = "共用名称-改";
+        multiEditor.CredentialRows[1].ToggleRemoveCommand.Execute(null);
+        multiEditor.AddRow();
+        multiEditor.CredentialRows[2].Username = "u3";
+        multiEditor.CredentialRows[2].Password = "synthetic-pw-3";
         Pump(model.Websites.SaveAccountAsync());
-        Assert(websiteSource.SavedAccounts.Count == 2 && !websiteSource.SavedAccounts[1].ReplaceSecret
-            && websiteSource.SavedAccounts[1].Purposes.SequenceEqual(["browser_login", "manual"]),
-            "metadata-only account edit changed the secret or the existing allowed purposes");
+        Assert(websiteSource.SavedAccounts.Count == 4
+            && !websiteSource.SavedAccounts[2].ReplaceSecret
+            && websiteSource.SavedAccounts[2].AccountLabel == "internal-1"
+            && websiteSource.SavedAccounts[2].DisplayName == "共用名称-改"
+            && websiteSource.SavedAccounts[2].Purposes.SequenceEqual(["browser_login", "manual"])
+            && websiteSource.SavedAccounts[3].EntryId is null
+            && websiteSource.SavedAccounts[3].AccountLabel is null
+            && websiteSource.DeletedAccounts.Count == 1
+            && websiteSource.DeletedAccounts[0] == (existingRow2.AccountId, 4),
+            "multi-row edit did not preserve existing internal label/purposes, create added row, and delete removed row");
 
-        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
-        Pump(model.Websites.RevokeAccountAsync());
-        Assert(websiteSource.RevokedAccounts.Count == 1, "revoking a website account did not reach the source");
+        // HTTP group stays store-only: marks IsStoreOnlyOrigin, hides device binding summary.
+        model.Websites.SelectedGroup = model.Websites.Groups[1];
+        Assert(model.Websites.SelectedGroup.IsHttpOnly
+            && model.Websites.SelectedAccount?.IsHttpOnly == true
+            && model.Websites.SelectedAccount.IsStoreOnlyOrigin
+            && !model.Websites.ShowsDeviceBindingSummary,
+            "HTTP website entry must stay store-only and never claim autofill device bindings");
+
+        // Delete action deletes selected entry directly through source.
+        Pump(model.Websites.DeleteAccountAsync());
+        Assert(websiteSource.DeletedAccounts.Count == 2, "DeleteAccountAsync did not reach source");
+
+        // Partial multi-row save failure: 1st row succeeds (create -> EntryId/Version synced; update -> Version bumped) while 2nd row fails; retry must not duplicate or use stale version.
+        var partialCreate1Id = Guid.NewGuid();
+        var partialCreate2Id = Guid.NewGuid();
+        var failSecondCreate = true;
+        var createdEntries = new List<KeyVaultWebsiteAccount>();
+        websiteSource.Groups = [];
+        websiteSource.SavedAccounts.Clear();
+        websiteSource.OnSaveAccount = draft =>
+        {
+            if (draft.EntryId is null)
+            {
+                if (draft.Username == "u2" && failSecondCreate)
+                    throw new InvalidOperationException("Simulated 2nd-row failure.");
+                var id = draft.Username == "u1" ? partialCreate1Id : partialCreate2Id;
+                createdEntries.Add(new KeyVaultWebsiteAccount(
+                    id,
+                    draft.DisplayName,
+                    draft.Username + "***",
+                    draft.SiteOrigin,
+                    KeyVaultStatuses.Active,
+                    true,
+                    0,
+                    null,
+                    Version: 1,
+                    InternalAccountLabel: $"acct-{id.ToString("N")[..6]}"));
+            }
+            else
+            {
+                var idx = createdEntries.FindIndex(item => item.AccountId == draft.EntryId);
+                Assert(idx >= 0 && createdEntries[idx].Version == draft.ExpectedVersion,
+                    $"retry/update used stale version: expected={createdEntries.ElementAtOrDefault(idx)?.Version}, got={draft.ExpectedVersion}");
+                createdEntries[idx] = createdEntries[idx] with
+                {
+                    Version = createdEntries[idx].Version + 1,
+                    Label = draft.DisplayName
+                };
+            }
+
+            websiteSource.Groups =
+            [
+                new KeyVaultWebsiteGroup("partial.example.com", ["https://partial.example.com"], createdEntries.ToArray())
+            ];
+            return Task.CompletedTask;
+        };
+        Pump(model.Websites.RefreshAsync());
+        model.Websites.NewAccountCommand.Execute(null);
+        var partialEditor = model.Websites.AccountEditor!;
+        partialEditor.SiteOrigin = "https://partial.example.com";
+        partialEditor.DisplayName = "双组测试";
+        partialEditor.CredentialRows[0].Username = "u1";
+        partialEditor.CredentialRows[0].Password = "synthetic-p1";
+        partialEditor.AddRow();
+        partialEditor.CredentialRows[1].Username = "u2";
+        partialEditor.CredentialRows[1].Password = "synthetic-p2";
+        Pump(model.Websites.SaveAccountAsync());
+        Assert(model.Websites.AccountEditor is { IsSaving: false }
+            && !string.IsNullOrWhiteSpace(model.Websites.AccountEditor.Error)
+            && createdEntries.Count == 1
+            && model.Websites.AccountEditor.CredentialRows.Count == 2
+            && model.Websites.AccountEditor.CredentialRows[0].IsExisting
+            && model.Websites.AccountEditor.CredentialRows[0].EntryId == partialCreate1Id
+            && model.Websites.AccountEditor.CredentialRows[0].ExpectedVersion == 1
+            && string.IsNullOrEmpty(model.Websites.AccountEditor.CredentialRows[0].Username)
+            && string.IsNullOrEmpty(model.Websites.AccountEditor.CredentialRows[0].Password)
+            && model.Websites.AccountEditor.CredentialRows[1].IsNew
+            && model.Websites.AccountEditor.CredentialRows[1].Username == "u2"
+            && model.Websites.AccountEditor.CredentialRows[1].Password == "synthetic-p2",
+            "partial save failure did not convert committed create row or preserve remaining unsaved row");
+
+        failSecondCreate = false;
+        model.Websites.AccountEditor!.DisplayName = "双组测试-已重试";
+        Pump(model.Websites.SaveAccountAsync());
+        Assert(model.Websites.AccountEditor is null
+            && createdEntries.Count == 2
+            && createdEntries.All(item => item.Label == "双组测试-已重试")
+            && websiteSource.SavedAccounts.Count(draft => draft.EntryId is null && draft.Username == "u1") == 1
+            && websiteSource.SavedAccounts.Count(draft => draft.EntryId == partialCreate1Id && draft.ExpectedVersion == 1 && !draft.ReplaceSecret) == 1
+            && websiteSource.SavedAccounts.Count(draft => draft.EntryId is null && draft.Username == "u2") == 1,
+            "retrying after partial failure duplicated the committed row or missed updating it with synced Version");
+        websiteSource.OnSaveAccount = null;
+
+        // Restore HTTPS group & verify row-targeted Edit/Revoke/Approve/Delete actions regardless of active selection.
+        websiteSource.Groups = originalGroups;
+        Pump(model.Websites.RefreshAsync());
+        model.Websites.SelectedGroup = model.Websites.Groups[1];
+        model.Websites.EditAccountCommand.Execute(originalGroups[0].Accounts[1]);
+        Assert(model.Websites.AccountEditor is { EntryId: not null } && model.Websites.AccountEditor.EntryId == originalGroups[0].Accounts[1].AccountId,
+            "row-targeted EditAccountCommand did not open editor for the clicked account");
+        model.Websites.CancelAccountCommand.Execute(null);
+        Assert(model.Websites.AccountEditor is null, "CancelAccountCommand did not close website editor");
+
+        Pump(model.Websites.RevokeAccountAsync(originalGroups[0].Accounts[0]));
+        Assert(websiteSource.RevokedAccounts.Count == 1
+            && websiteSource.RevokedAccounts[0].EntryId == originalGroups[0].Accounts[0].AccountId,
+            "revoking a specific website account row did not reach the source");
+
+        ConfirmRequest? capturedDeleteConfirm = null;
+        model.Websites.ConfirmDelete = request =>
+        {
+            capturedDeleteConfirm = request;
+            return Task.FromResult(false);
+        };
+        Pump(model.Websites.DeleteAccountAsync(originalGroups[0].Accounts[0]));
+        Assert(capturedDeleteConfirm is not null
+            && capturedDeleteConfirm.Message.Contains("工作", StringComparison.Ordinal)
+            && capturedDeleteConfirm.Message.Contains("work@example.com", StringComparison.Ordinal)
+            && capturedDeleteConfirm.Message.Contains("https://example.com", StringComparison.Ordinal)
+            && websiteSource.DeletedAccounts.Count == 2,
+            "delete confirmation did not explicitly identify label, masked username, and site origin");
+        model.Websites.ConfirmDelete = null;
 
         model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[1];
         Pump(model.Websites.RefreshAsync());
         Assert(model.Websites.SelectedAccount?.AccountId == originalGroups[0].Accounts[1].AccountId,
             "refreshing website accounts lost the selected account");
-
-        model.Websites.SelectedAccount = model.Websites.SelectedGroup.Accounts[0];
-        model.Websites.NewGrantCommand.Execute(null);
-        Assert(model.Websites.IsGrantEditorOpen && model.Websites.GrantEditor is { Friends.Count: 1 },
-            "website grant editor did not open with friends");
-        var websiteGrant = model.Websites.GrantEditor!;
-        Assert(websiteGrant.PurposesText == KeyVaultWebsitePurposes.BrowserLogin,
-            "new website grant did not prefill browser_login purpose");
-        websiteGrant.Friend = websiteSource.Friends[0];
-        websiteGrant.PurposesText = "browser_login";
-        Pump(model.Websites.SaveGrantAsync());
-        Assert(websiteSource.SavedGrants.Count == 1
-            && websiteSource.SavedGrants[0].SiteOrigin == "https://example.com"
-            && websiteSource.SavedGrants[0].Purposes.SequenceEqual(["browser_login"]),
-            "website grant did not carry its pinned origin/purpose");
 
         var oldWebsiteGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         websiteSource.GetGate = oldWebsiteGate;
@@ -298,6 +460,11 @@ internal static class KeyVaultChecks
             Assert(model.ShowWebsiteSection && !model.ShowCredentialsSection,
                 "the Key Vault page did not default to the website-account section");
             Save(view, screenshots, "key-vault-website-accounts.png");
+            WithPalette("Dark", () =>
+            {
+                Drain();
+                Save(view, screenshots, "key-vault-website-accounts-dark.png");
+            });
         }
         finally
         {
@@ -319,90 +486,24 @@ internal static class KeyVaultChecks
         var accountA = new KeyVaultWebsiteAccount(Guid.NewGuid(), "工作", "work@example.com", "https://example.com",
             KeyVaultStatuses.Active, true, 2, DateTimeOffset.UtcNow);
         var accountB = new KeyVaultWebsiteAccount(Guid.NewGuid(), "个人", "me@example.com", "https://example.com",
-            KeyVaultStatuses.Active, true, 0, null);
+            KeyVaultStatuses.Revoked, true, 0, null);
+        var pending = accountA with { AccountId = Guid.NewGuid(), Status = KeyVaultStatuses.PendingApproval, Version = 5 };
         var source = new FakeWebsiteSource
         {
-            Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [accountA, accountB])]
+            Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [accountA, accountB, pending])]
         };
         var model = new KeyVaultWebsiteViewModel(source);
         Pump(model.OpenAsync());
-        WaitFor(() => model.Usage.Count == 1, "initial website usage");
-        Assert(model.SelectedAccount?.AccountId == accountA.AccountId && source.UsageCalls.Count == 1
-            && source.UsageCalls[0].EntryId is null && !model.ApproveAccountCommand.CanExecute(null),
-            "the website page did not start with whole-site usage or enabled approval for an active account");
+        Assert(!model.ApproveAccountCommand.CanExecute(accountA)
+            && model.RevokeAccountCommand.CanExecute(accountA)
+            && !model.RevokeAccountCommand.CanExecute(accountB)
+            && model.ApproveAccountCommand.CanExecute(pending),
+            "row-level Approve/Revoke CanExecute gates did not reflect account statuses");
 
-        source.UsageCalls.Clear();
-        source.GateUsage = true;
-        source.UsageNextCursor = "usage-next";
-
-        model.ToggleUsageScopeCommand.Execute(null);
-        Assert(!model.ShowAllSiteUsage && model.Usage.Count == 0 && source.UsageCalls.Count == 1
-            && source.UsageCalls[0].EntryId == accountA.AccountId,
-            "switching to this-account usage did not reset the list and request the account filter");
-        var staleAccount = source.UsageCalls[0];
-
-        model.ToggleUsageScopeCommand.Execute(null);
-        Assert(model.ShowAllSiteUsage && source.UsageCalls.Count == 2 && source.UsageCalls[1].EntryId is null,
-            "switching back to whole-site usage did not request the site filter");
-        var currentSite = source.UsageCalls[1];
-
-        staleAccount.Gate.SetResult(true);
-        Drain();
-        Assert(model.Usage.Count == 0, "a late account-filtered usage reply overwrote the current site scope");
-
-        currentSite.Gate.SetResult(true);
-        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "site:first", "current site usage page");
-        Assert(model.HasMoreUsage, "the current site usage page did not expose its cursor");
-
-        source.UsageCalls.Clear();
-        var staleMore = model.LoadMoreUsageAsync();
-        Assert(source.UsageCalls.Count == 1 && source.UsageCalls[0] is { EntryId: null, Cursor: "usage-next" },
-            "loading more site usage did not keep the site filter and cursor");
-        var staleMoreCall = source.UsageCalls[0];
-        model.ToggleUsageScopeCommand.Execute(null);
-        Assert(source.UsageCalls.Count == 2 && source.UsageCalls[1].EntryId == accountA.AccountId && model.Usage.Count == 0,
-            "switching to the account filter did not issue a fresh first page");
-        staleMoreCall.Gate.SetResult(true);
-        Pump(staleMore);
-        Assert(model.Usage.Count == 0 && !model.HasMoreUsage,
-            "a late site-filtered page was appended after switching to the account filter");
-        var accountFirst = source.UsageCalls[1];
-        accountFirst.Gate.SetResult(true);
-        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "account:first", "account usage page");
-
-        source.UsageCalls.Clear();
-        var staleAccountMore = model.LoadMoreUsageAsync();
-        Assert(source.UsageCalls.Count == 1 && source.UsageCalls[0] is { EntryId: not null, Cursor: "usage-next" }
-            && source.UsageCalls[0].EntryId == accountA.AccountId,
-            "loading more account usage did not keep the account filter and cursor");
-        var staleAccountMoreCall = source.UsageCalls[0];
-        model.SelectedAccount = accountB;
-        Assert(model.Usage.Count == 0 && source.UsageCalls.Count == 2 && source.UsageCalls[1].EntryId == accountB.AccountId,
-            "switching accounts did not reset usage or request the new account's usage scope");
-        staleAccountMoreCall.Gate.SetResult(true);
-        Pump(staleAccountMore);
-        Assert(model.Usage.Count == 0, "a late page from the previous account was appended to the new account");
-        var accountBFirst = source.UsageCalls[1];
-        accountBFirst.Gate.SetResult(true);
-        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "account:first", "new account usage page");
-
-        source.UsageCalls.Clear();
-        var staleTenantMore = model.LoadMoreUsageAsync();
-        Assert(source.UsageCalls.Count == 1, "connection-switch setup did not start a page load");
-        var staleTenantCall = source.UsageCalls[0];
-        source.Generation = 21;
-        source.ScopeIdentity = new object();
-        source.Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [accountA, accountB])];
-        model.OnConnectionChanged();
-        WaitFor(() => model.SelectedAccount?.AccountId == accountA.AccountId, "new connection website selection");
-        var newTenantCall = source.UsageCalls[^1];
-        Assert(model.Usage.Count == 0 && newTenantCall.EntryId == accountA.AccountId,
-            "connection change did not reload the new tenant's usage scope");
-        staleTenantCall.Gate.SetResult(true);
-        Pump(staleTenantMore);
-        Assert(model.Usage.Count == 0, "a late page from the previous connection overwrote the new tenant view");
-        newTenantCall.Gate.SetResult(true);
-        WaitFor(() => model.Usage.Count == 1 && model.Usage[0].EntryDisplayName == "account:first", "new tenant usage page");
+        model.ApproveAccountCommand.Execute(pending);
+        WaitFor(() => source.ApprovedAccounts.Count == 1, "website approval did not reach the source");
+        Assert(source.ApprovedAccounts[0] == pending.AccountId,
+            "website approval did not target the clicked pending account");
 
         var capabilitySource = new FakeWebsiteSource
         {
@@ -420,41 +521,6 @@ internal static class KeyVaultChecks
         Pump(staleCatalog);
         Assert(capabilityModel.Groups.Count == 0 && capabilityModel.IsUnavailable,
             "a late website catalog refilled the view after Key Vault website capability was lost");
-
-        var usageCapSource = new FakeWebsiteSource
-        {
-            Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [accountA])]
-        };
-        var usageCapModel = new KeyVaultWebsiteViewModel(usageCapSource);
-        Pump(usageCapModel.OpenAsync());
-        WaitFor(() => usageCapModel.Usage.Count == 1, "website usage capability fixture");
-        usageCapSource.UsageCalls.Clear();
-        usageCapSource.GateUsage = true;
-        var staleUsage = usageCapModel.LoadUsageAsync();
-        Assert(usageCapSource.UsageCalls.Count == 1, "website usage capability fixture did not start a page load");
-        usageCapSource.Supported = false;
-        usageCapModel.OnConnectionChanged();
-        Assert(usageCapModel.Usage.Count == 0 && usageCapModel.IsUnavailable,
-            "losing website capability did not clear the usage list");
-        usageCapSource.UsageCalls[0].Gate.SetResult(true);
-        Pump(staleUsage);
-        Assert(usageCapModel.Usage.Count == 0 && !usageCapModel.HasMoreUsage,
-            "a late website usage page refilled the view after capability was lost");
-
-        source.GateUsage = false;
-        var pending = accountA with { Status = KeyVaultStatuses.PendingApproval, Version = 5 };
-        var approvalSource = new FakeWebsiteSource
-        {
-            Groups = [new KeyVaultWebsiteGroup("example.com", ["https://example.com"], [pending])]
-        };
-        var approvalModel = new KeyVaultWebsiteViewModel(approvalSource);
-        Pump(approvalModel.OpenAsync());
-        Assert(approvalModel.ApproveAccountCommand.CanExecute(null),
-            "a pending website account did not enable the approval command");
-        approvalModel.ApproveAccountCommand.Execute(null);
-        WaitFor(() => approvalSource.ApprovedAccounts.Count == 1, "website approval did not reach the source");
-        Assert(approvalSource.ApprovedAccounts[0] == pending.AccountId,
-            "website approval did not target the selected pending account");
     }
 
     private static void CheckConnectionIsolation()
@@ -618,6 +684,7 @@ internal static class KeyVaultChecks
         SaveKeyVaultGrantCommand? savedGrant = null;
         RevokeKeyVaultGrantCommand? revokedGrant = null;
         RevokeKeyVaultEntryCommand? revokedEntry = null;
+        DeleteKeyVaultEntryCommand? deletedEntry = null;
         var admin = SearchChecksProxy.Make<IAdminService>((method, args) => method.Name switch
         {
             nameof(IAdminService.GetKeyVaultCatalogAsync) => Task.FromResult(catalog),
@@ -625,6 +692,7 @@ internal static class KeyVaultChecks
             nameof(IAdminService.GetKeyVaultAuditLogsAsync) => Task.FromResult(audit),
             nameof(IAdminService.CreateKeyVaultEntryAsync) => Task.FromResult(Captured<CreateKeyVaultEntryCommand, KeyVaultEntryView>(args, 0, value => created = value, entry)),
             nameof(IAdminService.UpdateKeyVaultEntryAsync) => Task.FromResult(Captured<UpdateKeyVaultEntryCommand, KeyVaultEntryView>(args, 1, value => updated = value, entry)),
+            nameof(IAdminService.DeleteKeyVaultEntryAsync) => Task.FromResult(Captured<DeleteKeyVaultEntryCommand, OkResult>(args, 1, value => deletedEntry = value, new OkResult { Ok = true })),
             nameof(IAdminService.SaveKeyVaultGrantAsync) => Task.FromResult(Captured<SaveKeyVaultGrantCommand, KeyVaultEntryView>(args, 1, value => savedGrant = value, entry)),
             nameof(IAdminService.RevokeKeyVaultGrantAsync) => Task.FromResult(Captured<RevokeKeyVaultGrantCommand, KeyVaultEntryView>(args, 2, value => revokedGrant = value, entry)),
             nameof(IAdminService.RevokeKeyVaultEntryAsync) => Task.FromResult(Captured<RevokeKeyVaultEntryCommand, KeyVaultEntryView>(args, 1, value => revokedEntry = value, entry)),
@@ -679,16 +747,23 @@ internal static class KeyVaultChecks
         Assert(website.IsSupported, "website account capability was not read from Hub meta");
         var groups = PumpResult(website.GetAsync(CancellationToken.None));
         Assert(groups.Count == 1 && groups[0].SiteDomain == "example.com"
-            && groups[0].Accounts.Count == 1 && groups[0].Accounts[0].UsernameHint == "w•••@example.com"
+            && groups[0].Accounts.Count == 1
+            && groups[0].Accounts[0].Label == "合成 Token"
+            && groups[0].Accounts[0].InternalAccountLabel == "工作"
+            && groups[0].Accounts[0].UsernameHint == "w•••@example.com"
             && groups[0].Accounts[0].GrantCount == 1,
-            "website catalog groups or masked account metadata were not mapped");
+            "website catalog groups must group by origin, display DisplayName instead of AccountLabel, and retain masked metadata");
 
         Pump(website.SaveAccountAsync(new KeyVaultWebsiteAccountDraft(
-            null, 0, "https://example.com", "工作", "工作", null, ["browser_login"], "user", "password", true),
+            null, 0, "http://192.168.1.25:8080", null, "内网管理", null, ["browser_login"], "user", "password", true),
             CancellationToken.None));
-        Assert(created is { Category: KeyVaultEntryCategories.WebsiteAccount, SiteOrigin: "https://example.com", SiteDomain: "example.com" }
+        Assert(created is { Category: KeyVaultEntryCategories.WebsiteAccount, SiteOrigin: "http://192.168.1.25:8080", SiteDomain: "192.168.1.25", AccountLabel: null }
             && created.Credentials.Username is { Action: KeyVaultSecretActions.Replace, Value: "user" },
-            "website account create did not map its category/origin/credentials");
+            "website account create did not allow intranet HTTP origin or omit AccountLabel");
+
+        Pump(website.DeleteAccountAsync(entry.EntryId, entry.Version, CancellationToken.None));
+        Assert(deletedEntry?.ExpectedVersion == entry.Version,
+            "website account delete did not carry expected version");
 
         Pump(website.SaveGrantAsync(entry.EntryId, null, 0, new KeyVaultGrantDraft(
             grant.AgentId, KeyVaultScopeKinds.AnyAuthorizedSession, null, null, ["browser_login"], null, null, null, "https://example.com", [Guid.NewGuid()]),
@@ -1189,8 +1264,38 @@ internal static class KeyVaultChecks
             Assert(panel.Visibility == Visibility.Visible && keyVault.ShowWebsiteSection
                 && !HasVisibleText(panel, unavailableText),
                 "the supported Key Vault kept the unavailable panel or lost its section");
+            Assert(Descendants<TextBlock>(websiteView).Count(tb => tb.IsVisible && tb.Text == "https://example.com") == 1
+                && Descendants<Expander>(websiteView).Count() == 0
+                && Descendants<ListBox>(websiteView).Count() == 0
+                && !HasVisibleText(websiteView, Loc.T("KeyVault.Website.Usage")),
+                "WebsiteAccountsView kept duplicate site panels, detail cards, usage list, or inline grant sections");
+            var rowEditButton = Descendants<Button>(websiteView).First(b =>
+                b.IsVisible && b.IsEnabled && ReferenceEquals(b.Command, keyVault.Websites.EditAccountCommand));
+            var rowRevokeButton = Descendants<Button>(websiteView).First(b =>
+                b.IsVisible && b.IsEnabled && ReferenceEquals(b.Command, keyVault.Websites.RevokeAccountCommand));
+            var rowDeleteButton = Descendants<Button>(websiteView).First(b =>
+                b.IsVisible && b.IsEnabled && ReferenceEquals(b.Command, keyVault.Websites.DeleteAccountCommand));
+            Assert(!Descendants<Button>(websiteView).Any(b => b.IsVisible && ReferenceEquals(b.Command, keyVault.Websites.ApproveAccountCommand))
+                && rowEditButton.ToolTip is string editTip && editTip.Contains("合成网站账号", StringComparison.Ordinal)
+                && System.Windows.Automation.AutomationProperties.GetName(rowEditButton).Contains("合成网站账号", StringComparison.Ordinal)
+                && rowRevokeButton.ToolTip is string revokeTip && revokeTip.Contains("合成网站账号", StringComparison.Ordinal)
+                && rowDeleteButton.ToolTip is string deleteTip && deleteTip.Contains("合成网站账号", StringComparison.Ordinal),
+                "WebsiteAccountsView row icon buttons lacked accessible tooltips or names");
+
             ScrollSettingsToTop(window);
             Save(window, screenshots, "key-vault-website-list.png");
+            WithPalette("Dark", () =>
+            {
+                WaitStable(panel);
+                Save(window, screenshots, "key-vault-website-list-dark.png");
+            });
+
+            ((IInvokeProvider)new ButtonAutomationPeer(rowEditButton).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => keyVault.Websites.IsAccountEditorOpen && keyVault.Websites.AccountEditor?.DisplayName == "合成网站账号",
+                "clicking row edit icon button opened WebsiteAccountEditorWindow");
+            var rowEditDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            rowEditDialog.Close();
+            WaitFor(() => !keyVault.Websites.IsAccountEditorOpen, "closed row edit dialog");
 
             var addButton = (Button)websiteView.FindName("AddWebsiteAccountButton");
             WaitFor(() => addButton.IsEnabled && !keyVault.Websites.IsBusy, "website add button enabled");
@@ -1208,6 +1313,41 @@ internal static class KeyVaultChecks
                 && websiteEditor.Password == "retained-website-secret"
                 && window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Count() == 1,
                 "a repeated website create replaced the open editor or lost its sensitive draft");
+
+            var siteOriginBox = (TextBox)websiteDialog.FindName("SiteOriginBox");
+            var displayNameBox = (TextBox)websiteDialog.FindName("DisplayNameBox");
+            var addCredentialButton = (Button)websiteDialog.FindName("AddCredentialButton");
+            siteOriginBox.Text = "https://portal.example.com";
+            displayNameBox.Text = "合成工作门户";
+            var addCredentialPeer = new ButtonAutomationPeer(addCredentialButton);
+            ((IInvokeProvider)addCredentialPeer.GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => websiteEditor.CredentialRows.Count == 2 && Descendants<PasswordBox>(websiteDialog).Count() == 2,
+                "website multi-credential rows ready");
+            websiteEditor.CredentialRows[0].Username = "alice@example.com";
+            websiteEditor.CredentialRows[1].Username = "bob@example.com";
+            var passwordBoxes = Descendants<PasswordBox>(websiteDialog).ToList();
+            passwordBoxes[0].Password = "synthetic-password-01";
+            passwordBoxes[1].Password = "synthetic-password-02";
+            WaitStable(websiteDialog);
+            Assert(websiteEditor.SiteOrigin == "https://portal.example.com"
+                && websiteEditor.DisplayName == "合成工作门户"
+                && websiteEditor.CredentialRows[0].Password == "synthetic-password-01"
+                && websiteEditor.CredentialRows[1].Password == "synthetic-password-02",
+                "website multi-credential editor controls did not sync back to view-model");
+            Save(websiteDialog, screenshots, "key-vault-website-editor-multi.png");
+            WithPalette("Dark", () =>
+            {
+                WaitStable(websiteDialog);
+                Assert(siteOriginBox.Template?.FindName("Frame", siteOriginBox) is Border siteFrame
+                    && siteFrame.Background is SolidColorBrush siteBrush
+                    && Luminance(siteBrush) < 0.25
+                    && passwordBoxes[0].Template?.FindName("Frame", passwordBoxes[0]) is Border pwdFrame
+                    && pwdFrame.Background is SolidColorBrush pwdBrush
+                    && Luminance(pwdBrush) < 0.25,
+                    "WebsiteAccountEditorWindow inputs did not adapt to Dark theme surface");
+                Save(websiteDialog, screenshots, "key-vault-website-editor-multi-dark.png");
+            });
+
             navKeyVaultCredentials.IsChecked = true;
             Drain();
             WaitFor(() => keyVault.ShowCredentialsSection && keyVault.Entries.Count == 1,
@@ -1271,16 +1411,25 @@ internal static class KeyVaultChecks
             WaitFor(() => !keyVault.Websites.IsUnavailable, "website capability restore after dialog close");
 
             keyVault.Websites.NewAccountCommand.Execute(null);
-            keyVault.Websites.AccountEditor!.Password = "synthetic-settings-secret-2";
+            var closingWebsiteEditor = keyVault.Websites.AccountEditor!;
+            closingWebsiteEditor.Password = "synthetic-settings-secret-2";
+            var closingWebsiteDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            closingWebsiteEditor.IsSaving = true;
+            closingWebsiteDialog.Close();
+            Drain();
+            Assert(closingWebsiteDialog.IsVisible && ReferenceEquals(keyVault.Websites.AccountEditor, closingWebsiteEditor),
+                "closing WebsiteAccountEditorWindow must be blocked while IsSaving == true");
+            closingWebsiteEditor.IsSaving = false;
             window.Close();
             Drain();
-            Assert(keyVault.Websites.AccountEditor is null,
+            Assert(keyVault.Websites.AccountEditor is null && !closingWebsiteDialog.IsVisible,
                 "closing the settings window did not clear the website account draft");
 
             window = new AllSettingsWindow(shell, _ => { }) { Height = 620, ShowActivated = false, ShowInTaskbar = false };
             window.Show();
             window.Width = 560;
             Drain();
+            Assert(keyVault.Websites.Groups.Count == 1, "reopening AllSettingsWindow onto KeyVaultWebsite kept website accounts populated");
             var narrowPanel = (KeyVaultView)window.FindName("KeyVaultPanel");
             var layoutRoot = (Grid)window.FindName("LayoutRoot");
             var contentScroll = (ScrollViewer)window.FindName("ContentScroll");
@@ -1630,56 +1779,19 @@ internal static class KeyVaultChecks
         window.Show();
         try
         {
-            WaitFor(() => keyVault.Websites.Groups.Count == 1
-                && keyVault.Websites.SelectedAccount is { Grants.Count: 1 }
-                && keyVault.Websites.Friends.Count == 1
-                && keyVault.Websites.Devices.Count == 2
-                && keyVault.Websites.Usage.Count == 1,
-                "website device bindings initial load");
+            WaitFor(() => keyVault.Websites.Groups.Count == 1 && keyVault.Websites.SelectedAccount is { Grants.Count: 1 },
+                "website account load");
             var panel = (KeyVaultView)window.FindName("KeyVaultPanel");
             WaitStable(panel);
             var websiteView = Descendants<WebsiteAccountsView>(panel).First(view => view.IsVisible);
-            foreach (var expander in Descendants<Expander>(websiteView)) expander.IsExpanded = true;
-            WaitStable(panel);
-            Assert(HasVisibleText(websiteView, "example.com")
+            Assert(Descendants<TextBlock>(websiteView).Any(tb => tb.IsVisible && tb.Text == "https://example.com")
+                && HasVisibleText(websiteView, "公司门户")
+                && Descendants<Expander>(websiteView).Count() == 0
                 && !HasVisibleText(websiteView, keyVault.Websites.Groups[0].Accounts[0].Grants![0].AgentId.ToString())
                 && !HasVisibleText(websiteView, "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"),
-                "SelectedGroup.SiteDomain or LoginNotConnected visibility gate was wrong in WebsiteAccountsView");
-            Assert(Descendants<TextBlock>(websiteView).Any(tb => tb.IsVisible && tb.Text.StartsWith("允许设备：", StringComparison.Ordinal) && tb.Text.Contains("工作台-在线", StringComparison.Ordinal))
-                && Descendants<TextBlock>(websiteView).Any(tb => tb.IsVisible && tb.Text.StartsWith("设备：", StringComparison.Ordinal) && tb.Text.Contains("工作台-在线", StringComparison.Ordinal)),
-                "grant/usage device binding label was not rendered in WebsiteAccountsView");
-
-            // Open inline GrantEditor and verify device switches + narrow Light/Dark visual rendering.
-            keyVault.Websites.EditGrantCommand.Execute(keyVault.Websites.SelectedAccount!.Grants![0]);
-            WaitFor(() => keyVault.Websites.IsGrantEditorOpen && keyVault.Websites.GrantEditor is { ShowDeviceBindings: true, DeviceRows.Count: 2 },
-                "website grant editor with receiver devices");
-            WaitFor(() => Descendants<Button>(websiteView).FirstOrDefault(b => ReferenceEquals(b.Command, keyVault.Websites.SaveGrantCommand)) is { IsEnabled: true },
-                "website grant save button enabled after editor opened");
-            window.Width = 560;
-            WaitStable(panel);
-            if (window.FindName("ContentScroll") is ScrollViewer scroll) scroll.ScrollToEnd();
-            Drain();
-            Assert(panel.TranslatePoint(new Point(panel.ActualWidth, 0), window).X <= window.ActualWidth + 0.5,
-                "WebsiteAccountsView device binding grant editor overflowed 560px narrow settings window");
-            Save(window, screenshots, "key-vault-website-devices-light.png");
-            WithPalette("Dark", () =>
-            {
-                WaitStable(panel);
-                Save(window, screenshots, "key-vault-website-devices-dark.png");
-            });
+                "consolidated WebsiteAccountsView leaked AgentId, retained Expander, or omitted website entry");
 
             // Open WebsiteAccountEditorWindow while KeyVaultDeviceBindings=true and confirm obsolete LoginNotConnected caption stays hidden.
-            keyVault.Websites.CancelGrantCommand.Execute(null);
-            WaitFor(() => !keyVault.Websites.IsGrantEditorOpen, "website grant editor closed");
-            var editGrantButton = Descendants<Button>(websiteView).First(b => ReferenceEquals(b.Command, keyVault.Websites.EditGrantCommand) && b.IsVisible && b.IsEnabled);
-            ((IInvokeProvider)new ButtonAutomationPeer(editGrantButton).GetPattern(PatternInterface.Invoke)!).Invoke();
-            WaitFor(() => keyVault.Websites.IsGrantEditorOpen && keyVault.Websites.GrantEditor is { DeviceRows.Count: 2 },
-                "website grant editor reopened via UIA");
-            var deviceCheckBox = Descendants<CheckBox>(websiteView).First(c => c.IsVisible && c.IsEnabled && c.DataContext is KeyVaultDeviceSelectionRow);
-            ((IToggleProvider)new CheckBoxAutomationPeer(deviceCheckBox).GetPattern(PatternInterface.Toggle)!).Toggle();
-            WaitFor(() => Descendants<Button>(websiteView).FirstOrDefault(b => ReferenceEquals(b.Command, keyVault.Websites.SaveGrantCommand)) is { IsEnabled: true },
-                "website grant save button remained enabled after reopening and toggling device");
-            keyVault.Websites.CancelGrantCommand.Execute(null);
             keyVault.Websites.NewAccountCommand.Execute(null);
             WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor open");
             var editorDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
@@ -1689,17 +1801,21 @@ internal static class KeyVaultChecks
             editorDialog.Close();
             Drain();
 
-            // Flip KeyVaultDeviceBindings off on the same connection and confirm compatibility fallback restores LoginNotConnected and clears Devices.
+            // Flip KeyVaultDeviceBindings off on the same connection and confirm compatibility fallback restores LoginNotConnected in editor.
             SetKeyVaultCapability(shell.GatewayForTest, keyVault: true, website: true, deviceBindings: false);
             settings.OnConnectionChanged();
             WaitFor(() => !keyVault.Websites.SupportsDeviceBindings
                 && keyVault.Websites.ShowsLoginNotConnected
-                && keyVault.Websites.Devices.Count == 0
                 && keyVault.Websites.Groups.Count == 1,
                 "KeyVaultDeviceBindings downgrade refresh");
-            WaitStable(panel);
-            Assert(HasVisibleText(websiteView, "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"),
-                "LoginNotConnected caption did not return when KeyVaultDeviceBindings became unsupported");
+            keyVault.Websites.NewAccountCommand.Execute(null);
+            WaitFor(() => keyVault.Websites.IsAccountEditorOpen, "website account editor reopened after downgrade");
+            var downgradedDialog = window.OwnedWindows.OfType<WebsiteAccountEditorWindow>().Single();
+            WaitStable(downgradedDialog);
+            Assert(HasVisibleText(downgradedDialog, "网页登录尚未接通；当前仅管理账号、授权与使用记录，不执行自动登录。"),
+                "LoginNotConnected caption did not return inside WebsiteAccountEditorWindow when KeyVaultDeviceBindings became unsupported");
+            downgradedDialog.Close();
+            Drain();
 
             // Check general credentials view UsageHistory/AuditLog expanders render SiteDeviceSummary without binding errors.
             settings.Category = SettingsCategory.KeyVaultCredentials;
@@ -1839,7 +1955,9 @@ internal static class KeyVaultChecks
         public string? UsageNextCursor { get; set; }
         public List<UsageCall> UsageCalls { get; } = [];
         public IReadOnlyList<KeyVaultWebsiteGroup> Groups { get; set; } = [];
+        public Func<KeyVaultWebsiteAccountDraft, Task>? OnSaveAccount { get; set; }
         public List<KeyVaultWebsiteAccountDraft> SavedAccounts { get; } = [];
+        public List<(Guid EntryId, int Version)> DeletedAccounts { get; } = [];
         public List<(Guid EntryId, int Version)> RevokedAccounts { get; } = [];
         public List<Guid> ApprovedAccounts { get; } = [];
         public List<KeyVaultGrantDraft> SavedGrants { get; } = [];
@@ -1853,9 +1971,15 @@ internal static class KeyVaultChecks
             return Groups;
         }
 
-        public Task SaveAccountAsync(KeyVaultWebsiteAccountDraft draft, CancellationToken cancellationToken)
+        public async Task SaveAccountAsync(KeyVaultWebsiteAccountDraft draft, CancellationToken cancellationToken)
         {
+            if (OnSaveAccount is not null) await OnSaveAccount(draft);
             SavedAccounts.Add(draft);
+        }
+
+        public Task DeleteAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken)
+        {
+            DeletedAccounts.Add((entryId, expectedVersion));
             return Task.CompletedTask;
         }
 
@@ -2611,32 +2735,29 @@ internal static class KeyVaultChecks
             try
             {
                 var websites = shell.AllSettings.KeyVault!.Websites;
-                WaitFor(() => websites.Groups.Count == 2 && websites.SelectedAccount?.AccountId == portEntryId,
-                    "AllSettingsWindow focused matching origin account 'https://portal.example.org:8443'");
+                WaitFor(() => websites.Groups.Count == 3 && websites.SelectedAccount?.AccountId == portEntryId,
+                    "AllSettingsWindow focused matching origin account 'https://portal.example.org:8443' across origin-grouped sites");
 
                 var panel = (KeyVaultView)settingsWindow.FindName("KeyVaultPanel");
                 WaitStable(panel);
                 var websiteView = Descendants<WebsiteAccountsView>(panel).First(view => view.IsVisible);
-                Assert(Descendants<Expander>(websiteView).All(expander => !expander.IsExpanded),
-                    "Expander must stay collapsed initially");
-                var summaryBlock = (TextBlock)websiteView.FindName("DeviceBindingSummaryText");
-                Assert(summaryBlock.IsVisible
-                    && summaryBlock.Text == "已绑定 1 台设备"
-                    && !summaryBlock.Text.Contains("实验室主机", StringComparison.Ordinal)
-                    && !summaryBlock.Text.Contains(connOnlineId.ToString("N")[..8], StringComparison.OrdinalIgnoreCase)
-                    && !summaryBlock.Text.Contains("portal-secret@example.org", StringComparison.Ordinal),
-                    $"collapsed detail card must show aggregate device-binding summary without device name or ID; got '{summaryBlock.Text}'");
+                Assert(Descendants<Expander>(websiteView).Count() == 0
+                    && Descendants<TextBlock>(websiteView).Count(tb => tb.IsVisible && tb.Text == "https://portal.example.org:8443") == 1
+                    && !HasVisibleText(websiteView, "实验室主机")
+                    && !Descendants<TextBlock>(websiteView).Any(tb => tb.IsVisible && tb.Text.Contains(connOnlineId.ToString("N")[..8], StringComparison.OrdinalIgnoreCase)),
+                    "consolidated WebsiteAccountsView kept Expander, duplicated site headers, or leaked device IDs/names");
 
                 settingsWindow.Width = 560;
                 WaitStable(panel);
-                Assert(summaryBlock.TranslatePoint(new Point(summaryBlock.ActualWidth, 0), settingsWindow).X <= settingsWindow.ActualWidth + 0.5,
-                    "DeviceBindingSummaryText overflowed narrow 560px settings window");
+                Assert(Descendants<TextBlock>(websiteView).Where(tb => tb.IsVisible).All(tb => tb.TranslatePoint(new Point(tb.ActualWidth, 0), settingsWindow).X <= settingsWindow.ActualWidth + 0.5)
+                    && Descendants<Button>(websiteView).Where(b => b.IsVisible).All(b => b.TranslatePoint(new Point(b.ActualWidth, 0), settingsWindow).X <= settingsWindow.ActualWidth + 0.5),
+                    "WebsiteAccountsView overflowed narrow 560px settings window");
                 Save(settingsWindow, screenshots, "key-vault-website-summary-narrow-light.png");
                 WithPalette("Dark", () =>
                 {
                     WaitStable(panel);
-                    Assert(summaryBlock.IsVisible && summaryBlock.ActualWidth > 0,
-                        "DeviceBindingSummaryText lost visibility in Dark theme");
+                    Assert(websiteView.IsVisible && Descendants<Button>(websiteView).Any(b => b.IsVisible && ReferenceEquals(b.Command, websites.EditAccountCommand)),
+                        "WebsiteAccountsView action icons lost visibility in Dark theme");
                     Save(settingsWindow, screenshots, "key-vault-website-summary-narrow-dark.png");
                 });
 
@@ -2661,15 +2782,15 @@ internal static class KeyVaultChecks
                 Drain();
                 Assert(websites.SelectedGroup?.SiteDomain == "example.com"
                     && websites.SelectedAccount?.AccountId == workEntryId
-                    && summaryBlock.Text == "无有效授权",
-                    $"clicking preview WebsiteAccountsButton did not refocus example.com; domain={websites.SelectedGroup?.SiteDomain}, summary='{summaryBlock.Text}'");
+                    && websites.SelectedDeviceBindingsSummary == "无有效授权",
+                    $"clicking preview WebsiteAccountsButton did not refocus example.com; domain={websites.SelectedGroup?.SiteDomain}, summary='{websites.SelectedDeviceBindingsSummary}'");
 
                 mainHost.OpenWebsiteSettings("https://portal.example.org");
                 Drain();
                 Assert(websites.SelectedGroup?.SiteDomain == "portal.example.org"
                     && websites.SelectedAccount?.AccountId == rootEntryId
-                    && summaryBlock.Text == "未绑设备（1 条有效授权）",
-                    $"OpenWebsiteSettings for portal root did not switch exact origin/unbound summary; origin={websites.SelectedAccount?.SiteOrigin}, summary='{summaryBlock.Text}'");
+                    && websites.SelectedDeviceBindingsSummary == "未绑设备（1 条有效授权）",
+                    $"OpenWebsiteSettings for portal root did not switch exact origin/unbound summary; origin={websites.SelectedAccount?.SiteOrigin}, summary='{websites.SelectedDeviceBindingsSummary}'");
 
                 // Account-label focusing from @key_vault.<label>: unique match, duplicate fallback, and missing fallback.
                 popOutHost.OpenWebsiteSettings(accountLabel: "默认站点");
