@@ -694,7 +694,8 @@ public sealed class ServerConnection : ObservableObject, IRemoteFiles, IAsyncDis
             factory.Create<ICommandService>(),
             factory.Create<IAdminService>(),
             factory.Events,
-            factory.Create<IReceiverResourceService>());
+            factory.Create<IReceiverResourceService>(),
+            factory.Create<IReceiverMemoryService>());
         // Background lease renewal reports its transport failures (proxy / TLS / timeout) here, attributed to this
         // generation: Observe ignores them once the set is retired, so an old factory never marks a new connection.
         factory.TransportFailed += exception => Observe(exception, set);

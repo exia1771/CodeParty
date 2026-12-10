@@ -4,6 +4,7 @@ using System.Windows.Input;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Decisions;
+using HarnessHub.Client.ViewModels.Settings;
 using HarnessHub.Client.Views.Decisions;
 
 namespace HarnessHub.Client.Views.Settings;
@@ -22,6 +23,7 @@ public partial class AllSettingsWindow : Window
     private readonly Dictionary<RoleEditorViewModel, RoleEditWindow> roleWindows = [];
     private readonly Dictionary<DecisionProviderEditorViewModel, DecisionProviderEditWindow> decisionProviderWindows = [];
     private readonly Dictionary<DecisionRuleSetEditorViewModel, DecisionRuleSetEditWindow> decisionPresetWindows = [];
+    private readonly Dictionary<ReceiverMemoryViewerViewModel, ReceiverMemoryContentWindow> memoryViewerWindows = [];
 
     internal static void SetPendingReturnFocusWindow(Window? target)
     {
@@ -114,6 +116,11 @@ public partial class AllSettingsWindow : Window
             {
                 LabCategory.Focus();
             }
+            else if (viewModel.AllSettings.IsMemoryCategory)
+            {
+                _ = viewModel.AllSettings.Memory?.OpenAsync();
+                MemoryCategory.Focus();
+            }
             else if (viewModel.AllSettings.IsExtensionsCategory)
             {
                 McpCategory.Focus();
@@ -162,10 +169,15 @@ public partial class AllSettingsWindow : Window
         Closed += (_, _) =>
         {
             viewModel.AllSettings.Extensions.Close();
+            viewModel.AllSettings.Memory?.Close();
             viewModel.AllSettings.Server?.Close();
             viewModel.AllSettings.DecisionProviders?.Close();
             viewModel.AllSettings.DecisionPresets?.Close();
             viewModel.AllSettings.ServerProxy?.Close();
+            foreach (var win in memoryViewerWindows.Values.ToArray())
+            {
+                win.Close();
+            }
             if (viewModel.AllSettings.KeyVault is { } closingKeyVault)
             {
                 closingKeyVault.ClearSensitiveDraft();
@@ -209,6 +221,11 @@ public partial class AllSettingsWindow : Window
         {
             decisionPresets.EditorRequested += ShowDecisionPresetEditor;
             Closed += (_, _) => decisionPresets.EditorRequested -= ShowDecisionPresetEditor;
+        }
+        if (viewModel.AllSettings.Memory is { } memory)
+        {
+            memory.ViewRequested += ShowMemoryViewer;
+            Closed += (_, _) => memory.ViewRequested -= ShowMemoryViewer;
         }
     }
 
@@ -320,11 +337,28 @@ public partial class AllSettingsWindow : Window
         window.Show();
     }
 
+    private void ShowMemoryViewer(ReceiverMemoryViewerViewModel viewer)
+    {
+        if (memoryViewerWindows.TryGetValue(viewer, out var existing))
+        {
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
+        var window = new ReceiverMemoryContentWindow(viewer) { Owner = this };
+        window.SourceInitialized += (_, _) => applyTitleBar(window);
+        window.Closed += (_, _) => memoryViewerWindows.Remove(viewer);
+        memoryViewerWindows[viewer] = window;
+        window.Show();
+    }
+
     private void ApplyResponsiveLayout()
     {
         var narrow = ActualWidth > 0 && ActualWidth < 680;
         NavColumn.Width = new GridLength(narrow ? 156 : 206);
         NavRail.Padding = narrow ? new Thickness(8, 8, 8, 12) : new Thickness(12, 10, 12, 14);
         ContentScroll.Padding = narrow ? new Thickness(18, 8, 18, 16) : new Thickness(28, 10, 28, 22);
+        MemoryPanel.ApplyResponsivePadding(narrow);
     }
 }

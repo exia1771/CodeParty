@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using HarnessHub.Client.Data.Connection;
 using HarnessHub.Contracts;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Remote;
@@ -34,9 +35,10 @@ public sealed class ServiceGateway
         IEventStreamService events,
         IReceiverResourceService? resources = null,
         MetaEntriesView? entries = null,
-        IReadOnlyList<string>? uiCapabilities = null)
+        IReadOnlyList<string>? uiCapabilities = null,
+        IReceiverMemoryService? memory = null)
     {
-        var fixedSet = new ServiceSet(0, null, null, queries, commands, admin, events, resources);
+        var fixedSet = new ServiceSet(0, null, null, queries, commands, admin, events, resources, memory);
         current = () => fixedSet;
         fixedEntries = entries;
         fixedUiCapabilities = uiCapabilities;
@@ -73,6 +75,14 @@ public sealed class ServiceGateway
     /// <summary>Subagent operation history (<c>GetBackgroundTaskHistoryAsync</c>) support advertised in Hub meta.</summary>
     public bool SupportsBackgroundTaskHistory => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBackgroundTaskHistory: true };
+
+    /// <summary>Model request-level usage ledger query (<c>GetRequestUsageAsync</c>) advertised in Hub meta.</summary>
+    public bool SupportsRequestUsage => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverRequestUsage: true };
+
+    /// <summary>Transient user-initiated Receiver memory directory and View advertised in Hub meta.</summary>
+    public bool SupportsMemoryManagement => (connection is null && fixedEntries is null && current()?.Memory is not null)
+        || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverMemoryManagement: true };
 
     public bool SupportsBrowserPreviews => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBrowserPreviews: true };
 
@@ -213,6 +223,22 @@ public sealed class ServiceGateway
         return Observe(set, Task.Run(() => set.Resources is null
             ? throw new InvalidOperationException(Loc.T("Ui.0111"))
             : set.Resources.BrowseAsync(projectId, query, cancellationToken), cancellationToken));
+    }
+
+    public Task<ReceiverMemoryResult> ListReceiverMemoryAsync(Guid projectId, ReceiverMemoryQuery query, CancellationToken cancellationToken = default)
+    {
+        var set = Capture();
+        return Observe(set, Task.Run(() => set.Memory is null
+            ? throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedCapability, Loc.T("Memory.HubUnsupported"))
+            : set.Memory.ListAsync(projectId, query, cancellationToken), cancellationToken));
+    }
+
+    public Task<ReceiverMemoryResult> ReadReceiverMemoryAsync(Guid projectId, ReceiverMemoryQuery query, CancellationToken cancellationToken = default)
+    {
+        var set = Capture();
+        return Observe(set, Task.Run(() => set.Memory is null
+            ? throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedCapability, Loc.T("Memory.HubUnsupported"))
+            : set.Memory.ReadAsync(projectId, query, cancellationToken), cancellationToken));
     }
 
     public Task<IBrowserPreviewStreamConnection> ConnectBrowserPreviewStreamAsync(

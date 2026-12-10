@@ -45,7 +45,8 @@ public sealed class ReceiverStatusViewModel
         (ReceiverCapabilityKeys.WorkspaceSessions, "Member.0406"),
         (ReceiverCapabilityKeys.WorkspaceResources, "Member.0407"),
         (ReceiverCapabilityKeys.TurnControls, "Member.0408"),
-        (ReceiverCapabilityKeys.ConversationBranches, "Member.0409")
+        (ReceiverCapabilityKeys.ConversationBranches, "Member.0409"),
+        (ReceiverCapabilityKeys.MemoryManagement, "Member.MemoryManagement")
     ];
 
     private readonly string headline;
@@ -92,6 +93,11 @@ public sealed class ReceiverStatusViewModel
 
     /// <summary>The receiver declared conversation_branches (honest resume receipts, reads @branch transcripts).</summary>
     public bool SupportsConversationBranches { get; private init; }
+
+    /// <summary>The receiver declared memory_management (short-lived user directory &amp; policy-checked View).</summary>
+    public bool SupportsMemoryManagement { get; private init; }
+
+    public Guid? ReceiverInstanceId { get; private init; }
 
     /// <summary>Lease expiry from the service; re-read members when it passes before showing "lost".</summary>
     public DateTimeOffset? ExpiresAt { get; private init; }
@@ -168,6 +174,8 @@ public sealed class ReceiverStatusViewModel
             Capabilities = CapabilitiesOf(view.Capabilities),
             IsLive = view.Status == ReceiverStatuses.Live,
             SupportsConversationBranches = view.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.ConversationBranches)?.State == ReceiverCapabilityStates.Supported,
+            SupportsMemoryManagement = view.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.MemoryManagement)?.State == ReceiverCapabilityStates.Supported,
+            ReceiverInstanceId = view.ReceiverInstanceId,
             ExpiresAt = view.ExpiresAt,
             HasReport = true,
             IsStopped = view.Status == ReceiverStatuses.Stopped || view.Session == ReceiverSessionStates.Closed,

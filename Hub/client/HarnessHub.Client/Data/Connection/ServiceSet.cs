@@ -20,7 +20,8 @@ public sealed record ServiceSet(
     ICommandService Commands,
     IAdminService Admin,
     IEventStreamService Events,
-    IReceiverResourceService? Resources);
+    IReceiverResourceService? Resources,
+    IReceiverMemoryService? Memory = null);
 
 /// <summary>A service call made while no server is configured; shown with the 连接服务 hint.</summary>
 public sealed class ServerNotConnectedException() : Exception(Loc.T("Ui.0119"));

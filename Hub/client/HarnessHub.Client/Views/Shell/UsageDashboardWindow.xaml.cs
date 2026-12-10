@@ -210,6 +210,7 @@ public partial class UsageDashboardWindow : Window
             OverviewTabButton.Padding = compactNavPadding;
             TrendsTabButton.Padding = compactNavPadding;
             DetailsTabButton.Padding = compactNavPadding;
+            RequestsTabButton.Padding = compactNavPadding;
 
             ToolbarPanel.Margin = headerMode == 2 ? new Thickness(12, 4, 12, 5) : new Thickness(14, 6, 14, 6);
             WindowTitleBadge.Margin = headerMode == 2 ? new Thickness(12, 0, 0, 0) : new Thickness(14, 0, 0, 0);
@@ -218,6 +219,7 @@ public partial class UsageDashboardWindow : Window
             StatusBannerHost.Margin = new Thickness(pagePad, headerMode == 2 ? 8d : 12d, pagePad, 0);
             ScrollContentHost.Margin = new Thickness(pagePad, 0, pagePad, headerMode == 2 ? 10d : pagePad);
             DetailsViewHost.Margin = new Thickness(pagePad, 0, pagePad, pagePad);
+            RequestsViewHost.Margin = new Thickness(pagePad, 0, pagePad, pagePad);
 
             if (headerMode >= 1)
             {
@@ -344,6 +346,8 @@ public partial class UsageDashboardWindow : Window
             currentDetailsMode = detailsMode;
             ApplyDetailsColumnVisibility(detailsMode == 1);
         }
+
+        RequestsViewHost.ApplyResponsiveMode(kpiMode == 1, detailsMode == 1);
     }
 
     private void ApplyDetailsColumnVisibility(bool isNarrow)
