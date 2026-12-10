@@ -26,6 +26,7 @@ import { CostLedger, costSessionKey } from './cost-estimates.mjs';
 import { CostSync } from './cost-sync.mjs';
 import { UsageLedger, UsageSync, costFor, usageCounters } from './usage-ledger.mjs';
 import { RequestUsageLedger, RequestUsageSync } from './request-usage.mjs';
+import { MemoryManagement } from './memory-management.mjs';
 import { QuotaSync } from './quota-sync.mjs';
 import { TurnControls } from './turn-controls.mjs';
 import { WorkLog, WorkStore, WorkSync, workSessionKey } from './work-log.mjs';
@@ -273,6 +274,8 @@ export class Connector {
     this.usageSync = new UsageSync(this.usageLedger);
     this.requestUsageLedger = new RequestUsageLedger(store.dir);
     this.requestUsageSync = new RequestUsageSync(this.requestUsageLedger);
+    this.memoryManagementEnabled = false;
+    this.memoryManagement = new MemoryManagement({ storeFor: route => this.memoryStoreFor(route) });
     this.quotaSync = new QuotaSync();
     this.runtime.on('quota-changed', () => {
       this.quotaSync.changed();
@@ -471,6 +474,8 @@ export class Connector {
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
     this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
     this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
+    this.memoryManagementEnabled = meta.entries?.receiver_memory_management === true;
+    this.memoryManagement.configure(this.memoryManagementEnabled, this.instanceId);
     this.runtimeV2Reports = meta.entries?.receiver_runtime_v2 === true;
     this.outputThroughputReports = meta.entries?.receiver_output_throughput === true;
     this.outputThroughputCheckpoints = this.outputThroughputReports && meta.entries?.receiver_output_throughput_checkpoints === true;
@@ -542,6 +547,7 @@ export class Connector {
     this.repeat(() => this.syncTurnControls(), 2000);
     this.repeat(() => this.syncQuotas(), 30000);
     this.repeat(() => this.syncUsage(), 1000);
+    this.repeat(() => this.syncMemoryManagement(), 1500);
     this.repeat(async () => this.syncWork(), 1000);
     this.repeat(() => this.syncWorkspaceResources(), 1000);
     this.configureWorkspaceSubscription();
@@ -632,6 +638,8 @@ export class Connector {
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
     this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
     this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
+    this.memoryManagementEnabled = meta.entries?.receiver_memory_management === true;
+    this.memoryManagement.configure(this.memoryManagementEnabled, this.instanceId);
     this.runtimeV2Reports = meta.entries?.receiver_runtime_v2 === true;
     this.outputThroughputReports = meta.entries?.receiver_output_throughput === true;
     this.outputThroughputCheckpoints = this.outputThroughputReports && meta.entries?.receiver_output_throughput_checkpoints === true;
@@ -1956,6 +1964,8 @@ export class Connector {
         payload.capabilities.branch_sessions = { state: 'supported' };
         payload.branch_sessions = branchRoutes.map(item => this.branchReport(item, branchQueues?.get(item)));
       }
+      if (this.memoryManagementEnabled && this.nativeRoute(route)?.localContext?.memoryRoot)
+        payload.capabilities.memory_management = { state: 'supported' };
       this.harness.reportPayload?.(payload, { connector: this, route });
       const signature = JSON.stringify(payload);
       if (!force && route.signature === signature && this.leaseValid()) return true;
@@ -2866,6 +2876,28 @@ export class Connector {
       cwd: route.workspaceResolved?.nativePath ?? null, permissionMode: route.binding.workspace?.permission_mode ?? null,
       showThoughts: route.binding.showThoughts === true,
       extensions: route.binding.workspace?.extensions ?? route.workspace?.receipt?.extensions ?? null };
+  }
+
+  memoryStoreFor(route) {
+    const local = this.nativeRoute(route).localContext;
+    const workspace = route.workspaceResolved?.directory;
+    if (!local || !workspace) return null;
+    const store = createMemoryStore({ ...local, workspace },
+      { secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] });
+    return { list: scope => store.managementList({ scope }), read: args => store.managementRead(args) };
+  }
+
+  async syncMemoryManagement() {
+    if (this.stopped || !this.memoryManagementEnabled) return;
+    const routes = [...this.routes.values()]
+      .filter(route => this.current(route) && route.threadId && route.workspace?.receipt?.state === 'ready'
+        && route.binding.workspace?.generation != null && this.nativeRoute(route)?.localContext?.memoryRoot)
+      .map(route => ({ key: this.routeKey(route), projectId: route.binding.project.project_id,
+        membershipId: route.binding.membershipId, generation: route.binding.workspace.generation,
+        workspaceRequestId: route.binding.workspace.request_id ?? null }));
+    await this.memoryManagement.sync({ hub: this.hub, routes,
+      onError: (route, error) => this.log.warn('memory-management-sync-failed', { code: safeCode(error),
+        ...(Number.isInteger(error?.status) ? { status: error.status } : {}) }) });
   }
 
   /** The local index is evidence, not an instruction or a new grant. Read only

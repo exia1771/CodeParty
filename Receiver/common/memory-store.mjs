@@ -604,6 +604,36 @@ export function createMemoryStore(binding, { now = () => Date.now(), secretValue
         return { deleted: true, revision };
       });
     }),
+    /** Opaque local root identity; the physical path never leaves the Receiver. */
+    managementRootId(scope) {
+      const value = scopeOf(scope, false, scopes);
+      return createHash('sha256').update(JSON.stringify(['memory-root/v1', modern ? sharedRoot : root,
+        value, scopedOwner(value)])).digest('hex');
+    },
+    /** Directory-only read: canonical files, no migration, no directory creation, no body. */
+    managementList: wrap(async args => {
+      onlyFields(args, ['scope']);
+      const scope = scopeOf(args.scope, false, scopes);
+      const location = await locate(scope, false);
+      const rootId = createHash('sha256').update(JSON.stringify(['memory-root/v1', modern ? sharedRoot : root,
+        scope, scopedOwner(scope)])).digest('hex');
+      const legacy = modern && scope === 'conversation' ? await locateLegacyConversation(root, ownerParts, false) : null;
+      if (!location) return { scope, root_id: rootId, entries: [], partial: Boolean(legacy) };
+      const current = await currentState(scope, location);
+      const at = now();
+      const entries = current.entries.filter(item => alive(item, at)).sort(rank).map(entry => ({
+        key: entry.key, revision: entry.revision, updated_at: entry.updated_at, can_view: false }));
+      let partial = entries.length > MEMORY_MAX_ENTRIES;
+      if (legacy) {
+        const oldPath = path.join(root, ...ownerParts, 'conversation.json');
+        const sourceId = createHash('sha256').update(JSON.stringify([process.platform === 'win32' ? oldPath.toLowerCase() : oldPath,
+          legacyOwner])).digest('hex');
+        if (!current.migration || !current.migration.sealed && !current.migration.sources.includes(sourceId)) partial = true;
+      }
+      return { scope, root_id: rootId, entries: entries.slice(0, MEMORY_MAX_ENTRIES), partial };
+    }),
+    /** Viewer bodies stay off until the local user explicitly enables them; rechecked per call. */
+    managementRead: wrap(async () => { throw Object.assign(new Error('MEMORY_FORBIDDEN'), { code: 'MEMORY_FORBIDDEN' }); }),
     buildMemoryContext: wrap(async (args = {}) => {
       onlyFields(args, ['maxChars', 'maxPinnedChars']);
       const maxChars = args.maxChars ?? 2200, maxPinnedChars = args.maxPinnedChars ?? 800;
