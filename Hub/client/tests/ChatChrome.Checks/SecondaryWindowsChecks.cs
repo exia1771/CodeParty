@@ -528,6 +528,26 @@ internal static class SecondaryWindowsChecks
             var origin = edit.TranslatePoint(new Point(0, 0), view);
             Assert(origin.Y >= 104 && origin.Y + edit.ActualHeight <= 150 && origin.X > view.ActualWidth * 0.6,
                 $"MemberDetail EditFriendButton geometry violated (x={origin.X:0.#}, y={origin.Y:0.#}, bottom={origin.Y + edit.ActualHeight:0.#})");
+            void AssertNameStatusGeometry()
+            {
+                Rect Box(FrameworkElement element) => new(element.TranslatePoint(new Point(), view), element.RenderSize);
+                var banner = Box((Border)view.FindName("MemberBanner"));
+                var avatar = Box((Border)view.FindName("MemberAvatarFrame"));
+                var identity = Box((StackPanel)view.FindName("MemberNameStatusGroup"));
+                var name = Box((TextBlock)view.FindName("MemberNameText"));
+                var state = Box(status);
+                var action = Box(edit);
+                Assert(identity.Top >= banner.Bottom && identity.Top - banner.Bottom <= 12
+                    && name.Top >= banner.Bottom && state.Top >= name.Bottom - 0.5,
+                    $"name/status group not immediately below the banner (banner={banner.Bottom:0.#}, group={identity.Top:0.#})");
+                Assert(identity.Left >= avatar.Right + 10 && identity.Right <= action.Left + 0.5
+                    && state.Right <= action.Left + 0.5 && action.Top >= 104 && action.Bottom <= 150,
+                    $"name/status group overlaps avatar or edit action (group={identity}, avatar={avatar}, edit={action})");
+                Assert(Math.Abs(avatar.Width - 122) <= 0.5 && Math.Abs(avatar.Height - 122) <= 0.5
+                    && Math.Abs(avatar.Bottom - 144) <= 0.5,
+                    $"avatar size or baseline changed ({avatar})");
+            }
+            AssertNameStatusGeometry();
             var lifetime = (TextBlock)view.FindName("MemberLifetimeCostValue");
             var chatCost = (TextBlock)view.FindName("ChatCostValue");
             var cacheBar = (QuotaBar)view.FindName("CacheHitBar");
@@ -545,6 +565,7 @@ internal static class SecondaryWindowsChecks
             host.Height = 680;
             Drain();
             Save(host, screenshots, "member-detail-narrow.png");
+            AssertNameStatusGeometry();
             Assert(status.IsVisible && status.Text == member.CompactStatusLine && edit.IsVisible,
                 "narrow friend details lost access to status or Edit");
 
