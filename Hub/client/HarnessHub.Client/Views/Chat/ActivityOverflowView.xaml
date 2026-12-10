@@ -171,7 +171,7 @@
                                 <DockPanel x:Name="OverflowSummary" Grid.Row="1" Margin="0,4,0,0" HorizontalAlignment="Left">
                                     <StackPanel x:Name="OverflowMetricsRow" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock x:Name="OverflowThroughput" FontSize="12" FontFamily="{StaticResource Font.Code}" Foreground="{DynamicResource Brush.TextMuted}"
-                                                   Text="{Binding Member.ChatRuntime.ThroughputValueText}"
+                                                   Text="{Binding Member.ChatRuntime.PillThroughputValueText}"
                                                    Visibility="{Binding Member.ChatRuntime.HasThroughputValue, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                                    AutomationProperties.Name="{Binding Member.ChatRuntime.ThroughputAccessibleText}" />
                                         <TextBlock x:Name="OverflowElapsed" Text="{Binding ElapsedText}" FontSize="12" FontFamily="{StaticResource Font.Code}"

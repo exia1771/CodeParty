@@ -103,8 +103,15 @@ internal static class FriendCloneChecks
             Assert(vm.SelectedRole?.RoleKey == "architect", $"expected branch role architect, got '{vm.SelectedRole?.RoleKey}'");
             Assert(vm.SelectedModel?.ModelId == "synthetic-pro" && vm.SelectedModel.SourceTag == "分支已选",
                 "clone preview did not reflect branch-effective model override");
-            Assert(vm.SelectedEffort == "high" && vm.SelectedSpeed?.Value == "fast",
+            Assert(vm.EffortOptions.SequenceEqual(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
+                $"clone reasoning efforts were not ordered canonically: [{string.Join(", ", vm.EffortOptions)}]");
+            Assert(vm.HasSpeedOptions
+                && vm.SpeedOptions.Select(s => s.Value).SequenceEqual([ModelServiceTiers.Standard, ModelServiceTiers.Fast]),
+                $"clone speed options mismatched real catalog capabilities: [{string.Join(", ", vm.SpeedOptions.Select(s => s.Value))}]");
+            Assert(vm.SelectedEffort == "high" && vm.SelectedSpeed?.Value == ModelServiceTiers.Fast,
                 "clone preview did not prefill reasoning effort and service tier");
+            vm.SelectedSpeed = vm.SpeedOptions.Single(s => s.Value == ModelServiceTiers.Standard);
+            Assert(vm.SelectedSpeed?.Value == ModelServiceTiers.Standard, "selecting Standard speed tier did not stick");
             Assert(vm.Prompt == "先给结构与关键边界，再动手。", "clone preview did not prefill personal prompt");
             Assert(vm.EffectivePromptSummary.Contains("系统架构师职责", StringComparison.Ordinal)
                 && vm.EffectivePromptSummary.Contains("先给结构与关键边界", StringComparison.Ordinal),
@@ -116,6 +123,9 @@ internal static class FriendCloneChecks
             vm.Name = "小岚 - 分支特化";
             vm.SelectedRole = vm.Roles.Single(r => r.RoleKey == "reviewer");
             vm.SelectedModel = vm.Models.Single(m => m.ModelId == "synthetic-mini");
+            Assert(!vm.HasSpeedOptions && vm.SelectedSpeed is null
+                && vm.EffortOptions.SequenceEqual(["low", "medium"]),
+                "switching to a tierless model retained fabricated speed tiers or unsorted efforts");
             vm.Prompt = "   ";
             vm.CreateCommand.Execute(null);
             WaitFor(() => !vm.IsCreating && vm.CreatedResult is not null, "clone creation completed");
@@ -127,7 +137,7 @@ internal static class FriendCloneChecks
                 && createdCmd.Name == "小岚 - 分支特化"
                 && createdCmd.Role == "reviewer"
                 && createdCmd.Prompt == string.Empty
-                && createdCmd.Model is { ModelId: "synthetic-mini", Provider: "openai" },
+                && createdCmd.Model is { ModelId: "synthetic-mini", Provider: "openai", ServiceTier: null },
                 "CreateFriendCloneAsync command carried unexpected field values");
 
             WaitFor(() => group.Members.Any(m => m.Name == "小岚 - 分支特化"), "cloned friend visible in branch members");
@@ -231,8 +241,10 @@ internal static class FriendCloneChecks
                 "BRANCH_CONFLICT closed dialog or lost localized message");
             secondWindow.Close();
 
-            // 6. Verify branch-enabled direct conversation cloning (pinned pop-out + main direct chat) & 80-char emoji name limit.
+            // 6. Verify branch-enabled direct conversation cloning (pinned pop-out + main direct chat), 80-char emoji names,
+            //    and C09 canonical effort sorting + Standard ("default") service tier default/submission.
             CheckDirectChatCloningAndLongNames();
+            CheckReasoningOrderAndStandardSpeed();
             CheckCloseFocus(window, group, source);
 
             Console.WriteLine("PASS: friend cloning menu entry, prefilled editable dialog, clear-prompt override, branch-scoped @mentions/send, startup state transitions, branch isolation, direct-chat branch cloning, 80-char CJK/emoji names, and next-number naming");
@@ -307,6 +319,64 @@ internal static class FriendCloneChecks
         }
 
         Console.WriteLine("PASS: active clone and all-member windows hand off focus before closing, with cancelled and inactive closes preserving foreground");
+    }
+
+    private static void CheckReasoningOrderAndStandardSpeed()
+    {
+        var hub = new CloneHub { InitialEffectiveServiceTier = null };
+        var group = new GroupViewModel("克隆强度与速度", "", [Colors.CadetBlue, Colors.SteelBlue], [],
+            new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+        {
+            ProjectId = hub.ProjectId,
+            TeamId = hub.TeamId
+        };
+        using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        WaitFor(() => group.Branches is { IsListLoaded: true, ViewedBranchId: { } } && group.Members.Count >= 1,
+            "C09 check branch and member ready");
+        var owner = new Window { Width = 600, Height = 500, ShowActivated = false, ShowInTaskbar = false };
+        owner.Show();
+        try
+        {
+            var source = group.Members.Single(m => m.AgentId == hub.SourceAgentId);
+            var cloneWindow = CloneFriendWindow.Open(owner, group, source)!;
+            try
+            {
+                var vm = (CloneFriendViewModel)cloneWindow.DataContext!;
+                WaitFor(() => !vm.IsLoading && vm.CanCreate, "C09 clone preview loaded");
+                Assert(vm.EffortOptions.SequenceEqual(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
+                    $"C09 effort options unsorted: [{string.Join(", ", vm.EffortOptions)}]");
+                Assert(vm.SpeedOptions.Select(s => s.Value).SequenceEqual([ModelServiceTiers.Standard, ModelServiceTiers.Fast])
+                    && vm.SelectedSpeed?.Value == ModelServiceTiers.Standard,
+                    $"C09 did not default tier-capable model to Standard ('default'): selected='{vm.SelectedSpeed?.Value}'");
+
+                vm.SelectedModel = vm.Models.Single(m => m.ModelId == "synthetic-turbo");
+                Drain();
+                Assert(vm.EffortOptions.SequenceEqual(["low", "xhigh"]),
+                    $"C09 synthetic-turbo efforts unsorted: [{string.Join(", ", vm.EffortOptions)}]");
+                Assert(vm.SpeedOptions.Select(s => s.Value).SequenceEqual([ModelServiceTiers.Standard, ModelServiceTiers.Fast, ModelServiceTiers.Ultrafast])
+                    && vm.SelectedSpeed?.Value == ModelServiceTiers.Standard,
+                    $"C09 switching to synthetic-turbo dropped Standard ('default') or Ultrafast");
+
+                vm.CreateCommand.Execute(null);
+                WaitFor(() => !vm.IsCreating && vm.CreatedResult is not null, "C09 clone with Standard tier created");
+                Assert(hub.CreateCalls.Single().Model is
+                {
+                    ModelId: "synthetic-turbo",
+                    Provider: "openai",
+                    ReasoningEffort: "low",
+                    ServiceTier: ModelServiceTiers.Standard
+                }, "C09 clone creation did not submit ModelServiceTiers.Standard ('default')");
+            }
+            finally
+            {
+                cloneWindow.Close();
+            }
+        }
+        finally
+        {
+            owner.Close();
+        }
     }
 
     private static void CheckSilentReceiverLeaseRenewal()
@@ -788,7 +858,7 @@ internal static class FriendCloneChecks
                     Provider = "openai",
                     ModelId = "synthetic-pro",
                     ReasoningEffort = "high",
-                    ServiceTier = ModelServiceTiers.Fast
+                    ServiceTier = InitialEffectiveServiceTier
                 },
                 NameAvailable = true,
                 Warnings = []
@@ -881,6 +951,8 @@ internal static class FriendCloneChecks
             };
         }
 
+        public string? InitialEffectiveServiceTier { get; set; } = ModelServiceTiers.Fast;
+
         private RouteModelSettingsView ModelSettings(Guid membershipId, Guid? branchId) => new()
         {
             ProjectId = ProjectId,
@@ -900,15 +972,22 @@ internal static class FriendCloneChecks
                     {
                         Provider = "openai",
                         ModelId = "synthetic-pro",
-                        ReasoningEfforts = ["medium", "high"],
-                        ServiceTiers = [ModelServiceTiers.Standard, ModelServiceTiers.Fast]
+                        ReasoningEfforts = ["high", "low", "max", "medium", "ultra", "xhigh", "minimal"],
+                        ServiceTiers = [ModelServiceTiers.Fast]
+                    },
+                    new ReceiverModelOption
+                    {
+                        Provider = "openai",
+                        ModelId = "synthetic-turbo",
+                        ReasoningEfforts = ["xhigh", "low"],
+                        ServiceTiers = [ModelServiceTiers.Fast, ModelServiceTiers.Ultrafast]
                     },
                     new ReceiverModelOption
                     {
                         Provider = "openai",
                         ModelId = "synthetic-mini",
-                        ReasoningEfforts = ["low", "medium"],
-                        ServiceTiers = [ModelServiceTiers.Standard]
+                        ReasoningEfforts = ["medium", "low"],
+                        ServiceTiers = []
                     }
                 ]
             },
@@ -918,7 +997,7 @@ internal static class FriendCloneChecks
                 Provider = "openai",
                 ModelId = "synthetic-pro",
                 ReasoningEffort = "high",
-                ServiceTier = ModelServiceTiers.Fast
+                ServiceTier = InitialEffectiveServiceTier
             }
         };
 

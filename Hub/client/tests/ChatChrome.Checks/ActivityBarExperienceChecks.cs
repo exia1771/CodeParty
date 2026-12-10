@@ -11,6 +11,7 @@ using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Telemetry;
 
 internal static class ActivityBarExperienceChecks
 {
@@ -177,7 +178,8 @@ internal static class ActivityBarExperienceChecks
         }
         finally { window.Close(); Drain(); }
         CheckE5AndNarrowActivityStates();
-        Console.WriteLine("PASS: waiting/blocked text+border, idle low emphasis, compact +N (other check), direct flyout, E5/retrying/420-narrow en/zh, and narrow bar");
+        CheckPillThroughputPrefix(output);
+        Console.WriteLine("PASS: waiting/blocked text+border, idle low emphasis, compact +N (other check), direct flyout, E5/retrying/420-narrow en/zh, pill ≈ throughput prefix, and narrow bar");
     }
 
     private static void CheckE5AndNarrowActivityStates()
@@ -242,6 +244,132 @@ internal static class ActivityBarExperienceChecks
                 && workingRow.StateText == "Working"
                 && retryingRow.StateText == "Server unreachable, retrying",
                 $"en-US E5 activity rows mismatched: legacy='{unconfirmedRow.StateText}', e5='{workingRow.StateText}', retry='{retryingRow.StateText}'");
+        }
+        finally
+        {
+            group.Thinking.Reset();
+            AppLocalization.Current.Apply(previousLanguage);
+            window.Close();
+            Drain();
+        }
+    }
+
+    private static void CheckPillThroughputPrefix(string? output)
+    {
+        var previousLanguage = AppLocalization.Current.Choice;
+        var now = DateTimeOffset.UtcNow;
+
+        MemberViewModel MakeFriend(string name, Color a, Color b, ReceiverOutputThroughput? throughput)
+        {
+            var friend = WorkPanelChecks.Friend(name, a, b);
+            friend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActiveTurn = new ReceiverActiveTurn
+                {
+                    ExecutionId = Guid.NewGuid(),
+                    ActionId = "act-" + name,
+                    StartedAt = now.AddSeconds(-12),
+                    NativeProgressAt = now.AddSeconds(-1)
+                },
+                ActivitySince = now.AddSeconds(-12),
+                ReportedAt = now,
+                ExpiresAt = now.AddMinutes(5),
+                Runtime = new ReceiverRuntime
+                {
+                    ObservedAt = now,
+                    OutputThroughput = throughput
+                }
+            }, true, now));
+            return friend;
+        }
+
+        var estimatedFriend = MakeFriend("合成约速", Colors.Teal, Colors.CadetBlue, new ReceiverOutputThroughput
+        {
+            SampleId = "sample-est",
+            TimingBasis = ReceiverTimingBases.TurnElapsed,
+            Scope = ReceiverThroughputScopes.Turn,
+            TokenBasis = ReceiverTokenBases.VisibleOutput,
+            OutputTokens = new CounterValue { Value = 273, Quality = MetricQuality.Estimated, Source = "check.est" },
+            ElapsedMs = new CounterValue { Value = 10_000, Quality = MetricQuality.Estimated, Source = "check.est" }
+        });
+        var exactFriend = MakeFriend("合成确速", Colors.SteelBlue, Colors.CadetBlue, new ReceiverOutputThroughput
+        {
+            SampleId = "sample-rep",
+            TimingBasis = ReceiverTimingBases.TurnElapsed,
+            Scope = ReceiverThroughputScopes.Turn,
+            TokenBasis = ReceiverTokenBases.VisibleOutput,
+            OutputTokens = new CounterValue { Value = 300, Quality = MetricQuality.Reported, Source = "check.rep" },
+            ElapsedMs = new CounterValue { Value = 1_000, Quality = MetricQuality.Reported, Source = "check.rep" }
+        });
+        var unknownFriend = MakeFriend("合成无速", Colors.Coral, Colors.Goldenrod, null);
+
+        var group = new GroupViewModel("合成吞吐前缀", "", [Colors.Teal, Colors.Coral],
+            [estimatedFriend, exactFriend, unknownFriend], new Channel());
+        group.Thinking.Update([estimatedFriend, exactFriend, unknownFriend]);
+
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 1980, 620);
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+            group.Thinking.Update([estimatedFriend, exactFriend, unknownFriend]);
+            Drain();
+            Pause(200);
+
+            Assert(estimatedFriend.ChatRuntime!.PillThroughputValueText == "≈27.3 tok/s"
+                && estimatedFriend.ChatRuntime.ThroughputValueText == "约 27.3 tok/s",
+                $"zh estimated pill/card throughput mismatch: pill='{estimatedFriend.ChatRuntime.PillThroughputValueText}', card='{estimatedFriend.ChatRuntime.ThroughputValueText}'");
+            Assert(exactFriend.ChatRuntime!.PillThroughputValueText == "300 tok/s"
+                && exactFriend.ChatRuntime.ThroughputValueText == "300 tok/s",
+                $"exact pill/card throughput mismatch: pill='{exactFriend.ChatRuntime.PillThroughputValueText}'");
+            Assert(!unknownFriend.ChatRuntime!.HasThroughputValue,
+                "null throughput friend falsely claimed HasThroughputValue");
+
+            var bar = (FrameworkElement)view.FindName("ActivityBar");
+            var estRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, estimatedFriend));
+            var exactRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, exactFriend));
+            var unknownRow = group.Activity.AllRows.Single(r => ReferenceEquals(r.Member, unknownFriend));
+
+            var estGrid = RowFor(bar, estRow);
+            var exactGrid = RowFor(bar, exactRow);
+            var unknownGrid = RowFor(bar, unknownRow);
+            var estText = Descendants<TextBlock>(estGrid).Single(t => t.Name == "RowThroughput");
+            var exactText = Descendants<TextBlock>(exactGrid).Single(t => t.Name == "RowThroughput");
+            var unknownText = Descendants<TextBlock>(unknownGrid).Single(t => t.Name == "RowThroughput");
+            Assert(estText.IsVisible && estText.Text == "≈27.3 tok/s",
+                $"visible activity pill did not render '≈27.3 tok/s', got '{estText.Text}'");
+            Assert(exactText.IsVisible && exactText.Text == "300 tok/s",
+                $"visible exact activity pill rendered unexpected prefix '{exactText.Text}'");
+            Assert(unknownText.Visibility == Visibility.Collapsed,
+                "unknown throughput row kept RowThroughput visible");
+
+            Save(window, output, "activity-throughput-prefix-light.png");
+
+            // Narrow width forces overflow into ActivityOverflowView, which should also display "≈27.3 tok/s".
+            window.Width = 420;
+            Drain();
+            var overflowBtn = (Button)view.FindName("ActivityOverflow");
+            Assert(overflowBtn.IsVisible, "420px throughput window did not produce overflow button");
+            ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(overflowBtn)
+                .GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
+            Drain();
+            var overflowWindow = view.ActivityMembersWindow!;
+            var overflowEstimated = Descendants<TextBlock>(overflowWindow)
+                .FirstOrDefault(t => t.Name == "OverflowThroughput" && t.Text == "≈27.3 tok/s");
+            Assert(overflowEstimated is not null && overflowEstimated.IsVisible,
+                "ActivityOverflowView did not display '≈27.3 tok/s' for estimated overflow row");
+            overflowWindow.Close();
+            Drain();
+
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            group.Thinking.Update([estimatedFriend, exactFriend, unknownFriend]);
+            Drain();
+            Assert(estimatedFriend.ChatRuntime.PillThroughputValueText == "≈27.3 tok/s"
+                && estimatedFriend.ChatRuntime.ThroughputValueText == "~27.3 tok/s",
+                $"en-US estimated pill/card throughput mismatch: pill='{estimatedFriend.ChatRuntime.PillThroughputValueText}', card='{estimatedFriend.ChatRuntime.ThroughputValueText}'");
         }
         finally
         {

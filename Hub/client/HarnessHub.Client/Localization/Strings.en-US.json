@@ -4517,5 +4517,9 @@
   "Work.StatePreviousFailure": "Previous error: {0}",
   "Work.StateLastWithHistory": "Previous error",
   "Work.StateDoneWithHistory": "All done · previous error",
-  "Work.StateWaitingWithHistory": "Waiting · previous error"
+  "Work.StateWaitingWithHistory": "Waiting · previous error",
+  "Usage.DetailsRoundsColumn": "Turns",
+  "Usage.TimeTodayOption": "Today · UTC",
+  "Usage.TimeTodayBadge": "Today (UTC)",
+  "Usage.TimeTodaySummary": "Today"
 }

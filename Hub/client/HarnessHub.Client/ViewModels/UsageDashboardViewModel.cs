@@ -39,6 +39,7 @@ public enum UsageDashboardBarMetric
 
 public enum UsageDashboardTimePreset
 {
+    Today,
     Last7Days,
     Last30Days,
     AllHistory,
@@ -505,6 +506,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     private static IReadOnlyList<UsageFilterOption<UsageDashboardTimePreset>> BuildTimePresetOptions() =>
     [
+        new(UsageDashboardTimePreset.Today, Loc.T("Usage.TimeTodayOption")),
         new(UsageDashboardTimePreset.Last7Days, Loc.T("Usage.0066")),
         new(UsageDashboardTimePreset.Last30Days, Loc.T("Usage.0067")),
         new(UsageDashboardTimePreset.AllHistory, Loc.T("Usage.0068")),
@@ -522,6 +524,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
         OnPropertyChanged(nameof(SelectedMetricOption));
         OnPropertyChanged(nameof(TimePresetOptions));
         OnPropertyChanged(nameof(SelectedTimePresetOption));
+        OnPropertyChanged(nameof(ModelSelectorTooltip));
+        OnPropertyChanged(nameof(ModelSelectorFullTooltip));
         suppressFilterReload = true;
         try
         {
@@ -594,7 +598,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
             var parts = new List<string>();
             if (IsSingleFriendSelected) parts.Add(SelectedFriend.DisplayName);
             if (HasActiveModelFilter && !string.IsNullOrWhiteSpace(activeModelLabel)) parts.Add(activeModelLabel);
-            if (TimePreset == UsageDashboardTimePreset.Last7Days) parts.Add(Loc.T("Usage.0070"));
+            if (TimePreset == UsageDashboardTimePreset.Today) parts.Add(Loc.T("Usage.TimeTodaySummary"));
+            else if (TimePreset == UsageDashboardTimePreset.Last7Days) parts.Add(Loc.T("Usage.0070"));
             else if (TimePreset == UsageDashboardTimePreset.AllHistory) parts.Add(Loc.T("Usage.0068"));
             else if (TimePreset == UsageDashboardTimePreset.CustomUtc) parts.Add($"UTC {CustomFromText.Trim()} ~ {CustomToText.Trim()}");
             if (IncludeArchived) parts.Add(Loc.T("Usage.0071"));
@@ -617,13 +622,20 @@ public sealed class UsageDashboardViewModel : ObservableObject
         private set
         {
             if (SetProperty(ref isModelCatalogIncomplete, value))
+            {
                 OnPropertyChanged(nameof(ModelSelectorTooltip));
+                OnPropertyChanged(nameof(ModelSelectorFullTooltip));
+            }
         }
     }
 
     public string ModelSelectorTooltip => IsModelCatalogIncomplete
         ? Loc.T("Usage.0072")
         : Loc.T("Usage.0073");
+
+    public string ModelSelectorFullTooltip => SelectedModelOption.IsAll
+        ? ModelSelectorTooltip
+        : $"{SelectedModelOption.DisplayName}{Environment.NewLine}{ModelSelectorTooltip}";
 
     public UsageModelFilterOption SelectedModelOption
     {
@@ -635,6 +647,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
             {
                 selectedModelOption = next;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(ModelSelectorFullTooltip));
                 if (!suppressFilterReload)
                 {
                     var targetModelId = next.IsUnknownModel ? UsageDashboardQuery.UnknownModelId : next.ModelId;
@@ -803,6 +816,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
         {
             if (SetProperty(ref timePreset, value))
             {
+                OnPropertyChanged(nameof(IsToday));
                 OnPropertyChanged(nameof(IsLast7Days));
                 OnPropertyChanged(nameof(IsLast30Days));
                 OnPropertyChanged(nameof(IsAllHistory));
@@ -823,6 +837,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
         }
     }
 
+    public bool IsToday { get => TimePreset == UsageDashboardTimePreset.Today; set { if (value) TimePreset = UsageDashboardTimePreset.Today; } }
     public bool IsLast7Days { get => TimePreset == UsageDashboardTimePreset.Last7Days; set { if (value) TimePreset = UsageDashboardTimePreset.Last7Days; } }
     public bool IsLast30Days { get => TimePreset == UsageDashboardTimePreset.Last30Days; set { if (value) TimePreset = UsageDashboardTimePreset.Last30Days; } }
     public bool IsAllHistory { get => TimePreset == UsageDashboardTimePreset.AllHistory; set { if (value) TimePreset = UsageDashboardTimePreset.AllHistory; } }
@@ -918,6 +933,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     public string TimeWindowBadge => TimePreset switch
     {
+        UsageDashboardTimePreset.Today => Loc.T("Usage.TimeTodayBadge"),
         UsageDashboardTimePreset.Last7Days => Loc.T("Usage.0080"),
         UsageDashboardTimePreset.Last30Days => Loc.T("Usage.0081"),
         UsageDashboardTimePreset.AllHistory => Loc.T("Usage.0082"),
@@ -1869,6 +1885,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 ? list[0]
                 : list.FirstOrDefault(o => MatchesActiveModel(o, activeModelProvider, activeModelId)) ?? list[0];
             OnPropertyChanged(nameof(SelectedModelOption));
+            OnPropertyChanged(nameof(ModelSelectorFullTooltip));
         }
         finally
         {
@@ -1886,6 +1903,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 ? ModelOptions[0]
                 : ModelOptions.FirstOrDefault(o => MatchesActiveModel(o, activeModelProvider, activeModelId)) ?? ModelOptions[0];
             OnPropertyChanged(nameof(SelectedModelOption));
+            OnPropertyChanged(nameof(ModelSelectorFullTooltip));
         }
         finally
         {
@@ -1909,6 +1927,10 @@ public sealed class UsageDashboardViewModel : ObservableObject
         var todayUtc = DateTimeOffset.UtcNow.UtcDateTime.Date;
         switch (TimePreset)
         {
+            case UsageDashboardTimePreset.Today:
+                from = new DateTimeOffset(todayUtc, TimeSpan.Zero);
+                to = new DateTimeOffset(todayUtc.AddDays(1), TimeSpan.Zero);
+                return true;
             case UsageDashboardTimePreset.Last7Days:
                 from = new DateTimeOffset(todayUtc.AddDays(-6), TimeSpan.Zero);
                 to = new DateTimeOffset(todayUtc.AddDays(1), TimeSpan.Zero);

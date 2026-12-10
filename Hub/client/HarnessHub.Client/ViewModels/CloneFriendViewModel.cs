@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Windows.Input;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
@@ -23,7 +24,7 @@ public sealed record CloneRoleChoice(string RoleKey, string DisplayName, string?
 }
 
 public sealed record CloneModelChoice(string? Provider, string? ModelId, IReadOnlyList<string> Efforts,
-    IReadOnlyList<string> ServiceTiers, string? SourceTag = null)
+    IReadOnlyList<string> ServiceTiers, string? SourceTag = null, string? DefaultServiceTier = null)
 {
     public bool IsNativeDefault => string.IsNullOrWhiteSpace(ModelId);
 
@@ -334,11 +335,14 @@ public sealed class CloneFriendViewModel : ObservableObject
             ?? roleChoices.FirstOrDefault();
 
         var modelChoices = new List<CloneModelChoice>();
+        var supportsServiceTiers = modelSettings?.Supported == true;
         var catalogModels = modelSettings?.Catalog?.Models ?? [];
         foreach (var option in catalogModels)
         {
-            modelChoices.Add(new CloneModelChoice(option.Provider, option.ModelId, option.ReasoningEfforts,
-                option.ServiceTiers ?? []));
+            var orderedEfforts = RouteModelPickerViewModel.OrderEfforts(option.ReasoningEfforts, effort => effort);
+            var availableTiers = supportsServiceTiers ? ModelSpeedPresentation.AvailableModes(option) : [];
+            modelChoices.Add(new CloneModelChoice(option.Provider, option.ModelId, orderedEfforts,
+                availableTiers, DefaultServiceTier: option.DefaultServiceTier));
         }
         if (loaded.Model is { ModelId: { Length: > 0 } currentModelId })
         {
@@ -383,7 +387,7 @@ public sealed class CloneFriendViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(selection.ReasoningEffort))
         {
             if (!EffortOptions.Contains(selection.ReasoningEffort, StringComparer.Ordinal))
-                EffortOptions = EffortOptions.Concat([selection.ReasoningEffort!]).ToArray();
+                EffortOptions = RouteModelPickerViewModel.OrderEfforts(EffortOptions.Concat([selection.ReasoningEffort!]), effort => effort);
             SelectedEffort = selection.ReasoningEffort;
         }
         if (!string.IsNullOrWhiteSpace(selection.ServiceTier))
@@ -405,18 +409,34 @@ public sealed class CloneFriendViewModel : ObservableObject
             return;
         }
 
-        EffortOptions = model.Efforts;
-        SelectedEffort = SelectedEffort is { Length: > 0 } existing && model.Efforts.Contains(existing, StringComparer.Ordinal)
+        var orderedEfforts = RouteModelPickerViewModel.OrderEfforts(model.Efforts, effort => effort);
+        EffortOptions = orderedEfforts;
+        SelectedEffort = SelectedEffort is { } existing && orderedEfforts.Contains(existing, StringComparer.Ordinal)
             ? existing
-            : model.Efforts.FirstOrDefault();
+            : orderedEfforts.FirstOrDefault();
 
         var speeds = model.ServiceTiers.Count > 0
             ? model.ServiceTiers.Select(tier => new CloneSpeedChoice(tier, FormatSpeed(tier))).ToArray()
             : [];
         SpeedOptions = speeds;
-        SelectedSpeed = SelectedSpeed?.Value is { Length: > 0 } prevTier
-            ? speeds.FirstOrDefault(item => string.Equals(item.Value, prevTier, StringComparison.Ordinal)) ?? speeds.FirstOrDefault()
-            : speeds.FirstOrDefault();
+        SelectedSpeed = ResolveSelectedSpeed(speeds, SelectedSpeed?.Value, model.DefaultServiceTier);
+    }
+
+    private static CloneSpeedChoice? ResolveSelectedSpeed(IReadOnlyList<CloneSpeedChoice> speeds, string? previousTier, string? defaultTier)
+    {
+        if (speeds.Count == 0) return null;
+        if (!string.IsNullOrWhiteSpace(previousTier)
+            && speeds.FirstOrDefault(item => string.Equals(item.Value, previousTier, StringComparison.Ordinal)) is { } preserved)
+        {
+            return preserved;
+        }
+        if (!string.IsNullOrWhiteSpace(defaultTier)
+            && speeds.FirstOrDefault(item => string.Equals(item.Value, defaultTier, StringComparison.Ordinal)) is { } modelDefault)
+        {
+            return modelDefault;
+        }
+        return speeds.FirstOrDefault(item => string.Equals(item.Value, ModelServiceTiers.Standard, StringComparison.Ordinal))
+            ?? speeds[0];
     }
 
     private static string FormatSpeed(string tier) => tier switch
@@ -436,12 +456,16 @@ public sealed class CloneFriendViewModel : ObservableObject
         string? promptValue = string.IsNullOrEmpty(trimmedPrompt)
             ? (!string.IsNullOrWhiteSpace(preview.AgentPreferences) ? string.Empty : null)
             : trimmedPrompt;
+        var reasoningEffort = SelectedEffort is null
+            || (SelectedEffort.Length == 0 && !EffortOptions.Contains(string.Empty, StringComparer.Ordinal))
+            ? null
+            : SelectedEffort;
         var modelValue = SelectedModel is { IsNativeDefault: false, ModelId: { Length: > 0 } modelId }
             ? new FriendCloneModel
             {
                 Provider = SelectedModel.Provider,
                 ModelId = modelId,
-                ReasoningEffort = string.IsNullOrWhiteSpace(SelectedEffort) ? null : SelectedEffort,
+                ReasoningEffort = reasoningEffort,
                 ServiceTier = string.IsNullOrWhiteSpace(SelectedSpeed?.Value) ? null : SelectedSpeed.Value
             }
             : null;
