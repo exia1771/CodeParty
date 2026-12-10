@@ -2010,7 +2010,7 @@
                                                         </controls:FitChoicePanel>
                                                     </Button>
                                                     <TextBlock x:Name="RowThroughput" FontSize="12" FontFamily="{StaticResource Font.Code}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                                               Text="{Binding Member.ChatRuntime.ThroughputValueText}"
+                                                               Text="{Binding Member.ChatRuntime.PillThroughputValueText}"
                                                                AutomationProperties.Name="{Binding Member.ChatRuntime.ThroughputAccessibleText}"
                                                                VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"
                                                                Visibility="{Binding Member.ChatRuntime.HasThroughputValue, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />

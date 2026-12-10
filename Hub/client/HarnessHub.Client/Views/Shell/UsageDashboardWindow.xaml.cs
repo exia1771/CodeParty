@@ -10,6 +10,15 @@ namespace HarnessHub.Client.Views.Shell;
 
 public partial class UsageDashboardWindow : Window
 {
+    public static readonly DependencyProperty RankTitleMaxWidthProperty = DependencyProperty.Register(
+        nameof(RankTitleMaxWidth), typeof(double), typeof(UsageDashboardWindow), new PropertyMetadata(340d));
+
+    public double RankTitleMaxWidth
+    {
+        get => (double)GetValue(RankTitleMaxWidthProperty);
+        private set => SetValue(RankTitleMaxWidthProperty, value);
+    }
+
     private readonly UsageDashboardViewModel viewModel;
     private int currentHeaderMode = -1;
     private int currentKpiMode = -1;
@@ -195,6 +204,8 @@ public partial class UsageDashboardWindow : Window
         {
             currentHeaderMode = headerMode;
 
+            ModelSelector.MaxWidth = headerMode == 0 ? 300d : headerMode == 1 ? 168d : 106d;
+
             var compactNavPadding = headerMode == 2 ? new Thickness(8, 0, 8, 0) : new Thickness(11, 0, 11, 0);
             OverviewTabButton.Padding = compactNavPadding;
             TrendsTabButton.Padding = compactNavPadding;
@@ -289,6 +300,7 @@ public partial class UsageDashboardWindow : Window
         if (trendsMode != currentTrendsMode)
         {
             currentTrendsMode = trendsMode;
+            RankTitleMaxWidth = trendsMode == 1 ? 160d : 340d;
             if (trendsMode == 1)
             {
                 TrendsCol0.Width = new GridLength(1, GridUnitType.Star);
@@ -339,7 +351,6 @@ public partial class UsageDashboardWindow : Window
         var showExtra = !isNarrow || forceShowExtraTableColumns;
         var vis = showExtra ? Visibility.Visible : Visibility.Collapsed;
         AvgTurnColumn.Visibility = vis;
-        AvgRunColumn.Visibility = vis;
         ThroughputColumn.Visibility = vis;
         ToggleExtraColumnsButton.Visibility = isNarrow ? Visibility.Visible : Visibility.Collapsed;
         ToggleExtraColumnsButton.Content = forceShowExtraTableColumns ? Loc.T("Usage.0340") : Loc.T("Usage.0327");

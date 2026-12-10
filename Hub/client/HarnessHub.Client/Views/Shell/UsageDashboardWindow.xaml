@@ -163,7 +163,13 @@
                                                                   Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                                                   ContentTemplate="{Binding SelectionBoxItemTemplate, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                                                   TextElement.Foreground="{DynamicResource Brush.Text}"
-                                                                  Margin="0,0,5,0" />
+                                                                  Margin="0,0,5,0">
+                                                    <ContentPresenter.Resources>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                                                        </Style>
+                                                    </ContentPresenter.Resources>
+                                                </ContentPresenter>
                                                 <controls:HubIcon Grid.Column="1" Kind="ChevronDown" Width="11" Height="11"
                                                                   Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                                             </Grid>
@@ -496,14 +502,14 @@
                                     </StackPanel>
                                 </Border>
 
-                                <Border Style="{StaticResource FilterPillFrame}" Margin="0" ToolTip="{Binding ModelSelectorTooltip}">
+                                <Border Style="{StaticResource FilterPillFrame}" Margin="0" ToolTip="{Binding ModelSelectorFullTooltip}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="{loc:T Chat.0433}" Style="{StaticResource Text.Caption}" FontSize="11.5" Margin="0,0,4,0" VerticalAlignment="Center" />
                                         <ComboBox x:Name="ModelSelector" Style="{StaticResource InlineFilterCombo}"
                                                   ItemsSource="{Binding ModelOptions}" SelectedItem="{Binding SelectedModelOption}"
-                                                  DisplayMemberPath="DisplayName" MinWidth="76" MaxWidth="168"
-                                                  ToolTip="{Binding ModelSelectorTooltip}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                                  AutomationProperties.Name="{loc:T Usage.0073}" AutomationProperties.HelpText="{Binding ModelSelectorTooltip}" />
+                                                  DisplayMemberPath="DisplayName" MinWidth="76" MaxWidth="300"
+                                                  ToolTip="{Binding ModelSelectorFullTooltip}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                                                  AutomationProperties.Name="{loc:T Usage.0073}" AutomationProperties.HelpText="{Binding ModelSelectorFullTooltip}" />
                                     </StackPanel>
                                 </Border>
                             </WrapPanel>
@@ -545,11 +551,11 @@
                             <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Usage.0283}" FontSize="11"
                                     Padding="6,1" MinHeight="20" Command="{Binding ResetFiltersCommand}"
                                     Foreground="{DynamicResource Brush.AccentStrong}" AutomationProperties.Name="{loc:T Usage.0284}" />
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="{loc:T Usage.0285}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                            <DockPanel LastChildFill="True" VerticalAlignment="Center">
+                                <TextBlock DockPanel.Dock="Left" Text="{loc:T Usage.0285}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
                                 <TextBlock Text="{Binding ActiveFilterSummaryText}" FontSize="11" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                            </StackPanel>
+                                           Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            </DockPanel>
                         </DockPanel>
 
                         <!-- 低频筛选抽屉（币种、团队、含已归档、自定义 UTC、重置） -->
@@ -881,8 +887,23 @@
 
                                                             <!-- 名称 + 轻量状态徽标 -->
                                                             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
-                                                                <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" MaxWidth="180"
-                                                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                                                                <controls:MarqueeText x:Name="RankTitleMarquee" VerticalAlignment="Center"
+                                                                                      MaxWidth="{Binding RankTitleMaxWidth, RelativeSource={RelativeSource AncestorType=Window}}">
+                                                                    <controls:MarqueeText.Style>
+                                                                        <Style TargetType="controls:MarqueeText">
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+                                                                                    <Setter Property="IsActive" Value="True" />
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+                                                                                    <Setter Property="IsActive" Value="True" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </controls:MarqueeText.Style>
+                                                                    <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold"
+                                                                               Foreground="{DynamicResource Brush.Text}" />
+                                                                </controls:MarqueeText>
                                                                 <Border Style="{StaticResource StateBadge}" Margin="6,0,0,0"
                                                                         Visibility="{Binding HasSecondaryBadge, Converter={StaticResource VisibleWhen}}">
                                                                     <TextBlock Text="{Binding SecondaryBadge}" FontSize="9.5" Foreground="{DynamicResource Brush.TextMuted}" />
@@ -933,7 +954,7 @@
                                                         AutomationProperties.Name="{loc:T Usage.0308}" />
                                                 <TextBlock Text="{Binding SelectedDetailQuickSummary}" FontSize="12"
                                                            Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" />
+                                                           TextWrapping="Wrap" ToolTip="{Binding SelectedDetailQuickSummary}" />
                                             </DockPanel>
                                         </Border>
 
@@ -1254,14 +1275,14 @@
                                                             HeaderStyle="{StaticResource DashTableLeftHeaderStyle}">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ToolTip="{Binding NameTooltip}">
-                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
-                                                               TextTrimming="CharacterEllipsis" MaxWidth="190" VerticalAlignment="Center" />
-                                                    <Border Style="{StaticResource StateBadge}" Margin="6,0,0,0"
+                                                <DockPanel LastChildFill="True" VerticalAlignment="Center" ToolTip="{Binding NameTooltip}">
+                                                    <Border DockPanel.Dock="Right" Style="{StaticResource StateBadge}" Margin="6,0,0,0"
                                                             Visibility="{Binding HasBadge, Converter={StaticResource VisibleWhen}}">
                                                         <TextBlock Text="{Binding Badge}" FontSize="9.5" Foreground="{DynamicResource Brush.TextMuted}" />
                                                     </Border>
-                                                </StackPanel>
+                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                                                               TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                </DockPanel>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -1296,7 +1317,7 @@
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
 
-                                    <DataGridTemplateColumn Header="{loc:T Usage.0100}" SortMemberPath="TurnCount" Width="Auto" MinWidth="58">
+                                    <DataGridTemplateColumn Header="{loc:T Usage.DetailsRoundsColumn}" SortMemberPath="TurnCount" Width="Auto" MinWidth="58">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <TextBlock Text="{Binding TurnCountText}" ToolTip="{Binding TurnCountTooltip}"
@@ -1329,16 +1350,6 @@
                                             <DataTemplate>
                                                 <TextBlock Text="{Binding AvgTurnText}" ToolTip="{Binding AvgTurnTooltip}"
                                                            AutomationProperties.HelpText="{Binding AvgTurnTooltip}"
-                                                           Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-
-                                    <DataGridTemplateColumn x:Name="AvgRunColumn" Header="{loc:T Usage.0337}" SortMemberPath="AvgRunMs" Width="Auto" MinWidth="80">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding AvgRunText}" ToolTip="{Binding AvgRunTooltip}"
-                                                           AutomationProperties.HelpText="{Binding AvgRunTooltip}"
                                                            Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -1382,7 +1393,7 @@
                                             AutomationProperties.Name="{loc:T Usage.0339}" />
                                     <TextBlock Text="{Binding SelectedDetailQuickSummary}" FontSize="11.5"
                                                Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
-                                               TextTrimming="CharacterEllipsis" />
+                                               TextWrapping="Wrap" ToolTip="{Binding SelectedDetailQuickSummary}" />
                                 </DockPanel>
                             </Border>
                         </Grid>

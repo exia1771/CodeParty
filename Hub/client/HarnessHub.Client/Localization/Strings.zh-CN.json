@@ -4517,5 +4517,9 @@
   "Work.StatePreviousFailure": "上次异常：{0}",
   "Work.StateLastWithHistory": "上次有异常",
   "Work.StateDoneWithHistory": "全部完成 · 上次有异常",
-  "Work.StateWaitingWithHistory": "等待下一步 · 上次有异常"
+  "Work.StateWaitingWithHistory": "等待下一步 · 上次有异常",
+  "Usage.DetailsRoundsColumn": "轮数",
+  "Usage.TimeTodayOption": "今天 · UTC",
+  "Usage.TimeTodayBadge": "UTC 今天",
+  "Usage.TimeTodaySummary": "今天"
 }

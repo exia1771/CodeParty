@@ -113,25 +113,27 @@ public sealed class ChatRuntimeViewModel : RuntimeStateViewModel
     /// "300 tok/s", "约 300 tok/s", "未提供", "不提供" or "无法计算". Only a present numerator and a
     /// positive denominator with a known token basis produce a number; unknown is never 0.
     /// </summary>
-    public string ThroughputValueText
-    {
-        get
-        {
-            var (value, estimated, unavailableText) = ThroughputRate;
-            if (value is not { } rate)
-            {
-                return unavailableText;
-            }
+    public string ThroughputValueText => FormatThroughputValue(Loc.T("Usage.0252"));
 
-            var text = rate == 0m
-                ? "0"
-                : rate >= 100m
-                    ? rate.ToString("0", CultureInfo.InvariantCulture)
-                    : rate >= 10m
-                        ? rate.ToString("0.0", CultureInfo.InvariantCulture)
-                        : rate.ToString("0.00", CultureInfo.InvariantCulture);
-            return (estimated ? Loc.T("Usage.0252") : string.Empty) + text + " tok/s";
+    /// <summary>Compact pill display for output throughput: uses "≈" for estimated samples and no prefix for exact samples.</summary>
+    public string PillThroughputValueText => FormatThroughputValue("≈");
+
+    private string FormatThroughputValue(string approximatePrefix)
+    {
+        var (value, estimated, unavailableText) = ThroughputRate;
+        if (value is not { } rate)
+        {
+            return unavailableText;
         }
+
+        var text = rate == 0m
+            ? "0"
+            : rate >= 100m
+                ? rate.ToString("0", CultureInfo.InvariantCulture)
+                : rate >= 10m
+                    ? rate.ToString("0.0", CultureInfo.InvariantCulture)
+                    : rate.ToString("0.00", CultureInfo.InvariantCulture);
+        return (estimated ? approximatePrefix : string.Empty) + text + " tok/s";
     }
 
     private (decimal? Value, bool Estimated, string UnavailableText) ThroughputRate

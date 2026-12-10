@@ -64,7 +64,8 @@
                             <TextBlock Text="{loc:T Member.0590}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,12,0,5" />
                             <ComboBox x:Name="ModelBox" Style="{StaticResource Secondary.ComboBox}"
                                       ItemsSource="{Binding Models}" SelectedItem="{Binding SelectedModel}"
-                                      DisplayMemberPath="Subtitle" AutomationProperties.Name="{loc:T Member.0591}" />
+                                      DisplayMemberPath="Subtitle" ToolTip="{Binding SelectedModel.Subtitle}"
+                                      ToolTipService.ShowsToolTipOnKeyboardFocus="True" AutomationProperties.Name="{loc:T Member.0591}" />
 
                             <Grid Margin="0,10,0,0">
                                 <Grid.ColumnDefinitions>

@@ -267,8 +267,25 @@
                                             <TextBlock Text="{Binding Name}" FontSize="18.5" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
                                         </DockPanel>
-                                        <TextBlock Text="{Binding Subtitle}" FontSize="16" Margin="0,2,0,0"
-                                                   Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" />
+                                        <controls:MarqueeText Margin="0,2,0,0" ToolTipService.ShowsToolTipOnKeyboardFocus="True">
+                                            <controls:MarqueeText.Style>
+                                                <Style TargetType="controls:MarqueeText">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                                            <Setter Property="IsActive" Value="True" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                                            <Setter Property="IsActive" Value="True" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding IsOverflowing, RelativeSource={RelativeSource Self}}" Value="True">
+                                                            <Setter Property="ToolTip" Value="{Binding Subtitle}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </controls:MarqueeText.Style>
+                                            <TextBlock Text="{Binding Subtitle}" FontSize="16"
+                                                       Foreground="{DynamicResource Brush.TextMuted}" />
+                                        </controls:MarqueeText>
                                     </StackPanel>
                                     <controls:HubIcon Grid.Column="2" Kind="ChevronRight" Width="18" Height="18" Margin="6,0,0,0"
                                                       VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
@@ -298,10 +315,24 @@
                                                 </TextBlock.Style>
                                             </TextBlock>
                                         </Border>
-                                        <TextBlock x:Name="FriendEditDetail" Text="{Binding EditDetail}" FontSize="11"
-                                                   Foreground="{DynamicResource Brush.TextMuted}" Margin="6,0,0,0"
-                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                                   Visibility="{Binding EditDetail, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                        <controls:MarqueeText Margin="6,0,0,0" VerticalAlignment="Center"
+                                                              Visibility="{Binding EditDetail, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                            <controls:MarqueeText.Style>
+                                                <Style TargetType="controls:MarqueeText">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                                            <Setter Property="IsActive" Value="True" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                                            <Setter Property="IsActive" Value="True" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </controls:MarqueeText.Style>
+                                            <TextBlock x:Name="FriendEditDetail" Text="{Binding EditDetail}" FontSize="11"
+                                                       Foreground="{DynamicResource Brush.TextMuted}"
+                                                       VerticalAlignment="Center" />
+                                        </controls:MarqueeText>
                                     </DockPanel>
                                 </Grid>
                             </DataTemplate>
@@ -480,7 +511,7 @@
                                                                     </TextBlock>
                                                                 </Border>
                                                                 <TextBlock Text="{Binding ModelId}" FontSize="16" VerticalAlignment="Center"
-                                                                           TextTrimming="CharacterEllipsis">
+                                                                           TextWrapping="Wrap">
                                                                     <TextBlock.Style>
                                                                         <Style TargetType="TextBlock">
                                                                             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />

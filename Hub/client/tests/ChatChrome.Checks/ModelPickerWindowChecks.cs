@@ -40,7 +40,8 @@ internal static class ModelPickerWindowChecks
         CheckCloseAndEscDiscardDraftsInDirectAndGroupWindows(screenshots);
         CheckActualModelsNoDuplicateFailureAndUnstartedMismatch();
         CheckViewLayoutScrollingSplitterAndEffortRail(screenshots);
-        Console.WriteLine("PASS: session list active green fill, model picker unified green highlight, multi-friend draft batching and per-route receipts, close/Esc draft discard, actual receiver models, no duplicate left failure detail, unstarted/mismatch states, window host, size/splitter persistence, effort rail, and scrolling");
+        CheckLongModelNamesAndMarquee(screenshots);
+        Console.WriteLine("PASS: session list active green fill, model picker unified green highlight, multi-friend draft batching and per-route receipts, close/Esc draft discard, actual receiver models, no duplicate left failure detail, unstarted/mismatch states, window host, size/splitter persistence, effort rail, scrolling, and C04 long model wrapping/marquee");
     }
 
     private static void CheckSessionListActiveHighlight(string? screenshots)
@@ -1915,6 +1916,92 @@ internal static class ModelPickerWindowChecks
         }
     }
 
+    private static void CheckLongModelNamesAndMarquee(string? screenshots)
+    {
+        const string longModelId = "claude-opus-4-6-ultra-extended-context-preview-enterprise-edition-20261210";
+        const string longSubtitle = $"anthropic · {longModelId}";
+
+        var fixture = new SyntheticPickerViewModel();
+        var longMember = fixture.AddLongModelFriend("长模型好友", "anthropic", longModelId);
+        fixture.SelectedMember = longMember;
+        var view = new ModelPickerPopupView { FillsHost = true, DataContext = fixture };
+        var window = new Window
+        {
+            Content = view,
+            Title = "长模型名验证",
+            Width = 640,
+            Height = 500,
+            MinWidth = 460,
+            MinHeight = 360,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 120,
+            Top = 100,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            Style = (Style)Application.Current.FindResource("MemberPanelWindow")
+        };
+        var previousUserReduced = Motion.IsReduced && !SystemParameters.ClientAreaAnimation ? false : Motion.IsReduced;
+        window.Show();
+        try
+        {
+            Drain();
+            window.UpdateLayout();
+            Drain();
+
+            var memberList = (ListBox)view.FindName("MemberList");
+            var longRow = Descendants<ListBoxItem>(memberList)
+                .Single(item => ReferenceEquals(item.DataContext, longMember));
+            var longMarquee = Descendants<MarqueeText>(longRow)
+                .Single(m => m.Child is TextBlock tb && tb.Text == longSubtitle);
+            Assert(longMarquee.IsOverflowing && longMarquee.OpacityMask is not null && !longMarquee.IsScrolling
+                && Equals(longMarquee.ToolTip, longSubtitle),
+                $"Left rail long subtitle did not configure overflowing idle MarqueeText (overflow={longMarquee.IsOverflowing}, scrolling={longMarquee.IsScrolling}, mask={longMarquee.OpacityMask is not null}, tip='{longMarquee.ToolTip}')");
+
+            if (!Motion.IsReduced)
+            {
+                longMarquee.SetCurrentValue(MarqueeText.IsActiveProperty, true);
+                Drain();
+                Assert(longMarquee.IsScrolling, "Activating MarqueeText on long friend subtitle did not start scrolling when motion is enabled");
+
+                Motion.SetUserReduced(true);
+                Drain();
+                Assert(!longMarquee.IsScrolling && longMarquee.OpacityMask is not null,
+                    "Reduced motion did not stop MarqueeText scrolling while preserving full tooltip & edge fade");
+                Motion.SetUserReduced(false);
+                longMarquee.ClearValue(MarqueeText.IsActiveProperty);
+                Drain();
+            }
+
+            var providerList = (DependencyObject)view.FindName("ProviderGroupsList");
+            var longChoiceBtn = Descendants<Button>(providerList)
+                .Single(b => b.DataContext is SyntheticModelOption o && o.ModelId == longModelId);
+            var longChoiceText = Descendants<TextBlock>(longChoiceBtn)
+                .Single(tb => tb.Text == longModelId);
+            Assert(longChoiceText.TextWrapping == TextWrapping.Wrap && longChoiceText.TextTrimming == TextTrimming.None
+                && Equals(longChoiceBtn.ToolTip, $"anthropic · {longModelId}"),
+                $"Right pane ModelChoiceRowButton did not wrap long ModelId cleanly (wrap={longChoiceText.TextWrapping}, trim={longChoiceText.TextTrimming})");
+
+            Save(window, screenshots, "model-picker-long-model-wide.png");
+
+            // Narrow 460px layout: right pane ModelId wraps multi-line without horizontal clipping, left marquee stays bounded.
+            window.Width = 460;
+            window.Height = 420;
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(longChoiceText.ActualHeight > 22 && longMarquee.IsOverflowing,
+                $"Narrow 460px model picker failed wrapping or left marquee (textH={longChoiceText.ActualHeight:0.0}, overflow={longMarquee.IsOverflowing})");
+            Save(window, screenshots, "model-picker-long-model-narrow.png");
+        }
+        finally
+        {
+            Motion.SetUserReduced(false);
+            if (previousUserReduced && SystemParameters.ClientAreaAnimation)
+                Motion.SetUserReduced(true);
+            window.Close();
+        }
+    }
+
     private static void VerifyInitialCurrentModelHighlight(Button appliedCurrentButton, Button otherButton)
     {
         var currentRow = (Border)appliedCurrentButton.Template.FindName("Row", appliedCurrentButton);
@@ -2152,6 +2239,17 @@ internal static class ModelPickerWindowChecks
         }
 
         public bool HasSearchQuery => !string.IsNullOrWhiteSpace(SearchQuery);
+
+        public SyntheticMember AddLongModelFriend(string name, string provider, string modelId)
+        {
+            var member = new SyntheticMember(
+                new MemberViewModel(name, "developer", Colors.Teal, Colors.DarkSlateGray, Presence.Idle, "", []),
+                $"{provider} · {modelId}",
+                [(provider, [modelId, $"{modelId}-mini"])],
+                ["low", "medium", "high"]);
+            Members.Add(member);
+            return member;
+        }
 
         public void AddExtraFriends(int count)
         {

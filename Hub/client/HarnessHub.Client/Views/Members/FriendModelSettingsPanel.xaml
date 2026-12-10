@@ -19,6 +19,7 @@
             <ComboBox x:Name="ModelPicker" Style="{StaticResource Secondary.ComboBox}"
                       ItemsSource="{Binding Models}" SelectedItem="{Binding SelectedModel}"
                       DisplayMemberPath="Label" MinHeight="34" IsEnabled="{Binding CanEditSelection}"
+                      ToolTip="{Binding SelectedModel.Label}" ToolTipService.ShowOnDisabled="True" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
                       AutomationProperties.Name="{loc:T Settings.0283}" AutomationProperties.HelpText="{loc:T Settings.0284}" />
 
             <StackPanel Visibility="{Binding HasEfforts, Converter={StaticResource VisibleWhen}}">

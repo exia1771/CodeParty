@@ -22,6 +22,10 @@ public sealed class MarqueeText : Decorator
     public static readonly DependencyProperty FadeWidthProperty = DependencyProperty.Register(
         nameof(FadeWidth), typeof(double), typeof(MarqueeText), new FrameworkPropertyMetadata(18d, FrameworkPropertyMetadataOptions.AffectsArrange));
 
+    public static readonly DependencyProperty IsActiveProperty = DependencyProperty.Register(
+        nameof(IsActive), typeof(bool), typeof(MarqueeText),
+        new FrameworkPropertyMetadata(false, (target, _) => ((MarqueeText)target).UpdateMotion()));
+
     private static readonly DependencyPropertyKey IsOverflowingKey = DependencyProperty.RegisterReadOnly(
         nameof(IsOverflowing), typeof(bool), typeof(MarqueeText), new FrameworkPropertyMetadata(false));
 
@@ -46,14 +50,28 @@ public sealed class MarqueeText : Decorator
         MouseLeave += (_, _) => UpdateMotion();
         IsKeyboardFocusWithinChanged += (_, _) => UpdateMotion();
         IsVisibleChanged += (_, _) => UpdateMotion();
-        Unloaded += (_, _) => Stop();
+        Loaded += (_, _) =>
+        {
+            Motion.ReducedMotionChanged += OnReducedMotionChanged;
+            UpdateMotion();
+        };
+        Unloaded += (_, _) =>
+        {
+            Motion.ReducedMotionChanged -= OnReducedMotionChanged;
+            Stop();
+        };
     }
+
+    private void OnReducedMotionChanged() => UpdateMotion();
 
     /// <summary>Scroll speed in DIP per second.</summary>
     public double Speed { get => (double)GetValue(SpeedProperty); set => SetValue(SpeedProperty, value); }
 
     /// <summary>Width of the fade on the right edge while an overflowing text rests.</summary>
     public double FadeWidth { get => (double)GetValue(FadeWidthProperty); set => SetValue(FadeWidthProperty, value); }
+
+    /// <summary>Optional host-driven activation (e.g. parent row hover or focus) in addition to direct hover/focus.</summary>
+    public bool IsActive { get => (bool)GetValue(IsActiveProperty); set => SetValue(IsActiveProperty, value); }
 
     /// <summary>True while the child is wider than the space it was given.</summary>
     public bool IsOverflowing => (bool)GetValue(IsOverflowingProperty);
@@ -87,7 +105,7 @@ public sealed class MarqueeText : Decorator
 
     private void UpdateMotion()
     {
-        var wanted = overflow > 0.5 && IsVisible && (IsMouseOver || IsKeyboardFocusWithin) && !Motion.IsReduced;
+        var wanted = overflow > 0.5 && IsVisible && (IsActive || IsMouseOver || IsKeyboardFocusWithin) && !Motion.IsReduced;
         if (wanted == IsScrolling) return;
         if (wanted) Start();
         else Stop();

@@ -7,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Views.Shell;
@@ -517,12 +518,16 @@ internal static class UsageDashboardChecks
             Assert(detailsTable.IsVisible && statusLegend.IsVisible && detailsTable.ActualHeight > 400,
                 $"Details tab DataGrid should expand to fill viewport height (got {detailsTable.ActualHeight:0.0})");
             var costCol = detailsTable.Columns.Single(c => string.Equals(c.SortMemberPath, "Cost", StringComparison.Ordinal));
-            Assert(Equals(detailsTable.Columns[1].Header, "总量")
+            Assert(detailsTable.Columns.Count == 10
+                && Equals(detailsTable.Columns[1].Header, "总量")
                 && Equals(detailsTable.Columns[2].Header, "输入") && Equals(detailsTable.Columns[3].Header, "输出")
+                && Equals(detailsTable.Columns[4].Header, "轮数")
+                && Equals(detailsTable.Columns[5].Header, "运行")
                 && Equals(costCol.Header, "费用 (CNY)")
-                && Equals(detailsTable.Columns[7].Header, "整轮") && Equals(detailsTable.Columns[8].Header, "任务")
-                && Equals(detailsTable.Columns[9].Header, "吞吐"),
-                $"adaptive columns retained fixed units, or currency header changed (total='{detailsTable.Columns[1].Header}', cost='{costCol.Header}')");
+                && Equals(detailsTable.Columns[7].Header, "整轮")
+                && Equals(detailsTable.Columns[8].Header, "吞吐")
+                && detailsTable.Columns.All(c => !Equals(c.Header, "任务") && !Equals(c.Header, "回合") && !string.Equals(c.SortMemberPath, "AvgRunMs", StringComparison.Ordinal)),
+                $"Details columns mismatch (count={detailsTable.Columns.Count}, col4='{detailsTable.Columns[4].Header}', col5='{detailsTable.Columns[5].Header}', col7='{detailsTable.Columns[7].Header}', col8='{detailsTable.Columns[8].Header}', cost='{costCol.Header}')");
 
             var rowA = vm.TableRows.Single(r => r.Name == "小岚");
             var rowZero = vm.TableRows.Single(r => r.Name == "阿澈");
@@ -596,7 +601,97 @@ internal static class UsageDashboardChecks
                 && detail.Title.StartsWith(hub.HighlightDay.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
                 "heatmap day click did not drill down into UTC day details");
 
-            // 4. Time presets: Last7Days, AllHistory (unbounded + DateUnknown bucket), CustomUtc (>366d validation & <=366d query).
+            // 4. Time presets: Today · UTC, Last7Days, AllHistory (unbounded + DateUnknown bucket), CustomUtc (>366d validation & <=366d query).
+            var expectedTodayUtcStart = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
+            var timestampInsideToday = expectedTodayUtcStart;
+            var timestampJustBeforeToday = expectedTodayUtcStart.AddTicks(-1);
+            var timestampTomorrowStart = expectedTodayUtcStart.AddDays(1);
+            UsageDashboardQuery? todayBoundaryQuery = null;
+            var todayBoundaryCalls = 0;
+            hub.CustomQueryHandler = q =>
+            {
+                todayBoundaryCalls++;
+                todayBoundaryQuery = q;
+                var turnsInWindow = new[] { timestampJustBeforeToday, timestampInsideToday, timestampTomorrowStart }
+                    .Count(ts => (!q.From.HasValue || ts >= q.From.Value) && (!q.To.HasValue || ts < q.To.Value));
+                return Task.FromResult(new UsageDashboardView
+                {
+                    TeamId = hub.TeamId,
+                    From = q.From,
+                    To = q.To,
+                    GeneratedAt = DateTimeOffset.UtcNow,
+                    TokenBasis = "receiver_usage_ledger",
+                    DateBasis = "utc_day",
+                    CostBasis = "receiver_configured_prices",
+                    InputTokens = UsageHub.Metric(turnsInWindow > 0 ? 12_000 : 0, "reported", "complete"),
+                    OutputTokens = UsageHub.Metric(turnsInWindow > 0 ? 3_400 : 0, "reported", "complete"),
+                    TotalTokens = UsageHub.Metric(turnsInWindow > 0 ? 15_400 : 0, "reported", "complete"),
+                    Completeness = "complete",
+                    TurnCount = turnsInWindow,
+                    RunCount = 0,
+                    Friends = turnsInWindow == 0 ? [] :
+                    [
+                        new UsageDashboardFriendView
+                        {
+                            AgentId = hub.FriendAId,
+                            Name = "小岚",
+                            InputTokens = UsageHub.Metric(12_000, "reported", "complete"),
+                            OutputTokens = UsageHub.Metric(3_400, "reported", "complete"),
+                            TotalTokens = UsageHub.Metric(15_400, "reported", "complete"),
+                            TurnCount = turnsInWindow,
+                            RunCount = 0,
+                            Completeness = "complete",
+                            CostByCurrency = []
+                        }
+                    ],
+                    ByModel = turnsInWindow == 0 ? [] :
+                    [
+                        new UsageDashboardModelView
+                        {
+                            Provider = "openai",
+                            ModelId = "gpt-5",
+                            InputTokens = UsageHub.Metric(12_000, "reported", "complete"),
+                            OutputTokens = UsageHub.Metric(3_400, "reported", "complete"),
+                            TotalTokens = UsageHub.Metric(15_400, "reported", "complete"),
+                            TurnCount = turnsInWindow,
+                            RunCount = 0,
+                            Completeness = "complete",
+                            CostByCurrency = []
+                        }
+                    ],
+                    ByDay = []
+                });
+            };
+            vm.IsToday = true;
+            WaitFor(() => !vm.IsLoading && todayBoundaryCalls > 0, "today UTC boundary reload");
+            hub.CustomQueryHandler = null;
+            Assert(todayBoundaryQuery is { From: { } todayFrom, To: { } todayTo }
+                && todayFrom == expectedTodayUtcStart
+                && todayTo == timestampTomorrowStart
+                && vm.TimeWindowBadge == "UTC 今天"
+                && vm.ActiveFilterSummaryText.Contains("今天", StringComparison.Ordinal)
+                && vm.SummaryTurnCountText == "1"
+                && vm.SummaryRunCountText == "0",
+                $"Today UTC bounds or boundary count mismatch: from={todayBoundaryQuery?.From:O}, to={todayBoundaryQuery?.To:O}, turns='{vm.SummaryTurnCountText}', runs='{vm.SummaryRunCountText}', badge='{vm.TimeWindowBadge}'");
+
+            // Today · UTC empty day + interaction with friend & model filters.
+            hub.ForceEmptyResponse = true;
+            vm.RefreshCommand.Execute(null);
+            WaitFor(() => !vm.IsLoading && vm.IsToday && vm.ShowEmptyState, "today UTC empty state");
+            hub.ForceEmptyResponse = false;
+            vm.SelectedFriend = vm.FriendOptions.Single(o => o.AgentId == hub.FriendAId);
+            WaitFor(() => !vm.IsLoading && hub.LastQuery?.AgentIds?.SequenceEqual([hub.FriendAId]) == true, "today UTC + friend filter");
+            Assert(vm.IsToday && hub.LastQuery!.To!.Value - hub.LastQuery.From!.Value == TimeSpan.FromDays(1),
+                "filtering friend dropped Today · UTC range");
+            var todayModelTarget = vm.ModelOptions.First(o => o.ModelId == "gpt-5");
+            vm.SelectedModelOption = todayModelTarget;
+            WaitFor(() => !vm.IsLoading && hub.LastQuery?.ModelId == "gpt-5", "today UTC + friend + model filter");
+            Assert(vm.IsToday && hub.LastQuery!.AgentIds?.SequenceEqual([hub.FriendAId]) == true
+                && hub.LastQuery.To!.Value - hub.LastQuery.From!.Value == TimeSpan.FromDays(1),
+                "filtering model dropped Today · UTC or friend filter");
+            vm.ResetFiltersCommand.Execute(null);
+            WaitFor(() => !vm.IsLoading && hub.LastQuery?.AgentIds is null && hub.LastQuery?.ModelId is null && vm.IsLast30Days, "reset after today UTC filter test");
+
             vm.IsLast7Days = true;
             WaitFor(() => !vm.IsLoading && hub.LastQuery?.From is not null, "last 7 days reload");
             Assert(hub.LastQuery!.To!.Value - hub.LastQuery.From!.Value == TimeSpan.FromDays(7),
@@ -750,6 +845,173 @@ internal static class UsageDashboardChecks
             Drain();
             Assert(avgTurnCol.Visibility == Visibility.Visible,
                 "clicking ToggleExtraColumnsButton did not reveal extra columns on narrow Details tab");
+
+            // 7b. C04 & C05: long model name readability (marquee in Overview ranking, wrapping in Details table, capped & tooltipped in selector)
+            //     and 2-turn / 0-run honest display without legacy AvgRun column.
+            const string longModelId = "claude-opus-4-6-ultra-extended-context-preview-enterprise-edition-20261210";
+            const string longModelDisplay = $"anthropic / {longModelId}";
+            UsageDashboardQuery? lastLongModelQuery = null;
+            hub.CustomQueryHandler = q =>
+            {
+                lastLongModelQuery = q;
+                var matchingModel = new UsageDashboardModelView
+                {
+                    Provider = "anthropic",
+                    ModelId = longModelId,
+                    InputTokens = UsageHub.Metric(240_000, "reported", "complete"),
+                    OutputTokens = UsageHub.Metric(60_000, "reported", "complete"),
+                    TotalTokens = UsageHub.Metric(300_000, "reported", "complete"),
+                    TurnCount = 2,
+                    RunCount = 0,
+                    Completeness = "complete",
+                    Sources = ["receiver_usage_ledger"],
+                    CostByCurrency = [UsageHub.Cost("USD", "3.2000", "complete")],
+                    Performance = new UsageDashboardPerformanceView
+                    {
+                        AverageTurnDurationMs = 1400,
+                        TurnDurationSampleCount = 2,
+                        AverageRunDurationMs = 0,
+                        RunDurationSampleCount = 0,
+                        OutputThroughput = []
+                    }
+                };
+                var secondaryModel = new UsageDashboardModelView
+                {
+                    Provider = "openai",
+                    ModelId = "gpt-5",
+                    InputTokens = UsageHub.Metric(50_000, "reported", "complete"),
+                    OutputTokens = UsageHub.Metric(15_000, "reported", "complete"),
+                    TotalTokens = UsageHub.Metric(65_000, "reported", "complete"),
+                    TurnCount = 1,
+                    RunCount = 0,
+                    Completeness = "complete",
+                    Sources = ["receiver_usage_ledger"],
+                    CostByCurrency = []
+                };
+                var activeModels = string.IsNullOrWhiteSpace(q.ModelId)
+                    ? new List<UsageDashboardModelView> { matchingModel, secondaryModel }
+                    : q.ModelId == longModelId ? new List<UsageDashboardModelView> { matchingModel } : new List<UsageDashboardModelView> { secondaryModel };
+                return Task.FromResult(new UsageDashboardView
+                {
+                    TeamId = hub.TeamId,
+                    From = q.From,
+                    To = q.To,
+                    GeneratedAt = DateTimeOffset.UtcNow,
+                    TokenBasis = "receiver_usage_ledger",
+                    DateBasis = "utc_day",
+                    CostBasis = "receiver_configured_prices",
+                    InputTokens = UsageHub.Metric(290_000, "reported", "complete"),
+                    OutputTokens = UsageHub.Metric(75_000, "reported", "complete"),
+                    TotalTokens = UsageHub.Metric(365_000, "reported", "complete"),
+                    TurnCount = 3,
+                    RunCount = 0,
+                    Completeness = "complete",
+                    Friends =
+                    [
+                        new UsageDashboardFriendView
+                        {
+                            AgentId = hub.FriendAId,
+                            Name = "小岚",
+                            InputTokens = UsageHub.Metric(240_000, "reported", "complete"),
+                            OutputTokens = UsageHub.Metric(60_000, "reported", "complete"),
+                            TotalTokens = UsageHub.Metric(300_000, "reported", "complete"),
+                            TurnCount = 2,
+                            RunCount = 0,
+                            Completeness = "complete",
+                            Sources = ["receiver_usage_ledger"],
+                            CostByCurrency = [UsageHub.Cost("USD", "3.2000", "complete")]
+                        }
+                    ],
+                    ByModel = activeModels,
+                    ByDay = []
+                });
+            };
+
+            window.Width = 1080;
+            window.Height = 760;
+            vm.IsOverviewTab = true;
+            vm.IsByModel = true;
+            vm.RefreshCommand.Execute(null);
+            WaitFor(() => !vm.IsLoading && vm.ModelOptions.Any(o => o.ModelId == longModelId), "long model dashboard reload");
+            Drain();
+            window.UpdateLayout();
+            Drain();
+
+            var barItemsList = (ItemsControl)window.FindName("BarItemsList");
+            var longRankMarquee = Descendants<HarnessHub.Client.Controls.MarqueeText>(barItemsList)
+                .FirstOrDefault(m => m.Child is TextBlock tb && tb.Text == longModelDisplay);
+            Assert(longRankMarquee is not null && longRankMarquee.IsOverflowing && !longRankMarquee.IsScrolling,
+                $"wide Overview long model ranking did not use idle overflowing MarqueeText (found={longRankMarquee is not null}, overflow={longRankMarquee?.IsOverflowing})");
+            var wideRankMax = ((UsageDashboardWindow)window).RankTitleMaxWidth;
+            Assert(Math.Abs(wideRankMax - 340d) < 1.0, $"expected wide RankTitleMaxWidth=340, got {wideRankMax}");
+
+            // Select the long model in the filter dropdown and check cap + full tooltip + single-line layout.
+            vm.SelectedModelOption = vm.ModelOptions.Single(o => o.ModelId == longModelId);
+            WaitFor(() => !vm.IsLoading && lastLongModelQuery?.ModelId == longModelId, "select long model in filter");
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(vm.ModelSelectorFullTooltip.Contains(longModelDisplay, StringComparison.Ordinal)
+                && Equals(modelCombo.ToolTip, vm.ModelSelectorFullTooltip)
+                && modelCombo.ActualWidth <= 300.5,
+                $"wide ModelSelector failed width cap or full tooltip (width={modelCombo.ActualWidth:0.0}, tip='{vm.ModelSelectorFullTooltip}')");
+
+            // Check Details table wrapping and 2-turn / 0-run honesty without legacy AvgRun column.
+            vm.IsDetailsTab = true;
+            vm.IsTableModels = true;
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            var longModelDetailRow = vm.TableRows.Single(r => r.Name == longModelDisplay);
+            Assert(longModelDetailRow.TurnCount == 2 && longModelDetailRow.RunCount == 0,
+                $"2-turn / 0-run row distorted counts: turns={longModelDetailRow.TurnCount}, runs={longModelDetailRow.RunCount}");
+            var longDetailCellText = Descendants<TextBlock>(detailsTable)
+                .FirstOrDefault(tb => tb.Text == longModelDisplay && tb.TextWrapping == TextWrapping.Wrap && tb.TextTrimming == TextTrimming.None);
+            Assert(longDetailCellText is not null && longDetailCellText.ActualHeight > 22,
+                $"Details table long model name did not wrap onto multiple lines (found={longDetailCellText is not null}, height={longDetailCellText?.ActualHeight:0.0})");
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-long-model-wide.png");
+
+            // Shrink to narrow 460px with long model active: selector stays capped at <=106px and filters remain on 1 row.
+            window.Width = 460;
+            window.Height = 760;
+            vm.IsOverviewTab = true;
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            var narrowLongModelY = modelCombo.TranslatePoint(new Point(0, 0), filterWrap).Y;
+            var narrowLongTimeY = timeCombo.TranslatePoint(new Point(0, 0), filterWrap).Y;
+            Assert(modelCombo.ActualWidth <= 106.5 && Math.Abs(narrowLongModelY - narrowLongTimeY) < 2.0
+                && Math.Abs(((UsageDashboardWindow)window).RankTitleMaxWidth - 160d) < 1.0,
+                $"narrow long model broke filter layout or ranking width (comboW={modelCombo.ActualWidth:0.0}, deltaY={Math.Abs(narrowLongModelY - narrowLongTimeY):0.0}, rankMax={((UsageDashboardWindow)window).RankTitleMaxWidth:0.0})");
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-long-model-narrow.png");
+
+            // Clean up synthetic long-model state and verify en-US live switch of Today · UTC + Turns column before subsequent checks.
+            hub.CustomQueryHandler = null;
+            vm.IsTableFriends = true;
+            vm.ResetFiltersCommand.Execute(null);
+            WaitFor(() => !vm.IsLoading && hub.LastQuery?.ModelId is null && vm.IsTableFriends && vm.TableRows.Any(r => r.Name == "小岚"), "restore fixture after long model check");
+
+            var previousLang = AppLocalization.Current.Choice;
+            try
+            {
+                AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                Drain();
+                vm.IsToday = true;
+                WaitFor(() => !vm.IsLoading && vm.IsToday, "en-US Today UTC reload");
+                Drain();
+                Assert(vm.TimePresetOptions[0].Label == "Today · UTC"
+                    && vm.TimeWindowBadge == "Today (UTC)"
+                    && Equals(detailsTable.Columns[4].Header, "Turns")
+                    && detailsTable.Columns.All(c => !Equals(c.Header, "Tasks") && !Equals(c.Header, "Rounds")),
+                    $"en-US C05/C07 mismatch: preset='{vm.TimePresetOptions[0].Label}', badge='{vm.TimeWindowBadge}', col4='{detailsTable.Columns[4].Header}'");
+            }
+            finally
+            {
+                AppLocalization.Current.Apply(previousLang);
+                Drain();
+                vm.ResetFiltersCommand.Execute(null);
+                WaitFor(() => !vm.IsLoading && vm.IsLast30Days, "restore zh-CN preset after en-US check");
+            }
 
             // 8. Missing exchange rate (offline with no cache) vs explicit zero honesty.
             var noRatesVm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, new FixedExchangeRateProvider(null));
@@ -1415,14 +1677,14 @@ internal static class UsageDashboardChecks
             };
         }
 
-        private static UsageMetricSummary Metric(long? val, string quality, string completeness) => new()
+        public static UsageMetricSummary Metric(long? val, string quality, string completeness) => new()
         {
             Value = val,
             Quality = quality,
             Completeness = completeness
         };
 
-        private static UsageDashboardCostSummary Cost(string currency, string amount, string completeness) => new()
+        public static UsageDashboardCostSummary Cost(string currency, string amount, string completeness) => new()
         {
             Currency = currency,
             Amount = amount,
@@ -1431,6 +1693,16 @@ internal static class UsageDashboardChecks
             Source = "receiver.configured_prices",
             UpdatedAt = DateTimeOffset.UtcNow
         };
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var d in Descendants<T>(child)) yield return d;
+        }
     }
 
     private static void SetPalette(string palette)
