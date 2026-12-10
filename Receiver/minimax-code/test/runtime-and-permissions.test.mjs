@@ -350,7 +350,8 @@ test('prompt normalizes disjoint usage for RouteInsights, projects todowrite + t
   const insights = new RouteInsights({ source: 'minimax-code', freshSession: true });
   const workEvents = [];
   const rerouted = [];
-  runtime.on('usage', evt => insights.setUsage(evt));
+  const usageEvents = [];
+  runtime.on('usage', evt => { usageEvents.push(evt); insights.setUsage(evt); });
   runtime.on('native-turn-started', evt => insights.beginNativeTurn(evt));
   runtime.on('native-turn-completed', evt => insights.finishNativeTurn(evt));
   runtime.on('model-rerouted', evt => { rerouted.push(evt); insights.setRoutedModel(evt); });
@@ -385,6 +386,13 @@ test('prompt normalizes disjoint usage for RouteInsights, projects todowrite + t
   const later = insights.block({ sessionUsage: true, costEstimates: true });
   assert.equal(later.context.used_tokens.value, 2600);
   assert.equal(later.session_usage.input_tokens.value, 1000);
+
+  // mcode emits usage_update from session.finish, after the prompt response.
+  // Outside a turn it must still reach the connector as a report refresh.
+  peer.sendUpdate(s1, { sessionUpdate: 'usage_update', used: 2800, size: 200000 });
+  assert.equal(usageEvents.at(-1).runtimeRefresh, true);
+  assert.equal(usageEvents.at(-1).tokenUsage.last.totalTokens, 2800);
+  assert.equal(insights.block({ sessionUsage: true }).context.used_tokens.value, 2800);
 
   // Cancel test.
   peer.nextMode = 'hang';
