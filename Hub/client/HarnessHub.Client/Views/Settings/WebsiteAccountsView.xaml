@@ -51,7 +51,13 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
-                                <TextBlock Text="{Binding DisplayOrigin}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding DisplayOrigin}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <Border Style="{StaticResource Secondary.Badge}" Margin="8,0,0,0" Padding="6,1"
+                                            Visibility="{Binding IsHttpOnly, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="{loc:T KeyVault.Website.HttpBadge}" Style="{StaticResource Text.Caption}" />
+                                    </Border>
+                                </StackPanel>
                                 <TextBlock Text="{Binding SiteDomain}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <TextBlock Grid.Column="1" Text="{Binding CountLabel}" Style="{StaticResource Text.Caption}"
@@ -66,8 +72,16 @@
                 Visibility="{Binding HasAccounts, Converter={StaticResource VisibleWhen}}">
             <StackPanel Margin="16,12,16,14">
                 <DockPanel>
-                    <TextBlock Text="{Binding SelectedGroup.SiteDomain}" FontSize="14" FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding SelectedGroup.CountLabel}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding SelectedGroup.CountLabel}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                    <Border DockPanel.Dock="Right" Style="{StaticResource Secondary.Badge}" Margin="8,0,0,0" Padding="7,2"
+                            VerticalAlignment="Center"
+                            Visibility="{Binding SelectedGroup.IsHttpOnly, Converter={StaticResource VisibleWhen}}">
+                        <TextBlock Text="{loc:T KeyVault.Website.HttpBadge}" Style="{StaticResource Text.Caption}" />
+                    </Border>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding SelectedGroup.DisplayOrigin}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding SelectedGroup.SiteDomain}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
                 </DockPanel>
                 <ListBox ItemsSource="{Binding SelectedGroup.Accounts}" SelectedItem="{Binding SelectedAccount}"
                          Margin="0,8,0,0" MaxHeight="160" Style="{StaticResource SettingsCardList}">
@@ -135,10 +149,11 @@
                     <TextBlock Grid.Row="3" Text="{loc:T KeyVault.Website.LastUsed}" Style="{StaticResource Text.Caption}" Margin="0,0,16,4" />
                     <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SelectedAccount.LastUsedLabel}" Margin="0,0,0,4" />
                     <TextBlock Grid.Row="4" Text="{loc:T KeyVault.Website.Scope}" Style="{StaticResource Text.Caption}" Margin="0,0,16,0" />
-                    <TextBlock Grid.Row="4" Grid.Column="1" Text="{loc:T KeyVault.Website.ScopeValue}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding SelectedScopeText}" TextWrapping="Wrap" />
                 </Grid>
 
-                <Expander Header="{loc:T KeyVault.GrantsAdvanced}" IsExpanded="False" Margin="0,12,0,0">
+                <Expander Header="{loc:T KeyVault.GrantsAdvanced}" IsExpanded="False" Margin="0,12,0,0"
+                          Visibility="{Binding ShowsGrantsSection, Converter={StaticResource VisibleWhen}}">
                     <StackPanel>
                         <DockPanel Margin="0,8,0,6">
                             <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Grant.Add}"
@@ -248,7 +263,10 @@
                         </Button.Style>
                     </Button>
                     <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T KeyVault.Revoke}"
-                            Command="{Binding RevokeAccountCommand}" Padding="8,4" MinHeight="28" FontSize="11.5" />
+                            Command="{Binding RevokeAccountCommand}" Margin="0,0,6,0" Padding="8,4" MinHeight="28" FontSize="11.5" />
+                    <Button x:Name="DeleteWebsiteAccountButton" Style="{StaticResource DangerGhostButton}"
+                            Content="{loc:T KeyVault.Website.Delete}"
+                            Command="{Binding DeleteAccountCommand}" Padding="8,4" MinHeight="28" FontSize="11.5" />
                 </StackPanel>
             </StackPanel>
         </Border>

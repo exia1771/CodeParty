@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using HarnessHub.Client.ViewModels.KeyVault;
 
 namespace HarnessHub.Client.Views.Settings;
@@ -14,9 +16,20 @@ public partial class KeyVaultEntryEditorWindow : Window
     {
         this.model = model;
         InitializeComponent();
+        ShowActivated = true;
         DataContext = model;
         model.PropertyChanged += OnModelChanged;
+        PreviewKeyDown += OnWindowPreviewKeyDown;
         Closed += OnClosed;
+    }
+
+    internal void FocusDefaultField()
+    {
+        if (DisplayNameBox.IsVisible && DisplayNameBox.IsEnabled)
+        {
+            DisplayNameBox.Focus();
+            DisplayNameBox.CaretIndex = DisplayNameBox.Text?.Length ?? 0;
+        }
     }
 
     private void OnModelChanged(object? sender, PropertyChangedEventArgs args)
@@ -28,9 +41,50 @@ public partial class KeyVaultEntryEditorWindow : Window
         }
     }
 
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        for (var current = e.OriginalSource as DependencyObject; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is ComboBox { IsDropDownOpen: true } comboBox)
+            {
+                comboBox.IsDropDownOpen = false;
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (model.Editor is { IsSaving: true })
+        {
+            e.Handled = true;
+            return;
+        }
+
+        e.Handled = true;
+        if (model.CancelEditorCommand.CanExecute(null))
+            model.CancelEditorCommand.Execute(null);
+        else
+            Close();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (model.Editor is { IsSaving: true })
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        ClearPasswordBoxes();
+        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
+    }
+
     private void OnClosed(object? sender, EventArgs args)
     {
+        PreviewKeyDown -= OnWindowPreviewKeyDown;
         model.PropertyChanged -= OnModelChanged;
+        ClearPasswordBoxes();
         model.ClearSensitiveDraft();
     }
 
@@ -44,5 +98,13 @@ public partial class KeyVaultEntryEditorWindow : Window
             case "username": editor.Username = box.Password; break;
             case "password": editor.Password = box.Password; break;
         }
+    }
+
+    private void ClearPasswordBoxes()
+    {
+        if (TokenBox.Password.Length > 0) TokenBox.Clear();
+        if (ApiKeyBox.Password.Length > 0) ApiKeyBox.Clear();
+        if (UsernameBox.Password.Length > 0) UsernameBox.Clear();
+        if (PasswordBox.Password.Length > 0) PasswordBox.Clear();
     }
 }

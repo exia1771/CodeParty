@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using System.Windows.Input;
+using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Contracts.KeyVault;
 
 namespace HarnessHub.Client.ViewModels.KeyVault;
 
@@ -19,8 +21,13 @@ public sealed record KeyVaultWebsiteAccount(
     int SecretVersion = 0,
     string? Description = null,
     IReadOnlyList<string>? Purposes = null,
-    IReadOnlyList<KeyVaultGrantItem>? Grants = null)
+    IReadOnlyList<KeyVaultGrantItem>? Grants = null,
+    string? InternalAccountLabel = null)
 {
+    public bool IsHttpOnly => WebsiteOriginPolicy.IsHttpOrigin(SiteOrigin);
+    public string DisplayNameWithHint => string.IsNullOrWhiteSpace(UsernameHint)
+        ? Label
+        : $"{Label} · {UsernameHint}";
     public string StatusLabel => Loc.T("KeyVault.Status." + Status);
     public string SecretLabel => HasPassword
         ? Loc.T("KeyVault.Website.PasswordStored")
@@ -35,14 +42,17 @@ public sealed record KeyVaultWebsiteGroup(
     IReadOnlyList<string> Origins,
     IReadOnlyList<KeyVaultWebsiteAccount> Accounts)
 {
-    /// <summary>All normalized HTTPS origins in this domain group; non-default ports stay visible.</summary>
+    public string PrimaryOrigin => Origins.FirstOrDefault() ?? SiteDomain;
+    public bool IsHttpOnly => WebsiteOriginPolicy.IsHttpOrigin(PrimaryOrigin);
+
+    /// <summary>Normalized origin(s) in this site group; non-default ports stay visible.</summary>
     public string DisplayOrigin => string.Join(" · ", Origins.Select(NormalizeOrigin).Distinct(StringComparer.Ordinal));
 
     public string CountLabel => Loc.F("KeyVault.Website.AccountCount", Accounts.Count);
 
     private static string NormalizeOrigin(string origin) =>
-        Uri.TryCreate(origin, UriKind.Absolute, out var uri)
-            ? uri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped)
+        WebsiteOriginPolicy.TryNormalizeWebsiteStorageOrigin(origin, out var normalized, out _)
+            ? normalized
             : origin;
 }
 
@@ -51,7 +61,7 @@ public sealed record KeyVaultWebsiteAccountDraft(
     Guid? EntryId,
     int ExpectedVersion,
     string SiteOrigin,
-    string AccountLabel,
+    string? AccountLabel,
     string DisplayName,
     string? Description,
     IReadOnlyList<string> Purposes,
@@ -70,6 +80,8 @@ public interface IKeyVaultWebsiteSource
     object ScopeIdentity { get; }
     Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken);
     Task SaveAccountAsync(KeyVaultWebsiteAccountDraft draft, CancellationToken cancellationToken);
+    Task DeleteAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("Deleting website accounts is unavailable.");
     Task RevokeAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken);
     Task ApproveAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken);
     Task<IReadOnlyList<KeyVaultFriendItem>> GetFriendsAsync(CancellationToken cancellationToken);
@@ -81,130 +93,354 @@ public interface IKeyVaultWebsiteSource
 
 public static class KeyVaultWebsiteOrigin
 {
-    public static bool TryNormalize(string input, out string origin, out string domain)
-    {
-        origin = string.Empty;
-        domain = string.Empty;
-        if (!Uri.TryCreate(input.Trim(), UriKind.Absolute, out var uri)
-            || uri.Scheme != Uri.UriSchemeHttps
-            || uri.HostNameType is not UriHostNameType.Dns
-            || uri.UserInfo.Length > 0
-            || uri.Query.Length > 0
-            || uri.Fragment.Length > 0
-            || uri.AbsolutePath != "/"
-            || uri.Host.Contains('*')
-            || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || uri.Host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)
-            || uri.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
-            || uri.Host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase)
-            || uri.Host.EndsWith(".home.arpa", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
+    public static bool TryNormalize(string input, out string origin, out string domain) =>
+        WebsiteOriginPolicy.TryNormalizeWebsiteStorageOrigin(input, out origin, out domain);
 
-        domain = uri.Host.ToLowerInvariant();
-        origin = uri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
-        return origin.Length <= 270 && domain.Length <= 253;
+    public static bool TryNormalizeHttps(string input, out string origin, out string domain) =>
+        WebsiteOriginPolicy.TryNormalizeHttpsOrigin(input, out origin, out domain);
+}
+
+public sealed class KeyVaultWebsiteCredentialRow : ObservableObject
+{
+    private readonly Action<KeyVaultWebsiteCredentialRow> toggleRemove;
+    private readonly Func<bool> canEdit;
+    private string username = string.Empty;
+    private string password = string.Empty;
+    private bool markedForDelete;
+    private int displayIndex;
+    private bool canRemove;
+
+    internal KeyVaultWebsiteCredentialRow(
+        KeyVaultWebsiteAccount? existing,
+        int displayIndex,
+        Action<KeyVaultWebsiteCredentialRow> toggleRemove,
+        Func<bool> canEdit)
+    {
+        EntryId = existing?.AccountId;
+        ExpectedVersion = existing?.Version ?? 0;
+        InternalAccountLabel = existing?.InternalAccountLabel;
+        ExistingDescription = existing?.Description;
+        ExistingPurposes = existing?.Purposes ?? [KeyVaultWebsitePurposes.BrowserLogin];
+        UsernameHint = existing?.UsernameHint;
+        HasStoredPassword = existing?.HasPassword ?? false;
+        Status = existing?.Status ?? KeyVaultStatuses.Active;
+        this.displayIndex = displayIndex;
+        this.toggleRemove = toggleRemove;
+        this.canEdit = canEdit;
+        ToggleRemoveCommand = new RelayCommand(() => this.toggleRemove(this), () => CanRemove && this.canEdit());
+        ObserveLanguage(nameof(RowHeader), nameof(ToggleRemoveLabel), nameof(ExistingCredentialSummary));
     }
+
+    public Guid? EntryId { get; }
+    public int ExpectedVersion { get; }
+    internal string? InternalAccountLabel { get; }
+    internal string? ExistingDescription { get; }
+    internal IReadOnlyList<string> ExistingPurposes { get; }
+    public string? UsernameHint { get; }
+    public bool HasStoredPassword { get; }
+    public string Status { get; }
+
+    public bool IsExisting => EntryId is not null;
+    public bool IsNew => EntryId is null;
+    public bool IsEnabledForEditing => !MarkedForDelete;
+    public bool ShowPendingDeleteBadge => IsExisting && MarkedForDelete;
+
+    public int DisplayIndex
+    {
+        get => displayIndex;
+        internal set
+        {
+            if (SetProperty(ref displayIndex, value)) OnPropertyChanged(nameof(RowHeader));
+        }
+    }
+
+    public string RowHeader => Loc.F("KeyVault.Website.Editor.RowLabel", DisplayIndex);
+
+    public string Username
+    {
+        get => username;
+        set => SetProperty(ref username, value);
+    }
+
+    public string Password
+    {
+        get => password;
+        internal set => SetProperty(ref password, value);
+    }
+
+    public bool MarkedForDelete
+    {
+        get => markedForDelete;
+        internal set
+        {
+            if (!SetProperty(ref markedForDelete, value)) return;
+            OnPropertyChanged(nameof(IsEnabledForEditing));
+            OnPropertyChanged(nameof(ShowPendingDeleteBadge));
+            OnPropertyChanged(nameof(ToggleRemoveLabel));
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public bool CanRemove
+    {
+        get => canRemove;
+        internal set
+        {
+            if (SetProperty(ref canRemove, value)) CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public string ToggleRemoveLabel => MarkedForDelete
+        ? Loc.T("KeyVault.Website.Editor.UndoRemoveCredential")
+        : Loc.T("KeyVault.Website.Editor.RemoveCredential");
+
+    public string ExistingCredentialSummary
+    {
+        get
+        {
+            if (!IsExisting) return string.Empty;
+            var hint = string.IsNullOrWhiteSpace(UsernameHint) ? "—" : UsernameHint;
+            var pwd = HasStoredPassword ? Loc.T("KeyVault.Website.Editor.PasswordKeepHint") : Loc.T("KeyVault.Website.PasswordMissing");
+            return $"{hint} · {pwd}";
+        }
+    }
+
+    public ICommand ToggleRemoveCommand { get; }
+
+    public void ClearSensitive()
+    {
+        Username = string.Empty;
+        Password = string.Empty;
+    }
+
+    public override string ToString() => "KeyVaultWebsiteCredentialRow (credentials redacted)";
 }
 
 public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
 {
     private string siteOrigin = string.Empty;
-    private string accountLabel = string.Empty;
     private string displayName = string.Empty;
-    private string? description;
-    private string purposesText = "browser_login";
-    private string? username;
-    private string? password;
     private string? error;
     private bool isSaving;
-    private IReadOnlyList<string> allowedPurposes = ["browser_login"];
 
-    public Guid? EntryId { get; private set; }
-    public int ExpectedVersion { get; private set; }
+    public KeyVaultWebsiteAccountEditor()
+    {
+        AddCredentialRowCommand = new RelayCommand(AddRow, () => !IsSaving);
+        ObserveLanguage(nameof(Title));
+    }
 
-    public string SiteOrigin { get => siteOrigin; set => SetProperty(ref siteOrigin, value); }
-    public string AccountLabel { get => accountLabel; set => SetProperty(ref accountLabel, value); }
+    public Guid? EntryId => CredentialRows.FirstOrDefault(row => row.IsExisting)?.EntryId;
+    public int ExpectedVersion => CredentialRows.FirstOrDefault(row => row.IsExisting)?.ExpectedVersion ?? 0;
+
+    public string SiteOrigin
+    {
+        get => siteOrigin;
+        set
+        {
+            if (!SetProperty(ref siteOrigin, value)) return;
+            OnPropertyChanged(nameof(IsHttpOrigin));
+        }
+    }
+
     public string DisplayName { get => displayName; set => SetProperty(ref displayName, value); }
-    public string? Description { get => description; set => SetProperty(ref description, value); }
-    public string PurposesText { get => purposesText; set => SetProperty(ref purposesText, value); }
-    public string? Username { get => username; set => SetProperty(ref username, value); }
-    public string? Password { get => password; set => SetProperty(ref password, value); }
+
+    /// <summary>Compatibility shim over the first active row; UI binds directly to <see cref="CredentialRows"/>.</summary>
+    public string? Username
+    {
+        get => CredentialRows.FirstOrDefault()?.Username;
+        set
+        {
+            if (CredentialRows.FirstOrDefault() is { } first)
+                first.Username = value ?? string.Empty;
+        }
+    }
+
+    /// <summary>Compatibility shim over the first active row; UI binds directly to <see cref="CredentialRows"/>.</summary>
+    public string? Password
+    {
+        get => CredentialRows.FirstOrDefault()?.Password;
+        set
+        {
+            if (CredentialRows.FirstOrDefault() is { } first)
+                first.Password = value ?? string.Empty;
+        }
+    }
+
+    public ObservableCollection<KeyVaultWebsiteCredentialRow> CredentialRows { get; } = [];
+    public ICommand AddCredentialRowCommand { get; }
+
+    public bool IsHttpOrigin => WebsiteOriginPolicy.IsHttpOrigin(SiteOrigin);
     public string? Error { get => error; set => SetProperty(ref error, value); }
     public bool IsSaving { get => isSaving; set { if (SetProperty(ref isSaving, value)) CommandManager.InvalidateRequerySuggested(); } }
     public string Title => EntryId is null ? Loc.T("KeyVault.Website.Editor.CreateTitle") : Loc.T("KeyVault.Website.Editor.EditTitle");
 
     public void ClearSensitive()
     {
-        Username = null;
-        Password = null;
+        foreach (var row in CredentialRows) row.ClearSensitive();
     }
 
-    public void Reset(KeyVaultWebsiteAccount? account)
+    public void Reset(KeyVaultWebsiteAccount? account) =>
+        Reset(account is null ? [] : [account]);
+
+    public void Reset(IReadOnlyList<KeyVaultWebsiteAccount> accounts)
     {
-        EntryId = account?.AccountId;
-        ExpectedVersion = account?.Version ?? 0;
-        SiteOrigin = account?.SiteOrigin ?? string.Empty;
-        AccountLabel = account?.Label ?? string.Empty;
-        DisplayName = account?.Label ?? string.Empty;
-        Description = account?.Description;
-        PurposesText = account is { Purposes.Count: > 0 } ? string.Join(", ", account.Purposes) : "browser_login";
-        allowedPurposes = account?.Purposes ?? ["browser_login"];
-        Username = null;
-        Password = null;
+        ClearSensitive();
+        CredentialRows.Clear();
+
+        var first = accounts.FirstOrDefault();
+        SiteOrigin = first?.SiteOrigin ?? string.Empty;
+        DisplayName = first?.Label ?? string.Empty;
         Error = null;
+
+        if (accounts.Count == 0)
+        {
+            CredentialRows.Add(new KeyVaultWebsiteCredentialRow(null, 1, ToggleRemoveRow, () => !IsSaving));
+        }
+        else
+        {
+            var idx = 1;
+            foreach (var account in accounts)
+                CredentialRows.Add(new KeyVaultWebsiteCredentialRow(account, idx++, ToggleRemoveRow, () => !IsSaving));
+        }
+
+        RefreshRowStates();
+        OnPropertyChanged(nameof(EntryId));
+        OnPropertyChanged(nameof(ExpectedVersion));
         OnPropertyChanged(nameof(Title));
+    }
+
+    public void AddRow()
+    {
+        if (IsSaving) return;
+        Error = null;
+        CredentialRows.Add(new KeyVaultWebsiteCredentialRow(null, CredentialRows.Count + 1, ToggleRemoveRow, () => !IsSaving));
+        RefreshRowStates();
+    }
+
+    private void ToggleRemoveRow(KeyVaultWebsiteCredentialRow row)
+    {
+        if (IsSaving) return;
+        Error = null;
+        var activeCount = CredentialRows.Count(item => !item.MarkedForDelete);
+        if (row.IsNew)
+        {
+            if (activeCount <= 1)
+            {
+                Error = Loc.T("KeyVault.Website.Editor.CredentialsAtLeastOne");
+                return;
+            }
+
+            row.ClearSensitive();
+            CredentialRows.Remove(row);
+            RefreshRowStates();
+            return;
+        }
+
+        if (!row.MarkedForDelete && activeCount <= 1)
+        {
+            Error = Loc.T("KeyVault.Website.Editor.CredentialsAtLeastOne");
+            return;
+        }
+
+        row.MarkedForDelete = !row.MarkedForDelete;
+        if (row.MarkedForDelete) row.ClearSensitive();
+        RefreshRowStates();
+    }
+
+    private void RefreshRowStates()
+    {
+        var activeCount = CredentialRows.Count(row => !row.MarkedForDelete);
+        for (var i = 0; i < CredentialRows.Count; i++)
+        {
+            var row = CredentialRows[i];
+            row.DisplayIndex = i + 1;
+            row.CanRemove = row.MarkedForDelete || activeCount > 1;
+        }
     }
 
     public bool TryBuildDraft(out KeyVaultWebsiteAccountDraft draft)
     {
+        if (!TryBuildOperations(out var upserts, out _) || upserts.Count == 0)
+        {
+            draft = null!;
+            return false;
+        }
+
+        draft = upserts[0];
+        return true;
+    }
+
+    public bool TryBuildOperations(
+        out IReadOnlyList<KeyVaultWebsiteAccountDraft> upserts,
+        out IReadOnlyList<(Guid EntryId, int ExpectedVersion, string Display)> deletes)
+    {
+        upserts = [];
+        deletes = [];
+
         if (!KeyVaultWebsiteOrigin.TryNormalize(SiteOrigin, out var origin, out _))
         {
             Error = Loc.T("KeyVault.Website.Editor.OriginInvalid");
-            draft = null!;
             return false;
         }
 
-        var label = AccountLabel.Trim();
         var name = DisplayName.Trim();
-        if (label.Length is < 1 or > 120 || name.Length is < 1 or > 100)
+        if (name.Length is < 1 or > 100)
         {
             Error = Loc.T("KeyVault.Website.Editor.LabelRequired");
-            draft = null!;
             return false;
         }
 
-        // 新建使用固定默认用途；编辑保留原有用途，避免元数据修改意外改变授权范围。
-        var purposes = EntryId is null ? new[] { "browser_login" } : allowedPurposes.ToArray();
-
-        var replace = !string.IsNullOrEmpty(Username) || !string.IsNullOrEmpty(Password);
-        if (EntryId is null && (!replace || string.IsNullOrEmpty(Username) || string.IsNullOrEmpty(Password)))
+        var activeRows = CredentialRows.Where(row => !row.MarkedForDelete).ToArray();
+        if (activeRows.Length == 0)
         {
-            Error = Loc.T("KeyVault.Website.Editor.CredentialsRequired");
-            draft = null!;
+            Error = Loc.T("KeyVault.Website.Editor.CredentialsAtLeastOne");
             return false;
         }
 
-        if (replace && (string.IsNullOrEmpty(Username) || string.IsNullOrEmpty(Password)))
+        var builtUpserts = new List<KeyVaultWebsiteAccountDraft>(activeRows.Length);
+        foreach (var row in activeRows)
         {
-            Error = Loc.T("KeyVault.Website.Editor.CredentialsRequired");
-            draft = null!;
-            return false;
+            var user = row.Username?.Trim() ?? string.Empty;
+            var pass = row.Password ?? string.Empty;
+            var replace = !string.IsNullOrEmpty(user) || !string.IsNullOrEmpty(pass);
+
+            if (row.IsNew && (!replace || string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass)))
+            {
+                Error = Loc.T("KeyVault.Website.Editor.CredentialsRequired");
+                return false;
+            }
+
+            if (replace && (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass)))
+            {
+                Error = Loc.T("KeyVault.Website.Editor.CredentialsRequired");
+                return false;
+            }
+
+            var purposes = row.IsExisting && row.ExistingPurposes.Count > 0
+                ? row.ExistingPurposes.ToArray()
+                : [KeyVaultWebsitePurposes.BrowserLogin];
+
+            builtUpserts.Add(new KeyVaultWebsiteAccountDraft(
+                row.EntryId,
+                row.ExpectedVersion,
+                origin,
+                row.IsExisting ? row.InternalAccountLabel : null,
+                name,
+                row.IsExisting ? row.ExistingDescription : null,
+                purposes,
+                replace ? user : null,
+                replace ? pass : null,
+                replace));
         }
+
+        var builtDeletes = CredentialRows
+            .Where(row => row.MarkedForDelete && row.EntryId is not null)
+            .Select(row => (row.EntryId!.Value, row.ExpectedVersion, row.UsernameHint ?? name))
+            .ToArray();
 
         Error = null;
-        draft = new KeyVaultWebsiteAccountDraft(
-            EntryId,
-            ExpectedVersion,
-            origin,
-            label,
-            name,
-            string.IsNullOrWhiteSpace(Description) ? null : Description.Trim(),
-            purposes,
-            Username,
-            Password,
-            replace);
+        upserts = builtUpserts;
+        deletes = builtDeletes;
         return true;
     }
 }
@@ -249,9 +485,10 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }, () => SelectedAccount is not null && !busy && AccountEditor is null);
         SaveAccountCommand = new RelayCommand(() => _ = SaveAccountAsync(), () => AccountEditor is { IsSaving: false });
         CancelAccountCommand = new RelayCommand(CloseAccountEditor, () => AccountEditor is { IsSaving: false });
+        DeleteAccountCommand = new RelayCommand(() => _ = DeleteAccountAsync(), () => SelectedAccount is not null && !busy);
         RevokeAccountCommand = new RelayCommand(() => _ = RevokeAccountAsync(), () => SelectedAccount is { Status: not KeyVaultStatuses.Revoked } && !busy);
         ApproveAccountCommand = new RelayCommand(() => _ = ApproveAccountAsync(), () => SelectedAccount is { Status: KeyVaultStatuses.PendingApproval } && !busy);
-        NewGrantCommand = new RelayCommand(StartNewGrant, () => SelectedAccount is { Status: not KeyVaultStatuses.Revoked } && friends.Count > 0 && !busy);
+        NewGrantCommand = new RelayCommand(StartNewGrant, () => SelectedAccount is { Status: not KeyVaultStatuses.Revoked, IsHttpOnly: false } && friends.Count > 0 && !busy);
         EditGrantCommand = new RelayCommand(parameter =>
         {
             if (parameter is KeyVaultGrantItem grant) StartEditGrant(grant);
@@ -275,12 +512,18 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         ObserveLanguage();
     }
 
+    public Func<ConfirmRequest, Task<bool>>? ConfirmDelete { get; set; }
+
     public bool IsSupported => source?.IsSupported == true;
     public bool IsUnavailable => !IsSupported;
     public bool SupportsDeviceBindings => source?.SupportsDeviceBindings == true;
     public bool ShowsLoginNotConnected => IsSupported && !SupportsDeviceBindings;
-    public bool ShowsDeviceBindingSummary => IsSupported && SupportsDeviceBindings && HasSelection;
+    public bool ShowsDeviceBindingSummary => IsSupported && SupportsDeviceBindings && HasSelection && SelectedAccount is { IsHttpOnly: false };
     public string SelectedDeviceBindingsSummary => BuildDeviceBindingsSummary(SelectedAccount);
+    public string SelectedScopeText => SelectedAccount is { IsHttpOnly: true }
+        ? Loc.T("KeyVault.Website.HttpScopeValue")
+        : Loc.T("KeyVault.Website.ScopeValue");
+    public bool ShowsGrantsSection => SelectedAccount is not { IsHttpOnly: true } || HasGrants;
     public string UnavailableText => Loc.T("KeyVault.Website.Unavailable");
     public ObservableCollection<KeyVaultWebsiteGroup> Groups { get; } = [];
 
@@ -303,8 +546,10 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             if (!SetProperty(ref selectedAccount, value)) return;
             OnPropertyChanged(nameof(HasSelection));
             OnPropertyChanged(nameof(HasGrants));
+            OnPropertyChanged(nameof(ShowsGrantsSection));
             OnPropertyChanged(nameof(ShowsDeviceBindingSummary));
             OnPropertyChanged(nameof(SelectedDeviceBindingsSummary));
+            OnPropertyChanged(nameof(SelectedScopeText));
             CommandManager.InvalidateRequerySuggested();
             ResetUsage();
             if (value is not null) _ = LoadUsageAsync();
@@ -354,6 +599,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
     public ICommand EditAccountCommand { get; }
     public ICommand SaveAccountCommand { get; }
     public ICommand CancelAccountCommand { get; }
+    public ICommand DeleteAccountCommand { get; }
     public ICommand RevokeAccountCommand { get; }
     public ICommand ApproveAccountCommand { get; }
     public ICommand NewGrantCommand { get; }
@@ -405,6 +651,8 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         : Loc.T("KeyVault.Website.UsageAccount");
     public bool HasGrants => SelectedAccount?.Grants is { Count: > 0 };
 
+    internal void MarkClosed() => opened = false;
+
     public async Task OpenAsync()
     {
         if (opened) return;
@@ -432,6 +680,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             pendingFocusSiteOrigin = null;
             pendingFocusAccountLabel = null;
             string? focusNotice = null;
+            var previousOrigin = SelectedGroup?.PrimaryOrigin;
             var previousDomain = SelectedGroup?.SiteDomain;
             var previousAccountId = SelectedAccount?.AccountId;
             Groups.Clear();
@@ -439,9 +688,13 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             if (!ApplyFocusSiteOrigin(focusOrigin)
                 && !TryFocusAccountLabel(focusLabel, out focusNotice))
             {
-                var nextGroup = previousDomain is not null
-                    ? Groups.FirstOrDefault(group => string.Equals(group.SiteDomain, previousDomain, StringComparison.Ordinal)) ?? Groups.FirstOrDefault()
-                    : Groups.FirstOrDefault();
+                var nextGroup = previousOrigin is not null
+                    ? Groups.FirstOrDefault(group => string.Equals(group.PrimaryOrigin, previousOrigin, StringComparison.OrdinalIgnoreCase))
+                    : null;
+                nextGroup ??= previousDomain is not null
+                    ? Groups.FirstOrDefault(group => string.Equals(group.SiteDomain, previousDomain, StringComparison.OrdinalIgnoreCase))
+                    : null;
+                nextGroup ??= Groups.FirstOrDefault();
                 SelectedGroup = nextGroup;
                 if (previousAccountId is { } accountId && nextGroup is not null
                     && nextGroup.Accounts.FirstOrDefault(account => account.AccountId == accountId) is { } matchedAccount)
@@ -573,8 +826,13 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
             return;
         }
         GrantEditor = null;
+        var siblings = SelectedGroup?.Accounts
+            .Where(item => string.Equals(item.Label, account.Label, StringComparison.Ordinal))
+            .ToList() ?? [];
+        if (siblings.All(item => item.AccountId != account.AccountId))
+            siblings.Insert(0, account);
         AccountEditor = new KeyVaultWebsiteAccountEditor();
-        AccountEditor.Reset(account);
+        AccountEditor.Reset(siblings);
         EditorRequested?.Invoke();
     }
 
@@ -587,26 +845,106 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
 
     internal async Task SaveAccountAsync()
     {
-        if (source is null || AccountEditor is not { } editor || !editor.TryBuildDraft(out var draft)) return;
+        if (source is null || AccountEditor is not { } editor || !editor.TryBuildOperations(out var upserts, out var deletes))
+            return;
+
         var generation = CurrentStamp();
         var scope = source.ScopeIdentity;
         editor.IsSaving = true;
+        var anyCommitted = false;
         try
         {
-            await source.SaveAccountAsync(draft, CancellationToken.None);
-            if (!IsCurrent(generation, scope) || !ReferenceEquals(AccountEditor, editor)) return;
+            foreach (var draft in upserts.Where(item => item.EntryId is not null))
+            {
+                await source.SaveAccountAsync(draft, CancellationToken.None);
+                anyCommitted = true;
+                if (!IsCurrent(generation, scope) || !ReferenceEquals(AccountEditor, editor)) return;
+            }
+
+            foreach (var draft in upserts.Where(item => item.EntryId is null))
+            {
+                await source.SaveAccountAsync(draft, CancellationToken.None);
+                anyCommitted = true;
+                if (!IsCurrent(generation, scope) || !ReferenceEquals(AccountEditor, editor)) return;
+            }
+
+            foreach (var deleteTarget in deletes)
+            {
+                await source.DeleteAccountAsync(deleteTarget.EntryId, deleteTarget.ExpectedVersion, CancellationToken.None);
+                anyCommitted = true;
+                if (!IsCurrent(generation, scope) || !ReferenceEquals(AccountEditor, editor)) return;
+            }
+
+            pendingFocusSiteOrigin = upserts[0].SiteOrigin;
+            pendingFocusAccountLabel = null;
             editor.ClearSensitive();
+            editor.IsSaving = false;
             AccountEditor = null;
             await RefreshAsync();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             if (IsCurrent(generation, scope) && ReferenceEquals(AccountEditor, editor))
-                editor.Error = Loc.T("KeyVault.Website.Editor.SaveFailed");
+            {
+                editor.IsSaving = false;
+                var detail = UiError.From(exception).Message;
+                editor.Error = anyCommitted
+                    ? Loc.F("KeyVault.Website.Editor.PartialSaveFailed", editor.DisplayName, detail)
+                    : (string.IsNullOrWhiteSpace(detail) ? Loc.T("KeyVault.Website.Editor.SaveFailed") : detail);
+            }
+
+            if (anyCommitted && IsCurrent(generation, scope))
+                await RefreshAsync();
         }
         finally
         {
             editor.IsSaving = false;
+        }
+    }
+
+    internal async Task DeleteAccountAsync()
+    {
+        if (source is null || SelectedAccount is not { } account || IsBusy) return;
+        var generation = CurrentStamp();
+        var scope = source.ScopeIdentity;
+
+        if (ConfirmDelete is { } confirm)
+        {
+            var confirmed = await confirm(new ConfirmRequest(
+                Loc.T("KeyVault.Website.DeleteConfirmTitle"),
+                Loc.F("KeyVault.Website.DeleteConfirmBody", account.Label, account.SiteOrigin),
+                Loc.T("KeyVault.Website.Delete"),
+                async () =>
+                {
+                    try
+                    {
+                        await source.DeleteAccountAsync(account.AccountId, account.Version, CancellationToken.None);
+                        return null;
+                    }
+                    catch (Exception exception)
+                    {
+                        return UiError.From(exception).Message;
+                    }
+                }));
+            if (!confirmed || !IsCurrent(generation, scope)) return;
+            await RefreshAsync();
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            await source.DeleteAccountAsync(account.AccountId, account.Version, CancellationToken.None);
+            if (!IsCurrent(generation, scope)) return;
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            if (IsCurrent(generation, scope)) StatusText = Loc.T("KeyVault.Website.DeleteFailed");
+        }
+        finally
+        {
+            if (IsCurrent(generation, scope)) IsBusy = false;
         }
     }
 
@@ -808,6 +1146,13 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }
 
         if (Groups.FirstOrDefault(group =>
+                string.Equals(group.PrimaryOrigin, targetOrigin, StringComparison.OrdinalIgnoreCase)) is { } originGroup)
+        {
+            SelectedGroup = originGroup;
+            return true;
+        }
+
+        if (Groups.FirstOrDefault(group =>
                 string.Equals(group.SiteDomain, targetDomain, StringComparison.OrdinalIgnoreCase)) is { } matchedGroup)
         {
             SelectedGroup = matchedGroup;
@@ -832,11 +1177,10 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         {
             foreach (var account in group.Accounts)
             {
-                var candidateLabel = account.Label?.Trim();
-                if (string.IsNullOrEmpty(candidateLabel)) continue;
-                if (string.Equals(candidateLabel, target, StringComparison.Ordinal))
+                var candidates = new[] { account.Label?.Trim(), account.InternalAccountLabel?.Trim() };
+                if (candidates.Any(c => !string.IsNullOrEmpty(c) && string.Equals(c, target, StringComparison.Ordinal)))
                     exactMatches.Add((group, account));
-                else if (string.Equals(candidateLabel, target, StringComparison.OrdinalIgnoreCase))
+                else if (candidates.Any(c => !string.IsNullOrEmpty(c) && string.Equals(c, target, StringComparison.OrdinalIgnoreCase)))
                     caseInsensitiveMatches.Add((group, account));
             }
         }

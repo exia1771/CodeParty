@@ -16,28 +16,55 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
     public async Task<IReadOnlyList<KeyVaultWebsiteGroup>> GetAsync(CancellationToken cancellationToken)
     {
         var catalog = await gateway.AdminAsync(admin => admin.GetKeyVaultCatalogAsync(cancellationToken));
-        return catalog.WebsiteDomains
-            .Select(group => new KeyVaultWebsiteGroup(
-                group.SiteDomain,
-                group.Origins,
-                group.EntryIds
-                    .Select(id => catalog.Entries.FirstOrDefault(entry => entry.EntryId == id))
-                    .Where(entry => entry is { Category: KeyVaultEntryCategories.WebsiteAccount })
-                    .Select(entry => new KeyVaultWebsiteAccount(
-                        entry!.EntryId,
-                        entry.AccountLabel ?? entry.DisplayName,
-                        entry.UsernameHint,
-                        entry.SiteOrigin ?? string.Empty,
-                        entry.Status,
-                        entry.HasPassword,
-                        entry.Grants.Count(grant => grant.Status == KeyVaultGrantStatuses.Active),
-                        entry.LastUsedAt,
-                        entry.Version,
-                        entry.SecretVersion,
-                        entry.Description,
-                        entry.AllowedPurposes,
-                        entry.Grants.Select(KeyVaultGatewayMapper.MapGrant).ToArray()))
-                    .ToArray()))
+        return catalog.Entries
+            .Where(entry => entry is { Category: KeyVaultEntryCategories.WebsiteAccount })
+            .Select(entry =>
+            {
+                var rawOrigin = !string.IsNullOrWhiteSpace(entry.SiteOrigin)
+                    ? entry.SiteOrigin
+                    : (!string.IsNullOrWhiteSpace(entry.SiteDomain) ? $"https://{entry.SiteDomain}" : string.Empty);
+                var normalized = WebsiteOriginPolicy.TryNormalizeWebsiteStorageOrigin(rawOrigin, out var origin, out var domain);
+                if (!normalized)
+                {
+                    origin = rawOrigin.Trim();
+                    domain = string.IsNullOrWhiteSpace(entry.SiteDomain) ? origin : entry.SiteDomain.Trim();
+                }
+
+                var label = string.IsNullOrWhiteSpace(entry.DisplayName)
+                    ? (!string.IsNullOrWhiteSpace(origin) ? origin : entry.AccountLabel ?? string.Empty)
+                    : entry.DisplayName.Trim();
+
+                var account = new KeyVaultWebsiteAccount(
+                    entry.EntryId,
+                    label,
+                    entry.UsernameHint,
+                    origin,
+                    entry.Status,
+                    entry.HasPassword,
+                    entry.Grants.Count(grant => grant.Status == KeyVaultGrantStatuses.Active),
+                    entry.LastUsedAt,
+                    entry.Version,
+                    entry.SecretVersion,
+                    entry.Description,
+                    entry.AllowedPurposes,
+                    entry.Grants.Select(KeyVaultGatewayMapper.MapGrant).ToArray(),
+                    entry.AccountLabel);
+                return (Origin: origin, Domain: domain, Account: account);
+            })
+            .Where(item => !string.IsNullOrWhiteSpace(item.Origin))
+            .GroupBy(item => item.Origin, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(group =>
+            {
+                var domain = group.Select(item => item.Domain).FirstOrDefault(d => !string.IsNullOrWhiteSpace(d)) ?? group.Key;
+                var accounts = group
+                    .Select(item => item.Account)
+                    .OrderBy(account => account.Label, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(account => account.UsernameHint ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(account => account.AccountId)
+                    .ToArray();
+                return new KeyVaultWebsiteGroup(domain, [group.Key], accounts);
+            })
             .ToArray();
     }
 
@@ -45,13 +72,14 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
     {
         var credentials = BuildCredentials(draft);
         var options = KeyVaultGatewayMapper.Options("website-save");
+        var explicitLabel = string.IsNullOrWhiteSpace(draft.AccountLabel) ? null : draft.AccountLabel.Trim();
         if (draft.EntryId is { } entryId)
         {
             await gateway.AdminAsync(admin => admin.UpdateKeyVaultEntryAsync(entryId, new UpdateKeyVaultEntryCommand
             {
                 ExpectedVersion = draft.ExpectedVersion,
                 DisplayName = draft.DisplayName,
-                AccountLabel = draft.AccountLabel,
+                AccountLabel = explicitLabel,
                 SiteDomain = DomainOf(draft.SiteOrigin),
                 SiteOrigin = draft.SiteOrigin,
                 Description = draft.Description,
@@ -64,7 +92,7 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
         await gateway.AdminAsync(admin => admin.CreateKeyVaultEntryAsync(new CreateKeyVaultEntryCommand
         {
             DisplayName = draft.DisplayName,
-            AccountLabel = draft.AccountLabel,
+            AccountLabel = explicitLabel,
             Kind = KeyVaultCredentialKinds.UsernamePassword,
             Category = KeyVaultEntryCategories.WebsiteAccount,
             SiteDomain = DomainOf(draft.SiteOrigin),
@@ -74,6 +102,12 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
             Credentials = credentials ?? throw new InvalidOperationException("A new website account requires credentials.")
         }, options, cancellationToken));
     }
+
+    public async Task DeleteAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken) =>
+        await gateway.AdminAsync(admin => admin.DeleteKeyVaultEntryAsync(entryId, new DeleteKeyVaultEntryCommand
+        {
+            ExpectedVersion = expectedVersion
+        }, KeyVaultGatewayMapper.Options("website-delete"), cancellationToken));
 
     public async Task ApproveAccountAsync(Guid entryId, int expectedVersion, CancellationToken cancellationToken) =>
         await gateway.AdminAsync(admin => admin.ApproveKeyVaultEntryAsync(entryId, new ApproveKeyVaultEntryCommand
@@ -132,7 +166,7 @@ internal sealed class GatewayKeyVaultWebsiteSource(ServiceGateway gateway, Func<
     private static string DomainOf(string origin) =>
         KeyVaultWebsiteOrigin.TryNormalize(origin, out _, out var domain)
             ? domain
-            : throw new InvalidOperationException("Website origin must be a normalized HTTPS origin.");
+            : throw new InvalidOperationException("Website origin must be a valid http:// or https:// origin.");
 
     private static KeyVaultCredentialsDraft? BuildCredentials(KeyVaultWebsiteAccountDraft draft)
     {

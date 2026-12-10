@@ -867,6 +867,7 @@ public static class MentionPicker
                 InsertSelection(textBox, string.Empty);
                 Close();
                 textBox.Focus();
+                Views.Settings.AllSettingsWindow.SetPendingReturnFocusWindow(Window.GetWindow(textBox));
                 host?.OpenWebsiteSettings(accountLabel: candidate.KeyVaultShortcutLabel);
                 return;
             }

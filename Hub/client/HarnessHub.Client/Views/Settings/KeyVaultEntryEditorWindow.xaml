@@ -35,7 +35,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,0,6,0">
                             <TextBlock Text="{loc:T KeyVault.Editor.Name}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />
-                            <TextBox Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100" />
+                            <TextBox x:Name="DisplayNameBox" Text="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" MaxLength="100" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Margin="6,0,0,0">
                             <TextBlock Text="{loc:T KeyVault.Editor.Kind}" Style="{StaticResource Text.Caption}" Margin="0,0,0,4" />

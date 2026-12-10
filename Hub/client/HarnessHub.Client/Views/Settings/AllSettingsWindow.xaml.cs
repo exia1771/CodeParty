@@ -15,11 +15,37 @@ namespace HarnessHub.Client.Views.Settings;
 /// </summary>
 public partial class AllSettingsWindow : Window
 {
+    private static WeakReference<Window>? pendingReturnFocus;
     private readonly Action<Window> applyTitleBar;
     private readonly MainWindowViewModel viewModel;
+    private WeakReference<Window>? returnFocusTarget;
     private readonly Dictionary<RoleEditorViewModel, RoleEditWindow> roleWindows = [];
     private readonly Dictionary<DecisionProviderEditorViewModel, DecisionProviderEditWindow> decisionProviderWindows = [];
     private readonly Dictionary<DecisionRuleSetEditorViewModel, DecisionRuleSetEditWindow> decisionPresetWindows = [];
+
+    internal static void SetPendingReturnFocusWindow(Window? target)
+    {
+        pendingReturnFocus = target is null ? null : new WeakReference<Window>(target);
+    }
+
+    internal static Window? ConsumePendingReturnFocusWindow()
+    {
+        var reference = pendingReturnFocus;
+        pendingReturnFocus = null;
+        return reference is not null && reference.TryGetTarget(out var target) && target.IsLoaded
+            ? target
+            : null;
+    }
+
+    internal void SetReturnFocusTarget(Window? target)
+    {
+        returnFocusTarget = target is null || ReferenceEquals(target, this)
+            ? null
+            : new WeakReference<Window>(target);
+    }
+
+    private Window? ResolveReturnFocusTarget() =>
+        returnFocusTarget is not null && returnFocusTarget.TryGetTarget(out var target) ? target : Owner;
 
     /// <param name="applyTitleBar">Themes a window's title bar (dark or light) once it has a handle.</param>
     public AllSettingsWindow(MainWindowViewModel viewModel, Action<Window> applyTitleBar)
@@ -99,10 +125,14 @@ public partial class AllSettingsWindow : Window
             else if (viewModel.AllSettings.IsKeyVaultWebsiteCategory)
             {
                 KeyVaultWebsiteCategory.Focus();
+                if (viewModel.AllSettings.KeyVault?.Websites is { IsBusy: false } websites)
+                    _ = websites.OpenAsync();
             }
             else if (viewModel.AllSettings.IsKeyVaultCredentialsCategory)
             {
                 KeyVaultCredentialsCategory.Focus();
+                if (viewModel.AllSettings.KeyVault is { IsBusy: false } kv)
+                    _ = kv.OpenAsync();
             }
             else
             {
@@ -120,7 +150,11 @@ public partial class AllSettingsWindow : Window
                 return;
             }
 
-            if (decisionProviderWindows.Count > 0 || decisionPresetWindows.Count > 0) return;
+            if (decisionProviderWindows.Count > 0
+                || decisionPresetWindows.Count > 0
+                || OwnedWindows.OfType<WebsiteAccountEditorWindow>().Any(w => w.IsVisible)
+                || OwnedWindows.OfType<KeyVaultEntryEditorWindow>().Any(w => w.IsVisible))
+                return;
             if (viewModel.AllSettings.IsDecisionProvidersCategory) _ = viewModel.AllSettings.DecisionProviders?.RefreshAsync();
             else if (viewModel.AllSettings.IsDecisionPresetsCategory) _ = viewModel.AllSettings.DecisionPresets?.RefreshAsync();
             else if (viewModel.AllSettings.IsProxyCategory) _ = viewModel.AllSettings.ServerProxy?.RefreshIfCleanAsync();
@@ -132,7 +166,11 @@ public partial class AllSettingsWindow : Window
             viewModel.AllSettings.DecisionProviders?.Close();
             viewModel.AllSettings.DecisionPresets?.Close();
             viewModel.AllSettings.ServerProxy?.Close();
-            viewModel.AllSettings.KeyVault?.ClearSensitiveDraft();
+            if (viewModel.AllSettings.KeyVault is { } closingKeyVault)
+            {
+                closingKeyVault.ClearSensitiveDraft();
+                closingKeyVault.MarkClosed();
+            }
         };
 
         // The token is typed into a PasswordBox: it is copied to the view model on change and never bound
@@ -177,7 +215,14 @@ public partial class AllSettingsWindow : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
-        if (!e.Cancel) OwnedWindowFocus.ReturnToOwner(this);
+        if (viewModel.AllSettings.KeyVault is { } keyVault
+            && (keyVault.Editor is { IsSaving: true } || keyVault.Websites.AccountEditor is { IsSaving: true }))
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        if (!e.Cancel) OwnedWindowFocus.ReturnToTarget(this, ResolveReturnFocusTarget());
     }
 
     private void ShowDecisionProviderEditor(DecisionProviderEditorViewModel editor)
@@ -219,26 +264,36 @@ public partial class AllSettingsWindow : Window
     }
     private void ShowWebsiteAccountEditor()
     {
-        if (DataContext is not MainWindowViewModel viewModel
-            || viewModel.AllSettings.KeyVault?.Websites is not { } websites) return;
+        if (!IsLoaded
+            || DataContext is not MainWindowViewModel vm
+            || vm.AllSettings.KeyVault?.Websites is not { } websites) return;
         if (OwnedWindows.OfType<WebsiteAccountEditorWindow>().FirstOrDefault() is { } existing)
         {
-            existing.Activate();
+            OwnedWindowFocus.ActivateAndFocus(existing, this, existing.FocusDefaultField);
             return;
         }
-        new WebsiteAccountEditorWindow(websites) { Owner = this }.Show();
+
+        var window = new WebsiteAccountEditorWindow(websites) { Owner = this };
+        window.SourceInitialized += (_, _) => applyTitleBar(window);
+        window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, this, window.FocusDefaultField);
     }
 
     private void ShowKeyVaultEntryEditor()
     {
-        if (DataContext is not MainWindowViewModel viewModel
-            || viewModel.AllSettings.KeyVault is not { } keyVault) return;
+        if (!IsLoaded
+            || DataContext is not MainWindowViewModel vm
+            || vm.AllSettings.KeyVault is not { } keyVault) return;
         if (OwnedWindows.OfType<KeyVaultEntryEditorWindow>().FirstOrDefault() is { } existing)
         {
-            existing.Activate();
+            OwnedWindowFocus.ActivateAndFocus(existing, this, existing.FocusDefaultField);
             return;
         }
-        new KeyVaultEntryEditorWindow(keyVault) { Owner = this }.Show();
+
+        var window = new KeyVaultEntryEditorWindow(keyVault) { Owner = this };
+        window.SourceInitialized += (_, _) => applyTitleBar(window);
+        window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, this, window.FocusDefaultField);
     }
 
     /// <summary>One window per role (and one for "新建角色"); asking again brings it to the front.</summary>

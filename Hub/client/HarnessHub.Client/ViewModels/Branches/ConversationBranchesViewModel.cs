@@ -191,7 +191,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     internal IReadOnlyList<BrowserSiteMemberChoice> GetBrowserSiteMembers() =>
         group.Members
             .Where(item => item is { AgentId: not null, MembershipId: not null, ScopeBranchId: null })
-            .Select(item => new BrowserSiteMemberChoice(item.MembershipId!.Value, item.Name, item.HarnessName))
+            .Select(item => new BrowserSiteMemberChoice(item.MembershipId!.Value, item.Name, item.HarnessName, item.AgentId!.Value))
             .ToArray();
 
     internal BrowserSitesViewModel? CreateBrowserSites(MemberViewModel? preferredMember = null)

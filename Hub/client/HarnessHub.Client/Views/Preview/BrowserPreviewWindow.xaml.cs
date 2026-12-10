@@ -78,7 +78,7 @@ internal sealed class GatewayBrowserPreviewSource(
         var result = await gateway.QueryAsync((queries, ct) => queries.GetMembersAsync(projectId, ct), cancellationToken);
         return result.Members
             .Where(member => !member.Archived && member.AgentId != Guid.Empty && member.MembershipId != Guid.Empty && member.ScopeBranchId is null)
-            .Select(member => new BrowserSiteMemberChoice(member.MembershipId, member.Name))
+            .Select(member => new BrowserSiteMemberChoice(member.MembershipId, member.Name, AgentId: member.AgentId))
             .ToArray();
     }
 
@@ -232,6 +232,7 @@ public partial class BrowserPreviewWindow : Window
 
         StateChanged += (_, _) => UpdateCaptionMaximizeButtons();
         SizeChanged += (_, _) => ApplyResponsiveLayout();
+        Activated += (_, _) => ShowActivated = true;
         SourceInitialized += OnSourceInitialized;
         PreviewKeyDown += OnPreviewKeyDown;
         Loaded += (_, _) =>
@@ -381,8 +382,8 @@ public partial class BrowserPreviewWindow : Window
         var existing = FindExisting(source, projectId, branchId);
         if (existing is not null)
         {
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
+            existing.ShowActivated = true;
+            OwnedWindowFocus.ActivateAndFocus(existing, owner);
             return existing;
         }
 
@@ -398,6 +399,7 @@ public partial class BrowserPreviewWindow : Window
 
         OpenWindows.Add(window);
         window.Show();
+        OwnedWindowFocus.ActivateAndFocus(window, owner);
         return window;
     }
 
@@ -925,7 +927,7 @@ public partial class BrowserPreviewWindow : Window
         {
             if (row.MembershipId != Guid.Empty && seen.Add(row.MembershipId))
             {
-                result.Add(new BrowserSiteMemberChoice(row.MembershipId, row.AgentName));
+                result.Add(new BrowserSiteMemberChoice(row.MembershipId, row.AgentName, AgentId: row.AgentId));
             }
         }
 
@@ -989,6 +991,8 @@ public partial class BrowserPreviewWindow : Window
     {
         if (closed || isInvalidated || !source.SupportsWebsiteSettings) return;
 
+        ShowActivated = true;
+        Settings.AllSettingsWindow.SetPendingReturnFocusWindow(this);
         var activeSiteOrigin = latestRows.FirstOrDefault(row => row.PreviewId == currentPreview)?.SiteOrigin;
         source.OpenWebsiteSettings(activeSiteOrigin);
     }
@@ -1008,6 +1012,7 @@ public partial class BrowserPreviewWindow : Window
         var choices = GetAvailableSiteMembers();
         if (choices.Count == 0) return;
 
+        ShowActivated = true;
         var preferredMembershipId = latestRows.FirstOrDefault(row => row.PreviewId == currentPreview)?.MembershipId
             ?? choices[0].MembershipId;
         var model = new BrowserSitesViewModel(

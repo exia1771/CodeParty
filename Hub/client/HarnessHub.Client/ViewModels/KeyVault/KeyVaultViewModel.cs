@@ -956,6 +956,12 @@ public sealed class KeyVaultViewModel : ObservableObject
     public ICommand LoadMoreUsageCommand { get; }
     public ICommand LoadMoreAuditCommand { get; }
 
+    internal void MarkClosed()
+    {
+        opened = false;
+        Websites.MarkClosed();
+    }
+
     public async Task OpenAsync()
     {
         if (opened) return;
@@ -1261,6 +1267,7 @@ public sealed class KeyVaultViewModel : ObservableObject
                 await source.SaveEntryAsync(draft, editor.EntryId, editor.ExpectedVersion, CancellationToken.None);
             if (!IsCurrent(generation, scope) || !ReferenceEquals(Editor, editor)) return;
             editor.ClearSensitive();
+            editor.IsSaving = false;
             DiscardEditor();
             await RefreshAsync();
         }

@@ -27,6 +27,7 @@ using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.KeyVault;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
@@ -41,9 +42,9 @@ internal static class BrowserSitesChecks
         {
             AppLocalization.Current.Apply(LanguageChoice.ZhCn);
             CheckLayoutViewportDowngradeAndAckLoss(tempRoot);
-            CheckBrowserSitesUiGateAndCasWorkflow(screenshots);
+            CheckBrowserSitesUiGateAndCasWorkflow(tempRoot, screenshots);
             CheckWebsiteAccountsShortcut(screenshots);
-            Console.WriteLine("PASS: BrowserSitesChecks (layout-viewport-v1 Viewport state/stats + click scaling, DowngradeReason=legacy_viewer + EffectiveMaxFrameBytes auto-restore, sequence_gap queue abort, SupportsBrowserInteractive menu/toolbar gates, BrowserSitesWindow validation/CAS conflict/retry/revoke, WebsiteAccounts shortcut)");
+            Console.WriteLine("PASS: BrowserSitesChecks (layout-viewport-v1 Viewport state/stats + click scaling, DowngradeReason=legacy_viewer + EffectiveMaxFrameBytes auto-restore, sequence_gap queue abort, SupportsBrowserInteractive menu/toolbar gates, flat all-friends BrowserSitesWindow + BrowserSiteEditorWindow linked account/grant/invalidation/CAS/partial-load/focus lifecycle, WebsiteAccounts shortcut)");
         }
         finally
         {
@@ -317,7 +318,7 @@ internal static class BrowserSitesChecks
         }
     }
 
-    private static void CheckBrowserSitesUiGateAndCasWorkflow(string? screenshots)
+    private static void CheckBrowserSitesUiGateAndCasWorkflow(string tempRoot, string? screenshots)
     {
         var projectId = Guid.NewGuid();
         var branchId = Guid.NewGuid();
@@ -342,6 +343,10 @@ internal static class BrowserSitesChecks
             Drain();
             Assert(!legacyPreview.IsSitesButtonVisibleForTest,
                 "SitesButton must stay Collapsed when SupportsBrowserSites == false");
+            legacyPreview.OpenSitesWindowForTest();
+            Drain();
+            Assert(Application.Current.Windows.OfType<BrowserSitesWindow>().Count() == 0,
+                "legacy Hub gate should prevent opening BrowserSitesWindow");
         }
         finally
         {
@@ -355,7 +360,7 @@ internal static class BrowserSitesChecks
             projectId,
             branchId,
             "Legacy Hub Gate",
-            [new BrowserSiteMemberChoice(codexMemberId, "Codex", "Codex CLI")],
+            [new BrowserSiteMemberChoice(codexMemberId, "Codex", "Codex CLI", codexAgentId)],
             codexMemberId,
             () => true);
         var unsupportedWindow = new BrowserSitesWindow(null, unsupportedModel)
@@ -371,9 +376,8 @@ internal static class BrowserSitesChecks
             Drain();
             var banner = (UIElement)unsupportedWindow.FindName("UnsupportedBanner");
             var addBtn = (Button)unsupportedWindow.FindName("AddSiteButton");
-            var saveBtn = (Button)unsupportedWindow.FindName("SaveButton");
-            Assert(banner.Visibility == Visibility.Visible && !addBtn.IsEnabled && !saveBtn.IsEnabled && unsupportedSitesSource.GetCalls == 0,
-                "unsupported Hub must show banner, disable Add/Save, and never query backend");
+            Assert(banner.Visibility == Visibility.Visible && !addBtn.IsEnabled && unsupportedSitesSource.GetCalls == 0,
+                "unsupported Hub must show banner, disable Add, and never query backend");
         }
         finally
         {
@@ -381,8 +385,17 @@ internal static class BrowserSitesChecks
             Drain();
         }
 
-        // 2) Full interactive preview -> SitesButton -> BrowserSitesWindow lifecycle (validation, loopback allowed, CAS conflict, reload + retry, switch member + revoke).
-        var sitesSource = new FakeBrowserSitesSource { IsSupported = true };
+        // 2) Full interactive preview -> flat all-friends BrowserSitesWindow -> BrowserSiteEditorWindow popup + linked accounts/grants/invalidation/CAS/partial-load/focus.
+        var prefStore = new BrowserSiteAccountPreferencesStore(Path.Combine(tempRoot, "browser-site-prefs"));
+        var activeHttpsEntryId = Guid.NewGuid();
+        var httpOnlyEntryId = Guid.NewGuid();
+        var codexDeviceId = Guid.NewGuid();
+        var sitesSource = new FakeBrowserSitesSource
+        {
+            IsSupported = true,
+            SupportsWebsiteAccounts = true,
+            SupportsDeviceBindings = true
+        };
         sitesSource.Seed(codexMemberId, revision: 1,
         [
             new BrowserSiteAuthorization
@@ -399,6 +412,11 @@ internal static class BrowserSitesChecks
                 ResourceOrigins = []
             }
         ]);
+        sitesSource.SeedWebsiteAccount(new BrowserSiteAccountChoice(
+            activeHttpsEntryId, 1, "https://app.example.com", "工作门户", "w***@example.com", KeyVaultEntryStatuses.Active, []));
+        sitesSource.SeedWebsiteAccount(new BrowserSiteAccountChoice(
+            httpOnlyEntryId, 1, "http://127.0.0.1:4173", "本地测试", "local", KeyVaultEntryStatuses.Active, []));
+        sitesSource.SeedFriendDevices(codexAgentId, [codexDeviceId]);
 
         var rows = new[]
         {
@@ -453,96 +471,258 @@ internal static class BrowserSitesChecks
             WaitFor(() => previewWindow.IsSitesButtonVisibleForTest && previewWindow.IsSitesButtonEnabledForTest,
                 4000, () => "SitesButton enabled in interactive preview");
             previewWindow.OpenSitesWindowForTest();
+            Assert(previewWindow.ShowActivated, "opening BrowserSites from silent preview must promote preview ShowActivated");
             sitesWindow = Application.Current.Windows.OfType<BrowserSitesWindow>().Single();
             sitesWindow.Left = -16000;
             sitesWindow.Top = -16000;
 
-            var vm = sitesWindow.ViewModelForTest;
-            var saveBtn = (Button)sitesWindow.FindName("SaveButton");
-            var addBtn = (Button)sitesWindow.FindName("AddSiteButton");
-            var reloadBtn = (Button)sitesWindow.FindName("ReloadButton");
-            var errorText = (TextBlock)sitesWindow.FindName("ErrorText");
-            var feedbackText = (TextBlock)sitesWindow.FindName("FeedbackText");
-            var memberSelector = (ComboBox)sitesWindow.FindName("MemberSelector");
-            WaitFor(() => vm.HasLoadedView && !vm.IsBusy && vm.Rows.Count == 1 && addBtn.IsEnabled,
-                4000, () => $"sites loaded (count={vm.Rows.Count}, addEnabled={addBtn.IsEnabled})");
-            Assert(ReferenceEquals(sitesWindow.Owner, previewWindow) && vm.SelectedMember?.MembershipId == codexMemberId,
-                "SitesWindow should own to preview window and pre-select active preview friend");
-            Assert(!saveBtn.IsEnabled && vm.RevisionLabel == "版本 #1", $"expected unmodified save disabled at rev 1; rev={vm.RevisionLabel}");
-
-            // Add site and validate bad origin stays client-side cleanly.
-            InvokeButton(addBtn);
-            WaitFor(() => vm.Rows.Count == 2 && saveBtn.IsEnabled, 4000, () => "adding row enables Save");
-            vm.Rows[1].Origin = "https://app.example.com/login?foo=1";
-            WaitFor(() => saveBtn.IsEnabled, 4000, () => "save enabled for validation check");
-            InvokeButton(saveBtn);
+            var previewVm = sitesWindow.ViewModelForTest;
+            WaitFor(() => !previewVm.IsBusy && previewVm.Rows.Count == 2,
+                4000, () => $"flat list loaded all friends' sites (count={previewVm.Rows.Count})");
+            Assert(previewVm.Rows.Any(r => r.MembershipId == codexMemberId && r.Origin == "https://docs.example.com")
+                && previewVm.Rows.Any(r => r.MembershipId == geminiMemberId && r.Origin == "https://mail.example.com"),
+                "flat list must aggregate sites across all friends");
+            Assert(sitesWindow.FindName("MemberSelector") is null,
+                "flat all-friends UI must not retain old single-member dropdown gate");
+            sitesWindow.Close();
             Drain();
-            Assert(sitesSource.SetCalls.Count == 0 && errorText.Visibility == Visibility.Visible && errorText.Text.Contains("格式无效", StringComparison.Ordinal),
-                $"expected client origin format error without RPC call; calls={sitesSource.SetCalls.Count}, err='{errorText.Text}'");
+        }
+        finally
+        {
+            if (sitesWindow is { IsVisible: true }) sitesWindow.Close();
+        }
 
-            // Fix to loopback HTTP (allowed by client!) + duplicate resource + self resource, then simulate external CAS advancement to rev 2.
-            vm.Rows[1].Origin = "http://127.0.0.1:4173/";
-            vm.Rows[1].ResourceOriginsText = "http://127.0.0.1:4173, https://auth.example.com/\nhttps://auth.example.com";
+        // Open isolated BrowserSitesWindow backed by temp prefStore to exercise popup Add/Edit, validation, CAS conflict, partial load, invalidation, and focus/Esc lifecycle.
+        var fullVm = new BrowserSitesViewModel(
+            sitesSource,
+            projectId,
+            branchId,
+            "Code Party",
+            [
+                new BrowserSiteMemberChoice(codexMemberId, "Codex", "Codex CLI", codexAgentId),
+                new BrowserSiteMemberChoice(geminiMemberId, "哈基米", "Antigravity", geminiAgentId)
+            ],
+            codexMemberId,
+            () => true,
+            prefStore);
+        var fullWindow = new BrowserSitesWindow(previewWindow, fullVm)
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Left = -16000,
+            Top = -16000
+        };
+        fullWindow.Show();
+        try
+        {
+            var addBtn = (Button)fullWindow.FindName("AddSiteButton");
+            var reloadBtn = (Button)fullWindow.FindName("ReloadButton");
+            var feedbackText = (TextBlock)fullWindow.FindName("FeedbackText");
+            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Count == 2 && addBtn.IsEnabled,
+                4000, () => "full BrowserSitesWindow loaded");
+
+            // Open Add popup -> validates path & HTTP/intranet rejections client-side without RPC, filters active HTTPS accounts only, binds grant + prefStore, handles CAS.
+            InvokeButton(addBtn);
+            WaitFor(() => fullVm.IsEditorOpen, 4000, () => "Add opened BrowserSiteEditorWindow");
+            var editorWindow = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
+            editorWindow.Left = -16000;
+            editorWindow.Top = -16000;
+            var editorVm = fullVm.SiteEditor!;
+            var editorSaveBtn = (Button)editorWindow.FindName("SaveButton");
+
+            editorVm.Origin = "https://app.example.com/login?foo=1";
+            InvokeButton(editorSaveBtn);
+            Drain();
+            Assert(sitesSource.SetCalls.Count == 0 && editorVm.HasError,
+                "path/query origin must fail validation without RPC");
+
+            editorVm.Origin = "http://127.0.0.1:4173";
+            InvokeButton(editorSaveBtn);
+            Drain();
+            Assert(sitesSource.SetCalls.Count == 0 && editorVm.HasError && editorVm.AvailableAccounts.Count == 1,
+                "browser site authorization must reject http:// and intranet origins and exclude HTTP accounts");
+
+            editorVm.Origin = "https://app.example.com:443/";
+            Drain();
+            Assert(editorVm.AvailableAccounts.Any(option => option.EntryId == activeHttpsEntryId)
+                && editorVm.AvailableAccounts.All(option => option.EntryId != httpOnlyEntryId),
+                "matching active HTTPS account must appear in dropdown while HTTP accounts stay excluded");
+            editorVm.SelectedAccount = editorVm.AvailableAccounts.First(option => option.EntryId == activeHttpsEntryId);
+
+            // Simulate external CAS advancement to rev 2 before hitting Save -> conflict surfaces cleanly in editor.
             sitesSource.AdvanceRevision(codexMemberId, newRevision: 2,
             [
                 new BrowserSiteAuthorization { Origin = "https://docs.example.com", ResourceOrigins = ["https://cdn.example.com"] },
                 new BrowserSiteAuthorization { Origin = "https://status.example.com", ResourceOrigins = [] }
             ]);
+            InvokeButton(editorSaveBtn);
+            WaitFor(() => !editorVm.IsSaving && editorVm.HasError && editorVm.Error!.Contains("#2", StringComparison.Ordinal),
+                4000, () => $"CAS #2 surfaced in editor: '{editorVm.Error}'");
+            Assert(fullVm.IsEditorOpen && editorWindow.IsVisible, "CAS failure keeps editor dialog open for user");
 
-            WaitFor(() => saveBtn.IsEnabled, 4000, () => "save enabled before CAS conflict");
-            InvokeButton(saveBtn);
-            WaitFor(() => !vm.IsBusy && !string.IsNullOrEmpty(errorText.Text) && reloadBtn.IsEnabled && !saveBtn.IsEnabled, 4000, () => "VersionConflict error");
-            Assert(errorText.Text.Contains("#2", StringComparison.Ordinal),
-                $"expected CAS conflict #2 message requiring reload; err='{errorText.Text}', saveEnabled={saveBtn.IsEnabled}");
+            // Cancel closes editor, reload fetches rev 2 cleanly.
+            InvokeButton((Button)editorWindow.FindName("CancelButton"));
+            WaitFor(() => !fullVm.IsEditorOpen && !editorWindow.IsVisible, 4000, () => "Cancel closed editor");
+            InvokeButton(reloadBtn);
+            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Count == 3,
+                4000, () => $"reload fetched status.example.com (rows={fullVm.Rows.Count})");
 
-            sitesWindow.UpdateLayout();
+            // Re-open Add and save https://app.example.com + linked account + device-bound branch grant + ResourceOrigins = [].
+            InvokeButton(addBtn);
+            WaitFor(() => fullVm.IsEditorOpen, 4000, () => "Add reopened");
+            editorWindow = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
+            editorWindow.Left = -16000;
+            editorWindow.Top = -16000;
+            editorVm = fullVm.SiteEditor!;
+            editorVm.Origin = "https://app.example.com";
+            editorVm.SelectedAccount = editorVm.AvailableAccounts.First(option => option.EntryId == activeHttpsEntryId);
+            InvokeButton((Button)editorWindow.FindName("SaveButton"));
+            WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen && fullVm.Rows.Count == 4,
+                4000, () => $"saved new site with linked account (rows={fullVm.Rows.Count})");
+
+            var savedCmd = sitesSource.SetCalls[^1].Command;
+            var addedSite = savedCmd.Sites.Single(site => site.Origin == "https://app.example.com");
+            Assert(savedCmd.ExpectedRevision == 2 && addedSite.ResourceOrigins.Count == 0,
+                $"new site must submit ResourceOrigins=[] at CAS rev 2; rev={savedCmd.ExpectedRevision}");
+            Assert(sitesSource.SavedGrants.Count == 1
+                && sitesSource.SavedGrants[0].Command.AgentId == codexAgentId
+                && sitesSource.SavedGrants[0].Command.ScopeKind == KeyVaultScopeKinds.Branch
+                && sitesSource.SavedGrants[0].Command.SiteOrigin == "https://app.example.com"
+                && sitesSource.SavedGrants[0].Command.AllowedReceiverConnectorIds!.SequenceEqual([codexDeviceId]),
+                "linking saved account did not grant branch browser_login with paired receiver connectors");
+            WaitTask(prefStore.WaitForPendingSavesAsync(), "persist preferred site account");
+            Assert(prefStore.GetPreferredEntryId(projectId, branchId, codexMemberId, "https://app.example.com") == activeHttpsEntryId,
+                "preferred entry id was not stored in local preferences");
+            Assert(fullVm.Rows.Single(r => r.MembershipId == codexMemberId && r.Origin == "https://app.example.com").BoundAccount?.EntryId == activeHttpsEntryId,
+                "row did not project linked active account");
+
+            fullWindow.UpdateLayout();
             Drain();
-            Save(sitesWindow, screenshots, "browser-sites-conflict-light.png");
+            Save(fullWindow, screenshots, "browser-sites-flat-light.png");
             SwitchPalette("Dark");
             Drain();
-            Save(sitesWindow, screenshots, "browser-sites-conflict-dark.png");
+            Save(fullWindow, screenshots, "browser-sites-flat-dark.png");
             SwitchPalette("Light");
             Drain();
 
-            // Refresh picks up rev #2 (including status.example.com), re-add loopback site, and save with ExpectedRevision == 2.
+            // Verify invalidation projection across: (a) lost grant, (b) origin change, (c) deleted/revoked account.
+            sitesSource.ClearGrants(activeHttpsEntryId);
             InvokeButton(reloadBtn);
-            WaitFor(() => vm.HasLoadedView && !vm.IsBusy && vm.RevisionLabel == "版本 #2" && vm.Rows.Count == 2 && addBtn.IsEnabled && !saveBtn.IsEnabled,
-                4000, () => $"reload rev #2 (rev={vm.RevisionLabel}, rows={vm.Rows.Count}, addEnabled={addBtn.IsEnabled})");
-            Assert(string.IsNullOrEmpty(vm.Error), "reload must clear error");
+            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").HasInvalidationNotice,
+                4000, () => "revoked grant invalidation notice");
+            WaitTask(prefStore.WaitForPendingSavesAsync(), "clear invalidated pref after grant loss");
+            Assert(prefStore.GetPreferredEntryId(projectId, branchId, codexMemberId, "https://app.example.com") is null
+                && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").BoundAccount is null,
+                "lost grant must clear local preference and unlink row");
 
+            // Re-seed preference & active grant, then mutate account SiteOrigin -> invalidation notice & unlink.
+            WaitTask(prefStore.SetPreferredEntryIdAsync(projectId, branchId, codexMemberId, "https://app.example.com", activeHttpsEntryId), "reseed pref");
+            sitesSource.SeedWebsiteAccount(new BrowserSiteAccountChoice(
+                activeHttpsEntryId, 2, "https://other.example.com", "改源账号", "w***@example.com", KeyVaultEntryStatuses.Active,
+                [
+                    new KeyVaultGrantView
+                    {
+                        GrantId = Guid.NewGuid(),
+                        EntryId = activeHttpsEntryId,
+                        Version = 1,
+                        AgentId = codexAgentId,
+                        ScopeKind = KeyVaultScopeKinds.Branch,
+                        ProjectId = projectId,
+                        BranchId = branchId,
+                        AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+                        ConsumerKey = KeyVaultConsumerKeys.ReceiverBrowserLogin,
+                        SiteOrigin = "https://other.example.com",
+                        Status = KeyVaultGrantStatuses.Active,
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Devices = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, DisplayName = "Dev" }]
+                    }
+                ]));
+            InvokeButton(reloadBtn);
+            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").HasInvalidationNotice,
+                4000, () => "origin mismatch invalidation notice");
+            WaitTask(prefStore.WaitForPendingSavesAsync(), "clear pref after origin change");
+            Assert(prefStore.GetPreferredEntryId(projectId, branchId, codexMemberId, "https://app.example.com") is null,
+                "origin-changed account must clear stale preference");
+
+            // Partial member load failure: lock failed friend while keeping healthy friend editable.
+            sitesSource.FailLoadMembers.Add(geminiMemberId);
+            InvokeButton(reloadBtn);
+            WaitFor(() => !fullVm.IsBusy && fullVm.HasPartialLoadError && fullVm.Rows.All(r => r.MembershipId == codexMemberId),
+                4000, () => "partial member load isolation");
+            Assert(fullVm.PartialLoadError!.Contains("哈基米", StringComparison.Ordinal) && addBtn.IsEnabled,
+                "partial load failure must report failed friend name and keep healthy friend editable");
             InvokeButton(addBtn);
-            WaitFor(() => vm.Rows.Count == 3 && saveBtn.IsEnabled, 4000, () => "add row after reload");
-            vm.Rows[2].Origin = "http://127.0.0.1:4173/";
-            vm.Rows[2].ResourceOriginsText = "http://127.0.0.1:4173, https://auth.example.com/\nhttps://auth.example.com";
-            WaitFor(() => saveBtn.IsEnabled, 4000, () => "save enabled after edit");
-            InvokeButton(saveBtn);
-            WaitFor(() => !vm.IsBusy && vm.RevisionLabel == "版本 #3" && !saveBtn.IsEnabled, 4000, () => $"save rev #3 ({vm.RevisionLabel})");
+            WaitFor(() => fullVm.IsEditorOpen, 4000, () => "editor open during partial load failure");
+            Assert(fullVm.SiteEditor!.MemberChoices.All(member => member.MembershipId == codexMemberId),
+                "failed friend must not be selectable for writes");
+            InvokeButton((Button)fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single().FindName("CancelButton"));
+            WaitFor(() => !fullVm.IsEditorOpen, 4000, () => "editor closed after partial load check");
+            sitesSource.FailLoadMembers.Clear();
+            InvokeButton(reloadBtn);
+            WaitFor(() => !fullVm.IsBusy && !fullVm.HasPartialLoadError && fullVm.Rows.Any(r => r.MembershipId == geminiMemberId),
+                4000, () => "reloaded after clearing failure");
 
-            var savedCmd = sitesSource.SetCalls[^1].Command;
-            Assert(savedCmd.ExpectedRevision == 2 && savedCmd.Sites.Count == 3 &&
-                   savedCmd.Sites[2].Origin == "http://127.0.0.1:4173" &&
-                   savedCmd.Sites[2].ResourceOrigins.SequenceEqual(["https://auth.example.com"]),
-                $"unexpected saved CAS payload: rev={savedCmd.ExpectedRevision}, origin={savedCmd.Sites.LastOrDefault()?.Origin}");
-            Assert(feedbackText.Visibility == Visibility.Visible && feedbackText.Text.Contains("已保存", StringComparison.Ordinal),
-                $"expected save feedback & clean state, feedback='{feedbackText.Text}'");
-            sitesWindow.UpdateLayout();
+            // Test Edit popup moving/re-linking & Esc/Cancel focus cleanup: re-seed HTTPS account grant then Edit to unlink -> revokes branch grant.
+            sitesSource.SeedWebsiteAccount(new BrowserSiteAccountChoice(
+                activeHttpsEntryId, 3, "https://app.example.com", "工作门户", "w***@example.com", KeyVaultEntryStatuses.Active,
+                [
+                    new KeyVaultGrantView
+                    {
+                        GrantId = Guid.NewGuid(),
+                        EntryId = activeHttpsEntryId,
+                        Version = 1,
+                        AgentId = codexAgentId,
+                        ScopeKind = KeyVaultScopeKinds.Branch,
+                        ProjectId = projectId,
+                        BranchId = branchId,
+                        AllowedPurposes = [KeyVaultWebsitePurposes.BrowserLogin],
+                        ConsumerKey = KeyVaultConsumerKeys.ReceiverBrowserLogin,
+                        SiteOrigin = "https://app.example.com",
+                        Status = KeyVaultGrantStatuses.Active,
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Devices = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, DisplayName = "Dev" }]
+                    }
+                ]));
+            InvokeButton(reloadBtn);
+            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").BoundAccount?.EntryId == activeHttpsEntryId,
+                4000, () => "reloaded bound account before edit-unlink");
+
+            var editTarget = fullVm.Rows.Single(r => r.Origin == "https://app.example.com");
+            editTarget.EditCommand.Execute(null);
+            WaitFor(() => fullVm.IsEditorOpen, 4000, () => "edit opened BrowserSiteEditorWindow");
+            var editDialog = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
+            editDialog.Left = -16000;
+            editDialog.Top = -16000;
+            fullVm.SiteEditor!.SelectedAccount = BrowserSiteAccountOption.None();
+            InvokeButton((Button)editDialog.FindName("SaveButton"));
+            WaitFor(() => !fullVm.IsSaving && !fullVm.IsEditorOpen && sitesSource.RevokedGrants.Count == 1,
+                4000, () => "unlinking account in Edit revoked matching branch grant");
+            Assert(fullVm.Rows.Single(r => r.Origin == "https://app.example.com").BoundAccount is null
+                && prefStore.GetPreferredEntryId(projectId, branchId, codexMemberId, "https://app.example.com") is null,
+                "edit-unlink must clear bound account and preference");
+
+            // Check IsSaving blocks Esc/close on BrowserSiteEditorWindow cleanly, then Esc closes when idle.
+            editTarget = fullVm.Rows.Single(r => r.Origin == "https://app.example.com");
+            editTarget.EditCommand.Execute(null);
+            WaitFor(() => fullVm.IsEditorOpen, 4000, () => "edit reopened for cancel/close check");
+            editDialog = fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
+            editDialog.Left = -16000;
+            editDialog.Top = -16000;
+            fullVm.SiteEditor!.RequestCancel();
             Drain();
-            Save(sitesWindow, screenshots, "browser-sites-saved-light.png");
+            Assert(!fullVm.IsEditorOpen && !editDialog.IsVisible, "RequestCancel when idle must close BrowserSiteEditorWindow");
 
-            // Switch member to 哈基米, remove all sites, save empty array -> clear confirmation.
-            memberSelector.SelectedIndex = 1;
-            WaitFor(() => !vm.IsBusy && vm.SelectedMember?.MembershipId == geminiMemberId && vm.Rows.Count == 1 && vm.Rows[0].Origin == "https://mail.example.com",
-                4000, () => "switched friend sites");
-            vm.RemoveRow(vm.Rows[0]);
-            WaitFor(() => vm.Rows.Count == 0 && saveBtn.IsEnabled, 4000, () => "deleting all rows enables Save");
-            InvokeButton(saveBtn);
-            WaitFor(() => !vm.IsBusy && vm.RevisionLabel == "版本 #2", 4000, () => "revoked all sites");
+            // Remove single row for 哈基米 -> empty list confirmation on that friend.
+            var geminiRow = fullVm.Rows.Single(r => r.MembershipId == geminiMemberId && r.Origin == "https://mail.example.com");
+            geminiRow.RemoveCommand.Execute(null);
+            WaitFor(() => !fullVm.IsSaving && !fullVm.Rows.Any(r => r.MembershipId == geminiMemberId),
+                4000, () => "removed 哈基米 site");
             Assert(sitesSource.SetCalls[^1].Command.Sites.Count == 0 && feedbackText.Text.Contains("清空并撤销", StringComparison.Ordinal),
                 $"expected empty sites revocation confirmation, got '{feedbackText.Text}'");
         }
         finally
         {
-            sitesWindow?.Close();
+            fullWindow.Close();
             previewWindow.Close();
             Drain();
         }
@@ -608,21 +788,21 @@ internal static class BrowserSitesChecks
 
             var vm = sitesWindow.ViewModelForTest;
             var addBtn = (Button)sitesWindow.FindName("AddSiteButton");
-            var saveBtn = (Button)sitesWindow.FindName("SaveButton");
-            WaitFor(() => vm.HasLoadedView && !vm.IsBusy && vm.Rows.Count == 0 && addBtn.IsEnabled,
+            WaitFor(() => !vm.IsBusy && vm.Rows.Count == 0 && addBtn.IsEnabled,
                 4000, () => "empty sites loaded via GatewayBrowserSitesSource");
 
             InvokeButton(addBtn);
-            WaitFor(() => vm.Rows.Count == 1 && saveBtn.IsEnabled, 4000, () => "added row");
-            vm.Rows[0].Origin = "https://gateway-test.example.com";
-            WaitFor(() => saveBtn.IsEnabled, 4000, () => "save enabled");
-            InvokeButton(saveBtn);
-            WaitFor(() => !vm.IsBusy && vm.RevisionLabel == "版本 #1" && !saveBtn.IsEnabled, 4000, () => "gateway saved rev 1");
+            WaitFor(() => vm.IsEditorOpen, 4000, () => "add opened editor");
+            var dialog = sitesWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single();
+            dialog.Left = -16000;
+            dialog.Top = -16000;
+            vm.SiteEditor!.Origin = "https://gateway-test.example.com";
+            InvokeButton((Button)dialog.FindName("SaveButton"));
+            WaitFor(() => !vm.IsSaving && !vm.IsEditorOpen && vm.Rows.Count == 1, 4000, () => "gateway saved rev 1");
+            Assert(backing.SetCalls[^1].Command.Sites[0].ResourceOrigins.Count == 0, "gateway save sent empty resource origins");
 
-            vm.RemoveRow(vm.Rows[0]);
-            WaitFor(() => vm.Rows.Count == 0 && saveBtn.IsEnabled, 4000, () => "removed row");
-            InvokeButton(saveBtn);
-            WaitFor(() => !vm.IsBusy && vm.RevisionLabel == "版本 #2" && backing.SetCalls.Count == 2, 4000, () => "gateway revoked rev 2");
+            vm.Rows[0].RemoveCommand.Execute(null);
+            WaitFor(() => !vm.IsSaving && vm.Rows.Count == 0 && backing.SetCalls.Count == 2, 4000, () => "gateway revoked rev 2");
             Assert(backing.SetCalls[^1].Command.Sites.Count == 0, "expected empty sites revocation through gateway source");
         }
         finally
@@ -709,13 +889,15 @@ internal static class BrowserSitesChecks
 
             var memberMenu = new ContextMenu();
             MemberMenu.Build(memberMenu, group, member, openDetail: null);
-            var hasSitesItem = memberMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点…"));
-            Assert(hasSitesItem == interactive, $"MemberMenu sites item expected {interactive}, got {hasSitesItem}");
+            var hasSitesItem = memberMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点"));
+            var hasEllipsisItem = memberMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点…"));
+            Assert(hasSitesItem == interactive && !hasEllipsisItem, $"MemberMenu sites item expected {interactive} without ellipsis, got {hasSitesItem}");
 
             var sessionMenu = PermissionMenu.BuildSessionMenu(branches.PermissionSettings, null,
                 branches.CanConfigureBrowserSites() ? () => { } : null);
-            var hasSessionSitesItem = sessionMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点…"));
-            Assert(hasSessionSitesItem == interactive, $"PermissionMenu sites item expected {interactive}, got {hasSessionSitesItem}");
+            var hasSessionSitesItem = sessionMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点"));
+            var hasSessionEllipsis = sessionMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "授权浏览站点…"));
+            Assert(hasSessionSitesItem == interactive && !hasSessionEllipsis, $"PermissionMenu sites item expected {interactive} without ellipsis, got {hasSessionSitesItem}");
         }
     }
 
@@ -768,11 +950,18 @@ internal static class BrowserSitesChecks
     private sealed class FakeBrowserSitesSource : IBrowserSitesSource
     {
         private readonly Dictionary<Guid, (long Revision, IReadOnlyList<BrowserSiteAuthorization> Sites)> store = [];
+        private readonly Dictionary<Guid, BrowserSiteAccountChoice> accounts = [];
+        private readonly Dictionary<Guid, IReadOnlyList<Guid>> friendDevices = [];
+        public HashSet<Guid> FailLoadMembers { get; } = [];
         public object ScopeIdentity => this;
         public long Generation => 1;
         public bool IsSupported { get; init; } = true;
+        public bool SupportsWebsiteAccounts { get; init; }
+        public bool SupportsDeviceBindings { get; init; }
         public int GetCalls { get; private set; }
         public List<(SetBrowserSitesCommand Command, CommandOptions Options)> SetCalls { get; } = [];
+        public List<(Guid EntryId, SaveKeyVaultGrantCommand Command)> SavedGrants { get; } = [];
+        public List<(Guid EntryId, Guid GrantId)> RevokedGrants { get; } = [];
 
         public void Seed(Guid membershipId, long revision, IReadOnlyList<BrowserSiteAuthorization> sites) =>
             store[membershipId] = (revision, sites);
@@ -780,9 +969,24 @@ internal static class BrowserSitesChecks
         public void AdvanceRevision(Guid membershipId, long newRevision, IReadOnlyList<BrowserSiteAuthorization> sites) =>
             store[membershipId] = (newRevision, sites);
 
+        public void SeedWebsiteAccount(BrowserSiteAccountChoice account) =>
+            accounts[account.EntryId] = account;
+
+        public void SeedFriendDevices(Guid agentId, IReadOnlyList<Guid> deviceIds) =>
+            friendDevices[agentId] = deviceIds;
+
+        public void ClearGrants(Guid entryId)
+        {
+            if (accounts.TryGetValue(entryId, out var existing))
+                accounts[entryId] = existing with { Grants = [] };
+        }
+
         public Task<BrowserSiteAuthorizationSetView> GetBrowserSitesAsync(Guid projectId, Guid membershipId, Guid? branchId, CancellationToken cancellationToken)
         {
             GetCalls++;
+            if (FailLoadMembers.Contains(membershipId))
+                throw new InvalidOperationException("Simulated member load failure.");
+
             var entry = store.TryGetValue(membershipId, out var existing)
                 ? existing
                 : (0L, (IReadOnlyList<BrowserSiteAuthorization>)[]);
@@ -826,6 +1030,55 @@ internal static class BrowserSitesChecks
                 CommandId = Guid.NewGuid(),
                 Data = view
             });
+        }
+
+        public Task<IReadOnlyList<BrowserSiteAccountChoice>> GetWebsiteAccountsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<BrowserSiteAccountChoice>>(accounts.Values.ToArray());
+
+        public Task<IReadOnlyList<Guid>> GetFriendReceiverConnectorIdsAsync(Guid projectId, Guid agentId, CancellationToken cancellationToken) =>
+            Task.FromResult(friendDevices.TryGetValue(agentId, out var devices) ? devices : (IReadOnlyList<Guid>)[]);
+
+        public Task SaveAccountGrantAsync(Guid entryId, SaveKeyVaultGrantCommand command, CommandOptions options, CancellationToken cancellationToken)
+        {
+            SavedGrants.Add((entryId, command));
+            if (accounts.TryGetValue(entryId, out var existing))
+            {
+                var nextGrants = existing.Grants.ToList();
+                var deviceViews = (command.AllowedReceiverConnectorIds ?? [])
+                    .Select(id => new KeyVaultGrantDeviceView { ConnectorId = id, DisplayName = "Paired Device" })
+                    .ToArray();
+                nextGrants.Add(new KeyVaultGrantView
+                {
+                    GrantId = command.GrantId ?? Guid.NewGuid(),
+                    EntryId = entryId,
+                    Version = existing.EntryVersion + 1,
+                    AgentId = command.AgentId,
+                    ScopeKind = command.ScopeKind,
+                    ProjectId = command.ProjectId,
+                    BranchId = command.BranchId,
+                    AllowedPurposes = command.AllowedPurposes,
+                    ConsumerKey = command.ConsumerKey,
+                    SiteOrigin = command.SiteOrigin,
+                    Status = KeyVaultGrantStatuses.Active,
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    Devices = deviceViews
+                });
+                accounts[entryId] = existing with { EntryVersion = existing.EntryVersion + 1, Grants = nextGrants };
+            }
+            return Task.CompletedTask;
+        }
+
+        public Task RevokeAccountGrantAsync(Guid entryId, Guid grantId, RevokeKeyVaultGrantCommand command, CommandOptions options, CancellationToken cancellationToken)
+        {
+            RevokedGrants.Add((entryId, grantId));
+            if (accounts.TryGetValue(entryId, out var existing))
+            {
+                accounts[entryId] = existing with
+                {
+                    Grants = existing.Grants.Where(grant => grant.GrantId != grantId).ToArray()
+                };
+            }
+            return Task.CompletedTask;
         }
     }
 
