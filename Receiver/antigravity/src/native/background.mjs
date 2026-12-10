@@ -79,7 +79,14 @@ export class AntigravityBackground {
     if (this.closed || !this.enabled || !this.isCurrent()) return;
     const pending = [...this.tasks.values()].some(task => !terminal(task.status) || task.awaitingIdleUntil > Date.now())
       || [...this.calls.values()].some(item => !item.call.terminal || item.name === 'invoke_subagent' && !item.taskId && Date.now() - item.observedAt < 10000);
-    if (!pending) return;
+    if (!pending) {
+      // No native work is waiting: stop observing the artifact tree instead of
+      // reading it again on every unrelated write.
+      clearTimeout(this.timer);
+      this.timer = null;
+      this.#disarmWatch();
+      return;
+    }
     this.#armWatch();
     if (this.timer) return;
     // The native writes a terminal message; watching the artifact tree makes it
@@ -117,7 +124,7 @@ export class AntigravityBackground {
   }
 
   #onArtifactChange() {
-    if (this.watchTimer || this.closed || !this.enabled) return;
+    if (!this.watcher || this.watchTimer || this.closed || !this.enabled) return;
     this.watchTimer = setTimeout(() => {
       this.watchTimer = null;
       void this.refresh().catch(() => {});

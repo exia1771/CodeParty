@@ -48,37 +48,61 @@ test('background commands retain their origin after the main turn and emit one r
   assert.deepEqual(f.events[1].task, { status: 'completed', result: 'Synthetic command result', exitCode: 0 });
 });
 
-test('artifact watch applies a late native terminal without waiting for the fallback poll', async t => {
+const commandStepsAt = (step, toolCallId = 'command-call') => [
+  { stepIndex: step, type: 'PLANNER_RESPONSE', source: 'MODEL', toolCalls: [{ name: 'run_command', inputDigest: backgroundInputDigest(input) }] },
+  { stepIndex: step + 1, type: 'GENERIC', source: 'MODEL', status: 'RUNNING', taskId: parent + '/task-' + (step + 1), createdAt: at },
+];
+const doneAt = (step, toolCallId = 'command-call') => ({ kind: 'command', id: 'message-' + step,
+  taskId: parent + '/task-' + (step + 1), stepIndex: step + 1, toolCallId, toolName: 'run_command',
+  inputDigest: backgroundInputDigest(input), status: 'completed', exitCode: 0,
+  result: 'Synthetic command result', timestamp: later });
+
+test('artifact watch stops after the last terminal and re-arms for the next task', async t => {
   let snapshot = state();
   const events = [];
   let listener = null;
-  let closed = false;
+  let reads = 0;
   const roots = [];
+  const closers = [];
   const observer = new AntigravityBackground({ home: '/synthetic', threadId: parent, pollMs: 60000,
-    emit: event => events.push(event), isCurrent: () => true, read: async () => snapshot,
+    emit: event => events.push(event), isCurrent: () => true, read: async () => { reads += 1; return snapshot; },
     watch: (root, options, callback) => {
       roots.push(root);
       assert.equal(options.recursive, true);
       listener = callback;
-      return { close() { closed = true; }, on() {} };
+      const watcher = { closed: false, close() { this.closed = true; } };
+      closers.push(watcher);
+      return { close() { watcher.close(); }, on() {} };
     } });
   observer.configure(true);
   t.after(() => observer.close());
   const turn = { id: 'origin-turn', active: true };
-  observer.observe(turn, commandCall());
-  snapshot = { ...state(), steps: commandSteps() };
+  observer.observe(turn, { ...commandCall('first'), terminal: true });
+  snapshot = { ...state(), steps: commandStepsAt(1, 'first') };
   await observer.refresh();
-  assert.equal(events[0].task.status, 'running');
-  assert.deepEqual(roots, ['/synthetic/.gemini/antigravity-cli/brain/' + parent + '/.system_generated']);
+  assert.equal(events.at(-1).task.status, 'running');
+  assert.equal(roots.length, 1);
 
   turn.active = false;
-  snapshot = { ...state(), messages: [done()] };
-  listener('rename', 'messages/message.json');
+  snapshot = { ...state(), messages: [doneAt(1, 'first')] };
+  listener('rename', 'messages/one.json');
   await new Promise(resolve => setTimeout(resolve, 120));
   assert.equal(events.at(-1).task.status, 'completed');
-  assert.equal(events.at(-1).afterTurn, true);
-  observer.close();
-  assert.equal(closed, true);
+  assert.equal(closers[0].closed, true, 'watcher closes when nothing is pending');
+  const readsAtIdle = reads;
+
+  // The watcher is gone: an unrelated artifact write must not trigger another read.
+  listener('rename', 'messages/unrelated.json');
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(reads, readsAtIdle);
+
+  turn.active = true;
+  snapshot = state();
+  observer.observe(turn, { ...commandCall('second'), terminal: true });
+  snapshot = { ...state(), steps: commandStepsAt(10, 'second') };
+  await observer.refresh();
+  assert.equal(events.at(-1).task.status, 'running');
+  assert.equal(roots.length, 2, 'a new pending task subscribes again');
 });
 
 test('foreground completion, absent files and forged/unobserved command IDs never invent background tasks', async t => {
