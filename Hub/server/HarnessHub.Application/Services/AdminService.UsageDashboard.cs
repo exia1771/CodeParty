@@ -79,7 +79,7 @@ public sealed partial class AdminService
             var agentRuns = runsBySource[group.Key].ToArray();
             var total = new TotalsBuilder(LedgerSource);
             foreach (var row in rows) total.Add(row);
-            foreach (var run in agentRuns) total.AddRun(run.Usage, run.Provider, run.ModelId, run.StartedAt, run.EndedAt, RunTelemetrySource);
+            foreach (var run in agentRuns) total.AddRun(run.Usage, run.CachePair, run.Provider, run.ModelId, run.StartedAt, run.EndedAt, RunTelemetrySource);
             var byModel = BuildModels(rows, agentRuns);
             var byDay = BuildDays(rows, agentRuns);
             var lifetimeView = SumLifetime(group.Select(id => lifetime[id]));
@@ -89,7 +89,7 @@ public sealed partial class AdminService
 
         var all = new TotalsBuilder(LedgerSource);
         foreach (var row in entries) all.Add(row);
-        foreach (var run in runRows) all.AddRun(run.Usage, run.Provider, run.ModelId, run.StartedAt, run.EndedAt, RunTelemetrySource);
+        foreach (var run in runRows) all.AddRun(run.Usage, run.CachePair, run.Provider, run.ModelId, run.StartedAt, run.EndedAt, RunTelemetrySource);
         var allModels = BuildModels(entries, runRows);
         var allDays = BuildDays(entries, runRows);
 
@@ -125,7 +125,7 @@ public sealed partial class AdminService
         {
             var key = (run.Provider, run.ModelId);
             if (!groups.TryGetValue(key, out var builder)) groups[key] = builder = new TotalsBuilder(RunTelemetrySource);
-            builder.AddRun(run.Usage, run.Provider, run.ModelId, run.StartedAt, run.EndedAt, RunTelemetrySource);
+            builder.AddRun(run.Usage, run.CachePair, run.Provider, run.ModelId, run.StartedAt, run.EndedAt, RunTelemetrySource);
         }
         return groups.OrderBy(pair => pair.Key.Provider ?? string.Empty, StringComparer.Ordinal)
             .ThenBy(pair => pair.Key.ModelId ?? string.Empty, StringComparer.Ordinal)
@@ -156,7 +156,7 @@ public sealed partial class AdminService
             var started = run.StartedAt;
             var key = started.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             Add(key, DateOnly.FromDateTime(started.UtcDateTime), RunTelemetrySource, builder =>
-                builder.AddRun(run.Usage, run.Provider, run.ModelId, started, run.EndedAt, RunTelemetrySource));
+                builder.AddRun(run.Usage, run.CachePair, run.Provider, run.ModelId, started, run.EndedAt, RunTelemetrySource));
         }
         return groups.OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => pair.Value.Builder.ToDay(pair.Value.Date)).ToArray();
@@ -199,7 +199,7 @@ public sealed partial class AdminService
             var usage = UsageAggregation.AggregateUsage([root]);
             var model = models.Count == 1 ? models.First() : (null, null);
             if (!MatchesDashboardModel(query, model.Item1, model.Item2)) continue;
-            rows.Add(new RunUsageRow(run.AgentId, started, run.EndedAt, model.Item1, model.Item2, usage));
+            rows.Add(new RunUsageRow(run.AgentId, started, run.EndedAt, model.Item1, model.Item2, usage, CachePair.FromRun(root)));
         }
         return rows;
     }
@@ -214,7 +214,7 @@ public sealed partial class AdminService
                 ? modelId is null : string.Equals(modelId, modelFilter, StringComparison.Ordinal)));
     }
 
-    private sealed record RunUsageRow(Guid AgentId, DateTimeOffset StartedAt, DateTimeOffset? EndedAt, string? Provider, string? ModelId, UsageAggregate Usage);
+    private sealed record RunUsageRow(Guid AgentId, DateTimeOffset StartedAt, DateTimeOffset? EndedAt, string? Provider, string? ModelId, UsageAggregate Usage, CachePair? CachePair);
 
     private static IReadOnlyList<UsageDashboardCostSummary> SumLifetime(IEnumerable<AgentLifetimeCostView> values)
     {
@@ -256,6 +256,7 @@ public sealed partial class AdminService
         private readonly MetricAccumulator input = new();
         private readonly MetricAccumulator output = new();
         private readonly MetricAccumulator cached = new();
+        private readonly CacheHitAccumulator cacheHits = new();
         private readonly MetricAccumulator reasoning = new();
         private readonly SortedDictionary<string, (BigInteger Amount, bool Partial)> costs = new(StringComparer.Ordinal);
         private long turns;
@@ -280,6 +281,7 @@ public sealed partial class AdminService
             var usage = JsonSerializer.Deserialize<ReceiverRuntimeUsage>(row.UsageJson, HarnessJson.Options);
             if (usage is null) return;
             turns++;
+            cacheHits.Add(CachePair.FromUsage(usage), LedgerSource);
             input.Add(usage.InputTokens);
             output.Add(usage.OutputTokens);
             cached.Add(usage.CachedInputTokens);
@@ -318,9 +320,10 @@ public sealed partial class AdminService
             if (row.ReceivedAt > (asOf ?? DateTimeOffset.MinValue)) asOf = row.ReceivedAt;
         }
 
-        public void AddRun(UsageAggregate usage, string? provider, string? modelId, DateTimeOffset at, DateTimeOffset? endedAt, string source)
+        public void AddRun(UsageAggregate usage, CachePair? cachePair, string? provider, string? modelId, DateTimeOffset at, DateTimeOffset? endedAt, string source)
         {
             runs++;
+            cacheHits.Add(cachePair, source);
             sources.Add(source);
             if (endedAt is { } ended && ended > at)
             {
@@ -357,6 +360,7 @@ public sealed partial class AdminService
             Completeness = Completeness(),
             MissingDimensions = Missing(),
             Sources = sources.ToArray(),
+            CacheHits = cacheHits.ToView(),
             Performance = PerformanceView()
         };
 
@@ -373,6 +377,7 @@ public sealed partial class AdminService
             Completeness = Completeness(),
             MissingDimensions = Missing(),
             Sources = sources.ToArray(),
+            CacheHits = cacheHits.ToView(),
             Performance = PerformanceView()
         };
 
@@ -397,6 +402,7 @@ public sealed partial class AdminService
                 ByModel = byModel,
                 ByDay = byDay,
                 AsOf = last ?? asOf,
+                CacheHits = cacheHits.ToView(),
                 Performance = PerformanceView()
             };
         }
@@ -424,6 +430,7 @@ public sealed partial class AdminService
                 MissingDimensions = Missing(),
                 Sources = sources.ToArray(),
                 LifetimeCostByCurrency = lifetime,
+                CacheHits = cacheHits.ToView(),
                 Performance = PerformanceView()
             };
         }

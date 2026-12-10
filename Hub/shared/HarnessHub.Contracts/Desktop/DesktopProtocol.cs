@@ -40,6 +40,7 @@ public static class DesktopProtocol
     public const string KeyVaultDeviceBindingsHeader = "X-HarnessHub-Key-Vault-Device-Bindings";
     public const string FriendDefaultConnectorHeader = "X-HarnessHub-Friend-Default-Connector";
     public const string ReceiverTurnProgressHeader = "X-HarnessHub-Receiver-Turn-Progress";
+    public const string CacheUsageHeader = "X-HarnessHub-Cache-Usage";
     public const string RequestUsageHeader = "X-HarnessHub-Request-Usage";
     public const string MemoryManagementHeader = "X-HarnessHub-Memory-Management";
     public const string UpdatesVersion = "1";

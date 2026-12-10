@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -9,6 +11,7 @@ using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
+using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Contracts.Telemetry;
@@ -438,6 +441,132 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
         Assert.Null(all.Totals.AverageDurationMs);
         Assert.Null(all.Totals.AverageTtftMs);
         Assert.Equal(1, all.Totals.RequestCount);
+    }
+
+    [Fact]
+    public async Task Cache_hits_are_weighted_same_record_pairs_and_request_totals_ignore_pagination()
+    {
+        var receiver = await CreateAsync();
+        await Renew(receiver);
+        var at = fixture.Clock.UtcNow;
+        var first = Entry(receiver, "cache-first", 100, 5, at, model: "paired");
+        first = first with { Usage = first.Usage with { CachedInputTokens = Counter(50) } };
+        var zero = Entry(receiver, "cache-zero", 300, 5, at, provider: "zero-provider", model: "paired");
+        zero = zero with { Usage = zero.Usage with { CachedInputTokens = Counter(0) with { Quality = MetricQuality.Estimated } } };
+        var missing = Entry(receiver, "cache-missing", 900, 5, at, model: "missing");
+        missing = missing with { Usage = missing.Usage with { CachedInputTokens = new() { Quality = MetricQuality.Unknown } } };
+        var noInput = Entry(receiver, "cache-no-input", 0, 5, at, model: "missing");
+        var missingInput = Entry(receiver, "cache-missing-input", 100, 5, at, model: "missing");
+        missingInput = missingInput with { Usage = missingInput.Usage with
+        {
+            InputTokens = new() { Quality = MetricQuality.Unknown }, CachedInputTokens = Counter(90)
+        } };
+        var incompatible = Entry(receiver, "cache-incompatible", 10, 5, at, model: "missing");
+        incompatible = incompatible with { Usage = incompatible.Usage with { CachedInputTokens = Counter(11) } };
+        await Accept(receiver, first, zero, missing, noInput, missingInput, incompatible);
+        var all = await Admin.GetUsageDashboardAsync(receiver.TeamId, new());
+        Assert.Equal(6, all.TurnCount);
+        Assert.Equal(1310, all.InputTokens.Value);
+        CheckCache(all.CacheHits!, 6, 2, 1, "receiver_usage_ledger");
+        CheckCache(Assert.Single(all.Friends).CacheHits!, 6, 2, 1, "receiver_usage_ledger");
+        CheckCache(Assert.Single(all.ByDay).CacheHits!, 6, 2, 1, "receiver_usage_ledger");
+        var paired = (await Admin.GetUsageDashboardAsync(receiver.TeamId, new() { ModelId = "paired" })).CacheHits!;
+        var zeroOnly = Assert.Single(all.ByModel, model => model.Provider == "zero-provider").CacheHits!;
+        Assert.Equal(0d, zeroOnly.HitRate);
+        Assert.Equal("0", zeroOnly.CachedInputTokens);
+        Assert.Equal("300", zeroOnly.InputTokens);
+        Assert.Equal(1, zeroOnly.SampleCount);
+        Assert.Equal("complete", paired.Completeness);
+        Assert.Equal(0.125, paired.HitRate);
+        var unknown = Assert.Single(all.ByModel, model => model.ModelId == "missing").CacheHits!;
+        Assert.Equal(4, unknown.RecordCount);
+        Assert.Equal(0, unknown.SampleCount);
+        Assert.Null(unknown.HitRate);
+        Assert.Null(unknown.CachedInputTokens);
+        Assert.Null(unknown.InputTokens);
+        Assert.Equal("unknown", unknown.Quality);
+
+        var r1 = Request(first, "cache-request-first", 100, 5, at);
+        var r2 = Request(zero, "cache-request-zero", 300, 5, at);
+        var r3 = Request(missing, "cache-request-missing", 900, 5, at);
+        var r4 = Request(noInput, "cache-request-empty-input", 0, 5, at);
+        var r5 = Request(missingInput, "cache-request-missing-input", 100, 5, at) with { Usage = missingInput.Usage };
+        var r6 = Request(incompatible, "cache-request-incompatible", 10, 5, at);
+        await AcceptRequests(receiver, r1, r2, r3, r4, r5, r6);
+        var requests = await Admin.GetRequestUsageAsync(receiver.TeamId, new() { Limit = 1 });
+        Assert.Single(requests.Rows);
+        CheckCache(requests.Totals.CacheHits!, 6, 2, 1, "receiver_request_usage");
+        CheckCache((await Admin.GetRequestUsageAsync(receiver.TeamId, new() { Offset = 5, Limit = 1 })).Totals.CacheHits!,
+            6, 2, 1, "receiver_request_usage");
+        CheckCache(Assert.Single(requests.Friends).Totals.CacheHits!, 6, 2, 1, "receiver_request_usage");
+        CheckCache(Assert.Single(requests.ByDay).Totals.CacheHits!, 6, 2, 1, "receiver_request_usage");
+        var filtered = await Admin.GetRequestUsageAsync(receiver.TeamId, new() { ModelId = "paired", Limit = 1 });
+        Assert.Equal("complete", filtered.Totals.CacheHits!.Completeness);
+        Assert.Equal(0.125, filtered.Totals.CacheHits.HitRate);
+        Assert.Equal(6, (await Admin.GetUsageDashboardAsync(receiver.TeamId, new())).TurnCount);
+        var zeroRequest = (await Admin.GetRequestUsageAsync(receiver.TeamId, new() { ModelProvider = "zero-provider" })).Totals.CacheHits!;
+        Assert.Equal(0d, zeroRequest.HitRate);
+        Assert.Equal("0", zeroRequest.CachedInputTokens);
+
+        // Actual populated nested RPCs: a pre-C16 desktop must not receive any new member,
+        // including friend/model/day summaries and request groups.
+        foreach (var (method, query) in new (string, UsageDashboardQuery)[]
+        {
+            (nameof(IAdminService.GetUsageDashboardAsync), new UsageDashboardQuery()),
+            (nameof(IAdminService.GetRequestUsageAsync), new RequestUsageQuery { Limit = 1 })
+        })
+        {
+            foreach (var enabled in new[] { false, true })
+            {
+                using var rpc = new HttpRequestMessage(HttpMethod.Post, DesktopProtocol.Path + "/rpc/admin");
+                rpc.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+                rpc.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+                rpc.Headers.Add(DesktopProtocol.RequestUsageHeader, DesktopProtocol.Version);
+                if (enabled) rpc.Headers.Add(DesktopProtocol.CacheUsageHeader, DesktopProtocol.Version);
+                rpc.Content = JsonContent.Create(new DesktopCall
+                {
+                    Method = DesktopProtocol.MethodKey(typeof(IAdminService).GetMethod(method)!),
+                    Arguments = [JsonSerializer.SerializeToElement(receiver.TeamId, HarnessJson.Options),
+                        JsonSerializer.SerializeToElement(query, query.GetType(), HarnessJson.Options)]
+                }, options: HarnessJson.Options);
+                using var response = await fixture.Client.SendAsync(rpc);
+                response.EnsureSuccessStatusCode();
+                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                var root = json.RootElement;
+                var requestMode = method == nameof(IAdminService.GetRequestUsageAsync);
+                var totals = requestMode ? root.GetProperty("totals") : root;
+                Assert.Equal(enabled, totals.TryGetProperty("cache_hits", out _));
+                foreach (var name in new[] { "friends", "by_model", "by_day" })
+                {
+                    Assert.NotEmpty(root.GetProperty(name).EnumerateArray());
+                    foreach (var group in root.GetProperty(name).EnumerateArray())
+                    {
+                        var groupTotals = requestMode ? group.GetProperty("totals") : group;
+                        Assert.Equal(enabled, groupTotals.TryGetProperty("cache_hits", out _));
+                        if (!requestMode && name == "friends")
+                        {
+                            foreach (var nested in new[] { "by_model", "by_day" })
+                                foreach (var sub in group.GetProperty(nested).EnumerateArray())
+                                    Assert.Equal(enabled, sub.TryGetProperty("cache_hits", out _));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void CheckCache(UsageCacheHitSummary summary, long records, long samples, long estimates, string source)
+    {
+        Assert.Equal(records, summary.RecordCount);
+        Assert.Equal(samples, summary.SampleCount);
+        Assert.Equal(estimates, summary.EstimatedSampleCount);
+        Assert.Equal("400", summary.InputTokens);
+        Assert.Equal("50", summary.CachedInputTokens);
+        Assert.Equal(0.125, summary.HitRate);
+        Assert.Equal("partial", summary.Completeness);
+        Assert.Equal("estimated", summary.Quality);
+        Assert.Equal(source, Assert.Single(summary.Sources));
+        Assert.Equal(source, Assert.Single(summary.EstimatedSources));
     }
 
     private static ReceiverCostEstimate RequestCost(string amount) => new()

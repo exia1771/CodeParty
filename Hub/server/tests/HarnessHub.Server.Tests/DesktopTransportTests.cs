@@ -92,6 +92,59 @@ public sealed class DesktopTransportTests(ServerTestFixture fixture) : IClassFix
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cache_usage_is_independently_opt_in_for_meta_and_dashboard_responses(bool cache)
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        using var publicRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meta");
+        using var desktopRequest = DesktopRequest(HttpMethod.Get, "/connection");
+        foreach (var request in new[] { publicRequest, desktopRequest })
+        {
+            if (cache) request.Headers.Add(DesktopProtocol.CacheUsageHeader, DesktopProtocol.Version);
+            using var response = await fixture.Client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+            var entries = (request == publicRequest ? json.GetProperty("data") : json.GetProperty("meta")).GetProperty("entries");
+            Assert.Equal(cache, entries.TryGetProperty("usage_cache_hits", out var flag));
+            if (cache) Assert.True(flag.GetBoolean());
+            Assert.False(entries.TryGetProperty("receiver_request_usage", out _));
+        }
+        foreach (var (method, query) in new (string, UsageDashboardQuery)[]
+        {
+            (nameof(IAdminService.GetUsageDashboardAsync), new UsageDashboardQuery()),
+            (nameof(IAdminService.GetRequestUsageAsync), new RequestUsageQuery())
+        })
+        {
+            using var request = DesktopRequest(HttpMethod.Post, "/rpc/admin");
+            request.Headers.Add(DesktopProtocol.RequestUsageHeader, DesktopProtocol.Version);
+            if (cache) request.Headers.Add(DesktopProtocol.CacheUsageHeader, DesktopProtocol.Version);
+            request.Content = JsonContent.Create(new DesktopCall
+            {
+                Method = DesktopProtocol.MethodKey(typeof(IAdminService).GetMethod(method)!),
+                Arguments = [JsonSerializer.SerializeToElement(world.Team.TeamId, HarnessJson.Options),
+                    JsonSerializer.SerializeToElement(query, query.GetType(), HarnessJson.Options)]
+            }, options: HarnessJson.Options);
+            using var response = await fixture.Client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+            var totals = method == nameof(IAdminService.GetRequestUsageAsync) ? json.GetProperty("totals") : json;
+            Assert.Equal(cache, totals.TryGetProperty("cache_hits", out var summary));
+            if (cache)
+            {
+                Assert.Equal("unknown", summary.GetProperty("quality").GetString());
+                Assert.Equal(JsonValueKind.Null, summary.GetProperty("hit_rate").ValueKind);
+            }
+            if (method == nameof(IAdminService.GetUsageDashboardAsync))
+            {
+                Assert.NotEmpty(json.GetProperty("friends").EnumerateArray());
+                foreach (var friend in json.GetProperty("friends").EnumerateArray())
+                    Assert.Equal(cache, friend.TryGetProperty("cache_hits", out _));
+            }
+        }
+    }
+
     [Fact]
     public async Task Request_usage_and_memory_are_desktop_only_RPC_methods()
     {
@@ -100,6 +153,7 @@ public sealed class DesktopTransportTests(ServerTestFixture fixture) : IClassFix
         await using var remote = Factory(client);
         var meta = await remote.ProbeAsync();
         Assert.True(meta.Meta.Entries.ReceiverRequestUsage);
+        Assert.True(meta.Meta.Entries.UsageCacheHits);
         Assert.True(meta.Meta.Entries.ReceiverMemoryManagement);
         var usage = await remote.Create<IAdminService>().GetRequestUsageAsync(world.Team.TeamId, new());
         Assert.Equal("partial", usage.Coverage);
