@@ -982,7 +982,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
 
             if (matchingGrant is not null)
             {
-                if (source.SupportsDeviceBindings && matchingGrant.Devices.Count == 0)
+                if (source.SupportsDeviceBindings && matchingGrant.DeviceBindings.Count == 0)
                     warnings.Add(Loc.T("Preview.0310"));
             }
             else
@@ -1120,7 +1120,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
                 return (null, Loc.T("Preview.0308"), false, true);
             }
 
-            var deviceWarning = source.SupportsDeviceBindings && matchingGrants.All(grant => grant.Devices.Count == 0);
+            var deviceWarning = source.SupportsDeviceBindings && matchingGrants.All(grant => grant.DeviceBindings.Count == 0);
             return (preferredEntry, null, deviceWarning, false);
         }
 
@@ -1133,7 +1133,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
         {
             var grants = FindActiveAnyMatchingGrants(entry, member.AgentId, siteOrigin);
             if (grants.Count == 0) continue;
-            var deviceWarning = source.SupportsDeviceBindings && grants.All(grant => grant.Devices.Count == 0);
+            var deviceWarning = source.SupportsDeviceBindings && grants.All(grant => grant.DeviceBindings.Count == 0);
             return (entry, null, deviceWarning, false);
         }
 
@@ -1172,7 +1172,7 @@ internal sealed class BrowserSitesViewModel : ObservableObject, IDisposable
 
     private bool IsGrantScopeActiveForCurrentBranch(KeyVaultGrantView grant) => grant.ScopeKind switch
     {
-        KeyVaultScopeKinds.Any => true,
+        KeyVaultScopeKinds.AnyAuthorizedSession => true,
         KeyVaultScopeKinds.Project => grant.ProjectId == ProjectId,
         KeyVaultScopeKinds.Branch => grant.ProjectId == ProjectId && grant.BranchId == BranchId,
         _ => false

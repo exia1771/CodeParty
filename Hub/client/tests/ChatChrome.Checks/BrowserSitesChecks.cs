@@ -634,7 +634,8 @@ internal static class BrowserSitesChecks
                         SiteOrigin = "https://other.example.com",
                         Status = KeyVaultGrantStatuses.Active,
                         CreatedAt = DateTimeOffset.UtcNow,
-                        Devices = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, DisplayName = "Dev" }]
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                        DeviceBindings = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, InstallationId = Guid.NewGuid(), DisplayName = "Dev" }]
                     }
                 ]));
             InvokeButton(reloadBtn);
@@ -680,7 +681,8 @@ internal static class BrowserSitesChecks
                         SiteOrigin = "https://app.example.com",
                         Status = KeyVaultGrantStatuses.Active,
                         CreatedAt = DateTimeOffset.UtcNow,
-                        Devices = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, DisplayName = "Dev" }]
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                        DeviceBindings = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, InstallationId = Guid.NewGuid(), DisplayName = "Dev" }]
                     }
                 ]));
             InvokeButton(reloadBtn);
@@ -733,7 +735,8 @@ internal static class BrowserSitesChecks
                         Status = KeyVaultGrantStatuses.Active,
                         ExpiresAt = DateTimeOffset.UtcNow.AddDays(3),
                         CreatedAt = DateTimeOffset.UtcNow,
-                        Devices = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, DisplayName = "Locked Device" }]
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                        DeviceBindings = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, InstallationId = Guid.NewGuid(), DisplayName = "Locked Device" }]
                     }
                 ]));
             InvokeButton(reloadBtn);
@@ -1089,7 +1092,7 @@ internal static class BrowserSitesChecks
             {
                 var nextGrants = existing.Grants.ToList();
                 var deviceViews = (command.AllowedReceiverConnectorIds ?? [])
-                    .Select(id => new KeyVaultGrantDeviceView { ConnectorId = id, DisplayName = "Paired Device" })
+                    .Select(id => new KeyVaultGrantDeviceView { ConnectorId = id, InstallationId = Guid.NewGuid(), DisplayName = "Paired Device" })
                     .ToArray();
                 nextGrants.Add(new KeyVaultGrantView
                 {
@@ -1105,7 +1108,8 @@ internal static class BrowserSitesChecks
                     SiteOrigin = command.SiteOrigin,
                     Status = KeyVaultGrantStatuses.Active,
                     CreatedAt = DateTimeOffset.UtcNow,
-                    Devices = deviceViews
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    DeviceBindings = deviceViews
                 });
                 accounts[entryId] = existing with { EntryVersion = existing.EntryVersion + 1, Grants = nextGrants };
             }

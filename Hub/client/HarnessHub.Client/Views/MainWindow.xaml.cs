@@ -379,7 +379,7 @@ public partial class MainWindow : Window
     /// <summary>One "全部设置" window at a time; asking again brings it back to the front.</summary>
     private void ShowAllSettings()
     {
-        var explicitCaller = Settings.AllSettingsWindow.ConsumePendingReturnFocusWindow();
+        var explicitCaller = AllSettingsWindow.ConsumePendingReturnFocusWindow();
         var activeWindow = Application.Current?.Windows
             .OfType<Window>()
             .FirstOrDefault(window => window.IsLoaded && window.IsVisible && window.IsActive && !ReferenceEquals(window, allSettingsWindow));
@@ -387,7 +387,7 @@ public partial class MainWindow : Window
 
         ShowSingletonWindow(
             ref allSettingsWindow,
-            () => new Settings.AllSettingsWindow(viewModel, appearance.ApplyTitleBar),
+            () => new AllSettingsWindow(viewModel, appearance.ApplyTitleBar),
             () => viewModel.IsAllSettingsOpen = false);
 
         allSettingsWindow?.SetReturnFocusTarget(returnTarget);

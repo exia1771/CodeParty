@@ -281,6 +281,8 @@ public sealed class KeyVaultWebsiteAccountEditor : ObservableObject
         foreach (var row in CredentialRows) row.ClearSensitive();
     }
 
+    public void Reset() => Reset([]);
+
     public void Reset(KeyVaultWebsiteAccount? account) =>
         Reset(account is null ? [] : [account]);
 
@@ -908,7 +910,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         }
         GrantEditor = null;
         AccountEditor = new KeyVaultWebsiteAccountEditor();
-        AccountEditor.Reset(null);
+        AccountEditor.Reset();
         EditorRequested?.Invoke();
     }
 
