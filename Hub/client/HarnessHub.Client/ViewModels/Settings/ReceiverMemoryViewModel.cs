@@ -90,6 +90,7 @@ public sealed class ReceiverMemoryDirectoryItem : ObservableObject
         ReceiverMemoryRouteTarget target,
         bool isPartial,
         bool showRootSuffix,
+        string? receiverDisambiguator,
         bool mergedAcrossRoutes,
         ICommand viewCommand)
     {
@@ -103,6 +104,7 @@ public sealed class ReceiverMemoryDirectoryItem : ObservableObject
         Target = target;
         IsPartial = isPartial;
         ShowRootSuffix = showRootSuffix;
+        ReceiverDisambiguator = receiverDisambiguator;
         MergedAcrossRoutes = mergedAcrossRoutes;
         ViewCommand = viewCommand;
         ObserveLanguage(nameof(ScopeLabel), nameof(LocationLabel), nameof(RevisionSummary), nameof(AuthHintText), nameof(AccessibleName));
@@ -118,6 +120,7 @@ public sealed class ReceiverMemoryDirectoryItem : ObservableObject
     internal ReceiverMemoryRouteTarget Target { get; }
     public bool IsPartial { get; }
     public bool ShowRootSuffix { get; }
+    public string? ReceiverDisambiguator { get; }
     public bool MergedAcrossRoutes { get; }
     public ICommand ViewCommand { get; }
 
@@ -136,13 +139,16 @@ public sealed class ReceiverMemoryDirectoryItem : ObservableObject
             var rootSuffix = ShowRootSuffix && !string.IsNullOrEmpty(RootId)
                 ? Loc.F("Memory.Location.MultiRootSuffix", RootId[..Math.Min(8, RootId.Length)])
                 : string.Empty;
+            var receiverSuffix = !string.IsNullOrWhiteSpace(ReceiverDisambiguator)
+                ? Loc.F("Memory.Location.ReceiverSuffix", ReceiverDisambiguator)
+                : string.Empty;
             var cloneSuffix = Target.IsClone ? Loc.T("Memory.Location.CloneSuffix") : string.Empty;
             return Scope switch
             {
                 "conversation" => Loc.F("Memory.Location.Conversation", Target.AgentName + cloneSuffix, Target.ProjectName)
                     + (string.IsNullOrWhiteSpace(Target.BranchLabel) ? string.Empty : $" ({Target.BranchLabel})"),
-                "friend" => Loc.F("Memory.Location.Friend", Target.AgentName + cloneSuffix) + rootSuffix,
-                "global" => Loc.F("Memory.Location.Global", Target.AgentName) + rootSuffix,
+                "friend" => Loc.F("Memory.Location.Friend", Target.AgentName + cloneSuffix) + receiverSuffix + rootSuffix,
+                "global" => Loc.F("Memory.Location.Global", Target.AgentName) + receiverSuffix + rootSuffix,
                 _ => Target.AgentName
             };
         }
@@ -903,21 +909,52 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
         }
     }
 
-    private List<ReceiverMemoryDirectoryItem> BuildDirectoryItems(
+    internal List<ReceiverMemoryDirectoryItem> BuildDirectoryItems(
         IReadOnlyList<(ReceiverMemoryRouteTarget Target, ReceiverMemoryResult Result)> rawResults)
     {
-        // Count distinct reliable physical roots per global & per friend scope to surface disambiguators when >1 root exists.
+        // Count distinct reliable physical roots and trusted Receiver identities per global & per friend scope.
+        // Identical root_id across two different Connectors/Instances MUST NEVER be merged (local path+scope+owner hashes collide across devices).
         var globalRoots = rawResults
             .Where(pair => pair.Result.Scope == "global" && ValidRootId(pair.Result.RootId))
             .Select(pair => pair.Result.RootId!)
             .ToHashSet(StringComparer.Ordinal);
+        var globalReceivers = rawResults
+            .Where(pair => pair.Result.Scope == "global" && pair.Result.Entries is { Count: > 0 })
+            .Select(pair => (pair.Target.ConnectorId, pair.Target.ReceiverInstanceId))
+            .ToHashSet();
         var friendRoots = rawResults
             .Where(pair => pair.Result.Scope == "friend" && ValidRootId(pair.Result.RootId))
             .GroupBy(pair => pair.Target.CanonicalAgentId)
             .ToDictionary(g => g.Key, g => g.Select(pair => pair.Result.RootId!).ToHashSet(StringComparer.Ordinal));
+        var friendReceivers = rawResults
+            .Where(pair => pair.Result.Scope == "friend" && pair.Result.Entries is { Count: > 0 })
+            .GroupBy(pair => pair.Target.CanonicalAgentId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.Select(pair => (pair.Target.ConnectorId, pair.Target.ReceiverInstanceId)).ToHashSet());
 
         var deduped = new Dictionary<string, (ReceiverMemoryRouteTarget Target, ReceiverMemoryResult Result, ReceiverMemoryEntry Entry, bool Merged, bool ValidRoot)>(StringComparer.Ordinal);
         var resultList = new List<ReceiverMemoryDirectoryItem>();
+
+        string? ResolveReceiverDisambiguator(ReceiverMemoryRouteTarget target, string? scope)
+        {
+            if (scope == "global")
+            {
+                if (globalReceivers.Count <= 1) return null;
+                var multiInstance = globalReceivers.Count(r => r.ConnectorId == target.ConnectorId) > 1;
+                return FormatReceiverTag(target, multiInstance);
+            }
+
+            if (scope == "friend"
+                && friendReceivers.TryGetValue(target.CanonicalAgentId, out var set)
+                && set.Count > 1)
+            {
+                var multiInstance = set.Count(r => r.ConnectorId == target.ConnectorId) > 1;
+                return FormatReceiverTag(target, multiInstance);
+            }
+
+            return null;
+        }
 
         foreach (var (target, result) in rawResults)
         {
@@ -931,16 +968,23 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
                 string? dedupeKey = validRoot
                     ? scope switch
                     {
-                        "conversation" => $"conv:{target.ProjectId:N}:{target.MembershipId:N}:{rootId}:{entry.Key}",
-                        "friend" => $"friend:{target.CanonicalAgentId:N}:{rootId}:{entry.Key}",
-                        "global" => $"global:{rootId}:{entry.Key}",
+                        "conversation" => $"conv:{target.ProjectId:N}:{target.MembershipId:N}:{target.ConnectorId:N}:{target.ReceiverInstanceId:N}:{rootId}:{entry.Key}",
+                        "friend" => $"friend:{target.CanonicalAgentId:N}:{target.ConnectorId:N}:{target.ReceiverInstanceId:N}:{rootId}:{entry.Key}",
+                        "global" => $"global:{target.ConnectorId:N}:{target.ReceiverInstanceId:N}:{rootId}:{entry.Key}",
                         _ => null
                     }
                     : null;
 
                 if (dedupeKey is null)
                 {
-                    resultList.Add(CreateItem(target, result, entry, validRoot, showRootSuffix: false, merged: false));
+                    resultList.Add(CreateItem(
+                        target,
+                        result,
+                        entry,
+                        validRoot,
+                        showRootSuffix: false,
+                        receiverDisambiguator: ResolveReceiverDisambiguator(target, scope),
+                        merged: false));
                     continue;
                 }
 
@@ -967,7 +1011,8 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
                 "friend" => friendRoots.TryGetValue(item.Target.CanonicalAgentId, out var set) && set.Count > 1,
                 _ => false
             };
-            resultList.Add(CreateItem(item.Target, item.Result, item.Entry, item.ValidRoot, showRootSuffix, item.Merged));
+            var receiverDisambiguator = ResolveReceiverDisambiguator(item.Target, item.Result.Scope);
+            resultList.Add(CreateItem(item.Target, item.Result, item.Entry, item.ValidRoot, showRootSuffix, receiverDisambiguator, item.Merged));
         }
 
         return resultList
@@ -977,12 +1022,21 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             .ToList();
     }
 
+    private static string FormatReceiverTag(ReceiverMemoryRouteTarget target, bool includeInstance)
+    {
+        var connShort = target.ConnectorId.ToString("N")[..8];
+        if (!includeInstance) return connShort;
+        var instShort = target.ReceiverInstanceId.ToString("N")[..4];
+        return $"{connShort}/{instShort}";
+    }
+
     private ReceiverMemoryDirectoryItem CreateItem(
         ReceiverMemoryRouteTarget target,
         ReceiverMemoryResult result,
         ReceiverMemoryEntry entry,
         bool validRoot,
         bool showRootSuffix,
+        string? receiverDisambiguator,
         bool merged)
     {
         ReceiverMemoryDirectoryItem? item = null;
@@ -1002,6 +1056,7 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             target,
             result.Partial == true,
             showRootSuffix,
+            receiverDisambiguator,
             merged,
             command);
         return item;

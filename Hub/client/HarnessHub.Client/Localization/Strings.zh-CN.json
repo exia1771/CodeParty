@@ -4553,6 +4553,7 @@
   "Memory.Location.Conversation": "{0} · {1}",
   "Memory.Location.CloneSuffix": "（分支克隆）",
   "Memory.Location.MultiRootSuffix": " · 根 {0}",
+  "Memory.Location.ReceiverSuffix": " · 接收端 {0}",
   "Memory.RouteState.Ready": "就绪",
   "Memory.RouteState.Offline": "离线或未启动",
   "Memory.RouteState.Unsupported": "接入端不支持 Memory",

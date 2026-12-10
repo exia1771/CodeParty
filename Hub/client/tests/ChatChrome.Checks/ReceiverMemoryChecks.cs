@@ -31,6 +31,7 @@ internal static class ReceiverMemoryChecks
         CheckUnsupportedHub();
         CheckEmptyWithUnavailableRoutesVsAllReady();
         CheckCatalogKeysAndTranslations();
+        CheckSameReceiverDedupeVsMultiConnectorSameRoot();
         CheckFullWorkflowAndModals(screenshots);
 
         Console.WriteLine("PASS: C12 Receiver Memory AllSettings full-width directory, trusted locations, root_id safety, read-only inline View modal, error states, Light/Dark/Narrow screenshots");
@@ -152,6 +153,98 @@ internal static class ReceiverMemoryChecks
         }
     }
 
+    private static void CheckSameReceiverDedupeVsMultiConnectorSameRoot()
+    {
+        var memory = ContextMenuServiceProxy.Make<IReceiverMemoryService>((m, _) => throw new NotSupportedException(m.Name));
+        var f = new MemoryFixture(memory, supportsMemoryManagement: true);
+        var vm = f.Main.AllSettings.Memory!;
+        var sharedRoot = new string('a', 64);
+        var conn1 = Guid.NewGuid();
+        var conn2 = Guid.NewGuid();
+        var inst1 = Guid.NewGuid();
+        var inst1b = Guid.NewGuid();
+        var inst2 = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+
+        var tConn1P1 = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P1", Guid.NewGuid(), agentId, agentId, "Sol", false, null, conn1, inst1, 1, null);
+        var tConn1P2 = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P2", Guid.NewGuid(), agentId, agentId, "Sol", false, null, conn1, inst1, 1, null);
+        var tConn2 = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P3", Guid.NewGuid(), agentId, agentId, "Sol", false, null, conn2, inst2, 1, null);
+        var tConn1NewInst = new ReceiverMemoryRouteTarget(Guid.NewGuid(), "P4", Guid.NewGuid(), agentId, agentId, "Sol", false, null, conn1, inst1b, 1, null);
+
+        // 1. Same (ConnectorId, ReceiverInstanceId, root_id, key) deduplicates cleanly across routes and keeps newer revision
+        var sameReceiverRows = vm.BuildDirectoryItems(
+        [
+            (tConn1P1, new ReceiverMemoryResult
+            {
+                RequestId = Guid.NewGuid(),
+                State = "ready",
+                Scope = "friend",
+                RootId = sharedRoot,
+                Entries = [new ReceiverMemoryEntry { Key = "k_same", Revision = 3, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-5), CanView = true }]
+            }),
+            (tConn1P2, new ReceiverMemoryResult
+            {
+                RequestId = Guid.NewGuid(),
+                State = "ready",
+                Scope = "friend",
+                RootId = sharedRoot,
+                Entries = [new ReceiverMemoryEntry { Key = "k_same", Revision = 7, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1), CanView = true }]
+            })
+        ]);
+        Assert(sameReceiverRows.Count == 1 && sameReceiverRows[0].Revision == 7 && sameReceiverRows[0].MergedAcrossRoutes,
+            $"Same receiver & instance sharing verified root must deduplicate to latest rev; count={sameReceiverRows.Count}");
+
+        // 2. Different ConnectorIds with identical root_id + key must keep 2 rows and distinguish locations by connector id
+        var twoConnectorRows = vm.BuildDirectoryItems(
+        [
+            (tConn1P1, new ReceiverMemoryResult
+            {
+                RequestId = Guid.NewGuid(),
+                State = "ready",
+                Scope = "global",
+                RootId = sharedRoot,
+                Entries = [new ReceiverMemoryEntry { Key = "k_shared", Revision = 4, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-2), CanView = true }]
+            }),
+            (tConn2, new ReceiverMemoryResult
+            {
+                RequestId = Guid.NewGuid(),
+                State = "ready",
+                Scope = "global",
+                RootId = sharedRoot,
+                Entries = [new ReceiverMemoryEntry { Key = "k_shared", Revision = 9, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1), CanView = true }]
+            })
+        ]);
+        Assert(twoConnectorRows.Count == 2
+            && twoConnectorRows.Any(r => r.LocationLabel.Contains(conn1.ToString("N")[..8], StringComparison.Ordinal))
+            && twoConnectorRows.Any(r => r.LocationLabel.Contains(conn2.ToString("N")[..8], StringComparison.Ordinal)),
+            $"Two different connectors with identical root_id+key must retain 2 rows with connector disambiguators");
+
+        // 3. Same ConnectorId but distinct ReceiverInstanceId with identical root_id + key must keep 2 rows and distinguish instance
+        var twoInstanceRows = vm.BuildDirectoryItems(
+        [
+            (tConn1P1, new ReceiverMemoryResult
+            {
+                RequestId = Guid.NewGuid(),
+                State = "ready",
+                Scope = "friend",
+                RootId = sharedRoot,
+                Entries = [new ReceiverMemoryEntry { Key = "k_inst", Revision = 2, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-3), CanView = true }]
+            }),
+            (tConn1NewInst, new ReceiverMemoryResult
+            {
+                RequestId = Guid.NewGuid(),
+                State = "ready",
+                Scope = "friend",
+                RootId = sharedRoot,
+                Entries = [new ReceiverMemoryEntry { Key = "k_inst", Revision = 5, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1), CanView = true }]
+            })
+        ]);
+        Assert(twoInstanceRows.Count == 2
+            && twoInstanceRows.Any(r => r.LocationLabel.Contains($"{conn1.ToString("N")[..8]}/{inst1.ToString("N")[..4]}", StringComparison.Ordinal))
+            && twoInstanceRows.Any(r => r.LocationLabel.Contains($"{conn1.ToString("N")[..8]}/{inst1b.ToString("N")[..4]}", StringComparison.Ordinal)),
+            "Distinct ReceiverInstanceIds on the same ConnectorId must retain both rows with instance suffix");
+    }
+
     private static void CheckFullWorkflowAndModals(string? screenshots)
     {
         var rootA = new string('1', 64);
@@ -167,8 +260,18 @@ internal static class ReceiverMemoryChecks
             if (method.Name == nameof(IReceiverMemoryService.ListAsync))
             {
                 var isClone = query.MembershipId == f!.SolCloneMembershipId;
+                var isSecondConn = query.MembershipId == f.SolSecondMembershipId || query.ConnectorId == f.SolSecondConnectorId;
                 return Task.FromResult(query.Scope switch
                 {
+                    "conversation" when isSecondConn => new ReceiverMemoryResult
+                    {
+                        RequestId = Guid.NewGuid(),
+                        State = "ready",
+                        Scope = "conversation",
+                        RootId = rootA,
+                        Partial = false,
+                        Entries = []
+                    },
                     "conversation" when !isClone => new ReceiverMemoryResult
                     {
                         RequestId = Guid.NewGuid(),
@@ -205,6 +308,18 @@ internal static class ReceiverMemoryChecks
                             }
                         ]
                     },
+                    "friend" when isSecondConn => new ReceiverMemoryResult
+                    {
+                        RequestId = Guid.NewGuid(),
+                        State = "ready",
+                        Scope = "friend",
+                        RootId = rootA,
+                        Partial = false,
+                        Entries =
+                        [
+                            new ReceiverMemoryEntry { Key = "pref_commit_style", Revision = 7, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-2), CanView = true }
+                        ]
+                    },
                     "friend" => new ReceiverMemoryResult
                     {
                         RequestId = Guid.NewGuid(),
@@ -221,6 +336,18 @@ internal static class ReceiverMemoryChecks
                                 new ReceiverMemoryEntry { Key = "pref_commit_style", Revision = 5, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-15), CanView = true },
                                 new ReceiverMemoryEntry { Key = "multi_root_note", Revision = 3, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-10), CanView = false }
                               ]
+                    },
+                    "global" when isSecondConn => new ReceiverMemoryResult
+                    {
+                        RequestId = Guid.NewGuid(),
+                        State = "ready",
+                        Scope = "global",
+                        RootId = rootA,
+                        Partial = false,
+                        Entries =
+                        [
+                            new ReceiverMemoryEntry { Key = "shared_protocol_v2", Revision = 8, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-2), CanView = true }
+                        ]
                     },
                     "global" => new ReceiverMemoryResult
                     {
@@ -275,7 +402,7 @@ internal static class ReceiverMemoryChecks
             throw new NotSupportedException(method.Name);
         });
 
-        f = new MemoryFixture(memory, supportsMemoryManagement: true);
+        f = new MemoryFixture(memory, supportsMemoryManagement: true, includeSecondSolConnector: true);
         var settings = new AllSettingsWindow(f.Main, _ => { })
         {
             ShowActivated = false,
@@ -322,10 +449,22 @@ internal static class ReceiverMemoryChecks
                     $"LocationLabel leaked unsafe path: '{row.LocationLabel}'");
             }
 
-            // 4. global with untrusted root (badPathRoot) must NOT merge into rootA global row -> both rows remain distinct!
+            // 4. Two distinct connectors with identical root_id (rootA) + key MUST retain separate rows in both global and friend scopes,
+            //    and global with untrusted root (badPathRoot) must also remain separate!
             var globalRows = vm.FilteredItems.Where(i => i.Scope == "global").ToList();
-            Assert(globalRows.Count == 2,
-                $"Expected 2 distinct global rows (valid rootA vs untrusted root kept separate), got {globalRows.Count}");
+            Assert(globalRows.Count == 3
+                && globalRows.Count(r => r.RootId == rootA && r.Key == "shared_protocol_v2") == 2
+                && globalRows.Any(r => r.LocationLabel.Contains($"接收端 {f.SolConnectorId.ToString("N")[..8]}", StringComparison.Ordinal))
+                && globalRows.Any(r => r.LocationLabel.Contains($"接收端 {f.SolSecondConnectorId.ToString("N")[..8]}", StringComparison.Ordinal)),
+                $"Expected 3 distinct global rows (2 connectors with same rootA + 1 untrusted root) with receiver suffix; got {globalRows.Count}");
+
+            var sameRootFriendRows = vm.FilteredItems
+                .Where(i => i.Scope == "friend" && i.Key == "pref_commit_style" && i.RootId == rootA)
+                .ToList();
+            Assert(sameRootFriendRows.Count == 2
+                && sameRootFriendRows.Any(r => r.LocationLabel.Contains($"接收端 {f.SolConnectorId.ToString("N")[..8]}", StringComparison.Ordinal))
+                && sameRootFriendRows.Any(r => r.LocationLabel.Contains($"接收端 {f.SolSecondConnectorId.ToString("N")[..8]}", StringComparison.Ordinal)),
+                $"Two different connectors returning same friend root_id + key must remain 2 distinct rows; got {sameRootFriendRows.Count}");
 
             // 5. Same friend, different valid roots (rootA & rootB) show multi-root disambiguator suffix!
             var multiRootFriendRows = vm.FilteredItems.Where(i => i.Scope == "friend" && i.Key == "multi_root_note").ToList();
@@ -462,18 +601,22 @@ internal static class ReceiverMemoryChecks
     {
         public readonly Guid TeamId = Guid.NewGuid();
         public readonly Guid ProjectId = Guid.NewGuid();
+        public readonly Guid SecondProjectId = Guid.NewGuid();
         public readonly Guid BranchId = Guid.NewGuid();
         public readonly Guid SolAgentId = Guid.NewGuid();
         public readonly Guid OpusAgentId = Guid.NewGuid();
         public readonly Guid DaFeiYuAgentId = Guid.NewGuid();
         public readonly Guid SolMembershipId = Guid.NewGuid();
+        public readonly Guid SolSecondMembershipId = Guid.NewGuid();
         public readonly Guid SolCloneMembershipId = Guid.NewGuid();
         public readonly Guid SolCloneAgentId = Guid.NewGuid();
         public readonly Guid OpusMembershipId = Guid.NewGuid();
         public readonly Guid SolConnectorId = Guid.NewGuid();
+        public readonly Guid SolSecondConnectorId = Guid.NewGuid();
         public readonly Guid SolCloneConnectorId = Guid.NewGuid();
         public readonly Guid OpusConnectorId = Guid.NewGuid();
         public readonly Guid SolInstanceId = Guid.NewGuid();
+        public readonly Guid SolSecondInstanceId = Guid.NewGuid();
         public readonly Guid SolCloneInstanceId = Guid.NewGuid();
         public readonly Guid OpusInstanceId = Guid.NewGuid();
         public MainWindowViewModel Main { get; }
@@ -482,55 +625,78 @@ internal static class ReceiverMemoryChecks
             IReceiverMemoryService memoryService,
             bool supportsMemoryManagement,
             bool includeOfflineFriend = true,
-            bool includeUnsupportedFriend = true)
+            bool includeUnsupportedFriend = true,
+            bool includeSecondSolConnector = false)
         {
-            var queries = ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+            var projectList = new List<ProjectView>
             {
-                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult
+                new()
                 {
-                    Projects =
-                    [
-                        new ProjectView
+                    ProjectId = ProjectId,
+                    TeamId = TeamId,
+                    Name = "Code Party",
+                    ConversationKind = ConversationKinds.Group,
+                    DispatchPaused = false,
+                    Version = 1,
+                    CreatedAt = DateTimeOffset.UtcNow.AddDays(-10),
+                    ActiveBranchId = BranchId
+                }
+            };
+            if (includeSecondSolConnector)
+            {
+                projectList.Add(new ProjectView
+                {
+                    ProjectId = SecondProjectId,
+                    TeamId = TeamId,
+                    Name = "Sol Direct (Workstation 2)",
+                    ConversationKind = ConversationKinds.Direct,
+                    DirectAgentId = SolAgentId,
+                    DispatchPaused = false,
+                    Version = 1,
+                    CreatedAt = DateTimeOffset.UtcNow.AddDays(-5)
+                });
+            }
+
+            var queries = ContextMenuServiceProxy.Make<IQueryService>((method, args) => method.Name switch
+            {
+                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = projectList }),
+                nameof(IQueryService.GetSnapshotAsync) => Task.FromResult((Guid)args![0]! == SecondProjectId
+                    ? new ProjectSnapshotView
+                    {
+                        Project = projectList.Last(),
+                        Members = [MakeReadyMember(SolAgentId, SolSecondMembershipId, SolSecondConnectorId, SolSecondInstanceId, "Sol")],
+                        RecentMessages = [],
+                        Tasks = [],
+                        ActiveRuns = [],
+                        Usage = new UsageSummaryView
                         {
-                            ProjectId = ProjectId,
-                            TeamId = TeamId,
-                            Name = "Code Party",
-                            ConversationKind = ConversationKinds.Group,
-                            DispatchPaused = false,
-                            Version = 1,
-                            CreatedAt = DateTimeOffset.UtcNow.AddDays(-10),
-                            ActiveBranchId = BranchId
-                        }
-                    ]
-                }),
-                nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(new ProjectSnapshotView
-                {
-                    Project = new ProjectView
+                            InputTokens = new UsageMetricSummary { Value = 0, Quality = "reported", Completeness = "complete" },
+                            OutputTokens = new UsageMetricSummary { Value = 0, Quality = "reported", Completeness = "complete" },
+                            TotalTokens = new UsageMetricSummary { Value = 0, Quality = "reported", Completeness = "complete" },
+                            CostByCurrency = [],
+                            Scope = "project"
+                        },
+                        EventCursor = 0,
+                        GeneratedAt = DateTimeOffset.UtcNow
+                    }
+                    : new ProjectSnapshotView
                     {
-                        ProjectId = ProjectId,
-                        TeamId = TeamId,
-                        Name = "Code Party",
-                        ConversationKind = ConversationKinds.Group,
-                        DispatchPaused = false,
-                        Version = 1,
-                        CreatedAt = DateTimeOffset.UtcNow.AddDays(-10),
-                        ActiveBranchId = BranchId
-                    },
-                    Members = BuildPrimaryMembers(includeUnsupportedFriend),
-                    RecentMessages = [],
-                    Tasks = [],
-                    ActiveRuns = [],
-                    Usage = new UsageSummaryView
-                    {
-                        InputTokens = new UsageMetricSummary { Value = 0, Quality = "reported", Completeness = "complete" },
-                        OutputTokens = new UsageMetricSummary { Value = 0, Quality = "reported", Completeness = "complete" },
-                        TotalTokens = new UsageMetricSummary { Value = 0, Quality = "reported", Completeness = "complete" },
-                        CostByCurrency = [],
-                        Scope = "project"
-                    },
-                    EventCursor = 0,
-                    GeneratedAt = DateTimeOffset.UtcNow
-                }),
+                        Project = projectList[0],
+                        Members = BuildPrimaryMembers(includeUnsupportedFriend),
+                        RecentMessages = [],
+                        Tasks = [],
+                        ActiveRuns = [],
+                        Usage = new UsageSummaryView
+                        {
+                            InputTokens = new UsageMetricSummary { Value = 0, Quality = "reported", Completeness = "complete" },
+                            OutputTokens = new UsageMetricSummary { Value = 0, Quality = "reported", Completeness = "complete" },
+                            TotalTokens = new UsageMetricSummary { Value = 0, Quality = "reported", Completeness = "complete" },
+                            CostByCurrency = [],
+                            Scope = "project"
+                        },
+                        EventCursor = 0,
+                        GeneratedAt = DateTimeOffset.UtcNow
+                    }),
                 nameof(IQueryService.GetBranchMembersAsync) => Task.FromResult(new MembersResult
                 {
                     Members =
@@ -556,6 +722,7 @@ internal static class ReceiverMemoryChecks
                 MakeConnector(SolConnectorId, SolAgentId),
                 MakeConnector(SolCloneConnectorId, SolAgentId)
             };
+            if (includeSecondSolConnector) connectors.Add(MakeConnector(SolSecondConnectorId, SolAgentId));
             if (includeUnsupportedFriend) connectors.Add(MakeConnector(OpusConnectorId, OpusAgentId));
 
             var admin = ContextMenuServiceProxy.Make<IAdminService>((method, _) => method.Name switch

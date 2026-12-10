@@ -4553,6 +4553,7 @@
   "Memory.Location.Conversation": "{0} · {1}",
   "Memory.Location.CloneSuffix": " (Clone)",
   "Memory.Location.MultiRootSuffix": " · Root {0}",
+  "Memory.Location.ReceiverSuffix": " · Receiver {0}",
   "Memory.RouteState.Ready": "Ready",
   "Memory.RouteState.Offline": "Offline or stopped",
   "Memory.RouteState.Unsupported": "Memory unsupported",
