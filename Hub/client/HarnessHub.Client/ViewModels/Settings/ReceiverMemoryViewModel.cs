@@ -712,7 +712,6 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
             {
                 var member = snap.Member;
                 agentsWithAnyRoute.Add(member.AgentId);
-                if (member.SourceAgentId is { } sourceId) agentsWithAnyRoute.Add(sourceId);
 
                 var agentName = !string.IsNullOrWhiteSpace(member.Name)
                     ? member.Name

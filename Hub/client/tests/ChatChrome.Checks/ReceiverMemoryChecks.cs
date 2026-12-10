@@ -104,6 +104,24 @@ internal static class ReceiverMemoryChecks
             && allReady.Main.AllSettings.Memory.EmptyText == Loc.T("Memory.EmptyClean"),
             $"Empty directory with all routes ready expected Memory.EmptyClean, got '{allReady.Main.AllSettings.Memory.EmptyText}'");
         allReady.Main.AllSettings.Memory.Close();
+
+        // Clone-only live route must NOT mark active source friend without own route as covered;
+        // source friend remains unavailable and directory warns that unlisted != non-existent.
+        var cloneOnlyRoute = new MemoryFixture(
+            memory,
+            supportsMemoryManagement: true,
+            includeOfflineFriend: false,
+            includeUnsupportedFriend: false,
+            includePrimarySolRoute: false);
+        var cloneOnlyVm = cloneOnlyRoute.Main.AllSettings.Memory!;
+        Pump(cloneOnlyVm.OpenAsync());
+        Assert(cloneOnlyVm.IsEmpty
+            && cloneOnlyVm.HasUnavailableRoutes
+            && cloneOnlyVm.EmptyText == Loc.T("Memory.EmptyPartialOrUnavailable")
+            && cloneOnlyVm.Routes.Any(r => r.IsReady && r.DisplayName.Contains("Sol (branch)", StringComparison.Ordinal))
+            && cloneOnlyVm.Routes.Any(r => !r.IsReady && r.Tone == "unavailable" && r.DisplayName == "Sol" && r.StatusText == Loc.T("Memory.RouteState.NoRoute")),
+            $"Clone-only route must leave route-less active source friend unavailable ('unlisted != absent'); got hasUnavailable={cloneOnlyVm.HasUnavailableRoutes}, empty='{cloneOnlyVm.EmptyText}'");
+        cloneOnlyVm.Close();
     }
 
     private static void CheckCatalogKeysAndTranslations()
@@ -726,7 +744,8 @@ internal static class ReceiverMemoryChecks
             bool supportsMemoryManagement,
             bool includeOfflineFriend = true,
             bool includeUnsupportedFriend = true,
-            bool includeSecondSolConnector = false)
+            bool includeSecondSolConnector = false,
+            bool includePrimarySolRoute = true)
         {
             var projectList = new List<ProjectView>
             {
@@ -782,7 +801,7 @@ internal static class ReceiverMemoryChecks
                     : new ProjectSnapshotView
                     {
                         Project = projectList[0],
-                        Members = BuildPrimaryMembers(includeUnsupportedFriend),
+                        Members = BuildPrimaryMembers(includeUnsupportedFriend, includePrimarySolRoute),
                         RecentMessages = [],
                         Tasks = [],
                         ActiveRuns = [],
@@ -861,12 +880,11 @@ internal static class ReceiverMemoryChecks
                 .SetValue(Main.AllSettings, vm);
         }
 
-        private IReadOnlyList<MemberView> BuildPrimaryMembers(bool includeUnsupportedFriend)
+        private IReadOnlyList<MemberView> BuildPrimaryMembers(bool includeUnsupportedFriend, bool includePrimarySolRoute)
         {
-            var list = new List<MemberView>
-            {
-                MakeReadyMember(SolAgentId, SolMembershipId, SolConnectorId, SolInstanceId, "Sol")
-            };
+            var list = new List<MemberView>();
+            if (includePrimarySolRoute)
+                list.Add(MakeReadyMember(SolAgentId, SolMembershipId, SolConnectorId, SolInstanceId, "Sol"));
             if (includeUnsupportedFriend)
             {
                 var reqId = Guid.NewGuid();
