@@ -2893,25 +2893,7 @@ export class Connector {
     if (!local || !workspace) return null;
     const store = createMemoryStore({ ...local, workspace },
       { secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] });
-    return {
-      list: async scope => {
-        const canView = await this.memoryReadAuthorized();
-        return store.managementList({ scope }, { canView });
-      },
-      read: async args => {
-        const authorized = await this.memoryReadAuthorized();
-        return store.managementRead(args, { authorized });
-      },
-    };
-  }
-
-  async memoryReadAuthorized() {
-    if (this.config?.memoryManagementRead === true) return true;
-    if (typeof this.config?.configFile !== 'string') return false;
-    try {
-      const config = JSON.parse(await readFile(this.config.configFile, 'utf8'));
-      return config?.memoryManagementRead === true;
-    } catch { return false; }
+    return { list: scope => store.managementList({ scope }), read: args => store.managementRead(args) };
   }
 
   async syncMemoryManagement() {

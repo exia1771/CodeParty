@@ -553,6 +553,32 @@ test('request counters keep missing fields unknown, real zeros real, and only a 
   await runtime.stop();
 });
 
+test('a repeated message_stop does not move the first observed request time', async () => {
+  const { runtime } = await runtimeWith({ onInput: async q => {
+    q.emit(streamEvent({ type: 'message_start', message: { id: 'msg_repeat', model: 'claude-synthetic' } }));
+    q.emit(assistant([{ type: 'text', text: 'first' }], { id: 'msg_repeat',
+      usage: { input_tokens: 10, cache_read_input_tokens: 1, cache_creation_input_tokens: 1, output_tokens: 5 } }));
+    q.emit(streamEvent({ type: 'message_stop' }));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    q.emit(streamEvent({ type: 'message_start', message: { id: 'msg_repeat', model: 'claude-synthetic' } }));
+    q.emit(assistant([{ type: 'text', text: 'second' }], { id: 'msg_repeat',
+      usage: { input_tokens: 10, cache_read_input_tokens: 1, cache_creation_input_tokens: 1, output_tokens: 6 } }));
+    q.emit(streamEvent({ type: 'message_stop' }));
+    q.emit(result({ usage: { input_tokens: 10, output_tokens: 6 }, result: 'done' }));
+  } });
+  await runtime.start();
+  const id = await runtime.open();
+  const requests = collect(runtime, 'request-usage');
+  await runtime.prompt(id, 'hi');
+  const rows = requests.filter(item => item.nativeRequestId === 'msg_repeat');
+  const stops = rows.map(item => item.occurredAt).filter(Boolean);
+  assert.ok(stops.length >= 1);
+  assert.equal(new Set(stops).size, 1, 'the first stop time is never replaced');
+  assert.equal(rows.some(item => item.occurredAt && item.counters.output === 6), true,
+    'the later snapshot keeps the first stop time');
+  await runtime.stop();
+});
+
 test('turnOutputTokens sums only our own results, once each, and is unknown when one lacks a count', async () => {
   const { runtime } = await runtimeWith({ onInput: async q => {
     q.emit(assistant([{ type: 'text', text: 'done' }], { id: 'm1', usage: { input_tokens: 10, output_tokens: 7 } }));

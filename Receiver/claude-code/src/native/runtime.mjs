@@ -517,7 +517,7 @@ export class NativeRuntime extends EventEmitter {
       adaptiveThinking: entry?.supportsAdaptiveThinking === true,
       extensionManager, extensionState, extensionReceipt: null, init: null,
       hasHistory: Boolean(source), active: null, closing: null, query: null, input: null, pump: null, dead: false,
-      totals: baseline, last: null, window: null, seenMessages: new Map(), requestStops: new Map(), requestLatest: new Map(), streamResponseId: null, tasks: new Map(), taskTools: new Map(), foreground: new Map(),
+      totals: baseline, last: null, window: null, seenMessages: new Map(), requestStops: new Map(), requestStopEmitted: new Set(), requestLatest: new Map(), streamResponseId: null, tasks: new Map(), taskTools: new Map(), foreground: new Map(),
       helperApprovalReasons: new Map(),
       plan: new ClaudePlan(),
       lifecycle: false, acks: new Map(),
@@ -1241,12 +1241,20 @@ export class NativeRuntime extends EventEmitter {
     if (event.type !== 'message_stop' || !text(thread.streamResponseId)) return;
     const id = thread.streamResponseId;
     thread.streamResponseId = null;
-    const at = new Date().toISOString();
-    thread.requestStops.set(id, at);
-    if (thread.requestStops.size > 2000) thread.requestStops.delete(thread.requestStops.keys().next().value);
+    // The first observed stop wins. A repeated stop (same active turn or a replayed
+    // frame) must not move the request date or publish another snapshot.
+    if (!thread.requestStops.has(id)) {
+      thread.requestStops.set(id, new Date().toISOString());
+      if (thread.requestStops.size > 2000) thread.requestStops.delete(thread.requestStops.keys().next().value);
+    }
+    if (thread.requestStopEmitted.has(id)) return;
+    const at = thread.requestStops.get(id);
     const latest = thread.requestLatest.get(id);
+    if (!latest?.turnId) return;
+    thread.requestStopEmitted.add(id);
+    if (thread.requestStopEmitted.size > 2000) thread.requestStopEmitted.delete(thread.requestStopEmitted.keys().next().value);
     // Rewrite the same request id with the observed stop; the connector keeps one snapshot.
-    if (latest?.turnId) this.emit('request-usage', { threadId: thread.id, turnId: latest.turnId,
+    this.emit('request-usage', { threadId: thread.id, turnId: latest.turnId,
       nativeRequestId: id, source: 'claude.sdk.assistant_message', model: latest.model,
       status: 'succeeded', counters: latest.counters, occurredAt: at });
   }

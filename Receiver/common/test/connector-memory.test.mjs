@@ -34,7 +34,7 @@ test('a live connector route reaches Memory list without the request projection 
   connector.stopped = false;
   connector.memoryManagementEnabled = true;
   connector.instanceId = instanceId;
-  connector.config = { memoryManagementRead: false, hub: {}, customEnv: { secretValues: [] } };
+  connector.config = { hub: {}, customEnv: { secretValues: [] } };
   connector.log = { warn: noop };
   connector.routes = new Map([['synthetic-route', route]]);
   connector.current = candidate => candidate === route;
@@ -71,15 +71,10 @@ test('a live connector route reaches Memory list without the request projection 
   assert.equal(receipt.content, undefined);
   assert.equal(JSON.stringify(receipt).includes('synthetic note body'), false);
 
-  // The local opt-in is read through the connector; without it View stays unavailable.
-  connector.config.memoryManagementRead = true;
-  const memory = await connector.memoryStoreFor(route);
-  const visible = await memory.list('friend');
-  assert.equal(visible.entries[0].can_view, true);
-  const body = await memory.read({ scope: 'friend', key: 'synthetic-preference',
-    expected_revision: 1, root_id: visible.root_id });
-  assert.equal(body.content, 'synthetic note body');
+  await assert.rejects(connector.memoryStoreFor(route).read({ scope: 'friend', key: 'synthetic-preference',
+    expected_revision: 1, root_id: receipt.root_id }), { code: 'MEMORY_FORBIDDEN' });
 });
+
 
 test('a generation change drops an old pending Memory receipt instead of sending it', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'connector-memory-gen-'));
@@ -101,7 +96,7 @@ test('a generation change drops an old pending Memory receipt instead of sending
   connector.stopped = false;
   connector.memoryManagementEnabled = true;
   connector.instanceId = instanceId;
-  connector.config = { memoryManagementRead: false, hub: {}, customEnv: { secretValues: [] } };
+  connector.config = { hub: {}, customEnv: { secretValues: [] } };
   connector.log = { warn: noop };
   connector.routes = new Map([['synthetic-route', route]]);
   connector.current = candidate => candidate === route;

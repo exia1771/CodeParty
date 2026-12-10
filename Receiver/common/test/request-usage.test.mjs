@@ -98,7 +98,35 @@ test('request rows wait for the parent turn ACK and only a changed snapshot bump
   const late = await ledger.pending({ hubInstanceId: 'hub', connectorId, parentAcknowledged: async () => true });
   assert.equal(late[0].revision, 3);
   assert.equal(late[0].usage.output_tokens.value, 31);
+  assert.equal(late[0].occurred_at, '2026-12-10T11:59:58.000Z', 'a late counter revision keeps the first stop time');
   await ledger.acknowledge([{ request_id: late[0].request_id, revision: 3 }]);
+});
+
+test('an ACKed request keeps its first stop time across ledger reopen and UTC-day replay', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'request-replay-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = await RequestUsageLedger.open(dir);
+  const original = request({ occurredAt: '2026-12-10T23:59:58.000Z' });
+  await first.recordTurnRequests({ hubInstanceId: 'hub', connectorId, entryId, sessionKey,
+    requests: [original], observedAt: '2026-12-10T23:59:59.000Z' });
+  const [row] = await first.pending({ hubInstanceId: 'hub', connectorId, parentAcknowledged: async () => true });
+  assert.equal(row.occurred_at, '2026-12-10T23:59:58.000Z');
+  await first.acknowledge([{ request_id: row.request_id, revision: row.revision }]);
+
+  // A restarted process sees only the tombstone; a next-day replay must stay silent.
+  const second = await RequestUsageLedger.open(dir);
+  await second.recordTurnRequests({ hubInstanceId: 'hub', connectorId, entryId, sessionKey,
+    requests: [request({ occurredAt: '2026-12-11T00:00:04.000Z' })], observedAt: '2026-12-11T00:00:05.000Z' });
+  assert.equal((await second.pending({ hubInstanceId: 'hub', connectorId,
+    parentAcknowledged: async () => true })).length, 0);
+
+  // A real counter change is a newer revision, but the first date stays frozen.
+  await second.recordTurnRequests({ hubInstanceId: 'hub', connectorId, entryId, sessionKey,
+    requests: [request({ counters: { input: 100, output: 24, cached: 30, written: 5 },
+      occurredAt: '2026-12-11T00:00:06.000Z' })], observedAt: '2026-12-11T00:00:07.000Z' });
+  const [again] = await second.pending({ hubInstanceId: 'hub', connectorId, parentAcknowledged: async () => true });
+  assert.equal(again.revision, 2);
+  assert.equal(again.occurred_at, '2026-12-10T23:59:58.000Z');
 });
 
 test('sync posts safe request rows only and removes acknowledged revisions', async t => {

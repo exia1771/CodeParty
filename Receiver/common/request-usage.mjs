@@ -155,13 +155,16 @@ export class RequestUsageLedger {
       const existing = this.#state.items[requestId];
       if (!existing) {
         const acked = this.#state.acknowledged[requestId];
+        const acknowledged = acked && typeof acked === 'object' ? acked : null;
+        // Freeze the first known native stop time even after the row was ACKed.
+        if (acknowledged?.occurred_at) next.occurred_at = acknowledged.occurred_at;
         const contentDigest = digest(contentOf(next));
         // Already delivered unchanged: a late duplicate must not become a new row.
-        if (acked?.digest === contentDigest) continue;
+        if (acknowledged?.digest === contentDigest) continue;
         this.#state.sequence += 1;
         this.#state.items[requestId] = { request_id: requestId,
           // A real change after an ACK is a newer snapshot of the same request.
-          revision: acked ? acked.revision + 1 : 1, ...next,
+          revision: acknowledged ? acknowledged.revision + 1 : typeof acked === 'number' ? acked + 1 : 1, ...next,
           hub_instance_id: hubInstanceId, connector_id: connectorId, sequence: this.#state.sequence };
         changed += 1;
         continue;
@@ -201,7 +204,8 @@ export class RequestUsageLedger {
       const row = this.#state.items[requestId];
       if (!row || !Number.isSafeInteger(revision) || revision < row.revision) continue;
       delete this.#state.items[requestId];
-      this.#state.acknowledged[requestId] = { revision, digest: digest(contentOf(row)) };
+      this.#state.acknowledged[requestId] = { revision, digest: digest(contentOf(row)),
+        occurred_at: row.occurred_at ?? null };
       removed += 1;
     }
     if (removed) {

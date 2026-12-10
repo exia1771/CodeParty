@@ -34,17 +34,6 @@ test('management list is metadata-only, read-only and does not create a missing 
   assert.equal(JSON.stringify(listed).includes(root), false, 'no absolute path leaves the store');
   await assert.rejects(store.managementRead({ scope: 'friend', key: 'synthetic-preference', expected_revision: 1, root_id: listed.root_id }),
     { code: 'MEMORY_FORBIDDEN' });
-  const visible = await store.managementList({ scope: 'friend' }, { canView: true });
-  assert.equal(visible.entries[0].can_view, true);
-  const body = await store.managementRead({ scope: 'friend', key: 'synthetic-preference',
-    expected_revision: 1, root_id: listed.root_id }, { authorized: true });
-  assert.equal(body.content, 'synthetic note body');
-  assert.equal(body.revision, 1);
-  await assert.rejects(store.managementRead({ scope: 'friend', key: 'synthetic-preference',
-    expected_revision: 1, root_id: 'b'.repeat(64) }, { authorized: true }), { code: 'MEMORY_STALE' });
-  await assert.rejects(store.managementRead({ scope: 'friend', key: 'synthetic-preference',
-    expected_revision: 2, root_id: listed.root_id }, { authorized: true }), { code: 'MEMORY_CONFLICT' });
-
   const missingRoot = path.join(dir, 'missing-memory');
   const missing = createMemoryStore(bindingFor(dir, missingRoot));
   const empty = await missing.managementList({ scope: 'global' });
@@ -133,37 +122,6 @@ test('the transient worker sends a directory receipt only for the exact route an
   assert.equal(posted[3].body.receipt.error_code, 'forbidden');
   assert.equal(posted[3].body.receipt.content, undefined);
   assert.equal(posted[3].body.receipt.entries, undefined);
-});
-
-test('an authorized worker read returns exactly one body with its revision', async t => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'memory-read-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const instanceId = UUID(6);
-  const route = { key: 'route', projectId: UUID(2), membershipId: UUID(3), generation: 1,
-    workspaceRequestId: null, expiresAt: Infinity };
-  const request = { request_id: UUID(11), membership_id: route.membershipId, receiver_instance_id: instanceId,
-    generation: 1, workspace_request_id: null, operation: 'read', scope: 'friend', key: 'synthetic-preference',
-    expected_revision: 1, root_id: 'a'.repeat(64), expires_at: new Date(Date.now() + 20_000).toISOString() };
-  const posted = [];
-  const hub = { post: async (url, body) => { posted.push(body); return posted.length === 1 ? { request } : { request: null }; } };
-  const worker = new MemoryManagement({ storeFor: async () => ({
-    list: async () => assert.fail('read must not list'),
-    read: async args => {
-      assert.equal(args.root_id, 'a'.repeat(64));
-      assert.equal(args.expected_revision, 1);
-      return { scope: 'friend', root_id: args.root_id, key: 'synthetic-preference', revision: 1,
-        updated_at: '2026-12-10T00:00:00.000Z', content: 'synthetic note body' };
-    },
-  }) });
-  worker.configure(true, instanceId);
-  await worker.sync({ hub, routes: [route] });
-  await worker.sync({ hub, routes: [route] });
-  const receipt = posted[1].receipt;
-  assert.equal(receipt.state, 'ready');
-  assert.equal(receipt.content, 'synthetic note body');
-  assert.equal(receipt.key, 'synthetic-preference');
-  assert.equal(receipt.revision, 1);
-  assert.equal(receipt.root_id, 'a'.repeat(64));
 });
 
 test('a request for another membership or receiver instance is stale and carries no metadata', async t => {
