@@ -1,5 +1,5 @@
 <!-- 好友执行详情（2026-11-07 用户：“点击弹个窗口显示详情好了，内容就复用之前的活动历史任务清单啥的，允许弹出多个不同的”）：
-     从输入框上方活动条的一行打开，每位好友一个窗口，可同时开多个。顶部：头像、状态、用时、正在运行的完整命令；
+     从输入框上方活动条的一行打开，每位好友一个窗口，可同时开多个。顶部：头像、状态、用时（正在运行的操作在下方任务的活动历史里）；
      下面复用全景的会话工作面板（任务清单、执行历史、任务历史、改动文件），只看这位好友。DataContext = ActivityDetailViewModel。 -->
 <Window x:Class="HarnessHub.Client.Views.Chat.ActivityDetailWindow" Style="{StaticResource MemberPanelWindow}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -95,21 +95,7 @@
                     </StackPanel>
                 </DockPanel>
             </Border>
-            <!-- 正在运行的操作：完整命令（等宽、实底、可选中复制），只在窗口里显示，不推动会话 -->
-            <controls:LiquidBorder x:Name="RunningBlock" DockPanel.Dock="Top" Margin="0,0,0,10" Padding="10,8" CornerRadius="8"
-                    Background="{DynamicResource Brush.AccentSoft}" BorderBrush="{DynamicResource Brush.SelectedOutline}" BorderThickness="1"
-                    Visibility="{Binding HasActivity, Converter={StaticResource VisibleWhen}}">
-                <StackPanel>
-                    <DockPanel>
-                        <controls:HubIcon DockPanel.Dock="Left" Kind="{Binding ActivityIcon}" Width="14" Height="14" Margin="0,0,6,0" Foreground="{DynamicResource Brush.AccentStrong}" />
-                        <TextBlock x:Name="RunningLabel" Text="{Binding ActivityLabel}" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource Brush.AccentStrong}" />
-                    </DockPanel>
-                    <Border Margin="0,6,0,0" CornerRadius="7" Padding="7,5" Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
-                        <TextBox x:Name="RunningCommand" Text="{Binding ActivityText, Mode=OneWay}" Style="{StaticResource SelectableText}" FontFamily="{StaticResource Font.Code}"
-                                 FontSize="11.5" MaxHeight="140" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" IsTabStop="True" AutomationProperties.Name="{loc:T Chat.0506}" />
-                    </Border>
-                </StackPanel>
-            </controls:LiquidBorder>
+            <!-- 正在运行的操作条已删除（2026-12-10 Exia C14：没啥用）：当前活动和完整命令仍在下方任务的活动历史里。 -->
             <!-- 复用全景的会话工作面板，只看这位好友 -->
             <ScrollViewer x:Name="WorkScroll" Style="{StaticResource PageScrollViewer}" Margin="-6,0,-12,0" Padding="6,0,12,0">
                 <overview:SessionWorkView x:Name="WorkView" DataContext="{Binding Work}" />

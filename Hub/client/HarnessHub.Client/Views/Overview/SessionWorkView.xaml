@@ -232,7 +232,7 @@
                         AutomationProperties.Name="{Binding AccessibleName}">
                     <StackPanel>
                         <!-- 标题行：好友 / 任务清单，右侧“只看当前”切换（2026-11-07 用户：“各 harness 的活动窗口不能收缩到只显示当前正在执行”）。
-                             收起后保留当前任务、Step N of M、分段轨道和正在进行的一步 / 正在运行的操作，其余步骤、时间线和历史入口收起。 -->
+                             收起后保留当前任务、进度环和正在进行的一步 / 正在运行的操作，其余步骤、时间线和历史入口收起。 -->
                         <DockPanel x:Name="CardHeader" Margin="0,-2,-6,0">
                             <ToggleButton x:Name="CollapseToggle" DockPanel.Dock="Right" Style="{StaticResource IconToggleButton}" Width="26" Height="26"
                                           VerticalAlignment="Center" Click="OnCollapseClick" ToolTip="{loc:T Work.0195}"
@@ -278,11 +278,11 @@
                                                    TextWrapping="Wrap" MaxHeight="38" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
                                     </StackPanel>
                                 </Border>
-                                <TextBlock x:Name="StepHeadline" Margin="0,3,0,0" Text="{Binding ProgressHeadline}"
-                                           FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.Name="{Binding ProgressHeadline}"
-                                           Foreground="{DynamicResource Brush.Text}" Visibility="{Binding HasPlan, Converter={StaticResource VisibleWhen}}" />
+                                <!-- 2026-12-10 Exia C14：删去“已完成 N/M · 当前第 K 步”（与右侧进度环重复）。有任务清单时也不再重复异常/当前操作摘要，
+                                     原始失败原因仍在对应步骤的活动历史里；没有任务清单时保留这一行状态说明。 -->
                                 <TextBlock x:Name="PlanStateText" Text="{Binding PriorityStateText}" FontSize="11.5" Margin="0,2,0,0"
-                                           TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis" ToolTip="{Binding PriorityStateText}">
+                                           TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis" ToolTip="{Binding PriorityStateText}"
+                                           Visibility="{Binding HasPlan, Converter={StaticResource CollapsedWhen}}">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
@@ -301,8 +301,8 @@
                                     </TextBlock.Style>
                                 </TextBlock>
                             </StackPanel>
-                            <!-- 进度环：已完成 / 总数 -->
-                            <Grid Grid.Column="1" Width="52" Height="52" VerticalAlignment="Top" Margin="8,2,0,0"
+                            <!-- 进度环：已完成 / 总数；与左侧当前任务块垂直居中（上边距 6 抵消左侧块 8/2 的上下边距差） -->
+                            <Grid x:Name="ProgressRing" Grid.Column="1" Width="52" Height="52" VerticalAlignment="Center" Margin="8,6,0,0"
                                   Visibility="{Binding HasPlan, Converter={StaticResource VisibleWhen}}">
                                 <controls:RingGauge Value="{Binding Progress}" Thickness="5" TrackBrush="{DynamicResource Brush.Ring.Track}" FillBrush="{DynamicResource Brush.Work.Done}"
                                                     AutomationProperties.Name="{loc:F Work.0197, Path=ProgressText}" />
@@ -1016,7 +1016,8 @@
                                           ScrollViewer.CanContentScroll="True" Visibility="{Binding HasActivity, Converter={StaticResource VisibleWhen}}">
                                 <ItemsControl.Template>
                                     <ControlTemplate TargetType="ItemsControl">
-                                        <ScrollViewer x:Name="StepScroll" Style="{StaticResource DialogScrollViewer}" CanContentScroll="True" Padding="0,0,2,0">
+                                        <ScrollViewer x:Name="StepScroll" Style="{StaticResource DialogScrollViewer}" CanContentScroll="True" Padding="0,0,2,0"
+                                                      ScrollChanged="OnStepScrollChanged">
                                             <ItemsPresenter />
                                         </ScrollViewer>
                                     </ControlTemplate>

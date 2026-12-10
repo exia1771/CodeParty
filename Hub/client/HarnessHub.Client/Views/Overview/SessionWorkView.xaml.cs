@@ -82,6 +82,8 @@ public partial class SessionWorkView : UserControl
     private readonly HashSet<Guid> collapsed = [];
     private DateTime flyoutClosedAt;
     private (Guid, string, string)? closedKey;
+    private bool stepFollow = true;
+    private bool stepAutoScroll;
     private ScrollViewer? page;
 
     public SessionWorkView()
@@ -192,12 +194,50 @@ public partial class SessionWorkView : UserControl
         CloseHistory(restoreFocus: false);
         flyoutInvoker = row;
         openKey = (entry.Owner.AgentId, entry.SessionKey, entry.Id, watched?.Scope);
+        stepFollow = true;
+        stepAutoScroll = false;
         ShowEntry(entry);
         PlaceFlyout(row);
         StepFlyout.IsOpen = true;
         Motion.Pop(FlyoutRoot);
         UpdateClock();
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, FollowStepToEnd);
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () => FlyoutClose.Focus());
+    }
+
+    /// <summary>The step's activity list: oldest first, so the newest activity is at the bottom.</summary>
+    internal ScrollViewer? StepScrollViewer => StepItems.Template?.FindName("StepScroll", StepItems) as ScrollViewer;
+
+    /// <summary>
+    /// 2026-12-10 Exia C14: an opened step lands on its newest activity and keeps following new rows while the reader is at the
+    /// bottom. Scrolling up to read history stops following; scrolling back to the bottom resumes it. No extra button.
+    /// </summary>
+    private void OnStepScrollChanged(object sender, ScrollChangedEventArgs args)
+    {
+        // Expanded command/text panes have their own scroll viewers; only the step list changes its follow state.
+        if (sender is not ScrollViewer scroll || !ReferenceEquals(args.OriginalSource, scroll)) return;
+        if (args.ExtentHeightChange == 0 && args.VerticalChange == 0 && args.ViewportHeightChange == 0) return;
+        if (stepAutoScroll)
+        {
+            // Our own jump to the end; virtualized rows may re-estimate the extent, which the next change follows again.
+            stepAutoScroll = false;
+            if (args.VerticalChange != 0) return;
+        }
+        if (args.VerticalChange == 0)
+        {
+            if (stepFollow) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, FollowStepToEnd);
+            return;
+        }
+        stepFollow = scroll.ScrollableHeight <= 0 || scroll.VerticalOffset >= scroll.ScrollableHeight - 2;
+    }
+
+    private void FollowStepToEnd()
+    {
+        if (!StepFlyout.IsOpen || !stepFollow || StepScrollViewer is not { } scroll) return;
+        scroll.UpdateLayout();
+        if (scroll.ScrollableHeight - scroll.VerticalOffset <= 0.5) return;
+        stepAutoScroll = true;
+        scroll.ScrollToEnd();
     }
 
     private void ShowEntry(WorkPlanEntryViewModel entry)

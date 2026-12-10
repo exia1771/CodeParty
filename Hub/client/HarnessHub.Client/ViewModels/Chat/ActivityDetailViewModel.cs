@@ -9,9 +9,10 @@ namespace HarnessHub.Client.ViewModels.Chat;
 
 /// <summary>
 /// One friend's live details, opened from a row of the activity bar (2026-11-07 user: “点击弹个窗口显示详情好了，内容就复用之前的活动历史
-/// 任务清单啥的，允许弹出多个不同的”): state and time and the full running operation on top, and below it the same 全景 work panel
+/// 任务清单啥的，允许弹出多个不同的”): state and time on top, and below it the same 全景 work panel
 /// (task list, execution history, task history, changed files) scoped to this friend through <see cref="Work"/>, a mirror of the
-/// conversation's work fed from the same reads. It keeps the work snapshots coming while open and says so when the friend stops.
+/// conversation's work fed from the same reads. The running operation itself is read from the step's activity history below
+/// (2026-12-10 C14 removed the duplicated top strip). It keeps the work snapshots coming while open and says so when the friend stops.
 /// The title follows the same state as the header (2026-11-07 user: “修复好友显示已停止思考，但是窗口显示正在执行”), and the header's
 /// button stops this friend's current execution (2026-11-07 user: “查看思考状态没啥用，直接替换为停止执行按钮”).
 /// </summary>
@@ -68,11 +69,6 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
     public bool HasStep => StepBadge is not null;
     public string? PlanText { get; private set; }
 
-    public string ActivityIcon { get; private set; } = "Activity";
-    public string? ActivityLabel { get; private set; }
-    public string? ActivityText { get; private set; }
-    public bool HasActivity => ActivityText is not null;
-
     /// <summary>
     /// The same stop / continue toggle as the pill (2026-11-07 user: “改成在药丸上加一个停止/继续这个切换按钮”): stops the running
     /// execution (a pause the receiver confirms), or continues the confirmed pause.
@@ -120,13 +116,7 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         PlanText = plan is { HasPlan: true } ? Loc.F("Chat.0091", plan.ProgressText, plan.StateText) : null;
         // No step in progress: the newest timeline (a finished last step keeps receiving activity).
         var source = step ?? plan?.LatestTimeline;
-        var running = source?.Items.LastOrDefault(item => item.IsRunning);
         foreach (var item in source?.Items ?? []) item.Tick(now);
-        ActivityIcon = running?.KindIcon ?? "Activity";
-        ActivityLabel = running is null ? null
-            : Loc.F("Chat.0092", running.KindLabel, running.StatusLabel, running.DurationText)
-              + (source!.RunningCount > 1 ? Loc.F("Chat.0093", source.RunningCount - 1) : string.Empty);
-        ActivityText = running is null ? null : running.HasCommand ? running.Command : running.ActivityTitle ?? running.Title;
         WorkspaceFailure = group.WorkspaceFailures.FirstOrDefault(item =>
             item.Member.AgentId == AgentId
             || (Member.MembershipId is { } mid && mid != Guid.Empty && item.MembershipId == mid));
