@@ -32,9 +32,10 @@ internal static class ReceiverMemoryChecks
         CheckEmptyWithUnavailableRoutesVsAllReady();
         CheckCatalogKeysAndTranslations();
         CheckSameReceiverDedupeVsMultiConnectorSameRoot();
-        CheckFullWorkflowAndModals(screenshots);
+        CheckDirectoryOnlyUiAndScreenshots(screenshots);
+        CheckContractCompatReadOnlyViewModal();
 
-        Console.WriteLine("PASS: C12 Receiver Memory AllSettings full-width directory, trusted locations, root_id safety, read-only inline View modal, error states, Light/Dark/Narrow screenshots");
+        Console.WriteLine("PASS: C12 Receiver Memory directory-only UI (can_view=false states & no bogus local toggle), trusted locations, multi-connector same-root isolation, contract-compat View modal, Light/Dark/Narrow screenshots");
     }
 
     private static void CheckUnsupportedHub()
@@ -121,6 +122,8 @@ internal static class ReceiverMemoryChecks
             "Memory.UnavailableNotice",
             "Memory.EmptyClean",
             "Memory.EmptyPartialOrUnavailable",
+            "Memory.ViewAuthHint",
+            "Memory.ViewUnavailableReason",
             "Memory.Viewer.Title",
             "Memory.Viewer.Error.Forbidden",
             "Usage.Requests.Tab",
@@ -138,6 +141,12 @@ internal static class ReceiverMemoryChecks
             Assert(!CjkRegex.IsMatch(en!),
                 $"en-US key '{key}' contains unexpected CJK text: '{en}'");
         }
+
+        // Honest directory-only wording must never imply a live local Receiver enable toggle exists in this release.
+        Assert(!AppLocalization.ZhCatalog["Memory.Viewer.Error.Forbidden"].Contains("开启", StringComparison.Ordinal)
+            && !AppLocalization.ZhCatalog["Memory.Viewer.Error.Forbidden"].Contains("明确授权后重试", StringComparison.Ordinal)
+            && !AppLocalization.EnCatalog["Memory.Viewer.Error.Forbidden"].Contains("Enable local", StringComparison.OrdinalIgnoreCase),
+            "Forbidden wording still implies a local toggle switch that does not exist");
 
         Assert(AppLocalization.ZhCatalog.Count == AppLocalization.EnCatalog.Count,
             $"zh/en catalog count mismatch: zh={AppLocalization.ZhCatalog.Count}, en={AppLocalization.EnCatalog.Count}");
@@ -245,13 +254,20 @@ internal static class ReceiverMemoryChecks
             "Distinct ReceiverInstanceIds on the same ConnectorId must retain both rows with instance suffix");
     }
 
-    private static void CheckFullWorkflowAndModals(string? screenshots)
+    private static void CheckDirectoryOnlyUiAndScreenshots(string? screenshots)
+        => RunWorkflowScenario(screenshots, allowCanView: false, verifyViewModal: false);
+
+    private static void CheckContractCompatReadOnlyViewModal()
+        => RunWorkflowScenario(screenshots: null, allowCanView: true, verifyViewModal: true);
+
+    private static void RunWorkflowScenario(string? screenshots, bool allowCanView, bool verifyViewModal)
     {
         var rootA = new string('1', 64);
         var rootB = new string('2', 64);
         var badPathRoot = @"D:\secret\user\private-memory";
         var f = (MemoryFixture?)null;
         ReceiverMemoryQuery? lastReadQuery = null;
+        var readCalls = 0;
         var viewerOutcome = "ok";
 
         var memory = ContextMenuServiceProxy.Make<IReceiverMemoryService>((method, args) =>
@@ -286,7 +302,7 @@ internal static class ReceiverMemoryChecks
                                 Key = "ui_review_notes",
                                 Revision = 4,
                                 UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-8),
-                                CanView = true
+                                CanView = allowCanView
                             }
                         ]
                     },
@@ -304,7 +320,7 @@ internal static class ReceiverMemoryChecks
                                 Key = "clone_branch_decisions",
                                 Revision = 2,
                                 UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-3),
-                                CanView = true
+                                CanView = allowCanView
                             }
                         ]
                     },
@@ -317,7 +333,7 @@ internal static class ReceiverMemoryChecks
                         Partial = false,
                         Entries =
                         [
-                            new ReceiverMemoryEntry { Key = "pref_commit_style", Revision = 7, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-2), CanView = true }
+                            new ReceiverMemoryEntry { Key = "pref_commit_style", Revision = 7, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-2), CanView = allowCanView }
                         ]
                     },
                     "friend" => new ReceiverMemoryResult
@@ -329,11 +345,11 @@ internal static class ReceiverMemoryChecks
                         Partial = false,
                         Entries = isClone
                             ? [
-                                new ReceiverMemoryEntry { Key = "pref_commit_style", Revision = 9, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-5), CanView = true },
-                                new ReceiverMemoryEntry { Key = "multi_root_note", Revision = 1, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-12), CanView = true }
+                                new ReceiverMemoryEntry { Key = "pref_commit_style", Revision = 9, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-5), CanView = allowCanView },
+                                new ReceiverMemoryEntry { Key = "multi_root_note", Revision = 1, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-12), CanView = allowCanView }
                               ]
                             : [
-                                new ReceiverMemoryEntry { Key = "pref_commit_style", Revision = 5, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-15), CanView = true },
+                                new ReceiverMemoryEntry { Key = "pref_commit_style", Revision = 5, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-15), CanView = allowCanView },
                                 new ReceiverMemoryEntry { Key = "multi_root_note", Revision = 3, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-10), CanView = false }
                               ]
                     },
@@ -346,7 +362,7 @@ internal static class ReceiverMemoryChecks
                         Partial = false,
                         Entries =
                         [
-                            new ReceiverMemoryEntry { Key = "shared_protocol_v2", Revision = 8, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-2), CanView = true }
+                            new ReceiverMemoryEntry { Key = "shared_protocol_v2", Revision = 8, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-2), CanView = allowCanView }
                         ]
                     },
                     "global" => new ReceiverMemoryResult
@@ -358,7 +374,7 @@ internal static class ReceiverMemoryChecks
                         Partial = false,
                         Entries = isClone
                             ? [new ReceiverMemoryEntry { Key = "shared_protocol_v2", Revision = 1, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-20), CanView = false }]
-                            : [new ReceiverMemoryEntry { Key = "shared_protocol_v2", Revision = 6, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1), CanView = true }]
+                            : [new ReceiverMemoryEntry { Key = "shared_protocol_v2", Revision = 6, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1), CanView = allowCanView }]
                     },
                     _ => throw new NotSupportedException(query.Scope)
                 });
@@ -366,6 +382,7 @@ internal static class ReceiverMemoryChecks
 
             if (method.Name == nameof(IReceiverMemoryService.ReadAsync))
             {
+                readCalls++;
                 lastReadQuery = query;
                 return Task.FromResult(viewerOutcome switch
                 {
@@ -504,89 +521,106 @@ internal static class ReceiverMemoryChecks
             settings.Height = 720;
             Drain();
 
-            // 8. Inline View modal via real AllSettingsWindow.ShowMemoryViewer:
-            //    authorized plaintext display + immediate release on close
-            var viewableItem = vm.FilteredItems.First(i => i.Key == "ui_review_notes" && i.CanView);
-            viewableItem.ViewCommand.Execute(null);
-            WaitFor(() =>
+            // 8. Directory-only honesty checks vs contract-compatible View modal checks
+            if (!verifyViewModal)
             {
-                var owned = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().LastOrDefault();
-                return owned is { IsVisible: true }
-                    && owned.DataContext is ReceiverMemoryViewerViewModel vwm
-                    && !vwm.IsLoading
-                    && vwm.HasContent;
-            }, "ReceiverMemoryContentWindow to load plaintext");
-            Drain();
-
-            var viewerWindow = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().Last();
-            var viewerVm = (ReceiverMemoryViewerViewModel)viewerWindow.DataContext;
-            Assert(lastReadQuery is not null
-                && lastReadQuery.Key == "ui_review_notes"
-                && lastReadQuery.ExpectedRevision == viewableItem.Revision
-                && lastReadQuery.RootId == viewableItem.RootId,
-                "ReadAsync did not transmit exact key, revision, and root_id");
-            var readerBox = (TextBox)viewerWindow.FindName("ViewerContentBox");
-            Assert(readerBox.IsReadOnly && viewerVm.Content.Contains("Strictly non-cached plaintext display", StringComparison.Ordinal),
-                "Memory plaintext viewer must be strictly read-only and show content");
-            Assert(CountButtonsWithText(viewerWindow, "编辑", "保存", "删除", "Edit", "Save", "Delete") == 0,
-                "Read-only Memory viewer must not expose any Edit/Save/Delete actions");
-
-            Save(viewerWindow, screenshots, "memory-viewer-light.png");
-
-            viewerWindow.Close();
-            Drain();
-            Assert(string.IsNullOrEmpty(viewerVm.Content),
-                "Closing Memory viewer did not release plaintext Content immediately");
-
-            // 9. Forbidden (Receiver local View authorization default off) surfaces error while directory stays intact
-            viewerOutcome = "forbidden";
-            viewableItem.ViewCommand.Execute(null);
-            WaitFor(() =>
+                Assert(vm.FilteredItems.All(i => !i.CanView
+                        && i.ShowsAuthHint
+                        && i.AuthHintText == Loc.T("Memory.ViewAuthHint")
+                        && !i.ViewCommand.CanExecute(null)
+                        && i.ViewToolTip == Loc.T("Memory.ViewUnavailableReason")),
+                    "Directory-only can_view=false entries must show unavailable badge/tooltip and keep View disabled");
+                var rowViewButtons = Walk(memoryHost)
+                    .OfType<Button>()
+                    .Where(b => Equals(b.Content, Loc.T("Memory.ViewButton")))
+                    .ToList();
+                Assert(rowViewButtons.Count == vm.FilteredItems.Count
+                    && rowViewButtons.All(b => !b.IsEnabled && Equals(b.ToolTip, Loc.T("Memory.ViewUnavailableReason"))),
+                    "Visual View buttons for can_view=false entries must render disabled with explicit reason tooltip");
+                Assert(readCalls == 0, "Directory-only pass must never invoke ReadAsync");
+            }
+            else
             {
-                var owned = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().LastOrDefault();
-                return owned is { IsVisible: true }
-                    && owned.DataContext is ReceiverMemoryViewerViewModel vwm
-                    && !vwm.IsLoading
-                    && vwm.HasError;
-            }, "ReceiverMemoryContentWindow forbidden error");
-            Drain();
-            viewerWindow = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().Last();
-            viewerVm = (ReceiverMemoryViewerViewModel)viewerWindow.DataContext;
-            Assert(viewerVm.Error == Loc.T("Memory.Viewer.Error.Forbidden")
-                && string.IsNullOrEmpty(viewerVm.Content)
-                && vm.FilteredItems.Count > 0,
-                "Forbidden ReadAsync must explain default-off receiver authorization without clearing directory");
-            Save(viewerWindow, screenshots, "memory-viewer-forbidden.png");
-            viewerWindow.Close();
-            Drain();
+                // Contract-compatible View modal check (retained for protocol compatibility; never presented as live toggle)
+                var viewableItem = vm.FilteredItems.First(i => i.Key == "ui_review_notes" && i.CanView);
+                viewableItem.ViewCommand.Execute(null);
+                WaitFor(() =>
+                {
+                    var owned = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().LastOrDefault();
+                    return owned is { IsVisible: true }
+                        && owned.DataContext is ReceiverMemoryViewerViewModel vwm
+                        && !vwm.IsLoading
+                        && vwm.HasContent;
+                }, "ReceiverMemoryContentWindow to load plaintext");
+                Drain();
 
-            // 10. Metadata mismatch protection discards body cleanly
-            viewerOutcome = "mismatch";
-            viewableItem.ViewCommand.Execute(null);
-            WaitFor(() =>
-            {
-                var owned = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().LastOrDefault();
-                return owned is { IsVisible: true }
-                    && owned.DataContext is ReceiverMemoryViewerViewModel vwm
-                    && !vwm.IsLoading
-                    && vwm.HasError;
-            }, "ReceiverMemoryContentWindow mismatch protection");
-            Drain();
-            viewerWindow = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().Last();
-            viewerVm = (ReceiverMemoryViewerViewModel)viewerWindow.DataContext;
-            Assert(viewerVm.Error == Loc.T("Memory.Viewer.Error.Mismatch")
-                && string.IsNullOrEmpty(viewerVm.Content)
-                && !viewerVm.HasContent,
-                "Metadata mismatch must discard plaintext and show Mismatch error");
-            viewerWindow.Close();
-            Drain();
+                var viewerWindow = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().Last();
+                var viewerVm = (ReceiverMemoryViewerViewModel)viewerWindow.DataContext;
+                Assert(lastReadQuery is not null
+                    && lastReadQuery.Key == "ui_review_notes"
+                    && lastReadQuery.ExpectedRevision == viewableItem.Revision
+                    && lastReadQuery.RootId == viewableItem.RootId,
+                    "ReadAsync did not transmit exact key, revision, and root_id");
+                var readerBox = (TextBox)viewerWindow.FindName("ViewerContentBox");
+                Assert(readerBox.IsReadOnly && viewerVm.Content.Contains("Strictly non-cached plaintext display", StringComparison.Ordinal),
+                    "Memory plaintext viewer must be strictly read-only and show content");
+                Assert(CountButtonsWithText(viewerWindow, "编辑", "保存", "删除", "Edit", "Save", "Delete") == 0,
+                    "Read-only Memory viewer must not expose any Edit/Save/Delete actions");
 
-            // 11. Check EnUs localization updates cleanly
+                viewerWindow.Close();
+                Drain();
+                Assert(string.IsNullOrEmpty(viewerVm.Content),
+                    "Closing Memory viewer did not release plaintext Content immediately");
+
+                // Forbidden response surfaces directory-only refusal without suggesting local toggle
+                viewerOutcome = "forbidden";
+                viewableItem.ViewCommand.Execute(null);
+                WaitFor(() =>
+                {
+                    var owned = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().LastOrDefault();
+                    return owned is { IsVisible: true }
+                        && owned.DataContext is ReceiverMemoryViewerViewModel vwm
+                        && !vwm.IsLoading
+                        && vwm.HasError;
+                }, "ReceiverMemoryContentWindow forbidden error");
+                Drain();
+                viewerWindow = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().Last();
+                viewerVm = (ReceiverMemoryViewerViewModel)viewerWindow.DataContext;
+                Assert(viewerVm.Error == Loc.T("Memory.Viewer.Error.Forbidden")
+                    && string.IsNullOrEmpty(viewerVm.Content)
+                    && vm.FilteredItems.Count > 0,
+                    "Forbidden ReadAsync must show honest refusal without clearing directory");
+                viewerWindow.Close();
+                Drain();
+
+                // Metadata mismatch protection discards body cleanly
+                viewerOutcome = "mismatch";
+                viewableItem.ViewCommand.Execute(null);
+                WaitFor(() =>
+                {
+                    var owned = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().LastOrDefault();
+                    return owned is { IsVisible: true }
+                        && owned.DataContext is ReceiverMemoryViewerViewModel vwm
+                        && !vwm.IsLoading
+                        && vwm.HasError;
+                }, "ReceiverMemoryContentWindow mismatch protection");
+                Drain();
+                viewerWindow = settings.OwnedWindows.OfType<ReceiverMemoryContentWindow>().Last();
+                viewerVm = (ReceiverMemoryViewerViewModel)viewerWindow.DataContext;
+                Assert(viewerVm.Error == Loc.T("Memory.Viewer.Error.Mismatch")
+                    && string.IsNullOrEmpty(viewerVm.Content)
+                    && !viewerVm.HasContent,
+                    "Metadata mismatch must discard plaintext and show Mismatch error");
+                viewerWindow.Close();
+                Drain();
+            }
+
+            // 9. Check EnUs localization updates cleanly
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
             var firstItem = vm.FilteredItems.First();
-            Assert(!CjkRegex.IsMatch(firstItem.ScopeLabel) && !CjkRegex.IsMatch(firstItem.LocationLabel),
-                $"EnUs Memory item contains CJK text: scope='{firstItem.ScopeLabel}', loc='{firstItem.LocationLabel}'");
+            Assert(!CjkRegex.IsMatch(firstItem.ScopeLabel) && !CjkRegex.IsMatch(firstItem.LocationLabel) && !CjkRegex.IsMatch(firstItem.ViewToolTip),
+                $"EnUs Memory item contains CJK text: scope='{firstItem.ScopeLabel}', loc='{firstItem.LocationLabel}', tip='{firstItem.ViewToolTip}'");
         }
         finally
         {

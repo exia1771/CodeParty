@@ -304,7 +304,10 @@
                                                     HorizontalAlignment="Right" VerticalAlignment="Center"
                                                     Content="{loc:T Memory.ViewButton}"
                                                     Command="{Binding ViewCommand}"
-                                                    AutomationProperties.Name="{Binding AccessibleName}" />
+                                                    ToolTip="{Binding ViewToolTip}"
+                                                    ToolTipService.ShowOnDisabled="True"
+                                                    AutomationProperties.Name="{Binding AccessibleName}"
+                                                    AutomationProperties.HelpText="{Binding ViewToolTip}" />
                                         </Grid>
                                     </Grid>
                                 </DataTemplate>

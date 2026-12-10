@@ -107,7 +107,7 @@ public sealed class ReceiverMemoryDirectoryItem : ObservableObject
         ReceiverDisambiguator = receiverDisambiguator;
         MergedAcrossRoutes = mergedAcrossRoutes;
         ViewCommand = viewCommand;
-        ObserveLanguage(nameof(ScopeLabel), nameof(LocationLabel), nameof(RevisionSummary), nameof(AuthHintText), nameof(AccessibleName));
+        ObserveLanguage(nameof(ScopeLabel), nameof(LocationLabel), nameof(RevisionSummary), nameof(AuthHintText), nameof(ViewToolTip), nameof(AccessibleName));
     }
 
     public string Key { get; }
@@ -164,7 +164,10 @@ public sealed class ReceiverMemoryDirectoryItem : ObservableObject
 
     public bool ShowsAuthHint => !CanView;
     public string AuthHintText => ShowsAuthHint ? Loc.T("Memory.ViewAuthHint") : string.Empty;
-    public string AccessibleName => $"{Key} · {ScopeLabel} · {LocationLabel}";
+    public string ViewToolTip => CanView ? AccessibleName : Loc.T("Memory.ViewUnavailableReason");
+    public string AccessibleName => CanView
+        ? $"{Key} · {ScopeLabel} · {LocationLabel}"
+        : $"{Key} · {ScopeLabel} · {LocationLabel} · {Loc.T("Memory.ViewAuthHint")}";
 }
 
 /// <summary>Transient single-entry View state; fetches on demand and drops plaintext content immediately when closed.</summary>
@@ -1040,11 +1043,13 @@ public sealed class ReceiverMemoryViewModel : ObservableObject
         bool merged)
     {
         ReceiverMemoryDirectoryItem? item = null;
-        var command = new RelayCommand(() =>
-        {
-            if (item is not null)
-                OpenItemView(item);
-        });
+        var command = new RelayCommand(
+            () =>
+            {
+                if (item is not null && item.CanView)
+                    OpenItemView(item);
+            },
+            () => item is { CanView: true });
         item = new ReceiverMemoryDirectoryItem(
             entry.Key,
             entry.Revision,
