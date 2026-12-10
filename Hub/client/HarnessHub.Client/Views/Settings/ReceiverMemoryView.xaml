@@ -38,6 +38,7 @@
         </Style>
 
         <Style x:Key="RowHairline" TargetType="Border" BasedOn="{StaticResource Secondary.HairlineDivider}">
+            <Setter Property="VerticalAlignment" Value="Top" />
             <Setter Property="Visibility" Value="{Binding RelativeSource={RelativeSource PreviousData}, Converter={StaticResource VisibleWhen}}" />
         </Style>
     </UserControl.Resources>
@@ -179,8 +180,8 @@
                 </ItemsControl.Template>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                        <Grid>
-                            <Border Style="{StaticResource RowHairline}" />
+                        <StackPanel>
+                            <Border x:Name="RouteRowDivider" Style="{StaticResource RowHairline}" />
                             <DockPanel Margin="12,7">
                                 <Border DockPanel.Dock="Right" Style="{StaticResource Secondary.Badge}" Margin="8,0,0,0">
                                     <TextBlock Text="{Binding StatusText}" FontSize="11" FontWeight="SemiBold">
@@ -205,7 +206,7 @@
                                                VerticalAlignment="Center" />
                                 </StackPanel>
                             </DockPanel>
-                        </Grid>
+                        </StackPanel>
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
@@ -254,8 +255,8 @@
                         <ItemsControl x:Name="DirectoryList" ItemsSource="{Binding FilteredItems}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid>
-                                        <Border Style="{StaticResource RowHairline}" />
+                                    <StackPanel>
+                                        <Border x:Name="MemoryRowDivider" Style="{StaticResource RowHairline}" />
                                         <Grid Margin="14,10,14,10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="2*" MinWidth="96" />
@@ -309,7 +310,7 @@
                                                     AutomationProperties.Name="{Binding AccessibleName}"
                                                     AutomationProperties.HelpText="{Binding ViewToolTip}" />
                                         </Grid>
-                                    </Grid>
+                                    </StackPanel>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>

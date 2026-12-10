@@ -567,9 +567,32 @@ internal static class ReceiverMemoryChecks
             vm.SearchText = string.Empty;
             Drain();
 
-            // 7. Capture screenshots in Light, Dark, and Narrow 580px width
+            // 7. Verify row hairline dividers sit cleanly on top seam (never strike through row text) & capture Light/Dark/Narrow screenshots
             SetPalette("Light");
             Drain();
+            var directoryList = (ItemsControl)memoryHost.FindName("DirectoryList");
+            Assert(directoryList is not null && directoryList.Items.Count >= 2, "DirectoryList missing realized items for divider geometry check");
+            for (var rowIdx = 0; rowIdx < directoryList!.Items.Count; rowIdx++)
+            {
+                if (directoryList.ItemContainerGenerator.ContainerFromIndex(rowIdx) is not FrameworkElement container)
+                    continue;
+                var divider = Walk(container).OfType<Border>().FirstOrDefault(b => b.Name == "MemoryRowDivider");
+                Assert(divider is not null, $"Row {rowIdx} missing MemoryRowDivider border");
+                if (rowIdx == 0)
+                {
+                    Assert(!divider!.IsVisible, "First directory row hairline divider must stay collapsed");
+                    continue;
+                }
+                Assert(divider!.IsVisible && divider.ActualHeight <= 1.5,
+                    $"Row {rowIdx} hairline divider expected 1px visible line, got visible={divider.IsVisible}, h={divider.ActualHeight}");
+                var dividerRect = divider.TransformToAncestor(container).TransformBounds(new Rect(0, 0, divider.ActualWidth, divider.ActualHeight));
+                var rowTexts = Walk(container).OfType<TextBlock>().Where(t => t.IsVisible && t.ActualHeight > 0).ToList();
+                Assert(rowTexts.Count > 0 && rowTexts.All(t =>
+                {
+                    var textRect = t.TransformToAncestor(container).TransformBounds(new Rect(0, 0, t.ActualWidth, t.ActualHeight));
+                    return dividerRect.Bottom <= textRect.Top + 0.5;
+                }), $"Row {rowIdx} hairline divider crossed or overlapped row text (divider bottom={dividerRect.Bottom})");
+            }
             var refreshBtn = (Button)memoryHost.FindName("RefreshMemoryButton");
             Assert(refreshBtn.IsEnabled, "RefreshMemoryButton must return to IsEnabled=true after initial refresh finishes");
             Save(settings, screenshots, "memory-settings-light.png");
