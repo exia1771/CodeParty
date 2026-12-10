@@ -1893,8 +1893,8 @@ internal static class UsageDashboardChecks
                             CachedInputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown },
                             ReasoningOutputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown }
                         },
-                        DurationMs = new CounterValue { Value = 500, Quality = MetricQuality.Unknown },
-                        TtftMs = null,
+                        DurationMs = new CounterValue { Value = 500, Quality = MetricQuality.Estimated },
+                        TtftMs = new CounterValue { Value = 180, Quality = MetricQuality.Estimated },
                         HttpStatus = new CounterValue { Value = 200, Quality = MetricQuality.Estimated },
                         Cost = null
                     }
@@ -1999,8 +1999,9 @@ internal static class UsageDashboardChecks
             var nonReportedRow = reqVm.RequestRows[2];
             Assert(nonReportedRow.HttpStatusText == "—"
                 && nonReportedRow.DurationText == "—"
+                && nonReportedRow.TtftText == "—"
                 && nonReportedRow.TotalTokensText.StartsWith("≈", StringComparison.Ordinal),
-                $"Estimated HTTP status or Unknown duration leaked: http='{nonReportedRow.HttpStatusText}', dur='{nonReportedRow.DurationText}', tok='{nonReportedRow.TotalTokensText}'");
+                $"Estimated HTTP status or Estimated duration/TTFT leaked: http='{nonReportedRow.HttpStatusText}', dur='{nonReportedRow.DurationText}', ttft='{nonReportedRow.TtftText}', tok='{nonReportedRow.TotalTokensText}'");
 
             // 3. Screenshot default wide rows, ByModel aggregate, and 460px narrow 2x2 KPI + compact columns
             SetPalette("Light");
@@ -2087,9 +2088,149 @@ internal static class UsageDashboardChecks
             Pump(errVm.EnsureLoadedAsync());
             errVm.IsRequestsTab = true;
             WaitFor(() => errVm.IsRequestUsageUnsupported && !errVm.IsRequestsLoading, "NotSupportedException Requests view");
+
+            // 9. Verify C06 honesty boundaries:
+            //    - Time column strictly uses occurred_at ('—' when unknown, explicit sources in tooltip)
+            //    - Duration/TTFT strictly require Reported quality (Estimated/Unknown/negative -> '—', never '≈')
+            //    - RequestHasSplit hides bar when one side unknown, Completeness != complete, or zero total
+            var undatedStart = new DateTimeOffset(2026, 12, 10, 14, 1, 2, TimeSpan.Zero);
+            var undatedObs = new DateTimeOffset(2026, 12, 10, 14, 2, 3, TimeSpan.Zero);
+            RequestUsageTotals MakeEdgeTotals(UsageMetricSummary inTok, UsageMetricSummary outTok, UsageMetricSummary totTok) => new()
+            {
+                RequestCount = 2,
+                InputTokens = inTok,
+                OutputTokens = outTok,
+                TotalTokens = totTok,
+                CostByCurrency = [],
+                AverageDurationMs = null,
+                DurationSampleCount = 0,
+                AverageTtftMs = null,
+                TtftSampleCount = 0,
+                StatusCounts = new Dictionary<string, int> { ["unknown"] = 2 },
+                HttpStatusCounts = new Dictionary<string, int>()
+            };
+            RequestUsageRow MakeEdgeRow(string requestId, DateTimeOffset? occurredAt, DateTimeOffset? startedAt, DateTimeOffset observedAt, CounterValue? dur, CounterValue? ttft) => new()
+            {
+                ConnectorId = Guid.NewGuid(),
+                AgentId = hub.FriendAId,
+                SourceAgentId = hub.FriendAId,
+                ProjectId = Guid.NewGuid(),
+                MembershipId = Guid.NewGuid(),
+                Entry = new ReceiverRequestUsageEntry
+                {
+                    RequestId = requestId,
+                    EntryId = "turn-edge",
+                    RequestKey = "k-edge-" + requestId,
+                    Revision = 1,
+                    Source = "acp.stream",
+                    Model = new ReceiverUsageModel { Provider = "openai", ModelId = "gpt-5.4" },
+                    StartedAt = startedAt,
+                    OccurredAt = occurredAt,
+                    ObservedAt = observedAt,
+                    Status = "unknown",
+                    Usage = new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = new CounterValue { Value = 1_200, Quality = MetricQuality.Reported },
+                        OutputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown },
+                        CachedInputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown }
+                    },
+                    DurationMs = dur,
+                    TtftMs = ttft,
+                    HttpStatus = null,
+                    Cost = null
+                }
+            };
+            RequestUsageView MakeEdgeView(RequestUsageTotals totals) => new()
+            {
+                TeamId = hub.TeamId,
+                GeneratedAt = DateTimeOffset.UtcNow,
+                Coverage = "partial",
+                Totals = totals,
+                Friends = [],
+                ByModel = [],
+                ByDay = [],
+                Rows =
+                [
+                    MakeEdgeRow(
+                        "req-undated-est",
+                        occurredAt: null,
+                        startedAt: undatedStart,
+                        observedAt: undatedObs,
+                        dur: new CounterValue { Value = 950, Quality = MetricQuality.Estimated },
+                        ttft: new CounterValue { Value = 210, Quality = MetricQuality.Estimated }),
+                    MakeEdgeRow(
+                        "req-notime-neg",
+                        occurredAt: null,
+                        startedAt: null,
+                        observedAt: default,
+                        dur: new CounterValue { Value = -10, Quality = MetricQuality.Reported },
+                        ttft: new CounterValue { Value = 100, Quality = MetricQuality.Unknown })
+                ],
+                Offset = 0,
+                Limit = 100,
+                UnknownDatesExcluded = 0
+            };
+
+            hub.CustomRequestQueryHandler = _ => Task.FromResult(MakeEdgeView(MakeEdgeTotals(
+                UsageHub.Metric(2_000, "reported", "complete"),
+                UsageHub.Metric(null, "unknown", "unknown"),
+                UsageHub.Metric(null, "unknown", "unknown"))));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(!reqVm.RequestHasSplit
+                && reqVm.RequestTokenBreakdownLine.Contains(Loc.T("Usage.0107"), StringComparison.Ordinal),
+                $"One-sided unknown tokens must hide split bar while preserving unknown text: split={reqVm.RequestHasSplit}, line='{reqVm.RequestTokenBreakdownLine}'");
+            var undatedRow = reqVm.RequestRows[0];
+            Assert(undatedRow.TimeText == "—"
+                && undatedRow.TimeTooltip.Contains("occurred_at: 未知", StringComparison.Ordinal)
+                && undatedRow.TimeTooltip.Contains("started_at: 2026-12-10 14:01:02 UTC", StringComparison.Ordinal)
+                && undatedRow.TimeTooltip.Contains("observed_at: 2026-12-10 14:02:03 UTC", StringComparison.Ordinal),
+                $"Undated row leaked fallback time or missed explicit sources: text='{undatedRow.TimeText}', tip='{undatedRow.TimeTooltip}'");
+            Assert(undatedRow.DurationText == "—"
+                && undatedRow.TtftText == "—"
+                && !undatedRow.DurationText.Contains("≈", StringComparison.Ordinal)
+                && !undatedRow.TtftText.Contains("≈", StringComparison.Ordinal),
+                $"Estimated timing leaked non-dash text: dur='{undatedRow.DurationText}', ttft='{undatedRow.TtftText}'");
+            var noTimeRow = reqVm.RequestRows[1];
+            Assert(noTimeRow.TimeText == "—"
+                && noTimeRow.TimeTooltip == $"occurred_at: {Loc.T("Update.0057")}"
+                && noTimeRow.DurationText == "—"
+                && noTimeRow.TtftText == "—",
+                $"All-null time or negative/unknown timing mismatch: time='{noTimeRow.TimeText}', tip='{noTimeRow.TimeTooltip}', dur='{noTimeRow.DurationText}', ttft='{noTimeRow.TtftText}'");
+
+            hub.CustomRequestQueryHandler = _ => Task.FromResult(MakeEdgeView(MakeEdgeTotals(
+                UsageHub.Metric(2_000, "reported", "complete"),
+                UsageHub.Metric(600, "reported", "partial"),
+                UsageHub.Metric(2_600, "reported", "partial"))));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(!reqVm.RequestHasSplit, "Complete-vs-partial token totals must hide RequestHasSplit");
+
+            hub.CustomRequestQueryHandler = _ => Task.FromResult(MakeEdgeView(MakeEdgeTotals(
+                UsageHub.Metric(2_000, "reported", "partial"),
+                UsageHub.Metric(600, "reported", "partial"),
+                UsageHub.Metric(2_600, "reported", "partial"))));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(!reqVm.RequestHasSplit, "Both-partial token totals lack guaranteed common scope and must hide RequestHasSplit");
+
+            hub.CustomRequestQueryHandler = _ => Task.FromResult(MakeEdgeView(MakeEdgeTotals(
+                UsageHub.Metric(0, "reported", "complete"),
+                UsageHub.Metric(0, "reported", "complete"),
+                UsageHub.Metric(0, "reported", "complete"))));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(!reqVm.RequestHasSplit, "Zero total tokens must hide RequestHasSplit");
+
+            hub.CustomRequestQueryHandler = _ => Task.FromResult(MakeEdgeView(MakeEdgeTotals(
+                UsageHub.Metric(4_900, "estimated", "complete"),
+                UsageHub.Metric(1_560, "estimated", "complete"),
+                UsageHub.Metric(6_460, "estimated", "complete"))));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(reqVm.RequestHasSplit, "Comparable complete estimated token pair must allow RequestHasSplit");
+            hub.CustomRequestQueryHandler = null;
         }
         finally
         {
+            hub.CustomRequestQueryHandler = null;
             AppLocalization.Current.Apply(originalChoice);
             SetPalette("Light");
             window.Close();

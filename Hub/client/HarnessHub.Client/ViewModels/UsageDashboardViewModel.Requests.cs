@@ -515,17 +515,27 @@ public sealed partial class UsageDashboardViewModel
         var reqOutput = FormatTokenMetric(Loc.T("Usage.0009"), totals.OutputTokens, 0, totals.RequestCount, partialScope);
         RequestTokenBreakdownLine = Loc.F("Usage.0091", reqInput.PrimaryText, reqOutput.PrimaryText);
 
-        var inVal = Math.Max(0, totals.InputTokens.Value ?? 0);
-        var outVal = Math.Max(0, totals.OutputTokens.Value ?? 0);
-        if (inVal + outVal > 0)
+        static bool HasKnownCompleteTokenMetric(UsageMetricSummary metric) =>
+            !IsIncomplete(metric)
+            && !string.Equals(metric.Quality, "unknown", StringComparison.OrdinalIgnoreCase)
+            && metric.Value is >= 0;
+
+        if (HasKnownCompleteTokenMetric(totals.InputTokens)
+            && HasKnownCompleteTokenMetric(totals.OutputTokens)
+            && totals.InputTokens.Value is { } inVal
+            && totals.OutputTokens.Value is { } outVal
+            && (double)inVal + outVal > 0)
         {
             RequestHasSplit = true;
-            RequestInputSplitStar = new GridLength(Math.Max(0.05, (double)inVal / (inVal + outVal)), GridUnitType.Star);
-            RequestOutputSplitStar = new GridLength(Math.Max(0.05, (double)outVal / (inVal + outVal)), GridUnitType.Star);
+            var tokenTotal = (double)inVal + outVal;
+            RequestInputSplitStar = new GridLength(Math.Max(0.05, inVal / tokenTotal), GridUnitType.Star);
+            RequestOutputSplitStar = new GridLength(Math.Max(0.05, outVal / tokenTotal), GridUnitType.Star);
         }
         else
         {
             RequestHasSplit = false;
+            RequestInputSplitStar = new GridLength(0, GridUnitType.Pixel);
+            RequestOutputSplitStar = new GridLength(1, GridUnitType.Star);
         }
 
         requestConvertedCost = ExchangeRateConverter.ConvertCosts(
@@ -700,8 +710,7 @@ public sealed partial class UsageDashboardViewModel
     private UsageRequestDetailRow BuildRequestDetailRow(RequestUsageRow row, IReadOnlyDictionary<Guid, string> friendMap)
     {
         var entry = row.Entry;
-        var timestamp = entry.OccurredAt ?? entry.StartedAt ?? entry.ObservedAt;
-        var timeText = timestamp is { } ts
+        var timeText = entry.OccurredAt is { } ts
             ? ts.ToUniversalTime().ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
             : "—";
         var timeTooltip = FormatRowTimeTooltip(entry);
@@ -961,12 +970,10 @@ public sealed partial class UsageDashboardViewModel
 
     private static (string Text, string Tooltip) FormatCounterDuration(CounterValue? cv)
     {
-        if (cv is not { Value: { } ms and >= 0, Quality: not MetricQuality.Unknown })
+        if (cv is not { Value: { } ms and >= 0, Quality: MetricQuality.Reported })
             return ("—", Loc.T("Update.0057"));
 
         var text = FormatDurationMs(ms);
-        if (cv.Quality == MetricQuality.Estimated)
-            return ($"≈{text}", $"{text} ({Loc.T("Ui.0099")})");
         return (text, $"{ms:N0} ms ({Loc.T("Usage.0245")})");
     }
 
@@ -981,10 +988,14 @@ public sealed partial class UsageDashboardViewModel
 
     private static string FormatRowTimeTooltip(ReceiverRequestUsageEntry entry)
     {
-        var parts = new List<string>();
+        var parts = new List<string>(3)
+        {
+            entry.OccurredAt is { } o
+                ? $"occurred_at: {o.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC"
+                : $"occurred_at: {Loc.T("Update.0057")}"
+        };
         if (entry.StartedAt is { } s) parts.Add($"started_at: {s.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC");
-        if (entry.OccurredAt is { } o) parts.Add($"occurred_at: {o.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC");
-        if (entry.ObservedAt is { } b) parts.Add($"observed_at: {b.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC");
-        return parts.Count > 0 ? string.Join(" | ", parts) : Loc.T("Update.0057");
+        if (entry.ObservedAt != default) parts.Add($"observed_at: {entry.ObservedAt.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC");
+        return string.Join(" | ", parts);
     }
 }
