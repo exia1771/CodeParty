@@ -295,6 +295,7 @@ public static class BrowserPreviewStreamProtocol
     public const string CapabilityControlV1 = "control-v1";
     public const string CapabilityQualityOriginalV1 = "quality-original-v1";
     public const string CapabilityLayoutViewportV1 = "layout-viewport-v1";
+    public const string CapabilityNavigationNoticeV1 = "navigation-notice-v1";
     public const int MaxLayoutViewportDimension = 4096;
 
     public static readonly int[] AllowedFps = [5, 10, 15, 30];
@@ -451,7 +452,8 @@ public sealed record BrowserPreviewStreamMessage(
     BrowserPreviewControlRejected? ControlRejected = null,
     BrowserPreviewInputAck? InputAck = null,
     string? ErrorCode = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    string? NavigationNotice = null);
 
 public interface IBrowserPreviewStreamConnection : IAsyncDisposable
 {

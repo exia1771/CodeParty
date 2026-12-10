@@ -1371,6 +1371,15 @@ public partial class BrowserPreviewWindow : Window
                                 streamControlAdapter?.OnControlMessage(message.Control);
                                 break;
                             }
+                            case "navigation_notice":
+                            {
+                                _ = Dispatcher.BeginInvoke(() =>
+                                {
+                                    if (!closed && !isInvalidated && activeStreamCts == streamCts && currentPreview == previewId)
+                                        ShowNavigationNotice(message.NavigationNotice);
+                                });
+                                break;
+                            }
                             case "control_rejected":
                             {
                                 streamControlAdapter?.OnControlRejectedMessage(message.ControlRejected);

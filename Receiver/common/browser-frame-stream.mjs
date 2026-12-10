@@ -166,6 +166,7 @@ export class BrowserPreviewStream {
   #negotiatedMaxFrameBytes = MAX_FRAME_BYTES;
   #original = false;
   #layoutViewport = false;
+  #navigationNotice = false;
   #lastEncoding = 'image/jpeg';
 
   constructor(options = {}) {
@@ -224,7 +225,7 @@ export class BrowserPreviewStream {
         preview_id: previewId,
         ...this.#options.hello,
         capabilities: this.#options.interactive
-          ? ['frame-stream-v1', 'settings-v1', 'control-v1', 'quality-original-v1', 'layout-viewport-v1']
+          ? ['frame-stream-v1', 'settings-v1', 'control-v1', 'quality-original-v1', 'layout-viewport-v1', 'navigation-notice-v1']
           : ['frame-stream-v1', 'settings-v1'],
         // Declare this Receiver's ceiling on every (re)connect; welcome/settings choose what is used.
         ...(this.#options.interactive ? { max_frame_bytes: this.#options.maxFrameBytesCapability ?? MAX_FRAME_BYTES_NEGOTIATED } : {}),
@@ -272,6 +273,8 @@ export class BrowserPreviewStream {
         // Layout size is only sent after the Hub confirms the capability in welcome.
         if (Array.isArray(message.capabilities) && message.capabilities.includes('layout-viewport-v1')
           && this.#options.interactive) this.#layoutViewport = true;
+        this.#navigationNotice = this.#options.interactive && Array.isArray(message.capabilities)
+          && message.capabilities.includes('navigation-notice-v1');
         if (Number.isSafeInteger(message.max_frame_bytes)) {
           this.#negotiatedMaxFrameBytes = Math.max(MAX_FRAME_BYTES, Math.min(MAX_FRAME_BYTES_NEGOTIATED, message.max_frame_bytes));
           this.#maxFrameBytes = this.#negotiatedMaxFrameBytes;
@@ -485,6 +488,11 @@ export class BrowserPreviewStream {
       });
     }, this.#options.statsIntervalMs);
     this.#statsTimer?.unref?.();
+  }
+
+  notifyNavigationBlocked(reason) {
+    if (this.#welcomed && this.#navigationNotice && ['navigation_blocked', 'popup_blocked'].includes(reason))
+      this.#sendJson({ type: 'navigation_notice', reason });
   }
 
   #measuredFps() {

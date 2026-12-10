@@ -15,6 +15,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Views.Preview;
 using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Receivers;
@@ -29,7 +30,7 @@ internal static class BrowserPreviewInteractionChecks
         CheckInputQueueCoalescingAndOrderedRelease();
         CheckImeAndKeyboardTracking();
         CheckRealWindowTakeoverInputMappingImeBlurAndReconnectFence(tempRoot, screenshots);
-        CheckRealRemoteStreamTransportEndToEnd(tempRoot);
+        CheckRealRemoteStreamTransportEndToEnd(tempRoot, screenshots);
         BrowserSitesChecks.Run(tempRoot, screenshots);
         Console.WriteLine("PASS: BrowserPreviewInteractionChecks (coordinate mapping/letterboxing/congestion scale, cross-generation late-ack fence, queue coalescing & focus/disconnect release, Chinese IME, real BrowserPreviewWindow + RemoteBrowserPreviewStream takeover/original/mixed-viewer/IME/blur/reconnect)");
     }
@@ -183,15 +184,15 @@ internal static class BrowserPreviewInteractionChecks
         Assert(session.EnqueueInput(new BrowserInputPayload(BrowserQueuedInputKind.MouseMove, X: 60, Y: 70)) is null, "move 3 coalesces");
         Assert(session.QueuedCount == 2, $"expected MouseDown + 1 coalesced MouseMove, got {session.QueuedCount}");
 
-        Assert(session.EnqueueInput(new BrowserInputPayload(BrowserQueuedInputKind.Wheel, X: 60, Y: 70, DeltaY: 1500)) is null, "wheel 1 queues");
-        Assert(session.EnqueueInput(new BrowserInputPayload(BrowserQueuedInputKind.Wheel, X: 60, Y: 70, DeltaY: 1200)) is null, "wheel 2 coalesces & clamps");
+        Assert(session.EnqueueInput(new BrowserInputPayload(BrowserQueuedInputKind.Wheel, X: 60, Y: 70, DeltaY: 1500, ViewportWidth: 1280, ViewportHeight: 720)) is null, "wheel 1 queues");
+        Assert(session.EnqueueInput(new BrowserInputPayload(BrowserQueuedInputKind.Wheel, X: 90, Y: 105, DeltaY: 1200, ViewportWidth: 1920, ViewportHeight: 1080)) is null, "wheel 2 coalesces & clamps");
         Assert(session.QueuedCount == 3, $"expected 3 queued entries, got {session.QueuedCount}");
 
         Assert(session.TryCompletePending(p1!, accepted: true, reason: null, out var p2) && p2 is { Sequence: 2, Payload.Kind: BrowserQueuedInputKind.MouseDown },
             "completing seq=1 must dispatch MouseDown at seq=2");
         Assert(session.TryCompletePending(p2!, accepted: true, reason: null, out var p3) && p3 is { Sequence: 3, Payload: { Kind: BrowserQueuedInputKind.MouseMove, X: 60, Y: 70 } },
             "completing seq=2 must dispatch coalesced MouseMove(60,70) at seq=3");
-        Assert(session.TryCompletePending(p3!, accepted: true, reason: null, out var p4) && p4 is { Sequence: 4, Payload: { Kind: BrowserQueuedInputKind.Wheel, DeltaY: 2000 } },
+        Assert(session.TryCompletePending(p3!, accepted: true, reason: null, out var p4) && p4 is { Sequence: 4, Payload: { Kind: BrowserQueuedInputKind.Wheel, DeltaY: 2000, X: 90, Y: 105, ViewportWidth: 1920, ViewportHeight: 1080 } },
             "completing seq=3 must dispatch clamped Wheel(2000) at seq=4");
         Assert(session.TryCompletePending(p4!, accepted: true, reason: null, out var p5) && p5 is null,
             "queue should now be empty");
@@ -653,7 +654,7 @@ internal static class BrowserPreviewInteractionChecks
         }
     }
 
-    private static void CheckRealRemoteStreamTransportEndToEnd(string tempRoot)
+    private static void CheckRealRemoteStreamTransportEndToEnd(string tempRoot, string? screenshots)
     {
         int port;
         using (var probe = new TcpListener(IPAddress.Loopback, 0))
@@ -925,6 +926,16 @@ internal static class BrowserPreviewInteractionChecks
             WaitTask(SendServerTextAsync(StateJson(1, "original", "original", "image/png", 2, "user", "user", 1, 1, true)));
             WaitFor(() => window.ControlPhaseForTest == BrowserControlPhase.Controlling && window.ControlGenerationForTest == 1,
                 4000, () => $"confirmed controlling phase={window.ControlPhaseForTest}, gen={window.ControlGenerationForTest}");
+
+            // Asynchronous route and popup blocks use distinct notices without losing control.
+            WaitTask(SendServerTextAsync("""{"type":"navigation_notice","reason":"popup_blocked"}"""));
+            WaitFor(() => window.NoticeBannerTextForTest == Loc.T("Preview.0331"), 4000, () => "popup feedback");
+            Assert(window.ControlPhaseForTest == BrowserControlPhase.Controlling, "popup closure must not drop control");
+            Save(window, screenshots, "browser-preview-popup-blocked.png");
+            WaitTask(SendServerTextAsync("""{"type":"navigation_notice","reason":"navigation_blocked"}"""));
+            WaitFor(() => window.NoticeBannerTextForTest == Loc.T("Preview.0330"), 4000, () => "navigation feedback");
+            Assert(window.ControlPhaseForTest == BrowserControlPhase.Controlling, "navigation block must not drop control");
+            Save(window, screenshots, "browser-preview-navigation-blocked.png");
 
             window.UpdateLayout();
             Drain();

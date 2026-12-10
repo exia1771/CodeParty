@@ -306,6 +306,7 @@ public sealed partial class BrowserPreviewService
             var supportsControl = caps.Contains(BrowserPreviewStreamProtocol.CapabilityControlV1);
             var supportsOriginal = caps.Contains(BrowserPreviewStreamProtocol.CapabilityQualityOriginalV1);
             var supportsLayoutViewport = caps.Contains(BrowserPreviewStreamProtocol.CapabilityLayoutViewportV1);
+            var supportsNavigationNotice = supportsControl && caps.Contains(BrowserPreviewStreamProtocol.CapabilityNavigationNoticeV1);
             var negotiatedMaxFrameBytes = supportsOriginal
                 ? (hello.MaxFrameBytes is > 0
                     ? Math.Clamp(hello.MaxFrameBytes.Value, MaxFrameBytes, BrowserPreviewStreamProtocol.MaxLargePayloadBytes)
@@ -318,6 +319,7 @@ public sealed partial class BrowserPreviewService
             slot.ControlCapable = supportsControl;
             slot.SupportsOriginalQuality = supportsOriginal;
             slot.SupportsLayoutViewport = supportsLayoutViewport;
+            slot.SupportsNavigationNotice = supportsNavigationNotice;
             slot.NegotiatedMaxFrameBytes = negotiatedMaxFrameBytes;
             slot.ActiveStreamId = streamId;
             slot.LastAliveAt = now;
@@ -356,6 +358,7 @@ public sealed partial class BrowserPreviewService
             if (supportsControl) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityControlV1);
             if (supportsOriginal) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityQualityOriginalV1);
             if (supportsLayoutViewport) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityLayoutViewportV1);
+            if (supportsNavigationNotice) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityNavigationNoticeV1);
 
             var viewerCount = ActiveViewerCountLocked(slot, now);
             slot.LastNotifiedViewerCount = viewerCount;
@@ -522,6 +525,22 @@ public sealed partial class BrowserPreviewService
                     sub.Controls.Writer.TryWrite(legacyJson);
                 }
             }
+            return true;
+        }
+    }
+
+    public bool AcceptPublisherNavigationNotice(BrowserPreviewPublisherSession publisher, string? reason)
+    {
+        if (reason is not ("navigation_blocked" or "popup_blocked")) return false;
+        lock (gate)
+        {
+            if (!frames.TryGetValue(publisher.PreviewId, out var slot) || slot.Closed ||
+                slot.ActiveStreamId != publisher.StreamId || !slot.SupportsNavigationNotice)
+                return false;
+            if (slot.ControlController == BrowserPreviewControllers.User &&
+                slot.AppliedControlController == BrowserPreviewControllers.User && slot.AppliedControlRevision == slot.ControlRevision &&
+                slot.ControlOwnerSubscriberId is { } ownerId && slot.Subscribers.TryGetValue(ownerId, out var owner))
+                owner.Controls.Writer.TryWrite(JsonSerializer.Serialize(new { type = "navigation_notice", reason }, HarnessJson.Options));
             return true;
         }
     }

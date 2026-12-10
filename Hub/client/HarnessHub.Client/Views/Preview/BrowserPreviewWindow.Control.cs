@@ -187,17 +187,19 @@ public partial class BrowserPreviewWindow
             update.ControlGeneration > 0 &&
             update.AppliedGeneration == update.ControlGeneration)
         {
-            if (controlSession.ControlGeneration != update.AppliedGeneration)
+            var newlyControlling = controlSession.Phase != BrowserControlPhase.Controlling ||
+                controlSession.ControlGeneration != update.AppliedGeneration;
+            if (newlyControlling)
             {
                 CancelInFlightAckTimeout();
             }
             pendingHandbackAfterRelease = false;
             pendingHandbackReason = null;
             controlSession.ActivateControl(previewId, connectionEpoch, update.AppliedGeneration);
-            SetControlFeedbackNotice(Loc.T("Preview.0234"), isAccent: true);
-            if (IsActive)
+            if (newlyControlling)
             {
-                ViewportSurface.Focus();
+                SetControlFeedbackNotice(Loc.T("Preview.0234"), isAccent: true);
+                if (IsActive) ViewportSurface.Focus();
             }
         }
         else if (ownedBySelf &&
@@ -689,6 +691,8 @@ public partial class BrowserPreviewWindow
     private void EnqueueAndSendControlInput(BrowserInputPayload payload)
     {
         if (ActiveControlChannel is not { } channel) return;
+        if (payload.Kind is BrowserQueuedInputKind.MouseMove or BrowserQueuedInputKind.MouseDown or BrowserQueuedInputKind.MouseUp or BrowserQueuedInputKind.Wheel)
+            payload = payload with { ViewportWidth = EffectiveViewportWidth, ViewportHeight = EffectiveViewportHeight };
         var ready = controlSession.EnqueueInput(payload);
         if (ready is not null)
         {
@@ -713,8 +717,8 @@ public partial class BrowserPreviewWindow
             or BrowserQueuedInputKind.MouseDown
             or BrowserQueuedInputKind.MouseUp
             or BrowserQueuedInputKind.Wheel;
-        var viewportWidth = isPointerEvent && EffectiveViewportWidth > 0 ? EffectiveViewportWidth : (int?)null;
-        var viewportHeight = isPointerEvent && EffectiveViewportHeight > 0 ? EffectiveViewportHeight : (int?)null;
+        var viewportWidth = isPointerEvent ? pending.Payload.ViewportWidth ?? EffectiveViewportWidth : (int?)null;
+        var viewportHeight = isPointerEvent ? pending.Payload.ViewportHeight ?? EffectiveViewportHeight : (int?)null;
         var outbound = new BrowserPreviewOutboundInput(
             pending.PreviewId,
             pending.TransportEpoch,
@@ -966,6 +970,15 @@ public partial class BrowserPreviewWindow
         ApplyActiveNoticeState();
     }
 
+    private void ShowNavigationNotice(string? reason)
+    {
+        if (controlSession.Phase != BrowserControlPhase.Controlling) return;
+        if (reason == "navigation_blocked")
+            SetControlFeedbackNotice(Loc.T("Preview.0330"), isAccent: false);
+        else if (reason == "popup_blocked")
+            SetControlFeedbackNotice(Loc.T("Preview.0331"), isAccent: false);
+    }
+
     private void ClearControlFeedbackNotice()
     {
         controlFeedbackNotice = null;
@@ -1027,6 +1040,8 @@ public partial class BrowserPreviewWindow
         "input_pending" => Loc.T("Preview.0261"),
         "sequence_gap" => Loc.T("Preview.0262"),
         "timeout" => Loc.T("Preview.0263"),
+        "action_failed" => Loc.T("Preview.0332"),
+        "navigation_blocked" => Loc.T("Preview.0330"),
         _ => reason
     };
 

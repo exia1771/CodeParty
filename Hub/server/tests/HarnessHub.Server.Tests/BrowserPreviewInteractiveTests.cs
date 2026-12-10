@@ -701,8 +701,10 @@ public sealed class BrowserPreviewInteractiveTests(ServerTestFixture fixture) : 
         using var receiverWs = await ConnectReceiverStreamAsync(route);
         await SendHelloAsync(receiverWs, route, preview.PreviewId,
             [BrowserPreviewStreamProtocol.CapabilityFrameStreamV1, BrowserPreviewStreamProtocol.CapabilitySettingsV1,
-             BrowserPreviewStreamProtocol.CapabilityControlV1, BrowserPreviewStreamProtocol.CapabilityQualityOriginalV1]);
-        _ = await ReceiveTextWsAsync(receiverWs); // welcome
+             BrowserPreviewStreamProtocol.CapabilityControlV1, BrowserPreviewStreamProtocol.CapabilityQualityOriginalV1,
+             BrowserPreviewStreamProtocol.CapabilityNavigationNoticeV1]);
+        using var noticeWelcome = JsonDocument.Parse(await ReceiveTextWsAsync(receiverWs));
+        Assert.Contains(noticeWelcome.RootElement.GetProperty("capabilities").EnumerateArray(), c => c.GetString() == BrowserPreviewStreamProtocol.CapabilityNavigationNoticeV1);
 
         // Use RemoteServiceFactory + RemoteBrowserPreviewStream as Desktop 1!
         var testServer = fixture.App.GetTestServer();
@@ -774,6 +776,12 @@ public sealed class BrowserPreviewInteractiveTests(ServerTestFixture fixture) : 
         await SendTextWsAsync(receiverWs, """{"type":"control_state","controller":"user","revision":1,"applied":true,"reason":"paused_agent"}""");
         _ = await WaitForAsync(d1Messages, m => m.Type == "state" && m.Stream?.Control is { AppliedController: "user", AppliedRevision: 1 });
         _ = await ReceiveTextWsAsync(observer2);
+
+        foreach (var reason in new[] { "popup_blocked", "navigation_blocked" })
+        {
+            await SendTextWsAsync(receiverWs, $$"""{"type":"navigation_notice","reason":"{{reason}}"}""");
+            _ = await WaitForAsync(d1Messages, m => m.Type == "navigation_notice" && m.NavigationNotice == reason);
+        }
 
         // Non-controlling observer2 input is rejected immediately.
         await SendTextWsAsync(observer2, """{"type":"input","control_revision":1,"input_seq":99,"event":"release_all"}""");

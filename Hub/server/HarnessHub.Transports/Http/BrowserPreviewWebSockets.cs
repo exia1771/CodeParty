@@ -423,6 +423,10 @@ internal static class BrowserPreviewWebSockets
                     };
                     return previews.AcceptPublisherStats(publisher, stats);
                 }
+                case "navigation_notice":
+                    return doc.RootElement.TryGetProperty("reason", out var navigationReason) &&
+                        navigationReason.ValueKind == JsonValueKind.String &&
+                        previews.AcceptPublisherNavigationNotice(publisher, navigationReason.GetString());
                 case "control_state":
                 {
                     if (!doc.RootElement.TryGetProperty("controller", out var ctrlProp) || ctrlProp.ValueKind != JsonValueKind.String ||

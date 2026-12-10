@@ -375,6 +375,7 @@ async function guardSiteRequest(preview, route) {
   if (allowed) allowed = await destinationIsPublic(preview, url);
   if (!allowed) {
     preview.blockedRequests = (preview.blockedRequests ?? 0) + 1;
+    if (request.isNavigationRequest()) preview.stream?.notifyNavigationBlocked('navigation_blocked');
     await route.abort('blockedbyclient').catch(() => {});
     return;
   }
@@ -661,7 +662,11 @@ async function initializeRenderer(preview, launchEngine, signal) {
   } else if (preview.external) {
     preview.documentIdentityTrusted = false;
   }
-  preview.context.on('page', page => { if (page !== preview.page) void page.close().catch(() => {}); });
+  preview.context.on('page', page => {
+    if (page === preview.page) return;
+    if (preview.external) preview.stream?.notifyNavigationBlocked('popup_blocked');
+    void page.close().catch(() => {});
+  });
   preview.page.on('dialog', dialog => { void dialog.dismiss().catch(() => {}); });
   preview.page.on('download', download => { void download.cancel().catch(() => {}); });
   cancelled(signal);
@@ -706,6 +711,7 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
       preview.streamSettings = { ...settings };
       preview.qualityLadder = qualityLadder(settings.quality);
       preview.viewport = next;
+      preview.control?.setViewport(next);
       preview.reportedHash = null;
       return { ...next, quality: settings.quality };
     },
@@ -775,20 +781,24 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
     }),
     onInput: message => queueControl(preview, async () => {
       if (!preview.control || preview.closed) return null;
-      const prepared = preview.control.prepareInput(message);
-      if (!prepared.ok) {
-        for (const release of prepared.releases ?? []) await withPreviewPage(preview, () => releaseInput(preview, release)).catch(() => {});
-        return prepared.ack;
-      }
-      try {
-        await withPreviewPage(preview, () => applyInput(preview, prepared.event));
-        const done = preview.control.complete(prepared);
-        for (const release of done.releases) await withPreviewPage(preview, () => releaseInput(preview, release)).catch(() => {});
-        return done.ack;
-      } catch {
-        const failed = preview.control.abandon(prepared, 'action_failed');
-        return failed.ack;
-      }
+      return withPreviewPage(preview, async () => {
+        // Normalize and apply under the same page lock as setViewportSize.
+        const prepared = preview.control.prepareInput(message);
+        if (!prepared.ok) {
+          for (const release of prepared.releases ?? []) await releaseInput(preview, release).catch(() => {});
+          return prepared.ack;
+        }
+        try {
+          await applyInput(preview, prepared.event);
+          const done = preview.control.complete(prepared);
+          for (const release of done.releases) await releaseInput(preview, release).catch(() => {});
+          return done.ack;
+        } catch {
+          const failed = preview.control.abandon(prepared, 'action_failed');
+          for (const release of failed.releases) await releaseInput(preview, release).catch(() => {});
+          return failed.ack;
+        }
+      });
     }),
   });
   preview.stream = stream;

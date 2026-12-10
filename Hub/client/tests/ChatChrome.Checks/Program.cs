@@ -458,6 +458,13 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--browser-preview-interaction-only"))
+            {
+                var scratch = Directory.CreateTempSubdirectory("hh-browser-interaction-checks-").FullName;
+                BrowserPreviewInteractionChecks.Run(scratch, output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--web-draft-only"))
             {
                 LiveWebDraftChecks.Run(output);

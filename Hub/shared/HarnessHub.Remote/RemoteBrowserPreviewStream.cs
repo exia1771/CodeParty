@@ -182,6 +182,9 @@ internal sealed class RemoteBrowserPreviewStream(WebSocket socket) : IBrowserPre
                     Stats: doc.RootElement.TryGetProperty("stats", out var st)
                         ? st.Deserialize<BrowserPreviewStreamStats>(HarnessJson.Options)
                         : doc.RootElement.Deserialize<BrowserPreviewStreamStats>(HarnessJson.Options)),
+                "navigation_notice" => new BrowserPreviewStreamMessage("navigation_notice",
+                    NavigationNotice: doc.RootElement.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String
+                        ? reason.GetString() : null),
                 "control" => new BrowserPreviewStreamMessage(
                     "control",
                     Control: doc.RootElement.TryGetProperty("control", out var ctrl)

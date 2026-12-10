@@ -636,6 +636,68 @@ test('external sites open only through a trusted authorization set and keep the 
   await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
 });
 
+test('interactive preview resizes pointer coordinates and reports blocked navigation separately from popup closure', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const bridge = { ...f.bridge,
+    meta: { entries: { receiver_browser_previews: true, receiver_browser_preview_stream: true, receiver_browser_interactive: true } },
+    config: { ...f.bridge.config, baseUrl: 'https://hub.example.test', token: 'synthetic-token' } };
+  let socket;
+  class TestSocket {
+    constructor() { this.readyState = 0; this.bufferedAmount = 0; this.sent = []; this.listeners = new Map(); socket = this; }
+    addEventListener(name, handler) { this.listeners.set(name, handler); }
+    emit(name, event) { this.listeners.get(name)?.(event); }
+    send(data) { if (typeof data === 'string') this.sent.push(JSON.parse(data)); }
+    close(code = 1000) { this.readyState = 3; this.emit('close', { code }); }
+  }
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site', { url: 'https://example.com/start', title }, {
+    ...idleLong, launchEngine: engine.launch, resolver: PUBLIC_DNS,
+    siteAuthorizations: async () => [{ origin: 'https://example.com', resource_origins: [] }],
+    webSocketFactory: () => new TestSocket(),
+  });
+  const send = message => socket.emit('message', { data: JSON.stringify(message) });
+  const waitFor = async predicate => {
+    for (let i = 0; i < 150; i++) { if (predicate()) return; await delay(20); }
+    assert.fail('timed out waiting for browser stream event');
+  };
+  socket.readyState = 1;
+  socket.emit('open', {});
+  send({ type: 'welcome', stream_id: 'stream', viewer_count: 1, capabilities: ['layout-viewport-v1', 'navigation-notice-v1'],
+    settings: { revision: 1, fps: 5, height: 720, quality: 'auto' } });
+  await waitFor(() => socket.sent.some(m => m.type === 'applied' && m.revision === 1));
+  send({ type: 'control', controller: 'user', revision: 1 });
+  await waitFor(() => socket.sent.some(m => m.type === 'control_state' && m.applied === true));
+  let seq = 0;
+  const click = async (w, h, x, y) => {
+    for (const event of ['mouse_down', 'mouse_up']) {
+      send({ type: 'input', control_revision: 1, input_seq: ++seq, event, x, y, viewport_width: w, viewport_height: h, button: 'left' });
+      await waitFor(() => socket.sent.some(m => m.type === 'input_ack' && m.input_seq === seq && m.accepted));
+    }
+    assert.deepEqual(engine.calls.filter(c => c[0] === 'mouse-move').slice(-2), [['mouse-move', x, y], ['mouse-move', x, y]]);
+  };
+  await click(1280, 720, 1000, 600);
+  for (const [revision, height, width] of [[2, 1080, 1920], [3, 720, 1280]]) {
+    send({ type: 'settings', revision, fps: 5, height, quality: 'auto' });
+    await waitFor(() => socket.sent.some(m => m.type === 'applied' && m.revision === revision));
+    await click(width, height, width - 100, height - 100);
+  }
+  const sameSite = makeRoute('https://example.com/other', { navigation: true });
+  await engine.routes.http(sameSite);
+  assert.equal(sameSite.continued, true);
+  const rejectedResource = makeRoute('https://127.0.0.1/image.png');
+  await engine.routes.http(rejectedResource);
+  assert.equal(rejectedResource.aborted, true);
+  const rejectedNav = makeRoute('https://other.example/path', { navigation: true });
+  await engine.routes.http(rejectedNav);
+  assert.equal(rejectedNav.aborted, true);
+  let popupClosed = false;
+  engine.context.events.page({ async close() { popupClosed = true; } });
+  assert.equal(popupClosed, true);
+  await waitFor(() => socket.sent.filter(m => m.type === 'navigation_notice').length === 2);
+  assert.deepEqual(socket.sent.filter(m => m.type === 'navigation_notice').map(m => m.reason), ['navigation_blocked', 'popup_blocked']);
+  await click(1280, 720, 500, 400); // navigation block does not revoke human control
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
+});
+
 test('browser_observe never exposes form values and marks password/OTP fields', async t => {
   const f = await fixture(t);
   const nodes = [

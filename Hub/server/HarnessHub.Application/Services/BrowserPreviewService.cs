@@ -85,6 +85,7 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
         public bool ControlCapable { get; set; }
         public bool SupportsOriginalQuality { get; set; }
         public bool SupportsLayoutViewport { get; set; }
+        public bool SupportsNavigationNotice { get; set; }
         public int NegotiatedMaxFrameBytes { get; set; } = BrowserPreviewStreamProtocol.MaxPayloadBytes;
         public string ControlController { get; set; } = BrowserPreviewControllers.Agent;
         public string AppliedControlController { get; set; } = BrowserPreviewControllers.Agent;

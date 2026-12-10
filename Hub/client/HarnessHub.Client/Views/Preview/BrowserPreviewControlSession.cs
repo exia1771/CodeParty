@@ -37,7 +37,9 @@ internal readonly record struct BrowserInputPayload(
     double DeltaY = 0,
     string? Key = null,
     string[]? Modifiers = null,
-    string? Text = null);
+    string? Text = null,
+    int? ViewportWidth = null,
+    int? ViewportHeight = null);
 
 /// <summary>Represents one in-flight input event bound to a specific preview, transport epoch, control generation, and sequence.</summary>
 internal sealed class PendingBrowserInput
@@ -76,6 +78,8 @@ internal sealed class BrowserPreviewControlSession
     private long nextInputSeq;
     private double lastPointerX;
     private double lastPointerY;
+    private int? lastPointerViewportWidth;
+    private int? lastPointerViewportHeight;
 
     public Guid? PreviewId { get; private set; }
     public long TransportEpoch { get; private set; }
@@ -147,6 +151,8 @@ internal sealed class BrowserPreviewControlSession
         if (payload.Kind is BrowserQueuedInputKind.MouseMove or BrowserQueuedInputKind.MouseDown or BrowserQueuedInputKind.MouseUp or BrowserQueuedInputKind.Wheel)
         {
             UpdateLastPointer(payload.X, payload.Y);
+            lastPointerViewportWidth = payload.ViewportWidth;
+            lastPointerViewportHeight = payload.ViewportHeight;
         }
 
         if (payload.Kind == BrowserQueuedInputKind.MouseMove &&
@@ -164,6 +170,8 @@ internal sealed class BrowserPreviewControlSession
             {
                 X = payload.X,
                 Y = payload.Y,
+                ViewportWidth = payload.ViewportWidth,
+                ViewportHeight = payload.ViewportHeight,
                 DeltaX = Math.Clamp(prev.DeltaX + payload.DeltaX, -MaxWheelDeltaPerEvent, MaxWheelDeltaPerEvent),
                 DeltaY = Math.Clamp(prev.DeltaY + payload.DeltaY, -MaxWheelDeltaPerEvent, MaxWheelDeltaPerEvent)
             };
@@ -277,7 +285,8 @@ internal sealed class BrowserPreviewControlSession
             {
                 var entry = snapshot[i];
                 queued.Add(entry.IsMouse
-                    ? new BrowserInputPayload(BrowserQueuedInputKind.MouseUp, X: lastPointerX, Y: lastPointerY, Button: entry.Button)
+                    ? new BrowserInputPayload(BrowserQueuedInputKind.MouseUp, X: lastPointerX, Y: lastPointerY, Button: entry.Button,
+                        ViewportWidth: lastPointerViewportWidth, ViewportHeight: lastPointerViewportHeight)
                     : new BrowserInputPayload(BrowserQueuedInputKind.KeyUp, Key: entry.Key));
             }
         }
