@@ -212,12 +212,24 @@ internal static class KeyVaultChecks
             && KeyVaultWebsiteOrigin.TryNormalize("http://nas.local/", out var mdnsOrigin, out _)
             && mdnsOrigin == "http://nas.local"
             && KeyVaultWebsiteOrigin.TryNormalizeHttps("https://example.com:443", out _, out _)
+            && KeyVaultWebsiteOrigin.TryNormalizeHttps("https://localhost", out var localHttpsOrigin, out _)
+            && localHttpsOrigin == "https://localhost"
             && !KeyVaultWebsiteOrigin.TryNormalizeHttps("http://192.168.1.50:8080", out _, out _)
-            && !KeyVaultWebsiteOrigin.TryNormalizeHttps("https://localhost", out _, out _)
+            && KeyVaultWebsiteOrigin.TryNormalizePublicHttps("https://example.com:443", out var publicBrowserOrigin)
+            && publicBrowserOrigin == "https://example.com"
+            && WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin("https://example.com:443", out _)
+            && !KeyVaultWebsiteOrigin.TryNormalizePublicHttps("http://example.com", out _)
+            && !KeyVaultWebsiteOrigin.TryNormalizePublicHttps("https://localhost", out _)
+            && !KeyVaultWebsiteOrigin.TryNormalizePublicHttps("https://192.168.1.50", out _)
+            && !WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin("https://localhost", out _)
+            && !WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin("https://nas.local", out _)
+            && new KeyVaultWebsiteAccount(Guid.NewGuid(), "本地 HTTPS", null, "https://localhost", KeyVaultStatuses.Active, true, 0, null).IsStoreOnlyOrigin
+            && new KeyVaultWebsiteAccount(Guid.NewGuid(), "内网 HTTP", null, "http://192.168.1.50:8080", KeyVaultStatuses.Active, true, 0, null).IsStoreOnlyOrigin
+            && !new KeyVaultWebsiteAccount(Guid.NewGuid(), "公网 HTTPS", null, "https://example.com", KeyVaultStatuses.Active, true, 0, null).IsStoreOnlyOrigin
             && !KeyVaultWebsiteOrigin.TryNormalize("https://example.com/path", out _, out _)
             && !KeyVaultWebsiteOrigin.TryNormalize("https://*.example.com", out _, out _)
             && !KeyVaultWebsiteOrigin.TryNormalize("ftp://example.com", out _, out _),
-            "website origin normalization failed HTTP/intranet storage or HTTPS-only distinction");
+            "website origin normalization failed HTTP/intranet storage, HTTPS scheme, or public browser-authorization distinction");
 
         var withPort = new KeyVaultWebsiteGroup("example.com", ["https://example.com:8443"],
             [new KeyVaultWebsiteAccount(Guid.NewGuid(), "端口", null, "https://example.com:8443", KeyVaultStatuses.Active, true, 0, null)]);

@@ -95,11 +95,17 @@ public interface IKeyVaultWebsiteSource
 
 public static class KeyVaultWebsiteOrigin
 {
+    /// <summary>Storage origin normalization for website-account entries (permits http:// and intranet hosts).</summary>
     public static bool TryNormalize(string input, out string origin, out string domain) =>
         WebsiteOriginPolicy.TryNormalizeWebsiteStorageOrigin(input, out origin, out domain);
 
+    /// <summary>Scheme-only HTTPS check for website-account storage (still permits intranet/localhost https://).</summary>
     public static bool TryNormalizeHttps(string input, out string origin, out string domain) =>
         WebsiteOriginPolicy.TryNormalizeHttpsOrigin(input, out origin, out domain);
+
+    /// <summary>Strict public HTTPS check required for Browser Use site authorizations and browser_login grants.</summary>
+    public static bool TryNormalizePublicHttps(string input, out string origin) =>
+        WebsiteOriginPolicy.TryNormalizeAuthorizedBrowserOrigin(input, out origin);
 }
 
 public sealed class KeyVaultWebsiteCredentialRow : ObservableObject

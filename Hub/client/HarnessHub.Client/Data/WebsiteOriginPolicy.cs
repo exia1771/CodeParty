@@ -13,6 +13,9 @@ internal static class WebsiteOriginPolicy
 {
     private static readonly IdnMapping Idn = new();
 
+    /// <summary>
+    /// Normalizes a website-account storage origin (permits public and intranet/localhost http:// or https://).
+    /// </summary>
     public static bool TryNormalizeWebsiteStorageOrigin(string? raw, out string normalized, out string domain)
     {
         normalized = string.Empty;
@@ -74,12 +77,20 @@ internal static class WebsiteOriginPolicy
         return normalized.Length <= BrowserSiteLimits.MaxOriginLength;
     }
 
+    /// <summary>
+    /// Normalizes HTTPS storage origins only (accepts intranet/localhost https://; rejects http://).
+    /// Use <see cref="TryNormalizeAuthorizedBrowserOrigin"/> for Browser Use site authorizations and grants.
+    /// </summary>
     public static bool TryNormalizeHttpsOrigin(string? raw, out string normalized, out string domain)
     {
         if (!TryNormalizeWebsiteStorageOrigin(raw, out normalized, out domain)) return false;
         return normalized.StartsWith("https://", StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Strict public HTTPS origin check used for Browser Use site authorizations and browser_login grants
+    /// (rejects http://, localhost, .local, single-label hosts, and private/loopback IP addresses).
+    /// </summary>
     public static bool TryNormalizeAuthorizedBrowserOrigin(string? raw, out string normalized)
     {
         normalized = string.Empty;

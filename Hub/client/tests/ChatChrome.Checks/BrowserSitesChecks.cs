@@ -563,8 +563,9 @@ internal static class BrowserSitesChecks
             // Cancel closes editor, reload fetches rev 2 cleanly.
             InvokeButton((Button)editorWindow.FindName("CancelButton"));
             WaitFor(() => !fullVm.IsEditorOpen && !editorWindow.IsVisible, 4000, () => "Cancel closed editor");
+            var rev2CallsBefore = sitesSource.GetCalls;
             InvokeButton(reloadBtn);
-            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Count == 3,
+            WaitFor(() => sitesSource.GetCalls > rev2CallsBefore && !fullVm.IsBusy && fullVm.Rows.Count == 3,
                 4000, () => $"reload fetched status.example.com (rows={fullVm.Rows.Count})");
 
             // Re-open Add and save https://app.example.com + linked account + device-bound branch grant + ResourceOrigins = [].
@@ -616,10 +617,13 @@ internal static class BrowserSitesChecks
             SwitchPalette("Light");
             Drain();
 
-            // Verify invalidation projection across: (a) lost grant, (b) origin change, (c) deleted/revoked account.
+            // Verify invalidation projection across: (a) lost grant, (b) origin change.
+            var callsBeforeGrantLoss = sitesSource.GetCalls;
             sitesSource.ClearGrants(activeHttpsEntryId);
             InvokeButton(reloadBtn);
-            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").HasInvalidationNotice,
+            WaitFor(() => sitesSource.GetCalls > callsBeforeGrantLoss
+                    && !fullVm.IsBusy
+                    && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").InvalidationNotice == Loc.T("Preview.0308"),
                 4000, () => "revoked grant invalidation notice");
             WaitTask(prefStore.WaitForPendingSavesAsync(), "clear invalidated pref after grant loss");
             Assert(prefStore.GetPreferredEntryId(projectId, branchId, codexMemberId, "https://app.example.com") is null
@@ -649,17 +653,24 @@ internal static class BrowserSitesChecks
                         DeviceBindings = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, InstallationId = Guid.NewGuid(), DisplayName = "Dev" }]
                     }
                 ]));
+            var callsBeforeOriginChange = sitesSource.GetCalls;
             InvokeButton(reloadBtn);
-            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").HasInvalidationNotice,
+            WaitFor(() => sitesSource.GetCalls > callsBeforeOriginChange
+                    && !fullVm.IsBusy
+                    && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").InvalidationNotice == Loc.T("Preview.0307")
+                    && prefStore.GetPreferredEntryId(projectId, branchId, codexMemberId, "https://app.example.com") is null,
                 4000, () => "origin mismatch invalidation notice");
             WaitTask(prefStore.WaitForPendingSavesAsync(), "clear pref after origin change");
-            Assert(prefStore.GetPreferredEntryId(projectId, branchId, codexMemberId, "https://app.example.com") is null,
+            Assert(prefStore.GetPreferredEntryId(projectId, branchId, codexMemberId, "https://app.example.com") is null
+                && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").BoundAccount is null,
                 "origin-changed account must clear stale preference");
 
             // Partial member load failure: lock failed friend while keeping healthy friend editable.
+            var callsBeforePartialLoad = sitesSource.GetCalls;
             sitesSource.FailLoadMembers.Add(geminiMemberId);
             InvokeButton(reloadBtn);
-            WaitFor(() => !fullVm.IsBusy && fullVm.HasPartialLoadError && fullVm.Rows.All(r => r.MembershipId == codexMemberId),
+            WaitFor(() => sitesSource.GetCalls > callsBeforePartialLoad
+                    && !fullVm.IsBusy && fullVm.HasPartialLoadError && fullVm.Rows.All(r => r.MembershipId == codexMemberId),
                 4000, () => "partial member load isolation");
             Assert(fullVm.PartialLoadError!.Contains("哈基米", StringComparison.Ordinal) && addBtn.IsEnabled,
                 "partial load failure must report failed friend name and keep healthy friend editable");
@@ -669,9 +680,11 @@ internal static class BrowserSitesChecks
                 "failed friend must not be selectable for writes");
             InvokeButton((Button)fullWindow.OwnedWindows.OfType<BrowserSiteEditorWindow>().Single().FindName("CancelButton"));
             WaitFor(() => !fullVm.IsEditorOpen, 4000, () => "editor closed after partial load check");
+            var callsBeforeRecoveredLoad = sitesSource.GetCalls;
             sitesSource.FailLoadMembers.Clear();
             InvokeButton(reloadBtn);
-            WaitFor(() => !fullVm.IsBusy && !fullVm.HasPartialLoadError && fullVm.Rows.Any(r => r.MembershipId == geminiMemberId),
+            WaitFor(() => sitesSource.GetCalls > callsBeforeRecoveredLoad
+                    && !fullVm.IsBusy && !fullVm.HasPartialLoadError && fullVm.Rows.Any(r => r.MembershipId == geminiMemberId),
                 4000, () => "reloaded after clearing failure");
 
             // Test Edit popup moving/re-linking & Esc/Cancel focus cleanup: re-seed HTTPS account grant then Edit to unlink -> revokes branch grant.
@@ -696,8 +709,10 @@ internal static class BrowserSitesChecks
                         DeviceBindings = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, InstallationId = Guid.NewGuid(), DisplayName = "Dev" }]
                     }
                 ]));
+            var callsBeforeRelinkLoad = sitesSource.GetCalls;
             InvokeButton(reloadBtn);
-            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").BoundAccount?.EntryId == activeHttpsEntryId,
+            WaitFor(() => sitesSource.GetCalls > callsBeforeRelinkLoad
+                    && !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").BoundAccount?.EntryId == activeHttpsEntryId,
                 4000, () => "reloaded bound account before edit-unlink");
 
             var editTarget = fullVm.Rows.Single(r => r.Origin == "https://app.example.com");
@@ -750,8 +765,10 @@ internal static class BrowserSitesChecks
                         DeviceBindings = [new KeyVaultGrantDeviceView { ConnectorId = codexDeviceId, InstallationId = Guid.NewGuid(), DisplayName = "Locked Device" }]
                     }
                 ]));
+            var callsBeforeNarrowReload = sitesSource.GetCalls;
             InvokeButton(reloadBtn);
-            WaitFor(() => !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").BoundAccount?.EntryId == activeHttpsEntryId,
+            WaitFor(() => sitesSource.GetCalls > callsBeforeNarrowReload
+                    && !fullVm.IsBusy && fullVm.Rows.Single(r => r.Origin == "https://app.example.com").BoundAccount?.EntryId == activeHttpsEntryId,
                 4000, () => "reloaded existing narrow grant before link-reuse test");
             fullVm.Rows.Single(r => r.Origin == "https://app.example.com").EditCommand.Execute(null);
             WaitFor(() => fullVm.IsEditorOpen, 4000, () => "edit reopened for narrow-grant reuse check");
