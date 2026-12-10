@@ -39,6 +39,8 @@ public sealed record UsageRequestDetailRow(
     string InputTokensTooltip,
     string OutputTokensText,
     string OutputTokensTooltip,
+    string CacheReadText,
+    string CacheReadTooltip,
     string CostText,
     string CostTooltip,
     string DurationText,
@@ -60,6 +62,8 @@ public sealed record UsageRequestAggregateRow(
     string InputTokensTooltip,
     string OutputTokensText,
     string OutputTokensTooltip,
+    string CacheReadText,
+    string CacheReadTooltip,
     string CostText,
     string CostTooltip,
     string AvgDurationText,
@@ -94,6 +98,7 @@ public sealed partial class UsageDashboardViewModel
     private string requestLatencyPrimaryText = "—";
     private string requestLatencySubtitle = string.Empty;
     private string requestLatencyTooltip = string.Empty;
+    private UsageCacheHitDisplay requestCacheRead = UsageCacheHitPresentation.EmptyUnknownRequestTokens();
     private string requestCoverageBadge = string.Empty;
     private string unknownDatesExcludedText = string.Empty;
     private IReadOnlyList<UsageRequestDetailRow> requestRows = [];
@@ -294,6 +299,12 @@ public sealed partial class UsageDashboardViewModel
     {
         get => requestLatencyTooltip;
         private set => SetProperty(ref requestLatencyTooltip, value);
+    }
+
+    public UsageCacheHitDisplay RequestCacheRead
+    {
+        get => requestCacheRead;
+        private set => SetProperty(ref requestCacheRead, value);
     }
 
     public UsageRequestSubView RequestSubView
@@ -562,6 +573,7 @@ public sealed partial class UsageDashboardViewModel
             totals.DurationSampleCount,
             avgTtftShort ?? Loc.T("Update.0057"),
             totals.TtftSampleCount);
+        RequestCacheRead = UsageCacheHitPresentation.FormatRequestSummaryTokens(totals.CacheHits);
 
         var friendMap = BuildRequestFriendNameMap(view);
         RequestRows = view.Rows.Select(r => BuildRequestDetailRow(r, friendMap)).ToList();
@@ -604,6 +616,7 @@ public sealed partial class UsageDashboardViewModel
         RequestLatencyPrimaryText = "—";
         RequestLatencySubtitle = string.Empty;
         RequestLatencyTooltip = string.Empty;
+        RequestCacheRead = UsageCacheHitPresentation.EmptyUnknownRequestTokens();
         RequestRows = [];
         RequestGroupRows = [];
         RequestPageStatusText = string.Empty;
@@ -667,6 +680,7 @@ public sealed partial class UsageDashboardViewModel
         var totalDisplay = FormatTokenMetric(Loc.T("Usage.0056"), totals.TotalTokens, 0, totals.RequestCount, "partial");
         var inputDisplay = FormatTokenMetric(Loc.T("Usage.0008"), totals.InputTokens, 0, totals.RequestCount, "partial");
         var outputDisplay = FormatTokenMetric(Loc.T("Usage.0009"), totals.OutputTokens, 0, totals.RequestCount, "partial");
+        var cacheReadDisplay = UsageCacheHitPresentation.FormatRequestSummaryTokens(totals.CacheHits);
 
         var convertedCost = ExchangeRateConverter.ConvertCosts(
             totals.CostByCurrency,
@@ -695,6 +709,8 @@ public sealed partial class UsageDashboardViewModel
             InputTokensTooltip: inputDisplay.TooltipText,
             OutputTokensText: FormatTableCount(totals.OutputTokens.Value),
             OutputTokensTooltip: outputDisplay.TooltipText,
+            CacheReadText: cacheReadDisplay.PrimaryText,
+            CacheReadTooltip: cacheReadDisplay.TooltipText,
             CostText: convertedCost.DisplayWithCurrencyText,
             CostTooltip: convertedCost.TooltipText,
             AvgDurationText: avgDurText,
@@ -737,6 +753,9 @@ public sealed partial class UsageDashboardViewModel
         var totalText = FormatCounterTokens(totalValue, totalEstimated ? MetricQuality.Estimated : MetricQuality.Reported);
         var inputText = FormatCounterTokens(inputCounter.Value, inputCounter.Quality);
         var outputText = FormatCounterTokens(outputCounter.Value, outputCounter.Quality);
+        var (cacheReadText, cacheReadTooltip, _, _) = UsageCacheHitPresentation.FormatRequestRowTokens(
+            entry.Usage.CachedInputTokens,
+            entry.Usage.CacheWriteInputTokens);
 
         var costSummaries = ConvertRequestCostSummaries(entry.Cost);
         var convertedCost = ExchangeRateConverter.ConvertCosts(
@@ -777,6 +796,8 @@ public sealed partial class UsageDashboardViewModel
             InputTokensTooltip: FormatCounterTokenTooltip(Loc.T("Usage.0008"), inputCounter),
             OutputTokensText: outputText,
             OutputTokensTooltip: FormatCounterTokenTooltip(Loc.T("Usage.0009"), outputCounter),
+            CacheReadText: cacheReadText,
+            CacheReadTooltip: cacheReadTooltip,
             CostText: convertedCost.DisplayWithCurrencyText,
             CostTooltip: entry.Cost is null || entry.Cost.Amounts.Count == 0 ? Loc.T("Usage.0256") : convertedCost.TooltipText,
             DurationText: durationText,

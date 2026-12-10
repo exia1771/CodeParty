@@ -751,19 +751,35 @@
                                         </StackPanel>
                                     </Border>
 
-                                    <!-- 格 4：运行次数 -->
-                                    <Border x:Name="RunKpiCard" Grid.Column="3" Grid.Row="0" Padding="18,15"
+                                    <!-- 格 4：缓存命中率（替代原运行遥测 KPI；Run 数据保留于趋势、明细与悬停） -->
+                                    <Border x:Name="CacheHitKpiCard" Grid.Column="3" Grid.Row="0" Padding="18,15"
                                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0"
-                                            Background="Transparent" ToolTip="{Binding SummaryAvgRunTooltip}"
-                                            AutomationProperties.HelpText="{Binding SummaryAvgRunTooltip}">
+                                            Background="Transparent" ToolTip="{Binding SummaryCacheHitTooltip}"
+                                            AutomationProperties.HelpText="{Binding SummaryCacheHitTooltip}">
                                         <StackPanel>
-                                            <TextBlock Text="{loc:T Usage.0183}" Style="{StaticResource Text.Caption}" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
-                                            <TextBlock x:Name="KpiRunValueText" Text="{Binding SummaryRunCountText}" FontFamily="{StaticResource Font.Display}"
+                                            <DockPanel Margin="0,0,0,6">
+                                                <Border DockPanel.Dock="Right" Style="{StaticResource StateBadge}"
+                                                        Visibility="{Binding SummaryCacheHitBadge, Converter={StaticResource VisibleWhen}}">
+                                                    <TextBlock Text="{Binding SummaryCacheHitBadge}" FontSize="10" Foreground="{DynamicResource Brush.TextMuted}" />
+                                                </Border>
+                                                <TextBlock x:Name="SummaryCacheHitTitleText" Text="{loc:T Usage.CacheHit.Title}"
+                                                           Style="{StaticResource Text.Caption}" FontSize="12" FontWeight="SemiBold" />
+                                            </DockPanel>
+                                            <TextBlock x:Name="KpiCacheHitValueText" Text="{Binding SummaryCacheHitPrimaryText}" FontFamily="{StaticResource Font.Display}"
                                                        Typography.NumeralAlignment="Tabular" FontSize="25" FontWeight="Bold"
                                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding SummaryRunSubtitle}" Style="{StaticResource Text.Caption}"
+                                            <TextBlock Text="{Binding SummaryCacheHitSubtitle}" Style="{StaticResource Text.Caption}"
                                                        Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
                                                        TextTrimming="CharacterEllipsis" />
+                                            <Grid Height="3" Margin="0,9,0,0"
+                                                  Visibility="{Binding SummaryHasCacheHitBar, Converter={StaticResource VisibleWhen}}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="{Binding SummaryCacheHitFillStar}" />
+                                                    <ColumnDefinition Width="{Binding SummaryCacheHitRemainderStar}" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Grid.ColumnSpan="2" CornerRadius="1.5" Background="{DynamicResource Brush.Meter.Track}" />
+                                                <Border Grid.Column="0" CornerRadius="1.5" Background="{DynamicResource Brush.Usage.CacheRead}" />
+                                            </Grid>
                                         </StackPanel>
                                     </Border>
                                 </Grid>
@@ -1365,6 +1381,16 @@
                                             <DataTemplate>
                                                 <TextBlock Text="{Binding ThroughputText}" ToolTip="{Binding ThroughputTooltip}"
                                                            AutomationProperties.HelpText="{Binding ThroughputTooltip}"
+                                                           Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+
+                                    <DataGridTemplateColumn x:Name="CacheHitColumn" Header="{loc:T Usage.CacheHit.Column}" SortMemberPath="CacheHitRate" Width="Auto" MinWidth="68">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding CacheHitText}" ToolTip="{Binding CacheHitTooltip}"
+                                                           AutomationProperties.HelpText="{Binding CacheHitTooltip}"
                                                            Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>

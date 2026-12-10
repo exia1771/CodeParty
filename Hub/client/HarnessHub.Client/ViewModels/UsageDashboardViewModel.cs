@@ -71,7 +71,8 @@ public enum UsageTableSortColumn
     Cost,
     AvgTurnMs,
     AvgRunMs,
-    Throughput
+    Throughput,
+    CacheHitRate
 }
 
 public sealed record UsageTableRow(
@@ -105,6 +106,9 @@ public sealed record UsageTableRow(
     double? ThroughputValue,
     string ThroughputText,
     string ThroughputTooltip,
+    double? CacheHitRateValue,
+    string CacheHitText,
+    string CacheHitTooltip,
     UsageStatusKind StatusKind,
     string StatusText,
     string StatusTooltip,
@@ -254,7 +258,8 @@ public sealed record UsageDrilldownDetail(
     string? QuickFilterActionLabel,
     Guid? FilterFriendId,
     (string? Provider, string? ModelId)? FilterModel,
-    bool IsFriendScope = false);
+    bool IsFriendScope = false,
+    UsageCacheHitDisplay? CacheHits = null);
 
 /// <summary>Global Usage Dashboard ViewModel backed by <see cref="IAdminService.GetUsageDashboardAsync"/>.</summary>
 public sealed partial class UsageDashboardViewModel : ObservableObject
@@ -324,6 +329,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     private UsageMetricDisplay summaryTotalTokens = EmptyUnknown(Loc.T("Usage.0056"));
     private UsageMetricDisplay summaryInputTokens = EmptyUnknown(Loc.T("Usage.0008"));
     private UsageMetricDisplay summaryOutputTokens = EmptyUnknown(Loc.T("Usage.0009"));
+    private UsageCacheHitDisplay summaryCacheHit = UsageCacheHitPresentation.EmptyUnknown();
     private readonly Dictionary<Guid, (string Name, bool Archived, bool IsClone)> knownFriends = [];
     private readonly Dictionary<string, UsageModelFilterOption> knownModels = new(StringComparer.Ordinal);
     private string? lastModelCatalogScopeKey;
@@ -558,6 +564,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             summaryTotalTokens = EmptyUnknown(Loc.T("Usage.0056"));
             summaryInputTokens = EmptyUnknown(Loc.T("Usage.0008"));
             summaryOutputTokens = EmptyUnknown(Loc.T("Usage.0009"));
+            summaryCacheHit = UsageCacheHitPresentation.EmptyUnknown();
             OnPropertyChanged(string.Empty);
         }
 
@@ -999,6 +1006,32 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         get => summaryOutputTokens;
         private set => SetProperty(ref summaryOutputTokens, value);
     }
+
+    public UsageCacheHitDisplay SummaryCacheHit
+    {
+        get => summaryCacheHit;
+        private set
+        {
+            if (SetProperty(ref summaryCacheHit, value))
+            {
+                OnPropertyChanged(nameof(SummaryCacheHitPrimaryText));
+                OnPropertyChanged(nameof(SummaryCacheHitBadge));
+                OnPropertyChanged(nameof(SummaryCacheHitSubtitle));
+                OnPropertyChanged(nameof(SummaryCacheHitTooltip));
+                OnPropertyChanged(nameof(SummaryHasCacheHitBar));
+                OnPropertyChanged(nameof(SummaryCacheHitFillStar));
+                OnPropertyChanged(nameof(SummaryCacheHitRemainderStar));
+            }
+        }
+    }
+
+    public string SummaryCacheHitPrimaryText => summaryCacheHit.PrimaryText;
+    public string? SummaryCacheHitBadge => summaryCacheHit.StateBadge;
+    public string SummaryCacheHitSubtitle => summaryCacheHit.SubtitleText;
+    public string SummaryCacheHitTooltip => summaryCacheHit.TooltipText;
+    public bool SummaryHasCacheHitBar => summaryCacheHit.HasBar;
+    public GridLength SummaryCacheHitFillStar => summaryCacheHit.FillStar;
+    public GridLength SummaryCacheHitRemainderStar => summaryCacheHit.RemainderStar;
 
     public string SummaryTurnRunText => currentView is null
         ? "-"
@@ -1779,6 +1812,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             TableRows = [];
             SelectedTableRow = null;
             SelectedDetail = null;
+            SummaryCacheHit = UsageCacheHitPresentation.EmptyUnknown();
         }
         catch (Exception exception)
         {
@@ -2026,6 +2060,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         SummaryTotalTokens = FormatTokenMetric(Loc.T("Usage.0056"), v.TotalTokens, v.TurnCount, v.RunCount, v.Completeness);
         SummaryInputTokens = FormatTokenMetric(Loc.T("Usage.0008"), v.InputTokens, v.TurnCount, v.RunCount, v.Completeness);
         SummaryOutputTokens = FormatTokenMetric(Loc.T("Usage.0009"), v.OutputTokens, v.TurnCount, v.RunCount, v.Completeness);
+        SummaryCacheHit = UsageCacheHitPresentation.FormatSummary(TryGetCacheHits(v));
         SummaryCosts = BuildCurrencyChips(v.CostByCurrency);
         SummaryLifetimeCosts = BuildCurrencyChips(v.LifetimeCostByCurrency);
         UpdateSummaryConvertedCosts(v);
@@ -2450,6 +2485,11 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         AppendTokenEntries(entries, day.InputTokens.Value, day.OutputTokens.Value, day.TotalTokens.Value,
             IsIncomplete(day.InputTokens), IsIncomplete(day.OutputTokens), IsIncomplete(day.TotalTokens), zero);
         entries.Add(new(Loc.T("Usage.0149"), $"{day.TurnCount:N0} / {day.RunCount:N0}", ChartSwatchRole.AccentStrong, Loc.T("Usage.0150")));
+        if (TryGetCacheHits(day) is { } dayCache)
+        {
+            var cacheDisp = UsageCacheHitPresentation.FormatSummary(dayCache);
+            entries.Add(new(Loc.T("Usage.CacheHit.Title"), cacheDisp.PrimaryText, ChartSwatchRole.CacheRead, cacheDisp.ExactRatioText, IsMuted: !cacheDisp.IsKnown));
+        }
         entries.Add(new(Loc.F("Usage.0057", SelectedDisplayCurrency), costSummary, ChartSwatchRole.Cost, IsMuted: convertedCost.Amount is null && !zero));
 
         var footer = BuildCostFooter(day.CostByCurrency, convertedCost)
@@ -2931,6 +2971,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             : null;
         var nameTip = f.Name + (convertedLife is not null ? Loc.F("Usage.0170", convertedLife.DisplayWithCurrencyText, convertedLife.TooltipText) : string.Empty);
         var (avgTurnMs, avgTurnText, avgTurnTip, avgRunMs, avgRunText, avgRunTip, tpVal, tpText, tpTip) = ExtractPerfColumns(f.Performance);
+        var cacheDisplay = ExtractCacheHitColumn(f);
         var (statusKind, statusText, statusTip) = ExtractStatusColumn(f, converted);
 
         return new UsageTableRow(
@@ -2964,6 +3005,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             tpVal,
             tpText,
             tpTip,
+            cacheDisplay.HitRate,
+            cacheDisplay.PrimaryText,
+            cacheDisplay.TooltipText,
             statusKind,
             statusText,
             statusTip,
@@ -2983,6 +3027,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         var keyId = m.ModelUnknown ? UsageDashboardQuery.UnknownModelId : $"{m.Provider}:{m.ModelId}";
         var converted = ExchangeRateConverter.ConvertCosts(m.CostByCurrency, zero, m.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot);
         var (avgTurnMs, avgTurnText, avgTurnTip, avgRunMs, avgRunText, avgRunTip, tpVal, tpText, tpTip) = ExtractPerfColumns(m.Performance);
+        var cacheDisplay = ExtractCacheHitColumn(m);
         var (statusKind, statusText, statusTip) = ExtractStatusColumn(m, converted);
 
         return new UsageTableRow(
@@ -3016,6 +3061,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             tpVal,
             tpText,
             tpTip,
+            cacheDisplay.HitRate,
+            cacheDisplay.PrimaryText,
+            cacheDisplay.TooltipText,
             statusKind,
             statusText,
             statusTip,
@@ -3035,6 +3083,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         var zero = IsExplicitZeroUsage(d);
         var converted = ExchangeRateConverter.ConvertCosts(d.CostByCurrency, zero, d.Completeness, SelectedDisplayCurrency, ExchangeRateSnapshot);
         var (avgTurnMs, avgTurnText, avgTurnTip, avgRunMs, avgRunText, avgRunTip, tpVal, tpText, tpTip) = ExtractPerfColumns(d.Performance);
+        var cacheDisplay = ExtractCacheHitColumn(d);
         var (statusKind, statusText, statusTip) = ExtractStatusColumn(d, converted);
 
         return new UsageTableRow(
@@ -3068,6 +3117,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             tpVal,
             tpText,
             tpTip,
+            cacheDisplay.HitRate,
+            cacheDisplay.PrimaryText,
+            cacheDisplay.TooltipText,
             statusKind,
             statusText,
             statusTip,
@@ -3168,6 +3220,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 UsageTableSortColumn.AvgTurnMs => CompareNullable(a.AvgTurnMs, b.AvgTurnMs, descending),
                 UsageTableSortColumn.AvgRunMs => CompareNullable(a.AvgRunMs, b.AvgRunMs, descending),
                 UsageTableSortColumn.Throughput => CompareNullable(a.ThroughputValue, b.ThroughputValue, descending),
+                UsageTableSortColumn.CacheHitRate => CompareNullable(a.CacheHitRateValue, b.CacheHitRateValue, descending),
                 _ => 0
             };
             return cmp != 0 ? cmp : StringComparer.CurrentCultureIgnoreCase.Compare(a.Name, b.Name);
@@ -3424,6 +3477,11 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         AppendTokenEntries(entries, totals.InputTokens.Value, totals.OutputTokens.Value, totals.TotalTokens.Value,
             IsIncomplete(totals.InputTokens), IsIncomplete(totals.OutputTokens), IsIncomplete(totals.TotalTokens), zero);
         entries.Add(new(Loc.T("Usage.0149"), $"{totals.TurnCount:N0} / {totals.RunCount:N0}", ChartSwatchRole.AccentStrong, Loc.T("Usage.0150")));
+        if (TryGetCacheHits(totals) is { } totalsCache)
+        {
+            var cacheDisp = UsageCacheHitPresentation.FormatSummary(totalsCache);
+            entries.Add(new(Loc.T("Usage.CacheHit.Title"), cacheDisp.PrimaryText, ChartSwatchRole.CacheRead, cacheDisp.ExactRatioText, IsMuted: !cacheDisp.IsKnown));
+        }
         entries.Add(new(Loc.F("Usage.0057", SelectedDisplayCurrency), FormatBarCostLine(converted), ChartSwatchRole.Cost, IsMuted: converted.Amount is null && !zero));
         if (convertedLifetime is not null)
             entries.Add(new(Loc.T("Usage.0190"), convertedLifetime.DisplayWithCurrencyText, ChartSwatchRole.Neutral, Loc.T("Usage.0191"), IsMuted: convertedLifetime.Amount is null));
@@ -3515,6 +3573,17 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             SummaryLifetimeFallbackText,
             Loc.T("Usage.0115")));
 
+        if (TryGetCacheHits(v) is { } summaryCacheSnapshot)
+        {
+            var cacheDisp = UsageCacheHitPresentation.FormatSummary(summaryCacheSnapshot);
+            rows.Add(new UsageFlatIndicatorRow(
+                Loc.T("Usage.CacheHit.IndicatorTitle"),
+                cacheDisp.PrimaryText,
+                cacheDisp.StateBadge,
+                cacheDisp.SubtitleText,
+                cacheDisp.TooltipText));
+        }
+
         if (v.Performance is { } perf)
         {
             var hasAnySample = false;
@@ -3594,7 +3663,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             life.Count > 0 ? Loc.T("Usage.0219") : Loc.T("Usage.0220"),
             FormatSources(v.Sources),
             FormatPerformanceNullable(v.Performance),
-            null, null, null);
+            null, null, null,
+            CacheHits: TryGetCacheHits(v) is { } cs ? UsageCacheHitPresentation.FormatSummary(cs) : null);
     }
 
     private UsageDrilldownDetail BuildFriendDetail(UsageDashboardFriendView f)
@@ -3627,7 +3697,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             quickLabel,
             targetAgent,
             null,
-            IsFriendScope: true);
+            IsFriendScope: true,
+            CacheHits: TryGetCacheHits(f) is { } cs ? UsageCacheHitPresentation.FormatSummary(cs) : null);
     }
 
     private UsageDrilldownDetail BuildModelDetail(UsageDashboardModelView m)
@@ -3660,7 +3731,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             FormatPerformanceNullable(m.Performance),
             targetModelId is null ? null : (isAlreadyFiltered ? Loc.T("Usage.0235") : Loc.T("Usage.0236")),
             null,
-            isAlreadyFiltered ? (null, null) : (targetProvider, targetModelId));
+            isAlreadyFiltered ? (null, null) : (targetProvider, targetModelId),
+            CacheHits: TryGetCacheHits(m) is { } cs ? UsageCacheHitPresentation.FormatSummary(cs) : null);
     }
 
     private UsageDrilldownDetail BuildDayDetail(UsageDashboardDayView d)
@@ -3691,7 +3763,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             FormatPerformanceNullable(d.Performance),
             null,
             null,
-            null);
+            null,
+            CacheHits: TryGetCacheHits(d) is { } cs ? UsageCacheHitPresentation.FormatSummary(cs) : null);
     }
 
     private async Task ApplyQuickFilterAsync()
@@ -3868,6 +3941,13 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     private static string FormatDurationMs(double ms) => ms >= 1000.0
         ? $"{(ms / 1000.0).ToString("0.##", CultureInfo.InvariantCulture)} s"
         : $"{Math.Round(ms).ToString("0", CultureInfo.InvariantCulture)} ms";
+
+    private static UsageCacheHitSummary? TryGetCacheHits(UsageDashboardTotals totals) => totals.CacheHits;
+
+    private static UsageCacheHitDisplay ExtractCacheHitColumn(UsageDashboardTotals totals) =>
+        TryGetCacheHits(totals) is { } cache
+            ? UsageCacheHitPresentation.FormatSummary(cache)
+            : UsageCacheHitPresentation.EmptyUnknown();
 
     private static string DescribeError(Exception exception) => UiError.From(exception).Message;
 }

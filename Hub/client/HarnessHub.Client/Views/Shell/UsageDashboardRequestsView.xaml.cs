@@ -43,6 +43,7 @@ public partial class UsageDashboardRequestsView : UserControl
         ReqTokenValueText.FontSize = valueSize;
         ReqCostValueText.FontSize = valueSize;
         ReqLatencyValueText.FontSize = valueSize;
+        ReqCacheHitValueText.FontSize = valueSize;
 
         if (compact)
         {
@@ -50,6 +51,7 @@ public partial class UsageDashboardRequestsView : UserControl
             ReqKpiCol1.Width = new GridLength(1, GridUnitType.Star);
             ReqKpiCol2.Width = new GridLength(0);
             ReqKpiCol3.Width = new GridLength(0);
+            ReqKpiCol4.Width = new GridLength(0);
 
             Grid.SetColumn(ReqCountCard, 0); Grid.SetRow(ReqCountCard, 0);
             ReqCountCard.BorderThickness = new Thickness(0, 0, 1, 1);
@@ -60,12 +62,17 @@ public partial class UsageDashboardRequestsView : UserControl
             ReqTokenCard.Padding = new Thickness(12, 8, 12, 8);
 
             Grid.SetColumn(ReqCostCard, 0); Grid.SetRow(ReqCostCard, 1);
-            ReqCostCard.BorderThickness = new Thickness(0, 0, 1, 0);
+            ReqCostCard.BorderThickness = new Thickness(0, 0, 1, 1);
             ReqCostCard.Padding = new Thickness(12, 8, 12, 8);
 
             Grid.SetColumn(ReqLatencyCard, 1); Grid.SetRow(ReqLatencyCard, 1);
-            ReqLatencyCard.BorderThickness = new Thickness(0);
+            ReqLatencyCard.BorderThickness = new Thickness(0, 0, 0, 1);
             ReqLatencyCard.Padding = new Thickness(12, 8, 12, 8);
+
+            Grid.SetColumn(ReqCacheHitCard, 0); Grid.SetRow(ReqCacheHitCard, 2);
+            Grid.SetColumnSpan(ReqCacheHitCard, 2);
+            ReqCacheHitCard.BorderThickness = new Thickness(0);
+            ReqCacheHitCard.Padding = new Thickness(12, 8, 12, 8);
         }
         else
         {
@@ -73,22 +80,28 @@ public partial class UsageDashboardRequestsView : UserControl
             ReqKpiCol1.Width = new GridLength(1, GridUnitType.Star);
             ReqKpiCol2.Width = new GridLength(1, GridUnitType.Star);
             ReqKpiCol3.Width = new GridLength(1, GridUnitType.Star);
+            ReqKpiCol4.Width = new GridLength(1, GridUnitType.Star);
 
             Grid.SetColumn(ReqCountCard, 0); Grid.SetRow(ReqCountCard, 0);
             ReqCountCard.BorderThickness = new Thickness(0, 0, 1, 0);
-            ReqCountCard.Padding = new Thickness(18, 14, 18, 14);
+            ReqCountCard.Padding = new Thickness(16, 14, 16, 14);
 
             Grid.SetColumn(ReqTokenCard, 1); Grid.SetRow(ReqTokenCard, 0);
             ReqTokenCard.BorderThickness = new Thickness(0, 0, 1, 0);
-            ReqTokenCard.Padding = new Thickness(18, 14, 18, 14);
+            ReqTokenCard.Padding = new Thickness(16, 14, 16, 14);
 
             Grid.SetColumn(ReqCostCard, 2); Grid.SetRow(ReqCostCard, 0);
             ReqCostCard.BorderThickness = new Thickness(0, 0, 1, 0);
-            ReqCostCard.Padding = new Thickness(18, 14, 18, 14);
+            ReqCostCard.Padding = new Thickness(16, 14, 16, 14);
 
             Grid.SetColumn(ReqLatencyCard, 3); Grid.SetRow(ReqLatencyCard, 0);
-            ReqLatencyCard.BorderThickness = new Thickness(0);
-            ReqLatencyCard.Padding = new Thickness(18, 14, 18, 14);
+            ReqLatencyCard.BorderThickness = new Thickness(0, 0, 1, 0);
+            ReqLatencyCard.Padding = new Thickness(16, 14, 16, 14);
+
+            Grid.SetColumn(ReqCacheHitCard, 4); Grid.SetRow(ReqCacheHitCard, 0);
+            Grid.SetColumnSpan(ReqCacheHitCard, 1);
+            ReqCacheHitCard.BorderThickness = new Thickness(0);
+            ReqCacheHitCard.Padding = new Thickness(16, 14, 16, 14);
         }
     }
 
@@ -100,12 +113,14 @@ public partial class UsageDashboardRequestsView : UserControl
         ReqTimeColumn.Visibility = vis;
         ReqInputColumn.Visibility = vis;
         ReqOutputColumn.Visibility = vis;
+        ReqCacheReadColumn.Visibility = vis;
         ReqDurationColumn.Visibility = vis;
         ReqTtftColumn.Visibility = vis;
         ReqHttpColumn.Visibility = vis;
 
         GroupInputColumn.Visibility = vis;
         GroupOutputColumn.Visibility = vis;
+        GroupCacheReadColumn.Visibility = vis;
         GroupDurationColumn.Visibility = vis;
         GroupTtftColumn.Visibility = vis;
 
