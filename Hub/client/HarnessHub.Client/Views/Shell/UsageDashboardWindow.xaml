@@ -4,6 +4,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
+        xmlns:shell="clr-namespace:HarnessHub.Client.Views.Shell"
         Title="{loc:T Usage.0269}"
         Width="1120" Height="860" MinWidth="420" MinHeight="480"
         WindowStyle="SingleBorderWindow" ResizeMode="CanResize" WindowStartupLocation="CenterOwner"
@@ -478,6 +479,9 @@
                                     <RadioButton x:Name="DetailsTabButton" GroupName="DashboardMainTab" Style="{StaticResource NavSegmentItem}"
                                                  Content="{loc:T Usage.0274}" IsChecked="{Binding IsDetailsTab, Mode=TwoWay}"
                                                  AutomationProperties.Name="{loc:T Usage.0275}" />
+                                    <RadioButton x:Name="RequestsTabButton" GroupName="DashboardMainTab" Style="{StaticResource NavSegmentItem}"
+                                                 Content="{loc:T Usage.Requests.Tab}" IsChecked="{Binding IsRequestsTab, Mode=TwoWay}"
+                                                 AutomationProperties.Name="{loc:T Usage.Requests.TabName}" />
                                 </StackPanel>
                             </Border>
 
@@ -619,7 +623,8 @@
                 </Grid.RowDefinitions>
 
                 <!-- 公共状态横幅（加载 / 错误 / 不支持 / 空态） -->
-                <StackPanel x:Name="StatusBannerHost" Grid.Row="0" Margin="16,12,16,0">
+                <StackPanel x:Name="StatusBannerHost" Grid.Row="0" Margin="16,12,16,0"
+                            Visibility="{Binding IsRequestsTab, Converter={StaticResource CollapsedWhen}}">
                     <Border Style="{StaticResource SurfacePanel}" Margin="0,0,0,10" Padding="14,10"
                             Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}">
                         <TextBlock Text="{loc:T Usage.0295}" Style="{StaticResource Text.Caption}" />
@@ -654,7 +659,7 @@
                 <!-- 视图 1 & 视图 2（概览 / 趋势）共用单层滚动容器 -->
                 <ScrollViewer x:Name="DashboardScroll" Grid.Row="1" Style="{StaticResource PageScrollViewer}"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                              Visibility="{Binding IsDetailsTab, Converter={StaticResource CollapsedWhen}}">
+                              Visibility="{Binding ShowsScrollDashboard, Converter={StaticResource VisibleWhen}}">
                     <StackPanel x:Name="ScrollContentHost" Margin="16,0,16,16">
 
                         <!-- ==================== 概览视图（默认首屏） ==================== -->
@@ -1399,6 +1404,9 @@
                         </Grid>
                     </Border>
                 </Grid>
+
+                <shell:UsageDashboardRequestsView x:Name="RequestsViewHost" Grid.Row="1" Margin="16,0,16,16"
+                                                  Visibility="{Binding IsRequestsTab, Converter={StaticResource VisibleWhen}}" />
             </Grid>
 
             <Canvas x:Name="TooltipOverlayCanvas" Grid.RowSpan="2" Panel.ZIndex="100" IsHitTestVisible="False" ClipToBounds="True">

@@ -246,6 +246,10 @@
                                              Content="{loc:T KeyVault.OtherCredentials}" AutomationProperties.Name="{loc:T KeyVault.OtherCredentials}"
                                              IsChecked="{Binding IsKeyVaultCredentialsCategory}" Visibility="{Binding Nav[KeyVaultCredentials], Converter={StaticResource VisibleWhen}}" />
                             </StackPanel>
+                            <RadioButton x:Name="MemoryCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsMemoryCategory}" AutomationProperties.Name="{loc:T Memory.NavTitle}"
+                                         Visibility="{Binding Nav[Memory], Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE70B;" /><TextBlock Text="{loc:T Memory.NavTitle}" VerticalAlignment="Center" /></StackPanel>
+                            </RadioButton>
                             <RadioButton x:Name="LabCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsLabCategory}" AutomationProperties.Name="{loc:T Settings.0322}"
                                          Visibility="{Binding Nav[Lab], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE945;" /><TextBlock Text="{loc:T Settings.0322}" VerticalAlignment="Center" /></StackPanel>
@@ -270,7 +274,10 @@
             <!-- 右侧内容区：白底为主（与主聊天阅读区对齐，无多余外层叠卡）；不显示页面大标题 -->
             <Border Grid.Column="1" Background="{DynamicResource Brush.Surface.ReadingSolid}">
                 <Grid x:Name="ContentHost">
-                <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="28,10,28,22">
+                <settings:ReceiverMemoryView x:Name="MemoryPanel" DataContext="{Binding Memory}" behaviors:Motion.RevealOffsetY="6"
+                                             Visibility="{Binding DataContext.AllSettings.IsMemoryCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
+                <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="28,10,28,22"
+                              Visibility="{Binding IsMemoryCategory, Converter={StaticResource CollapsedWhen}}">
                     <Grid MaxWidth="640" HorizontalAlignment="Stretch">
                         <!-- 扩展 → MCP：只读查看各 Receiver 本地已安装的 MCP -->
                         <StackPanel x:Name="McpPanel" DataContext="{Binding Extensions}" behaviors:Motion.RevealOffsetY="6"

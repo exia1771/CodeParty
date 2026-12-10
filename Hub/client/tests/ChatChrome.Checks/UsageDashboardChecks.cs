@@ -15,6 +15,8 @@ using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Telemetry;
 
 internal static class UsageDashboardChecks
 {
@@ -1043,7 +1045,10 @@ internal static class UsageDashboardChecks
             Assert(unsupportedVm.IsUnsupported && !unsupportedVm.HasLoadedView,
                 "unsupported Hub did not enter explicit IsUnsupported banner state");
 
-            Console.WriteLine("PASS: global usage dashboard (3-view Overview/Trends/Details architecture, 3 primary filters with persistent Model catalog, currency in MoreFilters with KPI title readout, decoupled ranking/details scopes, 366-day custom UTC validation, unified Line/Stacked trend switch, full-height sortable table, narrow 460px 2x2 KPI + compact columns, Light/Dark/HighContrast themes)");
+            // 10. C06 Independent Model Request Usage view, honesty bounds, pagination, legacy fallback, and screenshots.
+            VerifyRequestUsageTab(hub, fixedRates, screenshots);
+
+            Console.WriteLine("PASS: global usage dashboard (Overview/Trends/Details + C06 Requests partial-coverage tab, filters, pagination, honesty bounds, Light/Dark/HighContrast/Narrow themes)");
         }
         finally
         {
@@ -1266,8 +1271,13 @@ internal static class UsageDashboardChecks
         public int QueriesCount;
         public bool ForceEmptyResponse;
         public Func<UsageDashboardQuery, Task<UsageDashboardView>?>? CustomQueryHandler;
+        public RequestUsageQuery? LastRequestQuery;
+        public int RequestQueriesCount;
+        public bool ForceEmptyRequestsResponse;
+        public Func<RequestUsageQuery, Task<RequestUsageView>?>? CustomRequestQueryHandler;
         public ServiceGateway Gateway { get; }
         public ServiceGateway UnsupportedGateway { get; }
+        public ServiceGateway LegacyMetaGateway { get; }
 
         public UsageHub()
         {
@@ -1292,6 +1302,7 @@ internal static class UsageDashboardChecks
                     ]
                 }),
                 nameof(IAdminService.GetUsageDashboardAsync) => HandleUsageQuery((UsageDashboardQuery)args![1]!),
+                nameof(IAdminService.GetRequestUsageAsync) => HandleRequestUsageQuery((RequestUsageQuery)args![1]!),
                 _ => throw new NotSupportedException(method.Name)
             });
 
@@ -1306,6 +1317,19 @@ internal static class UsageDashboardChecks
 
             Gateway = new ServiceGateway(queries, commands, admin, events);
             UnsupportedGateway = new ServiceGateway(queries, commands, unsupportedAdmin, events);
+            LegacyMetaGateway = new ServiceGateway(
+                queries,
+                commands,
+                admin,
+                events,
+                entries: new MetaEntriesView
+                {
+                    Http = true,
+                    Mcp = true,
+                    A2a = true,
+                    EventStream = true,
+                    ReceiverRequestUsage = false
+                });
         }
 
         private AgentAdminView MakeAgent(Guid id, string name, bool archived) => new()
@@ -1693,6 +1717,599 @@ internal static class UsageDashboardChecks
             Source = "receiver.configured_prices",
             UpdatedAt = DateTimeOffset.UtcNow
         };
+
+        private Task<RequestUsageView> HandleRequestUsageQuery(RequestUsageQuery query)
+        {
+            if (CustomRequestQueryHandler?.Invoke(query) is { } customTask)
+                return customTask;
+            return Task.FromResult(QueryRequestUsage(query));
+        }
+
+        public RequestUsageView QueryRequestUsage(RequestUsageQuery query, int? limitOverride = null)
+        {
+            RequestQueriesCount++;
+            LastRequestQuery = query;
+            var now = DateTimeOffset.UtcNow;
+
+            if (ForceEmptyRequestsResponse)
+            {
+                return new RequestUsageView
+                {
+                    TeamId = TeamId,
+                    GeneratedAt = now,
+                    Coverage = "partial",
+                    Totals = EmptyRequestTotals(),
+                    Friends = [],
+                    ByModel = [],
+                    ByDay = [],
+                    Rows = [],
+                    Offset = query.Offset,
+                    Limit = limitOverride ?? query.Limit,
+                    UnknownDatesExcluded = 0
+                };
+            }
+
+            var claudeTotals = new RequestUsageTotals
+            {
+                RequestCount = 1,
+                InputTokens = Metric(1_800, "reported", "complete"),
+                OutputTokens = Metric(640, "reported", "complete"),
+                TotalTokens = Metric(2_440, "reported", "complete"),
+                CostByCurrency = [],
+                AverageDurationMs = null,
+                DurationSampleCount = 0,
+                AverageTtftMs = null,
+                TtftSampleCount = 0,
+                StatusCounts = new Dictionary<string, int> { ["succeeded"] = 1 },
+                HttpStatusCounts = new Dictionary<string, int>()
+            };
+
+            var acpTotals = new RequestUsageTotals
+            {
+                RequestCount = 2,
+                InputTokens = Metric(3_100, "reported", "complete"),
+                OutputTokens = Metric(920, "reported", "complete"),
+                TotalTokens = Metric(4_020, "reported", "complete"),
+                CostByCurrency = [Cost("USD", "0.0420", "partial")],
+                AverageDurationMs = 1250,
+                DurationSampleCount = 1,
+                AverageTtftMs = 320,
+                TtftSampleCount = 1,
+                StatusCounts = new Dictionary<string, int> { ["succeeded"] = 1, ["unknown"] = 1 },
+                HttpStatusCounts = new Dictionary<string, int> { ["200"] = 1 }
+            };
+
+            var combinedTotals = new RequestUsageTotals
+            {
+                RequestCount = 3,
+                InputTokens = Metric(4_900, "reported", "complete"),
+                OutputTokens = Metric(1_560, "reported", "complete"),
+                TotalTokens = Metric(6_460, "reported", "complete"),
+                CostByCurrency = [Cost("USD", "0.0420", "partial")],
+                AverageDurationMs = 1250,
+                DurationSampleCount = 1,
+                AverageTtftMs = 320,
+                TtftSampleCount = 1,
+                StatusCounts = new Dictionary<string, int> { ["succeeded"] = 2, ["unknown"] = 1 },
+                HttpStatusCounts = new Dictionary<string, int> { ["200"] = 1 }
+            };
+
+            var allRows = new List<RequestUsageRow>
+            {
+                new()
+                {
+                    ConnectorId = Guid.NewGuid(),
+                    AgentId = FriendAId,
+                    SourceAgentId = FriendAId,
+                    ProjectId = Guid.NewGuid(),
+                    MembershipId = Guid.NewGuid(),
+                    Entry = new ReceiverRequestUsageEntry
+                    {
+                        RequestId = "req-claude-001",
+                        EntryId = "turn-001",
+                        RequestKey = "k-001",
+                        Revision = 1,
+                        Source = "claude.sdk.assistant_message",
+                        Model = new ReceiverUsageModel { Provider = "anthropic", ModelId = "claude-sonnet-4-5" },
+                        OccurredAt = now.AddMinutes(-4),
+                        ObservedAt = now.AddMinutes(-4),
+                        Status = "succeeded",
+                        Usage = new ReceiverRuntimeUsage
+                        {
+                            Coverage = "self",
+                            InputTokens = new CounterValue { Value = 1_800, Quality = MetricQuality.Reported },
+                            OutputTokens = new CounterValue { Value = 640, Quality = MetricQuality.Reported },
+                            CachedInputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown },
+                            ReasoningOutputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown }
+                        },
+                        DurationMs = null,
+                        TtftMs = null,
+                        HttpStatus = null,
+                        Cost = null
+                    }
+                },
+                new()
+                {
+                    ConnectorId = Guid.NewGuid(),
+                    AgentId = FriendBId,
+                    SourceAgentId = FriendBId,
+                    ProjectId = Guid.NewGuid(),
+                    MembershipId = Guid.NewGuid(),
+                    Entry = new ReceiverRequestUsageEntry
+                    {
+                        RequestId = "req-acp-002",
+                        EntryId = "turn-002",
+                        RequestKey = "k-002",
+                        Revision = 1,
+                        Source = "acp.request",
+                        Model = new ReceiverUsageModel { Provider = "openai", ModelId = "gpt-5.4" },
+                        StartedAt = now.AddMinutes(-9),
+                        OccurredAt = now.AddMinutes(-8),
+                        ObservedAt = now.AddMinutes(-8),
+                        Status = "succeeded",
+                        Usage = new ReceiverRuntimeUsage
+                        {
+                            Coverage = "self",
+                            InputTokens = new CounterValue { Value = 2_100, Quality = MetricQuality.Reported },
+                            OutputTokens = new CounterValue { Value = 620, Quality = MetricQuality.Reported },
+                            CachedInputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown },
+                            ReasoningOutputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown }
+                        },
+                        DurationMs = new CounterValue { Value = 1_250, Quality = MetricQuality.Reported },
+                        TtftMs = new CounterValue { Value = 320, Quality = MetricQuality.Reported },
+                        HttpStatus = new CounterValue { Value = 200, Quality = MetricQuality.Reported },
+                        Cost = new ReceiverCostEstimate
+                        {
+                            Amounts = [new ReceiverCostAmount { Currency = "USD", Amount = "0.0420" }],
+                            Quality = "estimated",
+                            Completeness = "partial",
+                            Source = "receiver.configured_prices"
+                        }
+                    }
+                },
+                new()
+                {
+                    ConnectorId = Guid.NewGuid(),
+                    AgentId = FriendBId,
+                    SourceAgentId = FriendBId,
+                    ProjectId = Guid.NewGuid(),
+                    MembershipId = Guid.NewGuid(),
+                    Entry = new ReceiverRequestUsageEntry
+                    {
+                        RequestId = "req-est-003",
+                        EntryId = "turn-003",
+                        RequestKey = "k-003",
+                        Revision = 1,
+                        Source = "acp.stream",
+                        Model = new ReceiverUsageModel { Provider = "openai", ModelId = "gpt-5.4" },
+                        OccurredAt = now.AddMinutes(-15),
+                        ObservedAt = now.AddMinutes(-15),
+                        Status = "unknown",
+                        Usage = new ReceiverRuntimeUsage
+                        {
+                            Coverage = "self",
+                            InputTokens = new CounterValue { Value = 1_000, Quality = MetricQuality.Estimated },
+                            OutputTokens = new CounterValue { Value = 300, Quality = MetricQuality.Estimated },
+                            CachedInputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown },
+                            ReasoningOutputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown }
+                        },
+                        DurationMs = new CounterValue { Value = 500, Quality = MetricQuality.Estimated },
+                        TtftMs = new CounterValue { Value = 180, Quality = MetricQuality.Estimated },
+                        HttpStatus = new CounterValue { Value = 200, Quality = MetricQuality.Estimated },
+                        Cost = null
+                    }
+                }
+            };
+
+            var effectiveLimit = Math.Max(1, limitOverride ?? query.Limit);
+            var pagedRows = allRows.Skip(query.Offset).Take(effectiveLimit).ToArray();
+
+            return new RequestUsageView
+            {
+                TeamId = TeamId,
+                GeneratedAt = now,
+                Coverage = "partial",
+                Totals = combinedTotals,
+                Friends =
+                [
+                    new RequestUsageGroup { AgentId = FriendAId, Name = "小岚", Totals = claudeTotals },
+                    new RequestUsageGroup { AgentId = FriendBId, Name = "阿澈", Totals = acpTotals }
+                ],
+                ByModel =
+                [
+                    new RequestUsageGroup { Provider = "anthropic", ModelId = "claude-sonnet-4-5", Totals = claudeTotals },
+                    new RequestUsageGroup { Provider = "openai", ModelId = "gpt-5.4", Totals = acpTotals }
+                ],
+                ByDay =
+                [
+                    new RequestUsageGroup { Date = DateOnly.FromDateTime(now.UtcDateTime), Totals = combinedTotals }
+                ],
+                Rows = pagedRows,
+                Offset = query.Offset,
+                Limit = effectiveLimit,
+                UnknownDatesExcluded = 2
+            };
+        }
+
+        private static RequestUsageTotals EmptyRequestTotals() => new()
+        {
+            RequestCount = 0,
+            InputTokens = Metric(null, "unknown", "unknown"),
+            OutputTokens = Metric(null, "unknown", "unknown"),
+            TotalTokens = Metric(null, "unknown", "unknown"),
+            CostByCurrency = [],
+            AverageDurationMs = null,
+            DurationSampleCount = 0,
+            AverageTtftMs = null,
+            TtftSampleCount = 0,
+            StatusCounts = new Dictionary<string, int>(),
+            HttpStatusCounts = new Dictionary<string, int>()
+        };
+    }
+
+    private static void VerifyRequestUsageTab(UsageHub hub, FixedExchangeRateProvider fixedRates, string? screenshots)
+    {
+        var reqVm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, fixedRates);
+        var window = new UsageDashboardWindow(reqVm)
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Width = 1120,
+            Height = 860
+        };
+        var originalChoice = AppLocalization.Current.Choice;
+        window.Show();
+        try
+        {
+            WaitFor(() => reqVm.HasLoadedView && !reqVm.IsLoading, "Turn dashboard initial load before Requests tab");
+            var turnSummaryBefore = reqVm.SummaryTotalTokens.PrimaryText;
+
+            var requestsTabButton = (RadioButton)window.FindName("RequestsTabButton");
+            Assert(requestsTabButton is not null && requestsTabButton.IsVisible, "RequestsTabButton missing from UsageDashboardWindow");
+
+            reqVm.IsRequestsTab = true;
+            WaitFor(() => reqVm.HasRequestLoadedView && !reqVm.IsRequestsLoading, "Request usage initial load");
+            Drain();
+
+            // 1. Verify strict separation from turn totals & partial honesty notices + model merge with existing turn models
+            Assert(reqVm.SummaryTotalTokens.PrimaryText == turnSummaryBefore,
+                "Request tab mutated Turn summary totals");
+            Assert(reqVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5")
+                && reqVm.ModelOptions.Any(o => o.Provider == "anthropic" && o.ModelId == "claude-sonnet-4-6")
+                && reqVm.ModelOptions.Any(o => o.Provider == "anthropic" && o.ModelId == "claude-sonnet-4-5")
+                && reqVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5.4"),
+                "Requests load with non-empty turn models failed to preserve turn models or merge request models");
+            Assert(reqVm.ShowRequestPartialNotice
+                && reqVm.RequestCoverageBadge == Loc.T("Usage.Requests.CoveragePartialBadge")
+                && reqVm.HasUnknownDatesExcluded
+                && reqVm.UnknownDatesExcludedText.Contains("2", StringComparison.Ordinal),
+                "Partial coverage notice or UnknownDatesExcluded badge missing on Requests tab");
+
+            // 2. Verify strict per-row honesty (Claude nulls -> '—', non-Reported HTTP/Unknown Duration -> '—', Reported ACP -> converted)
+            Assert(reqVm.RequestRows.Count == 3, $"Expected 3 request rows, got {reqVm.RequestRows.Count}");
+            var claudeRow = reqVm.RequestRows[0];
+            Assert(claudeRow.CostText == "—"
+                && claudeRow.DurationText == "—"
+                && claudeRow.TtftText == "—"
+                && claudeRow.HttpStatusText == "—",
+                $"Claude missing cost/duration/ttft/http must render '—', got cost='{claudeRow.CostText}', dur='{claudeRow.DurationText}', ttft='{claudeRow.TtftText}', http='{claudeRow.HttpStatusText}'");
+
+            var acpRow = reqVm.RequestRows[1];
+            Assert(acpRow.DurationText == "1.25 s"
+                && acpRow.TtftText == "320 ms"
+                && acpRow.HttpStatusText == "200"
+                && acpRow.CostText.StartsWith("CNY", StringComparison.Ordinal),
+                $"ACP reported request metrics mismatch: dur='{acpRow.DurationText}', ttft='{acpRow.TtftText}', http='{acpRow.HttpStatusText}', cost='{acpRow.CostText}'");
+
+            var nonReportedRow = reqVm.RequestRows[2];
+            Assert(nonReportedRow.HttpStatusText == "—"
+                && nonReportedRow.DurationText == "—"
+                && nonReportedRow.TtftText == "—"
+                && nonReportedRow.TotalTokensText.StartsWith("≈", StringComparison.Ordinal),
+                $"Estimated HTTP status or Estimated duration/TTFT leaked: http='{nonReportedRow.HttpStatusText}', dur='{nonReportedRow.DurationText}', ttft='{nonReportedRow.TtftText}', tok='{nonReportedRow.TotalTokensText}'");
+
+            // 3. Screenshot default wide rows, ByModel aggregate, and 460px narrow 2x2 KPI + compact columns
+            SetPalette("Light");
+            Drain();
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-light.png");
+
+            reqVm.IsRequestModelsSubView = true;
+            Drain();
+            Assert(reqVm.ShowRequestGroupTable && reqVm.RequestGroupRows.Count == 2,
+                "ByModel request aggregate view did not populate 2 models");
+            var claudeGroup = reqVm.RequestGroupRows.Single(g => g.Name.Contains("claude-sonnet-4-5", StringComparison.Ordinal));
+            Assert(claudeGroup.AvgDurationText == "—" && claudeGroup.AvgTtftText == "—" && claudeGroup.CostText == "—",
+                "ByModel aggregate with 0 latency samples and no cost must stay '—'");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-bymodel.png");
+
+            reqVm.IsRequestRowsSubView = true;
+            Drain();
+            window.Width = 460;
+            window.Height = 760;
+            Drain();
+            var requestsHost = (UsageDashboardRequestsView)window.FindName("RequestsViewHost");
+            var toggleCols = (Button)requestsHost.FindName("ToggleExtraReqColumnsButton");
+            Assert(toggleCols.IsVisible, "460px narrow Requests view did not reveal column expand button");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-narrow.png");
+
+            window.Width = 1120;
+            window.Height = 860;
+            Drain();
+
+            // 4. Verify EnUs localization contains zero CJK text
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            Drain();
+            Assert(reqVm.RequestCoverageBadge == "Partial coverage"
+                && !System.Text.RegularExpressions.Regex.IsMatch(requestsTabButton!.Content?.ToString() ?? string.Empty, @"[\u4e00-\u9fff]"),
+                "EnUs Requests tab still had CJK text");
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+            Drain();
+
+            // 5. Verify pagination keeps Totals / Friends / ByModel / ByDay invariant across pages
+            hub.CustomRequestQueryHandler = q => Task.FromResult(hub.QueryRequestUsage(q, limitOverride: 2));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(reqVm.RequestRows.Count == 2
+                && !reqVm.CanGoPreviousRequestPage
+                && reqVm.CanGoNextRequestPage
+                && reqVm.RequestPageStatusText.Contains("1–2", StringComparison.Ordinal)
+                && reqVm.RequestCountText == "3",
+                $"Page 1 pagination state mismatch: count={reqVm.RequestRows.Count}, next={reqVm.CanGoNextRequestPage}, text='{reqVm.RequestPageStatusText}'");
+            reqVm.NextRequestsPageCommand.Execute(null);
+            WaitFor(() => !reqVm.IsRequestsLoading && reqVm.RequestRows.Count == 1, "Request pagination page 2");
+            Assert(reqVm.CanGoPreviousRequestPage
+                && !reqVm.CanGoNextRequestPage
+                && reqVm.RequestCountText == "3"
+                && reqVm.RequestPageStatusText.Contains("3–3", StringComparison.Ordinal),
+                $"Page 2 pagination mismatch: prev={reqVm.CanGoPreviousRequestPage}, next={reqVm.CanGoNextRequestPage}, total='{reqVm.RequestCountText}'");
+            reqVm.PreviousRequestsPageCommand.Execute(null);
+            WaitFor(() => !reqVm.IsRequestsLoading && reqVm.RequestRows.Count == 2, "Request pagination back to page 1");
+            hub.CustomRequestQueryHandler = null;
+
+            // 6. Verify empty request view never equates to 0 API calls + zero-sample latency shows '—' & '未知（0 样本）'
+            hub.ForceEmptyRequestsResponse = true;
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(reqVm.ShowRequestEmptyState
+                && reqVm.RequestLatencyPrimaryText == "—"
+                && reqVm.RequestLatencySubtitle.Contains("未知（0 样本）", StringComparison.Ordinal),
+                $"Empty request view state mismatch: empty={reqVm.ShowRequestEmptyState}, lat='{reqVm.RequestLatencyPrimaryText}', sub='{reqVm.RequestLatencySubtitle}'");
+            hub.ForceEmptyRequestsResponse = false;
+
+            // 7. Verify Legacy Hub (!SupportsRequestUsage in meta) skips RPC & enters IsRequestUsageUnsupported
+            var callsBeforeLegacy = hub.RequestQueriesCount;
+            var legacyVm = new UsageDashboardViewModel(hub.LegacyMetaGateway, () => hub.TeamId, fixedRates);
+            Pump(legacyVm.EnsureLoadedAsync());
+            legacyVm.IsRequestsTab = true;
+            WaitFor(() => legacyVm.IsRequestUsageUnsupported && !legacyVm.IsRequestsLoading, "Legacy Hub meta unsupported Requests view");
+            Assert(hub.RequestQueriesCount == callsBeforeLegacy,
+                "Legacy Hub without meta receiver_request_usage must not call GetRequestUsageAsync");
+            Assert(legacyVm.HasLoadedView && !legacyVm.IsUnsupported,
+                "Legacy Hub unsupported Requests view must leave Overview/Turn view intact");
+
+            // 8. Verify NotSupportedException from server also enters IsRequestUsageUnsupported cleanly
+            var errVm = new UsageDashboardViewModel(hub.UnsupportedGateway, () => hub.TeamId, fixedRates);
+            Pump(errVm.EnsureLoadedAsync());
+            errVm.IsRequestsTab = true;
+            WaitFor(() => errVm.IsRequestUsageUnsupported && !errVm.IsRequestsLoading, "NotSupportedException Requests view");
+
+            // 9. Verify C06 honesty boundaries:
+            //    - Time column strictly uses occurred_at ('—' when unknown, explicit sources in tooltip)
+            //    - Duration/TTFT strictly require Reported quality (Estimated/Unknown/negative -> '—', never '≈')
+            //    - RequestHasSplit hides bar when one side unknown, Completeness != complete, or zero total
+            var undatedStart = new DateTimeOffset(2026, 12, 10, 14, 1, 2, TimeSpan.Zero);
+            var undatedObs = new DateTimeOffset(2026, 12, 10, 14, 2, 3, TimeSpan.Zero);
+            RequestUsageTotals MakeEdgeTotals(UsageMetricSummary inTok, UsageMetricSummary outTok, UsageMetricSummary totTok) => new()
+            {
+                RequestCount = 2,
+                InputTokens = inTok,
+                OutputTokens = outTok,
+                TotalTokens = totTok,
+                CostByCurrency = [],
+                AverageDurationMs = null,
+                DurationSampleCount = 0,
+                AverageTtftMs = null,
+                TtftSampleCount = 0,
+                StatusCounts = new Dictionary<string, int> { ["unknown"] = 2 },
+                HttpStatusCounts = new Dictionary<string, int>()
+            };
+            RequestUsageRow MakeEdgeRow(string requestId, DateTimeOffset? occurredAt, DateTimeOffset? startedAt, DateTimeOffset observedAt, CounterValue? dur, CounterValue? ttft) => new()
+            {
+                ConnectorId = Guid.NewGuid(),
+                AgentId = hub.FriendAId,
+                SourceAgentId = hub.FriendAId,
+                ProjectId = Guid.NewGuid(),
+                MembershipId = Guid.NewGuid(),
+                Entry = new ReceiverRequestUsageEntry
+                {
+                    RequestId = requestId,
+                    EntryId = "turn-edge",
+                    RequestKey = "k-edge-" + requestId,
+                    Revision = 1,
+                    Source = "acp.stream",
+                    Model = new ReceiverUsageModel { Provider = "openai", ModelId = "gpt-5.4" },
+                    StartedAt = startedAt,
+                    OccurredAt = occurredAt,
+                    ObservedAt = observedAt,
+                    Status = "unknown",
+                    Usage = new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = new CounterValue { Value = 1_200, Quality = MetricQuality.Reported },
+                        OutputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown },
+                        CachedInputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Value = null, Quality = MetricQuality.Unknown }
+                    },
+                    DurationMs = dur,
+                    TtftMs = ttft,
+                    HttpStatus = null,
+                    Cost = null
+                }
+            };
+            RequestUsageView MakeEdgeView(RequestUsageTotals totals) => new()
+            {
+                TeamId = hub.TeamId,
+                GeneratedAt = DateTimeOffset.UtcNow,
+                Coverage = "partial",
+                Totals = totals,
+                Friends = [],
+                ByModel = [],
+                ByDay = [],
+                Rows =
+                [
+                    MakeEdgeRow(
+                        "req-undated-est",
+                        occurredAt: null,
+                        startedAt: undatedStart,
+                        observedAt: undatedObs,
+                        dur: new CounterValue { Value = 950, Quality = MetricQuality.Estimated },
+                        ttft: new CounterValue { Value = 210, Quality = MetricQuality.Estimated }),
+                    MakeEdgeRow(
+                        "req-notime-neg",
+                        occurredAt: null,
+                        startedAt: null,
+                        observedAt: default,
+                        dur: new CounterValue { Value = -10, Quality = MetricQuality.Reported },
+                        ttft: new CounterValue { Value = 100, Quality = MetricQuality.Unknown })
+                ],
+                Offset = 0,
+                Limit = 100,
+                UnknownDatesExcluded = 0
+            };
+
+            hub.CustomRequestQueryHandler = _ => Task.FromResult(MakeEdgeView(MakeEdgeTotals(
+                UsageHub.Metric(2_000, "reported", "complete"),
+                UsageHub.Metric(null, "unknown", "unknown"),
+                UsageHub.Metric(null, "unknown", "unknown"))));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(!reqVm.RequestHasSplit
+                && reqVm.RequestTokenBreakdownLine.Contains(Loc.T("Usage.0107"), StringComparison.Ordinal),
+                $"One-sided unknown tokens must hide split bar while preserving unknown text: split={reqVm.RequestHasSplit}, line='{reqVm.RequestTokenBreakdownLine}'");
+            var undatedRow = reqVm.RequestRows[0];
+            Assert(undatedRow.TimeText == "—"
+                && undatedRow.TimeTooltip.Contains("occurred_at: 未知", StringComparison.Ordinal)
+                && undatedRow.TimeTooltip.Contains("started_at: 2026-12-10 14:01:02 UTC", StringComparison.Ordinal)
+                && undatedRow.TimeTooltip.Contains("observed_at: 2026-12-10 14:02:03 UTC", StringComparison.Ordinal),
+                $"Undated row leaked fallback time or missed explicit sources: text='{undatedRow.TimeText}', tip='{undatedRow.TimeTooltip}'");
+            Assert(undatedRow.DurationText == "—"
+                && undatedRow.TtftText == "—"
+                && !undatedRow.DurationText.Contains("≈", StringComparison.Ordinal)
+                && !undatedRow.TtftText.Contains("≈", StringComparison.Ordinal),
+                $"Estimated timing leaked non-dash text: dur='{undatedRow.DurationText}', ttft='{undatedRow.TtftText}'");
+            var noTimeRow = reqVm.RequestRows[1];
+            Assert(noTimeRow.TimeText == "—"
+                && noTimeRow.TimeTooltip == $"occurred_at: {Loc.T("Update.0057")}"
+                && noTimeRow.DurationText == "—"
+                && noTimeRow.TtftText == "—",
+                $"All-null time or negative/unknown timing mismatch: time='{noTimeRow.TimeText}', tip='{noTimeRow.TimeTooltip}', dur='{noTimeRow.DurationText}', ttft='{noTimeRow.TtftText}'");
+
+            hub.CustomRequestQueryHandler = _ => Task.FromResult(MakeEdgeView(MakeEdgeTotals(
+                UsageHub.Metric(2_000, "reported", "complete"),
+                UsageHub.Metric(600, "reported", "partial"),
+                UsageHub.Metric(2_600, "reported", "partial"))));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(!reqVm.RequestHasSplit, "Complete-vs-partial token totals must hide RequestHasSplit");
+
+            hub.CustomRequestQueryHandler = _ => Task.FromResult(MakeEdgeView(MakeEdgeTotals(
+                UsageHub.Metric(2_000, "reported", "partial"),
+                UsageHub.Metric(600, "reported", "partial"),
+                UsageHub.Metric(2_600, "reported", "partial"))));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(!reqVm.RequestHasSplit, "Both-partial token totals lack guaranteed common scope and must hide RequestHasSplit");
+
+            hub.CustomRequestQueryHandler = _ => Task.FromResult(MakeEdgeView(MakeEdgeTotals(
+                UsageHub.Metric(0, "reported", "complete"),
+                UsageHub.Metric(0, "reported", "complete"),
+                UsageHub.Metric(0, "reported", "complete"))));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(!reqVm.RequestHasSplit, "Zero total tokens must hide RequestHasSplit");
+
+            hub.CustomRequestQueryHandler = _ => Task.FromResult(MakeEdgeView(MakeEdgeTotals(
+                UsageHub.Metric(4_900, "estimated", "complete"),
+                UsageHub.Metric(1_560, "estimated", "complete"),
+                UsageHub.Metric(6_460, "estimated", "complete"))));
+            Pump(reqVm.RefreshRequestsAsync(resetOffset: true));
+            Assert(reqVm.RequestHasSplit, "Comparable complete estimated token pair must allow RequestHasSplit");
+
+            // 10. Verify distinct request models (including same ModelId under different Provider) merge into
+            //     non-empty Turn model dropdown when unfiltered, remain selectable by provider+modelId,
+            //     and skip re-merging while a model filter is active
+            var mergeVm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, fixedRates);
+            Pump(mergeVm.EnsureLoadedAsync());
+            Assert(mergeVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5")
+                && !mergeVm.ModelOptions.Any(o => o.Provider == "openrouter" && o.ModelId == "gpt-5")
+                && !mergeVm.ModelOptions.Any(o => o.Provider == "google" && o.ModelId == "gemini-2.5-pro"),
+                "Precondition failed: Overview turn models must start non-empty without request-only models");
+
+            var providerCollideTotals = MakeEdgeTotals(
+                UsageHub.Metric(1_200, "reported", "complete"),
+                UsageHub.Metric(400, "reported", "complete"),
+                UsageHub.Metric(1_600, "reported", "complete"));
+            RequestUsageQuery? lastMergedReqQuery = null;
+            hub.CustomRequestQueryHandler = q =>
+            {
+                lastMergedReqQuery = q;
+                var groups = string.Equals(q.ModelProvider, "openrouter", StringComparison.Ordinal) && string.Equals(q.ModelId, "gpt-5", StringComparison.Ordinal)
+                    ? new[]
+                    {
+                        new RequestUsageGroup { Provider = "openrouter", ModelId = "gpt-5", Totals = providerCollideTotals }
+                    }
+                    : new[]
+                    {
+                        new RequestUsageGroup { Provider = "openrouter", ModelId = "gpt-5", Totals = providerCollideTotals },
+                        new RequestUsageGroup { Provider = "google", ModelId = "gemini-2.5-pro", Totals = providerCollideTotals }
+                    };
+                return Task.FromResult(new RequestUsageView
+                {
+                    TeamId = hub.TeamId,
+                    GeneratedAt = DateTimeOffset.UtcNow,
+                    Coverage = "partial",
+                    Totals = providerCollideTotals,
+                    Friends = [],
+                    ByModel = groups,
+                    ByDay = [],
+                    Rows = [],
+                    Offset = q.Offset,
+                    Limit = q.Limit,
+                    UnknownDatesExcluded = 0
+                });
+            };
+
+            mergeVm.IsRequestsTab = true;
+            WaitFor(() => mergeVm.HasRequestLoadedView && !mergeVm.IsRequestsLoading, "Merge distinct request models after non-empty turn load");
+            Assert(mergeVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5")
+                && mergeVm.ModelOptions.Any(o => o.Provider == "anthropic" && o.ModelId == "claude-sonnet-4-6")
+                && mergeVm.ModelOptions.Any(o => o.Provider == "openrouter" && o.ModelId == "gpt-5")
+                && mergeVm.ModelOptions.Any(o => o.Provider == "google" && o.ModelId == "gemini-2.5-pro"),
+                "Unfiltered request load must merge distinct request models and disambiguate same ModelId by provider while retaining turn models");
+
+            var openRouterGpt5 = mergeVm.ModelOptions.Single(o => o.Provider == "openrouter" && o.ModelId == "gpt-5");
+            mergeVm.SelectedModelOption = openRouterGpt5;
+            WaitFor(() => !mergeVm.IsRequestsLoading
+                && lastMergedReqQuery?.ModelProvider == "openrouter"
+                && lastMergedReqQuery?.ModelId == "gpt-5",
+                "Select merged request model disambiguated by provider");
+            Assert(mergeVm.ModelOptions.Any(o => o.Provider == "google" && o.ModelId == "gemini-2.5-pro")
+                && mergeVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5"),
+                "Active model filter must preserve unfiltered known model options");
+
+            Pump(mergeVm.SetModelFilterAsync(null, null, null));
+            WaitFor(() => !mergeVm.IsRequestsLoading
+                && !mergeVm.HasActiveModelFilter
+                && lastMergedReqQuery?.ModelId is null
+                && lastMergedReqQuery?.ModelProvider is null,
+                "Reset model filter on Requests tab");
+            hub.CustomRequestQueryHandler = null;
+        }
+        finally
+        {
+            hub.CustomRequestQueryHandler = null;
+            AppLocalization.Current.Apply(originalChoice);
+            SetPalette("Light");
+            window.Close();
+            Drain();
+        }
     }
 
     private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject

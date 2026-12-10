@@ -5,6 +5,7 @@ using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Decisions;
 using HarnessHub.Client.ViewModels.KeyVault;
+using HarnessHub.Client.ViewModels.Settings;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -28,6 +29,8 @@ public enum SettingsCategory
     KeyVaultWebsite,
     /// <summary>“Key Vault → 其他凭据”。</summary>
     KeyVaultCredentials,
+    /// <summary>“Memory”：接收端只读记忆目录与按需查看。</summary>
+    Memory,
     /// <summary>“实验室”：实验性功能的开关。</summary>
     Lab
 }
@@ -58,11 +61,13 @@ public sealed class AllSettingsViewModel : ObservableObject
         DecisionServerProxyViewModel? serverProxy = null,
         LabPreferencesStore? labStore = null,
         Func<bool>? supportsBrowserPreviews = null,
-        KeyVaultViewModel? keyVault = null)
+        KeyVaultViewModel? keyVault = null,
+        ReceiverMemoryViewModel? memory = null)
     {
         this.labStore = labStore;
         this.supportsBrowserPreviews = supportsBrowserPreviews;
         KeyVault = keyVault;
+        Memory = memory;
         decisionApiEnabled = labStore?.Current.DecisionApiEnabled ?? false;
         browserUseEnabled = labStore?.Current.BrowserUseEnabled ?? false;
         Settings = settings;
@@ -117,6 +122,11 @@ public sealed class AllSettingsViewModel : ObservableObject
 
     /// <summary>客户端具备 Key Vault 设置页；不具备时导航隐藏。</summary>
     public bool HasKeyVault => KeyVault is not null;
+
+    /// <summary>Receiver read-only Memory management page; null until wired.</summary>
+    public ReceiverMemoryViewModel? Memory { get; }
+
+    public bool HasMemory => Memory is not null;
 
     /// <summary>当前连接的 Hub 是否提供 Key Vault；入口始终保留，页面自行显示不支持/待更新状态。</summary>
     public bool SupportsKeyVault => KeyVault?.IsSupported == true;
@@ -247,6 +257,7 @@ public sealed class AllSettingsViewModel : ObservableObject
         SettingsCategory.Proxy or SettingsCategory.Server => HasServer,
         // Key Vault 入口由客户端适配器决定；服务端能力只影响页面内的不可用提示。
         SettingsCategory.KeyVaultWebsite or SettingsCategory.KeyVaultCredentials => HasKeyVault,
+        SettingsCategory.Memory => HasMemory,
         SettingsCategory.Update => HasUpdate,
         _ => true
     };
@@ -264,6 +275,10 @@ public sealed class AllSettingsViewModel : ObservableObject
 
             // 无客户端适配器时不进入空白 Key Vault 页；有适配器但服务端不支持时仍进入并显示状态。
             if (value is SettingsCategory.KeyVaultWebsite or SettingsCategory.KeyVaultCredentials && !HasKeyVault)
+            {
+                value = SettingsCategory.Appearance;
+            }
+            if (value == SettingsCategory.Memory && !HasMemory)
             {
                 value = SettingsCategory.Appearance;
             }
@@ -287,6 +302,7 @@ public sealed class AllSettingsViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsKeyVaultCategory));
                 OnPropertyChanged(nameof(IsKeyVaultWebsiteCategory));
                 OnPropertyChanged(nameof(IsKeyVaultCredentialsCategory));
+                OnPropertyChanged(nameof(IsMemoryCategory));
                 OnPropertyChanged(nameof(IsLabCategory));
                 OnPropertyChanged(nameof(IsUpdateCategory));
                 // 连接服务 and 代理 edit one connection draft (address + token + client proxy): entering the pair from
@@ -332,6 +348,8 @@ public sealed class AllSettingsViewModel : ObservableObject
                 else DecisionProviders?.Close();
                 if (value == SettingsCategory.DecisionPresets) _ = DecisionPresets?.OpenAsync();
                 else DecisionPresets?.Close();
+                if (value == SettingsCategory.Memory) _ = Memory?.OpenAsync();
+                else Memory?.Close();
                 if (value == SettingsCategory.Proxy && ShowsDecisionServerProxy) _ = ServerProxy?.OpenAsync();
                 else ServerProxy?.Close();
             }
@@ -427,6 +445,12 @@ public sealed class AllSettingsViewModel : ObservableObject
         set => Select(value, SettingsCategory.KeyVaultCredentials);
     }
 
+    public bool IsMemoryCategory
+    {
+        get => Category == SettingsCategory.Memory;
+        set => Select(value, SettingsCategory.Memory);
+    }
+
     public bool IsLabCategory
     {
         get => Category == SettingsCategory.Lab;
@@ -484,6 +508,7 @@ public sealed class SettingsNavFilter : ObservableObject
         new(SettingsCategory.Server, "连接服务", "Server", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接", "server", "connection", "tenant", "reconnect"]),
         new(SettingsCategory.KeyVaultWebsite, "网站账号", "Website accounts", KeyVaultGroup, ["Key Vault", "网站", "账号", "密码", "website", "account", "password", "login"]),
         new(SettingsCategory.KeyVaultCredentials, "其他凭据", "Other credentials", KeyVaultGroup, ["Key Vault", "凭据", "密钥", "Vault", "secret", "credential", "token", "api key"]),
+        new(SettingsCategory.Memory, "Memory", "Memory", null, ["记忆", "memory", "目录", "只读", "查看", "receiver", "global", "friend", "conversation"]),
         new(SettingsCategory.Lab, "实验室", "Labs", null, ["实验", "实验性", "Decision API", "Browser Use", "browser", "浏览器", "实时观察", "lab", "labs", "experimental"]),
         new(SettingsCategory.Update, "应用更新", "App Updates", null, ["版本", "更新", "安装", "GitHub", "Release", "Releases", "update", "updates", "version", "install"])
     ];

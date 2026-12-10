@@ -442,6 +442,13 @@ internal static class Program
             if (args.Contains("--secondary-windows-only"))
             {
                 SecondaryWindowsChecks.Run(output);
+                ReceiverMemoryChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--memory-only"))
+            {
+                ReceiverMemoryChecks.Run(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
@@ -544,6 +551,7 @@ internal static class Program
             FriendCloneChecks.Run(output);
             UsageDashboardChecks.Run(output);
             SecondaryWindowsChecks.Run(output);
+            ReceiverMemoryChecks.Run(output);
             WebPreviewChecks.Run(output);
             LiveWebDraftChecks.Run(output);
             ServerConnectionChecks.Run();

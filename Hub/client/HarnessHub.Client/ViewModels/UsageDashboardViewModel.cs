@@ -15,7 +15,8 @@ public enum UsageDashboardViewTab
 {
     Overview,
     Trends,
-    Details
+    Details,
+    Requests
 }
 
 public enum UsageTrendChartStyle
@@ -256,7 +257,7 @@ public sealed record UsageDrilldownDetail(
     bool IsFriendScope = false);
 
 /// <summary>Global Usage Dashboard ViewModel backed by <see cref="IAdminService.GetUsageDashboardAsync"/>.</summary>
-public sealed class UsageDashboardViewModel : ObservableObject
+public sealed partial class UsageDashboardViewModel : ObservableObject
 {
     private readonly ServiceGateway gateway;
     private readonly Func<Guid?>? activeTeamHint;
@@ -343,7 +344,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
         selectedFriend = friendOptions[0];
         selectedModelOption = modelOptions[0];
 
-        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => !IsLoading);
+        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => !IsAnyLoading);
         ResetFiltersCommand = new RelayCommand(() => _ = ResetFiltersAsync());
         ApplyCustomRangeCommand = new RelayCommand(() => _ = RefreshAsync());
         ClearModelFilterCommand = new RelayCommand(() => _ = SetModelFilterAsync(null, null, null));
@@ -361,6 +362,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
         SelectTableRowCommand = new RelayCommand(p => { if (p is UsageTableRow row) SelectTableRow(row); });
         ObserveLanguage<UsageDashboardViewModel>(static self => self.RefreshLocalizedText());
         ApplyQuickFilterCommand = new RelayCommand(() => _ = ApplyQuickFilterAsync());
+        InitializeRequestUsage();
     }
 
     public ICommand RefreshCommand { get; }
@@ -396,6 +398,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 OnPropertyChanged(nameof(ActiveFilterSummaryText));
                 OnPropertyChanged(nameof(HasActiveFilterSummary));
                 RecomputeConvertedDisplays();
+                RecomputeRequestDisplays();
             }
         }
     }
@@ -413,6 +416,14 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsOverviewTab));
                 OnPropertyChanged(nameof(IsTrendsTab));
                 OnPropertyChanged(nameof(IsDetailsTab));
+                OnPropertyChanged(nameof(IsRequestsTab));
+                OnPropertyChanged(nameof(ShowsScrollDashboard));
+                OnPropertyChanged(nameof(ShowTurnErrorBanner));
+                OnPropertyChanged(nameof(ShowTurnUnsupportedBanner));
+                OnPropertyChanged(nameof(ShowTurnEmptyBanner));
+                OnPropertyChanged(nameof(IsAnyLoading));
+                OnPropertyChanged(nameof(SummarySubtitle));
+                OnActiveTabChangedForRequests();
             }
         }
     }
@@ -477,6 +488,7 @@ public sealed class UsageDashboardViewModel : ObservableObject
                 OnPropertyChanged(nameof(HasExchangeRateSnapshot));
                 OnPropertyChanged(nameof(ExchangeRateTooltip));
                 RecomputeConvertedDisplays();
+                RecomputeRequestDisplays();
             }
         }
     }
@@ -548,6 +560,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
             summaryOutputTokens = EmptyUnknown(Loc.T("Usage.0009"));
             OnPropertyChanged(string.Empty);
         }
+
+        RefreshRequestLocalizedText();
     }
 
     public IReadOnlyList<UsageFilterOption<UsageDashboardDimension>> DimensionOptions => dimensionOptions;
@@ -865,7 +879,9 @@ public sealed class UsageDashboardViewModel : ObservableObject
         {
             if (SetProperty(ref isLoading, value))
             {
+                OnPropertyChanged(nameof(IsAnyLoading));
                 OnPropertyChanged(nameof(ShowEmptyState));
+                OnPropertyChanged(nameof(ShowTurnEmptyBanner));
                 OnPropertyChanged(nameof(HasChartContent));
                 CommandManager.InvalidateRequerySuggested();
             }
@@ -880,6 +896,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
             if (SetProperty(ref isUnsupported, value))
             {
                 OnPropertyChanged(nameof(ShowEmptyState));
+                OnPropertyChanged(nameof(ShowTurnEmptyBanner));
+                OnPropertyChanged(nameof(ShowTurnUnsupportedBanner));
                 OnPropertyChanged(nameof(HasLoadedView));
                 OnPropertyChanged(nameof(HasChartContent));
             }
@@ -894,7 +912,9 @@ public sealed class UsageDashboardViewModel : ObservableObject
             if (SetProperty(ref error, value))
             {
                 OnPropertyChanged(nameof(HasError));
+                OnPropertyChanged(nameof(ShowTurnErrorBanner));
                 OnPropertyChanged(nameof(ShowEmptyState));
+                OnPropertyChanged(nameof(ShowTurnEmptyBanner));
                 OnPropertyChanged(nameof(HasChartContent));
             }
         }
@@ -945,6 +965,16 @@ public sealed class UsageDashboardViewModel : ObservableObject
     {
         get
         {
+            if (IsRequestsTab)
+            {
+                if (currentRequestView is null) return Loc.T("Usage.0085");
+                var reqScope = IsSingleFriendSelected
+                    ? Loc.F("Usage.0086", SelectedFriend.DisplayName)
+                    : Loc.F("Usage.0087", currentRequestView.Friends.Count);
+                var reqRefreshed = currentRequestView.GeneratedAt.ToLocalTime().ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                return Loc.F("Usage.0088", reqScope, TimeWindowBadge, reqRefreshed);
+            }
+
             if (currentView is null) return Loc.T("Usage.0085");
             var friendScope = IsSingleFriendSelected ? Loc.F("Usage.0086", SelectedFriend.DisplayName) : Loc.F("Usage.0087", currentView.Friends.Count);
             var refreshed = currentView.GeneratedAt.ToLocalTime().ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
@@ -1609,6 +1639,17 @@ public sealed class UsageDashboardViewModel : ObservableObject
 
     public async Task RefreshAsync()
     {
+        if (IsRequestsTab)
+        {
+            turnScopeDirty = true;
+            requestScopeDirty = true;
+            await RefreshRequestsAsync(resetOffset: true);
+            return;
+        }
+
+        requestOffset = 0;
+        requestScopeDirty = true;
+
         if (SelectedTeam is not { } team)
         {
             await LoadInitialAsync();
@@ -1620,6 +1661,8 @@ public sealed class UsageDashboardViewModel : ObservableObject
             ValidationError = rangeError;
             return;
         }
+
+        turnScopeDirty = false;
 
         _ = EnsureExchangeRatesLoadedAsync();
         ValidationError = null;
