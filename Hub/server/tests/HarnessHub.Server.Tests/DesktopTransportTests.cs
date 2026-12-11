@@ -80,13 +80,13 @@ public sealed class DesktopTransportTests(ServerTestFixture fixture) : IClassFix
         foreach (var request in new[] { publicRequest, desktopRequest })
         {
             if (usage) request.Headers.Add(DesktopProtocol.RequestUsageHeader, DesktopProtocol.Version);
-            if (memory) request.Headers.Add(DesktopProtocol.MemoryManagementHeader, DesktopProtocol.Version);
+            if (memory) request.Headers.Add(DesktopProtocol.MemorySettingsHeader, DesktopProtocol.Version);
             using var response = await fixture.Client.SendAsync(request);
             response.EnsureSuccessStatusCode();
             var json = await response.Content.ReadFromJsonAsync<JsonElement>();
             var entries = (request == publicRequest ? json.GetProperty("data") : json.GetProperty("meta")).GetProperty("entries");
             Assert.Equal(usage, entries.TryGetProperty("receiver_request_usage", out var usageFlag));
-            Assert.Equal(memory, entries.TryGetProperty("receiver_memory_management", out var memoryFlag));
+            Assert.Equal(memory, entries.TryGetProperty("receiver_memory_settings", out var memoryFlag));
             if (usage) Assert.True(usageFlag.GetBoolean());
             if (memory) Assert.True(memoryFlag.GetBoolean());
         }
@@ -154,14 +154,14 @@ public sealed class DesktopTransportTests(ServerTestFixture fixture) : IClassFix
         var meta = await remote.ProbeAsync();
         Assert.True(meta.Meta.Entries.ReceiverRequestUsage);
         Assert.True(meta.Meta.Entries.UsageCacheHits);
-        Assert.True(meta.Meta.Entries.ReceiverMemoryManagement);
+        Assert.True(meta.Meta.Entries.ReceiverMemorySettings);
         var usage = await remote.Create<IAdminService>().GetRequestUsageAsync(world.Team.TeamId, new());
         Assert.Equal("partial", usage.Coverage);
         Assert.Empty(usage.Rows);
         foreach (var (service, method) in new[]
         {
             ("admin", typeof(IAdminService).GetMethod(nameof(IAdminService.GetRequestUsageAsync))!),
-            ("memory", typeof(IReceiverMemoryService).GetMethod(nameof(IReceiverMemoryService.ReadAsync))!)
+            ("memory", typeof(IReceiverMemoryService).GetMethod(nameof(IReceiverMemoryService.GetSettingsAsync))!)
         })
         {
             using var request = DesktopRequest(HttpMethod.Post, "/rpc/" + service, world.Developer.Token);
@@ -173,7 +173,7 @@ public sealed class DesktopTransportTests(ServerTestFixture fixture) : IClassFix
         using var noSync = DesktopRequest(HttpMethod.Post, "/rpc/memory");
         noSync.Content = JsonContent.Create(new DesktopCall
         {
-            Method = DesktopProtocol.MethodKey(typeof(IReceiverMemoryService).GetMethod(nameof(IReceiverMemoryService.SyncAsync))!),
+            Method = DesktopProtocol.MethodKey(typeof(IReceiverMemoryService).GetMethod(nameof(IReceiverMemoryService.SyncSettingsAsync))!),
             Arguments = []
         }, options: HarnessJson.Options);
         using var rejected = await fixture.Client.SendAsync(noSync);

@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Net.Http.Headers;
 using System.Text.Json;
 using HarnessHub.Application.Security;
 using HarnessHub.Application.Services;
@@ -19,161 +18,214 @@ public sealed class ReceiverMemoryTests(ServerTestFixture fixture) : IClassFixtu
 {
     private IReceiverMemoryService Memory => fixture.GetService<IReceiverMemoryService>();
     private IAdminService Admin => fixture.GetService<IAdminService>();
-    private static string RootId => new('a', 64);
-    private const string FixedKey = "fixture-note";
-    private const string FixedBody = "synthetic memory test text";
-    private static string Endpoint(Guid projectId) => $"/api/v1/projects/{projectId}/receiver-memory/sync";
+    private const string Endpoint = "/api/v1/receiver-memory/settings/sync";
 
     [Fact]
-    public async Task Directory_and_explicit_view_are_transient_and_keep_scope_store_and_revision()
+    public async Task Get_returns_the_receivers_current_switches_without_any_note_fields()
     {
         var route = await RouteAsync();
-        var cursor = (await fixture.GetService<IQueryService>().GetSnapshotAsync(route.ProjectId)).EventCursor;
-        var query = Query(route) with { Scope = "friend" };
-        var directory = Memory.ListAsync(route.ProjectId, query);
-        var request = await PollRequestAsync(route);
-        Assert.Equal("list", request.Operation);
-        Assert.Equal("friend", request.Scope);
-        Assert.Null(request.Key);
-        Assert.Null(request.RootId);
-        var expected = ListResult(request, canView: true) with { Partial = true };
-        using (var response = await SyncRawAsync(route, Sync(route) with { Receipt = expected }))
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var listed = await directory;
-        Assert.Equal(RootId, listed.RootId);
-        Assert.True(listed.Partial);
-        Assert.Equal(FixedKey, Assert.Single(listed.Entries!).Key);
-        Assert.True(Assert.Single(listed.Entries!).CanView);
-        Assert.Null(listed.Content);
-
-        var viewing = Memory.ReadAsync(route.ProjectId, query with
-        {
-            Key = FixedKey, ExpectedRevision = 3, RootId = listed.RootId
-        });
-        request = await PollRequestAsync(route);
-        Assert.Equal("read", request.Operation);
-        Assert.Equal("friend", request.Scope);
-        Assert.Equal(FixedKey, request.Key);
-        Assert.Equal(3L, request.ExpectedRevision);
-        Assert.Equal(RootId, request.RootId);
-        var receipt = ReadResult(request);
-        using (var response = await SyncRawAsync(route, Sync(route) with { Receipt = receipt }))
-        {
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            Assert.DoesNotContain(FixedBody, await response.Content.ReadAsStringAsync());
-        }
-        using (var response = await SyncRawAsync(route, Sync(route) with { Receipt = receipt }))
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(FixedBody, (await viewing).Content);
-        Assert.Equal(cursor, (await fixture.GetService<IQueryService>().GetSnapshotAsync(route.ProjectId)).EventCursor);
-        Assert.DoesNotContain(fixture.Logs.Lines, line => line.Contains(FixedBody, StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task Actual_desktop_rpc_returns_only_requested_body_and_disables_caching()
-    {
-        var route = await RouteAsync();
-        using var call = new HttpRequestMessage(HttpMethod.Post, DesktopProtocol.Path + "/rpc/memory");
-        call.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
-        call.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
-        call.Headers.Add(DesktopProtocol.MemoryManagementHeader, DesktopProtocol.Version);
-        call.Content = JsonContent.Create(new DesktopCall
-        {
-            Method = DesktopProtocol.MethodKey(typeof(IReceiverMemoryService).GetMethod(nameof(IReceiverMemoryService.ReadAsync))!),
-            Arguments = [JsonSerializer.SerializeToElement(route.ProjectId, HarnessJson.Options),
-                JsonSerializer.SerializeToElement(ViewQuery(route), HarnessJson.Options)]
-        }, options: HarnessJson.Options);
-        var waiting = fixture.Client.SendAsync(call);
-        var request = await PollRequestAsync(route);
-        using var receipt = await SyncRawAsync(route, Sync(route) with { Receipt = ReadResult(request) });
-        Assert.Equal(HttpStatusCode.OK, receipt.StatusCode);
-        Assert.True(receipt.Headers.CacheControl?.NoStore);
-        Assert.DoesNotContain(FixedBody, await receipt.Content.ReadAsStringAsync());
-        using var response = await waiting;
+        var reading = Memory.GetSettingsAsync(route.ConnectorId, route.InstanceId);
+        using var response = await SyncRawAsync(route, Sync(route, State(0)));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(response.Headers.CacheControl?.NoStore);
-        var body = await response.Content.ReadFromJsonAsync<ReceiverMemoryResult>(HarnessJson.Options);
-        Assert.Equal(FixedBody, Assert.IsType<ReceiverMemoryResult>(body).Content);
-        Assert.DoesNotContain(fixture.Logs.Lines, line => line.Contains(FixedBody, StringComparison.Ordinal));
+        var result = await reading;
+        Assert.Equal("ready", result.State);
+        Assert.Equal(0, result.Settings!.Revision);
+        Assert.True(result.Settings.Enabled);
+        Assert.True(result.Settings.Scopes.Conversation);
+        Assert.True(result.Settings.Scopes.Friend);
+        Assert.True(result.Settings.Scopes.Global);
+        var wire = JsonSerializer.Serialize(result, HarnessJson.Options);
+        Assert.DoesNotContain("\"key\"", wire, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"content\"", wire, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"source\"", wire, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task Default_denial_of_body_can_coexist_with_directory_and_permission_is_rechecked_for_view()
+    public async Task Update_is_delivered_once_and_completes_only_after_a_matching_receipt()
     {
         var route = await RouteAsync();
-        var list = Memory.ListAsync(route.ProjectId, Query(route));
-        var request = await PollRequestAsync(route);
-        using (var response = await SyncRawAsync(route, Sync(route) with { Receipt = ListResult(request, canView: false) }))
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.False(Assert.Single((await list).Entries!).CanView);
-
-        // A desktop caller can request a View; only the Receiver's explicit approval can produce content.
-        var view = Memory.ReadAsync(route.ProjectId, ViewQuery(route));
-        request = await PollRequestAsync(route);
-        using (var denied = await SyncRawAsync(route, Sync(route) with
+        await PrimeAsync(route);
+        var update = new ReceiverMemorySettingsUpdate
         {
-            Receipt = new ReceiverMemoryResult { RequestId = request.RequestId, State = "failed", ErrorCode = "forbidden" }
-        }))
-            Assert.Equal(HttpStatusCode.OK, denied.StatusCode);
-        var result = await view;
-        Assert.Equal("forbidden", result.ErrorCode);
-        Assert.Null(result.Content);
+            ExpectedRevision = 0,
+            Enabled = false,
+            Scopes = new ReceiverMemoryScopeSettings { Conversation = true, Friend = false, Global = true }
+        };
+        var updating = Memory.UpdateSettingsAsync(route.ConnectorId, route.InstanceId, update);
+        var request = await PollRequestAsync(route);
+        Assert.Equal("update", request.Operation);
+        Assert.Equal(0, request.ExpectedRevision);
+        Assert.False(request.Enabled);
+        Assert.True(request.Scopes.Conversation);
+        Assert.False(request.Scopes.Friend);
+        Assert.True(request.Scopes.Global);
+        Assert.False(updating.IsCompleted, "the switch change is not applied until the receiver answers");
+        using (var repeated = await SyncRawAsync(route, Sync(route, State(1, false, true, false, true))))
+        {
+            using var json = JsonDocument.Parse(await repeated.Content.ReadAsStringAsync());
+            Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("data").GetProperty("request").ValueKind);
+        }
+        var receipt = new ReceiverMemorySettingsReceipt
+        {
+            RequestId = request.RequestId,
+            State = "ready",
+            Settings = State(1, false, true, false, true)
+        };
+        using (var accepted = await SyncRawAsync(route, Sync(route, receipt.Settings, receipt)))
+            Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        var saved = await updating;
+        Assert.Equal("ready", saved.State);
+        Assert.Equal(1, saved.Settings!.Revision);
+        Assert.False(saved.Settings.Enabled);
+        Assert.False(saved.Settings.AllowsFriend);
+        Assert.True(saved.Settings.Scopes.Global);
     }
 
     [Fact]
-    public async Task Scope_and_root_are_exact_and_directory_cannot_contain_body()
+    public async Task Stale_revision_and_mismatched_receipt_do_not_report_success()
     {
         var route = await RouteAsync();
-        var list = Memory.ListAsync(route.ProjectId, Query(route));
-        var request = await PollRequestAsync(route);
-        foreach (var invalid in new[]
+        await PrimeAsync(route);
+        var stale = await Memory.UpdateSettingsAsync(route.ConnectorId, route.InstanceId, new ReceiverMemorySettingsUpdate
         {
-            ListResult(request) with { Scope = "global" },
-            ListResult(request) with { Content = FixedBody },
-            ListResult(request) with { Key = FixedKey },
-            ListResult(request) with { RootId = "/private/memory" },
-            ListResult(request) with { Partial = null },
-            ListResult(request) with { Entries =
-                [new ReceiverMemoryEntry { Key = "../forbidden", Revision = 1, UpdatedAt = DateTimeOffset.UtcNow, CanView = false }] },
-            ListResult(request) with { Entries =
-                [new ReceiverMemoryEntry { Key = FixedKey, Revision = 0, UpdatedAt = DateTimeOffset.UtcNow, CanView = false }] },
-            ListResult(request) with { Entries =
-                [new ReceiverMemoryEntry { Key = FixedKey, Revision = 1, UpdatedAt = DateTimeOffset.UtcNow, CanView = false },
-                 new ReceiverMemoryEntry { Key = FixedKey, Revision = 2, UpdatedAt = DateTimeOffset.UtcNow, CanView = false }] }
-        })
-        {
-            using var bad = await SyncRawAsync(route, Sync(route) with { Receipt = invalid });
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, bad.StatusCode);
-            Assert.False(list.IsCompleted);
-        }
-        using (var good = await SyncRawAsync(route, Sync(route) with { Receipt = ListResult(request) }))
-            Assert.Equal(HttpStatusCode.OK, good.StatusCode);
-        Assert.Single((await list).Entries!);
+            ExpectedRevision = 9,
+            Enabled = false,
+            Scopes = new ReceiverMemoryScopeSettings { Conversation = true, Friend = true, Global = true }
+        });
+        Assert.Equal("failed", stale.State);
+        Assert.Equal("conflict", stale.ErrorCode);
 
-        var view = Memory.ReadAsync(route.ProjectId, ViewQuery(route));
-        request = await PollRequestAsync(route);
-        foreach (var invalid in new[]
+        var updating = Memory.UpdateSettingsAsync(route.ConnectorId, route.InstanceId, new ReceiverMemorySettingsUpdate
         {
-            ReadResult(request) with { Scope = "global" },
-            ReadResult(request) with { Key = "another-key" },
-            ReadResult(request) with { Revision = 4 },
-            ReadResult(request) with { RootId = new string('b', 64) },
-            ReadResult(request) with { Content = new string('x', 4097) },
-            ReadResult(request) with { Entries = [], Partial = false },
-            new ReceiverMemoryResult { RequestId = request.RequestId, State = "failed", ErrorCode = "forbidden", Content = FixedBody }
-        })
+            ExpectedRevision = 0,
+            Enabled = false,
+            Scopes = new ReceiverMemoryScopeSettings { Conversation = true, Friend = true, Global = true }
+        });
+        var request = await PollRequestAsync(route);
+        var bad = new ReceiverMemorySettingsReceipt
         {
-            using var bad = await SyncRawAsync(route, Sync(route) with { Receipt = invalid });
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, bad.StatusCode);
-            Assert.False(view.IsCompleted);
-        }
-        using (var good = await SyncRawAsync(route, Sync(route) with { Receipt = ReadResult(request) }))
-            Assert.Equal(HttpStatusCode.OK, good.StatusCode);
-        Assert.Equal(FixedBody, (await view).Content);
+            RequestId = request.RequestId,
+            State = "ready",
+            Settings = State(2, false, true, true, true)
+        };
+        using (var rejected = await SyncRawAsync(route, Sync(route, State(1, false, true, true, true), bad)))
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+        Assert.False(updating.IsCompleted);
+        using (var failed = await SyncRawAsync(route, Sync(route, State(0), new ReceiverMemorySettingsReceipt
+               {
+                   RequestId = request.RequestId, State = "failed", ErrorCode = "busy"
+               })))
+            Assert.Equal(HttpStatusCode.OK, failed.StatusCode);
+        var result = await updating;
+        Assert.Equal("failed", result.State);
+        Assert.Equal("busy", result.ErrorCode);
+        Assert.Null(result.Settings);
     }
 
     [Fact]
-    public async Task Only_authenticated_desktop_can_request_and_other_connector_cannot_complete()
+    public async Task Concurrent_and_cancelled_updates_never_report_success()
+    {
+        var route = await RouteAsync();
+        await PrimeAsync(route);
+        using var cancellation = new CancellationTokenSource();
+        var first = Memory.UpdateSettingsAsync(route.ConnectorId, route.InstanceId, new ReceiverMemorySettingsUpdate
+        {
+            ExpectedRevision = 0,
+            Enabled = false,
+            Scopes = new ReceiverMemoryScopeSettings { Conversation = true, Friend = true, Global = true }
+        }, cancellation.Token);
+        await PollRequestAsync(route);
+        var second = await Memory.UpdateSettingsAsync(route.ConnectorId, route.InstanceId, new ReceiverMemorySettingsUpdate
+        {
+            ExpectedRevision = 0,
+            Enabled = true,
+            Scopes = new ReceiverMemoryScopeSettings { Conversation = false, Friend = false, Global = false }
+        });
+        Assert.Equal("failed", second.State);
+        Assert.Equal("busy", second.ErrorCode);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        Assert.False(first.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task Wire_request_and_cross_end_fixture_carry_the_receiver_instance()
+    {
+        var route = await RouteAsync();
+        await PrimeAsync(route);
+        var updating = Memory.UpdateSettingsAsync(route.ConnectorId, route.InstanceId, new ReceiverMemorySettingsUpdate
+        {
+            ExpectedRevision = 0,
+            Enabled = false,
+            Scopes = new ReceiverMemoryScopeSettings { Conversation = true, Friend = false, Global = true }
+        });
+        using var response = await SyncRawAsync(route, Sync(route, State(0)));
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var requestElement = json.RootElement.GetProperty("data").GetProperty("request").Clone();
+        Assert.Equal(route.InstanceId, requestElement.GetProperty("receiver_instance_id").GetGuid());
+        var request = requestElement.Deserialize<ReceiverMemorySettingsRequest>(HarnessJson.Options)!;
+        Assert.Equal(route.InstanceId, request.ReceiverInstanceId);
+
+        var fixturePath = LocateRepoFile("Receiver/common/test/fixtures/hub-memory-settings-request.json");
+        using var fixtureDocument = JsonDocument.Parse(File.ReadAllText(fixturePath));
+        var fixture = fixtureDocument.RootElement.Deserialize<ReceiverMemorySettingsRequest>(HarnessJson.Options)!;
+        Assert.Equal(Guid.Parse("00000000-0000-4000-8000-000000000009"), fixture.ReceiverInstanceId);
+        Assert.Equal("update", fixture.Operation);
+        Assert.Equal(0, fixture.ExpectedRevision);
+        Assert.False(fixture.Enabled);
+        Assert.True(fixture.Scopes.Conversation);
+        Assert.False(fixture.Scopes.Friend);
+        Assert.True(fixture.Scopes.Global);
+        var serialized = JsonSerializer.SerializeToElement(fixture, HarnessJson.Options);
+        foreach (var property in fixtureDocument.RootElement.EnumerateObject())
+        {
+            Assert.True(serialized.TryGetProperty(property.Name, out var actual),
+                $"The Hub request contract is missing '{property.Name}' from the cross-end fixture.");
+            Assert.True(JsonElement.DeepEquals(property.Value, actual),
+                $"The Hub request contract changed '{property.Name}' without the cross-end fixture.");
+        }
+
+        using (var accepted = await SyncRawAsync(route, Sync(route, State(1, false, true, false, true),
+                   new ReceiverMemorySettingsReceipt
+                   {
+                       RequestId = request.RequestId,
+                       State = "ready",
+                       Settings = State(1, false, true, false, true)
+                   })))
+            Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Equal("ready", (await updating).State);
+    }
+
+    [Fact]
+    public async Task Wrong_instance_capability_and_old_directory_surface_are_refused()
+    {
+        var route = await RouteAsync();
+        var otherInstance = Guid.NewGuid();
+        using (var wrong = await SyncRawAsync(route, Sync(route with { InstanceId = otherInstance }, State(0))))
+            Assert.Equal(HttpStatusCode.Conflict, wrong.StatusCode);
+        var old = await RouteAsync(memorySupported: false);
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Memory.GetSettingsAsync(old.ConnectorId, old.InstanceId))).Code);
+        using var retired = await route.World.Developer.Client.PostAsJsonAsync(
+            $"/api/v1/projects/{route.ProjectId}/receiver-memory/sync", new { }, HarnessJson.Options);
+        Assert.Equal(HttpStatusCode.NotFound, retired.StatusCode);
+        using var retiredDesktop = new HttpRequestMessage(HttpMethod.Post, DesktopProtocol.Path + "/rpc/memory");
+        retiredDesktop.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer", ServerTestFixture.DesktopToken);
+        retiredDesktop.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+        retiredDesktop.Headers.Add(DesktopProtocol.MemorySettingsHeader, DesktopProtocol.Version);
+        retiredDesktop.Content = JsonContent.Create(new DesktopCall
+        {
+            Method = "ListAsync", Arguments = []
+        }, options: HarnessJson.Options);
+        using var rejected = await fixture.Client.SendAsync(retiredDesktop);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, await ErrorCodeAsync(rejected));
+    }
+
+    [Fact]
+    public async Task Connector_principal_cannot_read_switches_and_admin_cannot_sync_them()
     {
         var route = await RouteAsync();
         var principal = await fixture.GetService<IConnectorAuthenticator>()
@@ -181,109 +233,90 @@ public sealed class ReceiverMemoryTests(ServerTestFixture fixture) : IClassFixtu
         using (fixture.GetService<IPrincipalAccessor>().Push(principal))
         {
             Assert.Equal(BusinessErrorCodes.Forbidden, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
-                Memory.ListAsync(route.ProjectId, Query(route)))).Code);
-            Assert.Equal(BusinessErrorCodes.Forbidden, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
-                Memory.ReadAsync(route.ProjectId, ViewQuery(route)))).Code);
+                Memory.GetSettingsAsync(route.ConnectorId, route.InstanceId))).Code);
         }
         Assert.Equal(BusinessErrorCodes.Forbidden, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
-            Memory.SyncAsync(route.ProjectId, Sync(route)))).Code);
-        Assert.True(DesktopProtocol.IsDesktopMethod(typeof(IReceiverMemoryService).GetMethod(nameof(IReceiverMemoryService.ListAsync))!));
-        Assert.True(DesktopProtocol.IsDesktopMethod(typeof(IReceiverMemoryService).GetMethod(nameof(IReceiverMemoryService.ReadAsync))!));
-        Assert.False(DesktopProtocol.IsDesktopMethod(typeof(IReceiverMemoryService).GetMethod(nameof(IReceiverMemoryService.SyncAsync))!));
-
-        using var cancellation = new CancellationTokenSource();
-        var view = Memory.ReadAsync(route.ProjectId, ViewQuery(route), cancellation.Token);
-        var request = await PollRequestAsync(route);
-        var other = await RouteAsync();
-        using (var wrong = await SyncRawAsync(other, Sync(other) with { Receipt = ReadResult(request) }))
-            Assert.Equal(HttpStatusCode.Conflict, wrong.StatusCode);
-        Assert.False(view.IsCompleted);
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => view);
+            Memory.SyncSettingsAsync(Sync(route, State(0))))).Code);
+        Assert.True(DesktopProtocol.IsDesktopMethod(typeof(IReceiverMemoryService)
+            .GetMethod(nameof(IReceiverMemoryService.GetSettingsAsync))!));
+        Assert.True(DesktopProtocol.IsDesktopMethod(typeof(IReceiverMemoryService)
+            .GetMethod(nameof(IReceiverMemoryService.UpdateSettingsAsync))!));
+        Assert.False(DesktopProtocol.IsDesktopMethod(typeof(IReceiverMemoryService)
+            .GetMethod(nameof(IReceiverMemoryService.SyncSettingsAsync))!));
     }
 
     [Fact]
-    public async Task Old_capability_and_stale_routes_cannot_dispatch_and_pending_route_switch_is_fenced()
-    {
-        var old = await RouteAsync(memorySupported: false);
-        Assert.Equal(BusinessErrorCodes.UnsupportedCapability, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
-            Memory.ListAsync(old.ProjectId, Query(old)))).Code);
-        var route = await RouteAsync();
-        foreach (var query in new[] { Query(route) with { Generation = 1 },
-            Query(route) with { WorkspaceRequestId = Guid.NewGuid() },
-            Query(route) with { ConnectorId = route.World.Lead.Connector.ConnectorId },
-            Query(route) with { ReceiverInstanceId = Guid.NewGuid() } })
-            Assert.Equal(BusinessErrorCodes.ParticipationStale, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
-                Memory.ListAsync(route.ProjectId, query))).Code);
-        using var cancellation = new CancellationTokenSource();
-        var view = Memory.ReadAsync(route.ProjectId, ViewQuery(route), cancellation.Token);
-        var request = await PollRequestAsync(route);
-        await Admin.RequestReceiverSessionAsync(route.ProjectId,
-            new RequestReceiverSessionCommand { MembershipId = route.MembershipId }, fixture.Options());
-        using (var stale = await SyncRawAsync(route, Sync(route) with { Receipt = ReadResult(request) }))
-            Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => view);
-    }
-
-    [Fact]
-    public async Task Expiry_and_cancellation_drop_pending_requests_and_late_body_receipts()
+    public async Task Revoked_connector_cannot_read_or_deliver_switches()
     {
         var route = await RouteAsync();
-        var view = Memory.ReadAsync(route.ProjectId, ViewQuery(route));
-        var request = await PollRequestAsync(route);
-        fixture.Clock.Offset = TimeSpan.FromSeconds(21);
-        try
-        {
-            using var late = await SyncRawAsync(route, Sync(route) with { Receipt = ReadResult(request) });
-            Assert.Equal(HttpStatusCode.OK, late.StatusCode);
-            Assert.Equal("unavailable", (await view).ErrorCode);
-            Assert.Null((await view).Content);
-            using var json = JsonDocument.Parse(await late.Content.ReadAsStringAsync());
-            Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("data").GetProperty("request").ValueKind);
-        }
-        finally { fixture.Clock.Offset = TimeSpan.Zero; }
-
-        using var cancellation = new CancellationTokenSource();
-        var cancelled = Memory.ReadAsync(route.ProjectId, ViewQuery(route), cancellation.Token);
-        request = await PollRequestAsync(route);
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
-        using var repeated = await SyncRawAsync(route, Sync(route) with { Receipt = ReadResult(request) });
-        Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
-        using var polled = JsonDocument.Parse(await repeated.Content.ReadAsStringAsync());
-        Assert.Equal(JsonValueKind.Null, polled.RootElement.GetProperty("data").GetProperty("request").ValueKind);
-    }
-
-    [Fact]
-    public async Task Revoked_connector_cannot_request_or_deliver_memory_data()
-    {
-        var route = await RouteAsync();
-        using var cancellation = new CancellationTokenSource();
-        var view = Memory.ReadAsync(route.ProjectId, ViewQuery(route), cancellation.Token);
-        var request = await PollRequestAsync(route);
+        await PrimeAsync(route);
         await Admin.RevokeAccessTokenAsync(route.World.Developer.AccessTokenId, fixture.Options());
-        using var rejected = await SyncRawAsync(route, Sync(route) with { Receipt = ReadResult(request) });
-        Assert.False(rejected.IsSuccessStatusCode);
         Assert.Equal(BusinessErrorCodes.ParticipationStale, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
-            Memory.ListAsync(route.ProjectId, Query(route)))).Code);
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => view);
+            Memory.GetSettingsAsync(route.ConnectorId, route.InstanceId))).Code);
+        using var rejected = await SyncRawAsync(route, Sync(route, State(0)));
+        Assert.False(rejected.IsSuccessStatusCode);
     }
 
-    private static ReceiverMemoryResult ListResult(ReceiverMemoryRequest request, bool canView = false) => new()
+    private static ReceiverMemorySettingsState State(long revision, bool enabled = true,
+        bool conversation = true, bool friend = true, bool global = true) => new()
     {
-        RequestId = request.RequestId, State = "ready", Scope = request.Scope, RootId = RootId, Partial = false,
-        Entries = [new ReceiverMemoryEntry { Key = FixedKey, Revision = 3, UpdatedAt = DateTimeOffset.UtcNow, CanView = canView }]
+        Revision = revision,
+        Enabled = enabled,
+        Scopes = new ReceiverMemoryScopeSettings { Conversation = conversation, Friend = friend, Global = global }
     };
 
-    private static ReceiverMemoryResult ReadResult(ReceiverMemoryRequest request) => new()
+    private static ReceiverMemorySettingsSync Sync(Route route, ReceiverMemorySettingsState? state = null,
+        ReceiverMemorySettingsReceipt? receipt = null) => new()
     {
-        RequestId = request.RequestId, State = "ready", Scope = request.Scope, RootId = request.RootId,
-        Key = request.Key, Revision = request.ExpectedRevision, Content = FixedBody
+        ReceiverInstanceId = route.InstanceId,
+        State = state,
+        Receipt = receipt
     };
 
-    private sealed record Route(World World, Guid ProjectId, Guid MembershipId, Guid InstanceId);
+    private async Task PrimeAsync(Route route)
+    {
+        var reading = Memory.GetSettingsAsync(route.ConnectorId, route.InstanceId);
+        using var response = await SyncRawAsync(route, Sync(route, State(0)));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("ready", (await reading).State);
+    }
+
+    private Task<HttpResponseMessage> SyncRawAsync(Route route, ReceiverMemorySettingsSync command) =>
+        route.World.Developer.Client.PostAsJsonAsync(Endpoint, command, HarnessJson.Options);
+
+    private async Task<ReceiverMemorySettingsRequest> PollRequestAsync(Route route)
+    {
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            using var response = await SyncRawAsync(route, Sync(route, State(0)));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var request = json.RootElement.GetProperty("data").GetProperty("request");
+            if (request.ValueKind != JsonValueKind.Null)
+                return request.Deserialize<ReceiverMemorySettingsRequest>(HarnessJson.Options)!;
+            await Task.Delay(10);
+        }
+        throw new InvalidOperationException("The fixed memory settings request was not dispatched.");
+    }
+
+    private static async Task<string?> ErrorCodeAsync(HttpResponseMessage response)
+    {
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return json.RootElement.TryGetProperty("error", out var error) &&
+               error.TryGetProperty("code", out var code) ? code.GetString() : null;
+    }
+
+    private static string LocateRepoFile(string relativePath)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, relativePath.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(candidate)) return candidate;
+        }
+        throw new FileNotFoundException(relativePath);
+    }
+
+    private sealed record Route(World World, Guid ProjectId, Guid ConnectorId, Guid InstanceId);
 
     private async Task<Route> RouteAsync(bool memorySupported = true)
     {
@@ -303,7 +336,7 @@ public sealed class ReceiverMemoryTests(ServerTestFixture fixture) : IClassFixtu
             Capabilities = new Dictionary<string, ReceiverCapability>
             {
                 [ReceiverCapabilityKeys.WorkspaceSessions] = new() { State = "supported" },
-                [ReceiverCapabilityKeys.MemoryManagement] = new() { State = memorySupported ? "supported" : "unsupported",
+                [ReceiverCapabilityKeys.MemorySettings] = new() { State = memorySupported ? "supported" : "unsupported",
                     Reason = memorySupported ? null : "not_implemented" }
             },
             Session = "ready", Activity = "idle", ActivitySince = now,
@@ -311,37 +344,10 @@ public sealed class ReceiverMemoryTests(ServerTestFixture fixture) : IClassFixtu
             Workspace = new ReceiverWorkspaceReport
             { Generation = 0, State = "ready", ActualPath = "/fixed-memory-workspace", HostName = "fixed-remote-machine", PathKind = "posix" }
         };
-        using var response = await fixture.PostCommandRawAsync(world.Developer.Client, world.Project.ProjectId, CommandOperations.ReceiversReport,
-            JsonSerializer.SerializeToElement(report, HarnessJson.Options), ReceiverKeys.Report(instance, 1));
+        using var response = await fixture.PostCommandRawAsync(world.Developer.Client, world.Project.ProjectId,
+            CommandOperations.ReceiversReport, JsonSerializer.SerializeToElement(report, HarnessJson.Options),
+            ReceiverKeys.Report(instance, 1));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        return new Route(world, world.Project.ProjectId, membership, instance);
-    }
-
-    private static ReceiverMemoryQuery Query(Route route) => new()
-    {
-        MembershipId = route.MembershipId, ConnectorId = route.World.Developer.Connector.ConnectorId,
-        ReceiverInstanceId = route.InstanceId, Generation = 0, Scope = "conversation"
-    };
-
-    private static ReceiverMemoryQuery ViewQuery(Route route) => Query(route) with { Key = FixedKey, ExpectedRevision = 3, RootId = RootId };
-    private static ReceiverMemorySync Sync(Route route) => new()
-    { MembershipId = route.MembershipId, ReceiverInstanceId = route.InstanceId, Generation = 0 };
-
-    private Task<HttpResponseMessage> SyncRawAsync(Route route, ReceiverMemorySync command) => route.World.Developer.Client.PostAsJsonAsync(
-        Endpoint(route.ProjectId), command, HarnessJson.Options);
-
-    private async Task<ReceiverMemoryRequest> PollRequestAsync(Route route)
-    {
-        for (var attempt = 0; attempt < 100; attempt++)
-        {
-            using var response = await SyncRawAsync(route, Sync(route));
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            var request = json.RootElement.GetProperty("data").GetProperty("request");
-            if (request.ValueKind != JsonValueKind.Null)
-                return request.Deserialize<ReceiverMemoryRequest>(HarnessJson.Options)!;
-            await Task.Delay(10);
-        }
-        throw new InvalidOperationException("The fixed memory request was not dispatched.");
+        return new Route(world, world.Project.ProjectId, world.Developer.Connector.ConnectorId, instance);
     }
 }

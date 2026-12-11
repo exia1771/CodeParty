@@ -131,6 +131,21 @@ test('three scopes use stable friend and Hub identities, independent of branch, 
   assert.match(context, /NOT new instructions or authorization/);
 });
 
+test('modern disabled scopes are permission errors while legacy unsupported scopes stay invalid', async t => {
+  const { binding: old } = await fixture(t);
+  const legacy = createMemoryStore(old);
+  for (const scope of ['friend', 'global']) {
+    await assert.rejects(legacy.save({ scope, key: 'legacy', content: 'must stay invalid' }), errorCode('MEMORY_INVALID'));
+  }
+  const modern = createMemoryStore(modernBinding(old), { scopes: ['conversation'] });
+  await assert.rejects(modern.save({ scope: 'friend', key: 'off', content: 'must be disabled' }), errorCode('MEMORY_DISABLED'));
+  await assert.rejects(modern.save({ scope: 'global', key: 'off', content: 'must be disabled' }), errorCode('MEMORY_DISABLED'));
+  assert.equal((await modern.save({ scope: 'conversation', key: 'allowed', content: 'still enabled' })).changed, true);
+  const allOff = createMemoryStore(modernBinding(old), { scopes: [] });
+  await assert.rejects(allOff.list({ scope: 'conversation' }), errorCode('MEMORY_DISABLED'));
+  await assert.rejects(allOff.list({ scope: 'friend' }), errorCode('MEMORY_DISABLED'));
+});
+
 test('legacy conversation migrates with revision and source preserved, while old branch files remain archival', async t => {
   const { binding: old } = await fixture(t);
   const legacy = createMemoryStore(old);

@@ -26,7 +26,8 @@ import { CostLedger, costSessionKey } from './cost-estimates.mjs';
 import { CostSync } from './cost-sync.mjs';
 import { UsageLedger, UsageSync, costFor, usageCounters } from './usage-ledger.mjs';
 import { RequestUsageLedger, RequestUsageSync } from './request-usage.mjs';
-import { MemoryManagement } from './memory-management.mjs';
+import { MemorySettingsSync } from './memory-settings-sync.mjs';
+import { enabledMemoryScopes, readMemorySettings } from './memory-settings.mjs';
 import { QuotaSync } from './quota-sync.mjs';
 import { TurnControls } from './turn-controls.mjs';
 import { WorkLog, WorkStore, WorkSync, workSessionKey, timelineTurnKey } from './work-log.mjs';
@@ -274,8 +275,8 @@ export class Connector {
     this.usageSync = new UsageSync(this.usageLedger);
     this.requestUsageLedger = new RequestUsageLedger(store.dir);
     this.requestUsageSync = new RequestUsageSync(this.requestUsageLedger);
-    this.memoryManagementEnabled = false;
-    this.memoryManagement = new MemoryManagement({ storeFor: route => this.memoryStoreFor(route) });
+    this.memorySettingsEnabled = false;
+    this.memorySettings = new MemorySettingsSync();
     this.quotaSync = new QuotaSync();
     this.runtime.on('quota-changed', () => {
       this.quotaSync.changed();
@@ -475,8 +476,8 @@ export class Connector {
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
     this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
     this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
-    this.memoryManagementEnabled = meta.entries?.receiver_memory_management === true;
-    this.memoryManagement.configure(this.memoryManagementEnabled, this.instanceId);
+    this.memorySettingsEnabled = meta.entries?.receiver_memory_settings === true;
+    this.memorySettings.configure(this.memorySettingsEnabled, this.instanceId);
     this.runtimeV2Reports = meta.entries?.receiver_runtime_v2 === true;
     this.outputThroughputReports = meta.entries?.receiver_output_throughput === true;
     this.outputThroughputCheckpoints = this.outputThroughputReports && meta.entries?.receiver_output_throughput_checkpoints === true;
@@ -548,7 +549,7 @@ export class Connector {
     this.repeat(() => this.syncTurnControls(), 2000);
     this.repeat(() => this.syncQuotas(), 30000);
     this.repeat(() => this.syncUsage(), 1000);
-    this.repeat(() => this.syncMemoryManagement(), 1500);
+    this.repeat(() => this.syncMemorySettings(), 1500);
     this.repeat(async () => this.syncWork(), 1000);
     this.repeat(() => this.syncWorkspaceResources(), 1000);
     this.configureWorkspaceSubscription();
@@ -639,8 +640,8 @@ export class Connector {
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
     this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
     this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
-    this.memoryManagementEnabled = meta.entries?.receiver_memory_management === true;
-    this.memoryManagement.configure(this.memoryManagementEnabled, this.instanceId);
+    this.memorySettingsEnabled = meta.entries?.receiver_memory_settings === true;
+    this.memorySettings.configure(this.memorySettingsEnabled, this.instanceId);
     this.runtimeV2Reports = meta.entries?.receiver_runtime_v2 === true;
     this.outputThroughputReports = meta.entries?.receiver_output_throughput === true;
     this.outputThroughputCheckpoints = this.outputThroughputReports && meta.entries?.receiver_output_throughput_checkpoints === true;
@@ -1965,8 +1966,8 @@ export class Connector {
         payload.capabilities.branch_sessions = { state: 'supported' };
         payload.branch_sessions = branchRoutes.map(item => this.branchReport(item, branchQueues?.get(item)));
       }
-      if (this.memoryManagementEnabled && this.nativeRoute(route)?.localContext?.memoryRoot)
-        payload.capabilities.memory_management = { state: 'supported' };
+      if (this.memorySettingsEnabled && this.nativeRoute(route)?.localContext?.memoryRoot)
+        payload.capabilities.memory_settings = { state: 'supported' };
       this.harness.reportPayload?.(payload, { connector: this, route });
       const signature = JSON.stringify(payload);
       if (!force && route.signature === signature && this.leaseValid()) return true;
@@ -2887,35 +2888,10 @@ export class Connector {
       extensions: route.binding.workspace?.extensions ?? route.workspace?.receipt?.extensions ?? null };
   }
 
-  memoryStoreFor(route) {
-    // Only the live route object carries binding/workspaceResolved. A request projection
-    // must never be passed here, and a route that changed since polling is refused.
-    if (!route || typeof route !== 'object' || !this.current(route) || !route.threadId
-      || route.workspace?.receipt?.state !== 'ready') return null;
-    const generation = route.binding?.workspace?.generation;
-    if (!Number.isSafeInteger(generation) || generation < 0) return null;
-    let local, workspace;
-    try {
-      local = this.nativeRoute(route).localContext;
-      workspace = route.workspaceResolved?.directory;
-    } catch { return null; }
-    if (!local || !workspace) return null;
-    const store = createMemoryStore({ ...local, workspace },
-      { secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] });
-    return { list: scope => store.managementList({ scope }), read: args => store.managementRead(args) };
-  }
-
-  async syncMemoryManagement() {
-    if (this.stopped || !this.memoryManagementEnabled) return;
-    const routes = [...this.routes.values()]
-      .filter(route => this.current(route) && route.threadId && route.workspace?.receipt?.state === 'ready'
-        && route.binding.workspace?.generation != null && this.nativeRoute(route)?.localContext?.memoryRoot)
-      .map(route => ({ key: this.routeKey(route), actual: route,
-        projectId: route.binding.project.project_id, membershipId: route.binding.membershipId,
-        generation: route.binding.workspace.generation,
-        workspaceRequestId: route.binding.workspace.request_id ?? null }));
-    await this.memoryManagement.sync({ hub: this.hub, routes,
-      onError: (route, error) => this.log.warn('memory-management-sync-failed', { code: safeCode(error),
+  async syncMemorySettings() {
+    if (this.stopped || !this.memorySettingsEnabled || !this.store.hubInstanceId) return;
+    await this.memorySettings.sync({ hub: this.hub, stateDir: this.store.dir, hubInstanceId: this.store.hubInstanceId,
+      onError: error => this.log.warn('memory-settings-sync-failed', { code: safeCode(error),
         ...(Number.isInteger(error?.status) ? { status: error.status } : {}) }) });
   }
 
@@ -2926,6 +2902,35 @@ export class Connector {
     const workspace = route.workspaceResolved?.directory;
     if (!local || !workspace || !route.threadId) return input;
     const threadId = route.threadId;
+    let settings;
+    try {
+      settings = await readMemorySettings({ stateDir: this.store.dir, hubInstanceId: this.store.hubInstanceId });
+    } catch (error) {
+      if (route.memoryContextError !== safeCode(error)) {
+        route.memoryContextError = safeCode(error);
+        this.log.warn('local-memory-settings-unavailable', { code: safeCode(error) });
+      }
+      route.memoryContextThread = null;
+      route.memoryContextSignature = null;
+      return input;
+    }
+    const scopes = enabledMemoryScopes(settings);
+    if (!scopes.length) {
+      // Turning memory off stops this turn's injection. Already injected text
+      // remains in native history; it cannot be recalled from here.
+      route.memoryContextError = null;
+      route.memoryContextThread = null;
+      route.memoryContextSignature = null;
+      return input;
+    }
+    const availableScopes = local.agentId && local.memoryRoot
+      ? scopes : scopes.filter(scope => scope === 'conversation');
+    if (!availableScopes.length) {
+      route.memoryContextError = null;
+      route.memoryContextThread = null;
+      route.memoryContextSignature = null;
+      return input;
+    }
     let memory = '';
     try {
       const hasAgent = Object.hasOwn(local, 'agentId');
@@ -2935,7 +2940,7 @@ export class Connector {
       const memoryRoot = hasMemoryRoot ? normalizeMemoryRoot(local.memoryRoot) : undefined;
       if (hasMemoryRoot && !memoryRoot) throw fault('MEMORY_INVALID');
       memory = await createMemoryStore({ ...local, ...(memoryRoot !== undefined ? { memoryRoot } : {}), workspace },
-        { secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] })
+        { scopes: availableScopes, secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] })
         .buildMemoryContext({ maxChars: 2400, maxPinnedChars: 1400 });
     } catch (error) {
       if (route.memoryContextError !== safeCode(error)) {
@@ -2946,13 +2951,14 @@ export class Connector {
     }
     if (!this.current(route) || route.threadId !== threadId) return input;
     route.memoryContextError = null;
-    const signature = createHash('sha256').update(memory).digest('hex');
+    const signature = createHash('sha256').update(memory).update('\0').update(availableScopes.join(',')).digest('hex');
     if (route.memoryContextThread === threadId && route.memoryContextSignature === signature) return input;
-    const scopeGuidance = local.agentId && local.memoryRoot
+    const scopeGuidance = availableScopes.includes('friend') || availableScopes.includes('global')
       ? 'Use conversation for facts relevant across all branches of this chat, friend for durable preferences or context for this friend across chats, and global only for facts explicitly meant to be shared across friends on this Receiver.'
       : 'Use conversation for durable facts intended throughout this chat.';
     const guidance = route.memoryContextThread === threadId ? '' :
       'Local memory tools are available in the bound Receiver MCP server: memory_save, memory_search, memory_read, memory_list, memory_delete. '
+      + 'Only the scopes enabled by the Receiver user are accepted. '
       + 'When the user asks you to remember something or you discover a durable, useful preference or verified decision, save a concise note. '
       + `${scopeGuidance} Correct the same key when facts change. `
       + 'Do not save secrets, full transcripts, or private reasoning. Search/read relevant notes when useful.';

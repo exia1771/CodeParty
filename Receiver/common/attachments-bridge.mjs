@@ -12,6 +12,7 @@ import { HubClient, HubError } from './hub/http.mjs';
 import { readAttachmentPermissionMode } from './attachment-permission-state.mjs';
 import { isSingleLinkFile } from './public-file.mjs';
 import { callMemoryTool, EXTENSION_ACTIVATION_TOOLS, isExtensionActivationTool, isMemoryTool, MEMORY_TOOLS, memoryToolsFor, readLocalContext, recordExtensionActivationRequest, WEB_ARTIFACT_TOOLS } from './local-collaboration-tools.mjs';
+import { readMemorySettings } from './memory-settings.mjs';
 import { startCliSession } from './cli-session.mjs';
 import { WebArtifactError, webArtifactPublish, webArtifactReceive } from './web-artifacts.mjs';
 import { BROWSER_PREVIEW_TOOLS, WEB_DRAFT_TOOLS, isBrowserPreviewTool, isWebDraftTool, callBrowserPreviewTool, closeBrowserPreviews, closeWebDraftForArtifact } from './browser-preview.mjs';
@@ -1059,9 +1060,17 @@ const ATTACHMENT_TOOLS = [
 export const TOOLS = [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS, ...MEMORY_TOOLS, ...BROWSER_PREVIEW_TOOLS, ...WEB_DRAFT_TOOLS];
 const EXPLICIT_WEB_CLI_TOOLS = new Set([...WEB_ARTIFACT_TOOLS, ...WEB_DRAFT_TOOLS].map(tool => tool.name));
 
-function toolsForBinding(env, { cliAvailable = false } = {}) {
+async function toolsForBinding(env, { cliAvailable = false } = {}) {
   const bound = readLocalContext(env, String(env.HARNESSHUB_PROJECT_ID ?? '').trim(), String(env.HARNESSHUB_MEMBERSHIP_ID ?? '').trim());
-  const tools = bound ? [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS, ...memoryToolsFor(bound),
+  // The switches are read for this request, not cached at process start: turning
+  // memory off must also withdraw the already-known model tools.
+  let settings = null;
+  if (bound) {
+    try {
+      settings = await readMemorySettings({ stateDir: env.HARNESSHUB_STATE_DIR, hubInstanceId: bound.hubInstanceId });
+    } catch { settings = null; }
+  }
+  const tools = bound ? [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS, ...memoryToolsFor(bound, settings),
     ...(bound.receiverInstanceId && bound.requestId && bound.branchId ? [...BROWSER_PREVIEW_TOOLS, ...WEB_DRAFT_TOOLS] : []),
     ...(bound.unifiedExtensions ? EXTENSION_ACTIVATION_TOOLS : [])]
     : [...ATTACHMENT_TOOLS, ...WEB_ARTIFACT_TOOLS];
@@ -1137,7 +1146,7 @@ export async function startMcpServer({ env = process.env, input = process.stdin,
       return;
     }
     if (method === 'ping') { reply(id, {}); return; }
-    if (method === 'tools/list') { reply(id, { tools: toolsForBinding(env, { cliAvailable }) }); return; }
+    if (method === 'tools/list') { reply(id, { tools: await toolsForBinding(env, { cliAvailable }) }); return; }
     if (method === 'tools/call') {
       const name = params?.name;
       const args = params?.arguments ?? {};

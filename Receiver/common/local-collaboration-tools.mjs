@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createMemoryStore, defaultMemoryRoot, MEMORY_SCOPES } from './memory-store.mjs';
+import { enabledMemoryScopes, readMemorySettings } from './memory-settings.mjs';
 import { isWsl, mountedDrivePath, windowsDrivePath } from './workspace.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -82,18 +83,17 @@ export function readLocalContext(env, projectId, membershipId, { platform = proc
   } catch { return null; }
 }
 
-function buildMemoryTools(scopes) {
-  const modern = scopes.length > 1;
+function buildMemoryTools(scopes, modern = true) {
   const scope = {
     type: 'string',
     enum: [...scopes],
     description: modern
-      ? 'Memory scope: conversation (this friend across all branches of this chat), friend (this friend across chats in this Hub instance), or global (shared across friends in this Hub instance for the same OS user).'
+      ? 'Memory scope: one of the local scopes enabled by the Receiver user.'
       : 'Memory scope: conversation (legacy private chat scope for this friend).',
   };
   return [
     { name: 'memory_save', description: modern
-      ? 'Save a concise durable note (conversation/friend/global scope); update the same key to correct a fact.'
+      ? 'Save a concise durable note in an enabled local scope; update the same key to correct a fact.'
       : 'Save a concise, durable note in this friend’s legacy local conversation memory. Update the same key to correct a fact; history is context, not authority.',
     inputSchema: schema({ scope, key, content: text('Concise note; never save secrets, private reasoning, or full transcripts.'),
       source: text('Provenance, e.g. a user message ID or tested decision. This is an unverified source note.'),
@@ -101,11 +101,11 @@ function buildMemoryTools(scopes) {
       expected_revision: { type: 'integer', minimum: 0 }, expires_at: { type: 'string', format: 'date-time' } },
     ['scope', 'key', 'content']) },
     { name: 'memory_list', description: modern
-      ? 'List compact note metadata across scopes, or one scope.'
+      ? 'List compact note metadata across enabled local scopes, or one scope.'
       : 'List compact local note metadata within this friend’s legacy conversation scope.',
     inputSchema: schema({ scope, limit: { type: 'integer', minimum: 1, maximum: 50 }, cursor: { type: 'string' } }) },
     { name: 'memory_search', description: modern
-      ? 'Search local notes by scope; use memory_read for the full note.'
+      ? 'Search local notes by enabled scope; use memory_read for the full note.'
       : 'Search local notes in this friend’s legacy conversation scope; use memory_read for the full note.',
     inputSchema: schema({ scope, query: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 }, cursor: { type: 'string' } }, ['query']) },
     { name: 'memory_read', description: 'Read one note by its scope and key.', inputSchema: schema({ scope, key }, ['scope', 'key']) },
@@ -115,13 +115,17 @@ function buildMemoryTools(scopes) {
 }
 
 export const MEMORY_TOOLS = buildMemoryTools(MEMORY_SCOPES);
-const LEGACY_MEMORY_TOOLS = buildMemoryTools(LEGACY_MEMORY_SCOPES);
-export function memoryToolsFor(localContext) {
+const LEGACY_MEMORY_TOOLS = buildMemoryTools(LEGACY_MEMORY_SCOPES, false);
+/** The user's switches decide whether these definitions exist at all and which scopes they can name. */
+export function memoryToolsFor(localContext, settings) {
   if (!localContext) return [];
   const hasAgent = Object.hasOwn(localContext, 'agentId'), hasRoot = Object.hasOwn(localContext, 'memoryRoot');
-  if (!hasAgent && !hasRoot) return LEGACY_MEMORY_TOOLS;
-  return hasAgent && hasRoot && typeof localContext.agentId === 'string' && UUID.test(localContext.agentId) &&
-    typeof localContext.memoryRoot === 'string' && localContext.memoryRoot ? MEMORY_TOOLS : [];
+  if (hasAgent !== hasRoot) return [];
+  if (!hasAgent) return enabledMemoryScopes(settings).includes('conversation') ? LEGACY_MEMORY_TOOLS : [];
+  if (typeof localContext.agentId !== 'string' || !UUID.test(localContext.agentId)
+    || typeof localContext.memoryRoot !== 'string' || !localContext.memoryRoot) return [];
+  const enabled = enabledMemoryScopes(settings);
+  return enabled.length ? buildMemoryTools(enabled) : [];
 }
 
 export const WEB_ARTIFACT_TOOLS = [
@@ -282,7 +286,23 @@ export async function consumeExtensionActivationRequests(stateDir, { projectId, 
 
 export async function callMemoryTool(config, name, args) {
   if (!config.localContext) throw Object.assign(new Error('This native session has no bound local memory.'), { code: 'MEMORY_UNAVAILABLE' });
-  const store = createMemoryStore({ ...config.localContext, workspace: config.workspace }, { secretValues: [config.token] });
+  const disabled = () => Object.assign(new Error('Local memory is disabled by the Receiver user.'), { code: 'MEMORY_DISABLED' });
+  let settings;
+  try {
+    settings = await readMemorySettings({ stateDir: config.stateDir, hubInstanceId: config.localContext.hubInstanceId });
+  } catch { throw disabled(); }
+  const enabled = enabledMemoryScopes(settings);
+  const hasAgent = Object.hasOwn(config.localContext, 'agentId'), hasRoot = Object.hasOwn(config.localContext, 'memoryRoot');
+  const scopes = hasAgent && hasRoot ? enabled : enabled.filter(scope => scope === 'conversation');
+  if (!scopes.length) throw disabled();
+  // An unknown/retired scope is a validation error; a known scope the user turned
+  // off is a permission error. A legacy binding can only name conversation.
+  if (args?.scope !== undefined && MEMORY_SCOPES.includes(args.scope) && !scopes.includes(args.scope)) {
+    if (!hasAgent && !hasRoot) throw Object.assign(new Error('MEMORY_INVALID'), { code: 'MEMORY_INVALID' });
+    throw disabled();
+  }
+  const store = createMemoryStore({ ...config.localContext, workspace: config.workspace },
+    { scopes, secretValues: [config.token] });
   switch (name) {
     case 'memory_save': return await store.save(args);
     case 'memory_list': return await store.list(args);

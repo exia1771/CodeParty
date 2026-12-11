@@ -10,7 +10,7 @@ public static class ReceiverCapabilityKeys
     public const string SessionPermissionModes = "session_permission_modes";
     public const string LivePermissionModes = "live_permission_modes";
     public const string WorkspaceResources = "workspace_resources";
-    public const string MemoryManagement = "memory_management";
+    public const string MemorySettings = "memory_settings";
     public const string TaskConversations = "task_conversations";
     public const string TurnControls = "turn_controls";
     /// <summary>Per-branch native sessions, honest resume receipts and @branch context (conversation-branches.md §5).</summary>
