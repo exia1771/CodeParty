@@ -30,6 +30,7 @@ internal sealed class TimelineActivityRecordConfiguration : IEntityTypeConfigura
         builder.Property(item => item.SessionTaskId).HasColumnName("session_task_id");
         builder.Property(item => item.PlanEntryId).HasColumnName("plan_entry_id").HasMaxLength(64);
         builder.Property(item => item.TurnKey).HasColumnName("turn_key").HasMaxLength(64);
+        builder.Property(item => item.SourceEventId).HasColumnName("source_event_id");
         builder.Property(item => item.StepsTotal).HasColumnName("steps_total");
         builder.Property(item => item.StepsCompleted).HasColumnName("steps_completed");
         builder.Property(item => item.StepsInProgress).HasColumnName("steps_in_progress");

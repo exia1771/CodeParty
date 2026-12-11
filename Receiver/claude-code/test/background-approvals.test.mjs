@@ -51,9 +51,12 @@ test('a helper can request review after the main result without allowing unowned
   const main = f.runtime.prompt(f.id, 'synthetic task');
   f.q.emit(result());
   await main;
+  f.q.emit(system('task_started', { task_id: 'fixed-task', agent_id: 'synthetic-helper', task_type: 'local_agent' }));
+  await tick();
   const { answer, approval } = await pending(f);
   assert.ok(approval, 'the helper must reach approval instead of being denied at the turn gate');
   assert.equal(approval.helperThreadId, 'synthetic-helper');
+  assert.equal(approval.activityTaskId, 'fixed-task');
   approval.respond('accept');
   assert.equal((await answer).behavior, 'allow');
   const publicWrite = await f.q.options.canUseTool('mcp__harnesshub__messages_send', {},

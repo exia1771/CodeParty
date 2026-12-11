@@ -154,6 +154,13 @@ public sealed partial class CommandService
                     bodyFormat,
                     acceptance is null ? null : JsonSerializer.Serialize(acceptance, HarnessJson.Options),
                     steps is null ? null : InteractionRules.SerializeSteps(steps));
+                // The native approval fence already validated the receiver context. Display
+                // attribution has no effect on native grants, state, answers or operation scope.
+                if (command.ReceiverContext is not null && command.ActivitySourceEventId is { } activitySource &&
+                    (command.OperationContext is null || command.OperationContext.SourceEventId == activitySource) &&
+                    new ActivitySourceResolver(context.Session, projectId, message.BranchId)
+                        .Delivered(member.MembershipId, agentId, connectorId, activitySource) is not null)
+                    interaction.BindActivitySource(activitySource);
                 context.Session.Add(interaction);
 
                 context.Emit(

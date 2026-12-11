@@ -74,6 +74,16 @@ const STALE_RETRY_WINDOW_MS = 5 * 60 * 1000;
 // Turn errors the Hub shows as "can't reach its service, retrying" (agent_upstream_unavailable).
 const UPSTREAM_KINDS = new Set(['network', 'limited']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Native identity is observed at the accepted turn. Never borrow route.currentSource for
+// a later item or background notice whose native turn is missing / unknown.
+function activitySourceFor(route, threadId, turnId) {
+  if (typeof turnId !== 'string' || !turnId || threadId !== route.threadId) return null;
+  const origin = route.nativeSources?.get(turnId);
+  const branchId = route.branch?.branchId ?? route.binding?.workspace?.branch_id ?? null;
+  return origin?.threadId === threadId && origin.generation === route.binding?.workspace?.generation
+    && (origin.branchId ?? null) === branchId
+    && UUID.test(origin.activitySourceEventId ?? '') ? origin.activitySourceEventId : null;
+}
 const OBJECT_KEYS = { 'message.created': 'message_id', 'proposal.decided': 'proposal_id',
   'interaction.answered': 'interaction_id', 'interaction.closed': 'interaction_id', 'execution_approval.decided': 'approval_id' };
 const fault = code => Object.assign(new Error(code), { code });
@@ -382,7 +392,16 @@ export class Connector {
           }
           if (event === 'native-turn-started' && data.turnId && route.currentSource) {
             route.nativeSources ??= new Map();
-            route.nativeSources.set(data.turnId, { threadId: data.threadId, source: route.currentSource });
+            const source = route.currentSource;
+            const generation = route.binding.workspace?.generation;
+            const branchId = route.branch?.branchId ?? route.binding.workspace?.branch_id ?? null;
+            const previous = route.nativeSources.get(data.turnId);
+            const priorProof = previous?.threadId === data.threadId && previous?.generation === generation
+              && (previous.branchId ?? null) === branchId ? previous.activitySourceEventId : null;
+            const activitySourceEventId = priorProof ?? (this.activityAttributions && source.threadId === data.threadId &&
+              source.generation === generation && UUID.test(source.item?.eventId ?? '') ? source.item.eventId : null);
+            route.nativeSources.set(data.turnId, { threadId: data.threadId, source, generation, branchId, activitySourceEventId });
+            if (activitySourceEventId) this.resolvePendingBackgroundSources(route, data.threadId, data.turnId);
             if (route.nativeSources.size > 500) route.nativeSources.delete(route.nativeSources.keys().next().value);
           }
           if (event === 'native-turn-started' && route.operation?.turn) {
@@ -2072,6 +2091,7 @@ export class Connector {
     if (this.stopped) return;
     this.workSync.configure(this.interactionEntries?.receiver_work === true);
     this.timelineActivities = this.workSync.enabled && this.interactionEntries?.timeline_activities === true;
+    this.activityAttributions = this.timelineActivities && this.interactionEntries?.activity_attributions === true;
     this.configureLiveWork();
     this.backgroundTasks = this.workSync.enabled && this.interactionEntries?.receiver_background_tasks === true;
     this.runtime.configureBackgroundTaskResults?.(this.backgroundTasks);
@@ -2080,12 +2100,14 @@ export class Connector {
     this.backgroundTaskTargets = this.backgroundTaskDetails && this.interactionEntries?.receiver_background_task_targets === true;
     this.unplannedActivity = this.workSync.enabled && this.interactionEntries?.receiver_work_unplanned_activity === true;
     for (const route of this.routes.values()) {
+      if (!this.activityAttributions || !this.backgroundTasks) route.pendingBackgroundAttributions?.clear();
       if (!route.work || (route.work.backgroundTasks === this.backgroundTasks &&
         route.work.backgroundTaskHistory === this.backgroundTaskHistory &&
         route.work.backgroundTaskDetails === this.backgroundTaskDetails &&
         route.work.backgroundTaskTargets === this.backgroundTaskTargets &&
         route.work.unplannedActivity === this.unplannedActivity && route.work.fileWorktrees === this.fileWorktrees &&
-        route.work.displayMetadata === this.displayMetadata && route.work.timelineActivities === this.timelineActivities)) continue;
+        route.work.displayMetadata === this.displayMetadata && route.work.timelineActivities === this.timelineActivities &&
+        route.work.activityAttributions === this.activityAttributions)) continue;
       route.work.backgroundTasks = this.backgroundTasks;
       route.work.backgroundTaskHistory = this.backgroundTaskHistory;
       route.work.backgroundTaskDetails = this.backgroundTaskDetails;
@@ -2094,6 +2116,7 @@ export class Connector {
       route.work.fileWorktrees = this.fileWorktrees;
       route.work.displayMetadata = this.displayMetadata;
       route.work.timelineActivities = this.timelineActivities;
+      route.work.activityAttributions = this.activityAttributions;
       this.workSync.changed(route, { urgent: true });
     }
     if (!this.workSync.enabled) {
@@ -2127,6 +2150,7 @@ export class Connector {
       void this.workStore.park(route.workStoreKey);
       this.workSync.forget(route);
       route.work = null;
+      route.pendingBackgroundAttributions?.clear();
     }
     const created = !route.work;
     if (!route.work) {
@@ -2139,7 +2163,7 @@ export class Connector {
         backgroundTaskHistory: this.backgroundTaskHistory, backgroundTaskDetails: this.backgroundTaskDetails,
         backgroundTaskTargets: this.backgroundTaskTargets,
         unplannedActivity: this.unplannedActivity, fileWorktrees: this.fileWorktrees, displayMetadata: this.displayMetadata,
-        timelineActivities: this.timelineActivities });
+        timelineActivities: this.timelineActivities, activityAttributions: this.activityAttributions });
       const work = route.work;
       work.onFile = ({ path: filePath, root }, update) => {
         const threadId = route.threadId;
@@ -2157,6 +2181,7 @@ export class Connector {
       this.workSync.track(route, route.work, () => this.workIdentity(route));
     }
     const fresh = route.work.sessionKey !== key;
+    if (fresh) route.pendingBackgroundAttributions?.clear();
     route.work.root = route.workspaceResolved?.nativePath ?? this.native.windows?.workspace ?? this.native.workspace ?? null;
     // Turning show_thoughts off also strips the thought text already kept (memory and disk).
     route.work.showThoughts = this.interactionEntries?.receiver_thoughts === true && route.binding.showThoughts === true;
@@ -2168,6 +2193,7 @@ export class Connector {
     route.work.fileWorktrees = this.fileWorktrees;
     route.work.displayMetadata = this.displayMetadata;
     route.work.timelineActivities = this.timelineActivities;
+    route.work.activityAttributions = this.activityAttributions;
     route.work.ensureSession(key, route.threadId);
     const restored = created ? this.workStore.adopt(storeKey, route.work) : false;
     if (created) this.runtime.attachWork?.(route.threadId, route.work, options => {
@@ -2210,8 +2236,9 @@ export class Connector {
     // Only explicit turn identity from the adapter's already owner-checked work event.
     // Never borrow the current source/turn for missing IDs or derive identities from UI labels.
     const turnKey = work.timelineActivities && data.threadId === route.threadId ? timelineTurnKey(work.sessionKey, data.turnId) : null;
+    const sourceEventId = work.activityAttributions && turnKey ? activitySourceFor(route, data.threadId, data.turnId) : null;
     if (data.type === 'plan') {
-      if (work.setPlan(data.plan, at, turnKey)) this.workSync.changed(route, { urgent: true });
+      if (work.setPlan(data.plan, at, turnKey, sourceEventId)) this.workSync.changed(route, { urgent: true });
       return;
     }
     const { item } = data;
@@ -2220,7 +2247,7 @@ export class Connector {
       added: total.added + file.lines.added, removed: total.removed + file.lines.removed }), { added: 0, removed: 0 }) : null) : undefined;
     const changed = work.item(item.id, { kind: item.kind, title: item.title, command: item.command ?? undefined,
       text: item.text, status: item.status, exitCode: item.exitCode, durationMs: item.durationMs, paths: item.paths, lines }, at,
-      work.timelineActivities ? { turnKey, skill: item.skill === true && data.threadId === route.threadId } : undefined);
+      work.timelineActivities ? { turnKey, sourceEventId, skill: item.skill === true && data.threadId === route.threadId } : undefined);
     for (const file of files) work.file(file, at);
     if (changed || files.length) this.workSync.changed(route);
   }
@@ -2232,7 +2259,27 @@ export class Connector {
     const known = work.taskInfo(data.id);
     const at = Number.isSafeInteger(data.at) && data.at >= 0 && data.at <= 253402300799999 ? data.at : undefined;
     const { changed, ended } = work.task(data.id, data.task, at);
-    if (changed) this.workSync.changed(route, { urgent: ended });
+    let sourceEventId = work.activityAttributions
+      ? (data.parentTaskId ? work.backgroundSource(data.parentTaskId) : activitySourceFor(route, data.threadId, data.turnId)) : null;
+    if (work.activityAttributions && !work.backgroundSource(data.id) && typeof data.turnId === 'string' &&
+        data.turnId && data.threadId === route.threadId) {
+      // Codex can publish the explicit spawn before turn/start confirms its native ID.
+      // Hold that ID (not the current source) until the exact accepted turn arrives.
+      const pending = route.pendingBackgroundAttributions ??= new Map();
+      const generation = route.binding?.workspace?.generation;
+      const branchId = route.branch?.branchId ?? route.binding?.workspace?.branch_id ?? null;
+      const prior = pending.get(data.id);
+      const sameScope = prior?.work === work && prior.sessionKey === work.sessionKey &&
+        prior.threadId === data.threadId && prior.generation === generation && prior.branchId === branchId;
+      if (sameScope && prior.turnId !== data.turnId) sourceEventId = null;
+      else if (sourceEventId) pending.delete(data.id);
+      else {
+        pending.set(data.id, { work, sessionKey: work.sessionKey, threadId: data.threadId, generation, branchId, turnId: data.turnId });
+        if (pending.size > 200) pending.delete(pending.keys().next().value);
+      }
+    }
+    const bound = sourceEventId ? work.bindBackgroundSource(data.id, sourceEventId) : false;
+    if (changed || bound) this.workSync.changed(route, { urgent: ended });
     const info = work.taskInfo(data.id);
     if (!info) return;
     // Preserve a proven native turn's source even if its first artifact arrives
@@ -2255,14 +2302,36 @@ export class Connector {
     }
   }
 
+  resolvePendingBackgroundSources(route, threadId, turnId) {
+    const work = route.work;
+    const sourceEventId = work?.activityAttributions ? activitySourceFor(route, threadId, turnId) : null;
+    const pending = route.pendingBackgroundAttributions;
+    if (!pending || !sourceEventId) return;
+    const generation = route.binding?.workspace?.generation;
+    const branchId = route.branch?.branchId ?? route.binding?.workspace?.branch_id ?? null;
+    let changed = false;
+    for (const [id, proof] of pending) {
+      if (proof.work !== work || proof.sessionKey !== work.sessionKey || proof.threadId !== threadId ||
+          proof.generation !== generation || proof.branchId !== branchId) {
+        pending.delete(id);
+        continue;
+      }
+      if (proof.turnId !== turnId) continue;
+      changed = work.bindBackgroundSource(id, sourceEventId) || changed;
+      pending.delete(id);
+    }
+    if (changed) this.workSync.changed(route, { urgent: true });
+  }
+
   /** Session-bound helper permission activity, including requests made while the main turn is idle. */
   applyApprovalState(route, data) {
     if (!this.workSync.enabled || !this.backgroundTasks || typeof data.helperThreadId !== 'string' || !data.helperThreadId) return;
     const reasonKey = Object.hasOwn(APPROVAL_REASON_PAIRS, data.reason) ? data.reason
       : data.status === 'pending' ? 'awaiting_user' : data.status === 'approved' ? 'approved' : 'approval_cancelled';
     const message = approvalReasonText(reasonKey);
-    const known = route.work?.taskInfo(data.helperThreadId);
-    this.applyBackground(route, { id: data.helperThreadId, task: { kind: 'subagent',
+    const helperTaskId = data.activityTaskId ?? data.helperThreadId;
+    const known = route.work?.taskInfo(helperTaskId);
+    this.applyBackground(route, { id: helperTaskId, task: { kind: 'subagent',
       ...(!known ? { title: msg('后台子代理', 'Background subagent'), titleKey: 'background_subagent' } : {}),
       latestActivity: message, latestActivityKey: reasonKey, activity: true,
       ...(['rejected', 'cancelled'].includes(data.status) ? { result: message, resultKey: reasonKey } : {}) } });
@@ -5362,6 +5431,10 @@ export class Connector {
       },
     } : action;
     const key = suffix => receiverContext ? `rcv:${this.instanceId}:${suffix}` : suffix;
+    const cardSourceEventId = this.activityAttributions && receiverContext
+      ? (request.helperThreadId ? route.work?.backgroundSource(request.activityTaskId ?? request.helperThreadId)
+        : activitySourceFor(route, request.threadId, request.turnId))
+      : null;
     let cancelled = false;
     let cancellationReason = null;
     const cancel = reason => { cancelled = true; cancellationReason = reason ?? invalidReason() ?? 'approval_cancelled'; cancelRequest(cancellationReason); };
@@ -5381,6 +5454,7 @@ export class Connector {
               : sessionOption ? msg('可批准这一次，或在原生会话范围内记住批准。', 'Approve this request once, or remember approval for this native session.')
                 : msg('仅批准这次原生操作；原生端未提供已验证的会话范围选项。', 'Approve this native operation once; no verified session-scope option was provided.')].filter(Boolean).join('\n\n'),
         ...contextFields, ...(operationOption ? { operation_context: grant.context } : {}),
+        ...(cardSourceEventId ? { activity_source_event_id: cardSourceEventId } : {}),
         ...(approvalOptions.length ? { approval_options: approvalOptions } : {}),
         membership_id: route.binding.membershipId, native_ref: `${this.harness.kind}:${fingerprint}`, expires_in_seconds: 600,
         action: cardAction,

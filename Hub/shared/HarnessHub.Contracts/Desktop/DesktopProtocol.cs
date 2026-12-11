@@ -44,6 +44,7 @@ public static class DesktopProtocol
     public const string CacheUsageHeader = "X-HarnessHub-Cache-Usage";
     public const string RequestUsageHeader = "X-HarnessHub-Request-Usage";
     public const string TimelineActivitiesHeader = "X-HarnessHub-Timeline-Activities";
+    public const string ActivityAttributionsHeader = "X-HarnessHub-Activity-Attributions";
     public const string MemorySettingsHeader = "X-HarnessHub-Memory-Settings";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";

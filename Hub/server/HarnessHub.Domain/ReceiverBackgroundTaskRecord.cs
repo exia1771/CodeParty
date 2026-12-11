@@ -25,6 +25,9 @@ public sealed class ReceiverBackgroundTaskRecord
     public DateTimeOffset UpdatedAt { get; private set; }
     public DateTimeOffset ReceivedAt { get; private set; }
     public string TaskJson { get; private set; } = "{}";
+    public Guid? SourceEventId { get; private set; }
+
+    public void BindSource(Guid sourceEventId) => SourceEventId ??= sourceEventId;
 
     public static ReceiverBackgroundTaskRecord Create(Guid projectId, Guid agentId, Guid membershipId, Guid branchId,
         string sessionKey, string taskId) => new()
