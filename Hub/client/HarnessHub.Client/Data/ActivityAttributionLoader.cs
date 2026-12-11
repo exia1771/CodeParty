@@ -75,6 +75,9 @@ public sealed class ActivityAttributionLoader : IDisposable
     /// <summary>Number of RPC batch requests sent (diagnostics &amp; checks).</summary>
     public int Reads { get; private set; }
 
+    /// <summary>Raised after a batch adds new confirmed attributions so snapshot readers can fetch matching turn details.</summary>
+    public event Action? AttributionsApplied;
+
     public bool IsSupported
     {
         get
@@ -157,7 +160,7 @@ public sealed class ActivityAttributionLoader : IDisposable
 
     private void SyncObservedThreads()
     {
-        var current = new HashSet<ThreadViewModel>(group.InlineThreads, ReferenceEqualityComparer.Instance);
+        var current = new HashSet<ThreadViewModel>(DefaultFriendTurnAnchorResolver.EnumerateThreads(group), ReferenceEqualityComparer.Instance);
         foreach (var stale in observedThreads.Where(thread => !current.Contains(thread)).ToArray())
         {
             stale.Replies.CollectionChanged -= OnThreadRepliesChanged;
@@ -280,7 +283,10 @@ public sealed class ActivityAttributionLoader : IDisposable
             }
 
             if (anyApplied)
+            {
                 group.RefreshChatStream();
+                AttributionsApplied?.Invoke();
+            }
         }
         catch (OperationCanceledException)
         {

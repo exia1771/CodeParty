@@ -14,8 +14,33 @@ public sealed partial class GroupViewModel
 {
     private DefaultFriendTurnAnchorResolver? defaultTurnAnchorResolver;
     private IFriendTurnAnchorResolver? turnAnchorResolver;
+    private TimelineActivitiesViewModel? timelineActivities;
     private ChatStreamProjection? chatStream;
     private bool observingHeaderStatus;
+
+    /// <summary>Shared read-only timeline activity feed supplying real historical tool/plan observations to chat snapshots.</summary>
+    public TimelineActivitiesViewModel? TimelineActivities => timelineActivities;
+
+    /// <summary>Raised when the attached <see cref="TimelineActivities"/> feed applies a page or resets.</summary>
+    internal event Action? TimelineActivitiesChanged;
+
+    public void SetTimelineActivities(TimelineActivitiesViewModel? feed)
+    {
+        if (ReferenceEquals(timelineActivities, feed)) return;
+        if (timelineActivities is not null)
+            timelineActivities.Changed -= OnTimelineActivitiesChanged;
+        timelineActivities = feed;
+        if (timelineActivities is not null)
+            timelineActivities.Changed += OnTimelineActivitiesChanged;
+        OnPropertyChanged(nameof(TimelineActivities));
+        OnTimelineActivitiesChanged();
+    }
+
+    private void OnTimelineActivitiesChanged()
+    {
+        TimelineActivitiesChanged?.Invoke();
+        chatStream?.Refresh();
+    }
 
     /// <summary>Default deterministic attribution store aligned with Sol's 4-map contract.</summary>
     public DefaultFriendTurnAnchorResolver DefaultTurnAnchorResolver =>

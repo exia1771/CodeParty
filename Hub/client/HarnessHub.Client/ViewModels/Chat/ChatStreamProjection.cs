@@ -5,6 +5,7 @@ using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -35,10 +36,12 @@ public sealed class ChatStreamProjection : IDisposable
         public string Key { get; } = key;
         public FriendTurnAttribution Attribution { get; set; } = attribution;
         public bool IsLive { get; set; }
+        public ChatActivitySnapshotView? Snapshot { get; set; }
         public List<MessageItemViewModel> Messages { get; } = [];
         public List<InteractionCardViewModel> HistoryCards { get; } = [];
         public List<InteractionCardViewModel> PendingCards { get; } = [];
         public List<BackgroundTaskItemViewModel> BackgroundTasks { get; } = [];
+        public List<TimelineActivityView> TimelineActivities { get; } = [];
     }
 
     private readonly GroupViewModel group;
@@ -68,6 +71,7 @@ public sealed class ChatStreamProjection : IDisposable
         group.PropertyChanged += OnGroupPropertyChanged;
         group.ViewedBranchChanged += OnViewedBranchChanged;
         group.WorkspaceFailuresChanged += OnWorkspaceFailuresChanged;
+        group.TimelineActivitiesChanged += OnTimelineActivitiesChanged;
 
         Rebuild();
     }
@@ -125,6 +129,7 @@ public sealed class ChatStreamProjection : IDisposable
     private void OnBackgroundChanged(object? sender, NotifyCollectionChangedEventArgs args) => Rebuild();
     private void OnBackgroundPropertyChanged(object? sender, PropertyChangedEventArgs args) => Rebuild();
     private void OnWorkspaceFailuresChanged() => Rebuild();
+    private void OnTimelineActivitiesChanged() => Rebuild();
 
     private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -347,8 +352,55 @@ public sealed class ChatStreamProjection : IDisposable
             if (row.Member is not null) RegisterMember(row.Member);
         }
 
-        // 6. Partition each active friend's evidence into persistent per-round snapshot buckets.
+        // 5b. Gather official durable snapshots (from GetChatActivitySnapshotsAsync) and attributed timeline activities
+        //     per member key (matching MembershipId first, then AgentId).
         var resolver = group.TurnAnchorResolver;
+        string? ResolveMemberKey(Guid membershipId, Guid agentId)
+        {
+            if (membershipId != Guid.Empty)
+            {
+                foreach (var (key, m) in membersByKey)
+                {
+                    if (m.MembershipId == membershipId) return key;
+                }
+            }
+            if (agentId != Guid.Empty)
+            {
+                foreach (var (key, m) in membersByKey)
+                {
+                    if (m.AgentId == agentId) return key;
+                }
+            }
+            return null;
+        }
+
+        var snapshotsByMember = new Dictionary<string, List<ChatActivitySnapshotView>>(StringComparer.Ordinal);
+        foreach (var snapshot in resolver.GetSnapshots(group))
+        {
+            if (snapshot?.Attribution is not { } sa) continue;
+            if (ResolveMemberKey(sa.MembershipId, sa.AgentId) is not { } mk) continue;
+            if (!snapshotsByMember.TryGetValue(mk, out var list))
+                snapshotsByMember[mk] = list = [];
+            list.Add(snapshot);
+        }
+
+        var activitiesByMember = new Dictionary<string, List<(TimelineActivityView Activity, FriendTurnAttribution Attribution)>>(StringComparer.Ordinal);
+        if (group.TimelineActivities is { Items.Count: > 0 } activityFeed)
+        {
+            foreach (var row in activityFeed.Items)
+            {
+                var act = row.View;
+                var aa = resolver.ResolveActivityAttribution(group, act);
+                if (aa is null) continue;
+                var mk = ResolveMemberKey(aa.MembershipId ?? act.MembershipId, aa.AgentId ?? act.AgentId);
+                if (mk is null) continue;
+                if (!activitiesByMember.TryGetValue(mk, out var list))
+                    activitiesByMember[mk] = list = [];
+                list.Add((act, aa));
+            }
+        }
+
+        // 6. Partition each active friend's evidence into persistent per-round snapshot buckets.
         var activeBubbleKeys = new HashSet<string>(StringComparer.Ordinal);
         var bubblesByAnchorId = new Dictionary<Guid, List<FriendActivityBubbleViewModel>>();
         var replacedStandalone = new Dictionary<MessageItemViewModel, FriendActivityBubbleViewModel>(ReferenceEqualityComparer.Instance);
@@ -366,6 +418,10 @@ public sealed class ChatStreamProjection : IDisposable
             memberCards ??= [];
             pendingByKey.TryGetValue(memberKey, out var pending);
             pending ??= [];
+            snapshotsByMember.TryGetValue(memberKey, out var memberSnapshots);
+            memberSnapshots ??= [];
+            activitiesByMember.TryGetValue(memberKey, out var memberActivities);
+            memberActivities ??= [];
             activityByKey.TryGetValue(memberKey, out var activityRow);
             var rawPlan = member.AgentId is { } agentId ? group.Work.FindPlan(agentId) : null;
             var allBgForMember = member.AgentId is { } bgAgentId
@@ -382,7 +438,9 @@ public sealed class ChatStreamProjection : IDisposable
                 || isActivelyWorking
                 || activityRow is { HasTurn: true } or { HasWorkspaceWarning: true } or { IsStopped: true } or { IsRecord: true }
                 || rawPlan is not null
-                || allBgForMember.Count > 0;
+                || allBgForMember.Count > 0
+                || memberSnapshots.Count > 0
+                || memberActivities.Count > 0;
 
             if (!isActiveInBranch) continue;
 
@@ -479,6 +537,30 @@ public sealed class ChatStreamProjection : IDisposable
                 }
             }
 
+            // C2. Attach official durable snapshots (deduplicated by exact branch+membership+action key;
+            //     also materializes silent rounds that produced no public message but have observed execution/outcome/plan/usage).
+            foreach (var snapshot in memberSnapshots)
+            {
+                var sa = resolver.ProjectAttribution(group, snapshot.Attribution);
+                if (string.IsNullOrEmpty(sa.ActionId)) continue;
+                var key = $"act:{memberKey}:{sa.ActionId}";
+                var bucket = GetOrCreate(key, sa);
+                bucket.Snapshot = snapshot;
+                if (bucket.Attribution.AnchorRootMessageId is null && sa.AnchorRootMessageId is not null)
+                    bucket.Attribution = sa;
+                else if (bucket.Attribution.AnchorRootMessageId is null && bucket.Attribution.UnloadedAnchorMessageId is null && sa.UnloadedAnchorMessageId is not null)
+                    bucket.Attribution = sa;
+            }
+
+            // C3. Attach attributed TimelineActivityView observations (tool/skill history) to their exact logical action bucket.
+            foreach (var (activity, aa) in memberActivities)
+            {
+                if (string.IsNullOrEmpty(aa.ActionId)) continue;
+                var key = $"act:{memberKey}:{aa.ActionId}";
+                var bucket = GetOrCreate(key, aa);
+                bucket.TimelineActivities.Add(activity);
+            }
+
             // D. Ensure the friend's current live round bucket exists ONLY when genuinely live/waiting/recoverable.
             //    When a friend finishes cleanly (idle, no pending cards, no stop/resume/warning), their confirmed
             //    round bucket stays as a browsable historical snapshot (IsHistoricalSnapshot = true) in place.
@@ -554,7 +636,9 @@ public sealed class ChatStreamProjection : IDisposable
                     bucketPlan,
                     bucket.BackgroundTasks,
                     historical: isHistorical,
-                    messageIndex);
+                    messageIndex,
+                    bucket.Snapshot,
+                    bucket.TimelineActivities);
 
                 foreach (var card in bucket.PendingCards) hostedCards.Add(card);
                 foreach (var card in bucket.HistoryCards) hostedCards.Add(card);
@@ -721,23 +805,34 @@ public sealed class ChatStreamProjection : IDisposable
                 if (!threadBarsByRoot.TryGetValue(rootMsg, out var bar))
                     threadBarsByRoot[rootMsg] = bar = new FlatThreadBarViewModel(rootMsg);
 
-                List<ChatItemViewModel>? previewItems = null;
+                List<MessageItemViewModel>? foldedVisibleReplies = null;
+                var previewCount = 0;
                 if (!rootMsg.IsThreadExpanded && rootMsg.InlineThread is { HasReplies: true } collapsedThread)
                 {
                     var loadedReplies = collapsedThread.Replies.OfType<MessageItemViewModel>()
                         .Where(r => !suppressedReplies.Contains(r))
                         .ToList();
                     var totalKnown = rootMsg.ReplyCount ?? loadedReplies.Count;
+                    var previewSet = new HashSet<MessageItemViewModel>(ReferenceEqualityComparer.Instance);
                     if (totalKnown > DefaultCollapsedPreviewCount)
                     {
-                        previewItems = loadedReplies
-                            .TakeLast(DefaultCollapsedPreviewCount)
-                            .Cast<ChatItemViewModel>()
-                            .ToList();
+                        foreach (var tail in loadedReplies.TakeLast(DefaultCollapsedPreviewCount))
+                            previewSet.Add(tail);
+                    }
+                    previewCount = previewSet.Count;
+
+                    // Preserve exact user reply anchors even when a thread is folded: surface any loaded reply
+                    // that directly anchors an activity bubble/snapshot so it is never squashed back to the old root.
+                    foreach (var reply in loadedReplies)
+                    {
+                        var isPreview = previewSet.Contains(reply);
+                        var isAnchoredReply = reply.MessageId is { } rid && bubblesByAnchorId.ContainsKey(rid);
+                        if (isPreview || isAnchoredReply)
+                            (foldedVisibleReplies ??= []).Add(reply);
                     }
                 }
 
-                bar.Refresh(previewItems?.Count ?? 0);
+                bar.Refresh(previewCount);
                 next.Add(bar);
 
                 if (rootMsg.IsThreadExpanded && rootMsg.InlineThread is { } openThread)
@@ -751,13 +846,13 @@ public sealed class ChatStreamProjection : IDisposable
                             EmitAnchoredBubbles(replyId);
                     }
                 }
-                else if (previewItems is { Count: > 0 })
+                else if (foldedVisibleReplies is { Count: > 0 })
                 {
-                    foreach (var preview in previewItems)
+                    foreach (var visibleReply in foldedVisibleReplies)
                     {
-                        next.Add(preview);
-                        if (preview is MessageItemViewModel { MessageId: { } previewId })
-                            EmitAnchoredBubbles(previewId);
+                        next.Add(visibleReply);
+                        if (visibleReply.MessageId is { } replyId)
+                            EmitAnchoredBubbles(replyId);
                     }
                 }
             }
@@ -864,6 +959,7 @@ public sealed class ChatStreamProjection : IDisposable
         group.PropertyChanged -= OnGroupPropertyChanged;
         group.ViewedBranchChanged -= OnViewedBranchChanged;
         group.WorkspaceFailuresChanged -= OnWorkspaceFailuresChanged;
+        group.TimelineActivitiesChanged -= OnTimelineActivitiesChanged;
 
         foreach (var card in observedCards) card.PropertyChanged -= OnCardPropertyChanged;
         observedCards.Clear();

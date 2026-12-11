@@ -55,8 +55,9 @@ internal static class ChatRedesignPhase1Checks
         CheckAnchoringMigrationRelayAndOldRoundTasks(output);
         CheckHistoryPagingNewArrivalsAndPriorityPending(output);
         CheckFlatThreadsQuotesAndTabPreservation();
+        CheckDurableSnapshotsFoldedReplyAndUnloadedAnchor(output);
         CheckUnifiedShellFolderAndThemes(output);
-        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution loader & batching, persistent activity snapshots & reopen recovery, in-bubble arbitrary-index navigation & jump-list markers, migrated live ContextRing/throughput/speed/Stop & MemberMenu, centered 700 DIP composer, unified MainWindow chat+list light/dark & narrow).");
+        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, persistent snapshots & reopen recovery, in-bubble arbitrary-index nav & jump-list markers, migrated live ContextRing/throughput/speed/Stop & MemberMenu, centered 700 DIP composer, unified MainWindow chat+list light/dark & narrow).");
     }
 
     private static void CheckRealAttributionLoaderAndNoFalseFallbacks()
@@ -1158,6 +1159,350 @@ internal static class ChatRedesignPhase1Checks
         finally { window.Close(); Drain(); }
     }
 
+    private static void CheckDurableSnapshotsFoldedReplyAndUnloadedAnchor(string? output)
+    {
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var otherBranchId = Guid.NewGuid();
+        var now = DateTimeOffset.Now.AddMinutes(-20);
+
+        var aliceId = Guid.NewGuid();
+        var aliceMem = Guid.NewGuid();
+        var charlieId = Guid.NewGuid();
+        var charlieMem = Guid.NewGuid();
+
+        var r1Event = Guid.NewGuid();
+        var r2Event = Guid.NewGuid();
+        var silentEvent = Guid.NewGuid();
+        var observedOnlyEvent = Guid.NewGuid();
+        var unloadedEvent = Guid.NewGuid();
+        var r1Action = ReceiverKeys.ActionId(r1Event);
+        var r2Action = ReceiverKeys.ActionId(r2Event);
+        var silentAction = ReceiverKeys.ActionId(silentEvent);
+        var observedOnlyAction = ReceiverKeys.ActionId(observedOnlyEvent);
+        var unloadedAction = ReceiverKeys.ActionId(unloadedEvent);
+
+        var alice = new MemberViewModel("前端 · 灵雀", "frontend", Color.FromRgb(0xC0, 0x73, 0x8A), Color.FromRgb(0xA6, 0x5B, 0x72), Presence.Idle, "", [])
+        { AgentId = aliceId, MembershipId = aliceMem };
+        var charlie = new MemberViewModel("测试 · 飞燕", "qa", Color.FromRgb(0x6E, 0x7F, 0xD1), Color.FromRgb(0x55, 0x67, 0xBD), Presence.Idle, "", [])
+        { AgentId = charlieId, MembershipId = charlieMem };
+
+        var group = new GroupViewModel("正式快照与边界验证", "合成数据", [Colors.SeaGreen], [alice, charlie], new Channel());
+        group.SetUserCallName("Exia");
+
+        // Root 1 with a FOLDED thread containing Exia's follow-up reply -> Round 2 MUST anchor to the exact reply ID, NEVER crushed back to Root 1!
+        var root1Id = Guid.NewGuid();
+        var root1 = new MessageItemViewModel(null, "@前端 · 灵雀 @测试 · 飞燕 核查快照接口分页与折叠回复边界。", now) { MessageId = root1Id };
+        var foldedReplyId = Guid.NewGuid();
+        var foldedReply = new MessageItemViewModel(null, "@前端 · 灵雀 在折叠话题里追问：顺便补上未加载锚点提示和 UsageHasMore 截断说明。", now.AddMinutes(4))
+        { MessageId = foldedReplyId, ParentMessageId = root1Id, ReplyToMessageId = root1Id, SupportsReply = false };
+        var foldedThread = new ThreadViewModel(root1, group.Name, new Channel(), _ => []) { IsLoading = false };
+        foldedThread.Append(foldedReply);
+        root1.InlineThread = foldedThread;
+        root1.ReplyCount = 1;
+        root1.IsThreadFolded = true; // Explicitly FOLDED!
+
+        var aliceR1MsgId = Guid.NewGuid();
+        var aliceR1Msg = new MessageItemViewModel(alice, "第一轮已完成归属批处理核查，详情见下方持久化计划与工具明细。", now.AddMinutes(2))
+        { MessageId = aliceR1MsgId, AuthorConnectorName = "Codex · synthetic" };
+        var aliceR2MsgId = Guid.NewGuid();
+        var aliceR2Msg = new MessageItemViewModel(alice, "已保留折叠话题内的精确回复锚点，未加载锚点单独标注。", now.AddMinutes(6))
+        { MessageId = aliceR2MsgId, AuthorConnectorName = "Codex · synthetic" };
+
+        group.AppendTimeline(root1, root1.CreatedAt);
+        group.AppendTimeline(aliceR1Msg, aliceR1Msg.CreatedAt);
+        group.AppendTimeline(aliceR2Msg, aliceR2Msg.CreatedAt);
+
+        var unloadedRootId = Guid.NewGuid(); // NOT loaded in group.Items or any thread!
+        var r1Attr = new ActivityTurnAttribution(aliceMem, aliceId, r1Action, r1Event, root1Id, root1Id);
+        var r2Attr = new ActivityTurnAttribution(aliceMem, aliceId, r2Action, r2Event, foldedReplyId, foldedReplyId);
+        var silentAttr = new ActivityTurnAttribution(charlieMem, charlieId, silentAction, silentEvent, root1Id, root1Id);
+        var observedOnlyAttr = new ActivityTurnAttribution(charlieMem, charlieId, observedOnlyAction, observedOnlyEvent, foldedReplyId, foldedReplyId);
+        var unloadedAttr = new ActivityTurnAttribution(aliceMem, aliceId, unloadedAction, unloadedEvent, unloadedRootId, unloadedRootId);
+
+        // Two-page durable snapshot history (BeforeSequence / HasMore / NextSequence) + UsageHasMore=true + Entries=null vs Entries=[...]
+        var snapSilent = new ChatActivitySnapshotView
+        {
+            Attribution = silentAttr,
+            Sequence = 10,
+            FirstStartedAt = now.AddMinutes(1),
+            ObservedAt = now.AddMinutes(2),
+            LastExecution = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = silentAction, StartedAt = now.AddMinutes(1) },
+            LastOutcome = new ReceiverOutcome { ActionId = silentAction, EventId = silentEvent, Outcome = ReceiverOutcomes.NoPublicReply, At = now.AddMinutes(2) },
+            Plan = new ChatActivityPlanSnapshot("act-plan-silent", Guid.NewGuid(), now.AddMinutes(2), 4, 2, 1, Entries: null), // Counts only, no checklist recorded!
+            Usage =
+            [
+                new ChatActivityUsageView(
+                    "u-silent-1", now.AddMinutes(2), now.AddMinutes(2),
+                    new ReceiverUsageModel { Provider = "anthropic", ModelId = "claude-sonnet-4.6" },
+                    new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = new CounterValue { Value = 9_500, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        OutputTokens = new CounterValue { Value = 620, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                    },
+                    8_400, null, null)
+            ],
+            UsageHasMore = true // Explicit truncation!
+        };
+        var snapR1 = new ChatActivitySnapshotView
+        {
+            Attribution = r1Attr,
+            Sequence = 15,
+            FirstStartedAt = now.AddMinutes(1),
+            ObservedAt = now.AddMinutes(2),
+            LastExecution = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = r1Action, StartedAt = now.AddMinutes(1) },
+            LastOutcome = new ReceiverOutcome { ActionId = r1Action, EventId = r1Event, Outcome = ReceiverOutcomes.Replied, At = now.AddMinutes(2) },
+            Plan = new ChatActivityPlanSnapshot("act-plan-r1", Guid.NewGuid(), now.AddMinutes(2), 2, 2, 0,
+            [
+                new ReceiverWorkPlanEntry { Id = "s1", Text = "读取真实快照分页契约", Status = ReceiverWorkPlanStatuses.Completed },
+                new ReceiverWorkPlanEntry { Id = "s2", Text = "接通 TimelineActivitiesProvider", Status = ReceiverWorkPlanStatuses.Completed }
+            ]),
+            Usage =
+            [
+                new ChatActivityUsageView(
+                    "u-r1-1", now.AddMinutes(2), now.AddMinutes(2),
+                    new ReceiverUsageModel { Provider = "openai", ModelId = "gpt-5.4" },
+                    new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = new CounterValue { Value = 14_200, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        OutputTokens = new CounterValue { Value = 1_120, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                    },
+                    12_000, null,
+                    new ReceiverCostEstimate
+                    {
+                        Amounts = [new ReceiverCostAmount { Currency = "USD", Amount = "0.031" }],
+                        Quality = "estimated", Completeness = "partial", Source = "synthetic"
+                    })
+            ],
+            UsageHasMore = false
+        };
+        var snapObservedOnly = new ChatActivitySnapshotView
+        {
+            Attribution = observedOnlyAttr,
+            Sequence = 18,
+            FirstStartedAt = now.AddMinutes(5),
+            ObservedAt = now.AddMinutes(5),
+            LastExecution = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = observedOnlyAction, StartedAt = now.AddMinutes(5) },
+            LastOutcome = null // Observed execution with NO outcome -> MUST NOT claim completed!
+        };
+        var snapUnloaded = new ChatActivitySnapshotView
+        {
+            Attribution = unloadedAttr,
+            Sequence = 20,
+            FirstStartedAt = now.AddMinutes(7),
+            ObservedAt = now.AddMinutes(7),
+            LastOutcome = new ReceiverOutcome { ActionId = unloadedAction, EventId = unloadedEvent, Outcome = ReceiverOutcomes.NoPublicReply, At = now.AddMinutes(7) }
+        };
+
+        var timelineActivitiesPage = new TimelineActivityPage(projectId, branchId,
+        [
+            new TimelineActivityView
+            {
+                Sequence = 1, ActivityId = "act-r1-read", AgentId = aliceId, MembershipId = aliceMem,
+                BranchId = branchId, SessionKey = "sess-a", Kind = "tool", Subtype = "read",
+                Summary = "核对 ChatActivitySnapshotDtos.cs", Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = now.AddMinutes(1), EndedAt = now.AddMinutes(1).AddSeconds(2), ObservedAt = now.AddMinutes(1).AddSeconds(2),
+                DurationMs = 1350, TimeSource = "receiver_observed"
+            },
+            new TimelineActivityView
+            {
+                Sequence = 2, ActivityId = "act-r1-cmd", AgentId = aliceId, MembershipId = aliceMem,
+                BranchId = branchId, SessionKey = "sess-a", Kind = "tool", Subtype = "command",
+                Summary = "运行快照分页与降级回归测试", Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = now.AddMinutes(1).AddSeconds(30), EndedAt = now.AddMinutes(1).AddSeconds(34), ObservedAt = now.AddMinutes(1).AddSeconds(34),
+                DurationMs = 4120, TimeSource = "receiver_observed"
+            }
+        ], HasMore: false, LatestSequence: 2, NextSequence: null, Coverage: "partial");
+
+        var snapshotQueries = new List<ChatActivitySnapshotQuery>();
+        var admin = ContextMenuServiceProxy.Make<IAdminService>((method, args) => method.Name switch
+        {
+            nameof(IAdminService.GetActivityAttributionsAsync) => Task.FromResult(new ActivityAttributionPage(
+                (Guid)args![0]!, (Guid)args[1]!,
+                Turns: [r1Attr, r2Attr],
+                Messages: [new(aliceR1MsgId, r1Attr), new(aliceR2MsgId, r2Attr)],
+                Activities: [new("act-r1-read", r1Attr), new("act-r1-cmd", r1Attr)],
+                BackgroundTasks: [])),
+            nameof(IAdminService.GetChatActivitySnapshotsAsync) => HandleSnapshotQuery((Guid)args![0]!, (Guid)args[1]!, (ChatActivitySnapshotQuery)args[2]!),
+            nameof(IAdminService.GetTimelineActivitiesAsync) => Task.FromResult(timelineActivitiesPage),
+            _ => throw new NotSupportedException(method.Name)
+        });
+
+        Task<ChatActivitySnapshotPage> HandleSnapshotQuery(Guid pid, Guid bid, ChatActivitySnapshotQuery q)
+        {
+            snapshotQueries.Add(q);
+            if (bid != branchId)
+                return Task.FromResult(new ChatActivitySnapshotPage(pid, bid, [], HasMore: false, LatestSequence: 0, NextSequence: null));
+            if (q.IncludeHistory && q.BeforeSequence is null && q.AfterSequence is null)
+                return Task.FromResult(new ChatActivitySnapshotPage(pid, bid, [snapUnloaded, snapObservedOnly, snapR1], HasMore: true, LatestSequence: 20, NextSequence: 15));
+            if (q.IncludeHistory && q.BeforeSequence == 15)
+                return Task.FromResult(new ChatActivitySnapshotPage(pid, bid, [snapSilent], HasMore: false, LatestSequence: 20, NextSequence: 10));
+            return Task.FromResult(new ChatActivitySnapshotPage(pid, bid, [], HasMore: false, LatestSequence: 20, NextSequence: null));
+        }
+
+        var gateway = new ServiceGateway(
+            ContextMenuServiceProxy.Make<IQueryService>((m, _) => m.Name == nameof(IQueryService.GetConversationBranchesAsync)
+                ? Task.FromResult(new ConversationBranchesView
+                {
+                    ProjectId = projectId, ActiveBranchId = branchId, BranchRevision = 1,
+                    Branches = [new ConversationBranchView { BranchId = branchId, ProjectId = projectId, Ordinal = 1, Title = "主线", IsActive = true, MessageCount = 4, CreatedAt = now, LastActiveAt = now, Version = 1 }]
+                })
+                : throw new NotSupportedException(m.Name)),
+            ContextMenuServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+            admin,
+            ContextMenuServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name)),
+            entries: new MetaEntriesView
+            {
+                Http = true, Mcp = true, A2a = true, EventStream = true,
+                TimelineActivities = true, ActivityAttributions = true, ChatActivitySnapshots = true, ConversationBranches = true
+            });
+
+        using var branches = new ConversationBranchesViewModel(gateway, projectId, group, branchId);
+        branches.ApplyProject(branchId, 1);
+        Phase1MainWindowFixture.PumpTask(branches.EnsureListAsync());
+        group.SetBranches(branches);
+
+        using var activityFeed = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
+        activityFeed.ApplyPage(timelineActivitiesPage);
+        group.SetTimelineActivities(activityFeed);
+
+        using var attrLoader = new ActivityAttributionLoader(gateway, projectId, group, Dispatcher.CurrentDispatcher)
+        {
+            ShownBranch = () => branchId,
+            TimelineActivitiesProvider = () => activityFeed.Items.Select(r => r.View).ToArray()
+        };
+        attrLoader.SetPaused(false);
+        Phase1MainWindowFixture.PumpTask(attrLoader.FlushAsync());
+
+        using var snapLoader = new ChatActivitySnapshotLoader(gateway, projectId, group, Dispatcher.CurrentDispatcher)
+        {
+            ShownBranch = () => branchId
+        };
+        snapLoader.SetPaused(false);
+        Phase1MainWindowFixture.PumpTask(snapLoader.FlushAsync());
+        Assert(snapLoader.HasMoreHistory && snapLoader.OldestSequence == 15,
+            $"initial snapshot page cursor mismatch: hasMore={snapLoader.HasMoreHistory}, oldest={snapLoader.OldestSequence}");
+
+        // Page older durable history via BeforeSequence=15 -> loads snapSilent (Sequence=10)!
+        var olderTask = snapLoader.LoadOlderAsync();
+        Phase1MainWindowFixture.PumpTask(olderTask);
+        var loadedOlder = olderTask.Result;
+        Assert(loadedOlder && !snapLoader.HasMoreHistory && snapLoader.OldestSequence == 10
+            && snapshotQueries.Any(q => q.IncludeHistory && q.BeforeSequence == 15),
+            "LoadOlderAsync did not walk BeforeSequence=15 to Sequence=10");
+        group.RefreshChatStream();
+
+        var items = group.ChatItems.ToList();
+        var r1Bubble = items.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == r1Action);
+        var r2Bubble = items.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == r2Action);
+        var silentBubble = items.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == silentAction);
+        var observedBubble = items.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == observedOnlyAction);
+        var unloadedBubble = items.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == unloadedAction);
+
+        // 1. Folded thread MUST preserve exact user reply anchor (NEVER squashed to root1)!
+        Assert(root1.IsThreadFolded && r2Bubble.AnchorRootMessageId == foldedReplyId && !r2Bubble.HasUnloadedAnchor
+            && items.IndexOf(r1Bubble) < items.IndexOf(foldedReply)
+            && items.IndexOf(r2Bubble) > items.IndexOf(foldedReply),
+            $"folded thread squashed or misplaced exact user reply anchor: r2Anchor={r2Bubble.AnchorRootMessageId}, expected={foldedReplyId}");
+
+        // 2. Unloaded anchor MUST surface explicit unloaded state (never mis-attached to root1)!
+        Assert(unloadedBubble.AnchorRootMessageId is null && unloadedBubble.UnloadedAnchorMessageId == unloadedRootId
+            && unloadedBubble.HasUnloadedAnchor && unloadedBubble.UnloadedAnchorText == "原触发消息未加载",
+            "unloaded anchor did not surface explicit unloaded state");
+
+        // 3. Real TimelineActivitiesProvider + persisted plan + recorded usage on Alice R1 historical snapshot!
+        Assert(r1Bubble.IsHistoricalSnapshot && !r1Bubble.HasTurn && r1Bubble.RealToolCount == 2
+            && r1Bubble.DetailRecentOperations.Count == 2
+            && r1Bubble.HasPlanProgress && r1Bubble.PlanFractionText == "2/2" && r1Bubble.DetailPlanEntries.Count == 2 && !r1Bubble.HasPlanEntriesNotRecorded
+            && r1Bubble.HasRecordedUsage && r1Bubble.RecordedUsageSamples.Count == 1 && !r1Bubble.UsageHasMore,
+            $"R1 durable snapshot did not consume attributed tools/persisted plan/usage cleanly (tools={r1Bubble.RealToolCount}, plan={r1Bubble.PlanFractionText}, usage={r1Bubble.RecordedUsageSamples.Count})");
+
+        // 4. Silent round (no_public_reply) + Entries=null counts-only plan + UsageHasMore=true truncation!
+        Assert(silentBubble.IsHistoricalSnapshot && !silentBubble.HasCurrentContent && !silentBubble.HasTurn
+            && silentBubble.AnchorRootMessageId == root1Id
+            && silentBubble.EmptyBodyFallbackText == "已完成 · 无公开回复"
+            && silentBubble.HasPlanProgress && silentBubble.PlanFractionText == "2/4" && silentBubble.HasPlanEntriesNotRecorded && silentBubble.DetailPlanEntries.Count == 0
+            && silentBubble.HasRecordedUsage && silentBubble.UsageHasMore
+            && silentBubble.RecordedUsageSummaryText!.Contains("1+ 次完成用量", StringComparison.Ordinal),
+            $"silent round / UsageHasMore / counts-only plan mismatch: body='{silentBubble.EmptyBodyFallbackText}', plan='{silentBubble.PlanFractionText}', usage='{silentBubble.RecordedUsageSummaryText}'");
+
+        // 5. Observed execution with LastOutcome==null MUST NOT claim completed or enable Stop!
+        Assert(observedBubble.IsHistoricalSnapshot && !observedBubble.HasTurn
+            && observedBubble.AnchorRootMessageId == foldedReplyId
+            && observedBubble.EmptyBodyFallbackText == "已观察执行（结束状态未知）",
+            $"observed-no-outcome bubble falsely claimed completed or enabled Stop: '{observedBubble.EmptyBodyFallbackText}'");
+
+        // 6. Real WPF verification of UnloadedAnchorChip click -> JumpToMessageRequested(unloadedRootId) + snapshot screenshot!
+        silentBubble.IsDetailsExpanded = true;
+        var snapTempDir = Path.Combine(Path.GetTempPath(), $"phase1-snap-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(snapTempDir);
+        try
+        {
+            var snapModel = CreateShellModel(snapTempDir);
+            snapModel.Groups.Add(group);
+            snapModel.SelectedGroup = group;
+            snapModel.Settings.IsMaterialEnabled = false;
+            snapModel.Settings.IsReducedMotion = true;
+            snapModel.Settings.Theme = ThemeChoice.Light;
+            snapModel.IsRailExpanded = true;
+
+            var window = new MainWindow(snapModel) { ShowActivated = false, ShowInTaskbar = false, Width = 1400, Height = 920 };
+            window.Show();
+            try
+            {
+                Drain();
+                var chat = (ChatView)window.FindName("ChatView");
+                var snapHistory = (ChatHistoryHost)chat.FindName("MessageHistory");
+                ChatSwitchCoverChecks.WaitReady(snapHistory);
+                snapHistory.ActiveList!.ScrollIntoView(unloadedBubble);
+                Drain();
+
+                Guid? jumpedToId = null;
+                chat.AddHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent,
+                    new EventHandler<MessageIdRoutedEventArgs>((_, e) => jumpedToId = e.MessageId),
+                    handledEventsToo: true);
+
+                var unloadedView = Descendants<FriendActivityBubbleView>(chat).Single(v => ReferenceEquals(v.DataContext, unloadedBubble));
+                var unloadedChip = (Button)unloadedView.FindName("UnloadedAnchorChip");
+                Assert(unloadedChip.IsVisible, "UnloadedAnchorChip not visible for snapshot with unloaded anchor");
+                unloadedChip.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Drain();
+                Assert(jumpedToId == unloadedRootId, $"clicking UnloadedAnchorChip did not request exact unloaded anchor {unloadedRootId}");
+
+                Phase1MainWindowFixture.SaveElement(window, output, "phase1-chat-snapshots-and-usage.png");
+            }
+            finally { window.Close(); Drain(); }
+        }
+        finally { try { Directory.Delete(snapTempDir, recursive: true); } catch { } }
+
+        // 7. Branch isolation + clear-history fence: snapshots for another branch are ignored; ResetForHistoryClear clears branch snapshots!
+        Assert(!group.DefaultTurnAnchorResolver.GetSnapshots(otherBranchId).Any(), "branch isolation violated");
+        snapLoader.ResetForHistoryClear(branchId);
+        Assert(!group.DefaultTurnAnchorResolver.TryGetSnapshot(branchId, aliceMem, r1Action, out _),
+            "ResetForHistoryClear did not discard pre-clear snapshots");
+
+        // 8. Old Hub (SupportsChatActivitySnapshots = false) issues ZERO snapshot RPCs!
+        var oldSnapReads = 0;
+        var oldGateway = new ServiceGateway(
+            ContextMenuServiceProxy.Make<IQueryService>((m, _) => throw new NotSupportedException(m.Name)),
+            ContextMenuServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+            ContextMenuServiceProxy.Make<IAdminService>((m, _) => { oldSnapReads++; throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedCapability, "old"); }),
+            ContextMenuServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ChatActivitySnapshots = false });
+        using var oldSnapLoader = new ChatActivitySnapshotLoader(oldGateway, projectId, group, Dispatcher.CurrentDispatcher)
+        { ShownBranch = () => branchId };
+        oldSnapLoader.SetPaused(false);
+        Phase1MainWindowFixture.PumpTask(oldSnapLoader.FlushAsync());
+        Assert(oldSnapReads == 0 && !oldSnapLoader.IsSupported,
+            "old Hub without chat_activity_snapshots capability was wrongly queried");
+    }
+
     private static void CheckUnifiedShellFolderAndThemes(string? output)
     {
         using var fixture = Phase1MainWindowFixture.Open(width: 1400, height: 920, theme: ThemeChoice.Light, railExpanded: true);
@@ -1165,8 +1510,9 @@ internal static class ChatRedesignPhase1Checks
         var chat = fixture.ChatView;
         var group = fixture.Group;
 
-        // 1. Real attribution RPC ran: Alice R1 historical snapshot + Bob live under Root 1, Alice R2 live + Dave compact confirm under Root 2!
+        // 1. Real attribution + snapshot + timeline activity RPCs ran!
         Assert(fixture.AttributionLoader.Reads >= 1, "unified MainWindow fixture did not query IAdminService.GetActivityAttributionsAsync");
+        Assert(fixture.SnapshotLoader.Reads >= 1, "unified MainWindow fixture did not query IAdminService.GetChatActivitySnapshotsAsync");
         var aliceBubbles = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Where(b => b.AgentId == fixture.Alice.AgentId).ToList();
         var aliceR1Snap = aliceBubbles.Single(b => b.IsHistoricalSnapshot);
         var aliceR2Live = aliceBubbles.Single(b => !b.IsHistoricalSnapshot);
@@ -1174,9 +1520,11 @@ internal static class ChatRedesignPhase1Checks
         var daveBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == fixture.Dave.AgentId);
 
         Assert(aliceR1Snap.AnchorRootMessageId == fixture.Root1.MessageId && aliceR1Snap.IsHistoricalBackgroundRunning
+            && aliceR1Snap.HasPlanProgress && aliceR1Snap.PlanFractionText == "2/3" && aliceR1Snap.RealToolCount == 2
+            && aliceR1Snap.HasRecordedUsage && aliceR1Snap.RecordedUsageSamples.Count == 2
             && !aliceR1Snap.ShowsContextRing && !aliceR1Snap.HasLiveContext && !aliceR1Snap.HasLiveThroughput && !aliceR1Snap.HasTurn
             && !aliceR1Snap.HasModelSpeed && aliceR1Snap.AvatarConnection is null,
-            "Alice Round 1 historical snapshot under Root 1 failed isolation or leaked live metrics");
+            $"Alice Round 1 historical snapshot under Root 1 failed snapshot/tool/usage verification or leaked live metrics: plan={aliceR1Snap.PlanFractionText}, tools={aliceR1Snap.RealToolCount}, usage={aliceR1Snap.RecordedUsageSamples.Count}, turn={aliceR1Snap.HasTurn}");
         Assert(bobBubble.AnchorRootMessageId == fixture.Root1.MessageId && !bobBubble.IsHistoricalSnapshot
             && bobBubble.ShowsContextRing && bobBubble.HasLiveContext && bobBubble.HasLiveThroughput && bobBubble.HasTurn,
             "Bob live bubble under Root 1 missing anchor or migrated live metrics");

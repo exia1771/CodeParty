@@ -48,6 +48,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         ChatView chatView,
         ServiceGateway gateway,
         ActivityAttributionLoader attributionLoader,
+        ChatActivitySnapshotLoader snapshotLoader,
         TimelineActivitiesViewModel timelineActivities,
         Guid projectId,
         Guid branchId,
@@ -66,6 +67,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         ChatView = chatView;
         Gateway = gateway;
         AttributionLoader = attributionLoader;
+        SnapshotLoader = snapshotLoader;
         TimelineActivities = timelineActivities;
         ProjectId = projectId;
         BranchId = branchId;
@@ -85,6 +87,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
     public ChatListView ListSurface => (ChatListView)ChatView.FindName("ListSurface");
     public ServiceGateway Gateway { get; }
     public ActivityAttributionLoader AttributionLoader { get; }
+    public ChatActivitySnapshotLoader SnapshotLoader { get; }
     public TimelineActivitiesViewModel TimelineActivities { get; }
     public Guid ProjectId { get; }
     public Guid BranchId { get; }
@@ -438,10 +441,102 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             [aliceR2M2Id] = aliceR2Attr,
             [davePendingMsgId] = daveAttr
         };
+        var attributionByActivity = new Dictionary<string, ActivityTurnAttribution>(StringComparer.Ordinal)
+        {
+            ["act-read-1"] = aliceR1Attr,
+            ["act-edit-1"] = aliceR1Attr,
+            ["act-plan-1"] = aliceR1Attr,
+            ["act-cmd-1"] = bobAttr
+        };
         var attributionByBg = new Dictionary<(Guid MembershipId, string SessionKey, string TaskId), ActivityTurnAttribution>
         {
             [(aliceMem, "sess-alice-1", "bg-alice-r1")] = aliceR1Attr,
             [(aliceMem, "sess-alice-1", "bg-alice-sub1")] = aliceR2Attr
+        };
+
+        var aliceR1Snapshot = new ChatActivitySnapshotView
+        {
+            Attribution = aliceR1Attr,
+            Sequence = 10,
+            FirstStartedAt = now.AddMinutes(1),
+            ObservedAt = now.AddMinutes(3),
+            LastExecution = new ReceiverActiveTurn
+            {
+                ExecutionId = Guid.NewGuid(),
+                ActionId = aliceR1ActionId,
+                StartedAt = now.AddMinutes(1),
+                NativeProgressAt = now.AddMinutes(3)
+            },
+            LastOutcome = new ReceiverOutcome
+            {
+                ActionId = aliceR1ActionId,
+                EventId = aliceR1EventId,
+                Outcome = ReceiverOutcomes.Replied,
+                At = now.AddMinutes(3)
+            },
+            Plan = new ChatActivityPlanSnapshot(
+                ActivityId: "act-plan-r1",
+                SessionTaskId: sessionTaskId,
+                PlanUpdatedAt: now.AddMinutes(3),
+                StepsTotal: 3,
+                StepsCompleted: 2,
+                StepsInProgress: 1,
+                Entries:
+                [
+                    new ReceiverWorkPlanEntry { Id = "r1p1", Text = "定位令牌并发刷新竞态", Status = ReceiverWorkPlanStatuses.Completed },
+                    new ReceiverWorkPlanEntry { Id = "r1p2", Text = "隔离旧轮重连退避并对齐中性底色", Status = ReceiverWorkPlanStatuses.Completed },
+                    new ReceiverWorkPlanEntry { Id = "r1p3", Text = "持续运行并发压测帮手", Status = ReceiverWorkPlanStatuses.InProgress }
+                ]),
+            Usage =
+            [
+                new ChatActivityUsageView(
+                    EntryId: "usage-r1-1",
+                    OccurredAt: now.AddMinutes(2),
+                    ObservedAt: now.AddMinutes(2).AddSeconds(2),
+                    Model: new ReceiverUsageModel { Provider = "openai", ModelId = "gpt-5.4" },
+                    Usage: new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = new CounterValue { Value = 18_400, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        OutputTokens = new CounterValue { Value = 1_240, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        CachedInputTokens = new CounterValue { Value = 6_200, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                    },
+                    TurnDurationMs: 14_200,
+                    OutputThroughput: new ReceiverOutputThroughput
+                    {
+                        SampleId = "syn-u1",
+                        TimingBasis = ReceiverTimingBases.TurnElapsed,
+                        Scope = ReceiverThroughputScopes.Turn,
+                        TokenBasis = ReceiverTokenBases.VisibleOutput,
+                        OutputTokens = new CounterValue { Value = 1_240, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        ElapsedMs = new CounterValue { Value = 14_200, Quality = MetricQuality.Reported, Source = "synthetic" }
+                    },
+                    Cost: new ReceiverCostEstimate
+                    {
+                        Amounts = [new ReceiverCostAmount { Currency = "USD", Amount = "0.042" }],
+                        Quality = "estimated",
+                        Completeness = "partial",
+                        Source = "synthetic"
+                    }),
+                new ChatActivityUsageView(
+                    EntryId: "usage-r1-2",
+                    OccurredAt: now.AddMinutes(3),
+                    ObservedAt: now.AddMinutes(3).AddSeconds(1),
+                    Model: new ReceiverUsageModel { Provider = "openai", ModelId = "gpt-5.4" },
+                    Usage: new ReceiverRuntimeUsage
+                    {
+                        Coverage = "self",
+                        InputTokens = new CounterValue { Value = 21_100, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        OutputTokens = new CounterValue { Value = 980, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        CachedInputTokens = new CounterValue { Quality = MetricQuality.Unknown },
+                        ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                    },
+                    TurnDurationMs: 11_500,
+                    OutputThroughput: null,
+                    Cost: null)
+            ],
+            UsageHasMore = false
         };
 
         var queryProxy = ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
@@ -456,7 +551,9 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult { Teams = [] }),
             nameof(IAdminService.GetActivityAttributionsAsync) => Task.FromResult(BuildAttributionPage(
                 (Guid)args![0]!, (Guid)args[1]!, (ActivityAttributionQuery)args[2]!,
-                attributionByTurn, attributionByMessage, attributionByBg)),
+                attributionByTurn, attributionByMessage, attributionByActivity, attributionByBg)),
+            nameof(IAdminService.GetChatActivitySnapshotsAsync) => Task.FromResult(new ChatActivitySnapshotPage(
+                (Guid)args![0]!, (Guid)args[1]!, [aliceR1Snapshot], HasMore: false, LatestSequence: 10, NextSequence: 10, Coverage: "partial")),
             nameof(IAdminService.GetTimelineActivitiesAsync) => Task.FromResult(timelineActivitiesPage),
             nameof(IAdminService.GetRouteModelSettingsAsync) => Task.FromResult(routeStates[(Guid)args![1]!]),
             _ => throw new NotSupportedException(method.Name)
@@ -471,6 +568,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             EventStream = true,
             TimelineActivities = true,
             ActivityAttributions = true,
+            ChatActivitySnapshots = true,
             ConversationBranches = true,
             BranchPermissionSettings = true,
             BranchPermissionUnified = true,
@@ -633,13 +731,25 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         group.Thinking.Update([alice, bob]);
         group.NotifyRouteModelPickersChanged();
 
-        // Load real attributions through ActivityAttributionLoader -> IAdminService.GetActivityAttributionsAsync!
+        // Wire real TimelineActivities + ActivityAttributionLoader (with TimelineActivitiesProvider!) + ChatActivitySnapshotLoader!
+        var chatTimelineActivities = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
+        chatTimelineActivities.ApplyPage(timelineActivitiesPage);
+        group.SetTimelineActivities(chatTimelineActivities);
+
         var attributionLoader = new ActivityAttributionLoader(gateway, projectId, group, Dispatcher.CurrentDispatcher)
         {
-            ShownBranch = () => branchId
+            ShownBranch = () => branchId,
+            TimelineActivitiesProvider = () => chatTimelineActivities.Items.Select(r => r.View).ToArray()
         };
         attributionLoader.SetPaused(false);
         PumpTask(attributionLoader.FlushAsync());
+
+        var snapshotLoader = new ChatActivitySnapshotLoader(gateway, projectId, group, Dispatcher.CurrentDispatcher)
+        {
+            ShownBranch = () => branchId
+        };
+        snapshotLoader.SetPaused(false);
+        PumpTask(snapshotLoader.FlushAsync());
         group.RefreshChatStream();
 
         var shell = new MainWindowViewModel(new AppInfo(), queryProxy, commandProxy, adminProxy, eventProxy, new AvatarStore(dataDir));
@@ -665,20 +775,22 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         var chatView = (ChatView)window.FindName("ChatView");
         ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chatView.FindName("MessageHistory"));
 
-        var timelineActivities = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
-        ((ChatListView)chatView.FindName("ListSurface")).UseActivityFeed(timelineActivities);
-        timelineActivities.ApplyPage(timelineActivitiesPage);
+        var listTimelineActivities = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
+        ((ChatListView)chatView.FindName("ListSurface")).UseActivityFeed(listTimelineActivities);
+        listTimelineActivities.ApplyPage(timelineActivitiesPage);
         Drain();
 
         var fixture = new Phase1MainWindowFixture(
-            dataDir, window, shell, group, chatView, gateway, attributionLoader, timelineActivities,
+            dataDir, window, shell, group, chatView, gateway, attributionLoader, snapshotLoader, chatTimelineActivities,
             projectId, branchId, alice, bob, charlie, dave, root1, root2, davePending);
         fixture.disposables.Add(branches);
         fixture.disposables.Add(alicePicker);
         fixture.disposables.Add(bobPicker);
         fixture.disposables.Add(turnControls);
         fixture.disposables.Add(attributionLoader);
-        fixture.disposables.Add(timelineActivities);
+        fixture.disposables.Add(snapshotLoader);
+        fixture.disposables.Add(chatTimelineActivities);
+        fixture.disposables.Add(listTimelineActivities);
         return fixture;
     }
 
@@ -808,6 +920,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         ActivityAttributionQuery query,
         IReadOnlyDictionary<(Guid MembershipId, string ActionId), ActivityTurnAttribution> byTurn,
         IReadOnlyDictionary<Guid, ActivityTurnAttribution> byMessage,
+        IReadOnlyDictionary<string, ActivityTurnAttribution> byActivity,
         IReadOnlyDictionary<(Guid MembershipId, string SessionKey, string TaskId), ActivityTurnAttribution> byBg)
     {
         var turns = new List<ActivityTurnAttribution>();
@@ -822,13 +935,19 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             if (byMessage.TryGetValue(id, out var attr))
                 messages.Add(new ActivityMessageAttribution(id, attr));
         }
+        var activities = new List<ActivityItemAttribution>();
+        foreach (var actId in query.ActivityIds)
+        {
+            if (byActivity.TryGetValue(actId, out var attr))
+                activities.Add(new ActivityItemAttribution(actId, attr));
+        }
         var bgs = new List<ActivityBackgroundAttribution>();
         foreach (var bg in query.BackgroundTasks)
         {
             if (byBg.TryGetValue((bg.MembershipId, bg.SessionKey, bg.TaskId), out var attr))
                 bgs.Add(new ActivityBackgroundAttribution(bg, attr));
         }
-        return new ActivityAttributionPage(projectId, branchId, turns, messages, [], bgs);
+        return new ActivityAttributionPage(projectId, branchId, turns, messages, activities, bgs);
     }
 
     private static RouteModelSettingsView MakeRouteModelState(

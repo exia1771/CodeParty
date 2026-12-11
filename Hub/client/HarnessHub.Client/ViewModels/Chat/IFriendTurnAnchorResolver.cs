@@ -62,6 +62,17 @@ public interface IFriendTurnAnchorResolver
     /// <summary>Returns the confirmed attribution for a background task using its exact <c>(BranchId, MembershipId, SessionKey, TaskId)</c> key.</summary>
     FriendTurnAttribution? ResolveBackgroundTaskAttribution(GroupViewModel group, BackgroundTaskItemViewModel task);
 
+    /// <summary>Returns the confirmed attribution for a single <see cref="TimelineActivityView"/> observation, if known.</summary>
+    FriendTurnAttribution? ResolveActivityAttribution(GroupViewModel group, TimelineActivityView activity) => null;
+
+    /// <summary>Projects a confirmed <see cref="ActivityTurnAttribution"/> against the currently loaded messages/replies.</summary>
+    FriendTurnAttribution ProjectAttribution(GroupViewModel group, ActivityTurnAttribution stored) =>
+        new(stored.AnchorMessageId, stored.SourceMessageId, stored.ActionId, stored.MembershipId, stored.AgentId,
+            stored.SourceEventId == Guid.Empty ? null : stored.SourceEventId, IsConfirmed: true);
+
+    /// <summary>Returns all confirmed durable <see cref="ChatActivitySnapshotView"/> observations cached for the viewed branch.</summary>
+    IReadOnlyList<ChatActivitySnapshotView> GetSnapshots(GroupViewModel group) => [];
+
     IReadOnlyList<OldRoundBackgroundAttachment> ResolveOldRoundBackgroundTasks(
         GroupViewModel group,
         IReadOnlyDictionary<Guid, Guid?> currentAnchors,
@@ -69,9 +80,11 @@ public interface IFriendTurnAnchorResolver
 }
 
 /// <summary>
-/// Authoritative attribution store backed directly by Sol's <see cref="ActivityAttributionPage"/> DTOs:
+/// Authoritative attribution &amp; snapshot store backed directly by Sol's <see cref="ActivityAttributionPage"/>
+/// and <see cref="ChatActivitySnapshotPage"/> DTOs (zero duplicate client DTOs):
 /// <list type="bullet">
 /// <item><description>Turns: <c>(BranchId, MembershipId, ActionId)</c></description></item>
+/// <item><description>Snapshots: <c>(BranchId, MembershipId, ActionId)</c></description></item>
 /// <item><description>Messages: <c>(BranchId, MessageId)</c></description></item>
 /// <item><description>Activities: <c>(BranchId, ActivityId)</c></description></item>
 /// <item><description>BackgroundTasks: <c>(BranchId, MembershipId, SessionKey, TaskId)</c></description></item>
@@ -83,6 +96,7 @@ public interface IFriendTurnAnchorResolver
 public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
 {
     private readonly Dictionary<(Guid BranchId, Guid MembershipId, string ActionId), ActivityTurnAttribution> turnAttributions = [];
+    private readonly Dictionary<(Guid BranchId, Guid MembershipId, string ActionId), ChatActivitySnapshotView> snapshotsByTurn = [];
     private readonly Dictionary<(Guid BranchId, Guid MessageId), ActivityTurnAttribution> messageAttributions = [];
     private readonly Dictionary<(Guid BranchId, string ActivityId), ActivityTurnAttribution> activityAttributions = [];
     private readonly Dictionary<(Guid BranchId, Guid MembershipId, string SessionKey, string TaskId), ActivityTurnAttribution> backgroundAttributions = [];
@@ -192,6 +206,73 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         return backgroundAttributions.TryGetValue((branchId, membershipId, session, task), out attribution!);
     }
 
+    /// <summary>
+    /// Applies a real <see cref="ChatActivitySnapshotPage"/> returned by <c>IAdminService.GetChatActivitySnapshotsAsync</c>.
+    /// Deduplicates by <c>(BranchId, MembershipId, ActionId)</c>, preserves first-confirmed attribution without
+    /// overwriting old-round anchors, and updates refreshed historical observations/plan/usage in place.
+    /// </summary>
+    public bool ApplySnapshotPage(ChatActivitySnapshotPage page)
+    {
+        if (page is null) return false;
+        var branchKey = page.BranchId;
+        var changed = false;
+
+        foreach (var snapshot in page.Items)
+        {
+            if (snapshot?.Attribution is not { } attr) continue;
+            var action = NormalizeAction(attr.ActionId);
+            if (attr.MembershipId == Guid.Empty || action is null) continue;
+
+            var key = (branchKey, attr.MembershipId, action);
+            if (turnAttributions.TryAdd(key, attr))
+                changed = true;
+
+            if (!snapshotsByTurn.TryGetValue(key, out var existing) || !SnapshotEquals(existing, snapshot))
+            {
+                // Preserve first-confirmed attribution if already present; refresh plan/outcome/usage/observed fields.
+                var normalized = turnAttributions.TryGetValue(key, out var confirmedAttr)
+                    ? snapshot with { Attribution = confirmedAttr }
+                    : snapshot;
+                snapshotsByTurn[key] = normalized;
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
+    public bool TryGetSnapshot(Guid branchId, Guid membershipId, string actionId, out ChatActivitySnapshotView snapshot)
+    {
+        var action = NormalizeAction(actionId);
+        if (membershipId == Guid.Empty || action is null)
+        {
+            snapshot = default!;
+            return false;
+        }
+        return snapshotsByTurn.TryGetValue((branchId, membershipId, action), out snapshot!);
+    }
+
+    public IReadOnlyList<ChatActivitySnapshotView> GetSnapshots(GroupViewModel group) =>
+        GetSnapshots(BranchKeyOf(group));
+
+    public IReadOnlyList<ChatActivitySnapshotView> GetSnapshots(Guid branchId) =>
+        snapshotsByTurn.Where(entry => entry.Key.BranchId == branchId).Select(entry => entry.Value).ToArray();
+
+    private static bool SnapshotEquals(ChatActivitySnapshotView a, ChatActivitySnapshotView b) =>
+        a.Sequence == b.Sequence
+        && a.FirstStartedAt == b.FirstStartedAt
+        && a.ObservedAt == b.ObservedAt
+        && Equals(a.LastExecution, b.LastExecution)
+        && Equals(a.LastOutcome, b.LastOutcome)
+        && a.UsageHasMore == b.UsageHasMore
+        && a.Usage.Count == b.Usage.Count
+        && a.Plan?.ActivityId == b.Plan?.ActivityId
+        && a.Plan?.PlanUpdatedAt == b.Plan?.PlanUpdatedAt
+        && a.Plan?.StepsTotal == b.Plan?.StepsTotal
+        && a.Plan?.StepsCompleted == b.Plan?.StepsCompleted
+        && a.Plan?.StepsInProgress == b.Plan?.StepsInProgress
+        && (a.Plan?.Entries?.Count ?? -1) == (b.Plan?.Entries?.Count ?? -1);
+
     /// <summary>Returns all confirmed turn attributions cached for the given branch (deduplicated by logical key).</summary>
     public IReadOnlyList<ActivityTurnAttribution> GetConfirmedTurns(Guid branchId) =>
         turnAttributions.Where(entry => entry.Key.BranchId == branchId).Select(entry => entry.Value).ToArray();
@@ -258,6 +339,8 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         var key = branchId ?? Guid.Empty;
         foreach (var entry in turnAttributions.Keys.Where(pair => pair.BranchId == key).ToArray())
             turnAttributions.Remove(entry);
+        foreach (var entry in snapshotsByTurn.Keys.Where(pair => pair.BranchId == key).ToArray())
+            snapshotsByTurn.Remove(entry);
         foreach (var entry in messageAttributions.Keys.Where(pair => pair.BranchId == key).ToArray())
             messageAttributions.Remove(entry);
         foreach (var entry in activityAttributions.Keys.Where(pair => pair.BranchId == key).ToArray())
@@ -269,6 +352,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
     public void ClearAll()
     {
         turnAttributions.Clear();
+        snapshotsByTurn.Clear();
         messageAttributions.Clear();
         activityAttributions.Clear();
         backgroundAttributions.Clear();
@@ -374,22 +458,21 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         if (confirmedOutcome is not null && friendMessages.Count == 0)
             return ProjectStored(confirmedOutcome, byId, group);
 
-        // 6. Explicit wire-graph ParentMessageId / ReplyToMessageId on the friend's latest message
-        //    (covers direct thread replies on older Hubs without backend attribution; never guesses by timestamp).
+        // 6. Explicit wire-graph ReplyToMessageId / ParentMessageId on the friend's latest message
+        //    (covers direct thread replies on older Hubs without backend attribution; preserves exact loaded
+        //    user reply IDs instead of squashing back to an older top-level root).
         if (friendMessages.Count > 0)
         {
             var latest = friendMessages[^1];
-            if (latest.ParentMessageId is { } parentId)
+            if (latest.ReplyToMessageId is { } replyToId
+                && ResolveLoadedAnchor(replyToId, group) is { } exactReplyAnchor)
             {
-                var rootId = TraceToExistingTopLevelRoot(parentId, byId, group);
-                if (rootId is not null)
-                    return new FriendTurnAttribution(rootId, latest.ReplyToMessageId ?? parentId, AgentId: member.AgentId, MembershipId: member.MembershipId, IsConfirmed: true);
+                return new FriendTurnAttribution(exactReplyAnchor, replyToId, AgentId: member.AgentId, MembershipId: member.MembershipId, IsConfirmed: true);
             }
-            if (latest.ReplyToMessageId is { } replyToId)
+            if (latest.ParentMessageId is { } parentId
+                && ResolveLoadedAnchor(parentId, group) is { } exactParentAnchor)
             {
-                var rootId = TraceToExistingTopLevelRoot(replyToId, byId, group);
-                if (rootId is not null)
-                    return new FriendTurnAttribution(rootId, replyToId, AgentId: member.AgentId, MembershipId: member.MembershipId, IsConfirmed: true);
+                return new FriendTurnAttribution(exactParentAnchor, latest.ReplyToMessageId ?? parentId, AgentId: member.AgentId, MembershipId: member.MembershipId, IsConfirmed: true);
             }
         }
 
@@ -405,22 +488,34 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         if (message.MessageId is { } msgId && messageAttributions.TryGetValue((branchKey, msgId), out var stored))
             return ProjectStored(stored, byId, group);
 
-        if (message.ParentMessageId is { } parentId)
+        if (message.ReplyToMessageId is { } replyToId
+            && ResolveLoadedAnchor(replyToId, group) is { } exactReplyAnchor)
         {
-            var rootId = TraceToExistingTopLevelRoot(parentId, byId, group);
-            if (rootId is not null)
-                return new FriendTurnAttribution(rootId, message.ReplyToMessageId ?? parentId, AgentId: message.Author?.AgentId, MembershipId: message.Author?.MembershipId, IsConfirmed: true);
+            return new FriendTurnAttribution(exactReplyAnchor, replyToId, AgentId: message.Author?.AgentId, MembershipId: message.Author?.MembershipId, IsConfirmed: true);
         }
 
-        if (message.ReplyToMessageId is { } replyToId)
+        if (message.ParentMessageId is { } parentId
+            && ResolveLoadedAnchor(parentId, group) is { } exactParentAnchor)
         {
-            var rootId = TraceToExistingTopLevelRoot(replyToId, byId, group);
-            if (rootId is not null)
-                return new FriendTurnAttribution(rootId, replyToId, AgentId: message.Author?.AgentId, MembershipId: message.Author?.MembershipId, IsConfirmed: true);
+            return new FriendTurnAttribution(exactParentAnchor, message.ReplyToMessageId ?? parentId, AgentId: message.Author?.AgentId, MembershipId: message.Author?.MembershipId, IsConfirmed: true);
         }
 
         return null;
     }
+
+    public FriendTurnAttribution? ResolveActivityAttribution(GroupViewModel group, TimelineActivityView activity)
+    {
+        if (string.IsNullOrEmpty(activity.ActivityId)) return null;
+        var branchKey = BranchKeyOf(group);
+        if (branchKey != Guid.Empty && activity.BranchId != branchKey)
+            return null;
+        if (!activityAttributions.TryGetValue((branchKey, activity.ActivityId), out var stored))
+            return null;
+        return ProjectStored(stored, BuildMessageIndex(group), group);
+    }
+
+    public FriendTurnAttribution ProjectAttribution(GroupViewModel group, ActivityTurnAttribution stored) =>
+        ProjectStored(stored, BuildMessageIndex(group), group);
 
     public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, Guid messageId)
     {
@@ -538,39 +633,34 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
                 IsConfirmed: true);
         }
 
-        var loadedRoot = ResolveVisibleAnchor(stored.AnchorMessageId, byId, group);
+        var loadedAnchor = ResolveLoadedAnchor(stored.AnchorMessageId, group);
         return new FriendTurnAttribution(
-            AnchorRootMessageId: loadedRoot,
+            AnchorRootMessageId: loadedAnchor,
             SourceMessageId: stored.SourceMessageId,
             ActionId: action,
             MembershipId: membership,
             AgentId: agent,
             SourceEventId: sourceEvent,
-            UnloadedAnchorMessageId: loadedRoot is null ? stored.AnchorMessageId : null,
+            UnloadedAnchorMessageId: loadedAnchor is null ? stored.AnchorMessageId : null,
             IsConfirmed: true);
     }
 
     /// <summary>
-    /// Resolves an authoritative <c>AnchorMessageId</c> to the exact visible user message/reply row when it is
-    /// currently visible in the chat stream (so replying inside an expanded thread anchors the new round right
-    /// below that reply), falling back to its loaded top-level root when the reply is folded.
+    /// Resolves an authoritative <c>AnchorMessageId</c> strictly to the exact loaded top-level message or
+    /// loaded thread reply (even when the thread is currently folded — never squashing a reply anchor back
+    /// to an older top-level root). Returns null when the exact anchor is not loaded yet so the UI shows
+    /// an explicit unloaded-anchor state instead of mis-attaching to an unrelated root.
     /// </summary>
-    private static Guid? ResolveVisibleAnchor(
-        Guid? anchorMessageId,
-        IReadOnlyDictionary<Guid, MessageItemViewModel> byId,
-        GroupViewModel group)
+    private static Guid? ResolveLoadedAnchor(Guid? anchorMessageId, GroupViewModel group)
     {
         if (anchorMessageId is not { } id || id == Guid.Empty) return null;
         if (HasTopLevelAnchor(group, id)) return id;
         foreach (var thread in EnumerateThreads(group))
         {
-            if (thread.Root.IsThreadExpanded
-                && thread.Replies.OfType<MessageItemViewModel>().Any(reply => reply.MessageId == id))
-            {
+            if (thread.Replies.OfType<MessageItemViewModel>().Any(reply => reply.MessageId == id))
                 return id;
-            }
         }
-        return TraceToExistingTopLevelRoot(id, byId, group);
+        return null;
     }
 
     internal static IEnumerable<ThreadViewModel> EnumerateThreads(GroupViewModel group)
@@ -606,34 +696,6 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
             }
         }
         return index;
-    }
-
-    private static Guid? TraceToExistingTopLevelRoot(
-        Guid? startMessageId,
-        IReadOnlyDictionary<Guid, MessageItemViewModel> byId,
-        GroupViewModel group)
-    {
-        if (startMessageId is not { } current || current == Guid.Empty) return null;
-        var visited = new HashSet<Guid>();
-        while (visited.Add(current))
-        {
-            if (byId.TryGetValue(current, out var message))
-            {
-                if (message.ParentMessageId is { } parent && parent != current)
-                {
-                    current = parent;
-                    continue;
-                }
-                if (message.ReplyToMessageId is { } replyTo && replyTo != current)
-                {
-                    current = replyTo;
-                    continue;
-                }
-            }
-            break;
-        }
-
-        return HasTopLevelAnchor(group, current) ? current : null;
     }
 
     private static Guid? FindThreadRootContainingMessage(GroupViewModel group, Guid messageId)

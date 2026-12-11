@@ -181,7 +181,9 @@ public sealed partial class ProjectConnection : IDisposable
     private readonly ReceiverWorkPoller workPoller;
     private readonly BackgroundTaskPoller backgroundPoller;
     private readonly ReceiverEventFailurePoller failurePoller;
+    private readonly TimelineActivitiesViewModel timelineActivities;
     private readonly ActivityAttributionLoader attributionLoader;
+    private readonly ChatActivitySnapshotLoader snapshotLoader;
     private readonly GroupViewModel group;
     private readonly Guid projectId;
     private readonly Dispatcher dispatcher;
@@ -314,7 +316,15 @@ public sealed partial class ProjectConnection : IDisposable
         workPoller = new ReceiverWorkPoller(gateway, projectId, group, dispatcher);
         backgroundPoller = new BackgroundTaskPoller(gateway, projectId, group, dispatcher);
         failurePoller = new ReceiverEventFailurePoller(gateway, projectId, group, dispatcher);
-        attributionLoader = new ActivityAttributionLoader(gateway, projectId, group, dispatcher);
+        timelineActivities = new TimelineActivitiesViewModel(gateway, projectId, () => ShownBranchId);
+        attributionLoader = new ActivityAttributionLoader(gateway, projectId, group, dispatcher)
+        {
+            TimelineActivitiesProvider = () => timelineActivities.Items.Select(row => row.View).ToArray()
+        };
+        snapshotLoader = new ChatActivitySnapshotLoader(gateway, projectId, group, dispatcher);
+        timelineActivities.Changed += OnTimelineActivitiesChanged;
+        attributionLoader.AttributionsApplied += OnAttributionsApplied;
+        group.SetTimelineActivities(timelineActivities);
         InitializeBranches();
         group.RemoveMemberHandler = RemoveMemberAsync;
         group.Background.SetAvailable(true);
@@ -631,6 +641,11 @@ public sealed partial class ProjectConnection : IDisposable
     }
 
     internal ActivityAttributionLoader AttributionLoader => attributionLoader;
+    internal ChatActivitySnapshotLoader SnapshotLoader => snapshotLoader;
+    internal TimelineActivitiesViewModel TimelineActivities => timelineActivities;
+
+    private void OnTimelineActivitiesChanged() => attributionLoader.RequestRefresh();
+    private void OnAttributionsApplied() => snapshotLoader.RequestRefresh();
 
     /// <summary>Catches up after a reported failure without discarding paged history or the reading position.</summary>
     public Task ResyncAsync()
@@ -638,6 +653,7 @@ public sealed partial class ProjectConnection : IDisposable
         recoveryTimer.Stop();
         if (inBackground || suspended || Lifetime.IsCancellationRequested) return Task.CompletedTask;
         attributionLoader.OnReconnect();
+        snapshotLoader.OnReconnect();
         return Task.WhenAll(RefreshGatedAsync(messages: true, runtime: true), RefreshThreadAsync(), branches.RefreshSessionsAsync());
     }
 
@@ -711,7 +727,13 @@ public sealed partial class ProjectConnection : IDisposable
         workPoller.Dispose();
         backgroundPoller.Dispose();
         failurePoller.Dispose();
+        timelineActivities.Changed -= OnTimelineActivitiesChanged;
+        attributionLoader.AttributionsApplied -= OnAttributionsApplied;
+        if (ReferenceEquals(group.TimelineActivities, timelineActivities))
+            group.SetTimelineActivities(null);
+        timelineActivities.Dispose();
         attributionLoader.Dispose();
+        snapshotLoader.Dispose();
         group.ThreadOpener = null;
         if (group.ReadMessageMarkers?.Target == this)
         {
@@ -844,6 +866,7 @@ public sealed partial class ProjectConnection : IDisposable
             LoadUnloadedDecisionCards();
             group.RebindOpenThreadRoots();
             attributionLoader.RequestRefresh();
+            snapshotLoader.RequestRefresh();
             return Current();
         }
         finally { ReleaseTimelineBuildSends(); }
@@ -908,6 +931,8 @@ public sealed partial class ProjectConnection : IDisposable
             edge.HasMore = olderCursor is not null;
             LoadUnloadedDecisionCards();
             attributionLoader.RequestRefresh();
+            _ = snapshotLoader.LoadOlderAsync();
+            _ = timelineActivities.LoadOlderAsync();
         }
         catch (OperationCanceledException)
         {
@@ -2808,6 +2833,9 @@ public sealed partial class ProjectConnection : IDisposable
         backgroundPoller.SetPaused(paused);
         failurePoller.SetPaused(paused);
         attributionLoader.SetPaused(paused);
+        snapshotLoader.SetPaused(paused);
+        if (paused) timelineActivities.Stop();
+        else timelineActivities.Start();
     }
 
     private void OnOverviewScopeChanged() => ShowOverview();

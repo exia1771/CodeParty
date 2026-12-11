@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Windows.Input;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
@@ -7,11 +8,22 @@ using HarnessHub.Client.Presentation;
 using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Telemetry;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
 /// <summary>One bar segment inside the compact plan progress indicator.</summary>
 public sealed record PlanSegmentItem(bool IsDone, bool IsActive);
+
+/// <summary>Display row for one plan checklist step (from live <see cref="WorkPlanEntryViewModel"/> or persisted <see cref="ChatActivityPlanSnapshot"/>).</summary>
+public sealed record BubblePlanStepItem(string Text, bool IsCompleted, bool IsActive, string StatusLabel);
+
+/// <summary>Display row for one real tool/skill operation (from attributed <see cref="TimelineActivityView"/> or live <see cref="WorkItemViewModel"/>).</summary>
+public sealed record BubbleOperationItem(string Title, string KindIcon, string StatusLabel, DateTimeOffset SortAt);
+
+/// <summary>Display row for one completed native turn usage ledger entry from <see cref="ChatActivitySnapshotView.Usage"/>.</summary>
+public sealed record BubbleUsageSampleItem(string EntryId, string HeaderText, string DetailText, string? CostText);
 
 /// <summary>
 /// One browsable chronological item (message or interaction card) inside a friend's activity bubble or snapshot.
@@ -120,8 +132,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private readonly ObservableCollection<InteractionCardViewModel> pendingInteractions = [];
     private readonly ObservableCollection<BackgroundTaskItemViewModel> backgroundTasks = [];
     private readonly ObservableCollection<PlanSegmentItem> planSegments = [];
-    private readonly ObservableCollection<WorkPlanEntryViewModel> detailPlanEntries = [];
-    private readonly ObservableCollection<WorkItemViewModel> detailRecentOperations = [];
+    private readonly ObservableCollection<BubblePlanStepItem> detailPlanEntries = [];
+    private readonly ObservableCollection<BubbleOperationItem> detailRecentOperations = [];
+    private readonly ObservableCollection<BubbleUsageSampleItem> recordedUsageSamples = [];
 
     private readonly LocalCommand previousMessageCommand;
     private readonly LocalCommand nextMessageCommand;
@@ -136,7 +149,11 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private ActivityRowViewModel? activityRow;
     private WorkPlanViewModel? plan;
     private WorkPlanViewModel? frozenHistoricalPlan;
+    private ChatActivitySnapshotView? durableSnapshot;
     private bool isHistoricalSnapshot;
+    private bool hasPlanEntriesNotRecorded;
+    private string? planFractionText;
+    private bool hasPlanProgress;
     private BubbleHistoryEntryViewModel? currentEntry;
     private int selectedIndex = -1;
     private bool isViewingCurrentRound = true;
@@ -232,6 +249,10 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     }
 
     public bool IsAnchoredToRoot => AnchorRootMessageId is not null;
+    public bool HasUnloadedAnchor => AnchorRootMessageId is null && UnloadedAnchorMessageId is not null;
+    public string UnloadedAnchorText => Loc.T("Chat.Activity.UnloadedAnchor");
+    public string UnloadedAnchorTip => Loc.T("Chat.Activity.UnloadedAnchorTip");
+    public ChatActivitySnapshotView? DurableSnapshot => durableSnapshot;
     public MessageItemViewModel? LatestMessage => messages.Count > 0 ? messages[^1] : null;
     public IReadOnlyList<MessageItemViewModel> CurrentRoundMessages => messages;
     public bool HasCurrentRoundMessages => messages.Count > 0;
@@ -391,8 +412,16 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         !string.IsNullOrWhiteSpace(CurrentMessage?.AuthorConnectorName) ? CurrentMessage!.AuthorConnectorName
         : (!isHistoricalSnapshot && Member.ChatRuntime is { } runtime && (runtime.Snapshot.Model.DisplayName ?? runtime.Snapshot.Model.Id) is { Length: > 0 })
             ? runtime.ModelName
-            : null;
-    public string? DisplayTimeText => currentEntry?.TimeText;
+            : (isHistoricalSnapshot && durableSnapshot?.Usage.FirstOrDefault()?.Model?.ModelId is { Length: > 0 } snapModel)
+                ? snapModel
+                : null;
+    public string? DisplayTimeText => currentEntry?.TimeText
+        ?? (durableSnapshot?.LastOutcome?.At ?? durableSnapshot?.ObservedAt ?? durableSnapshot?.FirstStartedAt)?.ToLocalTime().ToString("HH:mm");
+    public string? HistoricalOutcomeText => ResolveHistoricalOutcomeText(durableSnapshot);
+    public bool HasHistoricalOutcome => isHistoricalSnapshot && !string.IsNullOrEmpty(HistoricalOutcomeText);
+    public string EmptyBodyFallbackText => isHistoricalSnapshot
+        ? (HistoricalOutcomeText ?? Loc.T("Chat.Activity.SnapshotLabel"))
+        : (!string.IsNullOrWhiteSpace(CurrentActivityText) ? CurrentActivityText! : Loc.T("Chat.Activity.LiveStatusOnly"));
     public bool HasRunningBackgroundTasks => backgroundTasks.Any(task => task.IsLiveRunning);
     public bool IsHistoricalBackgroundRunning => isHistoricalSnapshot && HasRunningBackgroundTasks;
     public string Status => isHistoricalSnapshot
@@ -449,13 +478,14 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasWorkspaceWarning => !isHistoricalSnapshot && activityRow?.HasWorkspaceWarning == true;
     public bool HasWorkspaceSelectionRequired => !isHistoricalSnapshot && activityRow?.HasWorkspaceSelectionRequired == true;
 
-    // Evidence-backed process / plan / activity / background summary.
+    // Evidence-backed process / plan / activity / background / recorded completed-turn usage summary.
     public ActivityRowViewModel? ActivityRow => isHistoricalSnapshot ? null : activityRow;
     public WorkPlanViewModel? Plan => isHistoricalSnapshot ? frozenHistoricalPlan : plan;
     public ObservableCollection<BackgroundTaskItemViewModel> BackgroundTasks => backgroundTasks;
     public ObservableCollection<PlanSegmentItem> PlanSegments => planSegments;
-    public ObservableCollection<WorkPlanEntryViewModel> DetailPlanEntries => detailPlanEntries;
-    public ObservableCollection<WorkItemViewModel> DetailRecentOperations => detailRecentOperations;
+    public ObservableCollection<BubblePlanStepItem> DetailPlanEntries => detailPlanEntries;
+    public ObservableCollection<BubbleOperationItem> DetailRecentOperations => detailRecentOperations;
+    public ObservableCollection<BubbleUsageSampleItem> RecordedUsageSamples => recordedUsageSamples;
 
     public int RealToolCount => realToolCount;
     public int RealSubagentCount => realSubagentCount;
@@ -463,21 +493,33 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasTools => realToolCount > 0;
     public bool HasSubagents => realSubagentCount > 0;
     public bool HasBackgroundCommands => realBackgroundCommandCount > 0;
-    public bool HasPlanProgress => Plan is { HasPlan: true, Total: > 0 };
-    public string? PlanFractionText => HasPlanProgress ? Plan!.ProgressText : null;
-    public string? StepBadge => (!isHistoricalSnapshot ? activityRow?.StepBadge : null) ?? (HasPlanProgress ? Plan!.StepText : null);
+    public bool HasPlanProgress => hasPlanProgress;
+    public bool HasPlanEntriesNotRecorded => hasPlanEntriesNotRecorded;
+    public string? PlanFractionText => planFractionText;
+    public string? StepBadge => (!isHistoricalSnapshot ? activityRow?.StepBadge : null) ?? (HasPlanProgress ? PlanFractionText : null);
     public string? CurrentActivityText => isHistoricalSnapshot ? null : activityRow?.InlineText;
     public bool CurrentActivityIsCode => !isHistoricalSnapshot && activityRow?.InlineIsCode == true;
     public string? ElapsedText => !isHistoricalSnapshot && activityRow is { IsWorking: true, HasElapsed: true } ? activityRow.ElapsedText : null;
     public bool HasElapsed => !string.IsNullOrEmpty(ElapsedText);
+    public bool HasRecordedUsage => recordedUsageSamples.Count > 0;
+    public bool UsageHasMore => durableSnapshot?.UsageHasMore == true;
+    public string? RecordedUsageSummaryText => !HasRecordedUsage
+        ? null
+        : UsageHasMore
+            ? Loc.F("Chat.Activity.RecordedUsageTruncated", recordedUsageSamples.Count)
+            : Loc.F("Chat.Activity.RecordedUsageCount", recordedUsageSamples.Count);
+    public string? RecordedUsageMoreHint => UsageHasMore
+        ? Loc.F("Chat.Activity.RecordedUsageMoreHint", recordedUsageSamples.Count)
+        : null;
     public string ProcessSummaryText => processSummaryText;
     public bool HasProcessSummary =>
         HasTools || HasSubagents || HasBackgroundCommands || HasPlanProgress
         || !string.IsNullOrEmpty(CurrentActivityText) || HasElapsed;
-    public bool HasFooter => HasProcessSummary || HasRuntimeMetrics || HasTurn || HasDetailsContent;
+    public bool HasFooter => HasProcessSummary || HasRuntimeMetrics || HasRecordedUsage || HasTurn || HasDetailsContent;
     public bool HasDetailsContent =>
-        detailPlanEntries.Count > 0 || detailRecentOperations.Count > 0 || backgroundTasks.Count > 0 || HasRuntimeMetrics;
-    public string? CurrentTaskTitle => Plan?.CurrentTask?.Title;
+        detailPlanEntries.Count > 0 || detailRecentOperations.Count > 0 || backgroundTasks.Count > 0
+        || HasRuntimeMetrics || HasRecordedUsage || HasPlanEntriesNotRecorded;
+    public string? CurrentTaskTitle => !isHistoricalSnapshot ? Plan?.CurrentTask?.Title : frozenHistoricalPlan?.CurrentTask?.Title;
     public bool HasCurrentTaskTitle => !string.IsNullOrWhiteSpace(CurrentTaskTitle);
 
     public bool IsDetailsExpanded
@@ -519,7 +561,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         BranchId: group.Branches?.ViewedBranchId,
         MessageId: CurrentMessage?.MessageId ?? CurrentHistoryCard?.MessageId,
         InteractionId: ActivePendingInteraction?.InteractionId ?? CurrentHistoryCard?.InteractionId,
-        SessionTaskId: Plan?.CurrentTask?.TaskId,
+        SessionTaskId: durableSnapshot?.Plan?.SessionTaskId ?? Plan?.CurrentTask?.TaskId,
         AgentId: Member.AgentId);
 
     public bool ContainsMessage(Guid messageId) =>
@@ -556,17 +598,20 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         WorkPlanViewModel? nextPlan,
         IReadOnlyList<BackgroundTaskItemViewModel> nextBackgroundTasks,
         bool historical,
-        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex)
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex,
+        ChatActivitySnapshotView? snapshot = null,
+        IReadOnlyList<TimelineActivityView>? attributedActivities = null)
     {
         var wasHistorical = isHistoricalSnapshot;
         if (historical && !wasHistorical && plan is not null && frozenHistoricalPlan is null)
             frozenHistoricalPlan = plan;
 
         isHistoricalSnapshot = historical;
+        durableSnapshot = snapshot;
         UpdateEntries(roundMessages, roundHistoryCards, messageIndex);
         UpdatePendingInteractions(nextPending);
         AttachActivityRow(historical ? null : nextActivityRow);
-        UpdatePlanAndBackground(historical ? frozenHistoricalPlan : nextPlan, nextBackgroundTasks);
+        UpdatePlanActivitiesAndUsage(historical ? frozenHistoricalPlan : nextPlan, nextBackgroundTasks, snapshot, attributedActivities);
         RaiseAllDisplayProperties();
     }
 
@@ -782,7 +827,11 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         nextPendingCommand.RaiseCanExecuteChanged();
     }
 
-    private void UpdatePlanAndBackground(WorkPlanViewModel? nextPlan, IReadOnlyList<BackgroundTaskItemViewModel> nextBackground)
+    private void UpdatePlanActivitiesAndUsage(
+        WorkPlanViewModel? nextPlan,
+        IReadOnlyList<BackgroundTaskItemViewModel> nextBackground,
+        ChatActivitySnapshotView? snapshot,
+        IReadOnlyList<TimelineActivityView>? attributedActivities)
     {
         if (!isHistoricalSnapshot)
             plan = nextPlan;
@@ -795,47 +844,191 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         realSubagentCount = nextBackground.Count(task => task.IsSubagent);
         realBackgroundCommandCount = nextBackground.Count(task => !task.IsSubagent);
 
-        var toolCount = 0;
-        var recentOps = new List<WorkItemViewModel>();
-        if (activePlan is not null)
+        // 1. Real tool/skill operations: prefer attributed TimelineActivityView pagination records (deduped by ActivityId,
+        //    highest Sequence wins) for durable historical accuracy; supplement with live WorkPlanViewModel operations when live.
+        var recentOps = new List<BubbleOperationItem>();
+        var timelineTools = new Dictionary<string, TimelineActivityView>(StringComparer.Ordinal);
+        if (attributedActivities is { Count: > 0 })
         {
-            foreach (var entry in activePlan.Entries)
+            foreach (var act in attributedActivities)
             {
-                foreach (var item in entry.Items)
+                if (!string.Equals(act.Kind, "tool", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!timelineTools.TryGetValue(act.ActivityId, out var prev) || act.Sequence > prev.Sequence)
+                    timelineTools[act.ActivityId] = act;
+            }
+        }
+
+        foreach (var act in timelineTools.Values.OrderBy(a => a.StartedAt == default ? a.ObservedAt : a.StartedAt).ThenBy(a => a.Sequence))
+        {
+            var row = new ChatListActivityRowViewModel(act);
+            var statusPart = FormatActivityStatus(act.Status);
+            var meta = row.MetaText is { Length: > 0 } m ? $"{statusPart} · {m}" : statusPart;
+            recentOps.Add(new BubbleOperationItem(row.Title, row.IconKind, meta, row.StartedAt));
+        }
+
+        var toolCount = timelineTools.Count;
+        if (activePlan is not null && (!isHistoricalSnapshot || toolCount == 0))
+        {
+            var seenTitles = new HashSet<string>(recentOps.Select(op => op.Title), StringComparer.Ordinal);
+            void CollectWorkItems(IEnumerable<WorkItemViewModel> workItems)
+            {
+                foreach (var item in workItems)
                 {
-                    if (!item.IsThought) toolCount++;
-                    recentOps.Add(item);
+                    if (item.IsThought) continue;
+                    if (seenTitles.Add(item.Title))
+                    {
+                        toolCount++;
+                        recentOps.Add(new BubbleOperationItem(item.Title, item.KindIcon, item.StatusLabel, item.StartedAt));
+                    }
                 }
             }
-            if (activePlan.UnplannedActivity is { } unplanned)
-            {
-                foreach (var item in unplanned.Items)
-                {
-                    if (!item.IsThought) toolCount++;
-                    recentOps.Add(item);
-                }
-            }
+            foreach (var entry in activePlan.Entries) CollectWorkItems(entry.Items);
+            if (activePlan.UnplannedActivity is { } unplanned) CollectWorkItems(unplanned.Items);
         }
         realToolCount = toolCount;
 
+        // 2. Plan progress & checklist: on historical snapshots, prefer official persisted ChatActivitySnapshotView.Plan
+        //    for THIS exact action (never backfilling from a later round's SessionTask!).
         planSegments.Clear();
-        if (activePlan is { HasPlan: true, Total: > 0 })
+        detailPlanEntries.Clear();
+        hasPlanProgress = false;
+        hasPlanEntriesNotRecorded = false;
+        planFractionText = null;
+
+        if (isHistoricalSnapshot && snapshot?.Plan is { } durablePlan)
+        {
+            if (durablePlan.Entries is { Count: > 0 } persistedEntries)
+            {
+                var done = 0;
+                foreach (var entry in persistedEntries)
+                {
+                    var completed = string.Equals(entry.Status, ReceiverWorkPlanStatuses.Completed, StringComparison.OrdinalIgnoreCase);
+                    var active = string.Equals(entry.Status, ReceiverWorkPlanStatuses.InProgress, StringComparison.OrdinalIgnoreCase);
+                    if (completed) done++;
+                    planSegments.Add(new PlanSegmentItem(completed, active));
+                    detailPlanEntries.Add(new BubblePlanStepItem(entry.Text, completed, active, FormatPlanEntryStatus(entry.Status)));
+                }
+                hasPlanProgress = persistedEntries.Count > 0;
+                planFractionText = $"{done}/{persistedEntries.Count}";
+            }
+            else if (durablePlan.Entries is null && durablePlan.StepsTotal is > 0)
+            {
+                var total = durablePlan.StepsTotal.Value;
+                var completed = Math.Clamp(durablePlan.StepsCompleted ?? 0, 0, total);
+                var inProgress = Math.Clamp(durablePlan.StepsInProgress ?? 0, 0, Math.Max(0, total - completed));
+                for (var i = 0; i < total; i++)
+                    planSegments.Add(new PlanSegmentItem(i < completed, i >= completed && i < completed + inProgress));
+                hasPlanProgress = true;
+                hasPlanEntriesNotRecorded = true;
+                planFractionText = $"{completed}/{total}";
+            }
+        }
+        else if (activePlan is { HasPlan: true, Total: > 0 })
         {
             foreach (var entry in activePlan.Entries)
+            {
                 planSegments.Add(new PlanSegmentItem(entry.IsCompleted, entry.IsActive));
-        }
-
-        detailPlanEntries.Clear();
-        if (activePlan is not null)
-        {
-            foreach (var entry in activePlan.Entries) detailPlanEntries.Add(entry);
+                detailPlanEntries.Add(new BubblePlanStepItem(entry.Text, entry.IsCompleted, entry.IsActive, entry.StatusLabel));
+            }
+            hasPlanProgress = true;
+            planFractionText = activePlan.ProgressText;
         }
 
         detailRecentOperations.Clear();
-        foreach (var op in recentOps.OrderBy(item => item.StartedAt).TakeLast(12))
+        foreach (var op in recentOps.OrderBy(item => item.SortAt).TakeLast(12))
             detailRecentOperations.Add(op);
 
+        // 3. Recorded completed native turn usage samples from official ChatActivitySnapshotView.Usage (never filled with 0/live values!).
+        recordedUsageSamples.Clear();
+        if (snapshot?.Usage is { Count: > 0 } samples)
+        {
+            foreach (var sample in samples)
+                recordedUsageSamples.Add(BuildUsageSampleItem(sample));
+        }
+
         RebuildProcessSummary();
+    }
+
+    private static string? ResolveHistoricalOutcomeText(ChatActivitySnapshotView? snapshot)
+    {
+        if (snapshot is null) return null;
+        if (snapshot.LastOutcome is { } outcome)
+        {
+            return outcome.Outcome switch
+            {
+                ReceiverOutcomes.NoPublicReply => Loc.T("Chat.Activity.OutcomeNoPublicReply"),
+                ReceiverOutcomes.Replied => Loc.T("Chat.Activity.OutcomeReplied"),
+                ReceiverOutcomes.Failed => Loc.T("Chat.Activity.OutcomeFailed"),
+                ReceiverOutcomes.Skipped => Loc.T("Chat.Activity.OutcomeSkipped"),
+                _ => Loc.T("Chat.Activity.OutcomeUnknown")
+            };
+        }
+        return snapshot.LastExecution is not null ? Loc.T("Chat.Activity.ObservedNoOutcome") : null;
+    }
+
+    private static string FormatActivityStatus(string? status) =>
+        WorkText.ItemStatusLabel(status ?? string.Empty);
+
+    private static string FormatPlanEntryStatus(string? status) =>
+        WorkText.PlanStatusLabel(status ?? string.Empty);
+
+    private static BubbleUsageSampleItem BuildUsageSampleItem(ChatActivityUsageView sample)
+    {
+        var headerParts = new List<string>(3);
+        if (!string.IsNullOrWhiteSpace(sample.Model?.ModelId))
+            headerParts.Add(sample.Model!.ModelId);
+        var time = (sample.OccurredAt ?? sample.ObservedAt).ToLocalTime().ToString("HH:mm");
+        headerParts.Add(time);
+        if (sample.TurnDurationMs is > 0)
+            headerParts.Add(sample.TurnDurationMs.Value < 1000
+                ? $"{sample.TurnDurationMs.Value}ms"
+                : $"{sample.TurnDurationMs.Value / 1000.0:0.0}s");
+
+        var detailParts = new List<string>(4);
+        if (sample.Usage.InputTokens.Value is { } input && sample.Usage.InputTokens.Quality != MetricQuality.Unknown)
+            detailParts.Add($"In {FormatCompactTokens(input)}");
+        if (sample.Usage.OutputTokens.Value is { } output && sample.Usage.OutputTokens.Quality != MetricQuality.Unknown)
+            detailParts.Add($"Out {FormatCompactTokens(output)}");
+        if (sample.Usage.CachedInputTokens.Value is > 0 && sample.Usage.CachedInputTokens.Quality != MetricQuality.Unknown)
+            detailParts.Add($"Cache {FormatCompactTokens(sample.Usage.CachedInputTokens.Value.Value)}");
+        if (FormatThroughputCompact(sample.OutputThroughput) is { } tps)
+            detailParts.Add(tps);
+
+        string? costText = null;
+        if (sample.Cost?.Amounts is { Count: > 0 } amounts)
+        {
+            var first = amounts[0];
+            costText = $"{first.Currency} {first.Amount}";
+        }
+
+        return new BubbleUsageSampleItem(
+            sample.EntryId,
+            string.Join(" · ", headerParts),
+            detailParts.Count > 0 ? string.Join(" · ", detailParts) : Loc.T("Usage.0051"),
+            costText);
+    }
+
+    private static string FormatCompactTokens(long value) =>
+        value >= 1_000_000 ? $"{value / 1_000_000.0:0.0}M"
+        : value >= 1_000 ? $"{value / 1_000.0:0.0}k"
+        : value.ToString(CultureInfo.InvariantCulture);
+
+    private static string? FormatThroughputCompact(ReceiverOutputThroughput? sample)
+    {
+        if (sample is null) return null;
+        if (sample.OutputTokens.Quality == MetricQuality.Unsupported || sample.ElapsedMs.Quality == MetricQuality.Unsupported)
+            return null;
+        if (sample.OutputTokens.Value is not { } tokens || sample.ElapsedMs.Value is not { } elapsed || elapsed <= 0)
+            return null;
+        if (sample.TokenBasis == ReceiverTokenBases.Unknown) return null;
+        var rate = tokens * 1000m / elapsed;
+        var estimated = sample.OutputTokens.Quality == MetricQuality.Estimated
+            || sample.ElapsedMs.Quality == MetricQuality.Estimated;
+        var text = rate == 0m ? "0"
+            : rate >= 100m ? rate.ToString("0", CultureInfo.InvariantCulture)
+            : rate >= 10m ? rate.ToString("0.0", CultureInfo.InvariantCulture)
+            : rate.ToString("0.00", CultureInfo.InvariantCulture);
+        return (estimated ? "≈" : string.Empty) + text + " tok/s";
     }
 
     private void RebuildProcessSummary()

@@ -386,6 +386,17 @@
                     <TextBlock Text="{loc:T Chat.Activity.SnapshotLabel}" FontSize="10.5"
                                Foreground="{DynamicResource Brush.TextSubtle}" />
                 </Border>
+                <!-- Explicit unloaded-anchor indicator (when triggering user message/reply is outside loaded window) -->
+                <Button x:Name="UnloadedAnchorChip" Style="{StaticResource CompactGhostBtn}" Padding="6,1" Margin="0,0,6,0"
+                        VerticalAlignment="Center" Background="{DynamicResource Brush.WarningSoft}"
+                        BorderBrush="{DynamicResource Brush.PendingCard.Border}" BorderThickness="1"
+                        Click="OnLocateUnloadedAnchorClick"
+                        ToolTip="{Binding UnloadedAnchorTip}"
+                        AutomationProperties.Name="{Binding UnloadedAnchorText}"
+                        Visibility="{Binding HasUnloadedAnchor, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{Binding UnloadedAnchorText}" FontSize="10.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Warning}" />
+                </Button>
                 <!-- Mentions you badge -->
                 <Border x:Name="MentionsYou" CornerRadius="5" Padding="6,1" Margin="0,0,4,0" VerticalAlignment="Center"
                         Background="{DynamicResource Brush.AccentSoft}"
@@ -907,21 +918,11 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Truthful live-only line when friend is working/pending before posting a message -->
-                            <TextBlock x:Name="LiveOnlyBodyText" FontSize="13" LineHeight="21" Foreground="{DynamicResource Brush.TextMuted}"
+                            <!-- Truthful fallback line when no public message/card is selected (live progress OR silent historical outcome) -->
+                            <TextBlock x:Name="LiveOnlyBodyText" Text="{Binding EmptyBodyFallbackText}"
+                                       FontSize="13" LineHeight="21" Foreground="{DynamicResource Brush.TextMuted}"
                                        TextWrapping="Wrap"
-                                       Visibility="{Binding HasCurrentContent, Converter={StaticResource CollapsedWhen}}">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
-                                        <Setter Property="Text" Value="{loc:T Chat.Activity.LiveStatusOnly}" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding CurrentActivityText, Converter={StaticResource VisibleWhen}}" Value="Visible">
-                                                <Setter Property="Text" Value="{Binding CurrentActivityText}" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
+                                       Visibility="{Binding HasCurrentContent, Converter={StaticResource CollapsedWhen}}" />
                         </StackPanel>
                     </Grid>
 
@@ -1286,6 +1287,17 @@
                                                    ToolTip="{Binding LiveThroughputToolTip}"
                                                    Visibility="{Binding HasLiveThroughput, Converter={StaticResource VisibleWhen}}" />
 
+                                        <!-- Recorded completed-turn ledger usage summary (truthfully marks UsageHasMore truncation) -->
+                                        <StackPanel x:Name="RecordedUsageMetric" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0"
+                                                    ToolTip="{Binding RecordedUsageMoreHint}"
+                                                    Visibility="{Binding HasRecordedUsage, Converter={StaticResource VisibleWhen}}">
+                                            <Ellipse Width="5.5" Height="5.5" Margin="0,0,4,0" VerticalAlignment="Center"
+                                                     Fill="{DynamicResource Brush.Data.Partial}"
+                                                     Visibility="{Binding UsageHasMore, Converter={StaticResource VisibleWhen}}" />
+                                            <TextBlock Text="{Binding RecordedUsageSummaryText}" FontSize="11.5"
+                                                       Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                                        </StackPanel>
+
                                         <!-- Pending model switch indicator -->
                                         <Border x:Name="PendingModelSwitchBadge" CornerRadius="5" Padding="6,1" Margin="0,0,6,0"
                                                 VerticalAlignment="Center" Background="{DynamicResource Brush.Timeline.SkillSoft}"
@@ -1362,6 +1374,11 @@
                                             </TextBlock>
                                         </DockPanel>
 
+                                        <!-- Explicit notice when durable plan only recorded counts without step checklist -->
+                                        <TextBlock x:Name="PlanEntriesUnavailableText" Text="{loc:T Chat.Activity.PlanEntriesNotRecorded}"
+                                                   FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" TextWrapping="Wrap" Margin="0,2,0,4"
+                                                   Visibility="{Binding HasPlanEntriesNotRecorded, Converter={StaticResource VisibleWhen}}" />
+
                                         <!-- Plan steps -->
                                         <ItemsControl ItemsSource="{Binding DetailPlanEntries}" Focusable="False"
                                                       Visibility="{Binding DetailPlanEntries.Count, Converter={StaticResource VisibleWhen}}">
@@ -1425,6 +1442,33 @@
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
+
+                                        <!-- Recorded completed native-turn usage samples from ChatActivitySnapshotView.Usage -->
+                                        <StackPanel x:Name="RecordedUsageDetails" Margin="0,8,0,0"
+                                                    Visibility="{Binding HasRecordedUsage, Converter={StaticResource VisibleWhen}}">
+                                            <TextBlock Text="{loc:T Chat.Activity.RecordedUsageHeading}" FontSize="11.5" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,3" />
+                                            <ItemsControl ItemsSource="{Binding RecordedUsageSamples}" Focusable="False">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <DockPanel Margin="0,2,0,2">
+                                                            <TextBlock DockPanel.Dock="Right" Text="{Binding CostText}" FontSize="11"
+                                                                       Foreground="{DynamicResource Brush.TextSubtle}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                                       Visibility="{Binding CostText, Converter={StaticResource VisibleWhen}}" />
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding HeaderText}" FontSize="11.5" FontWeight="Medium"
+                                                                           Foreground="{DynamicResource Brush.Text}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                                <TextBlock Text="{Binding DetailText}" FontSize="11"
+                                                                           Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </DockPanel>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <TextBlock x:Name="RecordedUsageMoreHintText" Text="{Binding RecordedUsageMoreHint}"
+                                                       FontSize="11" Foreground="{DynamicResource Brush.Data.Partial}" Margin="0,3,0,0"
+                                                       Visibility="{Binding UsageHasMore, Converter={StaticResource VisibleWhen}}" />
+                                        </StackPanel>
 
                                         <TextBlock Text="{loc:T Chat.Activity.NoDetailsYet}" Style="{StaticResource Text.Caption}"
                                                    Visibility="{Binding HasDetailsContent, Converter={StaticResource CollapsedWhen}}" />

@@ -181,6 +181,12 @@ public partial class FriendActivityBubbleView : UserControl
         RaiseEvent(new MessageIdRoutedEventArgs(JumpToMessageRequestedEvent, targetId));
     }
 
+    private void OnLocateUnloadedAnchorClick(object sender, RoutedEventArgs args)
+    {
+        if (Bubble?.UnloadedAnchorMessageId is not { } targetId) return;
+        RaiseEvent(new MessageIdRoutedEventArgs(JumpToMessageRequestedEvent, targetId));
+    }
+
     private void OnRecoverWorkspaceClick(object sender, RoutedEventArgs args)
     {
         if (Bubble?.WorkspaceFailure is not { } failure) return;
