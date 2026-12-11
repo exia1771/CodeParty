@@ -279,10 +279,10 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     /// </summary>
     public void RequestLocateInChat(object row)
     {
-        if (row is ChatListActivityRowViewModel activity && activity.ChatAnchorMessageId is null) return;
+        if (row is ChatListActivityRowViewModel activity && activity.UserAnchorMessageId is null) return;
         if (row is ChatListActivityGroupViewModel group
-            && (group.Items.Count == 0 || group.Items[0].ChatAnchorMessageId is null)) return;
-        if (row is ChatListBackgroundRowViewModel background && background.ChatAnchorMessageId is null) return;
+            && (group.Items.Count == 0 || group.Items[0].UserAnchorMessageId is null)) return;
+        if (row is ChatListBackgroundRowViewModel background && background.UserAnchorMessageId is null) return;
         LocateInChatRequested?.Invoke(ChatListLocateRequest.FromRow(row));
     }
 

@@ -22,12 +22,12 @@ public sealed record ChatListLocateRequest(
         InteractionCardViewModel card => new ChatListLocateRequest(InteractionId: card.InteractionId),
         ApprovalRunViewModel run when run.Cards.Count > 0 => new ChatListLocateRequest(InteractionId: run.Cards[0].InteractionId),
         ChatListActivityRowViewModel activity => new ChatListLocateRequest(
-            MessageId: activity.ChatAnchorMessageId,
+            MessageId: activity.UserAnchorMessageId,
             ActivityId: activity.View.ActivityId,
             SessionTaskId: activity.View.SessionTaskId,
             AgentId: activity.View.AgentId),
         ChatListActivityGroupViewModel group when group.Items.Count > 0 => new ChatListLocateRequest(
-            MessageId: group.Items[0].ChatAnchorMessageId,
+            MessageId: group.Items[0].UserAnchorMessageId,
             ActivityId: group.Items[0].View.ActivityId,
             SessionTaskId: group.Items[0].View.SessionTaskId,
             AgentId: group.Items[0].View.AgentId),

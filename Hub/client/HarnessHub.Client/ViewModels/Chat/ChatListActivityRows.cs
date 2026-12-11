@@ -120,8 +120,8 @@ public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel i
 
     public bool IsUnattributed => attribution is null;
 
-    /// <summary>Real chat anchor: the user-triggered root when proven, otherwise the delivered source message.</summary>
-    public Guid? ChatAnchorMessageId => attribution?.AnchorMessageId ?? attribution?.SourceMessageId;
+    /// <summary>Proven user anchor for cross-tab locating. The delivered source message is never used as a user root.</summary>
+    public Guid? UserAnchorMessageId => attribution?.AnchorMessageId;
 
     public void AttachAttribution(ChatListTurnAttribution? value) => attribution = value;
 }
@@ -165,7 +165,7 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
     public bool IsUnattributed => attribution is null;
 
     /// <summary>Real chat anchor: the proven user-triggered root, otherwise the delivered source message.</summary>
-    public Guid? ChatAnchorMessageId => attribution?.AnchorMessageId ?? attribution?.SourceMessageId;
+    public Guid? UserAnchorMessageId => attribution?.AnchorMessageId;
 
     public void AttachAttribution(ChatListTurnAttribution? value) => attribution = value;
 

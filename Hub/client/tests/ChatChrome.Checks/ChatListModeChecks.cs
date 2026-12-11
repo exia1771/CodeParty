@@ -721,7 +721,7 @@ internal static class ChatListModeChecks
                 && asked.All(id => surface.Activities.Items.Any(row => row.View.ActivityId == id)),
                 "the attribution query did not use only the real loaded activity ids");
             Assert(!toolRow.IsUnattributed && toolRow.Attribution!.ActionId == actionId
-                && toolRow.ChatAnchorMessageId == anchorId,
+                && toolRow.UserAnchorMessageId == anchorId,
                 "a confirmed mapping was not applied to its row");
             Assert(planRow.IsUnattributed,
                 "an unmapped activity must stay unattributed instead of being derived by the list");
@@ -776,6 +776,12 @@ internal static class ChatListModeChecks
             Assert(located is null, "an unattributed row asked the shell to locate it in chat");
             surface.RequestLocateInChat(toolRow);
             Assert(located?.MessageId == anchorId, "an attributed row did not carry its real anchor message");
+            // 只有直接送达消息、没有已证明用户锚点的行：不发起聊天定位，SourceMessageId 不能当用户主楼。
+            located = null;
+            Assert(skillRow.UserAnchorMessageId is null && skillRow.Attribution!.SourceMessageId == sourceId,
+                "a delivered source message was treated as a user anchor");
+            surface.RequestLocateInChat(skillRow);
+            Assert(located is null, "a row with only a delivered source message was anchored as if it were the user root");
 
             // 旧 Hub 不支持：整页为 null，列表按未归属展示，不抛错、不猜。
             surface.UseAttributionSource(new SyntheticAttributionSource(null), projectId, branchId);
