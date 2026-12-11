@@ -4709,6 +4709,7 @@
   "Chat.Activity.PrevMessage": "Previous message",
   "Chat.Activity.NextMessage": "Next message",
   "Chat.Activity.HistoryPosition": "{0} / {1}",
+  "Chat.Activity.HistorySavedCount": "{0} history",
   "Chat.Activity.NewMessagesJump": "{0} new · Back to latest",
   "Chat.Activity.BackToLatest": "Back to latest",
   "Chat.Activity.ViewingHistory": "History {0}/{1}",

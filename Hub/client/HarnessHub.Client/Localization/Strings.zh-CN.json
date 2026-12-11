@@ -4709,6 +4709,7 @@
   "Chat.Activity.PrevMessage": "上一条历史消息",
   "Chat.Activity.NextMessage": "下一条历史消息",
   "Chat.Activity.HistoryPosition": "{0} / {1}",
+  "Chat.Activity.HistorySavedCount": "历史 {0} 条",
   "Chat.Activity.NewMessagesJump": "有 {0} 条新消息 · 返回最新",
   "Chat.Activity.BackToLatest": "返回最新",
   "Chat.Activity.ViewingHistory": "历史消息 {0}/{1}",

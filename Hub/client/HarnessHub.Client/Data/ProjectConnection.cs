@@ -181,6 +181,7 @@ public sealed partial class ProjectConnection : IDisposable
     private readonly ReceiverWorkPoller workPoller;
     private readonly BackgroundTaskPoller backgroundPoller;
     private readonly ReceiverEventFailurePoller failurePoller;
+    private readonly ActivityAttributionLoader attributionLoader;
     private readonly GroupViewModel group;
     private readonly Guid projectId;
     private readonly Dispatcher dispatcher;
@@ -313,6 +314,7 @@ public sealed partial class ProjectConnection : IDisposable
         workPoller = new ReceiverWorkPoller(gateway, projectId, group, dispatcher);
         backgroundPoller = new BackgroundTaskPoller(gateway, projectId, group, dispatcher);
         failurePoller = new ReceiverEventFailurePoller(gateway, projectId, group, dispatcher);
+        attributionLoader = new ActivityAttributionLoader(gateway, projectId, group, dispatcher);
         InitializeBranches();
         group.RemoveMemberHandler = RemoveMemberAsync;
         group.Background.SetAvailable(true);
@@ -628,11 +630,14 @@ public sealed partial class ProjectConnection : IDisposable
         }
     }
 
+    internal ActivityAttributionLoader AttributionLoader => attributionLoader;
+
     /// <summary>Catches up after a reported failure without discarding paged history or the reading position.</summary>
     public Task ResyncAsync()
     {
         recoveryTimer.Stop();
         if (inBackground || suspended || Lifetime.IsCancellationRequested) return Task.CompletedTask;
+        attributionLoader.OnReconnect();
         return Task.WhenAll(RefreshGatedAsync(messages: true, runtime: true), RefreshThreadAsync(), branches.RefreshSessionsAsync());
     }
 
@@ -706,6 +711,7 @@ public sealed partial class ProjectConnection : IDisposable
         workPoller.Dispose();
         backgroundPoller.Dispose();
         failurePoller.Dispose();
+        attributionLoader.Dispose();
         group.ThreadOpener = null;
         if (group.ReadMessageMarkers?.Target == this)
         {
@@ -837,6 +843,7 @@ public sealed partial class ProjectConnection : IDisposable
             PruneAppliedMessages();
             LoadUnloadedDecisionCards();
             group.RebindOpenThreadRoots();
+            attributionLoader.RequestRefresh();
             return Current();
         }
         finally { ReleaseTimelineBuildSends(); }
@@ -900,6 +907,7 @@ public sealed partial class ProjectConnection : IDisposable
             group.RebindOpenThreadRoots();
             edge.HasMore = olderCursor is not null;
             LoadUnloadedDecisionCards();
+            attributionLoader.RequestRefresh();
         }
         catch (OperationCanceledException)
         {
@@ -2799,6 +2807,7 @@ public sealed partial class ProjectConnection : IDisposable
         // 后台任务 badge: read while the conversation is shown in the foreground (receiver-background-tasks §5).
         backgroundPoller.SetPaused(paused);
         failurePoller.SetPaused(paused);
+        attributionLoader.SetPaused(paused);
     }
 
     private void OnOverviewScopeChanged() => ShowOverview();

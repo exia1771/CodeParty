@@ -64,13 +64,13 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     public Guid? ParentMessageId { get; init; }
 
     /// <summary>
-    /// Inside a thread: the reply this one answers, when it is not the root. The service keeps the
-    /// thread flat under the root and records this as reply_to_message_id.
+    /// Inside a thread: the direct message this reply answers (including the thread root when directly replying
+    /// to it). Null only when the service has no recorded direct target (e.g. legacy rows before reply_to_message_id).
     /// </summary>
     public Guid? ReplyToMessageId { get; init; }
 
-    /// <summary>Stable target ID jumped to when clicking the flat reply quote bar.</summary>
-    public Guid? QuoteJumpTargetId => ReplyToMessageId ?? ParentMessageId;
+    /// <summary>Stable target ID jumped to when clicking the flat reply quote bar; null when no direct target was recorded.</summary>
+    public Guid? QuoteJumpTargetId => ReplyToMessageId;
 
     /// <summary>Exact number of replies when known (the thread was read in full); null = unknown, never shown as 0.</summary>
     public int? ReplyCount

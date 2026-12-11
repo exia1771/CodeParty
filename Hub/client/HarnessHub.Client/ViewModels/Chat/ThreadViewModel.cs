@@ -436,7 +436,7 @@ public sealed class ThreadViewModel : ObservableObject
             IsNew = true,
             SupportsReply = false,
             ParentMessageId = RootId,
-            ReplyToMessageId = ReplyTarget?.MessageId,
+            ReplyToMessageId = ReplyTarget?.MessageId ?? RootId,
             MentionIds = resolveMentions(text),
             Attachments = shown,
             Outgoing = outgoing,
@@ -463,21 +463,13 @@ public sealed class ThreadViewModel : ObservableObject
         if (wasFolded) onSent?.Invoke(this, reply, delivery);
     }
 
-    /// <summary>Fills a reply's quote from the reply or root message it answers; an unloaded target says so.</summary>
+    /// <summary>Fills a reply's quote from the direct target message it answers; legacy null-target replies stay unquoted.</summary>
     private void Quote(MessageItemViewModel reply)
     {
-        if (reply.ReplyToMessageId is { } targetId)
-        {
-            var target = replyById.GetValueOrDefault(targetId);
-            if (target is null && Root.MessageId == targetId) target = Root;
-            reply.ReplyToText = target is not null ? QuoteOf(target) : Loc.T("Chat.0505");
-            return;
-        }
-
-        if (reply.ParentMessageId is { } parentId && Root.MessageId == parentId && string.IsNullOrEmpty(reply.ReplyToText))
-        {
-            reply.ReplyToText = QuoteOf(Root);
-        }
+        if (reply.ReplyToMessageId is not { } targetId) return;
+        var target = replyById.GetValueOrDefault(targetId);
+        if (target is null && Root.MessageId == targetId) target = Root;
+        reply.ReplyToText = target is not null ? QuoteOf(target) : Loc.T("Chat.0505");
     }
 
     private static string QuoteOf(MessageItemViewModel target)

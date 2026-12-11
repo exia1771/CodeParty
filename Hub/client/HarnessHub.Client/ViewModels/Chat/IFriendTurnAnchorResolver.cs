@@ -1,11 +1,11 @@
 using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
 /// <summary>
-/// Client-side projection of Sol's authoritative turn/delivery attribution contract
-/// (<c>ActivityTurnAttribution</c>: <c>MembershipId, AgentId, ActionId, SourceEventId, SourceMessageId?, AnchorMessageId?</c>).
+/// Client-side projection of <see cref="ActivityTurnAttribution"/> against the currently loaded timeline.
 /// Logical turn identity is <c>(BranchId, MembershipId, ActionId)</c>; <c>ExecutionId</c> is an execution attempt
 /// and native <c>TurnKey</c> is never used to deduce a root message.
 /// When no confirmed attribution or explicit wire parent graph exists, <see cref="AnchorRootMessageId"/> stays null
@@ -35,8 +35,8 @@ public sealed record OldRoundBackgroundAttachment(
 
 /// <summary>
 /// Pluggable attribution resolver for Phase 1 message-anchored friend activity bubbles.
-/// Directly consumes backend <c>ActivityAttributionPage</c> mappings (or explicit test fixtures matching the
-/// same schema) without re-inferring attribution by timestamp or native turn key.
+/// Directly consumes backend <see cref="ActivityAttributionPage"/> mappings without re-inferring
+/// attribution by timestamp, agent recency, bare task ID, or native turn key.
 /// </summary>
 public interface IFriendTurnAnchorResolver
 {
@@ -48,53 +48,151 @@ public interface IFriendTurnAnchorResolver
         ActivityRowViewModel? activityRow);
 
     /// <summary>
-    /// Returns the confirmed loaded top-level anchor for a single message (or null when unattributed/unloaded).
-    /// Used so current-round messages hosted in the anchored bubble are not duplicated while earlier rounds
-    /// stay in timeline history at their original positions.
+    /// Returns the confirmed attribution (including <c>MembershipId</c>, <c>ActionId</c>, and loaded anchor)
+    /// for a single message, or null when unattributed.
     /// </summary>
+    FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, MessageItemViewModel message);
+
+    /// <summary>Returns the confirmed attribution for an arbitrary message/card ID in the viewed branch, or null.</summary>
+    FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, Guid messageId);
+
+    /// <summary>Returns the confirmed loaded top-level anchor for a single message (or null when unattributed/unloaded).</summary>
     Guid? ResolveMessageAnchor(GroupViewModel group, MessageItemViewModel message);
+
+    /// <summary>Returns the confirmed attribution for a background task using its exact <c>(BranchId, MembershipId, SessionKey, TaskId)</c> key.</summary>
+    FriendTurnAttribution? ResolveBackgroundTaskAttribution(GroupViewModel group, BackgroundTaskItemViewModel task);
 
     IReadOnlyList<OldRoundBackgroundAttachment> ResolveOldRoundBackgroundTasks(
         GroupViewModel group,
-        IReadOnlyDictionary<Guid, Guid?> currentAnchors);
+        IReadOnlyDictionary<Guid, Guid?> currentAnchors,
+        IReadOnlyDictionary<Guid, string?> currentActionIds);
 }
 
 /// <summary>
-/// Default deterministic attribution resolver aligned with Sol's 4-map <c>ActivityAttributionPage</c> schema:
+/// Authoritative attribution store backed directly by Sol's <see cref="ActivityAttributionPage"/> DTOs:
 /// <list type="bullet">
 /// <item><description>Turns: <c>(BranchId, MembershipId, ActionId)</c></description></item>
 /// <item><description>Messages: <c>(BranchId, MessageId)</c></description></item>
+/// <item><description>Activities: <c>(BranchId, ActivityId)</c></description></item>
 /// <item><description>BackgroundTasks: <c>(BranchId, MembershipId, SessionKey, TaskId)</c></description></item>
 /// </list>
-/// Confirmed old-round mappings are never overwritten by newer rounds. When no backend attribution is present
-/// (e.g. older Hub or demo data), only explicit wire <c>ParentMessageId</c>/<c>ReplyToMessageId</c> links are traced;
-/// unattributed items always stay at their actual chronological timeline position.
+/// Confirmed old-round mappings are never overwritten by newer turns, replays, or late reads.
+/// When a live <c>ActiveTurn.ActionId</c> has no confirmed mapping, resolution stays unattributed
+/// instead of falling back to an earlier round or latest thread.
 /// </summary>
 public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
 {
-    private readonly record struct StoredAttribution(
-        Guid MembershipId,
-        Guid AgentId,
-        string? ActionId,
-        Guid? SourceEventId,
-        Guid? SourceMessageId,
-        Guid? AnchorMessageId,
-        long Sequence);
-
-    private readonly Dictionary<(Guid BranchKey, Guid MembershipId, string ActionId), StoredAttribution> turnAttributions = [];
-    private readonly Dictionary<(Guid BranchKey, Guid AgentId), StoredAttribution> latestAgentTurn = [];
-    private readonly Dictionary<(Guid BranchKey, Guid MessageId), StoredAttribution> messageAttributions = [];
-    private readonly Dictionary<(Guid BranchKey, Guid MembershipId, string SessionKey, string TaskId), StoredAttribution> backgroundAttributions = [];
-    private readonly Dictionary<(Guid BranchKey, string TaskId), StoredAttribution> backgroundByTaskId = [];
-    private long sequence;
+    private readonly Dictionary<(Guid BranchId, Guid MembershipId, string ActionId), ActivityTurnAttribution> turnAttributions = [];
+    private readonly Dictionary<(Guid BranchId, Guid MessageId), ActivityTurnAttribution> messageAttributions = [];
+    private readonly Dictionary<(Guid BranchId, string ActivityId), ActivityTurnAttribution> activityAttributions = [];
+    private readonly Dictionary<(Guid BranchId, Guid MembershipId, string SessionKey, string TaskId), ActivityTurnAttribution> backgroundAttributions = [];
 
     private static Guid BranchKeyOf(GroupViewModel group) =>
         group.Branches?.ViewedBranchId ?? Guid.Empty;
 
+    private static string? NormalizeAction(string? actionId)
+    {
+        var trimmed = actionId?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
+    }
+
     /// <summary>
-    /// Registers an authoritative turn attribution matching Sol's <c>ActivityTurnAttribution</c> shape.
-    /// Logical turn key = <c>(branchId, membershipId, actionId)</c>.
+    /// Applies a real <see cref="ActivityAttributionPage"/> returned by <c>IAdminService.GetActivityAttributionsAsync</c>.
+    /// Confirmed entries are insert-only (<c>TryAdd</c>) so earlier-round evidence is never overwritten.
     /// </summary>
+    public bool ApplyPage(ActivityAttributionPage page)
+    {
+        if (page is null) return false;
+        var branchKey = page.BranchId;
+        var changed = false;
+
+        foreach (var turn in page.Turns)
+        {
+            var action = NormalizeAction(turn.ActionId);
+            if (turn.MembershipId != Guid.Empty && action is not null)
+                changed |= turnAttributions.TryAdd((branchKey, turn.MembershipId, action), turn);
+        }
+
+        foreach (var item in page.Messages)
+        {
+            if (item.MessageId != Guid.Empty)
+            {
+                changed |= messageAttributions.TryAdd((branchKey, item.MessageId), item.Attribution);
+                var action = NormalizeAction(item.Attribution.ActionId);
+                if (item.Attribution.MembershipId != Guid.Empty && action is not null)
+                    changed |= turnAttributions.TryAdd((branchKey, item.Attribution.MembershipId, action), item.Attribution);
+            }
+        }
+
+        foreach (var item in page.Activities)
+        {
+            if (!string.IsNullOrEmpty(item.ActivityId))
+            {
+                changed |= activityAttributions.TryAdd((branchKey, item.ActivityId), item.Attribution);
+                var action = NormalizeAction(item.Attribution.ActionId);
+                if (item.Attribution.MembershipId != Guid.Empty && action is not null)
+                    changed |= turnAttributions.TryAdd((branchKey, item.Attribution.MembershipId, action), item.Attribution);
+            }
+        }
+
+        foreach (var item in page.BackgroundTasks)
+        {
+            var bg = item.BackgroundTask;
+            if (bg.MembershipId != Guid.Empty && !string.IsNullOrEmpty(bg.SessionKey) && !string.IsNullOrEmpty(bg.TaskId))
+            {
+                changed |= backgroundAttributions.TryAdd(
+                    (branchKey, bg.MembershipId, bg.SessionKey.Trim(), bg.TaskId.Trim()),
+                    item.Attribution);
+            }
+        }
+
+        return changed;
+    }
+
+    public bool TryGetTurn(Guid branchId, Guid membershipId, string actionId, out ActivityTurnAttribution attribution)
+    {
+        var action = NormalizeAction(actionId);
+        if (membershipId == Guid.Empty || action is null)
+        {
+            attribution = default!;
+            return false;
+        }
+        return turnAttributions.TryGetValue((branchId, membershipId, action), out attribution!);
+    }
+
+    public bool TryGetMessage(Guid branchId, Guid messageId, out ActivityTurnAttribution attribution)
+    {
+        if (messageId == Guid.Empty)
+        {
+            attribution = default!;
+            return false;
+        }
+        return messageAttributions.TryGetValue((branchId, messageId), out attribution!);
+    }
+
+    public bool TryGetActivity(Guid branchId, string activityId, out ActivityTurnAttribution attribution)
+    {
+        if (string.IsNullOrEmpty(activityId))
+        {
+            attribution = default!;
+            return false;
+        }
+        return activityAttributions.TryGetValue((branchId, activityId), out attribution!);
+    }
+
+    public bool TryGetBackgroundTask(Guid branchId, Guid membershipId, string sessionKey, string taskId, out ActivityTurnAttribution attribution)
+    {
+        var session = sessionKey?.Trim();
+        var task = taskId?.Trim();
+        if (membershipId == Guid.Empty || string.IsNullOrEmpty(session) || string.IsNullOrEmpty(task))
+        {
+            attribution = default!;
+            return false;
+        }
+        return backgroundAttributions.TryGetValue((branchId, membershipId, session, task), out attribution!);
+    }
+
+    /// <summary>Registers a confirmed turn attribution for the exact <c>(branchId, membershipId, actionId)</c> key.</summary>
     public void SetTurnAttribution(
         Guid? branchId,
         Guid membershipId,
@@ -104,26 +202,14 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         Guid? anchorMessageId,
         Guid? sourceEventId = null)
     {
-        if (agentId == Guid.Empty) return;
-        var branchKey = branchId ?? Guid.Empty;
-        var normalizedAction = actionId?.Trim() ?? string.Empty;
-        var entry = new StoredAttribution(
-            membershipId,
-            agentId,
-            string.IsNullOrEmpty(normalizedAction) ? null : normalizedAction,
-            sourceEventId,
-            sourceMessageId,
-            anchorMessageId,
-            ++sequence);
-        if (membershipId != Guid.Empty && !string.IsNullOrEmpty(normalizedAction))
-            turnAttributions[(branchKey, membershipId, normalizedAction)] = entry;
-        latestAgentTurn[(branchKey, agentId)] = entry;
+        var action = NormalizeAction(actionId);
+        if (membershipId == Guid.Empty || agentId == Guid.Empty || action is null) return;
+        turnAttributions.TryAdd(
+            (branchId ?? Guid.Empty, membershipId, action),
+            new ActivityTurnAttribution(membershipId, agentId, action, sourceEventId ?? Guid.Empty, sourceMessageId, anchorMessageId));
     }
 
-    /// <summary>
-    /// Registers an authoritative message attribution (<c>ActivityAttributionPage.Messages</c>).
-    /// Never overwrites an already confirmed attribution for an earlier message unless explicitly cleared.
-    /// </summary>
+    /// <summary>Registers a confirmed message attribution (<c>ActivityAttributionPage.Messages</c>); insert-only.</summary>
     public void SetMessageAttribution(
         Guid? branchId,
         Guid messageId,
@@ -135,22 +221,14 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         Guid? sourceEventId = null)
     {
         if (messageId == Guid.Empty) return;
-        var key = (branchId ?? Guid.Empty, messageId);
-        if (messageAttributions.ContainsKey(key)) return;
-        messageAttributions[key] = new StoredAttribution(
-            membershipId,
-            agentId,
-            string.IsNullOrWhiteSpace(actionId) ? null : actionId.Trim(),
-            sourceEventId,
-            sourceMessageId,
-            anchorMessageId,
-            ++sequence);
+        var action = NormalizeAction(actionId) ?? string.Empty;
+        var attribution = new ActivityTurnAttribution(membershipId, agentId, action, sourceEventId ?? Guid.Empty, sourceMessageId, anchorMessageId);
+        messageAttributions.TryAdd((branchId ?? Guid.Empty, messageId), attribution);
+        if (membershipId != Guid.Empty && !string.IsNullOrEmpty(action))
+            turnAttributions.TryAdd((branchId ?? Guid.Empty, membershipId, action), attribution);
     }
 
-    /// <summary>
-    /// Registers an authoritative background-task attribution (<c>ActivityAttributionPage.BackgroundTasks</c>).
-    /// Once confirmed for a task, earlier-round tasks keep their original anchor even when newer turns start.
-    /// </summary>
+    /// <summary>Registers a confirmed background-task attribution for the exact <c>(branchId, membershipId, sessionKey, taskId)</c> key; insert-only.</summary>
     public void SetBackgroundTaskAttribution(
         Guid? branchId,
         Guid membershipId,
@@ -162,76 +240,34 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         Guid? anchorMessageId,
         Guid? sourceEventId = null)
     {
-        if (string.IsNullOrWhiteSpace(taskId)) return;
-        var branchKey = branchId ?? Guid.Empty;
-        var normalizedTask = taskId.Trim();
-        var normalizedSession = sessionKey?.Trim() ?? string.Empty;
-        var entry = new StoredAttribution(
-            membershipId,
-            agentId,
-            string.IsNullOrWhiteSpace(actionId) ? null : actionId.Trim(),
-            sourceEventId,
-            sourceMessageId,
-            anchorMessageId,
-            ++sequence);
-        if (membershipId != Guid.Empty)
-            backgroundAttributions.TryAdd((branchKey, membershipId, normalizedSession, normalizedTask), entry);
-        backgroundByTaskId.TryAdd((branchKey, normalizedTask), entry);
-    }
-
-    /// <summary>Convenience helper for tests and callers holding agent + anchor root.</summary>
-    public void SetAuthoritativeTurnAnchor(
-        Guid? branchId,
-        Guid agentId,
-        Guid anchorRootMessageId,
-        Guid? sourceMessageId = null,
-        string? actionId = null,
-        Guid? membershipId = null)
-    {
-        if (agentId == Guid.Empty || anchorRootMessageId == Guid.Empty) return;
-        SetTurnAttribution(
-            branchId,
-            membershipId ?? agentId,
-            agentId,
-            actionId ?? $"turn:{agentId:N}:{++sequence}",
-            sourceMessageId,
-            anchorRootMessageId);
-    }
-
-    public void ClearAuthoritativeTurnAnchor(Guid? branchId, Guid agentId)
-    {
-        var branchKey = branchId ?? Guid.Empty;
-        latestAgentTurn.Remove((branchKey, agentId));
-    }
-
-    /// <summary>Convenience helper for tests registering a background task's confirmed root anchor.</summary>
-    public void SetBackgroundTaskAnchor(Guid? branchId, string taskId, Guid anchorRootMessageId, Guid? agentId = null)
-    {
-        if (string.IsNullOrWhiteSpace(taskId) || anchorRootMessageId == Guid.Empty) return;
-        SetBackgroundTaskAttribution(
-            branchId,
-            Guid.Empty,
-            string.Empty,
-            taskId,
-            agentId ?? Guid.Empty,
-            null,
-            anchorRootMessageId,
-            anchorRootMessageId);
+        var session = sessionKey?.Trim();
+        var task = taskId?.Trim();
+        if (membershipId == Guid.Empty || string.IsNullOrEmpty(session) || string.IsNullOrEmpty(task)) return;
+        var action = NormalizeAction(actionId) ?? string.Empty;
+        backgroundAttributions.TryAdd(
+            (branchId ?? Guid.Empty, membershipId, session, task),
+            new ActivityTurnAttribution(membershipId, agentId, action, sourceEventId ?? Guid.Empty, sourceMessageId, anchorMessageId));
     }
 
     public void ClearBranch(Guid? branchId)
     {
         var key = branchId ?? Guid.Empty;
-        foreach (var entry in turnAttributions.Keys.Where(pair => pair.BranchKey == key).ToArray())
+        foreach (var entry in turnAttributions.Keys.Where(pair => pair.BranchId == key).ToArray())
             turnAttributions.Remove(entry);
-        foreach (var entry in latestAgentTurn.Keys.Where(pair => pair.BranchKey == key).ToArray())
-            latestAgentTurn.Remove(entry);
-        foreach (var entry in messageAttributions.Keys.Where(pair => pair.BranchKey == key).ToArray())
+        foreach (var entry in messageAttributions.Keys.Where(pair => pair.BranchId == key).ToArray())
             messageAttributions.Remove(entry);
-        foreach (var entry in backgroundAttributions.Keys.Where(pair => pair.BranchKey == key).ToArray())
+        foreach (var entry in activityAttributions.Keys.Where(pair => pair.BranchId == key).ToArray())
+            activityAttributions.Remove(entry);
+        foreach (var entry in backgroundAttributions.Keys.Where(pair => pair.BranchId == key).ToArray())
             backgroundAttributions.Remove(entry);
-        foreach (var entry in backgroundByTaskId.Keys.Where(pair => pair.BranchKey == key).ToArray())
-            backgroundByTaskId.Remove(entry);
+    }
+
+    public void ClearAll()
+    {
+        turnAttributions.Clear();
+        messageAttributions.Clear();
+        activityAttributions.Clear();
+        backgroundAttributions.Clear();
     }
 
     public FriendTurnAttribution ResolveAnchor(
@@ -243,26 +279,60 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
     {
         var branchKey = BranchKeyOf(group);
         var byId = BuildMessageIndex(group);
+        var membershipId = member.MembershipId ?? Guid.Empty;
+        var activeActionId = ActiveActionOf(group, member);
 
-        // 1. Authoritative turn attribution by (branch, membership, active ActionId) or latest confirmed turn.
-        if (member.AgentId is { } agentId)
+        // 1. Live ActiveTurn with an explicit ActionId: ONLY accept confirmed attribution for this exact
+        //    (branch, membership, activeActionId). Never fall back to an earlier round or latest thread!
+        if (activeActionId is not null)
         {
-            var membershipId = member.MembershipId ?? Guid.Empty;
-            var activeActionId = member.Receiver.ActiveTurn?.ActionId;
-
-            if (membershipId != Guid.Empty && !string.IsNullOrWhiteSpace(activeActionId)
-                && turnAttributions.TryGetValue((branchKey, membershipId, activeActionId.Trim()), out var byTurn))
+            if (membershipId != Guid.Empty
+                && turnAttributions.TryGetValue((branchKey, membershipId, activeActionId), out var byTurn))
             {
                 return ProjectStored(byTurn, byId, group);
             }
 
-            if (latestAgentTurn.TryGetValue((branchKey, agentId), out var latestTurn))
+            foreach (var pending in pendingInteractions)
             {
-                return ProjectStored(latestTurn, byId, group);
+                if (pending.MessageId != Guid.Empty
+                    && messageAttributions.TryGetValue((branchKey, pending.MessageId), out var byPending)
+                    && byPending.MembershipId == membershipId
+                    && string.Equals(NormalizeAction(byPending.ActionId), activeActionId, StringComparison.Ordinal))
+                {
+                    return ProjectStored(byPending, byId, group);
+                }
             }
+
+            return new FriendTurnAttribution(
+                AnchorRootMessageId: null,
+                SourceMessageId: null,
+                ActionId: activeActionId,
+                MembershipId: membershipId == Guid.Empty ? null : membershipId,
+                AgentId: member.AgentId,
+                IsConfirmed: false);
         }
 
-        // 2. Authoritative message attribution on the friend's latest pending card or message.
+        // 2. Actively working without an ActionId: do not attach unattributed live work to an old thread.
+        var isWorkingWithoutAction = member.Receiver.IsResponding || activityRow?.IsWorking == true;
+        if (isWorkingWithoutAction)
+        {
+            foreach (var pending in pendingInteractions)
+            {
+                if (pending.MessageId != Guid.Empty
+                    && messageAttributions.TryGetValue((branchKey, pending.MessageId), out var byPending))
+                {
+                    return ProjectStored(byPending, byId, group);
+                }
+            }
+
+            return new FriendTurnAttribution(
+                AnchorRootMessageId: null,
+                MembershipId: membershipId == Guid.Empty ? null : membershipId,
+                AgentId: member.AgentId,
+                IsConfirmed: false);
+        }
+
+        // 3. Priority pending interaction card with confirmed attribution or explicit wire thread.
         foreach (var pending in pendingInteractions)
         {
             if (pending.MessageId != Guid.Empty
@@ -272,13 +342,6 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
             }
         }
 
-        if (friendMessages.Count > 0 && friendMessages[^1].MessageId is { } latestMsgId
-            && messageAttributions.TryGetValue((branchKey, latestMsgId), out var byMsg))
-        {
-            return ProjectStored(byMsg, byId, group);
-        }
-
-        // 3. Pending interaction explicitly inside a loaded wire thread.
         foreach (var pending in pendingInteractions)
         {
             var threadRoot = FindThreadRootContainingMessage(group, pending.MessageId);
@@ -286,8 +349,29 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
                 return new FriendTurnAttribution(threadRoot, pending.MessageId, AgentId: member.AgentId, MembershipId: member.MembershipId, IsConfirmed: true);
         }
 
-        // 4. Explicit wire-graph ParentMessageId / ReplyToMessageId on the friend's latest message.
-        //    (Covers direct thread replies and friend-to-friend relay within a thread; never guesses by timestamp.)
+        // 4. LastOutcome with confirmed attribution when newer than the friend's latest loaded message (e.g. finished/stopped without new text).
+        var lastOutcomeAction = NormalizeAction(member.Receiver.LastOutcome?.ActionId);
+        ActivityTurnAttribution? confirmedOutcome = null;
+        if (membershipId != Guid.Empty && lastOutcomeAction is not null
+            && turnAttributions.TryGetValue((branchKey, membershipId, lastOutcomeAction), out var outcomeAttr))
+        {
+            confirmedOutcome = outcomeAttr;
+            if (friendMessages.Count == 0 || member.Receiver.LastOutcome!.At > friendMessages[^1].CreatedAt)
+                return ProjectStored(outcomeAttr, byId, group);
+        }
+
+        // 5. Confirmed message attribution on the friend's latest loaded message.
+        if (friendMessages.Count > 0 && friendMessages[^1].MessageId is { } latestMsgId
+            && messageAttributions.TryGetValue((branchKey, latestMsgId), out var byMsg))
+        {
+            return ProjectStored(byMsg, byId, group);
+        }
+
+        if (confirmedOutcome is not null && friendMessages.Count == 0)
+            return ProjectStored(confirmedOutcome, byId, group);
+
+        // 6. Explicit wire-graph ParentMessageId / ReplyToMessageId on the friend's latest message
+        //    (covers direct thread replies on older Hubs without backend attribution; never guesses by timestamp).
         if (friendMessages.Count > 0)
         {
             var latest = friendMessages[^1];
@@ -305,96 +389,147 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
             }
         }
 
-        // 5. Unattributed / legacy / older Hub record: stay at real chronological position.
-        return new FriendTurnAttribution(null, AgentId: member.AgentId, MembershipId: member.MembershipId);
+        // 7. Unattributed / legacy / older Hub record: stay at real chronological position.
+        return new FriendTurnAttribution(null, MembershipId: membershipId == Guid.Empty ? null : membershipId, AgentId: member.AgentId);
     }
 
-    public Guid? ResolveMessageAnchor(GroupViewModel group, MessageItemViewModel message)
+    public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, MessageItemViewModel message)
     {
         var branchKey = BranchKeyOf(group);
         var byId = BuildMessageIndex(group);
 
         if (message.MessageId is { } msgId && messageAttributions.TryGetValue((branchKey, msgId), out var stored))
-            return ProjectStored(stored, byId, group).AnchorRootMessageId;
+            return ProjectStored(stored, byId, group);
 
         if (message.ParentMessageId is { } parentId)
-            return TraceToExistingTopLevelRoot(parentId, byId, group);
+        {
+            var rootId = TraceToExistingTopLevelRoot(parentId, byId, group);
+            if (rootId is not null)
+                return new FriendTurnAttribution(rootId, message.ReplyToMessageId ?? parentId, AgentId: message.Author?.AgentId, MembershipId: message.Author?.MembershipId, IsConfirmed: true);
+        }
 
         if (message.ReplyToMessageId is { } replyToId)
-            return TraceToExistingTopLevelRoot(replyToId, byId, group);
+        {
+            var rootId = TraceToExistingTopLevelRoot(replyToId, byId, group);
+            if (rootId is not null)
+                return new FriendTurnAttribution(rootId, replyToId, AgentId: message.Author?.AgentId, MembershipId: message.Author?.MembershipId, IsConfirmed: true);
+        }
+
+        return null;
+    }
+
+    public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, Guid messageId)
+    {
+        if (messageId == Guid.Empty) return null;
+        var branchKey = BranchKeyOf(group);
+        if (!messageAttributions.TryGetValue((branchKey, messageId), out var stored))
+            return null;
+        return ProjectStored(stored, BuildMessageIndex(group), group);
+    }
+
+    public Guid? ResolveMessageAnchor(GroupViewModel group, MessageItemViewModel message) =>
+        ResolveMessageAttribution(group, message)?.AnchorRootMessageId;
+
+    public FriendTurnAttribution? ResolveBackgroundTaskAttribution(GroupViewModel group, BackgroundTaskItemViewModel task)
+    {
+        var branchKey = BranchKeyOf(group);
+        var source = task.Row.Source;
+        if (branchKey != Guid.Empty && source.BranchId != branchKey)
+            return null;
+
+        var membershipId = source.MembershipId;
+        var sessionKey = source.SessionKey?.Trim() ?? string.Empty;
+        var rawTaskId = source.Task.Id?.Trim() ?? string.Empty;
+        if (membershipId == Guid.Empty)
+            return null;
+
+        var byId = BuildMessageIndex(group);
+
+        if (!string.IsNullOrEmpty(sessionKey) && !string.IsNullOrEmpty(rawTaskId)
+            && backgroundAttributions.TryGetValue((branchKey, membershipId, sessionKey, rawTaskId), out var exact))
+        {
+            return ProjectStored(exact, byId, group);
+        }
+
+        // Only allow operation-message evidence when confirmed for the SAME branch and membership (never cross-member).
+        if (source.Task.Operations is { Count: > 0 } operations)
+        {
+            foreach (var op in operations)
+            {
+                if (op.MessageId is not { } opMsgId || opMsgId == Guid.Empty) continue;
+                if (messageAttributions.TryGetValue((branchKey, opMsgId), out var opStored)
+                    && opStored.MembershipId == membershipId)
+                {
+                    return ProjectStored(opStored, byId, group);
+                }
+            }
+        }
 
         return null;
     }
 
     public IReadOnlyList<OldRoundBackgroundAttachment> ResolveOldRoundBackgroundTasks(
         GroupViewModel group,
-        IReadOnlyDictionary<Guid, Guid?> currentAnchors)
+        IReadOnlyDictionary<Guid, Guid?> currentAnchors,
+        IReadOnlyDictionary<Guid, string?> currentActionIds)
     {
         if (group.Background.Items.Count == 0) return [];
-        var branchKey = BranchKeyOf(group);
-        var byId = BuildMessageIndex(group);
         var attachments = new List<OldRoundBackgroundAttachment>();
 
         foreach (var task in group.Background.Items)
         {
             if (!task.IsLiveRunning) continue;
+            var taskAttr = ResolveBackgroundTaskAttribution(group, task);
+            if (taskAttr?.AnchorRootMessageId is not { } taskRoot) continue;
+
             var agentId = task.Owner.AgentId;
-            var membershipId = task.Row.Source.MembershipId;
-            var sessionKey = task.Row.Source.SessionKey ?? string.Empty;
-            var rawTaskId = task.Row.Source.Task.Id?.Trim() ?? string.Empty;
+            var sameAnchor = currentAnchors.TryGetValue(agentId, out var activeAnchor) && activeAnchor == taskRoot;
+            var taskAction = NormalizeAction(taskAttr.ActionId);
+            var hasDifferentAction = currentActionIds.TryGetValue(agentId, out var activeAction)
+                && taskAction is not null
+                && !string.IsNullOrEmpty(activeAction)
+                && !string.Equals(taskAction, activeAction, StringComparison.Ordinal);
 
-            Guid? taskRoot = null;
-            if (!string.IsNullOrEmpty(rawTaskId))
-            {
-                if (membershipId != Guid.Empty
-                    && backgroundAttributions.TryGetValue((branchKey, membershipId, sessionKey, rawTaskId), out var exact))
-                {
-                    taskRoot = ProjectStored(exact, byId, group).AnchorRootMessageId;
-                }
-                else if (backgroundByTaskId.TryGetValue((branchKey, rawTaskId), out var byTask))
-                {
-                    taskRoot = ProjectStored(byTask, byId, group).AnchorRootMessageId;
-                }
-            }
-
-            if (taskRoot is null)
-            {
-                var operationMessageId = task.Row.Source.Task.Operations?
-                    .Select(op => op.MessageId)
-                    .FirstOrDefault(id => id is { } valid && valid != Guid.Empty);
-                if (operationMessageId is { } opMsgId)
-                {
-                    if (messageAttributions.TryGetValue((branchKey, opMsgId), out var opStored))
-                        taskRoot = ProjectStored(opStored, byId, group).AnchorRootMessageId;
-                    else
-                        taskRoot = TraceToExistingTopLevelRoot(opMsgId, byId, group);
-                }
-            }
-
-            if (taskRoot is null) continue;
-            if (currentAnchors.TryGetValue(agentId, out var activeAnchor) && activeAnchor == taskRoot)
+            if (sameAnchor && !hasDifferentAction)
                 continue;
 
-            attachments.Add(new OldRoundBackgroundAttachment(taskRoot.Value, agentId, task));
+            attachments.Add(new OldRoundBackgroundAttachment(taskRoot, agentId, task));
         }
 
         return attachments;
     }
 
+    internal static string? ActiveActionOf(GroupViewModel group, MemberViewModel member)
+    {
+        var fromReceiver = NormalizeAction(member.Receiver.ActiveTurn?.ActionId);
+        if (fromReceiver is not null) return fromReceiver;
+        if (member.MembershipId is { } membershipId && group.TurnControls is { } controls)
+        {
+            var fromTarget = controls.Targets.FirstOrDefault(target => target.View.MembershipId == membershipId)?.View.ActiveTurn.ActionId;
+            return NormalizeAction(fromTarget);
+        }
+        return null;
+    }
+
     private static FriendTurnAttribution ProjectStored(
-        StoredAttribution stored,
+        ActivityTurnAttribution stored,
         IReadOnlyDictionary<Guid, MessageItemViewModel> byId,
         GroupViewModel group)
     {
+        var action = NormalizeAction(stored.ActionId);
+        var sourceEvent = stored.SourceEventId == Guid.Empty ? (Guid?)null : stored.SourceEventId;
+        var membership = stored.MembershipId == Guid.Empty ? (Guid?)null : stored.MembershipId;
+        var agent = stored.AgentId == Guid.Empty ? (Guid?)null : stored.AgentId;
+
         if (stored.AnchorMessageId is null)
         {
             return new FriendTurnAttribution(
                 AnchorRootMessageId: null,
                 SourceMessageId: stored.SourceMessageId,
-                ActionId: stored.ActionId,
-                MembershipId: stored.MembershipId == Guid.Empty ? null : stored.MembershipId,
-                AgentId: stored.AgentId == Guid.Empty ? null : stored.AgentId,
-                SourceEventId: stored.SourceEventId,
+                ActionId: action,
+                MembershipId: membership,
+                AgentId: agent,
+                SourceEventId: sourceEvent,
                 UnloadedAnchorMessageId: null,
                 IsConfirmed: true);
         }
@@ -403,10 +538,10 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         return new FriendTurnAttribution(
             AnchorRootMessageId: loadedRoot,
             SourceMessageId: stored.SourceMessageId,
-            ActionId: stored.ActionId,
-            MembershipId: stored.MembershipId == Guid.Empty ? null : stored.MembershipId,
-            AgentId: stored.AgentId == Guid.Empty ? null : stored.AgentId,
-            SourceEventId: stored.SourceEventId,
+            ActionId: action,
+            MembershipId: membership,
+            AgentId: agent,
+            SourceEventId: sourceEvent,
             UnloadedAnchorMessageId: loadedRoot is null ? stored.AnchorMessageId : null,
             IsConfirmed: true);
     }

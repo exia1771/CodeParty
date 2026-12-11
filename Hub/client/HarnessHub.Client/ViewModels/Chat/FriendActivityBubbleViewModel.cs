@@ -25,6 +25,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 {
     private readonly GroupViewModel group;
     private readonly List<MessageItemViewModel> messages = [];
+    private readonly List<MessageItemViewModel> currentRoundMessages = [];
     private readonly ObservableCollection<InteractionCardViewModel> pendingInteractions = [];
     private readonly ObservableCollection<BackgroundTaskItemViewModel> backgroundTasks = [];
     private readonly ObservableCollection<PlanSegmentItem> planSegments = [];
@@ -44,6 +45,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private WorkPlanViewModel? plan;
     private MessageItemViewModel? currentMessage;
     private int selectedIndex = -1;
+    private bool isViewingCurrentRound = true;
     private int newMessagesWhileBrowsing;
     private int activePendingIndex = -1;
     private bool isPendingDetailsExpanded;
@@ -66,7 +68,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
         previousMessageCommand = new LocalCommand(GoPreviousMessage, () => CanGoPrevious);
         nextMessageCommand = new LocalCommand(GoNextMessage, () => CanGoNext);
-        jumpToLatestCommand = new LocalCommand(JumpToLatest, () => !IsViewingLatest && messages.Count > 0);
+        jumpToLatestCommand = new LocalCommand(JumpToLatest, () => !IsViewingLatest);
         previousPendingCommand = new LocalCommand(GoPreviousPending, () => CanGoPrevPending);
         nextPendingCommand = new LocalCommand(GoNextPending, () => CanGoNextPending);
         togglePendingDetailsCommand = new LocalCommand(() => IsPendingDetailsExpanded = !IsPendingDetailsExpanded);
@@ -118,7 +120,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     }
 
     public bool IsAnchoredToRoot => AnchorRootMessageId is not null;
-    public MessageItemViewModel? LatestMessage => messages.Count > 0 ? messages[^1] : null;
+    public MessageItemViewModel? LatestMessage => currentRoundMessages.Count > 0 ? currentRoundMessages[^1] : null;
+    public IReadOnlyList<MessageItemViewModel> CurrentRoundMessages => currentRoundMessages;
+    public bool HasCurrentRoundMessages => currentRoundMessages.Count > 0;
 
     /// <summary>
     /// When unattributed, the bubble occupies the chronological position of this standalone top-level message
@@ -136,13 +140,19 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public int SelectedIndex => selectedIndex;
     public int TotalMessageCount => messages.Count;
     public bool HasMultipleMessages => messages.Count > 1;
-    public bool IsViewingLatest => messages.Count == 0 || selectedIndex == messages.Count - 1;
-    public bool IsBrowsingHistory => messages.Count > 1 && !IsViewingLatest;
-    public bool CanGoPrevious => selectedIndex > 0;
-    public bool CanGoNext => selectedIndex >= 0 && selectedIndex < messages.Count - 1;
-    public string HistoryPositionText => TotalMessageCount > 0
+    public bool ShowsHistoryNavigation => messages.Count > 1 || (currentRoundMessages.Count == 0 && messages.Count > 0);
+    public bool IsViewingLatest => isViewingCurrentRound;
+    public bool IsBrowsingHistory => !isViewingCurrentRound && selectedIndex >= 0 && selectedIndex < messages.Count;
+    public bool CanGoPrevious => isViewingCurrentRound
+        ? (currentRoundMessages.Count == 0 ? messages.Count > 0 : selectedIndex > 0)
+        : selectedIndex > 0;
+    public bool CanGoNext => !isViewingCurrentRound
+        && (selectedIndex < messages.Count - 1 || currentRoundMessages.Count == 0);
+    public string HistoryPositionText => selectedIndex >= 0 && TotalMessageCount > 0
         ? Loc.F("Chat.Activity.HistoryPosition", selectedIndex + 1, TotalMessageCount)
-        : string.Empty;
+        : TotalMessageCount > 0
+            ? Loc.F("Chat.Activity.HistorySavedCount", TotalMessageCount)
+            : string.Empty;
     public string? ViewingHistoryLabel => IsBrowsingHistory
         ? Loc.F("Chat.Activity.ViewingHistory", selectedIndex + 1, TotalMessageCount)
         : null;
@@ -251,8 +261,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     public bool ShowsPendingExpandedArea => HasPendingInteractions && (PendingRequiresFormArea || IsPendingDetailsExpanded);
 
-    /// <summary>False when this bubble only hosts a pending approval row with no message or process footer.</summary>
-    public bool HasBubbleSurface => HasCurrentMessage || HasProcessSummary || HasWorkspaceWarning || !HasPendingInteractions;
+    /// <summary>False when this bubble only hosts a pending approval row with no message, active status, or process footer.</summary>
+    public bool HasBubbleSurface => HasCurrentMessage || HasProcessSummary || HasWorkspaceWarning
+        || IsWorking || HasTurn || ShowsHistoryNavigation || !HasPendingInteractions;
 
     // Header & status (strictly real data).
     public string? ConnectorOrModelText =>
@@ -363,18 +374,21 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     {
         var idx = messages.FindIndex(message => message.MessageId == messageId);
         if (idx < 0) return false;
+        var currentLatestIdx = currentRoundMessages.Count > 0 ? FindMessageIndex(messages, currentRoundMessages[^1]) : -1;
+        isViewingCurrentRound = currentLatestIdx >= 0 && idx == currentLatestIdx;
         SetSelectedIndex(idx, userNavigated: true);
         return true;
     }
 
     internal void UpdateState(
-        IReadOnlyList<MessageItemViewModel> nextMessages,
+        IReadOnlyList<MessageItemViewModel> nextAllHistoryMessages,
+        IReadOnlyList<MessageItemViewModel> nextCurrentRoundMessages,
         IReadOnlyList<InteractionCardViewModel> nextPending,
         ActivityRowViewModel? nextActivityRow,
         WorkPlanViewModel? nextPlan,
         IReadOnlyList<BackgroundTaskItemViewModel> nextBackgroundTasks)
     {
-        UpdateMessages(nextMessages);
+        UpdateMessages(nextAllHistoryMessages, nextCurrentRoundMessages);
         UpdatePendingInteractions(nextPending);
         AttachActivityRow(nextActivityRow);
         UpdatePlanAndBackground(nextPlan, nextBackgroundTasks);
@@ -411,18 +425,27 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         RaiseAllDisplayProperties();
     }
 
-    private void UpdateMessages(IReadOnlyList<MessageItemViewModel> next)
+    private void UpdateMessages(
+        IReadOnlyList<MessageItemViewModel> nextHistory,
+        IReadOnlyList<MessageItemViewModel> nextCurrentRound)
     {
-        var wasAtLatest = IsViewingLatest;
+        var wasViewingCurrentRound = isViewingCurrentRound;
         var pinned = currentMessage;
         var previousLatest = messages.Count > 0 ? messages[^1] : null;
         var previousCount = messages.Count;
 
         messages.Clear();
-        messages.AddRange(next);
+        messages.AddRange(nextHistory);
+        currentRoundMessages.Clear();
+        currentRoundMessages.AddRange(nextCurrentRound);
+
+        var currentLatestIdx = currentRoundMessages.Count > 0
+            ? FindMessageIndex(messages, currentRoundMessages[^1])
+            : -1;
 
         if (messages.Count == 0)
         {
+            isViewingCurrentRound = true;
             selectedIndex = -1;
             currentMessage = null;
             newMessagesWhileBrowsing = 0;
@@ -430,10 +453,11 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             return;
         }
 
-        if (wasAtLatest || pinned is null)
+        if (wasViewingCurrentRound || pinned is null)
         {
-            selectedIndex = messages.Count - 1;
-            currentMessage = messages[selectedIndex];
+            isViewingCurrentRound = true;
+            selectedIndex = currentLatestIdx;
+            currentMessage = currentLatestIdx >= 0 ? messages[currentLatestIdx] : null;
             newMessagesWhileBrowsing = 0;
             RaiseNavigationCommands();
             return;
@@ -443,6 +467,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         var pinnedIndex = FindMessageIndex(messages, pinned);
         if (pinnedIndex >= 0)
         {
+            isViewingCurrentRound = false;
             selectedIndex = pinnedIndex;
             currentMessage = messages[pinnedIndex];
             if (previousLatest is not null)
@@ -460,9 +485,10 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         }
         else
         {
-            selectedIndex = Math.Clamp(selectedIndex, 0, messages.Count - 1);
-            currentMessage = messages[selectedIndex];
-            if (IsViewingLatest) newMessagesWhileBrowsing = 0;
+            isViewingCurrentRound = true;
+            selectedIndex = currentLatestIdx;
+            currentMessage = currentLatestIdx >= 0 ? messages[currentLatestIdx] : null;
+            newMessagesWhileBrowsing = 0;
         }
 
         RaiseNavigationCommands();
@@ -584,19 +610,43 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private void GoPreviousMessage()
     {
         if (!CanGoPrevious) return;
+        if (isViewingCurrentRound && currentRoundMessages.Count == 0)
+        {
+            isViewingCurrentRound = false;
+            SetSelectedIndex(messages.Count - 1, userNavigated: true);
+            return;
+        }
+        isViewingCurrentRound = false;
         SetSelectedIndex(selectedIndex - 1, userNavigated: true);
     }
 
     private void GoNextMessage()
     {
         if (!CanGoNext) return;
-        SetSelectedIndex(selectedIndex + 1, userNavigated: true);
+        if (selectedIndex < messages.Count - 1)
+        {
+            var nextIdx = selectedIndex + 1;
+            var currentLatestIdx = currentRoundMessages.Count > 0 ? FindMessageIndex(messages, currentRoundMessages[^1]) : -1;
+            if (currentLatestIdx >= 0 && nextIdx == currentLatestIdx)
+            {
+                JumpToLatest();
+                return;
+            }
+            SetSelectedIndex(nextIdx, userNavigated: true);
+            return;
+        }
+        JumpToLatest();
     }
 
     private void JumpToLatest()
     {
-        if (messages.Count == 0) return;
-        SetSelectedIndex(messages.Count - 1, userNavigated: true);
+        isViewingCurrentRound = true;
+        newMessagesWhileBrowsing = 0;
+        var currentLatestIdx = currentRoundMessages.Count > 0 ? FindMessageIndex(messages, currentRoundMessages[^1]) : -1;
+        selectedIndex = currentLatestIdx;
+        currentMessage = currentLatestIdx >= 0 ? messages[currentLatestIdx] : null;
+        RaiseNavigationCommands();
+        RaiseAllDisplayProperties();
     }
 
     private void SetSelectedIndex(int index, bool userNavigated)

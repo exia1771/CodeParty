@@ -238,7 +238,7 @@
                     <Border x:Name="HistoryPager" CornerRadius="7" Padding="2,1"
                             Background="{DynamicResource Brush.Surface.Sunken}"
                             BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1"
-                            Visibility="{Binding HasMultipleMessages, Converter={StaticResource VisibleWhen}}">
+                            Visibility="{Binding ShowsHistoryNavigation, Converter={StaticResource VisibleWhen}}">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="PrevMessageButton" Style="{StaticResource PagerIconBtn}"
                                     Command="{Binding PreviousMessageCommand}"

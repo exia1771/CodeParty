@@ -314,11 +314,18 @@ public sealed class ChatStreamProjection : IDisposable
         var resolver = group.TurnAnchorResolver;
         var activeKeys = new HashSet<string>(StringComparer.Ordinal);
         var anchorsByAgentId = new Dictionary<Guid, Guid?>();
+        var actionIdsByAgentId = new Dictionary<Guid, string?>();
         var bubblesByRootId = new Dictionary<Guid, List<FriendActivityBubbleViewModel>>();
         var replacedStandalone = new Dictionary<MessageItemViewModel, FriendActivityBubbleViewModel>(ReferenceEqualityComparer.Instance);
         var suppressedTopLevel = new HashSet<MessageItemViewModel>(ReferenceEqualityComparer.Instance);
         var tailBubbles = new List<FriendActivityBubbleViewModel>();
         var hostedPendingCards = new HashSet<InteractionCardViewModel>(ReferenceEqualityComparer.Instance);
+        var bubbleInputsByKey = new Dictionary<string, (
+            List<MessageItemViewModel> History,
+            List<MessageItemViewModel> CurrentRound,
+            List<InteractionCardViewModel> Pending,
+            ActivityRowViewModel? Row,
+            WorkPlanViewModel? Plan)>(StringComparer.Ordinal);
 
         foreach (var key in memberOrder)
         {
@@ -328,15 +335,21 @@ public sealed class ChatStreamProjection : IDisposable
             pendingByKey.TryGetValue(key, out var pending);
             pending ??= [];
             activityByKey.TryGetValue(key, out var activityRow);
-            var plan = member.AgentId is { } agentId ? group.Work.FindPlan(agentId) : null;
+            var rawPlan = member.AgentId is { } agentId ? group.Work.FindPlan(agentId) : null;
             var allBgForMember = member.AgentId is { } bgAgentId
                 ? group.Background.Items.Where(task => task.Owner.AgentId == bgAgentId).ToList()
                 : [];
 
+            var activeActionId = DefaultFriendTurnAnchorResolver.ActiveActionOf(group, member);
+            var isActivelyWorking = activeActionId is not null
+                || member.Receiver.IsResponding
+                || activityRow?.IsWorking == true;
+
             var isActiveInBranch = msgs.Count > 0
                 || pending.Count > 0
-                || activityRow is { IsWorking: true } or { HasTurn: true } or { HasWorkspaceWarning: true } or { IsStopped: true } or { IsRecord: true }
-                || plan is not null
+                || isActivelyWorking
+                || activityRow is { HasTurn: true } or { HasWorkspaceWarning: true } or { IsStopped: true } or { IsRecord: true }
+                || rawPlan is not null
                 || allBgForMember.Count > 0;
 
             if (!isActiveInBranch) continue;
@@ -351,23 +364,87 @@ public sealed class ChatStreamProjection : IDisposable
             bubble.UnloadedAnchorMessageId = attribution.UnloadedAnchorMessageId;
             bubble.ActionId = attribution.ActionId;
             if (member.AgentId is { } resolvedAgentId)
+            {
                 anchorsByAgentId[resolvedAgentId] = attribution.AnchorRootMessageId;
+                actionIdsByAgentId[resolvedAgentId] = attribution.ActionId;
+            }
 
-            foreach (var card in pending) hostedPendingCards.Add(card);
+            // Filter current-round messages strictly by real (MembershipId, ActionId) or proven wire root;
+            // history browsing (< >) still keeps access to all branch messages of this friend.
+            List<MessageItemViewModel> currentRoundMsgs;
+            if (!string.IsNullOrEmpty(attribution.ActionId))
+            {
+                currentRoundMsgs = msgs.Where(m =>
+                {
+                    var ma = resolver.ResolveMessageAttribution(group, m);
+                    return ma is not null
+                        && string.Equals(ma.ActionId, attribution.ActionId, StringComparison.Ordinal)
+                        && (attribution.MembershipId is null || ma.MembershipId is null || ma.MembershipId == attribution.MembershipId);
+                }).ToList();
+            }
+            else if (attribution.AnchorRootMessageId is { } wireRoot)
+            {
+                currentRoundMsgs = msgs.Where(m => resolver.ResolveMessageAttribution(group, m)?.AnchorRootMessageId == wireRoot).ToList();
+            }
+            else if (isActivelyWorking)
+            {
+                // Live active turn lacking confirmed attribution: never pull earlier messages into this new round.
+                currentRoundMsgs = [];
+            }
+            else
+            {
+                // Idle unattributed / legacy friend: include only unattributed messages (never claim attributed rounds).
+                currentRoundMsgs = msgs.Where(m => resolver.ResolveMessageAttribution(group, m) is null).ToList();
+            }
 
-            // Background tasks explicitly anchored to an OLD round stay under that old root (filtered below).
-            bubble.UpdateState(msgs, pending, activityRow, plan, allBgForMember);
+            // Keep pending cards matching the current round (or unattributed so no pending card is ever lost);
+            // pending cards explicitly attributed to an earlier round stay visible at their original position.
+            List<InteractionCardViewModel> bubblePending;
+            if (!string.IsNullOrEmpty(attribution.ActionId))
+            {
+                bubblePending = pending.Where(card =>
+                {
+                    var ca = resolver.ResolveMessageAttribution(group, card.MessageId);
+                    if (ca is null) return true;
+                    return string.Equals(ca.ActionId, attribution.ActionId, StringComparison.Ordinal)
+                        && (attribution.MembershipId is null || ca.MembershipId is null || ca.MembershipId == attribution.MembershipId);
+                }).ToList();
+            }
+            else
+            {
+                bubblePending = pending;
+            }
+            foreach (var card in bubblePending) hostedPendingCards.Add(card);
 
-            var hasLiveActivityState = pending.Count > 0
-                || activityRow is { IsWorking: true } or { HasTurn: true } or { HasWorkspaceWarning: true } or { IsStopped: true } or { IsRecord: true }
-                || plan is not null
-                || allBgForMember.Count > 0;
+            // Exclude background tasks proven to belong to a different round/action so old work never bleeds into a new turn.
+            var bubbleBg = allBgForMember.Where(task =>
+            {
+                var ta = resolver.ResolveBackgroundTaskAttribution(group, task);
+                if (ta is null) return true;
+                if (!string.IsNullOrEmpty(attribution.ActionId) && !string.IsNullOrEmpty(ta.ActionId))
+                    return string.Equals(ta.ActionId, attribution.ActionId, StringComparison.Ordinal);
+                if (attribution.AnchorRootMessageId is { } currentRoot && ta.AnchorRootMessageId is { } taskRoot)
+                    return currentRoot == taskRoot;
+                if (isActivelyWorking && !attribution.IsConfirmed && ta.IsConfirmed)
+                    return false;
+                return true;
+            }).ToList();
+
+            var effectivePlan = isActivelyWorking && rawPlan is { IsLastKnown: true } ? null : rawPlan;
+            bubbleInputsByKey[key] = (msgs, currentRoundMsgs, bubblePending, activityRow, effectivePlan);
+            bubble.UpdateState(msgs, currentRoundMsgs, bubblePending, activityRow, effectivePlan, bubbleBg);
+
+            var hasLiveActivityState = bubblePending.Count > 0
+                || isActivelyWorking
+                || activityRow is { HasTurn: true } or { HasWorkspaceWarning: true } or { IsStopped: true } or { IsRecord: true }
+                || effectivePlan is not null
+                || bubbleBg.Count > 0;
 
             if (attribution.AnchorRootMessageId is { } rootId)
             {
                 bubble.ReplacedStandaloneMessage = null;
                 // If this friend is completely idle (no live work/pending/plan/background/turn) and their
-                // latest message is already visibly rendered as a flat reply inside this expanded thread,
+                // current message is already visibly rendered as a flat reply inside this expanded thread,
                 // skip emitting a duplicate idle activity bubble beneath the expanded replies.
                 var hostedInExpandedThread = !hasLiveActivityState
                     && bubble.CurrentMessage is { IsReply: true } currentReply
@@ -380,31 +457,30 @@ public sealed class ChatStreamProjection : IDisposable
                         bubblesByRootId[rootId] = anchoredList = [];
                     anchoredList.Add(bubble);
 
-                    // Suppress standalone top-level messages that belong to this SAME anchored round so
-                    // the friend's anchored bubble displays them cleanly without duplicating bare bubbles,
-                    // while messages from earlier rounds stay visible in history at their original position.
-                    foreach (var friendMsg in msgs)
+                    // Suppress ONLY top-level messages proven to belong to this SAME anchored round;
+                    // earlier-round messages and unattributed messages ALWAYS stay at their real timeline positions.
+                    foreach (var friendMsg in currentRoundMsgs)
                     {
                         if (friendMsg.IsReply || friendMsg.ShowsThreadArea) continue;
-                        var msgAnchor = resolver.ResolveMessageAnchor(group, friendMsg);
-                        if (msgAnchor == rootId)
-                        {
-                            suppressedTopLevel.Add(friendMsg);
-                        }
-                        else if (msgAnchor is null && ReferenceEquals(friendMsg, bubble.LatestMessage))
-                        {
-                            suppressedTopLevel.Add(friendMsg);
-                        }
+                        suppressedTopLevel.Add(friendMsg);
                     }
                 }
             }
+            else if (isActivelyWorking)
+            {
+                // Unattributed (or unloaded-anchor) live turn: NEVER anchor to an older root and NEVER
+                // steal/replace an earlier standalone message. Prior history stays at its real position.
+                bubble.ReplacedStandaloneMessage = null;
+                tailBubbles.Add(bubble);
+            }
             else
             {
-                // Unattributed / legacy record: anchor at the friend's latest standalone top-level message
-                // (never replacing a thread root that hosts replies), never guessing a user message by timestamp.
+                // Idle unattributed / unloaded-anchor record: occupy only the exact chronological slot of the
+                // latest unattributed (or unloaded-anchor) standalone message, never guessing a user root.
                 var latestStandalone = group.Items.OfType<MessageItemViewModel>()
                     .LastOrDefault(item => !item.IsReply && !item.IsMine && !item.ShowsThreadArea && item.Author is not null
-                        && ActivityBarViewModel.MemberKey(item.Author) == key);
+                        && ActivityBarViewModel.MemberKey(item.Author) == key
+                        && resolver.ResolveMessageAttribution(group, item) is not { AnchorRootMessageId: not null });
                 if (latestStandalone is not null)
                 {
                     bubble.ReplacedStandaloneMessage = latestStandalone;
@@ -417,8 +493,6 @@ public sealed class ChatStreamProjection : IDisposable
                 }
                 else
                 {
-                    // Idle unattributed friend whose only messages are thread roots or expanded thread replies
-                    // already rendered inline: avoid emitting a duplicate tail bubble below the thread.
                     bubble.ReplacedStandaloneMessage = null;
                 }
             }
@@ -431,8 +505,8 @@ public sealed class ChatStreamProjection : IDisposable
             bubblesByKey.Remove(staleKey);
         }
 
-        // 6. Resolve old-round running background tasks still attached to earlier roots.
-        var oldRoundTasks = resolver.ResolveOldRoundBackgroundTasks(group, anchorsByAgentId);
+        // 6. Resolve old-round running background tasks still attached to earlier roots using exact (branch, membership, session, task).
+        var oldRoundTasks = resolver.ResolveOldRoundBackgroundTasks(group, anchorsByAgentId, actionIdsByAgentId);
         var oldRoundByAnchorId = new Dictionary<Guid, List<BackgroundTaskItemViewModel>>();
         var oldRoundTaskKeys = new HashSet<BackgroundTaskKey>();
         foreach (var attachment in oldRoundTasks)
@@ -448,15 +522,11 @@ public sealed class ChatStreamProjection : IDisposable
         {
             foreach (var bubble in bubblesByKey.Values)
             {
-                if (bubble.BackgroundTasks.Any(task => oldRoundTaskKeys.Contains(task.Key)))
+                if (bubble.BackgroundTasks.Any(task => oldRoundTaskKeys.Contains(task.Key))
+                    && bubbleInputsByKey.TryGetValue(bubble.MemberKey, out var inputs))
                 {
                     var filtered = bubble.BackgroundTasks.Where(task => !oldRoundTaskKeys.Contains(task.Key)).ToList();
-                    var key = bubble.MemberKey;
-                    friendMessagesByKey.TryGetValue(key, out var msgs);
-                    pendingByKey.TryGetValue(key, out var pending);
-                    activityByKey.TryGetValue(key, out var row);
-                    var plan = bubble.AgentId is { } id ? group.Work.FindPlan(id) : null;
-                    bubble.UpdateState(msgs ?? [], pending ?? [], row, plan, filtered);
+                    bubble.UpdateState(inputs.History, inputs.CurrentRound, inputs.Pending, inputs.Row, inputs.Plan, filtered);
                 }
             }
         }

@@ -332,6 +332,8 @@
     <SolidColorBrush x:Key="Brush.Timeline.Subagent" Color="#7CC3E0" />
     <SolidColorBrush x:Key="Brush.Timeline.BackgroundSoft" Color="#362A1B" />
     <SolidColorBrush x:Key="Brush.Timeline.Background" Color="#E9AE58" />
+    <SolidColorBrush x:Key="Brush.Timeline.PlanSoft" Color="#22382F" />
+    <SolidColorBrush x:Key="Brush.Timeline.Plan" Color="#A5D7C7" />
     <SolidColorBrush x:Key="Brush.Data.Partial" Color="#E5AB58" />
     <SolidColorBrush x:Key="Brush.Heatmap.0" Color="#232925" />
     <SolidColorBrush x:Key="Brush.Heatmap.1" Color="#223A30" />

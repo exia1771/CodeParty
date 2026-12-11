@@ -197,6 +197,8 @@
     <x:Static x:Key="Brush.Timeline.Subagent" Member="SystemColors.WindowTextBrush" />
     <x:Static x:Key="Brush.Timeline.BackgroundSoft" Member="SystemColors.WindowBrush" />
     <x:Static x:Key="Brush.Timeline.Background" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Timeline.PlanSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Timeline.Plan" Member="SystemColors.WindowTextBrush" />
     <x:Static x:Key="Brush.Data.Partial" Member="SystemColors.HotTrackBrush" />
     <x:Static x:Key="Brush.Heatmap.0" Member="SystemColors.WindowBrush" />
     <x:Static x:Key="Brush.Heatmap.1" Member="SystemColors.WindowBrush" />
