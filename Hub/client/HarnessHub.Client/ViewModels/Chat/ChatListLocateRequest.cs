@@ -1,0 +1,35 @@
+namespace HarnessHub.Client.ViewModels.Chat;
+
+/// <summary>
+/// The lightweight identity both modes use to find the same record: a message, an interaction card, an
+/// observed activity or a session task. Anything the list cannot resolve stays null instead of being
+/// guessed from time or position.
+/// </summary>
+public sealed record ChatListLocateRequest(
+    Guid? MessageId = null,
+    Guid? InteractionId = null,
+    string? ActivityId = null,
+    Guid? SessionTaskId = null,
+    Guid? AgentId = null)
+{
+    public bool IsEmpty => MessageId is null && InteractionId is null && ActivityId is null && SessionTaskId is null;
+
+    /// <summary>Builds the request from a real list row; unknown kinds yield an empty request.</summary>
+    public static ChatListLocateRequest FromRow(object row) => row switch
+    {
+        MessageItemViewModel message => new ChatListLocateRequest(MessageId: message.MessageId),
+        DecisionCardViewModel decision => new ChatListLocateRequest(MessageId: decision.MessageId),
+        InteractionCardViewModel card => new ChatListLocateRequest(InteractionId: card.InteractionId),
+        ApprovalRunViewModel run when run.Cards.Count > 0 => new ChatListLocateRequest(InteractionId: run.Cards[0].InteractionId),
+        ChatListActivityRowViewModel activity => new ChatListLocateRequest(
+            ActivityId: activity.View.ActivityId,
+            SessionTaskId: activity.View.SessionTaskId,
+            AgentId: activity.View.AgentId),
+        ChatListActivityGroupViewModel group when group.Items.Count > 0 => new ChatListLocateRequest(
+            ActivityId: group.Items[0].View.ActivityId,
+            SessionTaskId: group.Items[0].View.SessionTaskId,
+            AgentId: group.Items[0].View.AgentId),
+        ChatListPhaseRowViewModel phase => new ChatListLocateRequest(SessionTaskId: phase.TaskId),
+        _ => new ChatListLocateRequest()
+    };
+}

@@ -424,13 +424,19 @@ internal static class ChatListModeChecks
             Pause(200);
             Assert(surface.Activities.Items.Count == 0 && !surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Any(),
                 "history clear did not drop the old activity rows/cursors");
-            // 跨 Tab 定位接口：按稳定身份（MessageId）找回行，并请求回聊天。
-            object? located = null;
-            surface.LocateInChatRequested += row => located = row;
+            // 跨 Tab 定位接口：按稳定身份（MessageId / SessionTaskId）找回行，并请求回聊天。
+            ChatListLocateRequest? located = null;
+            surface.LocateInChatRequested += request => located = request;
             Assert(surface.RevealMessage(first.MessageId!.Value), "RevealMessage did not find the stored message");
             Assert(first.IsListExpanded, "revealing a message did not expand its row");
+            Assert(surface.NavigateTo(new ChatListLocateRequest(MessageId: mention.MessageId!.Value)),
+                "NavigateTo did not resolve a stored message id");
+            Assert(surface.NavigateTo(new ChatListLocateRequest(SessionTaskId: folded[0].Phase.TaskId)),
+                "NavigateTo did not unfold and resolve a folded session task");
+            Assert(!surface.NavigateTo(new ChatListLocateRequest(MessageId: Guid.NewGuid())),
+                "NavigateTo claimed a message this branch does not hold");
             surface.RequestLocateInChat(first);
-            Assert(ReferenceEquals(located, first), "locate-in-chat request did not carry the real row");
+            Assert(located?.MessageId == first.MessageId, "locate-in-chat request did not carry the real message id");
 
             // 组合筛选面板（列表自有控件）驱动同一个 Filter，并出真实窗口截图。
             var panel = new ChatListFilterPanel { Filter = surface.Filter };

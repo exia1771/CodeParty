@@ -66,7 +66,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 
     /// <summary>A list row asks to be shown in bubble mode; the shell decides how to switch and scroll.</summary>
-    public event Action<object>? LocateInChatRequested;
+    public event Action<ChatListLocateRequest>? LocateInChatRequested;
 
     public ObservableCollection<object> VisibleRows { get; } = [];
 
@@ -153,8 +153,42 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     public bool RevealMessage(Guid messageId) =>
         RevealRow(observedGroup?.TimelineItems.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == messageId));
 
-    /// <summary>Ask the shell to show this row in bubble mode.</summary>
-    public void RequestLocateInChat(object row) => LocateInChatRequested?.Invoke(row);
+    /// <summary>
+    /// Cross-tab locating by the shared identity: resolves the row in this branch and reveals it.
+    /// Returns false when this branch holds no such record; nothing is matched by time or position.
+    /// </summary>
+    public bool NavigateTo(ChatListLocateRequest request)
+    {
+        if (request.IsEmpty || observedGroup is null) return false;
+        object? row = null;
+        if (request.MessageId is { } messageId)
+        {
+            row = observedGroup.TimelineItems.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == messageId);
+            row ??= observedGroup.TimelineItems.OfType<DecisionCardViewModel>().FirstOrDefault(decision => decision.MessageId == messageId);
+        }
+        if (row is null && request.InteractionId is { } interactionId)
+        {
+            row = observedGroup.TimelineItems.OfType<InteractionCardViewModel>().FirstOrDefault(card => card.InteractionId == interactionId);
+            row ??= observedGroup.TimelineItems.OfType<ApprovalRunViewModel>().FirstOrDefault(run => run.Cards.Any(card => card.InteractionId == interactionId));
+        }
+        if (row is null && request.ActivityId is { } activityId)
+            row = activityFeed?.Items.FirstOrDefault(item => item.View.ActivityId == activityId);
+        if (row is null && request.SessionTaskId is { } taskId)
+        {
+            // 目标阶段可能正折叠着：先展开它，再定位到它的阶段头。
+            if (VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().Any(folded => folded.Phase.TaskId == taskId))
+            {
+                expandedPhases.Add(taskId);
+                dirty = true;
+                RebuildVisibleRows();
+            }
+            row = VisibleRows.OfType<ChatListPhaseRowViewModel>().FirstOrDefault(phase => phase.TaskId == taskId);
+        }
+        return RevealRow(row);
+    }
+
+    /// <summary>Ask the shell to show this row in bubble mode, carrying the shared identity.</summary>
+    public void RequestLocateInChat(object row) => LocateInChatRequested?.Invoke(ChatListLocateRequest.FromRow(row));
 
     private static void OnGroupChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) =>
         ((ChatListView)owner).BindGroup((GroupViewModel?)args.NewValue);
