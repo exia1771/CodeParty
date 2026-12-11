@@ -16,6 +16,13 @@ public sealed class ApprovalRunViewModel : ChatItemViewModel
     public IEnumerable<MemberViewModel> Participants => Cards.Select(card => card.Requester).OfType<MemberViewModel>()
         .DistinctBy(member => member.AgentId?.ToString() ?? member.Name).Take(3);
     public string Summary => Loc.F("Chat.0105", Cards.Count(card => card.IsApproved), Cards.Count(card => card.IsRejected), Cards.Count(card => card.IsClosed));
+
+    /// <summary>Real pending count for the list filter; zero once every card is settled.</summary>
+    public int PendingCount => Cards.Count(card => card.IsPending);
+
+    public bool IsPending => PendingCount > 0;
+
+    public string PendingBadgeText => Loc.F("Chat.List.PendingCount", PendingCount);
     public override string AccessibleText => Loc.F("Chat.0106", Title, TimeText, Summary, CardToggleText);
 
     public ApprovalRunViewModel()

@@ -370,6 +370,47 @@ public partial class ChatView : UserControl
     public ICommand ComposerSendCommand => composerSendCommand;
     public static RoutedCommand RetryMessageCommand { get; } = new(nameof(RetryMessageCommand), typeof(ChatView));
 
+    /// <summary>Bubble is the existing presentation and the default; list is the compact candidate.</summary>
+    public static readonly DependencyProperty IsListModeProperty = DependencyProperty.Register(
+        nameof(IsListMode), typeof(bool), typeof(ChatView), new PropertyMetadata(false, OnIsListModeChanged));
+
+    public bool IsListMode
+    {
+        get => (bool)GetValue(IsListModeProperty);
+        set => SetValue(IsListModeProperty, value);
+    }
+
+    public void SetListMode(bool list) => IsListMode = list;
+
+    private static void OnIsListModeChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) =>
+        ((ChatView)owner).ApplyListMode();
+
+    private void OnBubbleTabClick(object sender, RoutedEventArgs args) => SetListMode(false);
+
+    private void OnListTabClick(object sender, RoutedEventArgs args) => SetListMode(true);
+
+    private void ApplyListMode()
+    {
+        if (BubbleTab is null || ListTab is null) return;
+        BubbleTab.IsChecked = !IsListMode;
+        ListTab.IsChecked = IsListMode;
+        ListFilterPopup.IsOpen = false;
+        if (IsListMode)
+        {
+            StickyRoot.Visibility = Visibility.Collapsed;
+            ListSurface.Activate();
+        }
+    }
+
+    private void OnListFilterClick(object sender, RoutedEventArgs args)
+    {
+        ListFilterPopup.IsOpen = ListSurface.Filter is not null && ListFilterButton.IsChecked == true;
+    }
+
+    private void OnListFilterPopupClosed(object? sender, EventArgs args) => ListFilterButton.IsChecked = false;
+
+    private void OnClearListFilters(object sender, RoutedEventArgs args) => ListSurface.Filter?.Clear();
+
     static ChatView()
     {
         ChatScroll.IsMessageItem = item => item is ChatItemViewModel
@@ -928,6 +969,12 @@ public partial class ChatView : UserControl
     /// </summary>
     private void UpdateStickyRoot()
     {
+        if (IsListMode)
+        {
+            if (StickyRoot.Visibility != Visibility.Collapsed) StickyRoot.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         MessageItemViewModel? pinned = null;
         if (ObservedGroup is { } group && group.InlineThreads.Count > 0 && MessageHistory.ActiveList is { IsLoaded: true } list
             && FindVisualDescendant<VirtualizingPanel>(list) is { } panel)

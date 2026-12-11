@@ -31,6 +31,18 @@ public abstract class ChatItemViewModel : ObservableObject
         set => SetProperty(ref isNew, value);
     }
 
+    private bool isListExpanded;
+
+    /// <summary>
+    /// List presentation: the compact row is unfolded in place. Kept on the item, like
+    /// <see cref="IsCardExpanded"/>, so it survives container recycling and a switch back to bubbles.
+    /// </summary>
+    public bool IsListExpanded
+    {
+        get => isListExpanded;
+        set => SetProperty(ref isListExpanded, value);
+    }
+
     /// <summary>Whether the item offers reply / copy actions.</summary>
     public virtual bool CanReply => false;
 
@@ -110,6 +122,8 @@ public sealed class SystemEventViewModel(string glyph, string text, DateTimeOffs
     public string Glyph { get; } = glyph;
 
     public string Text { get; } = text;
+
+    public DateTimeOffset CreatedAt { get; } = createdAt;
 
     public string TimeText { get; } = createdAt.ToLocalTime().ToString("HH:mm");
 

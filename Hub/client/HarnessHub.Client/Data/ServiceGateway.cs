@@ -76,6 +76,10 @@ public sealed class ServiceGateway
     public bool SupportsBackgroundTaskHistory => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBackgroundTaskHistory: true };
 
+    /// <summary>Desktop-only bounded timeline observations advertised in Hub meta.</summary>
+    public bool SupportsTimelineActivities => (connection is null && fixedEntries is null)
+        || (connection?.Meta?.Entries ?? fixedEntries) is { TimelineActivities: true };
+
     /// <summary>Model request-level usage ledger query (<c>GetRequestUsageAsync</c>) advertised in Hub meta.</summary>
     public bool SupportsRequestUsage => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverRequestUsage: true };
