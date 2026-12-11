@@ -28,6 +28,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private readonly Dictionary<string, ChatListActivityGroupViewModel> activityGroups = [];
     private readonly HashSet<Guid> expandedPhases = [];
     private readonly HashSet<Guid> autoOpenedCards = [];
+    private readonly HashSet<MessageItemViewModel> observedRoots = [];
+    private readonly HashSet<ThreadViewModel> observedThreads = [];
     private readonly ChatListAttributionStore attributions = new();
     private readonly HashSet<string> attributionRequested = [];
     private IChatListAttributionSource? attributionSource;
@@ -43,6 +45,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private bool dirty;
     private bool isEmpty;
     private bool prependPending;
+    private bool rebuilding;
 
     public ChatListView()
     {
@@ -203,7 +206,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     /// <summary>Reveal a stored message by its service id; the id is the stable identity shared with bubble mode.</summary>
     public bool RevealMessage(Guid messageId) =>
-        RevealRow(observedGroup?.TimelineItems.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == messageId));
+        RevealRow(observedGroup?.TimelineItems.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == messageId)
+            ?? filter?.LoadedReplies().FirstOrDefault(reply => reply.MessageId == messageId));
 
     /// <summary>
     /// Cross-tab locating by the shared identity: resolves the row in this branch and reveals it, or
@@ -238,6 +242,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         {
             row = observedGroup.TimelineItems.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == messageId);
             row ??= observedGroup.TimelineItems.OfType<DecisionCardViewModel>().FirstOrDefault(decision => decision.MessageId == messageId);
+            // 已加载的回复各自成行：按真实 MessageId 找到它自己的那一行。
+            row ??= filter?.LoadedReplies().FirstOrDefault(reply => reply.MessageId == messageId);
         }
         if (row is null && request.InteractionId is { } interactionId)
         {
@@ -307,6 +313,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetAttributions();
+        ResetThreadObservation();
 
         observedGroup = group;
         if (observedGroup is not null)
@@ -375,6 +382,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetAttributions();
+        ResetThreadObservation();
         RefreshPendingScan();
         scrollPending = true;
         dirty = true;
@@ -389,6 +397,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetAttributions();
+        ResetThreadObservation();
         scrollPending = true;
         dirty = true;
         if (IsVisible) RebuildVisibleRows();
@@ -473,6 +482,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         activityGroups.Clear();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
+        ResetThreadObservation();
     }
 
     private void RebuildVisibleRows()
@@ -489,10 +499,12 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         var offset = viewer?.VerticalOffset ?? 0;
         var extent = viewer?.ExtentHeight ?? 0;
         var atEnd = ChatScroll.FollowsEnd(Rows);
+        rebuilding = true;
         var timeline = filter.View.Cast<object>().ToList();
+        var replies = CollectReplyRows(timeline);
         var activities = CollectActivities(group);
         AttachAttributions();
-        var merged = Merge(timeline, activities);
+        var merged = Merge(timeline, activities, replies);
         var composed = Compose(merged);
         AutoOpenPendingCards(composed);
         var prepend = prependPending || (!atEnd && !ReferenceEquals(composed.FirstOrDefault(), VisibleRows.FirstOrDefault()));
@@ -502,6 +514,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         IsEmpty = !composed.Any(row => row is not DayDividerViewModel and not HistoryEdgeViewModel);
         dirty = false;
         EnsureAttributions(group);
+        rebuilding = false;
 
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
@@ -838,16 +851,98 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         ChatListPhaseRowViewModel phase => phase.StartedAt,
         ChatListBackgroundRowViewModel background => background.StartedAt,
         ChatListActivityRowViewModel activity => activity.StartedAt,
+        MessageItemViewModel reply => reply.CreatedAt,
         _ => DateTimeOffset.MinValue
     };
 
-    private List<object> Merge(IReadOnlyList<object> timeline, IReadOnlyList<object> activities)
+    /// <summary>
+    /// Loaded replies become rows of their own at their own time, so a root no longer carries them inline
+    /// and the global time order stays what the records say. A stored reply that already appears as a
+    /// timeline row is shown once, matched by its real MessageId; a not yet confirmed local reply is
+    /// matched by its object. The reader's filter still applies to these rows.
+    /// </summary>
+    private List<object> CollectReplyRows(IReadOnlyList<object> timeline)
     {
-        var rows = new List<object>(timeline.Count + activities.Count);
+        if (filter is null || observedGroup is not { } group) return [];
+        ObserveThreads(group);
+        var shown = new HashSet<Guid>();
+        foreach (var item in timeline)
+            if (item is MessageItemViewModel message && message.MessageId is { } id) shown.Add(id);
+
+        var rows = new List<object>();
+        foreach (var reply in filter.LoadedReplies())
+        {
+            if (reply.MessageId is { } id && shown.Contains(id)) continue;
+            if (!filter.Matches(reply)) continue;
+            rows.Add(reply);
+        }
+
+        return rows.OrderBy(row => ((MessageItemViewModel)row).CreatedAt).ToList();
+    }
+
+    /// <summary>Watch the open threads so replies that arrive or load later show up as rows without a manual refresh.</summary>
+    private void ObserveThreads(GroupViewModel group)
+    {
+        foreach (var item in group.TimelineItems)
+        {
+            if (item is MessageItemViewModel message && observedRoots.Add(message)) message.PropertyChanged += OnRootThreadChanged;
+            if (item is not ChatItemViewModel card || card.CardThreadRoots is not { } roots) continue;
+            foreach (var root in roots)
+                if (observedRoots.Add(root)) root.PropertyChanged += OnRootThreadChanged;
+        }
+
+        if (filter is null) return;
+        foreach (var thread in filter.LoadedThreads())
+        {
+            if (!observedThreads.Add(thread)) continue;
+            thread.Replies.CollectionChanged += OnThreadRepliesChanged;
+            thread.PropertyChanged += OnThreadChanged;
+        }
+    }
+
+    private void ResetThreadObservation()
+    {
+        foreach (var root in observedRoots) root.PropertyChanged -= OnRootThreadChanged;
+        observedRoots.Clear();
+        foreach (var thread in observedThreads)
+        {
+            thread.Replies.CollectionChanged -= OnThreadRepliesChanged;
+            thread.PropertyChanged -= OnThreadChanged;
+        }
+
+        observedThreads.Clear();
+    }
+
+    private void OnRootThreadChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is not (nameof(MessageItemViewModel.InlineThread) or null or "")) return;
+        MarkThreadDirty();
+    }
+
+    private void OnThreadRepliesChanged(object? sender, NotifyCollectionChangedEventArgs args) => MarkThreadDirty();
+
+    private void OnThreadChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is not (nameof(ThreadViewModel.IsLoading) or null or "")) return;
+        MarkThreadDirty();
+    }
+
+    private void MarkThreadDirty()
+    {
+        if (rebuilding) return;
+        dirty = true;
+        if (IsVisible) RebuildVisibleRows();
+    }
+
+    private List<object> Merge(IReadOnlyList<object> timeline, IReadOnlyList<object> activities, IReadOnlyList<object> replies)
+    {
+        // 观测行与回复行都按自己的时间并入同一条全局顺序。
+        var timed = activities.Concat(replies).OrderBy(ActivityTime).ToList();
+        var rows = new List<object>(timeline.Count + timed.Count);
         var historyEdge = timeline.FirstOrDefault(item => item is HistoryEdgeViewModel);
         if (historyEdge is not null) rows.Add(historyEdge);
 
-        var activityIndex = 0;
+        var timedIndex = 0;
         foreach (var item in timeline)
         {
             if (item is HistoryEdgeViewModel) continue;
@@ -858,11 +953,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             }
 
             var at = ItemTime(item);
-            while (activityIndex < activities.Count && at is { } time && ActivityTime(activities[activityIndex]) <= time)
-                rows.Add(activities[activityIndex++]);
+            while (timedIndex < timed.Count && at is { } time && ActivityTime(timed[timedIndex]) <= time)
+                rows.Add(timed[timedIndex++]);
             rows.Add(item);
         }
-        while (activityIndex < activities.Count) rows.Add(activities[activityIndex++]);
+        while (timedIndex < timed.Count) rows.Add(timed[timedIndex++]);
         return rows;
     }
 
@@ -923,12 +1018,42 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         RebuildVisibleRows();
     }
 
-    /// <summary>回复数量胶囊：直接展开该行的真实回复，并把它带回视野。</summary>
+    /// <summary>
+    /// 回复数量胶囊：定位到这条主楼已加载的第一条真实回复（回复各自成行，不再在主楼里内嵌展开）。
+    /// 一条都还没加载时，用共享命令把线程读出来；读到的回复随后按自己的时间成行。
+    /// </summary>
     private void OnReplyCapsuleClick(object sender, RoutedEventArgs args)
     {
+        // 胶囊在整行按钮里：这一下只定位回复，不再顺带展开主楼。
+        args.Handled = true;
         if ((sender as FrameworkElement)?.DataContext is not MessageItemViewModel message) return;
-        message.IsListExpanded = true;
-        RevealRow(message);
+        var first = message.InlineThread?.Replies.OfType<MessageItemViewModel>().OrderBy(reply => reply.CreatedAt).FirstOrDefault()
+            ?? filter?.LoadedReplies()
+                .Where(reply => message.MessageId is { } rootId && reply.ParentMessageId == rootId)
+                .OrderBy(reply => reply.CreatedAt)
+                .FirstOrDefault();
+        if (first is not null)
+        {
+            first.IsListExpanded = true;
+            RevealRow(first);
+            return;
+        }
+
+        if (observedGroup?.ToggleThreadCommand is not { } toggle || message.MessageId is null) return;
+        toggle.Execute(message);
+        dirty = true;
+        if (IsVisible) RebuildVisibleRows();
+    }
+
+    /// <summary>
+    /// 引用胶囊：按真实的 ReplyToMessageId 定位被回复的那条消息。没有真实回复目标就不定位，
+    /// 也不会用扁平 thread root 代替。
+    /// </summary>
+    private void OnReplyQuoteClick(object sender, RoutedEventArgs args)
+    {
+        args.Handled = true;
+        if ((sender as FrameworkElement)?.DataContext is not MessageItemViewModel { ReplyToMessageId: { } targetId }) return;
+        NavigateTo(new ChatListLocateRequest(MessageId: targetId));
     }
 
     private void OnLocateInChatClick(object sender, RoutedEventArgs args)

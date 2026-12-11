@@ -51,8 +51,9 @@ internal static class ChatListModeChecks
         group.AppendTimeline(longMessage, now.AddMinutes(3));
         group.AppendTimeline(new SystemEventViewModel("\uE946", "列表候选已接入真实时间线。", now.AddMinutes(4)), now.AddMinutes(4));
         group.AppendTimeline(new TaskCardViewModel("实现列表行展开与筛选", friend, "进行中", TaskTone.Active, "等待跨端审查", now.AddMinutes(5)), now.AddMinutes(5));
-        var reply = new MessageItemViewModel(friend, "回复：阶段标题用真实 SessionTask，历史分页沿 NextSequence。", now.AddMinutes(1))
+        var reply = new MessageItemViewModel(friend, "回复：阶段标题用真实 SessionTask，历史分页沿 NextSequence。", now.AddMinutes(1).AddSeconds(30))
         {
+            MessageId = Guid.NewGuid(),
             ParentMessageId = first.MessageId
         };
         var thread = new ThreadViewModel(first, group.HeaderTitle, new Channel(), _ => []);
@@ -63,7 +64,7 @@ internal static class ChatListModeChecks
         // 「涉及我」的第二种来源：好友回复了我的消息（回复本身在主楼的线程里）。
         var myMessage = new MessageItemViewModel(null, "我的消息：回复我的消息也要算涉及我。", now.AddMinutes(7)) { MessageId = Guid.NewGuid() };
         group.AppendTimeline(myMessage, now.AddMinutes(7));
-        var replyToMe = new MessageItemViewModel(friend, "回复你的消息：这条回复指向你的主楼。", now.AddMinutes(7))
+        var replyToMe = new MessageItemViewModel(friend, "回复你的消息：这条回复指向你的主楼。", now.AddMinutes(7).AddSeconds(20))
         {
             MessageId = Guid.NewGuid(),
             ParentMessageId = myMessage.MessageId,
@@ -71,6 +72,8 @@ internal static class ChatListModeChecks
         };
         var myThread = new ThreadViewModel(myMessage, group.HeaderTitle, new Channel(), _ => []);
         myThread.Replies.Add(replyToMe);
+        // 引用文本由共享模型填；合成夹具直接给出，真实目标仍是 ReplyToMessageId。
+        replyToMe.ReplyToText = "回复 我的消息：回复我的消息也要算涉及我。";
         myMessage.ReplyCount = 1;
         myMessage.InlineThread = myThread;
 
@@ -80,7 +83,7 @@ internal static class ChatListModeChecks
             MessageId = Guid.NewGuid()
         };
         group.AppendTimeline(myOther, now.AddMinutes(7));
-        var rootOnly = new MessageItemViewModel(friend, "同主楼的回复：没有 ReplyToMessageId。", now.AddMinutes(7))
+        var rootOnly = new MessageItemViewModel(friend, "同主楼的回复：没有 ReplyToMessageId。", now.AddMinutes(7).AddSeconds(40))
         {
             MessageId = Guid.NewGuid(),
             ParentMessageId = myOther.MessageId
@@ -89,6 +92,18 @@ internal static class ChatListModeChecks
         rootOnlyThread.Replies.Add(rootOnly);
         myOther.ReplyCount = 1;
         myOther.InlineThread = rootOnlyThread;
+
+        // 同一条已存消息既作为主楼行出现、又挂在线程回复里：列表只能展示一行，按真实 MessageId 去重。
+        var duplicated = new MessageItemViewModel(friend, "重复回复：同一条已存消息同时出现在主楼和线程里。", now.AddMinutes(8))
+        {
+            MessageId = Guid.NewGuid(),
+            ParentMessageId = longMessage.MessageId
+        };
+        group.AppendTimeline(duplicated, now.AddMinutes(8));
+        var duplicatedThread = new ThreadViewModel(longMessage, group.HeaderTitle, new Channel(), _ => []);
+        duplicatedThread.Replies.Add(duplicated);
+        longMessage.ReplyCount = 1;
+        longMessage.InlineThread = duplicatedThread;
 
         var view = new ChatView { DataContext = new ChatFixture(group) };
         var window = Show(view, 820, 900);
@@ -107,8 +122,16 @@ internal static class ChatListModeChecks
             Assert(view.IsListMode, "list mode was not selected");
             Assert(surface.IsVisible && history.Visibility == Visibility.Collapsed, "switching to list did not swap the surfaces");
             Assert(surface.Filter is not null
-                && list.Items.Count == group.TimelineItems.Count(item => item is not DayDividerViewModel),
-                "list rows are not the group's real timeline");
+                && list.Items.Count == group.TimelineItems.Count(item => item is not DayDividerViewModel) + 3,
+                "list rows are not the group's real timeline plus the three loaded replies");
+
+            // 已加载的回复各自成行：按自己的时间进入全局顺序，主楼不再内嵌它们。
+            var rowOrder = list.Items.OfType<object>().ToList();
+            var replyIndex = rowOrder.IndexOf(reply);
+            Assert(replyIndex >= 0 && replyIndex > rowOrder.IndexOf(first) && replyIndex < rowOrder.IndexOf(mention),
+                "a loaded reply did not appear as its own row at its own time");
+            Assert(rowOrder.Count(item => item is MessageItemViewModel message && message.MessageId == duplicated.MessageId) == 1,
+                "a stored reply that is already a timeline row was shown twice");
 
             // Existing authoritative SessionTask + BackgroundTask data: phase header and background row.
             var agentId = Guid.NewGuid();
@@ -438,6 +461,13 @@ internal static class ChatListModeChecks
             Assert(!Descendants<Border>(container).Any(border => border.Name == "Bubble" && border.IsVisible),
                 "full bubble was created before the row was expanded");
 
+            // 数量胶囊按真实回复定位：展开的是那条回复自己的行，不是主楼。
+            capsule!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, capsule));
+            Pause(200);
+            Assert(reply.IsListExpanded, "the reply-count capsule did not locate the first loaded reply row");
+            Assert(!first.IsListExpanded, "the reply-count capsule expanded the root instead of locating its reply");
+            reply.IsListExpanded = false;
+
             first.IsListExpanded = true;
             list.ScrollIntoView(first);
             list.UpdateLayout();
@@ -446,8 +476,8 @@ internal static class ChatListModeChecks
                 ?? throw new InvalidOperationException("expanded row was not realized");
             Assert(Descendants<SelectableMessage>(expandedContainer).Any(body => body.IsVisible),
                 "expanding the row did not show the reused message body");
-            Assert(Descendants<TextBlock>(expandedContainer).Any(text => text.Text.Contains("回复：", StringComparison.Ordinal)),
-                "expanded detail did not include the real thread reply");
+            Assert(!Descendants<TextBlock>(expandedContainer).Any(text => text.Text.Contains("回复：", StringComparison.Ordinal)),
+                "the expanded root still carried its replies inline instead of showing them as their own rows");
             Assert(!Descendants<Border>(expandedContainer).Any(border => border.Name == "Bubble" && border.IsVisible),
                 "expanding the row fell back to a full bubble instead of the flat detail");
             window.Width = 820;
@@ -456,13 +486,44 @@ internal static class ChatListModeChecks
             Save(window, output, "list-mode-expanded-light.png");
 
             first.IsListExpanded = false;
+
+            // 引用胶囊按真实 ReplyToMessageId 定位被回复的那条消息，并且不会顺带展开自己这一行。
+            list.ScrollIntoView(replyToMe);
+            list.UpdateLayout();
+            Pause(250);
+            var replyContainer = list.ItemContainerGenerator.ContainerFromItem(replyToMe) as DependencyObject
+                ?? throw new InvalidOperationException("reply row was not realized");
+            var quote = Descendants<Button>(replyContainer).FirstOrDefault(button => button.Name == "QuoteCapsule")
+                ?? throw new InvalidOperationException("reply row did not render its quote capsule");
+            Assert(quote.IsVisible, "quote capsule is hidden on a reply that has a real reply target");
+            quote.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, quote));
+            Pause(200);
+            Assert(myMessage.IsListExpanded, "the quote capsule did not locate the real reply target");
+            Assert(!replyToMe.IsListExpanded, "the quote capsule also toggled its own row");
+            myMessage.IsListExpanded = false;
+
+            // 只有 thread root 关系的回复没有真实回复目标：它不带引用胶囊。
+            list.ScrollIntoView(rootOnly);
+            list.UpdateLayout();
+            Pause(200);
+            var rootOnlyContainer = list.ItemContainerGenerator.ContainerFromItem(rootOnly) as DependencyObject
+                ?? throw new InvalidOperationException("root-only reply row was not realized");
+            Assert(!Descendants<Button>(rootOnlyContainer).Any(button => button.Name == "QuoteCapsule" && button.IsVisible),
+                "a reply without a real ReplyToMessageId still showed a quote capsule");
+
+            // 回复行自己的样子：整行缩进一档，带引用胶囊。
+            list.ScrollIntoView(replyToMe);
+            list.UpdateLayout();
+            Pause(250);
+            Save(window, output, "list-mode-reply-row-light.png");
+
             surface.Filter!.MentionsMe = true;
             Pause(250);
             var mentioned = list.Items.OfType<MessageItemViewModel>().ToArray();
-            Assert(mentioned.Length == 2 && mentioned.Contains(mention) && mentioned.Contains(myMessage),
-                $"涉及我 returned {mentioned.Length} messages instead of the @Exia message and the thread that answers me");
-            Assert(!mentioned.Contains(myOther),
-                "a reply that only shares my thread root was counted as a direct reply to me");
+            Assert(mentioned.Length == 2 && mentioned.Contains(mention) && mentioned.Contains(replyToMe),
+                $"涉及我 returned {mentioned.Length} rows instead of the @Exia message and the reply that answers me");
+            Assert(!mentioned.Contains(myMessage) && !mentioned.Contains(rootOnly),
+                "a root, or a reply that only shares my thread root, was counted as a direct reply to me");
             Assert(list.Items.OfType<InteractionCardViewModel>().Any(card => card.IsPending),
                 "涉及我 dropped the card that is waiting on me");
             Assert(surface.Filter.PendingCount == 1 && surface.Filter.MentionCount == 2,

@@ -158,25 +158,6 @@
                 <ContentControl Content="{Binding WebAttachments}" ContentTemplate="{DynamicResource AttachmentGalleryTemplate}"
                                 HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" Margin="0,4,0,0"
                                 Visibility="{Binding HasWebAttachments, Converter={StaticResource VisibleWhen}}" />
-                <ItemsControl ItemsSource="{Binding InlineThread.Replies}" Margin="0,6,0,0" Focusable="False"
-                              Visibility="{Binding ShowsThreadArea, Converter={StaticResource VisibleWhen}}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border BorderThickness="2,0,0,0" BorderBrush="{DynamicResource Brush.Border}" Padding="10,2,0,3" Margin="0,3,0,0">
-                                <StackPanel>
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
-                                        <TextBlock Text="{Binding AuthorName}" FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource Brush.Text}" />
-                                        <TextBlock Text="{Binding TimeText}" FontSize="11" Margin="6,0,0,0"
-                                                   Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                    <TextBlock Text="{Binding Body}" FontSize="12.5" Foreground="{DynamicResource Brush.TextMuted}"
-                                               TextWrapping="Wrap" />
-                                </StackPanel>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
                 <StackPanel Orientation="Horizontal" Margin="0,6,0,0" Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}">
                     <TextBlock Text="{Binding StatusText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
                     <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Chat.0594}" Margin="8,0,0,0" MinHeight="26" Padding="12,3"
@@ -245,10 +226,13 @@
                                         <TextBlock Text="{loc:T Chat.List.MentionsMe}" FontSize="10.5" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
                                     </Border>
-                                    <TextBlock Text="{Binding ReplyToText}" MaxWidth="200" Margin="8,0,0,0"
-                                               FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
-                                               TextWrapping="NoWrap" VerticalAlignment="Center"
-                                               Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}" />
+                                    <!-- 引用胶囊：只认真实 ReplyToMessageId，点击定位被回复的那条消息。 -->
+                                    <Button x:Name="QuoteCapsule" Style="{StaticResource CapsuleButton}" Margin="8,0,0,0" MaxWidth="220"
+                                            Click="OnReplyQuoteClick" AutomationProperties.Name="{Binding ReplyToText}"
+                                            Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="{Binding ReplyToText}" FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}"
+                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                                    </Button>
                                     <TextBlock Text="{Binding BodyLine}" Margin="8,0,0,0" FontSize="13" Foreground="{DynamicResource Brush.Text}"
                                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                                 </StackPanel>
@@ -281,13 +265,18 @@
                         </Border.Visibility>
                     </Border>
                 </Grid>
-                <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
+                <Border x:Name="DetailHost" Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
                     <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MessageDetail}" />
                 </Border>
             </StackPanel>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsMine}" Value="True">
                     <Setter TargetName="RowButton" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                </DataTrigger>
+                <!-- 回复各自成行：整行缩进一档，展开详情跟着对齐。 -->
+                <DataTrigger Binding="{Binding IsReply}" Value="True">
+                    <Setter TargetName="RowButton" Property="Margin" Value="24,0,0,0" />
+                    <Setter TargetName="DetailHost" Property="Margin" Value="78,2,12,8" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>

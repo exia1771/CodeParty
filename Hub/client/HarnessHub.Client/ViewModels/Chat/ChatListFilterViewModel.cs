@@ -368,6 +368,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     /// <summary>
     /// "涉及我": the body @mentions me, the message answers one of my messages, or the card is waiting on me.
     /// Only what is actually loaded can be judged; an unloaded reply target is never assumed.
+    /// A loaded reply is its own row, so a root no longer stands in for the replies under it.
     /// </summary>
     public bool Involves(object item) => IsMention(item) || IsReplyToMe(item) || IsPending(item);
 
@@ -379,18 +380,53 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     private bool IsReplyToMe(object item)
     {
         if (item is not MessageItemViewModel message) return false;
-        var mine = MyMessageIds();
         // 只有 ReplyToMessageId 是实际直接回复目标；ParentMessageId 只是扁平 thread root，不能当作回复主楼作者。
-        if (!message.IsMine && message.ReplyToMessageId is { } replyTo && mine.Contains(replyTo)) return true;
-        // 回复显示在主楼的展开详情里：主楼行代表它已加载的回复，主楼是我自己的也一样。
-        if (message.InlineThread?.Replies is not { } replies) return false;
-        foreach (var reply in replies.OfType<MessageItemViewModel>())
+        return !message.IsMine && message.ReplyToMessageId is { } replyTo && MyMessageIds().Contains(replyTo);
+    }
+
+    /// <summary>
+    /// The threads that are really open under this branch's rows: a message's own inline thread and the
+    /// threads a card carries. Nothing is opened or guessed here; only what is already loaded is listed.
+    /// </summary>
+    public IEnumerable<ThreadViewModel> LoadedThreads()
+    {
+        foreach (var item in group.TimelineItems)
         {
-            if (reply.IsMine) continue;
-            if (reply.ReplyToMessageId is { } target && mine.Contains(target)) return true;
-            if (MentionText.MentionsSelf(reply.Body, group.UserCallName)) return true;
+            if (item is MessageItemViewModel message && message.InlineThread is { } thread) yield return thread;
+            if (item is not ChatItemViewModel card || card.CardThreadRoots is not { } roots) continue;
+            foreach (var root in roots)
+                if (root.InlineThread is { } cardThread) yield return cardThread;
         }
-        return false;
+    }
+
+    /// <summary>
+    /// The replies that are really loaded, de-duplicated by their real identity: a stored reply by its
+    /// MessageId, a not yet confirmed local reply by its object. The "load older replies" edge is not a
+    /// message and never becomes a row.
+    /// </summary>
+    public IReadOnlyList<MessageItemViewModel> LoadedReplies()
+    {
+        var byId = new HashSet<Guid>();
+        var byReference = new HashSet<MessageItemViewModel>();
+        var replies = new List<MessageItemViewModel>();
+        foreach (var thread in LoadedThreads())
+        {
+            foreach (var reply in thread.Replies.OfType<MessageItemViewModel>())
+            {
+                if (reply.MessageId is { } id)
+                {
+                    if (!byId.Add(id)) continue;
+                }
+                else if (!byReference.Add(reply))
+                {
+                    continue;
+                }
+
+                replies.Add(reply);
+            }
+        }
+
+        return replies;
     }
 
     /// <summary>
@@ -545,10 +581,19 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
             }
         }
 
+        // 已加载的回复各自成行，所以它们也计入内容与「涉及我」。
+        var replies = LoadedReplies();
+        foreach (var reply in replies)
+        {
+            if (Involves(reply)) mentions++;
+            content++;
+        }
+
         PendingCount = pending;
         MentionCount = mentions;
         VisibleContentCount = mentionsMe || pendingOnly || !HasAllKinds
             ? View.Cast<object>().Count(item => item is not DayDividerViewModel and not HistoryEdgeViewModel)
+              + replies.Count(reply => Matches(reply))
             : content;
     }
 
