@@ -869,6 +869,22 @@ internal static class ChatListModeChecks
             gate.TrySetResult(new PageResult<InteractionView> { Items = [], NextCursor = null });
             Pause(400);
 
+            // 已加载待办为 0、历史页外仍有待办：角标与面板共用同一状态，两边都要显示。
+            surface.UsePendingScan(scan);
+            pages = PendingPage;
+            pendingCard.Apply(new InteractionView
+            {
+                InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
+                RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Options = [], AllowText = false,
+                State = InteractionStates.Answered, Version = 7,
+                CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
+            });
+            Pause(700);
+            Assert(surface.Filter.PendingCount == 0, "the handled card was still counted as a loaded pending card");
+            Assert(surface.Filter.HasPendingScan && surface.Filter.PendingScanCount == 2 && surface.Filter.HasPending,
+                "a pending card outside the loaded history did not reach the shared pending state");
+
             // 页外回复目标：按真实 ReplyToMessageId 批量核实作者；核实过才用于引用胶囊和「涉及我」，读不到只说未知。
             var outOfPageTargetId = Guid.NewGuid();
             var invisibleTargetId = Guid.NewGuid();
