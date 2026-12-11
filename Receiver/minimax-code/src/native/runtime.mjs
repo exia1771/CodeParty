@@ -504,8 +504,10 @@ export class NativeRuntime extends EventEmitter {
       return { observed_at: new Date().toISOString(), stale_after_seconds: 900, meters };
     } catch (error) {
       if (error?.quotaStage) {
-        const failure = `${error.quotaStage}:${error.code}`;
-        if (failure !== this.#lastQuotaFailure) this.log?.warn?.('minimax-quota-refresh-failed', { stage: error.quotaStage, code: error.code });
+        const failure = `${error.quotaStage}:${error.code}:${error.quotaReason ?? ''}`;
+        if (failure !== this.#lastQuotaFailure) this.log?.warn?.('minimax-quota-refresh-failed', {
+          stage: error.quotaStage, code: error.code, ...(error.quotaReason ? { reason: error.quotaReason } : {}),
+        });
         this.#lastQuotaFailure = failure;
       }
       throw error;

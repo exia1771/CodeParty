@@ -84,7 +84,9 @@ export async function fetchMiniMaxBalance({ region, apiKey, fetchImpl = globalTh
 }
 
 async function readOAuthAccessToken(home, region) {
-  const dir = path.join(home, 'auth', 'prod', region, 'mcode-public');
+  const authHome = path.resolve(home, 'auth');
+  const dir = path.join(authHome, 'prod', region, 'mcode-public');
+  const oauthFault = (code, quotaReason) => Object.assign(fault(code), { quotaReason });
   const read = async file => {
     const target = await realpath(path.join(dir, file));
     const relative = path.relative(await realpath(home), target);
@@ -93,11 +95,24 @@ async function readOAuthAccessToken(home, region) {
   };
   let state, data;
   try { [state, data] = await Promise.all([read('auth-state.json'), read('auth.json')]); }
-  catch (error) { throw fault(error?.code === 'ENOENT' ? 'unauthorized' : 'unavailable'); }
-  const record = data?.records?.[`com.minimax.mcode.oauth.prod.${region}`];
-  if (state?.status !== 'authenticated' || typeof record?.accessToken !== 'string'
-    || !/^[A-Za-z0-9._~+/=-]+$/.test(record.accessToken)
-    || !Number.isFinite(record.expiresAtMs) || record.expiresAtMs <= Date.now()) throw fault('unauthorized');
+  catch (error) {
+    if (error?.code === 'ENOENT') throw oauthFault('unauthorized', 'store_missing');
+    throw oauthFault('unavailable', 'store_unreadable');
+  }
+  if (state?.status === 'refreshing') throw oauthFault('unavailable', 'refresh_in_progress');
+  if (state?.status !== 'authenticated') throw oauthFault('unauthorized', 'login_inactive');
+
+  // mcode joins its OAuth service and directory-scoped account ID with a NUL.
+  const service = `com.minimax.mcode.oauth.prod.${region}`;
+  const account = createHash('sha256').update(`${authHome}\0mcode-public`).digest('base64url');
+  const current = data?.records?.[`${service}\0${account}`];
+  const record = current ?? data?.records?.[service];
+  if (!record) throw oauthFault('unauthorized', 'record_missing');
+  if ((current || state.generation !== undefined) && (!Number.isSafeInteger(state.generation)
+    || state.generation < 0 || record.generation !== state.generation)) throw oauthFault('unavailable', 'generation_mismatch');
+  if (typeof record.accessToken !== 'string' || !/^[A-Za-z0-9._~+/=-]+$/.test(record.accessToken)
+    || !Number.isFinite(record.expiresAtMs)) throw oauthFault('unauthorized', 'record_invalid');
+  if (record.expiresAtMs <= Date.now()) throw oauthFault('unauthorized', 'token_expired');
   return record.accessToken;
 }
 
@@ -136,7 +151,7 @@ async function withQuotaStage(stage, query) {
   try { return await query(); }
   catch (error) {
     const code = ['unauthorized', 'rate_limited', 'unsupported'].includes(error?.code) ? error.code : 'unavailable';
-    throw Object.assign(fault(code), { quotaStage: stage });
+    throw Object.assign(fault(code), { quotaStage: stage, quotaReason: error?.quotaReason });
   }
 }
 
