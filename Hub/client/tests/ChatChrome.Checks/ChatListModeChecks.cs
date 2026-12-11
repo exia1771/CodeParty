@@ -10,6 +10,7 @@ using HarnessHub.Client.Data;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Interactions;
+using HarnessHub.Contracts.Queries;
 using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Receivers;
@@ -114,7 +115,11 @@ internal static class ChatListModeChecks
             var membershipId = Guid.NewGuid();
             var branchId = Guid.NewGuid();
             var projectId = Guid.NewGuid();
+            // 第二位好友：阶段与第一位好友重叠，用来验证折叠不会藏起别人的行。
+            var otherAgentId = Guid.NewGuid();
+            var otherMembershipId = Guid.NewGuid();
             var owner = new WorkOwner(agentId, friend.Name, friend.Initial, friend.StartColor, friend.EndColor, friend.AvatarImage, true);
+            var otherOwner = new WorkOwner(otherAgentId, "并行好友", "并", Colors.DarkSeaGreen, Colors.SeaGreen, null, true);
             var snapshot = new ReceiverWorkSnapshot { UpdatedAt = now, Files = [], Plan = [], Steps = [] };
             var work = new ReceiverWorkListView
             {
@@ -124,10 +129,17 @@ internal static class ChatListModeChecks
                     AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId,
                     SessionKey = "synthetic-session", Revision = 1, ReceivedAt = now, Current = true,
                     Snapshot = snapshot, BranchId = branchId
+                },
+                new ReceiverWorkView
+                {
+                    AgentId = otherAgentId, AgentName = "并行好友", MembershipId = otherMembershipId,
+                    SessionKey = "synthetic-session-b", Revision = 1, ReceivedAt = now, Current = true,
+                    Snapshot = snapshot, BranchId = branchId
                 }]
             };
             var activeTaskId = Guid.NewGuid();
             var completedTaskId = Guid.NewGuid();
+            var otherTaskId = Guid.NewGuid();
             var tasks = new SessionTaskListView
             {
                 ProjectId = projectId,
@@ -147,10 +159,18 @@ internal static class ChatListModeChecks
                         TaskId = completedTaskId, Title = "方案确认", Origin = SessionTaskOrigins.Declared,
                         Status = SessionTaskStatuses.Completed, StartedAt = now.AddMinutes(-12), EndedAt = now.AddMinutes(-8),
                         UpdatedAt = now.AddMinutes(-8), StepsTotal = 3, StepsCompleted = 3, PreviousSession = false
+                    },
+                    new SessionTaskView
+                    {
+                        AgentId = otherAgentId, AgentName = "并行好友", MembershipId = otherMembershipId, BranchId = branchId,
+                        TaskId = otherTaskId, Title = "并行审查", Origin = SessionTaskOrigins.Declared,
+                        Status = SessionTaskStatuses.Completed, StartedAt = now.AddMinutes(-11), EndedAt = now.AddMinutes(-6),
+                        UpdatedAt = now.AddMinutes(-6), StepsTotal = 2, StepsCompleted = 2, PreviousSession = false
                     }
                 ]
             };
-            group.Work.Apply(work, new Dictionary<Guid, WorkOwner> { [agentId] = owner }, tasks);
+            group.Work.Apply(work,
+                new Dictionary<Guid, WorkOwner> { [agentId] = owner, [otherAgentId] = otherOwner }, tasks);
 
             var backgroundTask = new ReceiverBackgroundTask
             {
@@ -180,7 +200,7 @@ internal static class ChatListModeChecks
             var phases = surface.VisibleRows.OfType<ChatListPhaseRowViewModel>().ToArray();
             var folded = surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().ToArray();
             // 没有真实阶段绑定的行时，阶段不折叠：阶段身份不能拿来收纳没被绑定的行。
-            Assert(phases.Length == 2 && phases.Any(row => row.IsActive) && folded.Length == 0,
+            Assert(phases.Length == 3 && phases.Any(row => row.IsActive) && folded.Length == 0,
                 "a phase with no really bound row must not fold other rows into its summary");
             var phase = phases.First(row => row.IsActive);
             Assert(phase.HasSteps && phase.StepsText is not null, "phase row lost the real step counts");
@@ -252,8 +272,26 @@ internal static class ChatListModeChecks
                     StartedAt = now.AddMinutes(-9), EndedAt = now.AddMinutes(-9), ObservedAt = now.AddMinutes(-9),
                     DurationMs = 900, TimeSource = "receiver_observed", TurnKey = "synthetic-turn-0",
                     SessionTaskId = completedTaskId
+                },
+                // 第二位好友：一条绑定到自己的阶段，另一条没有阶段归属。
+                new TimelineActivityView
+                {
+                    Sequence = 7, ActivityId = "synth-other-bound", AgentId = otherAgentId, MembershipId = otherMembershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session-b", Kind = "tool", Subtype = "read",
+                    Summary = "并行读取方案", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now.AddMinutes(-7), EndedAt = now.AddMinutes(-7), ObservedAt = now.AddMinutes(-7),
+                    DurationMs = 200, TimeSource = "receiver_observed", TurnKey = "synthetic-turn-b",
+                    SessionTaskId = otherTaskId
+                },
+                new TimelineActivityView
+                {
+                    Sequence = 8, ActivityId = "synth-other-unbound", AgentId = otherAgentId, MembershipId = otherMembershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session-b", Kind = "tool", Subtype = "search",
+                    Summary = "并行搜索样本", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now.AddMinutes(-7), EndedAt = now.AddMinutes(-7), ObservedAt = now.AddMinutes(-7),
+                    DurationMs = 180, TimeSource = "receiver_observed", TurnKey = "synthetic-turn-b2"
                 }
-            ], true, 6, 1, "partial");
+            ], true, 8, 1, "partial");
             var olderPage = new TimelineActivityPage(projectId, branchId,
             [
                 new TimelineActivityView
@@ -263,7 +301,7 @@ internal static class ChatListModeChecks
                     Summary = "运行验证命令", Status = ReceiverWorkItemStatuses.Completed,
                     StartedAt = now.AddMinutes(-3), ObservedAt = now.AddMinutes(-3), TimeSource = "receiver_observed"
                 }
-            ], false, 6, null, "partial");
+            ], false, 8, null, "partial");
             var never = SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name));
             var admin = SearchChecksProxy.Make<IAdminService>((method, args) =>
             {
@@ -290,14 +328,23 @@ internal static class ChatListModeChecks
                 && observed.Any(row => row.View.ActivityId == "synth-unturned")
                 && observed.Any(row => row.IsPlan),
                 "another turn's row, an unturned row and the plan observation must stay their own rows");
-            // 只有真正绑定阶段的观测被折进阶段摘要；其余行留在原来的时间位置。
+            // 只有真正绑定阶段的观测被折进阶段摘要；两位好友重叠的阶段各折各的，其余行留在原时间位置。
             folded = surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().ToArray();
-            Assert(folded.Length == 1 && folded[0].Phase.TaskId == completedTaskId && folded[0].HasDuration
-                && folded[0].Rows.Count == 1
-                && folded[0].Rows[0] is ChatListActivityRowViewModel boundRow
+            Assert(folded.Length == 2, "each finished phase must fold exactly its own bound rows");
+            var foldedMine = folded.Single(row => row.Phase.TaskId == completedTaskId);
+            var foldedOther = folded.Single(row => row.Phase.TaskId == otherTaskId);
+            Assert(foldedMine.Rows.Count == 1
+                && foldedMine.Rows[0] is ChatListActivityRowViewModel boundRow
                 && boundRow.View.ActivityId == "synth-phase-bound",
                 "only the observation really bound to the phase may be folded into its summary");
-            Assert(!surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Any(row => row.View.ActivityId == "synth-phase-bound"),
+            Assert(foldedOther.Rows.Count == 1
+                && foldedOther.Rows[0] is ChatListActivityRowViewModel otherBound
+                && otherBound.View.ActivityId == "synth-other-bound",
+                "the other friend's phase folded rows that are not bound to it");
+            Assert(surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Any(row => row.View.ActivityId == "synth-other-unbound"),
+                "another friend's unbound row was hidden by a phase fold");
+            Assert(!surface.VisibleRows.OfType<ChatListActivityRowViewModel>()
+                    .Any(row => row.View.ActivityId is "synth-phase-bound" or "synth-other-bound"),
                 "a folded row was also shown on its own");
             Assert(surface.Activities!.Coverage == "partial", "activity coverage was lost");
 
@@ -305,14 +352,14 @@ internal static class ChatListModeChecks
             surface.Filter!.Granularity = ChatListGranularity.Expanded;
             Pause(250);
             Assert(!surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().Any()
-                && surface.VisibleRows.OfType<ChatListPhaseRowViewModel>().Count() == 2,
+                && surface.VisibleRows.OfType<ChatListPhaseRowViewModel>().Count() == 3,
                 "全部展开 did not restore the folded phase header and its rows");
             Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().All(group => group.IsExpanded),
                 "全部展开 did not expand the aggregated activity rows");
             surface.Filter.Granularity = ChatListGranularity.Aggregated;
             Pause(250);
-            Assert(surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().Count() == 1,
-                "适度聚合 did not fold the earlier finished phase again");
+            Assert(surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().Count() == 2,
+                "适度聚合 did not fold the earlier finished phases again");
 
             // 聚合行原位展开：子行是原始观测，不是新造的摘要。
             var activityGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
@@ -358,13 +405,13 @@ internal static class ChatListModeChecks
             var beforeOffset = pagingScroll.VerticalOffset;
             Pump(surface.Activities.LoadOlderAsync());
             Pause(250);
-            Assert(surface.Activities.Items.Count == 7 && surface.Activities.Items.Any(row => row.View.ActivityId == "synth-older"),
+            Assert(surface.Activities.Items.Count == 9 && surface.Activities.Items.Any(row => row.View.ActivityId == "synth-older"),
                 "NextSequence history page did not prepend the older observation");
             Assert(pagingScroll.ScrollableHeight <= 1 || pagingScroll.VerticalOffset > beforeOffset + 1,
                 "older page did not keep the reader's viewport anchored");
             surface.Activities.Reset();
             Pause(500);
-            Assert(surface.Activities.Items.Count == 6 && surface.Activities.Items.All(row => row.View.ActivityId != "synth-older"),
+            Assert(surface.Activities.Items.Count == 8 && surface.Activities.Items.All(row => row.View.ActivityId != "synth-older"),
                 "history reset kept a row from the previous generation");
 
             var popup = (Popup)view.FindName("ListFilterPopup");
@@ -557,6 +604,74 @@ internal static class ChatListModeChecks
                 panelWindow.Close();
                 Drain();
             }
+
+            // 全量待确认扫描：追 NextCursor 到 null（空页也继续）、按 InteractionId 去重、按卡片消息的真实分支过滤。
+            // 扫描不看当前筛选、也不看已加载多少历史，所以被隐藏或还在历史页外的待办同样能找到。
+            var pageOutMessageId = Guid.NewGuid();
+            var otherBranchMessageId = Guid.NewGuid();
+            var unknownBranchMessageId = Guid.NewGuid();
+
+            PageResult<InteractionView> PendingPage(string? cursor) => cursor switch
+            {
+                null => new PageResult<InteractionView>
+                {
+                    Items =
+                    [
+                        PendingCard(interactionId, interactionMessageId, projectId),
+                        PendingCard(interactionId, interactionMessageId, projectId),
+                        PendingCard(Guid.NewGuid(), pageOutMessageId, projectId)
+                    ],
+                    NextCursor = "c1"
+                },
+                "c1" => new PageResult<InteractionView> { Items = [], NextCursor = "c2" },
+                _ => new PageResult<InteractionView>
+                {
+                    Items =
+                    [
+                        PendingCard(Guid.NewGuid(), otherBranchMessageId, projectId),
+                        PendingCard(Guid.NewGuid(), unknownBranchMessageId, projectId)
+                    ],
+                    NextCursor = null
+                }
+            };
+
+            MessageView PendingMessage(Guid messageId) => messageId switch
+            {
+                _ when messageId == interactionMessageId || messageId == pageOutMessageId =>
+                    BranchMessage(messageId, projectId, branchId),
+                _ when messageId == otherBranchMessageId => BranchMessage(messageId, projectId, Guid.NewGuid()),
+                _ => BranchMessage(messageId, projectId, null)
+            };
+
+            var pendingQuery = SearchChecksProxy.Make<IQueryService>((method, args) =>
+            {
+                if (method.Name == nameof(IQueryService.GetInteractionsAsync))
+                    return (object)Task.FromResult(PendingPage((string?)args![2]));
+                if (method.Name == nameof(IQueryService.GetMessageAsync))
+                    return (object)Task.FromResult(PendingMessage((Guid)args![1]!));
+                throw new NotSupportedException(method.Name);
+            });
+            var pendingGateway = new ServiceGateway(pendingQuery,
+                SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+                admin,
+                SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+                entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, TimelineActivities = true });
+            surface.Filter!.ShowCards = false;
+            Pause(200);
+            Assert(!surface.VisibleRows.OfType<InteractionCardViewModel>().Any(),
+                "the pending card was still visible with cards filtered out");
+            var scan = new ChatListPendingScan(pendingGateway, projectId, () => branchId);
+            surface.UsePendingScan(scan);
+            Pump(scan.RunAsync());
+            Assert(scan.PagesRead == 3, "the scan stopped on an empty page instead of following NextCursor to the end");
+            Assert(scan.ConfirmedCount == 2 && scan.UnverifiedCount == 1,
+                "the scan did not dedupe by interaction id or filter by the card message's real branch");
+            Assert(!scan.IsComplete && scan.IncompleteReason == "unverified",
+                "a count with unverified cards must not be reported as a complete total");
+            Assert(scan.ConfirmedInteractionIds.Contains(interactionId),
+                "a pending card hidden by the filter was not found by the scan");
+            surface.Filter.ShowCards = true;
+            Pause(150);
 
             // 归属接缝：显式合成 fixture 只按真实输入 ID 返回映射；列表不自行推导，未映射即未归属。
             surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
@@ -778,6 +893,22 @@ internal static class ChatListModeChecks
             return Task.FromResult(page);
         }
     }
+
+    private static InteractionView PendingCard(Guid interactionId, Guid messageId, Guid projectId) => new()
+    {
+        InteractionId = interactionId, ProjectId = projectId, MessageId = messageId,
+        RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
+        Kind = InteractionKinds.Confirm, Title = "合成待确认卡片", Options = [], AllowText = false,
+        State = InteractionStates.Pending, Version = 1,
+        CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddHours(1)
+    };
+
+    private static MessageView BranchMessage(Guid messageId, Guid projectId, Guid? branchId) => new()
+    {
+        MessageId = messageId, ProjectId = projectId, ThreadId = messageId, BranchId = branchId,
+        AuthorPrincipalId = "synthetic-friend", Kind = "interaction", Body = "合成卡片消息",
+        Mentions = [], CreatedAt = DateTimeOffset.UtcNow
+    };
 
     private sealed class Channel : IMessageChannel
     {

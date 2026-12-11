@@ -32,6 +32,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private readonly HashSet<string> attributionRequested = [];
     private IChatListAttributionSource? attributionSource;
     private (Guid ProjectId, Guid BranchId)? attributionScope;
+    private ChatListPendingScan? pendingScan;
     private int attributionGeneration;
     private ChatListFilterViewModel? filter;
     private GroupViewModel? observedGroup;
@@ -100,6 +101,26 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     /// <summary>Confirmed attributions for this branch; the list consumes them and never derives its own.</summary>
     internal ChatListAttributionStore Attributions => attributions;
 
+    /// <summary>Full pending scan for this branch; null when there is no project/branch context yet.</summary>
+    internal ChatListPendingScan? Pending => pendingScan;
+
+    /// <summary>Synthetic checks inject their own scan; production builds it from the group's gateway.</summary>
+    internal void UsePendingScan(ChatListPendingScan scan) => pendingScan = scan;
+
+    private void AttachPendingScan(GroupViewModel group)
+    {
+        pendingScan = null;
+        if (group.ProjectId is not { } projectId || group.Branches is not { } branches) return;
+        pendingScan = new ChatListPendingScan(branches.Gateway, projectId, () => group.Branches?.ViewedBranchId);
+    }
+
+    /// <summary>Re-read the pending set; independent of the reader's filter and of how much history is loaded.</summary>
+    private void RefreshPendingScan()
+    {
+        if (pendingScan is null || !IsVisible) return;
+        _ = pendingScan.RunAsync();
+    }
+
     /// <summary>
     /// Inject the desktop read-only attribution source (synthetic checks today, the real adapter at
     /// integration). Null means there is no source: every row stays unattributed at its own time position.
@@ -150,6 +171,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         activityFeed?.Start();
         if (dirty) RebuildVisibleRows();
+        RefreshPendingScan();
         TryScrollToEnd();
     }
 
@@ -296,6 +318,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             observedGroup.TimelineItems.CollectionChanged += OnTimelineCollectionChanged;
             AttachBranches(observedGroup.Branches);
             AttachActivityFeed(observedGroup);
+            AttachPendingScan(observedGroup);
             if (IsVisible) observedGroup.Work.SetWatched(this, true);
         }
 
@@ -316,7 +339,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         if (args.PropertyName == nameof(GroupViewModel.Branches))
         {
             AttachBranches(observedGroup?.Branches);
-            if (observedGroup is not null) AttachActivityFeed(observedGroup);
+            if (observedGroup is not null)
+            {
+                AttachActivityFeed(observedGroup);
+                AttachPendingScan(observedGroup);
+            }
             dirty = true;
             if (IsVisible) RebuildVisibleRows();
         }
@@ -348,6 +375,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetAttributions();
+        RefreshPendingScan();
         scrollPending = true;
         dirty = true;
         if (IsVisible) RebuildVisibleRows();
