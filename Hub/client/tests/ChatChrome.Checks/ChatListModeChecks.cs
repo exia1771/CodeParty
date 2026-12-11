@@ -496,6 +496,81 @@ internal static class ChatListModeChecks
                 Drain();
             }
 
+            // 归属接缝：显式合成 fixture 只按真实输入 ID 返回映射；列表不自行推导，未映射即未归属。
+            surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
+            Pause(500);
+            var toolRow = surface.Activities!.Items.First(row => row.View.ActivityId == "synth-tool");
+            var skillRow = surface.Activities.Items.First(row => row.View.ActivityId == "synth-skill");
+            var planRow = surface.Activities.Items.First(row => row.View.ActivityId == "synth-plan");
+            Assert(toolRow.IsUnattributed && planRow.IsUnattributed,
+                "rows were attributed before any attribution source existed");
+
+            var actionId = "synthetic-action-1";
+            var anchorId = first.MessageId!.Value;
+            var sourceId = mention.MessageId!.Value;
+            var attributed = new SyntheticAttributionSource(new ChatListAttributionPage
+            {
+                Activities = new Dictionary<string, ChatListTurnAttribution>
+                {
+                    ["synth-tool"] = new ChatListTurnAttribution
+                    {
+                        MembershipId = membershipId, AgentId = agentId, ActionId = actionId,
+                        SourceEventId = "synthetic-event", SourceMessageId = sourceId, AnchorMessageId = anchorId
+                    },
+                    ["synth-skill"] = new ChatListTurnAttribution
+                    {
+                        MembershipId = membershipId, AgentId = agentId, ActionId = actionId,
+                        SourceEventId = "synthetic-event", SourceMessageId = sourceId
+                    }
+                }
+            });
+            surface.UseAttributionSource(attributed, projectId, branchId);
+            Pause(400);
+            Assert(attributed.Calls.Count == 1
+                && attributed.Calls[0].ProjectId == projectId && attributed.Calls[0].BranchId == branchId,
+                "the attribution query was not scoped to the current project and branch");
+            var asked = attributed.Calls[0].Query.ActivityIds;
+            Assert(asked.Contains("synth-tool") && asked.Contains("synth-skill")
+                && asked.All(id => surface.Activities.Items.Any(row => row.View.ActivityId == id)),
+                "the attribution query did not use only the real loaded activity ids");
+            Assert(!toolRow.IsUnattributed && toolRow.Attribution!.ActionId == actionId
+                && toolRow.ChatAnchorMessageId == anchorId,
+                "a confirmed mapping was not applied to its row");
+            Assert(planRow.IsUnattributed,
+                "an unmapped activity must stay unattributed instead of being derived by the list");
+            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
+                    .Any(group => group.Items.Contains(toolRow) && group.Items.Contains(skillRow)),
+                "adjacent observations of one confirmed action were not folded together");
+
+            // 迟到的冲突结果不覆盖已确认的旧轮归属。
+            surface.Attributions.Apply(new ChatListAttributionPage
+            {
+                Activities = new Dictionary<string, ChatListTurnAttribution>
+                {
+                    ["synth-tool"] = new ChatListTurnAttribution
+                    {
+                        MembershipId = membershipId, AgentId = agentId, ActionId = "synthetic-action-2",
+                        SourceEventId = "synthetic-event-2", SourceMessageId = sourceId
+                    }
+                }
+            });
+            Assert(surface.Attributions.ForActivity("synth-tool")!.ActionId == actionId
+                && surface.Attributions.Conflicts == 1,
+                "a later result overwrote an already confirmed attribution");
+
+            // 没有真实聊天锚点就不发起聊天定位：宁可什么都不做，也不挂到错误主楼。
+            located = null;
+            surface.RequestLocateInChat(planRow);
+            Assert(located is null, "an unattributed row asked the shell to locate it in chat");
+            surface.RequestLocateInChat(toolRow);
+            Assert(located?.MessageId == anchorId, "an attributed row did not carry its real anchor message");
+
+            // 旧 Hub 不支持：整页为 null，列表按未归属展示，不抛错、不猜。
+            surface.UseAttributionSource(new SyntheticAttributionSource(null), projectId, branchId);
+            Pause(400);
+            Assert(toolRow.IsUnattributed && !surface.Attributions.IsSupported,
+                "the old-Hub fallback still showed an attribution");
+
             Console.WriteLine("PASS: chat list mode swaps real timeline rows, filters @me, expands through the existing message detail, restores bubbles, and keeps narrow/light/dark/high-contrast layout.");
         }
         finally
@@ -590,6 +665,22 @@ internal static class ChatListModeChecks
     private static void Assert(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+
+    /// <summary>
+    /// 显式合成归属 fixture：只按真实输入 ID 返回映射，并记录每次查询的租户/分支范围。
+    /// null 页面表示旧 Hub 不支持该查询。
+    /// </summary>
+    private sealed class SyntheticAttributionSource(ChatListAttributionPage? page) : IChatListAttributionSource
+    {
+        public List<(Guid ProjectId, Guid BranchId, ChatListAttributionQuery Query)> Calls { get; } = [];
+
+        public Task<ChatListAttributionPage?> GetAsync(Guid projectId, Guid branchId, ChatListAttributionQuery query,
+            CancellationToken cancellationToken)
+        {
+            Calls.Add((projectId, branchId, query));
+            return Task.FromResult(page);
+        }
     }
 
     private sealed class Channel : IMessageChannel

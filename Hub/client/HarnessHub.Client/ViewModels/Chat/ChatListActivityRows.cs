@@ -108,6 +108,22 @@ public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel i
     public bool IsRunning => Item.IsLiveRunning;
 
     public string AccessibleText => Item.AccessibleName;
+
+    /// <summary>The real reference this row can be queried by: member, session and task id.</summary>
+    public ChatListBackgroundRef Reference =>
+        new(Item.Row.Source.MembershipId, Item.Row.Source.SessionKey, Item.Row.Source.Task.Id);
+
+    private ChatListTurnAttribution? attribution;
+
+    /// <summary>The mapping the attribution query confirmed for this row; the list never derives it itself.</summary>
+    public ChatListTurnAttribution? Attribution => attribution;
+
+    public bool IsUnattributed => attribution is null;
+
+    /// <summary>Real chat anchor: the user-triggered root when proven, otherwise the delivered source message.</summary>
+    public Guid? ChatAnchorMessageId => attribution?.AnchorMessageId ?? attribution?.SourceMessageId;
+
+    public void AttachAttribution(ChatListTurnAttribution? value) => attribution = value;
 }
 
 /// <summary>
@@ -133,8 +149,25 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
     /// that share this key are the same activity, so grouping never has to guess by time proximity.
     /// The turn part is only a grouping discriminator: it is never treated as a message id, an execution
     /// id or a link to a user message.
+    /// When the attribution query confirmed a real action, that action is the discriminator; the native
+    /// turn key stays a fallback helper for rows the query has not mapped.
     /// </summary>
-    public string GroupKey => $"{View.AgentId:N}|{View.SessionKey}|{View.TurnKey ?? string.Empty}";
+    public string GroupKey => attribution is { } turn
+        ? $"action|{turn.MembershipId:N}|{turn.ActionId}"
+        : $"{View.AgentId:N}|{View.SessionKey}|{View.TurnKey ?? string.Empty}";
+
+    private ChatListTurnAttribution? attribution;
+
+    /// <summary>The mapping the attribution query confirmed for this observation; the list never derives it.</summary>
+    public ChatListTurnAttribution? Attribution => attribution;
+
+    /// <summary>True when no confirmed mapping exists; the row stays at its own time position.</summary>
+    public bool IsUnattributed => attribution is null;
+
+    /// <summary>Real chat anchor: the proven user-triggered root, otherwise the delivered source message.</summary>
+    public Guid? ChatAnchorMessageId => attribution?.AnchorMessageId ?? attribution?.SourceMessageId;
+
+    public void AttachAttribution(ChatListTurnAttribution? value) => attribution = value;
 
     public string IconKind => IsPlan ? "Decision"
         : IsSkill ? "Sparkle"

@@ -10,6 +10,7 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -28,6 +29,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private readonly Dictionary<string, ChatListActivityGroupViewModel> activityGroups = [];
     private readonly HashSet<Guid> expandedPhases = [];
     private readonly HashSet<Guid> autoOpenedCards = [];
+    private readonly ChatListAttributionStore attributions = new();
+    private readonly HashSet<string> attributionRequested = [];
+    private IChatListAttributionSource? attributionSource;
+    private (Guid ProjectId, Guid BranchId)? attributionScope;
+    private int attributionGeneration;
     private ChatListFilterViewModel? filter;
     private GroupViewModel? observedGroup;
     private ConversationBranchesViewModel? observedBranches;
@@ -91,6 +97,31 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     /// <summary>The DTO-backed activity feed; tests can inject a page through <see cref="TimelineActivitiesViewModel.ApplyPage"/>.</summary>
     public TimelineActivitiesViewModel? Activities => activityFeed;
+
+    /// <summary>Confirmed attributions for this branch; the list consumes them and never derives its own.</summary>
+    internal ChatListAttributionStore Attributions => attributions;
+
+    /// <summary>
+    /// Inject the desktop read-only attribution source (synthetic checks today, the real adapter at
+    /// integration). Null means there is no source: every row stays unattributed at its own time position.
+    /// The optional scope is only for a synthetic window that has no live group; production reads the
+    /// group's own project and viewed branch.
+    /// </summary>
+    internal void UseAttributionSource(IChatListAttributionSource? source, Guid? projectId = null, Guid? branchId = null)
+    {
+        attributionSource = source;
+        attributionScope = projectId is { } project && branchId is { } branch ? (project, branch) : null;
+        ResetAttributions();
+        dirty = true;
+        if (IsVisible) RebuildVisibleRows();
+    }
+
+    private void ResetAttributions()
+    {
+        attributions.Reset();
+        attributionRequested.Clear();
+        attributionGeneration++;
+    }
 
     public bool IsEmpty
     {
@@ -221,8 +252,18 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         observedGroup?.TimelineItems.OfType<HistoryEdgeViewModel>().Any(edge => edge.HasMore) == true
         || activityFeed?.HasMoreHistory == true;
 
-    /// <summary>Ask the shell to show this row in bubble mode, carrying the shared identity.</summary>
-    public void RequestLocateInChat(object row) => LocateInChatRequested?.Invoke(ChatListLocateRequest.FromRow(row));
+    /// <summary>
+    /// Ask the shell to show this row in bubble mode, carrying the shared identity. A row without a real chat
+    /// anchor (an unmapped activity or background row) raises nothing: it is never attached to a wrong root.
+    /// </summary>
+    public void RequestLocateInChat(object row)
+    {
+        if (row is ChatListActivityRowViewModel activity && activity.ChatAnchorMessageId is null) return;
+        if (row is ChatListActivityGroupViewModel group
+            && (group.Items.Count == 0 || group.Items[0].ChatAnchorMessageId is null)) return;
+        if (row is ChatListBackgroundRowViewModel background && background.ChatAnchorMessageId is null) return;
+        LocateInChatRequested?.Invoke(ChatListLocateRequest.FromRow(row));
+    }
 
     private static void OnGroupChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) =>
         ((ChatListView)owner).BindGroup((GroupViewModel?)args.NewValue);
@@ -244,6 +285,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         activityGroups.Clear();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
+        ResetAttributions();
 
         observedGroup = group;
         if (observedGroup is not null)
@@ -306,6 +348,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         activityGroups.Clear();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
+        ResetAttributions();
         scrollPending = true;
         dirty = true;
         if (IsVisible) RebuildVisibleRows();
@@ -318,6 +361,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         activityGroups.Clear();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
+        ResetAttributions();
         scrollPending = true;
         dirty = true;
         if (IsVisible) RebuildVisibleRows();
@@ -420,6 +464,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         var atEnd = ChatScroll.FollowsEnd(Rows);
         var timeline = filter.View.Cast<object>().ToList();
         var activities = CollectActivities(group);
+        AttachAttributions();
         var merged = Merge(timeline, activities);
         var composed = Compose(merged);
         AutoOpenPendingCards(composed);
@@ -429,6 +474,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         SyncVisibleRows(composed);
         IsEmpty = !composed.Any(row => row is not DayDividerViewModel and not HistoryEdgeViewModel);
         dirty = false;
+        EnsureAttributions(group);
 
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
@@ -508,9 +554,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         var key = string.Join("|", run.Select(item => item.View.ActivityId));
         used.Add(key);
-        if (!activityGroups.TryGetValue(key, out var group))
+        if (!activityGroups.TryGetValue(key, out var group) || !group.Items.SequenceEqual(run))
         {
-            group = new ChatListActivityGroupViewModel(key, run);
+            // 同一组活动换了新的行实例（重新读取或归属刷新后）：换掉缓存里的旧行，保留读者的展开状态。
+            var expanded = group?.IsExpanded ?? false;
+            group = new ChatListActivityGroupViewModel(key, run) { IsExpanded = expanded };
             activityGroups[key] = group;
         }
         // 全部展开时不再折叠；适度聚合时保留读者自己展开的那几组。
@@ -637,12 +685,86 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private List<ChatListBackgroundRowViewModel> CollectBackground(GroupViewModel group)
     {
         if (filter!.MentionsMe || filter.PendingOnly) return [];
-        return group.Background.Items
+        var rows = group.Background.Items
             .Where(item => item.IsSubagent ? filter.ShowSubagents : filter.ShowBackgroundTasks)
             .OrderBy(item => item.Row.Source.Task.StartedAt)
             .Select(item => new ChatListBackgroundRowViewModel(item))
             .ToList();
+        foreach (var row in rows) row.AttachAttribution(attributions.ForBackground(row.Reference));
+        return rows;
     }
+
+    /// <summary>Give every loaded observation the mapping the query confirmed; unmapped rows stay unattributed.</summary>
+    private void AttachAttributions()
+    {
+        if (activityFeed is null) return;
+        foreach (var row in activityFeed.Items)
+            row.AttachAttribution(attributions.ForActivity(row.View.ActivityId));
+    }
+
+    /// <summary>
+    /// Ask for the mappings this branch is still missing, using only the real ids that are already loaded.
+    /// Nothing is asked twice; a failed read goes back into the pending set and is retried on the next
+    /// rebuild, never guessed around. Rows past the per-query cap stay unattributed until they are asked for.
+    /// </summary>
+    private void EnsureAttributions(GroupViewModel group)
+    {
+        if (attributionSource is null) return;
+        var scope = attributionScope
+            ?? (group.ProjectId is { } groupProject && group.Branches?.ViewedBranchId is { } groupBranch
+                ? (groupProject, groupBranch)
+                : ((Guid, Guid)?)null);
+        if (scope is not { } resolved) return;
+        var (projectId, branchId) = resolved;
+
+        var activityIds = activityFeed?.Items
+            .Select(row => row.View.ActivityId)
+            .Distinct(StringComparer.Ordinal)
+            .Where(id => !attributionRequested.Contains(ActivityKey(id)))
+            .ToList() ?? [];
+        var backgroundRefs = group.Background.Items
+            .Select(item => new ChatListBackgroundRef(item.Row.Source.MembershipId, item.Row.Source.SessionKey, item.Row.Source.Task.Id))
+            .Distinct()
+            .Where(reference => !attributionRequested.Contains(BackgroundKey(reference)))
+            .ToList();
+        if (activityIds.Count == 0 && backgroundRefs.Count == 0) return;
+
+        var askedActivities = activityIds.Take(TimelineActivityLimits.MaxAttributions).ToList();
+        var askedBackground = backgroundRefs
+            .Take(Math.Max(0, TimelineActivityLimits.MaxAttributions - askedActivities.Count))
+            .ToList();
+        foreach (var id in askedActivities) attributionRequested.Add(ActivityKey(id));
+        foreach (var reference in askedBackground) attributionRequested.Add(BackgroundKey(reference));
+
+        var query = new ChatListAttributionQuery { ActivityIds = askedActivities, BackgroundTasks = askedBackground };
+        _ = LoadAttributionsAsync(projectId, branchId, query, attributionGeneration);
+    }
+
+    private async Task LoadAttributionsAsync(Guid projectId, Guid branchId, ChatListAttributionQuery query, int version)
+    {
+        try
+        {
+            var page = await attributionSource!.GetAsync(projectId, branchId, query, CancellationToken.None);
+            // 分支切换或历史清空之后迟到的结果直接丢弃：已确认的旧轮归属不会被新轮覆盖。
+            if (version != attributionGeneration) return;
+            attributions.Apply(page);
+        }
+        catch (Exception)
+        {
+            // 读取失败保留已有归属；这一批放回待问集合，下次重建重试。
+            foreach (var id in query.ActivityIds) attributionRequested.Remove(ActivityKey(id));
+            foreach (var reference in query.BackgroundTasks) attributionRequested.Remove(BackgroundKey(reference));
+            return;
+        }
+
+        dirty = true;
+        if (IsVisible) RebuildVisibleRows();
+    }
+
+    private static string ActivityKey(string activityId) => "a:" + activityId;
+
+    private static string BackgroundKey(ChatListBackgroundRef reference) =>
+        $"b:{reference.MembershipId:N}|{reference.SessionKey}|{reference.TaskId}";
 
     private List<object> CollectActivities(GroupViewModel group)
     {
