@@ -58,6 +58,9 @@ public sealed class Interaction
     public string ApprovalOptionsJson { get; private set; } = "[]";
 
     public string? OperationContextJson { get; private set; }
+    public Guid? ActivitySourceEventId { get; private set; }
+
+    public void BindActivitySource(Guid sourceEventId) => ActivitySourceEventId ??= sourceEventId;
 
     public string? OperationState { get; private set; }
 

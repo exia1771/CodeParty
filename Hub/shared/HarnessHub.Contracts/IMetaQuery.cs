@@ -301,6 +301,10 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TimelineActivities { get; init; }
 
+    [JsonPropertyName("activity_attributions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ActivityAttributions { get; init; }
+
     [JsonPropertyName("receiver_memory_settings")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverMemorySettings { get; init; }

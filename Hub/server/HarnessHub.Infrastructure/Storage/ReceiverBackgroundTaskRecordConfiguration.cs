@@ -27,6 +27,7 @@ internal sealed class ReceiverBackgroundTaskRecordConfiguration : IEntityTypeCon
         builder.Property(item => item.UpdatedAt).HasColumnName("updated_at").IsRequired();
         builder.Property(item => item.ReceivedAt).HasColumnName("received_at").IsRequired();
         builder.Property(item => item.TaskJson).HasColumnName("task_json").IsRequired();
+        builder.Property(item => item.SourceEventId).HasColumnName("source_event_id");
         builder.HasIndex(item => new { item.ProjectId, item.MembershipId, item.BranchId, item.SessionKey, item.TaskId }).IsUnique();
         builder.HasIndex(item => new { item.ProjectId, item.BranchId });
         builder.HasIndex(item => item.AgentId);

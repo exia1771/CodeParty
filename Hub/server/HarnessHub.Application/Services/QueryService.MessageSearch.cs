@@ -146,12 +146,17 @@ public sealed partial class QueryService
         var stats = LoadReplyStats(session, messages);
         cancellationToken.ThrowIfCancellationRequested();
         var attachments = LoadAttachments(session, messages);
+        var cards = LoadHistoryCards(session, projectId,
+            messages.Where(message => message.ParentMessageId is null).ToArray());
         MessageView View(Message message)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var (count, last) = ReplyStatsOf(stats, message);
             return Projections.ToView(message, names.Of(message),
-                count, last, AttachmentsOf(attachments, message));
+                count, last, AttachmentsOf(attachments, message)) with
+            {
+                DesktopInteraction = cards.GetValueOrDefault(message.Id)
+            };
         }
         string? PageCursor(string direction)
         {

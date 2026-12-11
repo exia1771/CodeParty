@@ -86,6 +86,65 @@ public sealed class DesktopMessageReceiptTests(ServerTestFixture fixture) : ICla
     }
 
     [Fact]
+    public async Task Single_message_history_card_is_opt_in_and_tracks_pending_then_answered_state()
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var project = world.Project.ProjectId;
+        var created = (await fixture.SendCommandAsync<InteractionView>(world.Lead.Client, project,
+            CommandOperations.InteractionsCreate, new CreateInteractionCommand
+            {
+                Kind = InteractionKinds.Text, Title = "Synthetic single card", NativeRef = "single-card-ref", ExpiresInSeconds = 600
+            })).Data;
+
+        using var client = fixture.App.GetTestClient();
+        using var remote = Factory(client);
+        var query = remote.Create<IQueryService>();
+
+        var pending = await query.GetMessageAsync(project, created.MessageId);
+        Assert.Equal(created.MessageId, pending.DesktopInteraction?.MessageId);
+        Assert.Equal(created.InteractionId, pending.DesktopInteraction?.InteractionId);
+        Assert.Equal(InteractionStates.Pending, pending.DesktopInteraction?.State);
+
+        var answered = await fixture.GetService<ICommandService>().RespondInteractionAsync(project,
+            new RespondInteractionCommand { InteractionId = created.InteractionId, ExpectedVersion = created.Version, Text = "Fixed answer" },
+            fixture.Options());
+        var stored = await query.GetMessageAsync(project, created.MessageId);
+        Assert.Equal(answered.Data.Version, stored.DesktopInteraction?.Version);
+        Assert.Equal(InteractionStates.Answered, stored.DesktopInteraction?.State);
+
+        async Task<JsonElement> ReadAsync(bool cards)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/desktop/v1/rpc/queries");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+            request.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+            request.Headers.Add(DesktopMessageReceipts.Header, DesktopMessageReceipts.Version);
+            if (cards) request.Headers.Add(DesktopMessageReceipts.HistoryCardsHeader, DesktopMessageReceipts.Version);
+            request.Content = JsonContent.Create(new DesktopCall
+            {
+                Method = DesktopProtocol.MethodKey(typeof(IQueryService).GetMethod(nameof(IQueryService.GetMessageAsync))!),
+                Arguments = [JsonSerializer.SerializeToElement(project, HarnessJson.Options),
+                    JsonSerializer.SerializeToElement(created.MessageId, HarnessJson.Options)]
+            }, options: HarnessJson.Options);
+            using var response = await client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        var withCards = await ReadAsync(true);
+        var card = withCards.GetProperty("history_cards").GetProperty(created.MessageId.ToString());
+        Assert.Equal(created.InteractionId, card.GetProperty("interaction_id").GetGuid());
+        Assert.Equal(created.MessageId, card.GetProperty("message_id").GetGuid());
+        Assert.Equal(InteractionStates.Answered, card.GetProperty("state").GetString());
+        // Card state is an envelope receipt, never a new field on the business MessageView.
+        Assert.False(withCards.GetProperty("data").TryGetProperty("desktop_interaction", out _));
+
+        var withoutCards = await ReadAsync(false);
+        Assert.False(withoutCards.TryGetProperty("history_cards", out _));
+        Assert.False(withoutCards.GetProperty("data").TryGetProperty("desktop_interaction", out _));
+        Assert.False(withoutCards.GetProperty("data").TryGetProperty("client_message_id", out _));
+    }
+
+    [Fact]
     public async Task Legacy_history_cards_drop_multi_step_payloads()
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: false);

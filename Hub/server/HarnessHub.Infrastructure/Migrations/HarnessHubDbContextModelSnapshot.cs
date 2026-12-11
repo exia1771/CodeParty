@@ -1366,6 +1366,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("action_json");
 
+                    b.Property<string>("ActivitySourceEventId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("activity_source_event_id");
+
                     b.Property<bool>("AllowText")
                         .HasColumnType("INTEGER")
                         .HasColumnName("allow_text");
@@ -2916,6 +2920,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("TEXT")
                         .HasColumnName("session_key");
+
+                    b.Property<string>("SourceEventId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("source_event_id");
 
                     b.Property<string>("StartedAt")
                         .IsRequired()
@@ -4819,6 +4827,10 @@ namespace HarnessHub.Infrastructure.Migrations
                     b.Property<string>("SessionTaskId")
                         .HasColumnType("TEXT")
                         .HasColumnName("session_task_id");
+
+                    b.Property<string>("SourceEventId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("source_event_id");
 
                     b.Property<string>("StartedAt")
                         .IsRequired()

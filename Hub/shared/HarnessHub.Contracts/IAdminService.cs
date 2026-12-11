@@ -226,6 +226,9 @@ public interface IAdminService
     /// <summary>Latest receivers.work snapshot of every friend in this conversation (receiver-work.md); desktop only.</summary>
     Task<ReceiverWorkListView> GetReceiverWorkAsync(Guid projectId, CancellationToken cancellationToken = default);
 
+    Task<ActivityAttributionPage> GetActivityAttributionsAsync(Guid projectId, Guid branchId, ActivityAttributionQuery query, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Activity attribution is not supported by this server.");
+
     Task<TimelineActivityPage> GetTimelineActivitiesAsync(Guid projectId, Guid branchId, TimelineActivityQuery query, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("Conversation timeline activity is not supported by this server.");
 
