@@ -1000,6 +1000,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         if (IsVisible) RebuildVisibleRows();
     }
 
+    /// <summary>服务端每次批量查询最多取这么多 ID；超过就分批读完，不让后面的目标被截成未知。</summary>
+    private const int QuoteBatchSize = 50;
+
     /// <summary>
     /// Verify the authors of out-of-page reply targets: only real <c>ReplyToMessageId</c> values whose target
     /// is not loaded are asked for, once each. The result is checked against the current project, branch and
@@ -1032,39 +1035,51 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private async Task LoadQuoteTargetsAsync(Guid projectId, Guid branchId, IReadOnlyList<Guid> ids, int version)
     {
-        IReadOnlyList<MessageView> page;
-        try
+        for (var index = 0; index < ids.Count; index += QuoteBatchSize)
         {
-            page = await quoteSource!.GetAsync(projectId, ids, CancellationToken.None);
-        }
-        catch (Exception)
-        {
-            // 读取失败：这一批放回待问集合，下次重建重试；已确认的结果不动。
-            foreach (var id in ids) quoteRequested.Remove(id);
-            return;
-        }
+            var batch = ids.Skip(index).Take(QuoteBatchSize).ToList();
+            IReadOnlyList<MessageView> page;
+            try
+            {
+                page = await quoteSource!.GetAsync(projectId, batch, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // 读取失败：这一批和还没发的批次放回待问集合，下次重建重试；已确认的结果不动。
+                foreach (var id in ids.Skip(index)) quoteRequested.Remove(id);
+                return;
+            }
 
-        // 分支切换、历史清空或换组之后迟到的结果直接丢弃：旧范围的作者不会写进新范围。
-        if (version != quoteGeneration) return;
+            // 逐批代际检查：分支切换、历史清空或换组之后迟到的结果直接丢弃，也不再继续发后面的批次。
+            if (version != quoteGeneration) return;
 
-        var returned = new HashSet<Guid>();
-        foreach (var message in page)
-        {
-            returned.Add(message.MessageId);
-            var inScope = message.ProjectId == projectId && message.BranchId == branchId;
-            quoteTargets.Confirm(inScope
-                ? new ChatListQuoteTarget(message.MessageId, true, message.AuthorAgentId is null, AuthorNameOf(message), message.Body)
-                : new ChatListQuoteTarget(message.MessageId, false, false, null, null));
+            var returned = new HashSet<Guid>();
+            foreach (var message in page)
+            {
+                returned.Add(message.MessageId);
+                var inScope = message.ProjectId == projectId && message.BranchId == branchId;
+                quoteTargets.Confirm(inScope
+                    ? new ChatListQuoteTarget(message.MessageId, true, IsMine(message), AuthorNameOf(message), message.Body)
+                    : new ChatListQuoteTarget(message.MessageId, false, false, null, null));
+            }
+
+            // 问过但没回来的目标（不可见或已不存在）：未知，不猜作者。
+            foreach (var id in batch.Where(id => !returned.Contains(id)))
+                quoteTargets.Confirm(new ChatListQuoteTarget(id, false, false, null, null));
         }
-
-        // 问过但没回来的目标（不可见或已不存在）：未知，不猜作者。
-        foreach (var id in ids.Where(id => !returned.Contains(id)))
-            quoteTargets.Confirm(new ChatListQuoteTarget(id, false, false, null, null));
 
         ApplyQuoteTexts();
         // 「涉及我」与胶囊都只认真实核实过的作者：刷新筛选，让新结果生效。
         filter?.Refresh();
     }
+
+    /// <summary>
+    /// 优先采用服务端明确的作者类型：user 是我，friend 与 system 都不是。
+    /// 旧服务没有这个字段时沿用已有的兼容口径（没有 AgentId 即本地用户）。
+    /// </summary>
+    private static bool IsMine(MessageView message) => message.AuthorKind is { } kind
+        ? string.Equals(kind, "user", StringComparison.OrdinalIgnoreCase)
+        : message.AuthorAgentId is null;
 
     /// <summary>Writes the verified author into the quote capsule of an out-of-page target; unknown says so.</summary>
     private void ApplyQuoteTexts()

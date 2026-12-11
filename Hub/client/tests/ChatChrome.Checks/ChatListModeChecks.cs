@@ -818,6 +818,9 @@ internal static class ChatListModeChecks
             Pause(600);
             Assert(surface.Filter.HasPendingScan && !surface.Filter.IsPendingScanComplete && surface.Filter.PendingScanCount == 2,
                 "the panel did not show the scan's confirmed count and its incomplete state");
+            // 待办全在历史页外：已加载行里只有 1 张，共用状态必须按扫描结果覆盖页外的那张。
+            Assert(surface.Filter.PendingCount == 1 && surface.Filter.HasPending,
+                "the shared pending state did not cover a card that is still outside the loaded history");
             Assert(surface.Filter.PendingChipText.Contains("2", StringComparison.Ordinal)
                 && surface.Filter.PendingChipText.Contains(Loc.T("Chat.List.PendingPartial"), StringComparison.Ordinal),
                 "an unfinished scan was shown as a total instead of partial");
@@ -924,6 +927,58 @@ internal static class ChatListModeChecks
             Pause(300);
             Assert(surface.QuoteTargets.For(lateTargetId) is { IsKnown: true },
                 "the page of the current scope was not applied");
+
+            // 超过服务端单批上限的页外目标：按 50 分批读完，逐批保留代际检查，不把后面的目标截成未知。
+            var bulkTargets = new Dictionary<Guid, MessageView>();
+            var bulkRows = new List<MessageItemViewModel>();
+            for (var index = 0; index < 120; index++)
+            {
+                var targetId = Guid.NewGuid();
+                bulkTargets[targetId] = QuoteMessage(targetId, projectId, branchId, null, "Exia", $"页外消息 {index}");
+                bulkRows.Add(new MessageItemViewModel(friend, $"批量页外回复 {index}。", now.AddMinutes(11).AddSeconds(index))
+                {
+                    MessageId = Guid.NewGuid(),
+                    ReplyToMessageId = targetId
+                });
+            }
+
+            foreach (var row in bulkRows) group.AppendTimeline(row, row.CreatedAt);
+            Pause(500);
+            var bulkQuotes = new MapQuoteTargetSource(bulkTargets);
+            surface.UseQuoteTargetSource(bulkQuotes, projectId, branchId);
+            Pause(1200);
+            Assert(bulkQuotes.Calls.Count >= 3 && bulkQuotes.Calls.All(call => call.Ids.Count <= 50),
+                "the out-of-page targets were not read in batches within the server's per-call limit");
+            Assert(bulkTargets.Keys.All(bulkQuotes.Calls.SelectMany(call => call.Ids).ToHashSet().Contains),
+                "not every out-of-page target was asked for");
+            Assert(bulkRows.All(row => row.ReplyToText is not null && row.ReplyToText!.Contains("Exia", StringComparison.Ordinal)),
+                "targets beyond the first batch were left unverified");
+
+            // 系统消息不是「我」：优先采用服务端明确的作者类型；旧服务没有这个字段时沿用兼容口径。
+            var systemTargetId = Guid.NewGuid();
+            var legacyTargetId = Guid.NewGuid();
+            var systemReply = new MessageItemViewModel(friend, "回复系统消息。", now.AddMinutes(12))
+            {
+                MessageId = Guid.NewGuid(),
+                ReplyToMessageId = systemTargetId
+            };
+            var legacyReply = new MessageItemViewModel(friend, "回复旧服务里的我的消息。", now.AddMinutes(12).AddSeconds(5))
+            {
+                MessageId = Guid.NewGuid(),
+                ReplyToMessageId = legacyTargetId
+            };
+            group.AppendTimeline(systemReply, now.AddMinutes(12));
+            group.AppendTimeline(legacyReply, now.AddMinutes(12).AddSeconds(5));
+            Pause(300);
+            surface.UseQuoteTargetSource(new MapQuoteTargetSource(new Dictionary<Guid, MessageView>
+            {
+                [systemTargetId] = QuoteMessage(systemTargetId, projectId, branchId, null, "系统", "系统消息", authorKind: "system"),
+                [legacyTargetId] = QuoteMessage(legacyTargetId, projectId, branchId, null, "Exia", "旧服务里的我的消息")
+            }), projectId, branchId);
+            Pause(900);
+            Assert(!surface.Filter.Involves(systemReply), "a reply to a system message was counted as involving me");
+            Assert(surface.Filter.Involves(legacyReply),
+                "a reply to my own message from a service without an author kind was not counted");
 
             // 归属接缝：显式合成 fixture 只按真实输入 ID 返回映射；列表不自行推导，未映射即未归属。
             surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
@@ -1267,12 +1322,26 @@ internal static class ChatListModeChecks
     };
 
     private static MessageView QuoteMessage(Guid messageId, Guid projectId, Guid? branchId, Guid? authorAgentId,
-        string? authorName, string body) => new()
+        string? authorName, string body, string? authorKind = null) => new()
     {
         MessageId = messageId, ProjectId = projectId, ThreadId = messageId, BranchId = branchId,
-        AuthorPrincipalId = "synthetic", AuthorAgentId = authorAgentId, AuthorName = authorName,
+        AuthorPrincipalId = "synthetic", AuthorAgentId = authorAgentId, AuthorName = authorName, AuthorKind = authorKind,
         Kind = "text", Body = body, Mentions = [], CreatedAt = DateTimeOffset.UtcNow
     };
+
+    /// <summary>按真实 ID 返回页外目标的合成来源；问过但没有映射的目标不返回，列表必须按未知处理。</summary>
+    private sealed class MapQuoteTargetSource(IReadOnlyDictionary<Guid, MessageView> messages) : IChatListQuoteTargetSource
+    {
+        public List<(Guid ProjectId, IReadOnlyList<Guid> Ids)> Calls { get; } = [];
+
+        public Task<IReadOnlyList<MessageView>> GetAsync(Guid projectId, IReadOnlyList<Guid> messageIds,
+            CancellationToken cancellationToken)
+        {
+            Calls.Add((projectId, messageIds));
+            return Task.FromResult<IReadOnlyList<MessageView>>(
+                messageIds.Where(messages.ContainsKey).Select(id => messages[id]).ToList());
+        }
+    }
 
     /// <summary>只按真实 ID 返回页外目标的合成来源；读不到的目标不返回，列表必须按未知处理。</summary>
     private sealed class SyntheticQuoteTargetSource(IReadOnlyList<MessageView> page) : IChatListQuoteTargetSource

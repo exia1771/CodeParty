@@ -250,7 +250,14 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         || !showDayDividers || !showPhases || !showBackgroundTasks || !showTools || !showSkills || !showSubagents || !showPlanChanges
         || aggregation != ChatListAggregation.Phase || granularity != ChatListGranularity.Aggregated;
 
-    public bool HasPending => pendingCount > 0;
+    /// <summary>
+    /// Whether anything is waiting on the user. With a scan result this is the verified state of the whole
+    /// branch — including cards that are still outside the loaded history — so the header badge and the filter
+    /// panel always agree; without a scan it falls back to the loaded rows.
+    /// </summary>
+    public bool HasPending => scanPendingKnown
+        ? !scanPendingComplete || scanPendingCount > 0
+        : pendingCount > 0;
 
     /// <summary>
     /// The panel's pending number. With a scan result it is the verified count for the whole branch; a scan
@@ -264,10 +271,6 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
                 ? $"{scanPendingCount} · {Loc.T("Chat.List.PendingPartial")}"
                 : Loc.T("Chat.List.PendingUnknown")
         : pendingCount.ToString();
-
-    public bool HasPendingChip => scanPendingKnown
-        ? !scanPendingComplete || scanPendingCount > 0
-        : pendingCount > 0;
 
     public bool HasPendingScan => scanPendingKnown;
 
@@ -297,7 +300,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     private void RaisePendingScanChanged()
     {
         OnPropertyChanged(nameof(PendingChipText));
-        OnPropertyChanged(nameof(HasPendingChip));
+        OnPropertyChanged(nameof(HasPending));
         OnPropertyChanged(nameof(HasPendingScan));
         OnPropertyChanged(nameof(IsPendingScanComplete));
         OnPropertyChanged(nameof(PendingScanCount));
