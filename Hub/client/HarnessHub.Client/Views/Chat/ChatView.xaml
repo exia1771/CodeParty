@@ -85,6 +85,9 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <Style x:Key="ListFilterRadio" TargetType="RadioButton" BasedOn="{StaticResource ListFilterChip}" />
+
 <DataTemplate x:Key="SpecialThreadAreaTemplate">
 <Grid x:Name="ThreadArea" Margin="20,6,0,0" Visibility="{Binding ShowsThreadArea, Converter={StaticResource VisibleWhen}}">
                     <Border Width="2" HorizontalAlignment="Left" CornerRadius="1" Margin="0,2,0,2" IsHitTestVisible="False"
@@ -1495,7 +1498,7 @@
                         <controls:HubIcon Kind="Tiles" />
                     </ToggleButton>
                 </StackPanel>
-                <!-- 列表筛选：单一浮层，快捷条件 + 真实存在的条目类型；活动行待读契约接入后再出现在这里。 -->
+                <!-- 列表筛选：快捷条件 + 真实条目类型 + 聚合程度；没有数据的类型不放假行。 -->
                 <Popup x:Name="ListFilterPopup" PlacementTarget="{Binding ElementName=ListFilterButton}" Placement="Bottom"
                        HorizontalOffset="-268" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
                        Closed="OnListFilterPopupClosed">
@@ -1519,13 +1522,35 @@
                                               IsChecked="{Binding ShowTasks}" AutomationProperties.Name="{loc:T Chat.List.Tasks}" />
                                 <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Decisions}"
                                               IsChecked="{Binding ShowDecisions}" AutomationProperties.Name="{loc:T Chat.List.Decisions}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Phases}"
+                                              IsChecked="{Binding ShowPhases}" AutomationProperties.Name="{loc:T Chat.List.Phases}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Tools}"
+                                              IsChecked="{Binding ShowTools}" AutomationProperties.Name="{loc:T Chat.List.Tools}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Skills}"
+                                              IsChecked="{Binding ShowSkills}" AutomationProperties.Name="{loc:T Chat.List.Skills}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Plans}"
+                                              IsChecked="{Binding ShowPlanChanges}" AutomationProperties.Name="{loc:T Chat.List.Plans}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Background}"
+                                              IsChecked="{Binding ShowBackground}" AutomationProperties.Name="{loc:T Chat.List.Background}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Subagents}"
+                                              IsChecked="{Binding ShowSubagents}" AutomationProperties.Name="{loc:T Chat.List.Subagents}" />
                                 <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.System}"
                                               IsChecked="{Binding ShowSystem}" AutomationProperties.Name="{loc:T Chat.List.System}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.ByDay}"
-                                              IsChecked="{Binding ShowDayDividers}" AutomationProperties.Name="{loc:T Chat.List.ByDay}" />
                             </WrapPanel>
-                            <TextBlock Text="{loc:T Chat.List.ActivityNote}" Style="{StaticResource Text.Caption}" FontSize="11" Margin="0,6,0,0" />
-                            <DockPanel Margin="0,10,0,0" LastChildFill="True">
+                            <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,2,0,10" />
+                            <TextBlock Text="{loc:T Chat.List.Aggregation}" Style="{StaticResource Text.Section}" Margin="0,0,0,7" />
+                            <WrapPanel>
+                                <RadioButton Style="{StaticResource ListFilterRadio}" GroupName="ListAggregation"
+                                             Content="{loc:T Chat.List.ByPhase}" IsChecked="{Binding AggregateByPhase}"
+                                             AutomationProperties.Name="{loc:T Chat.List.ByPhase}" />
+                                <RadioButton Style="{StaticResource ListFilterRadio}" GroupName="ListAggregation"
+                                             Content="{loc:T Chat.List.ByDay}" IsChecked="{Binding AggregateByDay}"
+                                             AutomationProperties.Name="{loc:T Chat.List.ByDay}" />
+                                <RadioButton Style="{StaticResource ListFilterRadio}" GroupName="ListAggregation"
+                                             Content="{loc:T Chat.List.NoAggregation}" IsChecked="{Binding NoAggregation}"
+                                             AutomationProperties.Name="{loc:T Chat.List.NoAggregation}" />
+                            </WrapPanel>
+                            <DockPanel Margin="0,8,0,0" LastChildFill="True">
                                 <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Chat.List.Clear}"
                                         Click="OnClearListFilters" Margin="8,0,0,0" />
                                 <TextBlock Text="{Binding Summary}" Style="{StaticResource Text.Caption}" FontSize="11.5"

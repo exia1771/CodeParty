@@ -14,6 +14,13 @@ namespace HarnessHub.Client.ViewModels.Chat;
 /// Activity kinds that only exist once the receiver timeline contract is connected stay out of this
 /// filter instead of being represented by invented rows.
 /// </summary>
+public enum ChatListAggregation
+{
+    Phase,
+    Day,
+    None
+}
+
 public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
 {
     private readonly GroupViewModel group;
@@ -26,6 +33,13 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     private bool showDecisions = true;
     private bool showSystem = true;
     private bool showDayDividers = true;
+    private bool showPhases = true;
+    private bool showBackground = true;
+    private bool showTools = true;
+    private bool showSkills = true;
+    private bool showPlanChanges = true;
+    private bool showSubagents = true;
+    private ChatListAggregation aggregation = ChatListAggregation.Phase;
     private int pendingCount;
     private int mentionCount;
     private int visibleContentCount;
@@ -92,7 +106,69 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         set => SetFilter(ref showDayDividers, value);
     }
 
-    public bool HasFilters => mentionsMe || pendingOnly || !showMessages || !showCards || !showTasks || !showDecisions || !showSystem || !showDayDividers;
+    public bool ShowPhases
+    {
+        get => showPhases;
+        set => SetFilter(ref showPhases, value);
+    }
+
+    public bool ShowBackground
+    {
+        get => showBackground;
+        set => SetFilter(ref showBackground, value);
+    }
+
+    public bool ShowTools
+    {
+        get => showTools;
+        set => SetFilter(ref showTools, value);
+    }
+
+    public bool ShowSkills
+    {
+        get => showSkills;
+        set => SetFilter(ref showSkills, value);
+    }
+
+    public bool ShowSubagents
+    {
+        get => showSubagents;
+        set => SetFilter(ref showSubagents, value);
+    }
+
+    public bool ShowPlanChanges
+    {
+        get => showPlanChanges;
+        set => SetFilter(ref showPlanChanges, value);
+    }
+
+    public ChatListAggregation Aggregation
+    {
+        get => aggregation;
+        set => SetAggregation(value);
+    }
+
+    public bool AggregateByPhase
+    {
+        get => aggregation == ChatListAggregation.Phase;
+        set { if (value) Aggregation = ChatListAggregation.Phase; }
+    }
+
+    public bool AggregateByDay
+    {
+        get => aggregation == ChatListAggregation.Day;
+        set { if (value) Aggregation = ChatListAggregation.Day; }
+    }
+
+    public bool NoAggregation
+    {
+        get => aggregation == ChatListAggregation.None;
+        set { if (value) Aggregation = ChatListAggregation.None; }
+    }
+
+    public bool HasFilters => mentionsMe || pendingOnly || !showMessages || !showCards || !showTasks || !showDecisions || !showSystem
+        || !showDayDividers || !showPhases || !showBackground || !showTools || !showSkills || !showSubagents || !showPlanChanges
+        || aggregation != ChatListAggregation.Phase;
 
     public bool HasPending => pendingCount > 0;
 
@@ -138,6 +214,13 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
             if (!showDecisions) parts.Add($"−{Loc.T("Chat.List.Decisions")}");
             if (!showSystem) parts.Add($"−{Loc.T("Chat.List.System")}");
             if (!showDayDividers) parts.Add($"−{Loc.T("Chat.List.ByDay")}");
+            if (!showPhases) parts.Add($"−{Loc.T("Chat.List.Phases")}");
+            if (!showBackground) parts.Add($"−{Loc.T("Chat.List.Background")}");
+            if (!showTools) parts.Add($"−{Loc.T("Chat.List.Tools")}");
+            if (!showSkills) parts.Add($"−{Loc.T("Chat.List.Skills")}");
+            if (!showSubagents) parts.Add($"−{Loc.T("Chat.List.Subagents")}");
+            if (!showPlanChanges) parts.Add($"−{Loc.T("Chat.List.Plans")}");
+            if (aggregation != ChatListAggregation.Phase) parts.Add(Loc.T(aggregation == ChatListAggregation.Day ? "Chat.List.ByDay" : "Chat.List.NoAggregation"));
             return string.Join(" · ", parts);
         }
     }
@@ -152,9 +235,17 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         showDecisions = true;
         showSystem = true;
         showDayDividers = true;
+        showPhases = true;
+        showBackground = true;
+        showTools = true;
+        showSkills = true;
+        showSubagents = true;
+        showPlanChanges = true;
+        aggregation = ChatListAggregation.Phase;
         OnPropertyChanged(string.Empty);
         View.Refresh();
         RefreshCounts();
+        Changed?.Invoke();
     }
 
     /// <summary>Re-evaluate mentions after the user's call name or a message body changes.</summary>
@@ -164,7 +255,10 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         RefreshCounts();
         OnPropertyChanged(nameof(MentionCount));
         OnPropertyChanged(nameof(IsEmpty));
+        Changed?.Invoke();
     }
+
+    public event Action? Changed;
 
     public string EmptyText => Loc.T("Chat.List.Empty");
 
@@ -207,6 +301,20 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasFilters));
         OnPropertyChanged(nameof(Summary));
         RefreshCounts();
+        Changed?.Invoke();
+    }
+
+    private void SetAggregation(ChatListAggregation value)
+    {
+        if (aggregation == value) return;
+        aggregation = value;
+        OnPropertyChanged(nameof(Aggregation));
+        OnPropertyChanged(nameof(AggregateByPhase));
+        OnPropertyChanged(nameof(AggregateByDay));
+        OnPropertyChanged(nameof(NoAggregation));
+        OnPropertyChanged(nameof(HasFilters));
+        OnPropertyChanged(nameof(Summary));
+        Changed?.Invoke();
     }
 
     private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs args)
@@ -223,6 +331,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         {
             inCollectionChange = false;
         }
+        Changed?.Invoke();
     }
 
     private void Retrack()

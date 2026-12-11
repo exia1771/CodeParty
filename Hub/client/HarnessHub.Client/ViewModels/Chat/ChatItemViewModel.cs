@@ -40,13 +40,8 @@ public abstract class ChatItemViewModel : ObservableObject
     public bool IsListExpanded
     {
         get => isListExpanded;
-        set
-        {
-            if (SetProperty(ref isListExpanded, value)) OnPropertyChanged(nameof(ListChevronKind));
-        }
+        set => SetProperty(ref isListExpanded, value);
     }
-
-    public string ListChevronKind => IsListExpanded ? "ChevronUp" : "ChevronDown";
 
     /// <summary>Whether the item offers reply / copy actions.</summary>
     public virtual bool CanReply => false;
@@ -127,6 +122,8 @@ public sealed class SystemEventViewModel(string glyph, string text, DateTimeOffs
     public string Glyph { get; } = glyph;
 
     public string Text { get; } = text;
+
+    public DateTimeOffset CreatedAt { get; } = createdAt;
 
     public string TimeText { get; } = createdAt.ToLocalTime().ToString("HH:mm");
 

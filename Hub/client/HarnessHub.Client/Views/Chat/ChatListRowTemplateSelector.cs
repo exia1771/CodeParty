@@ -18,6 +18,9 @@ public sealed class ChatListRowTemplateSelector : DataTemplateSelector
     public DataTemplate? ApprovalRunTemplate { get; set; }
     public DataTemplate? TaskTemplate { get; set; }
     public DataTemplate? DecisionTemplate { get; set; }
+    public DataTemplate? PhaseTemplate { get; set; }
+    public DataTemplate? BackgroundTemplate { get; set; }
+    public DataTemplate? ActivityTemplate { get; set; }
     public DataTemplate? SystemTemplate { get; set; }
     public DataTemplate? DayTemplate { get; set; }
     public DataTemplate? HistoryEdgeTemplate { get; set; }
@@ -29,6 +32,9 @@ public sealed class ChatListRowTemplateSelector : DataTemplateSelector
         InteractionCardViewModel => InteractionTemplate,
         TaskCardViewModel => TaskTemplate,
         DecisionCardViewModel => DecisionTemplate,
+        ChatListPhaseRowViewModel => PhaseTemplate,
+        ChatListBackgroundRowViewModel => BackgroundTemplate,
+        ChatListActivityRowViewModel => ActivityTemplate,
         SystemEventViewModel => SystemTemplate,
         DayDividerViewModel => DayTemplate,
         HistoryEdgeViewModel => HistoryEdgeTemplate,
