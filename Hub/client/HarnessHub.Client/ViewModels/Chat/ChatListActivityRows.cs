@@ -131,6 +131,8 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
     /// <summary>
     /// Real attribution of one activity: the agent, its session and the turn it belongs to. Adjacent rows
     /// that share this key are the same activity, so grouping never has to guess by time proximity.
+    /// The turn part is only a grouping discriminator: it is never treated as a message id, an execution
+    /// id or a link to a user message.
     /// </summary>
     public string GroupKey => $"{View.AgentId:N}|{View.SessionKey}|{View.TurnKey ?? string.Empty}";
 
