@@ -886,7 +886,7 @@ public partial class MainWindow : Window
         var width = Root.ActualWidth > 0 ? Root.ActualWidth : Width;
 
         layout = ShellLayout.Plan(width, viewModel.IsRailExpanded, expandedRailWidth, viewModel.IsRightPanelPreferred, overviewWidth,
-            rightAvailable: !viewModel.IsFriendsSection);
+            rightAvailable: false);
         applyingLayout = true;
         try
         {

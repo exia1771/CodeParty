@@ -145,11 +145,10 @@ public partial class ChatView : UserControl
         {
             var searchItem = new MenuItem
             {
-                Header = Loc.T("Chat.0592"),
+                Header = Loc.T("Chat.0141"),
                 InputGestureText = "Ctrl+F",
                 Icon = new HubIcon { Kind = "Search", Width = 14, Height = 14 }
             };
-            searchItem.Header = Loc.T("Common.Search");
             searchItem.Click += (_, _) => OpenSearchPalette();
             menu.Items.Add(searchItem);
         }
@@ -507,33 +506,17 @@ public partial class ChatView : UserControl
         ListNavigationRequested?.Invoke(target);
         if (!target.HasStableIdentity) return;
 
+        var request = new ChatListLocateRequest(
+            MessageId: target.MessageId,
+            InteractionId: target.InteractionId,
+            ActivityId: target.ActivityId,
+            SessionTaskId: target.SessionTaskId,
+            AgentId: target.AgentId);
+
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
-            if (!IsListMode || ListSurface.FindName("Rows") is not ListBox listRows) return;
-            object? match = null;
-            foreach (var row in ListSurface.VisibleRows)
-            {
-                if (target.MessageId is { } msgId && row is MessageItemViewModel m && m.MessageId == msgId)
-                {
-                    match = row;
-                    break;
-                }
-                if (target.InteractionId is { } cardId && row is InteractionCardViewModel c && c.InteractionId == cardId)
-                {
-                    match = row;
-                    break;
-                }
-                if (target.SessionTaskId is { } taskId && row is ChatListPhaseRowViewModel p && p.Task.TaskId == taskId)
-                {
-                    match = row;
-                    break;
-                }
-            }
-            if (match is not null)
-            {
-                listRows.ScrollIntoView(match);
-                listRows.SelectedItem = match;
-            }
+            if (!IsListMode) return;
+            ListSurface.NavigateTo(request, clearFiltersWhenHidden: true);
         });
     }
 
@@ -541,9 +524,114 @@ public partial class ChatView : UserControl
     public async Task NavigateFromListAsync(ChatNavigationTarget target, CancellationToken cancellationToken = default)
     {
         SetListMode(false);
-        if (target.MessageId is { } messageId && ObservedGroup is { } group)
+        if (ObservedGroup is not { } group) return;
+
+        var messageId = target.MessageId;
+        if (messageId is null && target.InteractionId is { } interactionId)
         {
-            await JumpToMessageByIdSafeAsync(messageId, cancellationToken);
+            messageId = group.TimelineItems.OfType<InteractionCardViewModel>()
+                .FirstOrDefault(card => card.InteractionId == interactionId)?.MessageId
+                ?? group.TimelineItems.OfType<ApprovalRunViewModel>()
+                    .SelectMany(run => run.Cards)
+                    .FirstOrDefault(card => card.InteractionId == interactionId)?.MessageId;
+        }
+        if (messageId is null && target.SessionTaskId is { } taskId)
+        {
+            var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>()
+                .FirstOrDefault(b => b.Plan?.CurrentTask?.TaskId == taskId);
+            messageId = bubble?.CurrentMessage?.MessageId ?? bubble?.AnchorRootMessageId;
+        }
+
+        if (messageId is { } resolvedId)
+        {
+            await JumpToMessageByIdSafeAsync(resolvedId, cancellationToken);
+        }
+    }
+
+    private void OnListLocateInChatRequested(ChatListLocateRequest request)
+    {
+        if (request.IsEmpty) return;
+        var target = new ChatNavigationTarget(
+            BranchId: ObservedGroup?.Branches?.ViewedBranchId,
+            MessageId: request.MessageId,
+            InteractionId: request.InteractionId,
+            ActivityId: request.ActivityId,
+            SessionTaskId: request.SessionTaskId,
+            AgentId: request.AgentId);
+        _ = NavigateFromListAsync(target);
+    }
+
+    private void OnListOpenOffPagePendingRequested(ChatListLocateRequest request) =>
+        _ = OpenOffPagePendingAsync(request);
+
+    private async Task OpenOffPagePendingAsync(ChatListLocateRequest request)
+    {
+        if (ObservedGroup is not { } group) return;
+
+        if (!request.IsEmpty)
+        {
+            var existing = ListSurface.NavigateTo(request, clearFiltersWhenHidden: false);
+            if (existing == ChatListLocateResult.Revealed) return;
+            if (existing == ChatListLocateResult.HiddenByFilter
+                && ListSurface.NavigateTo(request, clearFiltersWhenHidden: true) == ChatListLocateResult.Revealed)
+                return;
+        }
+
+        var branchId = group.Branches?.ViewedBranchId;
+        ListSurface.SetOffPagePendingOpening(true);
+        try
+        {
+            var loaded = false;
+            if (request.MessageId is { } messageId && DataContext is IChatHost owner)
+            {
+                try
+                {
+                    await owner.NavigateToMessageAsync(messageId, CancellationToken.None);
+                    loaded = true;
+                }
+                catch (InvalidOperationException) { }
+                catch (NotSupportedException) { }
+            }
+
+            if (!loaded && ReferenceEquals(ObservedGroup, group) && group.Branches?.ViewedBranchId == branchId)
+            {
+                var edge = group.TimelineItems.OfType<HistoryEdgeViewModel>().FirstOrDefault(item => item.HasMore);
+                if (edge?.LoadCommand.CanExecute(null) == true)
+                {
+                    edge.LoadCommand.Execute(null);
+                    var deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (edge.IsLoading && DateTime.UtcNow < deadline && ReferenceEquals(ObservedGroup, group))
+                        await Task.Delay(25);
+                    await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                }
+            }
+
+            if (!ReferenceEquals(ObservedGroup, group) || group.Branches?.ViewedBranchId != branchId) return;
+
+            if (!request.IsEmpty)
+            {
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                var result = ListSurface.NavigateTo(request, clearFiltersWhenHidden: false);
+                if (result == ChatListLocateResult.HiddenByFilter)
+                    result = ListSurface.NavigateTo(request, clearFiltersWhenHidden: true);
+                if (result == ChatListLocateResult.Revealed)
+                {
+                    ListSurface.SetOffPagePendingOpening(false);
+                    return;
+                }
+                ListSurface.SetOffPagePendingOpening(false, Loc.T("Chat.List.OffPagePendingLoadFailed"));
+                return;
+            }
+
+            ListSurface.SetOffPagePendingOpening(false);
+        }
+        catch (OperationCanceledException)
+        {
+            ListSurface.SetOffPagePendingOpening(false);
+        }
+        catch (Exception)
+        {
+            ListSurface.SetOffPagePendingOpening(false, Loc.T("Chat.List.OffPagePendingLoadFailed"));
         }
     }
 
@@ -568,8 +656,6 @@ public partial class ChatView : UserControl
     }
 
     private void OnListFilterPopupClosed(object? sender, EventArgs args) => ListFilterButton.IsChecked = false;
-
-    private void OnClearListFilters(object sender, RoutedEventArgs args) => ListSurface.Filter?.Clear();
 
     static ChatView()
     {
@@ -690,6 +776,8 @@ public partial class ChatView : UserControl
             args.Handled = true;
             OpenBackgroundTasksPanelEntry(args.Anchor, args.Task);
         }));
+        ListSurface.LocateInChatRequested += OnListLocateInChatRequested;
+        ListSurface.OpenOffPagePendingRequested += OnListOpenOffPagePendingRequested;
         IsVisibleChanged += (_, _) => UpdateActivityShown();
         BindHistoryInventory();
     }

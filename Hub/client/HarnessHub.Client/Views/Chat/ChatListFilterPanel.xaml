@@ -1,0 +1,163 @@
+<UserControl x:Class="HarnessHub.Client.Views.Chat.ChatListFilterPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:chat="clr-namespace:HarnessHub.Client.ViewModels.Chat"
+             xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
+             x:Name="Root" Width="300">
+    <UserControl.Resources>
+        <!-- 内容类型行：勾选框 + 名称，右侧圆点由各行自己给颜色。 -->
+        <Style x:Key="FilterTypeCheck" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="0,7" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Grid Background="Transparent" Margin="{TemplateBinding Padding}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="Box" Width="16" Height="16" CornerRadius="4" BorderThickness="1.5"
+                                    BorderBrush="{DynamicResource Brush.BorderStrong}" Background="Transparent" VerticalAlignment="Center">
+                                <controls:HubIcon x:Name="Tick" Kind="Check" Width="11" Height="11" Foreground="{DynamicResource Brush.OnAccent}"
+                                                  Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ContentPresenter Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Brush.AccentStrong}" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
+                                <Setter TargetName="Tick" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="FilterMoreChip" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Face" CornerRadius="8" Padding="8,4" Background="{DynamicResource Brush.Surface.Sunken}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Opacity" Value="0.85" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <StackPanel DataContext="{Binding Filter, ElementName=Root}">
+        <DockPanel LastChildFill="True">
+            <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Chat.List.Reset}"
+                    Click="OnResetClick" Padding="8,2" MinHeight="26" />
+            <TextBlock Text="{loc:T Chat.List.FilterTitle}" FontSize="13" FontWeight="SemiBold"
+                       Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
+        </DockPanel>
+
+        <!-- 涉及我：@ 我、回复我的消息、需要我处理的卡片；数量按已加载数据如实统计。 -->
+        <CheckBox Style="{StaticResource ToggleSwitch}" Margin="0,10,0,0" IsChecked="{Binding InvolvesMe}"
+                  AutomationProperties.Name="{loc:T Chat.List.OnlyInvolvesMe}">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{loc:T Chat.List.OnlyInvolvesMe}" />
+                <Border Style="{StaticResource Chip}" Margin="8,0,0,0" Background="{DynamicResource Brush.AccentSoft}"
+                        Visibility="{Binding InvolvesMeCount, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{Binding InvolvesMeCount}" Foreground="{DynamicResource Brush.AccentStrong}" />
+                </Border>
+            </StackPanel>
+        </CheckBox>
+
+        <CheckBox Style="{StaticResource ToggleSwitch}" Margin="0,6,0,0" IsChecked="{Binding PendingOnly}"
+                  AutomationProperties.Name="{loc:T Chat.List.OnlyPending}">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{loc:T Chat.List.OnlyPending}" />
+                <Border Style="{StaticResource Chip}" Margin="8,0,0,0" Background="{DynamicResource Brush.WarningSoft}"
+                        Visibility="{Binding HasPending, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{Binding PendingChipText}" Foreground="{DynamicResource Brush.Warning}" />
+                </Border>
+            </StackPanel>
+        </CheckBox>
+
+        <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,12,0,12" />
+
+        <TextBlock Text="{loc:T Chat.List.ContentTypes}" Style="{StaticResource Text.Section}" Margin="0,0,0,6" />
+
+        <Grid>
+            <CheckBox Style="{StaticResource FilterTypeCheck}" IsChecked="{Binding ShowConversation}"
+                      Content="{loc:T Chat.List.Type.Conversation}" AutomationProperties.Name="{loc:T Chat.List.Type.Conversation}" />
+            <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Center" Fill="{DynamicResource Brush.Accent}" />
+        </Grid>
+        <Grid>
+            <CheckBox Style="{StaticResource FilterTypeCheck}" IsChecked="{Binding ShowToolsAndSkills}"
+                      Content="{loc:T Chat.List.Type.ToolsAndSkills}" AutomationProperties.Name="{loc:T Chat.List.Type.ToolsAndSkills}" />
+            <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Center" Fill="{DynamicResource Brush.Presence.Working}" />
+        </Grid>
+        <Grid>
+            <CheckBox Style="{StaticResource FilterTypeCheck}" IsChecked="{Binding ShowPlanChanges}"
+                      Content="{loc:T Chat.List.Type.PlanChanges}" AutomationProperties.Name="{loc:T Chat.List.Type.PlanChanges}" />
+            <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Center" Fill="{DynamicResource Brush.AccentStrong}" />
+        </Grid>
+        <Grid>
+            <CheckBox Style="{StaticResource FilterTypeCheck}" IsChecked="{Binding ShowBackgroundTasks}"
+                      Content="{loc:T Chat.List.Type.BackgroundTasks}" AutomationProperties.Name="{loc:T Chat.List.Type.BackgroundTasks}" />
+            <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Center" Fill="{DynamicResource Brush.Warning}" />
+        </Grid>
+        <Grid>
+            <CheckBox Style="{StaticResource FilterTypeCheck}" IsChecked="{Binding ShowSubagents}"
+                      Content="{loc:T Chat.List.Subagents}" AutomationProperties.Name="{loc:T Chat.List.Subagents}" />
+            <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Center" Fill="{DynamicResource Brush.TextMuted}" />
+        </Grid>
+        <Grid>
+            <CheckBox Style="{StaticResource FilterTypeCheck}" IsChecked="{Binding ShowApprovals}"
+                      Content="{loc:T Chat.List.Type.Approvals}" AutomationProperties.Name="{loc:T Chat.List.Type.Approvals}" />
+            <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Center" Fill="{DynamicResource Brush.Warning}" />
+        </Grid>
+
+        <TextBlock Text="{loc:T Chat.List.MoreTypes}" Style="{StaticResource Text.Section}" Margin="0,12,0,8" />
+        <WrapPanel>
+            <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowPhases}" Content="{loc:T Chat.List.Phases}" />
+            <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowTasks}" Content="{loc:T Chat.List.Tasks}" />
+            <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowDecisions}" Content="{loc:T Chat.List.Decisions}" />
+            <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowSystem}" Content="{loc:T Chat.List.System}" />
+            <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowDayDividers}" Content="{loc:T Chat.List.DayDividers}" />
+        </WrapPanel>
+
+        <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,12,0,12" />
+
+        <TextBlock Text="{loc:T Chat.List.Granularity}" Style="{StaticResource Text.Section}" Margin="0,0,0,8" />
+        <Border Style="{StaticResource SettingsSegmentGroup}">
+            <UniformGrid Rows="1" Columns="2">
+                <RadioButton Style="{StaticResource Segment}" GroupName="ListGranularity" Content="{loc:T Chat.List.Granularity.Aggregated}"
+                             IsChecked="{Binding IsAggregated}" AutomationProperties.Name="{loc:T Chat.List.Granularity.Aggregated}" />
+                <RadioButton Style="{StaticResource Segment}" GroupName="ListGranularity" Content="{loc:T Chat.List.Granularity.Expanded}"
+                             IsChecked="{Binding IsExpandedAll}" AutomationProperties.Name="{loc:T Chat.List.Granularity.Expanded}" />
+            </UniformGrid>
+        </Border>
+
+        <TextBlock Text="{Binding Summary}" Style="{StaticResource Text.Caption}" FontSize="11.5" Margin="0,10,0,0"
+                   TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextSubtle}" />
+    </StackPanel>
+</UserControl>

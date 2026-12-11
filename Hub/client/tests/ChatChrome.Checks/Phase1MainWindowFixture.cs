@@ -58,7 +58,11 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         MemberViewModel dave,
         MessageItemViewModel root1,
         MessageItemViewModel root2,
-        InteractionCardViewModel pendingApproval)
+        MessageItemViewModel directReplyToRoot1,
+        MessageItemViewModel topicOnlyReply,
+        InteractionCardViewModel pendingApproval,
+        InteractionCardViewModel offPagePendingApproval,
+        Func<int> approvalConfirmCount)
     {
         this.dataDir = dataDir;
         Window = window;
@@ -77,7 +81,11 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         Dave = dave;
         Root1 = root1;
         Root2 = root2;
+        DirectReplyToRoot1 = directReplyToRoot1;
+        TopicOnlyReply = topicOnlyReply;
         PendingApproval = pendingApproval;
+        OffPagePendingApproval = offPagePendingApproval;
+        GetApprovalConfirmCount = approvalConfirmCount;
     }
 
     public MainWindow Window { get; }
@@ -97,7 +105,11 @@ internal sealed class Phase1MainWindowFixture : IDisposable
     public MemberViewModel Dave { get; }
     public MessageItemViewModel Root1 { get; }
     public MessageItemViewModel Root2 { get; }
+    public MessageItemViewModel DirectReplyToRoot1 { get; }
+    public MessageItemViewModel TopicOnlyReply { get; }
     public InteractionCardViewModel PendingApproval { get; }
+    public InteractionCardViewModel OffPagePendingApproval { get; }
+    public Func<int> GetApprovalConfirmCount { get; }
 
     /// <summary>
     /// Creates and shows a real production <see cref="MainWindow"/> populated with sanitized synthetic Phase 1
@@ -107,7 +119,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
     /// </summary>
     public static Phase1MainWindowFixture Open(
         double width = 1400,
-        double height = 920,
+        double height = 1020,
         ThemeChoice theme = ThemeChoice.Light,
         bool railExpanded = true)
     {
@@ -260,29 +272,39 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         bob.UpdateReceiver(ReceiverStatusViewModel.From(bobStatusView, true, DateTimeOffset.UtcNow));
 
         var root1Id = Guid.NewGuid();
-        var root1 = new MessageItemViewModel(null, "@前端 · 灵雀 @后端 · 石磐 分别排查登录重连竞态与分支缓存失效，完成后汇报。", now)
+        var root1 = new MessageItemViewModel(null, "@前端 · 灵雀 @后端 · 石磐 排查登录重连竞态与分支缓存失效。", now)
         { MessageId = root1Id };
 
         // Round 1 (Alice historical snapshot under Root 1 + Bob still live in place under Root 1).
         var aliceR1M1Id = Guid.NewGuid();
         var aliceR1M1 = new MessageItemViewModel(alice, "已定位令牌并发刷新竞态，先隔离旧轮重连退避逻辑。", now.AddMinutes(2))
-        { MessageId = aliceR1M1Id, ReplyToMessageId = root1Id, AuthorConnectorName = "Codex · synthetic" };
+        {
+            MessageId = aliceR1M1Id,
+            ReplyToMessageId = root1Id,
+            ReplyToText = "回复 Exia：@前端 · 灵雀 @后端 · 石磐 排查登录重连竞态…",
+            AuthorConnectorName = "Codex · synthetic"
+        };
         var aliceR1M2Id = Guid.NewGuid();
-        var aliceR1M2 = new MessageItemViewModel(alice, "@Exia 第一轮补丁与中性阅读底色已就绪，后台压测仍在跑。", now.AddMinutes(3))
+        var aliceR1M2 = new MessageItemViewModel(alice, "@Exia 第一轮补丁与中性底色已就绪，后台压测仍在跑。", now.AddMinutes(3))
         { MessageId = aliceR1M2Id, AuthorConnectorName = "Codex · synthetic" };
 
         var bobM1Id = Guid.NewGuid();
-        var bobM1 = new MessageItemViewModel(bob, "已复现旧分支缓存未按 branch_id 清理，正在补全隔离回归断言。", now.AddMinutes(4))
+        var bobM1 = new MessageItemViewModel(bob, "已复现旧分支缓存未按 branch_id 清理，正在补回归断言。", now.AddMinutes(4))
         { MessageId = bobM1Id, AuthorConnectorName = "Claude · synthetic" };
 
         // Exia follows up with Alice -> Alice Round 2 live bubble anchors under Root 2 while Round 1 snapshot stays under Root 1 and Bob stays in place!
         var root2Id = Guid.NewGuid();
-        var root2 = new MessageItemViewModel(null, "@前端 · 灵雀 重连方案按此推进，接着把气泡内导航和收窄输入卡补齐；@安全 · 墨松 确认测试审批。", now.AddMinutes(5))
+        var root2 = new MessageItemViewModel(null, "@前端 · 灵雀 补齐气泡导航与收窄输入卡；@安全 · 墨松 确认审批。", now.AddMinutes(5))
         { MessageId = root2Id };
 
         var aliceR2M1Id = Guid.NewGuid();
-        var aliceR2M1 = new MessageItemViewModel(alice, "已把左右切换与编号位置标记移入气泡本体，并支持任意条目跳转。", now.AddMinutes(6))
-        { MessageId = aliceR2M1Id, ReplyToMessageId = root2Id, AuthorConnectorName = "Codex · synthetic" };
+        var aliceR2M1 = new MessageItemViewModel(alice, "已把左右切换与底边分段移入气泡本体，支持任意条目跳转。", now.AddMinutes(6))
+        {
+            MessageId = aliceR2M1Id,
+            ReplyToMessageId = root2Id,
+            ReplyToText = "回复 Exia：@前端 · 灵雀 补齐气泡导航与收窄输入卡…",
+            AuthorConnectorName = "Codex · synthetic"
+        };
 
         var aliceR2SettledCardId = Guid.NewGuid();
         var aliceR2SettledCardMsgId = Guid.NewGuid();
@@ -308,29 +330,120 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         });
 
         var aliceR2M2Id = Guid.NewGuid();
-        var aliceR2M2 = new MessageItemViewModel(alice, "@Exia 已接通上下文环、速率口径与实时停止按钮，正在跑全套整窗回归。", now.AddMinutes(7))
+        var aliceR2M2 = new MessageItemViewModel(alice, "@Exia 已接通上下文环、速率口径与停止图标，正在跑整窗回归。", now.AddMinutes(7))
         { MessageId = aliceR2M2Id, AuthorConnectorName = "Codex · synthetic" };
+
+        // Topic-only reply inside Root 1's thread (ParentMessageId only, no ReplyToMessageId):
+        // must NOT match "仅看涉及我" by thread membership alone and must NOT render a quote capsule.
+        var topicOnlyReplyId = Guid.NewGuid();
+        var topicOnlyReply = new MessageItemViewModel(charlie, "补充说明：已核对 12 组并发刷新边界场景，待补丁落盘后复跑。", now.AddMinutes(3).AddSeconds(30))
+        {
+            MessageId = topicOnlyReplyId,
+            ParentMessageId = root1Id,
+            ReplyToMessageId = null,
+            AuthorConnectorName = "Claude · synthetic"
+        };
 
         var davePendingId = Guid.NewGuid();
         var davePendingMsgId = Guid.NewGuid();
-        var davePending = new InteractionCardViewModel(davePendingId, davePendingMsgId, dave, "等你确认：运行隔离分支归属测试", now.AddMinutes(7).AddSeconds(10), (_, _) => Task.CompletedTask);
-        davePending.Apply(new InteractionView
+        var daveConnectorId = Guid.NewGuid();
+        var davePendingAnswered = false;
+        var approvalConfirmCount = 0;
+        InteractionCardViewModel davePending = null!;
+        davePending = new InteractionCardViewModel(
+            davePendingId,
+            davePendingMsgId,
+            dave,
+            "等你确认：运行隔离分支归属测试",
+            now.AddMinutes(7).AddSeconds(10),
+            (_, command) =>
+            {
+                if (string.Equals(command.Decision, InteractionDecisions.Confirm, StringComparison.Ordinal))
+                {
+                    approvalConfirmCount++;
+                    davePendingAnswered = true;
+                    davePending.Apply(new InteractionView
+                    {
+                        InteractionId = davePendingId,
+                        ProjectId = projectId,
+                        MessageId = davePendingMsgId,
+                        RequesterAgentId = daveId,
+                        RequesterConnectorId = daveConnectorId,
+                        Kind = InteractionKinds.Confirm,
+                        Title = "等你确认：运行隔离分支归属测试",
+                        Body = "**执行命令**：`dotnet test --filter ActivityAttribution`\n将在隔离临时目录中运行分支归属回归测试，不触及生产数据。",
+                        BodyFormat = "markdown",
+                        Options = [],
+                        AllowText = false,
+                        State = InteractionStates.Answered,
+                        DeliveryState = InteractionDeliveryStates.Applied,
+                        Response = new InteractionResponseView
+                        {
+                            Decision = InteractionDecisions.Confirm,
+                            OptionIds = [],
+                            AnsweredBy = "local_user",
+                            AnsweredAt = DateTimeOffset.UtcNow
+                        },
+                        Version = 2,
+                        CreatedAt = now.AddMinutes(7).AddSeconds(10),
+                        ExpiresAt = now.AddHours(1)
+                    });
+                }
+                return Task.CompletedTask;
+            });
+        var davePendingView = new InteractionView
         {
             InteractionId = davePendingId,
             ProjectId = projectId,
             MessageId = davePendingMsgId,
             RequesterAgentId = daveId,
-            RequesterConnectorId = Guid.NewGuid(),
+            RequesterConnectorId = daveConnectorId,
             Kind = InteractionKinds.Confirm,
             Title = "等你确认：运行隔离分支归属测试",
-            Body = "dotnet test --filter ActivityAttribution · 隔离临时目录，不触及生产数据",
+            Body = "**执行命令**：`dotnet test --filter ActivityAttribution`\n将在隔离临时目录中运行分支归属回归测试，不触及生产数据。",
+            BodyFormat = "markdown",
             Options = [],
             AllowText = false,
             State = InteractionStates.Pending,
             Version = 1,
             CreatedAt = now.AddMinutes(7).AddSeconds(10),
             ExpiresAt = now.AddHours(1)
-        });
+        };
+        davePending.Apply(davePendingView);
+
+        // Off-page pending approval in older history (not loaded on the initial page):
+        // discovered by ChatListPendingScan across NextCursor pagination and loaded on demand when opened.
+        var offPagePendingId = Guid.NewGuid();
+        var offPagePendingMsgId = Guid.NewGuid();
+        var offPageConnectorId = Guid.NewGuid();
+        var offPageLoaded = false;
+        InteractionCardViewModel offPagePending = null!;
+        offPagePending = new InteractionCardViewModel(
+            offPagePendingId,
+            offPagePendingMsgId,
+            dave,
+            "等你确认：清理更早历史中的旧临时工作区",
+            now.AddMinutes(-25),
+            (_, _) => Task.CompletedTask);
+        var offPagePendingView = new InteractionView
+        {
+            InteractionId = offPagePendingId,
+            ProjectId = projectId,
+            MessageId = offPagePendingMsgId,
+            RequesterAgentId = daveId,
+            RequesterConnectorId = offPageConnectorId,
+            Kind = InteractionKinds.Confirm,
+            Title = "等你确认：清理更早历史中的旧临时工作区",
+            Body = "**页外待办说明**：仅清理已合入的隔离临时目录，不改动主检出。",
+            BodyFormat = "markdown",
+            Options = [],
+            AllowText = false,
+            State = InteractionStates.Pending,
+            Version = 1,
+            CreatedAt = now.AddMinutes(-25),
+            ExpiresAt = now.AddHours(1)
+        };
+        offPagePending.Apply(offPagePendingView);
 
         var aliceR1Attr = new ActivityTurnAttribution(aliceMem, aliceId, aliceR1ActionId, aliceR1EventId, root1Id, root1Id);
         var aliceR2Attr = new ActivityTurnAttribution(aliceMem, aliceId, aliceR2ActionId, aliceR2EventId, root2Id, root2Id);
@@ -540,10 +653,37 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             UsageHasMore = false
         };
 
-        var queryProxy = ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+        var queryProxy = ContextMenuServiceProxy.Make<IQueryService>((method, args) => method.Name switch
         {
             nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
             nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(branchesView),
+            nameof(IQueryService.GetInteractionsAsync) => Task.FromResult(((string?)args![2]) switch
+            {
+                null => new PageResult<InteractionView>
+                {
+                    Items = davePendingAnswered ? [] : [davePendingView],
+                    NextCursor = "page-2"
+                },
+                _ => new PageResult<InteractionView>
+                {
+                    Items = [offPagePendingView],
+                    NextCursor = null
+                }
+            }),
+            nameof(IQueryService.GetMessageAsync) => Task.FromResult(new MessageView
+            {
+                MessageId = (Guid)args![1]!,
+                ProjectId = projectId,
+                BranchId = branchId,
+                ThreadId = (Guid)args[1]!,
+                Kind = "interaction",
+                AuthorPrincipalId = $"agent:{daveId:N}",
+                AuthorAgentId = daveId,
+                AuthorName = dave.Name,
+                Body = "",
+                Mentions = [],
+                CreatedAt = now.AddMinutes(-25)
+            }),
             _ => throw new NotSupportedException(method.Name)
         });
         var commandProxy = ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
@@ -608,7 +748,31 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             : null;
         group.NotifyRouteModelPickersChanged();
 
-        // Build chronological timeline: Root 1 + Alice R1 snapshot + Bob live + Root 2 + Alice R2 live (with settled card) + Dave pending.
+        // Attach Root 1's inline thread with Charlie's topic-only reply (folded in chat to keep dual roots compact, visible as its own row in List).
+        var root1Thread = new ThreadViewModel(root1, group.Name, new SyntheticChannel(), _ => []) { IsLoading = false };
+        root1Thread.Append(topicOnlyReply);
+        root1.InlineThread = root1Thread;
+        root1.ReplyCount = 1;
+        root1.IsThreadFolded = true;
+
+        // Prepend HistoryEdgeViewModel representing older history containing offPagePendingApproval.
+        HistoryEdgeViewModel historyEdge = null!;
+        historyEdge = new HistoryEdgeViewModel(() =>
+        {
+            if (offPageLoaded) return Task.CompletedTask;
+            offPageLoaded = true;
+            group.InsertTimelineChronologically(offPagePending, offPagePending.CreatedAt);
+            historyEdge.HasMore = false;
+            historyEdge.IsLoading = false;
+            historyEdge.HasPaged = true;
+            return Task.CompletedTask;
+        });
+        historyEdge.HasMore = true;
+        historyEdge.IsLoading = false;
+        historyEdge.HasPaged = false;
+        group.Items.Add(historyEdge);
+
+        // Build chronological timeline: HistoryEdge + Root 1 + Alice R1 snapshot + Bob live + Root 2 + Alice R2 live (with settled card) + Dave pending.
         group.AppendTimeline(root1, root1.CreatedAt);
         group.AppendTimeline(aliceR1M1, aliceR1M1.CreatedAt);
         group.AppendTimeline(aliceR1M2, aliceR1M2.CreatedAt);
@@ -792,14 +956,19 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         var chatView = (ChatView)window.FindName("ChatView");
         ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chatView.FindName("MessageHistory"));
 
+        var listSurface = (ChatListView)chatView.FindName("ListSurface");
         var listTimelineActivities = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
-        ((ChatListView)chatView.FindName("ListSurface")).UseActivityFeed(listTimelineActivities);
+        listSurface.UseActivityFeed(listTimelineActivities);
         listTimelineActivities.ApplyPage(timelineActivitiesPage);
+        listSurface.UsePendingScan(new ChatListPendingScan(gateway, projectId, () => branchId));
+        listSurface.UseAttributionSource(new ChatListGatewayAttributionSource(gateway), projectId, branchId);
+        listSurface.UseQuoteTargetSource(new ChatListGatewayQuoteTargetSource(gateway), projectId, branchId);
         Drain();
 
         var fixture = new Phase1MainWindowFixture(
             dataDir, window, shell, group, chatView, gateway, attributionLoader, snapshotLoader, chatTimelineActivities,
-            projectId, branchId, alice, bob, charlie, dave, root1, root2, davePending);
+            projectId, branchId, alice, bob, charlie, dave, root1, root2, aliceR1M1, topicOnlyReply, davePending, offPagePending,
+            () => approvalConfirmCount);
         fixture.disposables.Add(branches);
         fixture.disposables.Add(alicePicker);
         fixture.disposables.Add(bobPicker);
@@ -871,26 +1040,29 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         Drain();
         var width = Math.Max(1, (int)Math.Ceiling(Window.ActualWidth));
         var height = Math.Max(1, (int)Math.Ceiling(Window.ActualHeight));
-        var visual = new DrawingVisual();
-        using (var dc = visual.RenderOpen())
-        {
-            var winBrush = new VisualBrush(Window) { Stretch = Stretch.None };
-            dc.DrawRectangle(winBrush, null, new Rect(0, 0, width, height));
-
-            if (popup.IsOpen && popup.Child is FrameworkElement child && popup.PlacementTarget is FrameworkElement target)
-            {
-                child.UpdateLayout();
-                var targetTopLeft = target.TranslatePoint(new Point(0, 0), Window);
-                var popLeft = Math.Max(8, Math.Min(width - child.ActualWidth - 8, targetTopLeft.X + popup.HorizontalOffset));
-                var popTop = popup.Placement == PlacementMode.Top
-                    ? Math.Max(8, targetTopLeft.Y - child.ActualHeight + popup.VerticalOffset)
-                    : Math.Max(8, targetTopLeft.Y + target.ActualHeight + popup.VerticalOffset + 2);
-                var popBrush = new VisualBrush(child) { Stretch = Stretch.None };
-                dc.DrawRectangle(popBrush, null, new Rect(popLeft, popTop, child.ActualWidth, child.ActualHeight));
-            }
-        }
         var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(visual);
+        bitmap.Render(Window);
+
+        if (popup.IsOpen && popup.Child is FrameworkElement child && popup.PlacementTarget is FrameworkElement target)
+        {
+            child.UpdateLayout();
+            var childW = Math.Max(1, (int)Math.Ceiling(child.ActualWidth));
+            var childH = Math.Max(1, (int)Math.Ceiling(child.ActualHeight));
+            var childBmp = new RenderTargetBitmap(childW, childH, 96, 96, PixelFormats.Pbgra32);
+            childBmp.Render(child);
+
+            var targetTopLeft = target.TranslatePoint(new Point(0, 0), Window);
+            var popLeft = Math.Max(8, Math.Min(width - childW - 8, targetTopLeft.X + popup.HorizontalOffset));
+            var popTop = popup.Placement == PlacementMode.Top
+                ? Math.Max(8, targetTopLeft.Y - childH + popup.VerticalOffset)
+                : Math.Max(8, targetTopLeft.Y + target.ActualHeight + popup.VerticalOffset + 2);
+            var popVisual = new DrawingVisual();
+            using (var dc = popVisual.RenderOpen())
+            {
+                dc.DrawImage(childBmp, new Rect(popLeft, popTop, childW, childH));
+            }
+            bitmap.Render(popVisual);
+        }
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var stream = File.Create(Path.Combine(outputDir, fileName));

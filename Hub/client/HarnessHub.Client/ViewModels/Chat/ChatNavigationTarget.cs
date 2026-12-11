@@ -9,7 +9,7 @@ public sealed record ChatNavigationTarget(
     Guid? BranchId = null,
     Guid? MessageId = null,
     Guid? InteractionId = null,
-    Guid? ActivityId = null,
+    string? ActivityId = null,
     Guid? SessionTaskId = null,
     Guid? AgentId = null)
 {

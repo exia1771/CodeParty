@@ -62,13 +62,14 @@ public partial class ChatView
 
     private void InitializeChatColumn()
     {
+        ReadingArea.SizeChanged += (_, _) => UpdateChatColumn();
         MessageHistory.SizeChanged += (_, _) => UpdateChatColumn();
         Loaded += (_, _) => UpdateChatColumn();
     }
 
     private void UpdateChatColumn()
     {
-        var area = MessageHistory.ActualWidth;
+        var area = ReadingArea.ActualWidth > 0 ? ReadingArea.ActualWidth : MessageHistory.ActualWidth;
         if (area <= 0) return;
         var column = ColumnFor(area, area);
         if (Math.Abs(column - ChatColumnWidth) >= 0.5) ChatColumnWidth = column;

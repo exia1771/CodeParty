@@ -1455,7 +1455,7 @@ internal static class ChatRedesignPhase1Checks
                 Assert(silentStepBtn.IsVisible && Equals(silentStepBtn.Content, "Step 3 of 4"),
                     $"counts-only silent snapshot StepButton mismatch: visible={silentStepBtn.IsVisible}, content='{silentStepBtn.Content}'");
                 silentStepBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Drain();
+                window.UpdateLayout();
                 Assert(chat.ActivityFlyoutModel is { IsPlanMode: true, IsHistoricalRound: true, HasPlanEntriesNotRecorded: true, CanPopOut: false },
                     "clicking Step on counts-only historical snapshot did not open isolated counts-only plan flyout");
                 chat.CloseActivityFlyout(restoreFocus: false);
@@ -1862,7 +1862,7 @@ internal static class ChatRedesignPhase1Checks
 
     private static void CheckUnifiedShellFolderAndThemes(string? output)
     {
-        using var fixture = Phase1MainWindowFixture.Open(width: 1400, height: 920, theme: ThemeChoice.Light, railExpanded: true);
+        using var fixture = Phase1MainWindowFixture.Open(width: 1400, height: 1020, theme: ThemeChoice.Light, railExpanded: true);
         var window = fixture.Window;
         var chat = fixture.ChatView;
         var group = fixture.Group;
@@ -1891,8 +1891,9 @@ internal static class ChatRedesignPhase1Checks
             && aliceR2Live.StepBadge == "Step 4 of 4" && aliceR2Live.RealToolCount == 2
             && aliceR2Live.RealSubagentCount == 1 && aliceR2Live.RealBackgroundCommandCount == 1,
             $"Alice Round 2 live bubble under Root 2 missing controls: anchor={aliceR2Live.AnchorRootMessageId == fixture.Root2.MessageId}, hist={aliceR2Live.IsHistoricalSnapshot}, ring={aliceR2Live.ShowsContextRing}, ctx={aliceR2Live.HasLiveContext}, tps={aliceR2Live.HasLiveThroughput}, speed={aliceR2Live.HasModelSpeed}, turn={aliceR2Live.HasTurn}, entries={aliceR2Live.TotalEntryCount}, step='{aliceR2Live.StepBadge}', tools={aliceR2Live.RealToolCount}, sub={aliceR2Live.RealSubagentCount}, bg={aliceR2Live.RealBackgroundCommandCount}");
-        Assert(daveBubble.AnchorRootMessageId == fixture.Root2.MessageId && daveBubble.ShowsCompactPendingActions && !daveBubble.ShowsPendingExpandedArea && !daveBubble.HasBubbleSurface,
-            "Dave pending-only approval did not anchor under Root 2 as a compact horizontal row without empty white bubble");
+        Assert(daveBubble.AnchorRootMessageId == fixture.Root2.MessageId && daveBubble.ShowsCompactPendingActions
+            && daveBubble.PendingHasExpandableDetails && !daveBubble.ShowsPendingExpandedArea && !daveBubble.HasBubbleSurface,
+            "Dave pending-only approval did not anchor under Root 2 as an expandable compact horizontal row without empty white bubble");
 
         // 2. Verify BOTH user roots AND new/old snapshots + live controls are realized cleanly in the 1400x920 viewport!
         window.UpdateLayout();
@@ -2044,13 +2045,32 @@ internal static class ChatRedesignPhase1Checks
         Assert(modelBtn.IsVisible && permBtn.IsVisible && attachBtn.IsVisible && broadcastBtn.IsVisible && sendBtn.IsVisible,
             $"retained composer controls missing in full MainWindow: model={modelBtn.IsVisible}, perm={permBtn.IsVisible}, attach={attachBtn.IsVisible}, broadcast={broadcastBtn.IsVisible}, send={sendBtn.IsVisible}");
 
-        // 4. Verify retired elements are removed/collapsed & HeaderTools clear CaptionButtons.
+        // 4. Verify retired elements are removed/collapsed, zero leftover empty space, & HeaderTools clear CaptionButtons.
         var overview = (FrameworkElement)window.FindName("OverviewPane");
+        var overviewCol = (ColumnDefinition)window.FindName("OverviewColumn");
+        var overviewGap = (ColumnDefinition)window.FindName("OverviewGap");
+        var barSessionNotice = (FrameworkElement)chat.FindName("BarSessionNotice");
+        var webDraftPanel = (FrameworkElement)chat.FindName("WebDraftCardsPanel");
         Assert(chat.FindName("PanelToggleButton") is null, "retired PanelToggleButton must be removed");
         Assert(chat.FindName("ActivityBar") is null, "retired bottom ActivityBar must be removed");
         Assert(overview.Visibility == Visibility.Collapsed && !fixture.Shell.ShowsTilesToggle && !fixture.Shell.IsTilesVisible,
             "retired floating OverviewPane tiles must stay collapsed");
-        Assert(chat.BodyInsetRight == 0, "chat must keep full width without right tile inset");
+        Assert(chat.BodyInsetRight == 0 && overviewCol.ActualWidth <= 0.5 && overviewGap.ActualWidth <= 0.5,
+            $"retired right overview column left empty width: inset={chat.BodyInsetRight:F1}, col={overviewCol.ActualWidth:F1}, gap={overviewGap.ActualWidth:F1}");
+        Assert(barSessionNotice.Visibility == Visibility.Collapsed && webDraftPanel.Visibility == Visibility.Collapsed,
+            "idle session notice or empty web draft area left unexpected space above composer");
+
+        double ReadingToComposerGap()
+        {
+            window.UpdateLayout();
+            Drain();
+            var readingBottom = readingArea.TranslatePoint(new Point(0, readingArea.ActualHeight), chat).Y;
+            var composerTop = composerHost.TranslatePoint(new Point(0, 0), chat).Y;
+            return composerTop - readingBottom;
+        }
+        var chatVerticalGap = ReadingToComposerGap();
+        Assert(chatVerticalGap is >= 6 and <= 10.5,
+            $"unexpected vertical empty gap left after bottom ActivityBar retirement in chat mode: {chatVerticalGap:F1} DIP");
 
         var caption = (FrameworkElement)window.FindName("CaptionButtons");
         var captionRect = new Rect(caption.TranslatePoint(new Point(), window), caption.RenderSize);
@@ -2059,10 +2079,35 @@ internal static class ChatRedesignPhase1Checks
         Assert(!toolsRect.IntersectsWith(captionRect),
             $"HeaderTools ({toolsRect}) intersected CaptionButtons ({captionRect})");
 
-        // 5. Light Normal full MainWindow screenshot (1400x920)
-        fixture.CaptureWindow(output, "phase1-chat-light-normal.png");
+        // 5. Light Wide Chat screenshots: compact approval + expanded approval state (via real button click)
+        fixture.CaptureWindow(output, "integration-wide-chat-light.png");
 
-        // 6. Locked Folder Popover check & screenshot
+        var daveView = bubbleViews.Single(v => ReferenceEquals(v.DataContext, daveBubble));
+        var daveDetailsBtn = (Button)daveView.FindName("PendingDetailsButton");
+        Assert(daveDetailsBtn.IsVisible, "PendingDetailsButton not visible on expandable Dave approval card");
+        InvokeButton(daveDetailsBtn);
+        Drain();
+        Assert(daveBubble.IsPendingDetailsExpanded && daveBubble.ShowsPendingExpandedArea,
+            "clicking PendingDetailsButton did not expand Dave's pending approval card");
+        fixture.CaptureWindow(output, "integration-wide-chat-light-approval-expanded.png");
+
+        // 6. Dark Wide Chat (approval expanded) + HighContrast smoke verification
+        fixture.SetTheme(ThemeChoice.Dark);
+        fixture.CaptureWindow(output, "integration-wide-chat-dark-approval-expanded.png");
+
+        var hcDict = new ResourceDictionary { Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.HighContrast.xaml") };
+        Application.Current.Resources.MergedDictionaries.Add(hcDict);
+        window.UpdateLayout();
+        Drain();
+        Application.Current.Resources.MergedDictionaries.Remove(hcDict);
+        Drain();
+
+        fixture.SetTheme(ThemeChoice.Light);
+        InvokeButton(daveDetailsBtn);
+        Drain();
+        Assert(!daveBubble.IsPendingDetailsExpanded, "second click on PendingDetailsButton did not collapse details");
+
+        // 7. Locked Folder Popover check
         var folderBtn = (ToggleButton)chat.FindName("FolderInfoButton");
         var folderPopup = (Popup)chat.FindName("FolderInfoPopup");
         folderBtn.IsChecked = true;
@@ -2074,38 +2119,271 @@ internal static class ChatRedesignPhase1Checks
         Assert(pathBox.Text == @"D:\Workspace\CodePartyDemo" && !string.IsNullOrWhiteSpace(lockText.Text)
             && group.IsFolderLocked && lockText.Text == group.ViewedFolderLockReason,
             $"FolderInfoPopup path/lock mismatch: path='{pathBox.Text}', lock='{lockText.Text}', expected='{group.ViewedFolderLockReason}'");
-        fixture.CapturePopup(folderPopup, output, "phase1-chat-folder-popover.png");
         folderPopup.IsOpen = false;
         Drain();
 
-        // 7. Dark Normal full MainWindow screenshot (1400x920)
-        fixture.SetTheme(ThemeChoice.Dark);
-        fixture.CaptureWindow(output, "phase1-chat-dark-normal.png");
+        // 8. Chat quote click + cross-tab ViewInListButton -> List mode integration on the SAME MainWindow!
+        InvokeButton(r2SegButtons[0]);
+        Drain();
+        var chatQuoteBtn = (Button)r2View.FindName("BubbleQuoteButton");
+        Assert(chatQuoteBtn.IsVisible, "BubbleQuoteButton not visible on Alice R2 direct-reply message");
+        chatQuoteBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Drain();
+        InvokeButton(r2SegButtons[2]);
+        Drain();
 
-        // 8. List Tab + List Filter Popup in the SAME production MainWindow (Light + Dark)!
-        fixture.SetTheme(ThemeChoice.Light);
+        var viewInListBtn = (Button)r2View.FindName("ViewInListButton");
+        Assert(viewInListBtn.IsVisible, "ViewInListButton not visible on Alice R2 bubble");
+        viewInListBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Drain();
+        Assert(chat.IsListMode && chat.LastListNavigationTarget?.MessageId == aliceR2Live.CurrentMessage?.MessageId,
+            "ViewInListButton did not switch real MainWindow to List mode with stable identity");
+
+        var listSurface = fixture.ListSurface;
+        var listRows = (ListBox)listSurface.FindName("Rows");
+        var scanDeadline = DateTime.UtcNow.AddSeconds(5);
+        while ((!listSurface.Filter!.HasPendingScan || !listSurface.Filter.IsPendingScanComplete) && DateTime.UtcNow < scanDeadline)
+        {
+            Drain();
+            Thread.Sleep(15);
+        }
+        Drain();
+
+        var listVerticalGap = ReadingToComposerGap();
+        Assert(listVerticalGap is >= 6 and <= 10.5,
+            $"unexpected vertical empty gap left after bottom ActivityBar retirement in list mode: {listVerticalGap:F1} DIP");
+        Assert(listSurface.Filter.HasPendingScan && listSurface.Filter.IsPendingScanComplete
+            && listSurface.Filter.PendingScanCount == 2 && listSurface.Filter.PendingChipText == "2"
+            && listSurface.HasOffPagePending && listSurface.ShowOffPagePendingBanner,
+            $"initial full pending scan mismatch: hasScan={listSurface.Filter.HasPendingScan}, complete={listSurface.Filter.IsPendingScanComplete}, count={listSurface.Filter.PendingScanCount}, chip='{listSurface.Filter.PendingChipText}', offPage={listSurface.HasOffPagePending}");
+
+        // 9. Sole header ListFilterPopup hosts ChatListFilterPanel (Light + Dark wide screenshots with filter open & expanded approval visible)
+        listRows.ScrollIntoView(fixture.PendingApproval);
+        listRows.UpdateLayout();
+        Drain();
         var filterPopup = fixture.OpenListFilterPopup();
-        Assert(chat.IsListMode && filterPopup.IsOpen && fixture.ListSurface.VisibleRows.Count > 0,
+        Assert(chat.IsListMode && filterPopup.IsOpen && listSurface.VisibleRows.Count > 0,
             "List tab or ListFilterPopup did not open cleanly in unified MainWindow");
-        fixture.CaptureWindowWithOpenPopup(filterPopup, output, "phase1-list-light-normal.png");
+        var filterCard = filterPopup.Child as GlassCard
+            ?? throw new InvalidOperationException("ListFilterPopup child was not a GlassCard");
+        Assert(ReferenceEquals(filterCard.DataContext, listSurface.Filter),
+            "ListFilterPopup child GlassCard did not bind to ListSurface.Filter");
+        var filterPanel = Descendants<ChatListFilterPanel>(filterCard).SingleOrDefault();
+        Assert(filterPanel is not null && ReferenceEquals(filterPanel.Filter, listSurface.Filter),
+            "header ListFilterPopup does not host ChatListFilterPanel bound to ListSurface.Filter");
+        fixture.CaptureWindowWithOpenPopup(filterPopup, output, "integration-wide-list-light-filter-open.png");
         fixture.CloseListFilterPopup();
 
         fixture.SetTheme(ThemeChoice.Dark);
-        fixture.CaptureWindow(output, "phase1-list-dark-normal.png");
+        listRows.ScrollIntoView(fixture.PendingApproval);
+        listRows.UpdateLayout();
+        Drain();
+        filterPopup = fixture.OpenListFilterPopup();
+        fixture.CaptureWindowWithOpenPopup(filterPopup, output, "integration-wide-list-dark-filter-open.png");
+        fixture.CloseListFilterPopup();
 
-        // 9. Narrow Window (560x820) Light & Dark Chat screenshots + full-width composer verification!
+        fixture.SetTheme(ThemeChoice.Light);
+
+        // 10. Combined filters via ChatListFilterPanel inside ListFilterPopup + direct-reply vs topic-only-reply check
+        filterPopup = fixture.OpenListFilterPopup();
+        var involvesSwitch = Descendants<CheckBox>(filterPanel!).First(c =>
+            string.Equals(System.Windows.Automation.AutomationProperties.GetName(c),
+                HarnessHub.Client.Localization.Loc.T("Chat.List.OnlyInvolvesMe"), StringComparison.Ordinal));
+        involvesSwitch.IsChecked = true;
+        Drain();
+        Assert(listSurface.VisibleRows.Contains(fixture.DirectReplyToRoot1),
+            "direct reply to Exia's root did not match 仅看涉及我 filter");
+        Assert(!listSurface.VisibleRows.Contains(fixture.TopicOnlyReply),
+            "topic-only reply (ParentMessageId without ReplyToMessageId) wrongly matched 仅看涉及我 filter");
+        Assert(listSurface.VisibleRows.Contains(fixture.PendingApproval),
+            "pending approval card was dropped by 仅看涉及我 filter");
+        involvesSwitch.IsChecked = false;
+        Drain();
+
+        var toolsSwitch = Descendants<CheckBox>(filterPanel!).First(c =>
+            string.Equals(c.Content as string, HarnessHub.Client.Localization.Loc.T("Chat.List.Type.ToolsAndSkills"), StringComparison.Ordinal));
+        toolsSwitch.IsChecked = false;
+        Drain();
+        Assert(!listSurface.Filter.ShowTools && !listSurface.Filter.ShowSkills
+            && !listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Any()
+            && !listSurface.VisibleRows.OfType<ChatListActivityRowViewModel>().Any(r => !r.IsPlan),
+            "ChatListFilterPanel Tools & Skills toggle did not filter real activity rows");
+
+        var expandAllRadio = Descendants<RadioButton>(filterPanel!).First(r =>
+            string.Equals(r.Content as string, HarnessHub.Client.Localization.Loc.T("Chat.List.Granularity.Expanded"), StringComparison.Ordinal));
+        expandAllRadio.IsChecked = true;
+        Drain();
+        Assert(listSurface.Filter.Granularity == ChatListGranularity.Expanded,
+            "ChatListFilterPanel granularity radio did not switch to Expanded");
+
+        var resetBtn = Descendants<Button>(filterPanel!).First(b =>
+            string.Equals(b.Content as string, HarnessHub.Client.Localization.Loc.T("Chat.List.Reset"), StringComparison.Ordinal));
+        resetBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Drain();
+        Assert(!listSurface.Filter.HasFilters && listSurface.Filter.Granularity == ChatListGranularity.Aggregated,
+            "ChatListFilterPanel Reset button did not restore default filters");
+
+        // Verify live en-US / zh-CN localization parity on the real MainWindow
+        var previousLanguage = HarnessHub.Client.Localization.AppLocalization.Current.Choice;
+        try
+        {
+            HarnessHub.Client.Localization.AppLocalization.Current.Apply(HarnessHub.Client.Localization.LanguageChoice.EnUs);
+            Drain();
+            Assert(Descendants<TextBlock>(filterPanel!).Any(t => t.Text == "Combined filters")
+                && listSurface.OffPagePendingButtonText == "Open off-page pending",
+                $"en-US localization did not update ChatListFilterPanel/off-page text (btn='{listSurface.OffPagePendingButtonText}')");
+        }
+        finally
+        {
+            HarnessHub.Client.Localization.AppLocalization.Current.Apply(previousLanguage);
+            Drain();
+        }
+        fixture.CloseListFilterPopup();
+
+        // 11. Narrow Window (560x820) Light & Dark screenshots for BOTH List and Chat (resizing while in List verifies ChatView.Column.cs!)
+        fixture.SetViewport(560, 820, railExpanded: false);
+        Assert(composerHost.ActualWidth <= chat.ActualWidth - 36 && Math.Abs(composerHost.ActualWidth - chat.ChatColumnWidth) <= 2,
+            $"narrow composer did not resize cleanly while in List mode: hostW={composerHost.ActualWidth:F1}, colW={chat.ChatColumnWidth:F1}, chatW={chat.ActualWidth:F1}");
+        var narrowListGap = ReadingToComposerGap();
+        Assert(narrowListGap is >= 6 and <= 10.5,
+            $"unexpected narrow list gap above composer: {narrowListGap:F1} DIP");
+        listRows.ScrollIntoView(fixture.PendingApproval);
+        listRows.UpdateLayout();
+        Drain();
+        filterPopup = fixture.OpenListFilterPopup();
+        fixture.CaptureWindowWithOpenPopup(filterPopup, output, "integration-narrow-list-light-filter-open.png");
+        fixture.CloseListFilterPopup();
+
+        fixture.SetTheme(ThemeChoice.Dark);
+        listRows.ScrollIntoView(fixture.PendingApproval);
+        listRows.UpdateLayout();
+        Drain();
+        Descendants<ScrollViewer>(listRows).FirstOrDefault()?.ScrollToBottom();
+        listRows.UpdateLayout();
+        Drain();
+        fixture.CaptureWindow(output, "integration-narrow-list-dark.png");
+
         fixture.SwitchToChatTab();
         fixture.SetTheme(ThemeChoice.Light);
-        fixture.SetViewport(560, 820, railExpanded: false);
         Assert(chat.ChatColumnWidth >= 320 && chat.ChatColumnWidth <= chat.ActualWidth - 40,
             $"narrow chat column width out of bounds: {chat.ChatColumnWidth:F1} in {chat.ActualWidth:F1}");
         Assert(Math.Abs(composerHost.ActualWidth - chat.ChatColumnWidth) <= 2
             && modelBtn.IsVisible && permBtn.IsVisible && attachBtn.IsVisible && broadcastBtn.IsVisible && sendBtn.IsVisible,
             $"narrow composer did not use full available column width or hid controls: hostW={composerHost.ActualWidth:F1}, colW={chat.ChatColumnWidth:F1}");
-        fixture.CaptureWindow(output, "phase1-chat-light-narrow.png");
+        fixture.CaptureWindow(output, "integration-narrow-chat-light.png");
 
         fixture.SetTheme(ThemeChoice.Dark);
-        fixture.CaptureWindow(output, "phase1-chat-dark-narrow.png");
+        fixture.CaptureWindow(output, "integration-narrow-chat-dark.png");
+
+        // 12. Return to Wide Light List for REAL interactive clicks:
+        //     (a) QuoteCapsule click on direct reply + no QuoteCapsule on topic-only reply + LocateInChat round-trip
+        //     (b) REAL click on expanded approval card's Confirm button under PendingOnly=true
+        //     (c) After answering current page's last pending card, off-page pending stays openable and loads/opens on click!
+        fixture.SetTheme(ThemeChoice.Light);
+        fixture.SetViewport(1400, 1020, railExpanded: true);
+        fixture.SwitchToListTab();
+
+        DependencyObject RealizeListRow(object item, string label)
+        {
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                listRows.ScrollIntoView(item);
+                listRows.UpdateLayout();
+                Drain();
+                if (listRows.ItemContainerGenerator.ContainerFromItem(item) is DependencyObject found)
+                    return found;
+            }
+            throw new InvalidOperationException($"{label} row not realized in List mode");
+        }
+
+        Descendants<ScrollViewer>(listRows).FirstOrDefault()?.ScrollToTop();
+        listRows.UpdateLayout();
+        Drain();
+        var directReplyContainer = RealizeListRow(fixture.DirectReplyToRoot1, nameof(fixture.DirectReplyToRoot1));
+        var quoteCapsule = Descendants<Button>(directReplyContainer).FirstOrDefault(b => b.Name == "QuoteCapsule" && b.IsVisible)
+            ?? throw new InvalidOperationException("QuoteCapsule missing on direct reply row");
+        quoteCapsule.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, quoteCapsule));
+        Drain();
+        Assert(fixture.Root1.IsListExpanded && !fixture.DirectReplyToRoot1.IsListExpanded,
+            "clicking QuoteCapsule did not locate and expand Root1 without toggling the reply row");
+        fixture.Root1.IsListExpanded = false;
+        Drain();
+
+        var topicReplyContainer = RealizeListRow(fixture.TopicOnlyReply, nameof(fixture.TopicOnlyReply));
+        Assert(!Descendants<Button>(topicReplyContainer).Any(b => b.Name == "QuoteCapsule" && b.IsVisible),
+            "topic-only reply without ReplyToMessageId wrongly displayed a QuoteCapsule");
+
+        // Real LocateInChat button click -> returns to Chat tab
+        directReplyContainer = RealizeListRow(fixture.DirectReplyToRoot1, nameof(fixture.DirectReplyToRoot1));
+        var locateBtn = Descendants<Button>(directReplyContainer).First(b =>
+            string.Equals(System.Windows.Automation.AutomationProperties.GetName(b),
+                HarnessHub.Client.Localization.Loc.T("Chat.List.LocateInChat"), StringComparison.Ordinal));
+        locateBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, locateBtn));
+        Drain();
+        Assert(!chat.IsListMode, "LocateInChat button did not switch MainWindow back to Chat mode");
+
+        // Switch back to List, filter PendingOnly=true, click REAL Confirm button on expanded approval card!
+        fixture.SwitchToListTab();
+        listSurface.Filter.PendingOnly = true;
+        Drain();
+        Assert(listSurface.VisibleRows.Contains(fixture.PendingApproval) && listSurface.Filter.PendingCount == 1,
+            "PendingOnly filter did not isolate current-page pending approval card");
+        var approvalContainer = RealizeListRow(fixture.PendingApproval, nameof(fixture.PendingApproval));
+        var fullCardHost = Descendants<StackPanel>(approvalContainer).FirstOrDefault(p => p.Name == "FullCardHost" && p.IsVisible)
+            ?? throw new InvalidOperationException("markdown pending card did not render inside FullCardHost");
+        var expandedConfirmBtn = Descendants<Button>(fullCardHost).FirstOrDefault(b =>
+            ReferenceEquals(b.Command, fixture.PendingApproval.ConfirmCommand) && b.IsVisible)
+            ?? throw new InvalidOperationException("real Confirm button not visible on expanded approval card");
+
+        InvokeButton(expandedConfirmBtn);
+        var rescanDeadline = DateTime.UtcNow.AddSeconds(5);
+        while ((fixture.PendingApproval.IsPending || !listSurface.Filter.HasPendingScan || !listSurface.Filter.IsPendingScanComplete)
+            && DateTime.UtcNow < rescanDeadline)
+        {
+            Drain();
+            Thread.Sleep(15);
+        }
+        Drain();
+
+        Assert(fixture.GetApprovalConfirmCount() == 1 && !fixture.PendingApproval.IsPending,
+            "clicking Confirm button on expanded approval card did not execute the real confirmation handler");
+        Assert(listSurface.Filter.PendingCount == 0 && listSurface.Filter.PendingScanCount == 1
+            && listSurface.Filter.HasPending && listSurface.Filter.PendingChipText == "1",
+            $"after answering current page's last pending card, off-page pending count was lost: loaded={listSurface.Filter.PendingCount}, scan={listSurface.Filter.PendingScanCount}, chip='{listSurface.Filter.PendingChipText}'");
+        Assert(listSurface.IsEmpty && listSurface.HasOffPagePending && listSurface.ShowEmptyOffPagePending,
+            "after answering current page's last pending card under PendingOnly, off-page pending empty panel was not shown");
+        var openOffPageBtn = (Button)listSurface.FindName("OpenOffPagePendingEmptyButton");
+        Assert(openOffPageBtn.IsVisible && openOffPageBtn.IsEnabled,
+            "OpenOffPagePendingEmptyButton not visible/enabled after answering last current-page pending card");
+        fixture.CaptureWindow(output, "integration-wide-list-offpage-pending.png");
+
+        // Click REAL OpenOffPagePendingEmptyButton -> loads older history and opens the off-page pending card in place!
+        InvokeButton(openOffPageBtn);
+        var openDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (!listSurface.VisibleRows.Contains(fixture.OffPagePendingApproval) && DateTime.UtcNow < openDeadline)
+        {
+            Drain();
+            Thread.Sleep(15);
+        }
+        Drain();
+
+        Assert(group.TimelineItems.Contains(fixture.OffPagePendingApproval)
+            && listSurface.VisibleRows.Contains(fixture.OffPagePendingApproval)
+            && fixture.OffPagePendingApproval.IsListExpanded
+            && !listSurface.IsEmpty && !listSurface.HasOffPagePending,
+            "clicking OpenOffPagePendingEmptyButton did not load and open the off-page pending card");
+
+        listRows.ScrollIntoView(fixture.OffPagePendingApproval);
+        listRows.UpdateLayout();
+        Drain();
+        var offPageContainer = listRows.ItemContainerGenerator.ContainerFromItem(fixture.OffPagePendingApproval) as DependencyObject
+            ?? throw new InvalidOperationException("opened off-page pending card row was not realized");
+        var offPageConfirm = Descendants<Button>(offPageContainer).FirstOrDefault(b =>
+            ReferenceEquals(b.Command, fixture.OffPagePendingApproval.ConfirmCommand) && b.IsVisible && b.IsEnabled);
+        var offPageDecline = Descendants<Button>(offPageContainer).FirstOrDefault(b =>
+            ReferenceEquals(b.Command, fixture.OffPagePendingApproval.DeclineCommand) && b.IsVisible && b.IsEnabled);
+        Assert(offPageConfirm is not null && offPageDecline is not null,
+            "opened off-page pending card did not expose live Confirm/Decline actions");
     }
 
     private static MainWindowViewModel CreateShellModel(string dataDir) =>
