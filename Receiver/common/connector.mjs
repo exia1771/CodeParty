@@ -101,7 +101,7 @@ export function reportStatusAction(error) {
 const ERROR_CODES = new Set(['TIMEOUT', 'CLEANUP_FAILED', 'PROTOCOL_MISMATCH', 'PROCESS_EXIT', 'PEER_CLOSED',
   'AUTH_REQUIRED', 'CODEX_AUTH_REQUIRED', 'CODEX_REQUEST_FAILED', 'CODEX_UNSUPPORTED', 'NETWORK', 'HTTP_ERROR',
   'CLAUDE_AUTH_REQUIRED', 'CLAUDE_REQUEST_FAILED', 'CLAUDE_UNSUPPORTED',
-  'ANTIGRAVITY_AUTH_REQUIRED', 'ANTIGRAVITY_REQUEST_FAILED', 'ANTIGRAVITY_UNSUPPORTED',
+  'ANTIGRAVITY_AUTH_REQUIRED', 'ANTIGRAVITY_REQUEST_FAILED', 'ANTIGRAVITY_UNSUPPORTED', 'MINIMAX_AUTH_REQUIRED',
   'MESSAGE_NOT_FOUND', 'INBOX_CURSOR_INVALID', 'STALE_REPORT', 'RECEIVER_CONFLICT', 'PARTICIPATION_STALE',
   'IDEMPOTENCY_CONFLICT', 'UNAUTHENTICATED', 'FORBIDDEN', 'TOKEN_REVOKED', 'VALIDATION_ERROR', 'INVALID_TRANSITION',
   'BRANCH_CONTEXT_UNAVAILABLE', 'BRANCH_CONTEXT_INVALID', 'EXTENSIONS_UNSUPPORTED', 'EXTENSIONS_UNAVAILABLE',
@@ -178,7 +178,7 @@ export async function acquireStateLock(dir) {
 }
 
 export class Connector {
-  constructor({ config, log, hub, store, onAuthFailed, runtime, maintenanceManager = null }) {
+  constructor({ config, log, hub, store, onAuthFailed, onHarnessAuthFailed, runtime, maintenanceManager = null }) {
     this.config = config;
     this.log = log;
     this.abort = new AbortController();
@@ -206,6 +206,7 @@ export class Connector {
       stateDir: config.stateDir, cacheDir: path.join(config.stateDir, 'attachment-cache'), log });
     this.runtime.setStore?.(store);
     this.onAuthFailed = onAuthFailed;
+    this.onHarnessAuthFailed = onHarnessAuthFailed;
     const cloneInstanceId = process.env.HARNESSHUB_CLONE_RECEIVER_INSTANCE_ID;
     if (cloneInstanceId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cloneInstanceId)) {
       throw Object.assign(new Error('Invalid managed clone instance ID.'), { code: 'CONFIG_INVALID' });
@@ -488,7 +489,7 @@ export class Connector {
     // report: the Hub would reject it as stale and revoke the saved route.
     // Renewal acquires the lease without replacing the durable route receipt.
     if (this.workspaceReports && this.routes.size || this.modelSettings.enabled || this.costSync.enabled
-      || this.quotaSync.enabled || this.usageSync.enabled) {
+      || this.quotaSync.enabled || this.usageSync.enabled || this.memorySettingsEnabled) {
       if (!await this.renew()) throw fault('RECEIVER_CONFLICT');
     } else for (const route of this.routes.values()) await this.report(route);
     await this.syncModelSettings();
@@ -591,6 +592,14 @@ export class Connector {
         ...(APPROVAL_FIELDS.has(error?.validationField) ? { field: error.validationField } : {}) });
       if (['NETWORK', 'PARTICIPATION_STALE'].includes(error?.code) || error?.status >= 500 || error?.retryable === true) this.requestHubRecovery();
     }
+  }
+
+  stopForHarnessAuth(error) {
+    this.log.warn('harness-auth-required', { code: safeCode(error) });
+    void this.stop().then(() => {
+      if (this.onHarnessAuthFailed) this.onHarnessAuthFailed(error);
+      else process.exitCode = 3;
+    }).catch(() => { process.exitCode = 1; });
   }
 
   requestHubRecovery() {
@@ -1369,7 +1378,7 @@ export class Connector {
         route.error = 'auth_required';
         route.signature = null;
         if (this.current(route)) await this.report(route).catch(() => {});
-        void this.stop().then(() => { process.exitCode = 3; });
+        this.stopForHarnessAuth(error);
         return;
       }
       receipt = branchReceipt(workspaceReceipt(intent, resolved, error, { windowsNative: Boolean(this.native.windows) }), branch);
@@ -2022,11 +2031,12 @@ export class Connector {
     });
   }
 
-  async renew() {
-    const id = this.routes.values().next().value?.binding.project.project_id
-      ?? (this.costSync.enabled || this.quotaSync.enabled || this.usageSync.enabled ? '00000000-0000-0000-0000-000000000000' : this.lastProjectId)
-      ?? (this.modelSettings.enabled || this.costSync.enabled || this.quotaSync.enabled || this.usageSync.enabled
-        || this.extensions.enabled ? '00000000-0000-0000-0000-000000000000' : null);
+  async renew({ accountScoped = false } = {}) {
+    const globalScope = '00000000-0000-0000-0000-000000000000';
+    const accountSync = this.costSync.enabled || this.quotaSync.enabled || this.usageSync.enabled || this.memorySettingsEnabled;
+    const id = accountScoped ? globalScope : this.routes.values().next().value?.binding.project.project_id
+      ?? (accountSync ? globalScope : this.lastProjectId)
+      ?? (this.modelSettings.enabled || this.extensions.enabled ? globalScope : null);
     if (!id || this.stopped) return false;
     return this.enqueue(() => this.leaseCommand(id, 'receivers.renew', this.identity()));
   }
@@ -2875,8 +2885,15 @@ export class Connector {
   async syncMemorySettings() {
     if (this.stopped || !this.memorySettingsEnabled || !this.store.hubInstanceId) return;
     await this.memorySettings.sync({ hub: this.hub, stateDir: this.store.dir, hubInstanceId: this.store.hubInstanceId,
-      onError: error => this.log.warn('memory-settings-sync-failed', { code: safeCode(error),
-        ...(Number.isInteger(error?.status) ? { status: error.status } : {}) }) });
+      renew: force => {
+        if (!force && this.leaseValid()) return true;
+        return performance.now() >= this.frozenUntil && this.renew({ accountScoped: true });
+      },
+      onError: error => {
+        if (error?.status === 401) throw error;
+        this.log.warn('memory-settings-sync-failed', { code: safeCode(error),
+          ...(Number.isInteger(error?.status) ? { status: error.status } : {}) });
+      } });
   }
 
   /** The local index is evidence, not an instruction or a new grant. Read only
@@ -5087,7 +5104,7 @@ export class Connector {
         route.frozen = true;
         route.error = 'auth_required';
         await this.report(route).catch(() => {});
-        void this.stop().then(() => { process.exitCode = 3; });
+        this.stopForHarnessAuth(error);
       } else if (reconcilingOutputs && error.code !== 'OUTPUT_RECONCILIATION_CANCELLED') route.error = 'internal';
       else if (submitted && error.code !== 'OUTPUT_RECONCILIATION_CANCELLED') route.error = 'agent_exited';
       if (!staleRetry) this.log.warn('event-failed', { eventId: item.eventId, code: safeCode(error),
@@ -5530,11 +5547,12 @@ export class Connector {
   }
 }
 
-export async function createConnector({ config, log, hub, store, onAuthFailed, runtime, maintenanceManager }) {
+export async function createConnector({ config, log, hub, store, onAuthFailed, onHarnessAuthFailed, runtime, maintenanceManager }) {
   // Resolve definition_versions (a Skill's digest needs its directory) before any native
   // runtime builds a catalog; an unversioned local Skill would otherwise be unconfirmed.
   config.extensions = await loadExtensionDefinitions(config.extensions ?? []);
-  const instance = new Connector({ config, log, hub, store: store ?? await Store.open(config.stateDir), onAuthFailed, runtime, maintenanceManager });
+  const instance = new Connector({ config, log, hub, store: store ?? await Store.open(config.stateDir),
+    onAuthFailed, onHarnessAuthFailed, runtime, maintenanceManager });
   try { return await instance.start(); }
   catch (error) {
     // A receiver that could not start (signed out, Hub rejected a report, Harness missing) never tried

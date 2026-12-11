@@ -144,7 +144,7 @@ export class DiscoveryReceiver {
         this.#wake = lost.resolve;
         this.#starting = this.#createConnector({
           config: { ...this.#config, hub: { ...this.#config.hub, token } },
-          log: this.#log, store: this.#store, onAuthFailed: lost.resolve,
+          log: this.#log, store: this.#store, onAuthFailed: lost.resolve, onHarnessAuthFailed: lost.resolve,
         });
         try {
           this.#connector = await this.#starting;
@@ -154,7 +154,10 @@ export class DiscoveryReceiver {
           if (error.status !== 401) throw error;
           lost.resolve();
         } finally { this.#starting = null; }
-        if (!this.#stopped) await lost.promise;
+        if (!this.#stopped) {
+          const harnessAuthError = await lost.promise;
+          if (harnessAuthError) throw harnessAuthError;
+        }
         await this.#connector?.stop();
         this.#connector = null;
         await this.#releaseLock();

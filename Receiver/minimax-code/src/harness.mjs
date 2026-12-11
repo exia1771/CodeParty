@@ -68,7 +68,7 @@ export const MINIMAX_HARNESS = Object.freeze({
   allowUnreviewedApproval: true,
   permissionModesSupported: runtime => runtime?.sessionPermissionModes === true,
   codes: Object.freeze({
-    auth: 'AUTH_REQUIRED',
+    auth: 'MINIMAX_AUTH_REQUIRED',
     requestFailed: 'ACP_REQUEST_FAILED',
     unsupported: 'ACP_UNSUPPORTED',
   }),

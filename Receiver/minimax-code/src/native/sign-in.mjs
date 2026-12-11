@@ -273,7 +273,7 @@ export async function verifyAuthReady({
       return { ready: true, method: 'api_key', state };
     }
     throw minimaxError(
-      'AUTH_REQUIRED',
+      'MINIMAX_AUTH_REQUIRED',
       `Missing ${state.apiKeyEnvName ?? apiKeyEnv ?? 'MINIMAX_API_KEY'} for isolated MiniMax API key auth.`,
     );
   }
@@ -300,7 +300,7 @@ export async function verifyAuthReady({
   }
 
   throw minimaxError(
-    'AUTH_REQUIRED',
+    'MINIMAX_AUTH_REQUIRED',
     'MiniMax Code is not signed in. Run `mcode login` or configure MINIMAX_API_KEY.',
   );
 }
@@ -354,7 +354,7 @@ export async function minimaxLoginStatus({
     }
     return { state: 'signed_in', method: ready.method, region: null, label: ready.method };
   } catch (error) {
-    if (error?.code === 'AUTH_REQUIRED') {
+    if (error?.code === 'MINIMAX_AUTH_REQUIRED') {
       return { state: 'signed_out', method: null, region: null, label: '' };
     }
     throw error;

@@ -5,7 +5,9 @@ import { memorySettingsSnapshot, readMemorySettings, writeMemorySettings } from 
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SCOPES = new Set(['conversation', 'friend', 'global']);
+const STALE_RETRY_MS = 30_000;
 const fault = code => Object.assign(new Error(code), { code });
+const participationStale = error => error?.status === 409 && error.code === 'PARTICIPATION_STALE';
 
 export function memorySettingsErrorCode(error) {
   const code = typeof error?.code === 'string' ? error.code : '';
@@ -38,6 +40,7 @@ export class MemorySettingsSync {
   #write;
   #now;
   #running = null;
+  #retryAfter = 0;
 
   constructor({ read = readMemorySettings, write = writeMemorySettings, now = () => Date.now() } = {}) {
     this.#read = read;
@@ -52,29 +55,38 @@ export class MemorySettingsSync {
     this.instanceId = instanceId ?? null;
   }
 
-  sync({ hub, stateDir, hubInstanceId, onError = () => {} }) {
-    if (!this.enabled || !this.instanceId || !hubInstanceId) return Promise.resolve();
+  sync({ hub, stateDir, hubInstanceId, renew = () => true, onError = () => {} }) {
+    if (!this.enabled || !this.instanceId || !hubInstanceId || this.#now() < this.#retryAfter) return Promise.resolve();
     if (this.#running) return this.#running;
-    this.#running = this.#exchange(hub, stateDir, hubInstanceId, onError)
+    this.#running = this.#exchange(hub, stateDir, hubInstanceId, renew, onError)
       .finally(() => { this.#running = null; });
     return this.#running;
   }
 
-  async #exchange(hub, stateDir, hubInstanceId, onError) {
+  async #exchange(hub, stateDir, hubInstanceId, renew, onError) {
     const url = '/api/v1/receiver-memory/settings/sync';
-    let current = null, readError = null;
-    try { current = await this.#read({ stateDir, hubInstanceId }); }
-    catch (error) { readError = memorySettingsErrorCode(error); }
+    const post = async body => {
+      try { return await hub.post(url, body); }
+      catch (error) {
+        if (!participationStale(error) || !await renew(true)) throw error;
+        return hub.post(url, body);
+      }
+    };
     try {
-      const response = await hub.post(url, {
+      if (!await renew(false)) return;
+      let current = null, readError = null;
+      try { current = await this.#read({ stateDir, hubInstanceId }); }
+      catch (error) { readError = memorySettingsErrorCode(error); }
+      const response = await post({
         receiver_instance_id: this.instanceId,
         ...(current ? { state: memorySettingsSnapshot(current) } : { error_code: readError ?? 'unavailable' }),
       });
       const request = response?.request;
-      if (!request) return;
+      if (!request) { this.#retryAfter = 0; return; }
       if (!validRequest(request, this.instanceId, this.#now())) {
         if (typeof request?.request_id === 'string' && UUID.test(request.request_id))
-          await this.#receipt(hub, url, current, { request_id: request.request_id, state: 'failed', error_code: 'stale' });
+          await this.#receipt(post, current, { request_id: request.request_id, state: 'failed', error_code: 'stale' });
+        this.#retryAfter = 0;
         return;
       }
       let receipt, saved = current;
@@ -87,14 +99,20 @@ export class MemorySettingsSync {
       } catch (error) {
         receipt = { request_id: request.request_id, state: 'failed', error_code: memorySettingsErrorCode(error) };
       }
-      await this.#receipt(hub, url, saved, receipt);
+      await this.#receipt(post, saved, receipt);
+      this.#retryAfter = 0;
     } catch (error) {
+      if (participationStale(error)) {
+        const alreadyReported = this.#retryAfter !== 0;
+        this.#retryAfter = this.#now() + STALE_RETRY_MS;
+        if (alreadyReported) return;
+      }
       onError(error);
     }
   }
 
-  #receipt(hub, url, state, receipt) {
-    return hub.post(url, {
+  #receipt(post, state, receipt) {
+    return post({
       receiver_instance_id: this.instanceId,
       ...(state ? { state: memorySettingsSnapshot(state) } : {}),
       receipt,
