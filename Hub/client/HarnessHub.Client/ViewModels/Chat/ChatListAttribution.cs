@@ -36,7 +36,8 @@ public sealed record ChatListTurnAttribution
 
     public required string ActionId { get; init; }
 
-    public required string SourceEventId { get; init; }
+    /// <summary>实际投递源事件 ID，与共享契约的 <c>ActivityTurnAttribution.SourceEventId</c> 同类型。</summary>
+    public required Guid SourceEventId { get; init; }
 
     /// <summary>实际投递源消息（包括好友自己的消息）。</summary>
     public Guid? SourceMessageId { get; init; }

@@ -796,6 +796,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             if (version != attributionGeneration) return;
             attributions.ApplyScoped(page, projectId, branchId);
         }
+        catch (NotSupportedException)
+        {
+            // 旧 Hub 没有这个查询（共享接口的默认实现即抛此异常）：按未归属展示，不再重试。
+            if (version == attributionGeneration) attributions.ApplyScoped(null, projectId, branchId);
+        }
         catch (Exception)
         {
             // 读取失败保留已有归属；这一批放回待问集合，下次重建重试。

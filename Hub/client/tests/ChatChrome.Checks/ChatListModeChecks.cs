@@ -684,6 +684,7 @@ internal static class ChatListModeChecks
                 "rows were attributed before any attribution source existed");
 
             var actionId = "synthetic-action-1";
+            var sourceEventId = Guid.NewGuid();
             var anchorId = first.MessageId!.Value;
             var sourceId = mention.MessageId!.Value;
             var attributed = new SyntheticAttributionSource(new ChatListAttributionPage
@@ -695,18 +696,18 @@ internal static class ChatListModeChecks
                     ["synth-tool"] = new ChatListTurnAttribution
                     {
                         MembershipId = membershipId, AgentId = agentId, ActionId = actionId,
-                        SourceEventId = "synthetic-event", SourceMessageId = sourceId, AnchorMessageId = anchorId
+                        SourceEventId = sourceEventId, SourceMessageId = sourceId, AnchorMessageId = anchorId
                     },
                     ["synth-skill"] = new ChatListTurnAttribution
                     {
                         MembershipId = membershipId, AgentId = agentId, ActionId = actionId,
-                        SourceEventId = "synthetic-event", SourceMessageId = sourceId
+                        SourceEventId = sourceEventId, SourceMessageId = sourceId
                     },
                     // 同一个 action 的另一个 native turn：归属相同也不能并进同一组。
                     ["synth-tool-other-turn"] = new ChatListTurnAttribution
                     {
                         MembershipId = membershipId, AgentId = agentId, ActionId = actionId,
-                        SourceEventId = "synthetic-event", SourceMessageId = sourceId
+                        SourceEventId = sourceEventId, SourceMessageId = sourceId
                     }
                 }
             });
@@ -742,7 +743,7 @@ internal static class ChatListModeChecks
                     ["synth-tool"] = new ChatListTurnAttribution
                     {
                         MembershipId = membershipId, AgentId = agentId, ActionId = "synthetic-action-2",
-                        SourceEventId = "synthetic-event-2", SourceMessageId = sourceId
+                        SourceEventId = Guid.NewGuid(), SourceMessageId = sourceId
                     }
                 }
             });
@@ -760,7 +761,7 @@ internal static class ChatListModeChecks
                     ["synth-plan"] = new ChatListTurnAttribution
                     {
                         MembershipId = membershipId, AgentId = agentId, ActionId = "synthetic-action-foreign",
-                        SourceEventId = "synthetic-event-foreign"
+                        SourceEventId = Guid.NewGuid()
                     }
                 }
             };
