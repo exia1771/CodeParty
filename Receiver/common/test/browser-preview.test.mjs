@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -696,6 +697,76 @@ test('interactive preview resizes pointer coordinates and reports blocked naviga
   assert.deepEqual(socket.sent.filter(m => m.type === 'navigation_notice').map(m => m.reason), ['navigation_blocked', 'popup_blocked']);
   await click(1280, 720, 500, 400); // navigation block does not revoke human control
   await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
+});
+
+test('actual isolated Chromium/Edge interactive pointer coordinates after viewport changes (explicit opt-in)', {
+  skip: process.env.HARNESSHUB_BROWSER_SMOKE !== '1' ? 'Set HARNESSHUB_BROWSER_SMOKE=1 after restoring the isolated Playwright dependency.' : false,
+  timeout: 60000,
+}, async t => {
+  const f = await fixture(t);
+  const server = createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><style>#target {position:absolute;left:72vw;top:70vh;width:100px;height:44px}</style>
+      <button id="target">Synthetic target</button><script>
+      window.pointer = null; window.clicks = 0;
+      document.addEventListener('mousemove', e => window.pointer = [e.clientX, e.clientY]);
+      document.getElementById('target').addEventListener('click', () => window.clicks++);
+      </script>`);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const bridge = { ...f.bridge,
+    meta: { entries: { receiver_browser_previews: true, receiver_browser_preview_stream: true, receiver_browser_interactive: true } },
+    config: { ...f.bridge.config, baseUrl: 'https://hub.example.test', token: 'synthetic-token' } };
+  let context, socket;
+  const launchEngine = async options => {
+    const browser = await launchBrowserPreviewEngine(options);
+    return { async newContext(options) { context = await browser.newContext(options); return context; },
+      on: browser.on.bind(browser), close: browser.close.bind(browser) };
+  };
+  class TestSocket {
+    constructor() { this.readyState = 0; this.bufferedAmount = 0; this.sent = []; this.listeners = new Map(); socket = this; }
+    addEventListener(name, handler) { this.listeners.set(name, handler); }
+    emit(name, event) { this.listeners.get(name)?.(event); }
+    send(data) { if (typeof data === 'string') this.sent.push(JSON.parse(data)); }
+    close(code = 1000) { this.readyState = 3; this.emit('close', { code }); }
+  }
+  const opened = await callBrowserPreviewTool(bridge, 'browser_open_site', { url: `${origin}/`, title }, {
+    ...idleLong, launchEngine, allowLoopback: true, testOrigins: [origin],
+    siteAuthorizations: async () => [{ origin, resource_origins: [] }],
+    webSocketFactory: () => new TestSocket(),
+  });
+  const page = context.pages()[0];
+  const send = message => socket.emit('message', { data: JSON.stringify(message) });
+  const waitFor = async predicate => {
+    for (let i = 0; i < 250; i++) { if (predicate()) return; await delay(20); }
+    assert.fail('timed out waiting for interactive browser acknowledgement');
+  };
+  socket.readyState = 1;
+  socket.emit('open', {});
+  send({ type: 'welcome', stream_id: 'stream', viewer_count: 1, capabilities: ['layout-viewport-v1'],
+    settings: { revision: 1, fps: 5, height: 720, quality: 'auto' } });
+  await waitFor(() => socket.sent.some(m => m.type === 'applied' && m.revision === 1));
+  send({ type: 'control', controller: 'user', revision: 1 });
+  await waitFor(() => socket.sent.some(m => m.type === 'control_state' && m.applied));
+  let seq = 0;
+  for (const [revision, width, height] of [[1, 1280, 720], [2, 1920, 1080], [3, 1280, 720]]) {
+    if (revision > 1) {
+      send({ type: 'settings', revision, fps: 5, height, quality: 'auto' });
+      await waitFor(() => socket.sent.some(m => m.type === 'applied' && m.revision === revision));
+    }
+    assert.deepEqual(page.viewportSize(), { width, height });
+    const rect = await page.locator('#target').boundingBox();
+    const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
+    for (const event of ['mouse_move', 'mouse_down', 'mouse_up']) {
+      send({ type: 'input', control_revision: 1, input_seq: ++seq, event, x, y, viewport_width: width, viewport_height: height, button: 'left' });
+      await waitFor(() => socket.sent.some(m => m.type === 'input_ack' && m.input_seq === seq && m.accepted));
+    }
+    assert.deepEqual(await page.evaluate(() => window.pointer), [x, y], `${height}p actual browser pointer position`);
+    assert.equal(await page.evaluate(() => window.clicks), revision, `${height}p actual browser target click`);
+  }
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: opened.preview_id }, idleLong);
 });
 
 test('browser_observe never exposes form values and marks password/OTP fields', async t => {

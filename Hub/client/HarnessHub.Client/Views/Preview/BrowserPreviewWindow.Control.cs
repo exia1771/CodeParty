@@ -29,6 +29,7 @@ public partial class BrowserPreviewWindow
     private bool heldByOtherViewer;
     private bool pausedForVerification;
     private bool isDraggingPointer;
+    private Point? routedPointerPositionForTest;
     private bool pendingHandbackAfterRelease;
     private string? pendingHandbackReason;
     private string? controlFeedbackNotice;
@@ -492,6 +493,30 @@ public partial class BrowserPreviewWindow
 
     internal void SimulateWindowBlurForTest() => OnWindowDeactivated(this, EventArgs.Empty);
 
+    // Exercise the actual WPF routed events without moving the user's physical cursor.
+    internal void SimulateRoutedPointerClickForTest(UIElement source, Point pointOnTarget)
+    {
+        routedPointerPositionForTest = pointOnTarget;
+        try
+        {
+            foreach (var (previewEvent, bubbleEvent) in new[]
+            {
+                (Mouse.PreviewMouseDownEvent, Mouse.MouseDownEvent),
+                (Mouse.PreviewMouseUpEvent, Mouse.MouseUpEvent)
+            })
+            {
+                var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = previewEvent };
+                source.RaiseEvent(args);
+                if (!args.Handled)
+                {
+                    args.RoutedEvent = bubbleEvent;
+                    source.RaiseEvent(args);
+                }
+            }
+        }
+        finally { routedPointerPositionForTest = null; }
+    }
+
     private void OnViewportMouseDown(object sender, MouseButtonEventArgs args)
     {
         if (!CanSendPointerInput(args.OriginalSource as DependencyObject)) return;
@@ -828,7 +853,7 @@ public partial class BrowserPreviewWindow
 
     private bool TryMapPointerToViewport(MouseEventArgs args, bool clampOutsideToBounds, out BrowserPreviewViewportPoint mapped) =>
         TryMapTargetPointToViewport(
-            args.GetPosition(isActualSize ? BrowserFrameActual : ViewportSurface),
+            routedPointerPositionForTest ?? args.GetPosition(isActualSize ? BrowserFrameActual : ViewportSurface),
             clampOutsideToBounds,
             out mapped);
 

@@ -641,6 +641,62 @@ internal static class BrowserPreviewInteractionChecks
                     4000, () => $"uncertain abort phase={window.ControlPhaseForTest}, handback={conn2.HandbackCalls.Count}");
                 Assert(conn2.HandbackCalls[1].Reason == "disconnected",
                     $"expected disconnected handback reason, got {conn2.HandbackCalls[1].Reason}");
+
+                // Route an actual mouse event through the WPF image/ScrollViewer hierarchy rather than the payload test helper.
+                conn2.EmitControlState(new BrowserPreviewControlUpdate(previewId, "user", "user", 6, 6, OwnedBySelf: true));
+                conn2.EmitViewportInfo(new BrowserPreviewViewportInfo(1920, 1080, "image/jpeg"));
+                WaitFor(() => window.ControlGenerationForTest == 6 && window.LogicalViewportWidthForTest == 1920,
+                    4000, () => "routed click takeover 1080p");
+                void AckRoutedInputs()
+                {
+                    // CaptureMouse can also emit a move; acknowledge every serialized event before asserting the click pair.
+                    for (var i = 0; i < 16; i++)
+                    {
+                        Drain();
+                        if (window.InFlightInputForTest is not { } pending) return;
+                        conn2.EmitInputAck(new BrowserPreviewControlAck(previewId, 6, pending.Sequence, Accepted: true));
+                    }
+                    Assert(window.InFlightInputForTest is null, "routed input queue did not drain");
+                }
+
+                void CheckRoutedClick(UIElement source, Point point, int width, int height, string mode)
+                {
+                    AckRoutedInputs();
+                    var before = conn2.SentInputs.Count;
+                    window.SimulateRoutedPointerClickForTest(source, point);
+                    AckRoutedInputs();
+                    var clicks = conn2.SentInputs.Skip(before).Where(input => input.Payload.Kind is BrowserQueuedInputKind.MouseDown or BrowserQueuedInputKind.MouseUp).ToArray();
+                    Assert(clicks.Length == 2 && clicks[0].Payload.Kind == BrowserQueuedInputKind.MouseDown && clicks[1].Payload.Kind == BrowserQueuedInputKind.MouseUp,
+                        $"{mode} {height}p WPF event route must send exactly one down/up pair, got {clicks.Length}");
+                    Assert(clicks.All(input => Math.Abs(input.Payload.X - width / 2) < 2 && Math.Abs(input.Payload.Y - height / 2) < 2 && input.ViewportWidth == width && input.ViewportHeight == height),
+                        $"{mode} {height}p routed click must match the logical viewport center");
+                }
+                ((RadioButton)window.FindName("ActualZoomRadio")).IsChecked = true;
+                window.UpdateLayout();
+                Drain();
+                var actualImage = (Image)window.FindName("BrowserFrameActual");
+                CheckRoutedClick(actualImage, new Point(actualImage.ActualWidth / 2, actualImage.ActualHeight / 2), 1920, 1080, "1:1");
+                Save(window, screenshots, "browser-preview-routed-actual-1080.png");
+
+                var scroll = (ScrollViewer)window.FindName("ActualSizeScroll");
+                var scrollbar = (System.Windows.Controls.Primitives.ScrollBar)scroll.Template.FindName("PART_VerticalScrollBar", scroll);
+                var beforeScrollbar = conn2.SentInputs.Count;
+                window.SimulateRoutedPointerClickForTest(scrollbar, new Point(actualImage.ActualWidth / 2, actualImage.ActualHeight / 2));
+                AckRoutedInputs();
+                Assert(!conn2.SentInputs.Skip(beforeScrollbar).Any(input => input.Payload.Kind is BrowserQueuedInputKind.MouseDown or BrowserQueuedInputKind.MouseUp),
+                    "local 1:1 scrollbar must not become remote page input");
+
+                ((RadioButton)window.FindName("FitZoomRadio")).IsChecked = true;
+                window.UpdateLayout();
+                Drain();
+                var fitTopLeft = frameImage.TranslatePoint(new Point(0, 0), surface);
+                var fitCenter = fitTopLeft + new Vector(frameImage.ActualWidth / 2, frameImage.ActualHeight / 2);
+                foreach (var (width, height) in new[] { (1920, 1080), (1280, 720) })
+                {
+                    conn2.EmitViewportInfo(new BrowserPreviewViewportInfo(width, height, "image/jpeg"));
+                    WaitFor(() => window.LogicalViewportWidthForTest == width, 4000, () => "fit viewport size applied");
+                    CheckRoutedClick(frameImage, fitCenter, width, height, "fit");
+                }
             }
             finally
             {
