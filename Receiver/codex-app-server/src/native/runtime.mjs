@@ -1591,6 +1591,13 @@ export class NativeRuntime extends EventEmitter {
     turn.earlyTurnErrors = [];
     for (const event of errors) if (event.turnId === id) this.emit('turn-error', {
       threadId, willRetry: event.willRetry, kind: event.kind });
+    // Publish the accepted native identity before flushing early work so the receiver
+    // has the delivery binding when the first tool or plan is observed.
+    const startMetrics = turn.owned && !turn.metricsStarted && !turn.terminal;
+    if (startMetrics) {
+      turn.metricsStarted = true;
+      this.emit('native-turn-started', { threadId, turnId: id });
+    }
     if (turn.owned && !turn.workStarted && !turn.terminal) {
       turn.workStarted = true;
       for (const [otherId, live] of turn.liveReducers) if (otherId !== id) { live.clear(); turn.liveReducers.delete(otherId); }
@@ -1600,9 +1607,7 @@ export class NativeRuntime extends EventEmitter {
       turn.earlyLive.clear(); turn.earlyLiveActivities.clear(); turn.earlyLiveBytes = 0;
       for (const event of early) if (event.turnId === id) this._emitWork(turn, event);
     }
-    if (turn.owned && !turn.metricsStarted && !turn.terminal) {
-      turn.metricsStarted = true;
-      this.emit('native-turn-started', { threadId, turnId: id });
+    if (startMetrics) {
       const usage = turn.earlyUsage.get(id);
       turn.earlyUsage.clear();
       if (usage) this.emit('usage', usage);
@@ -1903,7 +1908,9 @@ export class NativeRuntime extends EventEmitter {
    */
   _background(method, params) {
     const threadId = params?.threadId ?? null;
-    const emit = (root, id, task) => this.emit('background', { threadId: root, id, task });
+    const emit = (root, id, task, origin = {}) => this.emit('background', { threadId: root, id, task, ...origin });
+    const spawned = id => item?.type === 'collabAgentToolCall' && item.tool === 'spawnAgent' &&
+      Array.isArray(item.receiverThreadIds) && item.receiverThreadIds.includes(id);
     if (method === 'thread/started') {
       const thread = plainObject(params?.thread);
       const parent = text(thread?.parentThreadId);
@@ -1914,7 +1921,8 @@ export class NativeRuntime extends EventEmitter {
     if (typeof threadId !== 'string') return;
     const item = method === 'item/started' || method === 'item/completed' ? params.item : null;
     if (this.threads.has(threadId)) {
-      for (const { id, patch } of backgroundTasks(item)) if (this._adoptChild(id, threadId)) emit(threadId, id, patch);
+      for (const { id, patch } of backgroundTasks(item)) if (this._adoptChild(id, threadId))
+        emit(threadId, id, patch, spawned(id) && typeof params.turnId === 'string' ? { turnId: params.turnId } : {});
       return;
     }
     const root = this._rootOf(threadId);
@@ -1922,7 +1930,8 @@ export class NativeRuntime extends EventEmitter {
     if (method === 'turn/started') { emit(root, threadId, { kind: 'subagent', status: 'running', reopen: true }); return; }
     if (!item) return;
     // A helper may spawn helpers of its own; they belong to the same route.
-    for (const { id, patch } of backgroundTasks(item)) if (this._adoptChild(id, threadId)) emit(root, id, patch);
+    for (const { id, patch } of backgroundTasks(item)) if (this._adoptChild(id, threadId))
+      emit(root, id, patch, spawned(id) ? { parentTaskId: threadId } : {});
     const completed = method === 'item/completed';
     const projected = workItem(completed ? 'completed' : 'started', item);
     if (!projected || projected.kind === 'thought') return;

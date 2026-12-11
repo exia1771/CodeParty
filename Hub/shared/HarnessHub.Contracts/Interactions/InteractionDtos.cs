@@ -284,6 +284,10 @@ public sealed record InteractionApprovalBodyMetadata
 
 public sealed record CreateInteractionCommand
 {
+    /// <summary>Optional native receiver display attribution only. Never grants or extends approval scope.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ActivitySourceEventId { get; init; }
+
     /// <summary>Ordered questions for a multi_step card.</summary>
     [JsonPropertyName("steps")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
