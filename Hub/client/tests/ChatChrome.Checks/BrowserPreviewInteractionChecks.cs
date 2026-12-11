@@ -1110,7 +1110,7 @@ internal static class BrowserPreviewInteractionChecks
             WaitTask(SendServerTextAsync(JsonSerializer.Serialize(new { type = "input_ack", control_revision = 4, input_seq = 1, accepted = true })));
             WaitFor(() => window.InFlightInputForTest is null);
             var tabsList = (StackPanel)window.FindName("BrowserTabsList");
-            var otherButton = (Button)((StackPanel)tabsList.Children[1]).Children[0];
+            var otherButton = (Button)((Grid)tabsList.Children[1]).Children[0];
             ((IInvokeProvider)new ButtonAutomationPeer(otherButton).GetPattern(PatternInterface.Invoke)!).Invoke();
             WaitFor(() => TryPullInbound("tab_action", out var action) &&
                 action!.RootElement.GetProperty("tab_id").GetGuid() == otherTab &&
@@ -1193,7 +1193,7 @@ internal static class BrowserPreviewInteractionChecks
             BrowserPreviewTabsState State(uint epoch, Guid active, bool closedSecond = false) => new(
                 epoch, active, closedSecond
                     ? [new BrowserPreviewTab(first, "工作台 – 首页")]
-                    : [new BrowserPreviewTab(first, "工作台 – 首页"), new BrowserPreviewTab(second, "订单明细 – 合成新页")],
+                    : [new BrowserPreviewTab(first, "工作台 – 首页"), new BrowserPreviewTab(second, "订单明细 – 合成新页与待复核记录")],
                 "https://example.invalid",
                 active == first ? "https://example.invalid/home" : "https://example.invalid/details");
             void PushFrame(uint epoch, uint seq, byte[] image) => conn.Push(new BrowserPreviewStreamMessage("frame",
@@ -1201,7 +1201,40 @@ internal static class BrowserPreviewInteractionChecks
                 FramePayload: image));
             void PushTabs(uint epoch, Guid active, bool closedSecond = false) =>
                 conn.Push(new BrowserPreviewStreamMessage("tabs_state", TabsState: State(epoch, active, closedSecond)));
-            Button TabButton(int row, int button) => (Button)((StackPanel)tabsList.Children[row]).Children[button];
+            Grid TabContainer(int row) => (Grid)tabsList.Children[row];
+            Button TabButton(int row, int button) => (Button)TabContainer(row).Children[button];
+            static Button? ButtonAt(Grid row, Point point)
+            {
+                for (var hit = row.InputHitTest(point) as DependencyObject; hit is not null && hit != row;
+                     hit = VisualTreeHelper.GetParent(hit))
+                    if (hit is Button button) return button;
+                return null;
+            }
+            void AssertUnifiedTab(int index, bool active)
+            {
+                var row = TabContainer(index);
+                var select = TabButton(index, 0);
+                var close = TabButton(index, 1);
+                var title = (TextBlock)select.Content;
+                var closeOrigin = close.TranslatePoint(new Point(), row);
+                var titleOrigin = title.TranslatePoint(new Point(), row);
+                Assert(Math.Abs(select.ActualWidth - row.ActualWidth) < 1 &&
+                    Math.Abs(select.ActualHeight - row.ActualHeight) < 1,
+                    "Tab selection surface must fill the complete shared tab container");
+                Assert(close.BorderThickness == new Thickness(0) && close.Background is SolidColorBrush { Color.A: 0 } &&
+                    Math.Abs(close.ActualWidth - 24) < 1 && closeOrigin.X + close.ActualWidth <= row.ActualWidth &&
+                    titleOrigin.X + title.ActualWidth < closeOrigin.X && title.ActualWidth <= 161 &&
+                    title.TextTrimming == TextTrimming.CharacterEllipsis,
+                    "Embedded close zone must stay fixed inside the tab, with no separate border and no title overlap");
+                var expectedBrush = (SolidColorBrush)window.FindResource(active ? "Brush.AccentSoft" : "Brush.Surface.ReadingSolid");
+                Assert(select.Background is SolidColorBrush background && background.Color == expectedBrush.Color,
+                    "The selected chrome must cover the whole tab surface, not only the title");
+                Assert(ReferenceEquals(ButtonAt(row, new Point(4, row.ActualHeight / 2)), select) &&
+                    ReferenceEquals(ButtonAt(row, new Point(closeOrigin.X + close.ActualWidth / 2,
+                        closeOrigin.Y + close.ActualHeight / 2)), close) &&
+                    ReferenceEquals(ButtonAt(row, new Point(row.ActualWidth - 1.5, row.ActualHeight / 2)), select),
+                    "Only the embedded close hot zone may intercept the tab's selection hit target");
+            }
 
             PushTabs(1, first);
             PushFrame(1, 1, firstImage);
@@ -1209,6 +1242,9 @@ internal static class BrowserPreviewInteractionChecks
             Assert(tabsList.Children.Count == 2 && !TabButton(1, 0).IsEnabled, "Tab strip must be read-only without takeover");
             conn.EmitControlState(new BrowserPreviewControlUpdate(previewId, "user", "user", 1, 1, OwnedBySelf: true));
             WaitFor(() => window.ControlPhaseForTest == BrowserControlPhase.Controlling && TabButton(1, 0).IsEnabled);
+            window.UpdateLayout();
+            AssertUnifiedTab(0, active: true);
+            AssertUnifiedTab(1, active: false);
             ((IInvokeProvider)new ButtonAutomationPeer(TabButton(1, 0)).GetPattern(PatternInterface.Invoke)!).Invoke();
             WaitFor(() => conn.SentTabActions.Count == 1);
             Assert(conn.SentTabActions[0] is { Action: "select", Epoch: 1, ControlRevision: 1 } firstAction
@@ -1228,6 +1264,8 @@ internal static class BrowserPreviewInteractionChecks
             WaitFor(() => window.PresentedTabEpochForTest == 2 && window.ControlPhaseForTest == BrowserControlPhase.Controlling);
             window.UpdateLayout();
             Drain();
+            AssertUnifiedTab(0, active: false);
+            AssertUnifiedTab(1, active: true);
             Save(window, screenshots, "browser-preview-tabs-active.png");
             window.Width = 460;
             SwitchPalette("Dark");
@@ -1235,6 +1273,8 @@ internal static class BrowserPreviewInteractionChecks
             Drain();
             Assert(tabsBar.IsVisible && tabsList.Children.Count == 2 && window.ActiveTabIdForTest == second,
                 "Narrow dark browser preview must retain real tab selection");
+            AssertUnifiedTab(0, active: false);
+            AssertUnifiedTab(1, active: true);
             Save(window, screenshots, "browser-preview-tabs-narrow-dark.png");
             SwitchPalette("Light");
             window.Width = 1040;
@@ -1282,7 +1322,7 @@ internal static class BrowserPreviewInteractionChecks
             PushTabs(4, first, closedSecond: true);
             PushFrame(4, 6, firstImage);
             WaitFor(() => tabsList.Children.Count == 1 && window.PresentedTabEpochForTest == 4);
-            Assert(((StackPanel)tabsList.Children[0]).Children.Count == 1, "Do not offer last-tab close in the tab bar");
+            Assert(TabContainer(0).Children.Count == 1, "Do not offer last-tab close in the tab bar");
         }
         finally
         {

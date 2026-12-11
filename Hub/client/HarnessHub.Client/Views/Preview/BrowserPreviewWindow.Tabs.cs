@@ -102,7 +102,8 @@ public partial class BrowserPreviewWindow
         {
             var active = tab.TabId == tabs.ActiveTabId;
             var title = string.IsNullOrWhiteSpace(tab.Title) ? Loc.T("Preview.Tabs.Untitled") : tab.Title;
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 5, 0) };
+            var canClose = tabs.Tabs.Count > 1;
+            var row = new Grid { Margin = new Thickness(0, 0, 5, 0) };
             var text = new TextBlock
             {
                 Text = title, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis,
@@ -111,7 +112,9 @@ public partial class BrowserPreviewWindow
             var select = new Button
             {
                 Style = (Style)FindResource("ToolbarButton"),
-                Content = text, ToolTip = title, Padding = new Thickness(9, 0, 9, 0)
+                // One button supplies the entire tab surface and selected chrome.
+                // The sibling close hot zone overlays only its reserved trailing space.
+                Content = text, ToolTip = title, Padding = new Thickness(9, 0, canClose ? 32 : 9, 0)
             };
             AutomationProperties.SetName(select, active ? Loc.F("Preview.Tabs.Current", title) : Loc.F("Preview.Tabs.Select", title));
             if (active)
@@ -123,14 +126,16 @@ public partial class BrowserPreviewWindow
             select.Click += async (_, _) => await SendTabActionAsync("select", tab.TabId);
             row.Children.Add(select);
             Button? close = null;
-            if (tabs.Tabs.Count > 1)
+            if (canClose)
             {
                 close = new Button
                 {
-                    Style = (Style)FindResource("ToolbarButton"), Content = "×",
-                    Width = 27, Padding = new Thickness(0), Margin = new Thickness(2, 0, 0, 0),
+                    Style = (Style)FindResource("BrowserTabCloseButton"), Content = "×",
+                    HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 3, 0),
                     ToolTip = Loc.F("Preview.Tabs.Close", title)
                 };
+                if (active) close.SetResourceReference(Control.ForegroundProperty, "Brush.AccentStrong");
                 AutomationProperties.SetName(close, Loc.F("Preview.Tabs.Close", title));
                 close.Click += async (_, _) => await SendTabActionAsync("close", tab.TabId);
                 row.Children.Add(close);
