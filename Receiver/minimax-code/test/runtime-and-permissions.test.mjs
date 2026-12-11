@@ -394,6 +394,10 @@ test('prompt normalizes disjoint usage for RouteInsights, projects todowrite + t
   assert.equal(usageEvents.at(-1).tokenUsage.last.totalTokens, 2800);
   assert.equal(insights.block({ sessionUsage: true }).context.used_tokens.value, 2800);
 
+  const admissionError = Object.assign(new Error('Synthetic route changed'), { code: 'PARTICIPATION_STALE' });
+  await assert.rejects(runtime.prompt(s1, 'discarded', { beforeInput() { throw admissionError; } }), { code: 'PARTICIPATION_STALE' });
+  assert.equal(peer.requests.filter(request => request.method === 'session/prompt').length, 1);
+
   // Cancel test.
   peer.nextMode = 'hang';
   insights.startTurn();

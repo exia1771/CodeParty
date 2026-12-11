@@ -84,7 +84,7 @@ Signing out clears the isolated home's OAuth state and the API-key reference in 
 | Native extension catalog | Not supported | `extensionsSupported() = false`; no extension store or global catalog. Shared MCP bindings are not the native extension catalog |
 | Standalone quota query | PAYG balance (CN measured) | Existing configured `sk-api-` key reads the regional wallet's `available_amount` through the shared quota sync. The international endpoint, Token Plan quotas and OAuth-only quota remain unverified; unsupported sources are not reported as zero. |
 | `structured_question` | Not supported | Not declared |
-| Steering | Not supported | `steeringUnsupported = true`; advertised extension metadata is not treated as verified capability |
+| Directed input during a turn | Text verified | When the Hub enables `turn_steering` and the native CLI advertises `mcode/session/steer`, the receiver sends text into the active turn. Verified with 0.8.2 and 0.8.5 against a local mock model. Attachments use the existing read tools. Versions without the method use the normal queue |
 | Images / multimodal | Unverified | The protocol advertises `image: true`; no live image turn has run |
 | Following local `~/.minimax` | Not supported | The native user configuration is never read or reused; there is no `follow` entry |
 
