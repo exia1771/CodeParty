@@ -81,6 +81,8 @@ node .\scripts\windows-service.mjs minimax-code status
 | 用量与成本估算 | 部分验证 | 读取 `session/prompt` 的 disjoint `usage` 与 `_meta["minimax-code/turn"]`；真实账单未验证，费用来自本地 `prices` 配置 |
 | 权限模式 / 审批 | 受限，未宣称原生会话权限 | 原生 `permissionMode` 是 process 作用域，`sessionPermissionModes = false`；启动时只接受并校验原生 `default`，不宣称 `session_permission_modes` / `live_permission_modes` supported，也不把审批卡等同于完整工作区沙箱。通道 MCP 工具自动放行；其余实际触发权限请求的工具走接受/拒绝（accept → `allow_once`，decline → 优先 `reject_once`），绝不提供 `allow_always`。原生策略可能在没有回调时自动放行部分工具，Receiver 只约束实际触发审批的调用 |
 | 任务清单 / 计划 | 假 peer 已验证 | 解析 `todowrite` 与 ACP `plan` 到工作面板 |
+| 本地记忆 | 0.8.2 + 本地模拟模型已验证 | 会话绑定有效且记忆域启用时，`harnesshub_local` 提供保存、列出、搜索、读取、删除五项工具。实测首个模型请求已包含五项，`tool_search("memory")` 仍返回零命中。可直接调用 `mcp__harnesshub_local__memory_list` 核对。 |
+| 后台命令 / 子代理 | 0.8.2 + 本地模拟模型已验证 | `bash` 和 `task` 均接受 `run_in_background: true`。实测可用 `task_query` 查任务、`task_output` 读取命令和子代理结果。Receiver 将调用上报为工作步骤，独立后台任务面板尚未接入。 |
 | 原生扩展目录 | 不支持 | `extensionsSupported() = false`；不提供扩展商店或全局扩展目录。共享 MCP 本机绑定不属于原生扩展目录 |
 | 独立配额查询 | 按量余额与订阅额度 | API Key 模式查询该地区的钱包余额。官方账号登录后，读取实例当前区域的 OAuth 授权，查询通用模型的 5 小时与每周剩余额度。订阅额度已通过模拟协议测试，尚未在本项目使用真实账号联调。 |
 | `structured_question` | 不支持 | 未声明 |

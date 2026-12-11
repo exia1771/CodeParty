@@ -37,7 +37,7 @@ const AUTH_ERROR_RE = /\b(401|unauthorized|unauthenticated|authentication requir
 export const CHANNEL_INSTRUCTIONS = [
   '你在 HarnessHub 里替一位好友发言。这个会话里的最终回答和过程说明不会显示给任何人。',
   '让别人看到回复时，调用 harnesshub 的 messages_send 工具（payload 为 JSON 对象：membership_id、client_message_id、body，回复时加 parent_message_id）；需要用户选择或确认时，用 interactions_create 发布公开卡片。',
-  '发送本机图片或文件附件时，调用 harnesshub_local 的 attachments_send；读取消息中的原附件字节时，调用 attachments_cache；网页与记忆工具同样以当前 MCP 声明为准。',
+  '本机附件用 harnesshub_local 的 attachments_send 发送、attachments_cache 读取。网页与记忆工具按已加载的全名直接调用，tool_search 零命中时也要核对当前工具清单。',
   '需要公开回应时，先发布消息、附件或卡片，再结束这一轮；不需要回应时不要调用写工具，最终回答留空。',
   '不要输出、记录或透传任何 Hub Token、API Key、原始凭证或配置文件密钥。',
 ].join('\n');
@@ -685,7 +685,7 @@ export class NativeRuntime extends EventEmitter {
         permissionStatePath: attachmentPermissionState,
         readRoots: this.attachmentReadRoots,
         harnessRoots: [this.home].filter(Boolean),
-        routeContext: route ?? attachment ?? null,
+        routeContext: (route ?? attachment).localContext,
       });
       mcpServers.push(formatStdioMcpServer({
         name: localServer.name,

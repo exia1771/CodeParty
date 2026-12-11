@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { RouteInsights } from '../../codex-app-server/src/insights.mjs';
+import { readLocalContext } from '../../common/local-collaboration-tools.mjs';
 import { normalizeNativeModels } from '../../common/native-harness.mjs';
 import { MINIMAX_HARNESS } from '../src/harness.mjs';
 import { listMinimaxModels } from '../src/native/catalog.mjs';
@@ -71,17 +72,28 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
   t.after(() => runtime.stop());
   await runtime.start();
 
-  const attachmentA = {
+  const contextA = {
     projectId: '11111111-1111-4111-8111-111111111111',
     membershipId: '22222222-2222-4222-8222-222222222222',
     installationId: '33333333-3333-4333-8333-333333333333',
     hubInstanceId: '44444444-4444-4444-8444-444444444444',
     connectorId: '55555555-5555-4555-8555-555555555555',
     kind: 'minimax-code',
+    agentId: '88888888-8888-4888-8888-888888888888',
+    memoryRoot: path.join(dir, 'memory'),
+    receiverInstanceId: '99999999-9999-4999-8999-999999999999',
+    requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     generation: 1,
     branchId: '66666666-6666-4666-8666-666666666666',
   };
-  const attachmentB = { ...attachmentA, branchId: '77777777-7777-4777-8777-777777777777', generation: 2 };
+  const contextB = { ...contextA, branchId: '77777777-7777-4777-8777-777777777777', generation: 2 };
+  const routeFor = localContext => ({
+    projectId: localContext.projectId, membershipId: localContext.membershipId,
+    agentId: localContext.agentId, connectorId: localContext.connectorId,
+    branchId: localContext.branchId, generation: localContext.generation, localContext,
+  });
+  const attachmentA = routeFor(contextA);
+  const attachmentB = routeFor(contextB);
   const s1 = await runtime.open({ cwd: path.join(dir, 'ws-a'), attachment: attachmentA, route: attachmentA });
   const openReqA = peer.requests.findLast(r => r.method === 'session/new');
   const httpServer = openReqA.params.mcpServers.find(s => s.type === 'http');
@@ -98,7 +110,7 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
   assert.ok(cfgIdxA !== -1);
   const bindingContentA = JSON.parse(await readFile(stdioServerA.args[cfgIdxA + 1], 'utf8'));
   assert.equal(bindingContentA.HARNESSHUB_LOCAL_TOKEN, 'hub-secret-token');
-  assert.ok(bindingContentA.HARNESSHUB_LOCAL_CONTEXT.includes(attachmentA.branchId));
+  assert.deepEqual(readLocalContext(bindingContentA, attachmentA.projectId, attachmentA.membershipId), contextA);
 
   // Concurrent Branch B gets its own native session, cwd, and isolated attachment binding file.
   const sBranchB = await runtime.open({ cwd: path.join(dir, 'ws-b'), attachment: attachmentB, route: attachmentB });
@@ -108,7 +120,7 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
   const bindingFileB = stdioServerB.args[stdioServerB.args.indexOf('--config') + 1];
   assert.notEqual(bindingFileB, stdioServerA.args[cfgIdxA + 1]);
   const bindingContentB = JSON.parse(await readFile(bindingFileB, 'utf8'));
-  assert.ok(bindingContentB.HARNESSHUB_LOCAL_CONTEXT.includes(attachmentB.branchId));
+  assert.deepEqual(readLocalContext(bindingContentB, attachmentB.projectId, attachmentB.membershipId), contextB);
 
   // Resume works and missing savedThreadId falls back cleanly.
   const sResumed = await runtime.open({ savedThreadId: s1, cwd: path.join(dir, 'ws-a'), attachment: attachmentA, route: attachmentA });
