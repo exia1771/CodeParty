@@ -56,8 +56,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     private bool isOverviewOpen;
     private bool isRailExpanded;
     private bool isCompact;
-    private bool isWorkspaceTileVisible = true;
-    private bool isMembersTileVisible = true;
     private readonly ShellLayoutStore layoutStore;
     private readonly OverviewTileLayoutStore tileLayoutStore;
     private readonly LabPreferencesStore labStore;
@@ -154,7 +152,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         languageStore = new LanguagePreferencesStore(avatars.DataDirectory);
         var savedLanguage = languageStore.Current;
         AppLocalization.Current.Apply(savedLanguage);
-        isWorkspaceTileVisible = isMembersTileVisible = layoutStore.Current.RightPanelVisible;
         Search = new ConversationSearchViewModel(gateway, attachments);
         Settings = new SettingsViewModel { Language = savedLanguage };
         Settings.PropertyChanged += (_, changed) =>
@@ -857,42 +854,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     internal OverviewTileLayoutStore TileLayoutStore => tileLayoutStore;
 
-    /// <summary>The chat header toggle controls floating overview tiles visibility at every width.</summary>
-    public bool ShowsTilesToggle => true;
+    /// <summary>Phase 1 redesign retired floating overview tiles; member & folder actions live in the chat header and anchored bubbles.</summary>
+    public bool ShowsTilesToggle => false;
 
-    /// <summary>True when at least one floating tile is visible in this window.</summary>
-    public bool IsTilesVisible => IsWorkspaceTileVisible || IsMembersTileVisible;
-    public bool IsWorkspaceTileVisible => isWorkspaceTileVisible;
-    public bool IsMembersTileVisible => isMembersTileVisible;
+    /// <summary>Floating overview tiles are retired in Phase 1.</summary>
+    public bool IsTilesVisible => false;
+    public bool IsWorkspaceTileVisible => false;
+    public bool IsMembersTileVisible => false;
 
-    public void ToggleTiles() => IsRightPanelPreferred = !IsTilesVisible;
-    public void HideWorkspaceTile() => SetTileVisibility(false, isMembersTileVisible);
-    public void HideMembersTile() => SetTileVisibility(isWorkspaceTileVisible, false);
-    public void ShowMembersTile() => SetTileVisibility(isWorkspaceTileVisible, true);
+    public void ToggleTiles() { }
+    public void HideWorkspaceTile() { }
+    public void HideMembersTile() { }
+    public void ShowMembersTile() { }
 
-    /// <summary>The global tile toggle and persisted aggregate preference.</summary>
+    /// <summary>Retired floating tile preference (kept always false for Phase 1 shell).</summary>
     public bool IsRightPanelPreferred
     {
-        get => IsTilesVisible;
-        set => SetTileVisibility(value, value);
-    }
-
-    private void SetTileVisibility(bool workspace, bool members)
-    {
-        var before = IsTilesVisible;
-        var workspaceChanged = isWorkspaceTileVisible != workspace;
-        var membersChanged = isMembersTileVisible != members;
-        isWorkspaceTileVisible = workspace;
-        isMembersTileVisible = members;
-        if (workspaceChanged) OnPropertyChanged(nameof(IsWorkspaceTileVisible));
-        if (membersChanged) OnPropertyChanged(nameof(IsMembersTileVisible));
-        if (before != IsTilesVisible)
-        {
-            OnPropertyChanged(nameof(IsRightPanelPreferred));
-            OnPropertyChanged(nameof(IsTilesVisible));
-            var visible = IsTilesVisible;
-            _ = layoutStore.UpdateAsync(preferences => preferences with { RightPanelVisible = visible });
-        }
+        get => false;
+        set { }
     }
 
     public string RightPanelTitle => IsDirectChat ? Loc.T("Shell.0074") : Loc.T("Shell.0075");

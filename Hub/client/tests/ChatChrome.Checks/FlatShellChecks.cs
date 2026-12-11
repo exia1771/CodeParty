@@ -58,8 +58,8 @@ internal static class FlatShellChecks
             var rail = (FrameworkElement)window.FindName("Rail");
             var details = (FrameworkElement)window.FindName("RailDetailsHost");
             var overview = (FrameworkElement)window.FindName("OverviewPane");
-            Assert(Math.Abs(rail.ActualWidth - 72) < 1 && details.IsVisible && details.ActualWidth >= 260 && overview.IsVisible,
-                "wide shell lost its permanent avatar track, details list or context pane");
+            Assert(Math.Abs(rail.ActualWidth - 72) < 1 && details.IsVisible && details.ActualWidth >= 260 && !overview.IsVisible,
+                "wide shell lost its permanent avatar track/details list or revived retired OverviewPane");
             // No native title bar: the glass frame stays empty except the 1 px bottom edge that keeps the DWM shadow and
             // Windows 11 rounded corners (2026-11-08 Exia：“给窗口化的界面增加圆角和边框阴影”).
             Assert(WindowChrome.GetWindowChrome(window) is { UseAeroCaptionButtons: false, CaptionHeight: 0,
@@ -70,13 +70,11 @@ internal static class FlatShellChecks
             Assert(Math.Abs(rail.TranslatePoint(new Point(rail.ActualWidth, 0), window).X - details.TranslatePoint(new Point(), window).X) < 1
                 && Math.Abs(details.TranslatePoint(new Point(details.ActualWidth, 0), window).X - chat.TranslatePoint(new Point(), window).X) < 1
                 && chat.BodyInsetRight == 0,
-                "workspace panels still have gutters or floating tiles reduced chat width");
-            // 2026-11-24: floating tiles sit directly over the chat area below the header without a docked frame or column.
-            Assert(Math.Abs(chat.TranslatePoint(new Point(chat.ActualWidth, 0), window).X - window.ActualWidth) < 12
-                && overview.TranslatePoint(new Point(), window).Y >= chat.Header.ActualHeight - 1,
-                "the chat header does not span the window, or the floating tiles overlap the header");
+                "workspace panels still have gutters or retired tiles reduced chat width");
+            Assert(Math.Abs(chat.TranslatePoint(new Point(chat.ActualWidth, 0), window).X - window.ActualWidth) < 12,
+                "the chat header does not span the window");
             var frame = (Border)window.FindName("OverviewFrame");
-            Assert(!frame.IsVisible, "floating tiles should not draw the retired docked right-panel border frame");
+            Assert(!frame.IsVisible, "retired docked right-panel border frame must stay collapsed");
             var navigation = (HarnessHub.Client.Views.Shell.GroupRail)rail;
             Assert(navigation.FindName("WindowMenuButton") is null, "obsolete bottom window menu remains");
 
@@ -139,7 +137,6 @@ internal static class FlatShellChecks
             AssertMaximizedCaptionMove(window, chat.Header);
             ((IInvokeProvider)new ButtonAutomationPeer(maximizeButton).GetPattern(PatternInterface.Invoke)!).Invoke(); WaitFor(() => window.WindowState == WindowState.Normal);
             Assert(window.WindowState == WindowState.Normal, "caption restore failed");
-            AssertCaptionClear(window, caption, overview, "wide overview header");
 
             // 2026-11-09 Exia "右上角有重叠": see-through extends the DWM frame, which makes DWM draw the system caption
             // buttons too. Only one set may show: the system set (hit-tested through WindowChrome) while see-through is on.
@@ -194,10 +191,8 @@ internal static class FlatShellChecks
             var extensionsButton = (Button)chat.FindName("ExtensionsButton");
             Assert(chat.FindName("BackgroundTasksSlot") is null,
                 "chat header still contains the moved BackgroundTasksSlot button");
-            var friendsTileList = (HarnessHub.Client.Views.Chat.ActivityOverflowView)((HarnessHub.Client.Views.Overview.OverviewPanel)overview).FindName("FriendsList");
-            Assert(friendsTileList.FindName("BackgroundTasksOpenButton") is Button
-                && friendsTileList.FindName("BackgroundTasksView") is HarnessHub.Client.Views.Chat.BackgroundTasksPanelView,
-                "「全部成员」 tile did not host the in-card background tasks entry and panel");
+            Assert(chat.FindName("PanelToggleButton") is null && chat.FindName("FolderInfoButton") is ToggleButton && chat.FindName("ConversationMoreButton") is Button,
+                "Phase 1 header must retire PanelToggleButton and expose FolderInfoButton + ConversationMoreButton");
             Assert(extensionsButton.ContextMenu is null && AutomationProperties.GetName(extensionsButton) == "会话扩展"
                 && extensionsButton.Content is HubIcon { Kind: "Extensions" }, "extensions must have their own named button");
             Assert(!extensionsButton.IsVisible, "a fixture without a workspace should not expose workspace actions");
@@ -238,14 +233,11 @@ internal static class FlatShellChecks
             model.Settings.Theme = ThemeChoice.Light;
             model.IsRailExpanded = false; window.Width = ShellLayout.RightPanelCompactWidth - 32; Drain();
             var compactChatWidth = chat.ActualWidth;
-            Assert(overview.IsVisible && chat.ActualWidth >= ShellLayout.ChatMinWidth && chat.BodyInsetRight == 0,
-                "compact shell should keep floating tiles over full-width chat");
+            Assert(!overview.IsVisible && chat.ActualWidth >= ShellLayout.ChatMinWidth && chat.BodyInsetRight == 0,
+                "compact shell should keep full-width chat without retired floating tiles");
             model.ToggleTiles(); Drain();
-            Assert(!overview.IsVisible && Math.Abs(chat.ActualWidth - compactChatWidth) < 0.5,
-                "toggling floating tiles in a narrow window changed chat width or failed to hide tiles");
-            model.ToggleTiles(); Drain();
-            Assert(overview.IsVisible && Math.Abs(chat.ActualWidth - compactChatWidth) < 0.5,
-                "showing floating tiles again in a narrow window changed chat width");
+            Assert(!overview.IsVisible && !model.IsTilesVisible && Math.Abs(chat.ActualWidth - compactChatWidth) < 0.5,
+                "retired ToggleTiles must remain a no-op and never revive OverviewPane");
             AssertCaptionClear(window, caption, chat, "compact chat header");
             AssertTitleDragSurface(window, chat);
             Save(window, screenshots, "hub-flat-compact.png");

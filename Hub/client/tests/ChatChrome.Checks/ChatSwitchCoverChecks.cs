@@ -51,10 +51,10 @@ internal static class ChatSwitchCoverChecks
                 if (!cover.IsVisible || cover.Opacity != 1 || cover.Background is not SolidColorBrush { Color.A: 255 }) wrongFrames++;
                 if (ReferenceEquals(fixture.SelectedGroup, c) && !c.IsHistoryLoading && args is RenderingEventArgs frame
                     && history.ActiveList is { IsMeasureValid: true, IsArrangeValid: true } readyList
-                    && ReferenceEquals(readyList.ItemsSource, c.TimelineItems) && HasFinalPosition(readyList))
+                    && ReferenceEquals(readyList.ItemsSource, c.ChatItems) && HasFinalPosition(readyList))
                     finalTargetReadyFrames.Add(frame.RenderingTime);
             }
-            else if (history.ActiveList is { } list && (!ReferenceEquals(list.ItemsSource, fixture.SelectedGroup.TimelineItems)
+            else if (history.ActiveList is { } list && (!ReferenceEquals(list.ItemsSource, fixture.SelectedGroup.ChatItems)
                 || !HasFinalPosition(list) || ReferenceEquals(fixture.SelectedGroup, c) && finalTargetReadyFrames.Count == 0)) wrongFrames++;
         };
         try
@@ -95,7 +95,7 @@ internal static class ChatSwitchCoverChecks
             Assert(history.IsPreparing && ReferenceEquals(history.SelectedGroup, c), "late previous loading completion uncovered the new target");
             SetLoading(c, cOwner, false);
             await Until(() => !history.IsPreparing);
-            Assert(ReferenceEquals(history.ActiveList?.ItemsSource, c.TimelineItems), "cover released over another conversation");
+            Assert(ReferenceEquals(history.ActiveList?.ItemsSource, c.ChatItems), "cover released over another conversation");
             Assert(finalTargetReadyFrames.Count >= 1, "cover released without composing the correctly bound target at its final offset under the opaque cover");
 
             fixture.SelectedGroup = a;

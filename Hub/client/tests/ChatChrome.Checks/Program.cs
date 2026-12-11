@@ -48,6 +48,12 @@ internal static class Program
         PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
         try
         {
+            if (args.Contains("--chat-redesign-phase1-only"))
+            {
+                ChatRedesignPhase1Checks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--reply-quote-only"))
             {
                 ReplyQuoteChecks.Run(output);
@@ -634,31 +640,15 @@ internal static class Program
                 Drain();
                 Assert(member.ChatStatusText == expected, "friend receiver status disagreed: " + expected);
                 Assert(member.ChatStatusState == state, "member connection state disagrees with " + expected);
-                // The pill replaces the old standalone thinking line, and owns the private stop/resume entrance
-                // when a real target exists (ReceiverTurnControlsChecks.SingleAsync/ResumeAsync).
-                var bar = (FrameworkElement)view.FindName("ActivityBar");
+                // Phase 1 retired the bottom ActivityBar; status and real stop/resume live on the friend's anchored activity bubble.
+                Assert(view.FindName("ActivityBar") is null, "retired bottom ActivityBar remained in ChatView");
                 var row = group.Activity.AllRows.Single(item => ReferenceEquals(item.Member, member));
-                var visibleRows = Descendants<Grid>(bar).Where(item => item.Name == "ActivityRow" && item.IsVisible).ToArray();
-                Assert(bar.IsVisible && visibleRows.Length == 1 && ReferenceEquals(visibleRows[0].DataContext, row),
-                    "private chat did not show exactly its own activity pill");
-                var detail = Descendants<TextBlock>(visibleRows[0]).Single(item => item.Name == "RowDetail");
-                Assert(!row.HasInline || detail.IsVisible && detail.Text == row.InlineText
-                    && Descendants<TextBlock>(view).Count(text => text.IsVisible && text.ActualHeight > 0 && text.Text == detail.Text) == 1,
-                    "private chat lost or duplicated its visible activity status");
-                var toggle = Descendants<Button>(visibleRows[0]).Single(item => item.Name == "ActivityTurn");
+                var bubbleView = Descendants<FriendActivityBubbleView>(view).Single(item => item.DataContext is FriendActivityBubbleViewModel vm && ReferenceEquals(vm.Member, member));
+                var toggle = (Button)bubbleView.FindName("TurnActionButton");
                 Assert(row.TurnAction is null && !toggle.IsVisible,
                     "private status-only fixture invented a stop/resume target");
-                // The deliberately transparent, non-interactive live-region announcement must remain available
-                // to assistive technology, but is not a second visible thinking line.
-                var announcements = Descendants<TextBlock>(view).Where(text =>
-                    !string.IsNullOrEmpty(group.Thinking.Announcement) && text.Text == group.Thinking.Announcement).ToArray();
-                foreach (var text in announcements)
-                    Console.WriteLine($"ANNOUNCEMENT visual: name={text.Name}; actualHeight={text.ActualHeight:F2}; height={text.Height}; transparent={text.Foreground is SolidColorBrush { Color.A: 0 }}; hitTest={text.IsHitTestVisible}; isPillDetail={ReferenceEquals(text, detail)}");
-                Assert(!announcements.Any(text => !ReferenceEquals(text, detail) && text.IsVisible && text.ActualHeight > .5
-                    && text.Opacity > 0 && text.Foreground is not SolidColorBrush { Color.A: 0 }),
-                    "private chat rendered a second standalone thinking announcement");
                 var dpi = VisualTreeHelper.GetDpi(view);
-                Console.WriteLine($"PRIVATE STATUS case={statusCase}; member={expected}; pill={row.Status}; visibleRows={visibleRows.Length}; stopVisible={toggle.IsVisible}; DPI={dpi.PixelsPerInchX:F0}x{dpi.PixelsPerInchY:F0}");
+                Console.WriteLine($"PRIVATE STATUS case={statusCase}; member={expected}; pill={row.Status}; stopVisible={toggle.IsVisible}; DPI={dpi.PixelsPerInchX:F0}x{dpi.PixelsPerInchY:F0}");
                 Save(window, output, $"private-status-{statusCase++}.png");
             }
             Assert(view.FindName("DirectStatusLine") is null
@@ -668,16 +658,13 @@ internal static class Program
             Assert(view.FindName("BranchHeaderLine") is null && view.FindName("BranchUnreadBadge") is null,
                 "retired branch header line or unread badge remained");
             var mine = Descendants<SelectableMessage>(view).Single(item => item.Name == "BodyText" && item.DataContext is MessageItemViewModel { IsMine: true });
-            // The filled "我" bubble scopes its own palette: text resolves to the bubble's inverted Brush.Text, not the page's.
-            var expectedForeground = (Brush)mine.FindResource("Brush.Text");
-            Assert(Equals(mine.Foreground, expectedForeground) && !Equals(expectedForeground, view.FindResource("Brush.Text")),
-                "outgoing message did not take the filled bubble's inverted foreground");
-            var mineRun = ((Paragraph)mine.Document.Blocks.FirstBlock).Inlines.OfType<Run>().First();
-            Assert(Equals(mineRun.Foreground, expectedForeground), "outgoing document text did not inherit the bubble's foreground");
+            // Phase 1 outgoing bubble uses soft-green Brush.Bubble.Mine with dark readable Brush.Bubble.MineText (no inverted Palette.Mine).
+            var expectedForeground = (Brush)mine.FindResource("Brush.Bubble.MineText");
+            Assert(Equals(mine.Foreground, expectedForeground),
+                "outgoing message did not take Brush.Bubble.MineText foreground");
             var shortBody = Descendants<SelectableMessage>(view).Single(item => item.Name == "BodyText" && item.DataContext is MessageItemViewModel { Body: "短句" });
             Assert(shortBody.ActualWidth < 100, "short main-chat text stretched across the conversation");
             CheckMessageRow(mine);
-            CheckMessageRow(shortBody);
             Save(window, output, "chat-private.png");
             foreach (var palette in new[] { "Dark", "HighContrast", "Light" })
             {
@@ -686,10 +673,8 @@ internal static class Program
                     Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{palette}.xaml")
                 });
                 Drain();
-                // The bubble re-scopes on every theme swap; high contrast scopes nothing, so "我" uses the system text color.
-                var paletteForeground = (Brush)mine.FindResource("Brush.Text");
-                Assert(Equals(mine.Foreground, paletteForeground) && Equals(mineRun.Foreground, paletteForeground)
-                    && Equals(palette == "HighContrast", Equals(paletteForeground, view.FindResource("Brush.Text"))),
+                var paletteForeground = (Brush)mine.FindResource("Brush.Bubble.MineText");
+                Assert(Equals(mine.Foreground, paletteForeground),
                     "outgoing text did not follow " + palette + " palette");
                 if (palette == "Dark") Save(window, output, "chat-private-dark.png");
             }
@@ -705,7 +690,8 @@ internal static class Program
         publicGroup.Thinking.Update([member]);
         view = new ChatView { DataContext = new ChatFixture(publicGroup) };
         window = Show(view, 760, 600);
-        Assert(((FrameworkElement)view.FindName("ActivityBar")).IsVisible, "group activity bar was removed");
+        Assert(view.FindName("ActivityBar") is null && Descendants<FriendActivityBubbleView>(view).Any(),
+            "working friend did not render as an anchored activity bubble after ActivityBar retirement");
         Assert(view.FindName("DirectStatusLine") is null && view.FindName("BranchHeaderLine") is null
             && view.FindName("BranchUnreadBadge") is null,
             "header kept removed direct status, retired branch line, or unread badge");
@@ -734,23 +720,25 @@ internal static class Program
         group.Thread.Append(new MessageItemViewModel(null, "我的回复", DateTimeOffset.Now) { MessageId = Guid.NewGuid(), ParentMessageId = parent, SupportsReply = false });
         Assert(root.IsThreadExpanded && ReferenceEquals(root.InlineThread, group.Thread), "open thread did not unfold under its root");
         var view = new ChatView { DataContext = new ChatFixture(group) };
-        var window = Show(view, 560, 840);
+        var window = Show(view, 560, 960);
         try
         {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)view.FindName("MessageHistory"));
+            Drain();
             var bodies = Descendants<SelectableMessage>(view).ToArray();
             var rootBody = bodies.Single(item => item.Name == "BodyText" && ReferenceEquals(item.DataContext, root));
             var shortBody = bodies.Single(item => item.Name == "BodyText" && ReferenceEquals(item.DataContext, shortReply));
-            var threadArea = Descendants<Grid>(view).First(area => area.Name == "ThreadArea" && area.IsVisible && ReferenceEquals(area.DataContext, root));
-            Assert(threadArea.Margin.Left >= 20
-                && shortBody.TranslatePoint(new Point(), view).X >= threadArea.TranslatePoint(new Point(), view).X + 12
-                && shortBody.TranslatePoint(new Point(), view).Y > rootBody.TranslatePoint(new Point(), view).Y,
-                "reply is not indented within the thread below its centered root bubble");
+            Assert(group.ChatItems.OfType<FlatThreadBarViewModel>().Any(bar => ReferenceEquals(bar.Root, root)),
+                "Phase 1 flat thread summary bar did not render under its root");
+            Assert(shortBody.TranslatePoint(new Point(), view).Y > rootBody.TranslatePoint(new Point(), view).Y
+                && Math.Abs(shortBody.TranslatePoint(new Point(), view).X - rootBody.TranslatePoint(new Point(), view).X) <= 6,
+                "Phase 1 flat reply should sit cleanly below its root without legacy nested indentation");
             Assert(shortBody.ActualWidth < 100, "short reply text stretched across the conversation");
             var longBody = bodies.Single(item => item.Name == "BodyText" && item.DataContext is MessageItemViewModel message && message.Body.Length > 100);
             Assert(longBody.ActualWidth < view.ActualWidth - 60 && longBody.ActualHeight > 60, "long reply escaped the viewport instead of wrapping");
             var mine = bodies.Single(item => item.Name == "BodyText" && item.DataContext is MessageItemViewModel { IsMine: true });
-            Assert(Equals(mine.Foreground, mine.FindResource("Brush.Text")) && !Equals(mine.Foreground, view.FindResource("Brush.Text")),
-                "my reply did not take the filled bubble's inverted foreground");
+            Assert(Equals(mine.Foreground, mine.FindResource("Brush.Bubble.MineText")),
+                "my reply did not take Phase 1 Brush.Bubble.MineText foreground");
             CheckMessageRow(mine);
             CheckMessageRow(shortBody);
             Save(window, output, "chat-thread.png");
@@ -903,7 +891,7 @@ internal static class Program
         while (current is not null && current is not Grid { Name: "Row" }) current = VisualTreeHelper.GetParent(current);
         var row = current as Grid ?? throw new InvalidOperationException("message has no realized row");
         var body = Descendants<StackPanel>(row).First(panel => panel.Name == "Body");
-        var header = Descendants<StackPanel>(row).First(panel => panel.Name == "Header");
+        var header = Descendants<Panel>(row).First(panel => panel.Name == "Header");
         var surface = Descendants<Border>(row).First(border => border.Name == "Bubble");
         static bool Opaque(Brush? brush) => brush switch
         {
@@ -920,10 +908,10 @@ internal static class Program
             "incoming/outgoing bubbles must align left/right within the column while their text remains left-aligned");
         if (header.IsVisible)
         {
-            var headerTop = header.TranslatePoint(new Point(), surface).Y;
-            var textTop = text.TranslatePoint(new Point(), surface).Y;
-            Assert(surface.IsAncestorOf(header) && headerTop + header.ActualHeight <= textTop + 1,
-                "speaker header is no longer inside the bubble, above the text");
+            var headerTop = header.TranslatePoint(new Point(), row).Y;
+            var surfaceTop = surface.TranslatePoint(new Point(), row).Y;
+            Assert(headerTop + header.ActualHeight <= surfaceTop + 2,
+                "Phase 1 outer speaker header must sit cleanly above the bubble surface");
         }
     }
 

@@ -463,18 +463,29 @@ public sealed class ThreadViewModel : ObservableObject
         if (wasFolded) onSent?.Invoke(this, reply, delivery);
     }
 
-    /// <summary>Fills a reply's quote from the reply it answers; an answered reply not loaded yet says so.</summary>
+    /// <summary>Fills a reply's quote from the reply or root message it answers; an unloaded target says so.</summary>
     private void Quote(MessageItemViewModel reply)
     {
-        if (reply.ReplyToMessageId is not { } targetId)
+        if (reply.ReplyToMessageId is { } targetId)
         {
+            var target = replyById.GetValueOrDefault(targetId);
+            if (target is null && Root.MessageId == targetId) target = Root;
+            reply.ReplyToText = target is not null ? QuoteOf(target) : Loc.T("Chat.0505");
             return;
         }
 
-        var target = replyById.GetValueOrDefault(targetId);
-        reply.ReplyToText = target is not null ? QuoteOf(target) : Loc.T("Chat.0505");
+        if (reply.ParentMessageId is { } parentId && Root.MessageId == parentId && string.IsNullOrEmpty(reply.ReplyToText))
+        {
+            reply.ReplyToText = QuoteOf(Root);
+        }
     }
 
-    private static string QuoteOf(MessageItemViewModel target) =>
-        Loc.F("Shell.0045", target.AuthorName, (target.Body.Length > 40 ? target.Body[..40] + "…" : target.Body));
+    private static string QuoteOf(MessageItemViewModel target)
+    {
+        var line = target.BodyLine;
+        var summary = string.IsNullOrEmpty(line)
+            ? target.ListAttachmentText ?? Loc.T("Chat.0063")
+            : line.Length > 48 ? line[..48] + "…" : line;
+        return Loc.F("Shell.0045", target.AuthorName, summary);
+    }
 }

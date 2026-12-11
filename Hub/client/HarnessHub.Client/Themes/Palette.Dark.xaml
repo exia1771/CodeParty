@@ -62,7 +62,7 @@
     <SolidColorBrush x:Key="Brush.Connection.WaitingGlyph" Color="#3D2E00" />
 
     <SolidColorBrush x:Key="Brush.Warning" Color="#F3B45E" />
-    <SolidColorBrush x:Key="Brush.WarningSoft" Color="#3A2E1A" />
+    <SolidColorBrush x:Key="Brush.WarningSoft" Color="#332919" />
     <SolidColorBrush x:Key="Brush.Danger" Color="#F08C96" />
     <SolidColorBrush x:Key="Brush.DangerSoft" Color="#3D1F25" />
     <SolidColorBrush x:Key="Brush.OnDanger" Color="#1A0E10" />
@@ -100,12 +100,8 @@
     <DropShadowEffect x:Key="Effect.Raised" BlurRadius="8" ShadowDepth="1" Direction="270" Opacity="0.30" Color="#000000" RenderingBias="Performance" />
     <DropShadowEffect x:Key="Effect.Floating" BlurRadius="32" ShadowDepth="10" Direction="270" Opacity="0.55" Color="#000000" RenderingBias="Performance" />
 
-    <!-- 设计语言「极光公会」（2026-11-02 第二轮）：阅读区极光底、好友身份色气泡、“我”的实心渐变气泡、卡片标题色带、用量条分段色 -->
-    <LinearGradientBrush x:Key="Brush.Aurora" StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Offset="0" Color="#1B211D" />
-        <GradientStop Offset="0.55" Color="#17221F" />
-        <GradientStop Offset="1" Color="#1D1B25" />
-    </LinearGradientBrush>
+    <!-- 第一阶段阅读区统一为中性暗灰底色（移除旧绿紫极光渐变） -->
+    <SolidColorBrush x:Key="Brush.Aurora" Color="#1D211E" />
     <LinearGradientBrush x:Key="Brush.Bubble.MineFill" StartPoint="0,0" EndPoint="1,1">
         <GradientStop Offset="0" Color="#24584A" />
         <GradientStop Offset="1" Color="#2F6E5E" />
@@ -228,9 +224,8 @@
     <SolidColorBrush x:Key="Brush.Glass.Fill.SeeThrough" Color="#3D0E110F" />
     <SolidColorBrush x:Key="Brush.Chat.Base.SeeThrough" Color="#24101311" />
     <LinearGradientBrush x:Key="Brush.Aurora.SeeThrough" StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Offset="0" Color="#1FFFFFFF" />
-        <GradientStop Offset="0.55" Color="#14C8F0E4" />
-        <GradientStop Offset="1" Color="#1FE2DCFF" />
+        <GradientStop Offset="0" Color="#241D211E" />
+        <GradientStop Offset="1" Color="#1A171B18" />
     </LinearGradientBrush>
     <SolidColorBrush x:Key="Brush.Bubble.Other.SeeThrough" Color="#D1252B26" />
     <SolidColorBrush x:Key="Brush.Composer.Fill.SeeThrough" Color="#BF262C27" />
@@ -328,4 +323,25 @@
     <SolidColorBrush x:Key="Brush.Callout.WarningSoft" Color="#3A2E1A" />
     <SolidColorBrush x:Key="Brush.Callout.Caution" Color="#F08C96" />
     <SolidColorBrush x:Key="Brush.Callout.CautionSoft" Color="#3D1F25" />
+    <!-- Code Party 视觉规范新增令牌（2026-12-11，Light / Dark / HighContrast 同键映射） -->
+    <SolidColorBrush x:Key="Brush.BorderHairline" Color="#2A312C" />
+    <SolidColorBrush x:Key="Brush.Surface.SelectedRow" Color="#213029" />
+    <SolidColorBrush x:Key="Brush.Timeline.SkillSoft" Color="#2B253B" />
+    <SolidColorBrush x:Key="Brush.Timeline.Skill" Color="#BCA6F2" />
+    <SolidColorBrush x:Key="Brush.Timeline.SubagentSoft" Color="#1E2E38" />
+    <SolidColorBrush x:Key="Brush.Timeline.Subagent" Color="#7CC3E0" />
+    <SolidColorBrush x:Key="Brush.Timeline.BackgroundSoft" Color="#362A1B" />
+    <SolidColorBrush x:Key="Brush.Timeline.Background" Color="#E9AE58" />
+    <SolidColorBrush x:Key="Brush.Data.Partial" Color="#E5AB58" />
+    <SolidColorBrush x:Key="Brush.Heatmap.0" Color="#232925" />
+    <SolidColorBrush x:Key="Brush.Heatmap.1" Color="#223A30" />
+    <SolidColorBrush x:Key="Brush.Heatmap.2" Color="#2E5747" />
+    <SolidColorBrush x:Key="Brush.Heatmap.3" Color="#3F7C66" />
+    <SolidColorBrush x:Key="Brush.Heatmap.4" Color="#59A88C" />
+    <SolidColorBrush x:Key="Brush.PendingCard.Border" Color="#5A4524" />
+    <SolidColorBrush x:Key="Brush.PendingCard.Badge" Color="#46351A" />
+    <SolidColorBrush x:Key="Brush.PendingCard.Subtext" Color="#DFB97B" />
+    <SolidColorBrush x:Key="Brush.PendingCard.ButtonBorder" Color="#5A4524" />
+    <SolidColorBrush x:Key="Brush.TextFaint" Color="#758077" />
+    <SolidColorBrush x:Key="Brush.Bubble.MineMentionBg" Color="#2C4E41" />
 </ResourceDictionary>

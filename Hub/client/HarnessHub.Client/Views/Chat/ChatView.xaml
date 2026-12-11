@@ -16,13 +16,13 @@
     <UserControl.Resources>
         <views:HalfCornerRadiusConverter x:Key="HalfCornerRadius" />
 
-        <!-- 标题下的「气泡 / 列表」：与现有标题层级一致，只用底部细强调线表示选中。 -->
+        <!-- 统一页头下划线 Tab（「聊天 / 列表」）：2.5px 强调色底线 -->
         <Style x:Key="PresentationTab" TargetType="ToggleButton">
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
             <Setter Property="FontSize" Value="13.5" />
-            <Setter Property="Padding" Value="2,5,2,8" />
-            <Setter Property="Margin" Value="0,0,20,0" />
+            <Setter Property="Padding" Value="2,6,2,9" />
+            <Setter Property="Margin" Value="0,0,22,0" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Template">
@@ -30,7 +30,7 @@
                     <ControlTemplate TargetType="ToggleButton">
                         <Grid Background="Transparent">
                             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            <Border x:Name="Underline" Height="2" VerticalAlignment="Bottom" CornerRadius="1"
+                            <Border x:Name="Underline" Height="2.5" VerticalAlignment="Bottom" CornerRadius="1.25"
                                     Background="{DynamicResource Brush.Accent}" Opacity="0" />
                         </Grid>
                         <ControlTemplate.Triggers>
@@ -41,6 +41,33 @@
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 平铺回复的引用定位条（对齐 chat-mode.html .quote）：浅灰圆角胶囊，点击跳回并高亮原消息 -->
+        <Style x:Key="ChatQuoteButton" TargetType="Button">
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="QuoteFace" Padding="10,4" CornerRadius="7"
+                                Background="{TemplateBinding Background}">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="QuoteFace" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="QuoteFace" Property="Background" Value="{DynamicResource Brush.Pressed}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -207,10 +234,10 @@
             <Setter Property="Padding" Value="8,0,10,0" />
         </Style>
 
-        <!-- 输入区广播开关（2026-11-10）：36 px → 43 px（+20% 命中区）圆钮。开：强调色浅底 + 强调色描边 + 柔光；关：透明底、图标调暗（另换“广播关”图标，不只靠颜色） -->
+        <!-- 输入区广播开关：紧凑 30×30 圆角方钮，开=强调色浅底+描边，关=透明静音态 -->
         <Style x:Key="ComposerBroadcastToggle" TargetType="ToggleButton">
-            <Setter Property="Width" Value="43" />
-            <Setter Property="Height" Value="43" />
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
@@ -219,25 +246,23 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
                         <Grid Background="Transparent">
-                            <Ellipse x:Name="Glow" Margin="-3" Fill="{DynamicResource Brush.AccentSoft}" Opacity="0" IsHitTestVisible="False" />
-                            <Ellipse x:Name="Face" Fill="Transparent" Stroke="Transparent" StrokeThickness="1" />
-                            <Ellipse x:Name="Hover" Fill="{DynamicResource Brush.Hover}" Opacity="0" />
-                            <ContentPresenter x:Name="Icon" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.55" />
+                            <Border x:Name="Face" CornerRadius="8" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" />
+                            <Border x:Name="Hover" CornerRadius="8" Background="{DynamicResource Brush.Hover}" Opacity="0" />
+                            <ContentPresenter x:Name="Icon" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.65" />
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Hover" Property="Opacity" Value="1" />
-                                <Setter TargetName="Icon" Property="Opacity" Value="0.85" />
+                                <Setter TargetName="Icon" Property="Opacity" Value="0.92" />
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                                <Setter TargetName="Face" Property="Fill" Value="{DynamicResource Brush.AccentSoft}" />
-                                <Setter TargetName="Face" Property="Stroke" Value="{DynamicResource Brush.Accent}" />
-                                <Setter TargetName="Glow" Property="Opacity" Value="0.55" />
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
                                 <Setter TargetName="Icon" Property="Opacity" Value="1" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Icon" Property="Opacity" Value="0.3" />
+                                <Setter TargetName="Icon" Property="Opacity" Value="0.32" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -428,47 +453,68 @@
             <chatViews:AttachmentGallery Attachments="{Binding}" />
         </DataTemplate>
 
+        <!-- 第一阶段聊天消息：干净平铺。好友=左32px头像+气泡外头行+纯白细边气泡（无身份底彩/色脊，仅@我时显示3px强调色左竖条）；
+             我=右对齐柔和浅绿气泡+深色正文（无反白Palette.Mine）；回复同级平铺不缩进，带可点击定位引用条。 -->
         <DataTemplate DataType="{x:Type chat:MessageItemViewModel}">
             <Grid x:Name="Row" Margin="0,12,0,0" Background="Transparent"
                   Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <Border x:Name="ReplyRail" Width="2" HorizontalAlignment="Left" Margin="20,0,0,0" CornerRadius="1"
-                        IsHitTestVisible="False" Background="{DynamicResource Brush.Accent}" Opacity="0.55" Visibility="Collapsed" />
-                <StackPanel x:Name="Body" HorizontalAlignment="Stretch">
-                    <!-- 仅包含 HTML 预览卡片、无气泡正文时显示的轻量作者头 -->
-                    <StackPanel x:Name="WebCardAuthorHeader" Orientation="Horizontal" HorizontalAlignment="Left" Margin="2,0,2,4"
-                                Visibility="Collapsed">
-                        <Button x:Name="WebCardAuthorAvatar" Style="{StaticResource AvatarButton}" VerticalAlignment="Center" Margin="0,0,8,0"
-                                ContextMenu="{StaticResource AvatarMenu}" Tag="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                CommandParameter="{Binding Author}" ToolTip="{Binding AuthorName}" AutomationProperties.Name="{Binding Author.AccessibleSummary}">
-                            <Button.Command>
-                                <PriorityBinding>
-                                    <Binding Path="DataContext.OpenMemberCommand" RelativeSource="{RelativeSource AncestorType=ListBox}" />
-                                    <Binding Path="DataContext.SelectedGroup.OpenMemberCommand" RelativeSource="{RelativeSource AncestorType=ListBox}" />
-                                </PriorityBinding>
-                            </Button.Command>
-                            <controls:Avatar Size="32" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
-                                             EndColor="{Binding Author.EndColor}" ImageSource="{Binding Author.AvatarImage}" />
-                        </Button>
-                        <Border x:Name="WebCardMineAvatar" Width="32" Height="32" CornerRadius="16" Margin="0,0,8,0" VerticalAlignment="Center"
-                                Background="{DynamicResource Brush.Hover}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Visibility="Collapsed" IsHitTestVisible="False">
-                            <TextBlock Text="{loc:T Shell.0003}" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock x:Name="WebCardAuthorText" Text="{Binding AuthorName}" FontFamily="{StaticResource Font.Display}" FontWeight="Bold" FontSize="13.5" MaxWidth="200"
-                                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding AuthorConnectorName}" ToolTip="{Binding AuthorConnectorName}"
-                                   FontSize="11.5" Margin="8,1,0,0" MaxWidth="132" TextTrimming="CharacterEllipsis"
-                                   Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
-                                   Visibility="{Binding AuthorConnectorName, Converter={StaticResource VisibleWhen}}" />
-                        <TextBlock Text="{Binding TimeText}" FontSize="11.5" Margin="8,1,0,0" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                    </StackPanel>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="AvatarColumn" Width="44" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
 
-                    <!-- 2026-11-16 定稿：气泡上限是居中阅读列（ChatView.ChatColumnWidth，聊天内容区的 50%），短气泡按内容收缩并在列内居中，
-                         文字仍左对齐；“我”的气泡同样居中。话题里的回复跟随缩进靠左。 -->
-                    <Border x:Name="Bubble" HorizontalAlignment="Left" CornerRadius="4,18,18,18" BorderThickness="1"
+                <!-- 好友头像（32px，位于气泡左侧） -->
+                <Button x:Name="Avatar" Grid.Column="0" Style="{StaticResource AvatarButton}"
+                        VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,2,0,0"
+                        Focusable="True" FocusVisualStyle="{StaticResource FocusRing}"
+                        GotKeyboardFocus="OnAvatarKeyboardFocus" LostKeyboardFocus="OnAvatarKeyboardBlur"
+                        PreviewKeyDown="OnAvatarPreviewKeyDown"
+                        ContextMenu="{StaticResource AvatarMenu}" Tag="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                        CommandParameter="{Binding Author}" ToolTip="{StaticResource RuntimeTip}" ToolTipService.InitialShowDelay="250"
+                        AutomationProperties.Name="{Binding Author.AccessibleSummary}"
+                        AutomationProperties.HelpText="{loc:T Chat.0590}"
+                        behaviors:DoubleClick.Command="{Binding DataContext.PopOutCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                        behaviors:DoubleClick.Parameter="{Binding Author}">
+                    <Button.Command>
+                        <PriorityBinding>
+                            <Binding Path="DataContext.OpenMemberCommand" RelativeSource="{RelativeSource AncestorType=ListBox}" />
+                            <Binding Path="DataContext.SelectedGroup.OpenMemberCommand" RelativeSource="{RelativeSource AncestorType=ListBox}" />
+                        </PriorityBinding>
+                    </Button.Command>
+                    <controls:Avatar Size="32" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
+                                     EndColor="{Binding Author.EndColor}" ImageSource="{Binding Author.AvatarImage}" />
+                </Button>
+
+                <StackPanel x:Name="Body" Grid.Column="1" HorizontalAlignment="Stretch">
+                    <!-- 好友气泡外元信息行：名字 + 接入端胶囊 + 时间 + 提及你 -->
+                    <WrapPanel x:Name="Header" Orientation="Horizontal" Margin="0,0,0,5"
+                               ToolTip="{StaticResource RuntimeTip}" ToolTipService.InitialShowDelay="250">
+                        <TextBlock x:Name="AuthorText" Text="{Binding AuthorName}" FontSize="13" FontWeight="SemiBold" MaxWidth="220"
+                                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <Border CornerRadius="5" Padding="6,1" Margin="0,0,8,0" VerticalAlignment="Center"
+                                Background="{DynamicResource Brush.Surface.Sunken}"
+                                Visibility="{Binding AuthorConnectorName, Converter={StaticResource VisibleWhen}}">
+                            <TextBlock Text="{Binding AuthorConnectorName}" ToolTip="{Binding AuthorConnectorName}"
+                                       FontSize="11" MaxWidth="148" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" />
+                        </Border>
+                        <TextBlock Text="{Binding TimeText}" FontSize="11.5" Margin="0,0,8,0"
+                                   Foreground="{DynamicResource Brush.TextFaint}" VerticalAlignment="Center" />
+                        <Border x:Name="MentionsYou" CornerRadius="5" Padding="6,1" Margin="0,0,4,0" VerticalAlignment="Center"
+                                Background="{DynamicResource Brush.AccentSoft}" AutomationProperties.Name="{loc:T Chat.0591}">
+                            <Border.Visibility>
+                                <MultiBinding Converter="{StaticResource MentionsSelfVisible}">
+                                    <Binding Path="Body" />
+                                    <Binding Path="IsMine" />
+                                    <Binding Path="DataContext.SelectedGroup.UserCallName" RelativeSource="{RelativeSource AncestorType=ListBox}" />
+                                </MultiBinding>
+                            </Border.Visibility>
+                            <TextBlock Text="{loc:T Chat.0591}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.AccentStrong}" />
+                        </Border>
+                    </WrapPanel>
+
+                    <!-- 气泡本体 -->
+                    <Border x:Name="Bubble" HorizontalAlignment="Left" CornerRadius="4,16,16,16" BorderThickness="1"
                             Visibility="{Binding HasBubbleContent, Converter={StaticResource VisibleWhen}}"
                             MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
                             Background="{DynamicResource Brush.Bubble.Other}" BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}"
@@ -476,72 +522,34 @@
                             Tag="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}"
                             FocusVisualStyle="{x:Null}" AutomationProperties.Name="{Binding AccessibleText}">
                         <Grid>
-                            <!-- 身份色：左上淡彩 + 左侧色脊（高对比度下 Tint 为透明） -->
-                            <Border x:Name="Wash" CornerRadius="3,17,17,17" IsHitTestVisible="False"
-                                    Background="{Binding Author.StartColor, Converter={StaticResource Tint}}" />
-                            <Border x:Name="Spine" Width="3" HorizontalAlignment="Left" Margin="0,16,0,16" CornerRadius="1.5" IsHitTestVisible="False">
-                                <Border.Background>
-                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                        <GradientStop Offset="0" Color="{Binding Author.StartColor}" />
-                                        <GradientStop Offset="1" Color="{Binding Author.EndColor}" />
-                                    </LinearGradientBrush>
-                                </Border.Background>
+                            <!-- 仅在好友提及用户时显示 3px 左侧强调竖条 -->
+                            <Border x:Name="MentionBar" Width="3" HorizontalAlignment="Left" Margin="0,12,0,12" CornerRadius="1.5"
+                                    IsHitTestVisible="False" Background="{DynamicResource Brush.Accent}">
+                                <Border.Visibility>
+                                    <MultiBinding Converter="{StaticResource MentionsSelfVisible}">
+                                        <Binding Path="Body" />
+                                        <Binding Path="IsMine" />
+                                        <Binding Path="DataContext.SelectedGroup.UserCallName" RelativeSource="{RelativeSource AncestorType=ListBox}" />
+                                    </MultiBinding>
+                                </Border.Visibility>
                             </Border>
-                            <StackPanel Margin="14,9,16,10">
-                                <StackPanel x:Name="Header" Orientation="Horizontal" Margin="0,0,0,6"
-                                            ToolTip="{StaticResource RuntimeTip}" ToolTipService.InitialShowDelay="250">
-                                    <Button x:Name="Avatar" Style="{StaticResource AvatarButton}" VerticalAlignment="Center" Margin="0,0,10,0"
-                                            Focusable="True" FocusVisualStyle="{StaticResource FocusRing}"
-                                            GotKeyboardFocus="OnAvatarKeyboardFocus" LostKeyboardFocus="OnAvatarKeyboardBlur"
-                                            PreviewKeyDown="OnAvatarPreviewKeyDown"
-                                            ContextMenu="{StaticResource AvatarMenu}" Tag="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                            CommandParameter="{Binding Author}" ToolTip="{StaticResource RuntimeTip}" ToolTipService.InitialShowDelay="250"
-                                            AutomationProperties.Name="{Binding Author.AccessibleSummary}"
-                                            AutomationProperties.HelpText="{loc:T Chat.0590}"
-                                            behaviors:DoubleClick.Command="{Binding DataContext.PopOutCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                            behaviors:DoubleClick.Parameter="{Binding Author}">
-                                        <!-- 好友详情在聊天所在的窗口打开：宿主（主窗口 / 弹出窗口）有 OpenMemberCommand 就用它，否则退回群的命令 -->
-                                        <Button.Command>
-                                            <PriorityBinding>
-                                                <Binding Path="DataContext.OpenMemberCommand" RelativeSource="{RelativeSource AncestorType=ListBox}" />
-                                                <Binding Path="DataContext.SelectedGroup.OpenMemberCommand" RelativeSource="{RelativeSource AncestorType=ListBox}" />
-                                            </PriorityBinding>
-                                        </Button.Command>
-                                        <!-- 2026-11-07 用户：“聊天区域内的头像再搞大点”（40 → 48） -->
-                                        <controls:Avatar Size="48" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
-                                                         EndColor="{Binding Author.EndColor}" ImageSource="{Binding Author.AvatarImage}" />
-                                    </Button>
-                                    <Border x:Name="MineAvatar" Width="48" Height="48" CornerRadius="24" Margin="0,0,10,0" VerticalAlignment="Center"
-                                            Background="{DynamicResource Brush.Hover}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Visibility="Collapsed" IsHitTestVisible="False">
-                                        <TextBlock Text="{loc:T Shell.0003}" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <TextBlock x:Name="AuthorText" Text="{Binding AuthorName}" FontFamily="{StaticResource Font.Display}" FontWeight="Bold" FontSize="14.5" MaxWidth="220"
-                                               TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding AuthorConnectorName}" ToolTip="{Binding AuthorConnectorName}"
-                                               FontSize="11.5" Margin="8,1,0,0" MaxWidth="132" TextTrimming="CharacterEllipsis"
-                                               Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
-                                               Visibility="{Binding AuthorConnectorName, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBlock Text="{Binding TimeText}" FontSize="11.5" Margin="8,1,0,0" Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                                    <!-- 提及你：好友在正文写了 @称呼（全部设置 → 我），2026-11-07 用户：“这样就能让好友@我了” -->
-                                    <Border x:Name="MentionsYou" CornerRadius="7" Padding="6,1" Margin="8,1,0,0" VerticalAlignment="Center"
-                                            Background="{DynamicResource Brush.Mention}" AutomationProperties.Name="{loc:T Chat.0591}">
-                                        <Border.Visibility>
-                                            <MultiBinding Converter="{StaticResource MentionsSelfVisible}">
-                                                <Binding Path="Body" />
-                                                <Binding Path="IsMine" />
-                                                <Binding Path="DataContext.SelectedGroup.UserCallName" RelativeSource="{RelativeSource AncestorType=ListBox}" />
-                                            </MultiBinding>
-                                        </Border.Visibility>
-                                        <TextBlock Text="{loc:T Chat.0591}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.MentionText}" />
-                                    </Border>
-                                </StackPanel>
 
-                                <Border x:Name="Quote" Margin="0,0,0,6" Padding="8,3" CornerRadius="0,6,6,0" BorderThickness="3,0,0,0"
-                                        BorderBrush="{DynamicResource Brush.Accent}" Background="{DynamicResource Brush.Hover}" HorizontalAlignment="Left"
+                            <StackPanel Margin="16,11,16,12">
+                                <!-- 可点击定位的引用条（平铺回复 / 引用，对齐 chat-mode.html .quote） -->
+                                <Button x:Name="Quote" Style="{StaticResource ChatQuoteButton}" Margin="0,0,0,7"
+                                        Click="OnQuoteJumpClick"
+                                        ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
+                                        AutomationProperties.Name="{Binding ReplyToText}"
                                         Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="{Binding ReplyToText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                                </Border>
-                                <!-- @分支引用：这条消息附带的会话分支（好友把它们的公开记录当背景读取） -->
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <controls:HubIcon Kind="Quote" Width="11" Height="11" Margin="0,0,6,0"
+                                                          Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding ReplyToText}" FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}"
+                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="540" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- @分支引用 -->
                                 <Grid x:Name="BranchRefs" Margin="0,0,0,6" HorizontalAlignment="Left"
                                       Visibility="{Binding ContextBranchText, Converter={StaticResource VisibleWhen}}">
                                     <Grid.ColumnDefinitions>
@@ -551,7 +559,8 @@
                                     <controls:HubIcon Grid.Column="0" Kind="Branch" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
                                     <TextBlock Grid.Column="1" Text="{Binding ContextBranchText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="420" VerticalAlignment="Center" />
                                 </Grid>
-                                <!-- @扩展引用：消息附带的 MCP / Skill 版本化快照 -->
+
+                                <!-- @扩展引用 -->
                                 <Grid x:Name="ExtensionRefs" Margin="0,0,0,6" HorizontalAlignment="Left"
                                       Visibility="{Binding ExtensionMentionsText, Converter={StaticResource VisibleWhen}}">
                                     <Grid.ColumnDefinitions>
@@ -562,37 +571,41 @@
                                     <TextBlock Grid.Column="1" Text="{Binding ExtensionMentionsText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="420" VerticalAlignment="Center" />
                                 </Grid>
 
-                                <!-- 正文完整显示，不限高、不折叠（2026-11-08 用户：“这个展开就不要了，默认直接展开，也不用收缩了”） -->
-                                    <StackPanel>
-                                        <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}" behaviors:RichText.Text="{Binding Body}" behaviors:RichText.IsPlainText="{Binding IsMine}" AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
-                                                   behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                   behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                   behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                   Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
-                                        <!-- 好友发来的图片 / 普通文件（HTML 文件预览已移出气泡为下方独立可折叠卡片） -->
-                                        <ContentControl Content="{Binding BubbleAttachments}" ContentTemplate="{StaticResource AttachmentGalleryTemplate}"
-                                                        HorizontalContentAlignment="Stretch"
-                                                        Visibility="{Binding HasBubbleAttachments, Converter={StaticResource VisibleWhen}}" />
-                                        <!-- 代码块模板延迟实例化：没有代码的消息不创建一个隐藏的 RichTextBox。
-                                             折叠的 ContentControl 不参与 measure，模板内容不会生成。 -->
-                                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CodeBlockTemplate}"
-                                                        HorizontalContentAlignment="Stretch"
-                                                        Visibility="{Binding HasCode, Converter={StaticResource VisibleWhen}}" />
-                                    </StackPanel>
+                                <StackPanel>
+                                    <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}"
+                                                                FontSize="13.5" LineHeight="22"
+                                                                behaviors:RichText.Text="{Binding Body}" behaviors:RichText.IsPlainText="{Binding IsMine}"
+                                                                AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
+                                                                behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                                behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                                behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                                Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
+                                    <ContentControl Content="{Binding BubbleAttachments}" ContentTemplate="{StaticResource AttachmentGalleryTemplate}"
+                                                    HorizontalContentAlignment="Stretch"
+                                                    Visibility="{Binding HasBubbleAttachments, Converter={StaticResource VisibleWhen}}" />
+                                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CodeBlockTemplate}"
+                                                    HorizontalContentAlignment="Stretch"
+                                                    Visibility="{Binding HasCode, Converter={StaticResource VisibleWhen}}" />
+                                </StackPanel>
                             </StackPanel>
                         </Grid>
                     </Border>
 
-                    <!-- HTML / .hhweb 独立可折叠预览卡片：移出聊天气泡，不承接气泡底色/Palette.Mine -->
+                    <!-- HTML / .hhweb 独立可折叠预览卡片 -->
                     <ContentControl x:Name="StandaloneWebCardsHost" Content="{Binding WebAttachments}"
                                     ContentTemplate="{StaticResource AttachmentGalleryTemplate}"
                                     HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" Margin="0,4,0,0"
                                     MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
                                     Visibility="{Binding HasWebAttachments, Converter={StaticResource VisibleWhen}}" />
 
-                    <StackPanel x:Name="Status" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,4,4,0"
-                                Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}">
-                        <TextBlock x:Name="StatusText" Text="{Binding StatusText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                    <!-- 底部时间与发送状态行（用户气泡显示时间+送达对勾，好友气泡仅在有状态时显示） -->
+                    <StackPanel x:Name="Status" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,5,4,0">
+                        <controls:HubIcon x:Name="MineDeliveredIcon" Kind="Check" Width="11" Height="11" Margin="0,0,4,0"
+                                          Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" Visibility="Collapsed" />
+                        <TextBlock x:Name="MineTimeText" Text="{Binding TimeText}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}"
+                                   VerticalAlignment="Center" Margin="0,0,6,0" Visibility="Collapsed" />
+                        <TextBlock x:Name="StatusText" Text="{Binding StatusText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"
+                                   Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}" />
                         <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Chat.0594}" Margin="8,0,0,0" MinHeight="26" Padding="12,3"
                                 Command="{Binding CancelAttachmentUploadCommand}"
                                 Visibility="{Binding CanCancelAttachmentUpload, Converter={StaticResource VisibleWhen}}" />
@@ -601,107 +614,162 @@
                                 Visibility="{Binding IsFailed, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
                 </StackPanel>
-
-                <!-- 回复：缩进气泡跟在被回复的消息下面；左侧一条导轨，可收起。回复里再回复也排在这一层（没有楼中楼）。 -->
-                <Grid x:Name="ThreadArea" Grid.Row="1" Margin="20,6,0,0" Visibility="{Binding ShowsThreadArea, Converter={StaticResource VisibleWhen}}">
-                    <Border Width="2" HorizontalAlignment="Left" CornerRadius="1" Margin="0,2,0,2" IsHitTestVisible="False"
-                            Background="{DynamicResource Brush.Accent}" Opacity="0.55" />
-                    <StackPanel Margin="14,0,0,0">
-                        <Button x:Name="ThreadToggle" Style="{StaticResource ThreadToggleButton}" Margin="-6,0,0,0" Click="OnThreadToggle"
-                                Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}"
-                                AutomationProperties.Name="{Binding ThreadToggleText}">
-                            <StackPanel Orientation="Horizontal">
-                                <controls:HubIcon x:Name="ThreadChevron" Kind="ChevronDown" Width="14" Height="14" Margin="0,0,6,0" />
-                                <TextBlock Text="{Binding ThreadToggleText}" />
-                            </StackPanel>
-                        </Button>
-                        <StackPanel>
-                            <TextBlock Text="{loc:T Chat.0586}" Style="{StaticResource Text.Caption}" Margin="2,2,0,4"
-                                       Visibility="{Binding InlineThread.IsLoading, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                            <TextBlock Text="{Binding InlineThread.Error}" FontSize="12.5" Margin="2,2,0,4" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
-                                       behaviors:LiveRegion.IsLive="True"
-                                       Visibility="{Binding InlineThread.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                        </StackPanel>
-                    </StackPanel>
-                </Grid>
             </Grid>
             <DataTemplate.Triggers>
-                <!-- 同一人紧接着说的：只接气泡，不重复头像和名字 -->
+                <!-- 同一人连续发言：不重复头像与头部行，保持左侧列对齐 -->
                 <DataTrigger Binding="{Binding IsGroupStart}" Value="False">
-                    <Setter TargetName="Row" Property="Margin" Value="0,3,0,0" />
+                    <Setter TargetName="Row" Property="Margin" Value="0,4,0,0" />
+                    <Setter TargetName="Avatar" Property="Visibility" Value="Hidden" />
                     <Setter TargetName="Header" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="Bubble" Property="CornerRadius" Value="18" />
-                    <!-- 连续发言只保留一条共享的阅读节奏：不重复头像/名字、身份色和重边框；
-                         高对比度仍用系统文字色描边，避免气泡与页面背景失去边界。 -->
+                    <Setter TargetName="Bubble" Property="CornerRadius" Value="16" />
                     <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.ContinuationBorder}" />
-                    <Setter TargetName="Wash" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="Spine" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
-                <!-- 仅包含独立 HTML 预览卡片时显示轻量作者头 -->
-                <MultiDataTrigger>
-                    <MultiDataTrigger.Conditions>
-                        <Condition Binding="{Binding HasBubbleContent}" Value="False" />
-                        <Condition Binding="{Binding HasWebAttachments}" Value="True" />
-                        <Condition Binding="{Binding IsGroupStart}" Value="True" />
-                    </MultiDataTrigger.Conditions>
-                    <Setter TargetName="WebCardAuthorHeader" Property="Visibility" Value="Visible" />
-                </MultiDataTrigger>
-                <!-- 话题里的回复：小一号，可以用 Tab 聚焦（菜单键打开同一个右键菜单） -->
+                <!-- 平铺回复：不缩进、无导轨，可键盘聚焦 -->
                 <DataTrigger Binding="{Binding IsReply}" Value="True">
-                    <Setter TargetName="Row" Property="Margin" Value="0" />
-                    <Setter TargetName="ReplyRail" Property="Visibility" Value="Visible" />
-                    <Setter TargetName="Body" Property="Margin" Value="34,6,0,0" />
+                    <Setter TargetName="Row" Property="Margin" Value="0,8,0,0" />
                     <Setter TargetName="Bubble" Property="Focusable" Value="True" />
-                    <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Left" />
-                    <Setter TargetName="StandaloneWebCardsHost" Property="HorizontalAlignment" Value="Left" />
-                    <Setter TargetName="WebCardAuthorHeader" Property="HorizontalAlignment" Value="Left" />
-                    <Setter TargetName="Status" Property="HorizontalAlignment" Value="Left" />
-                    <Setter TargetName="ThreadArea" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
+                <!-- “我”的气泡：右对齐、柔和浅绿底 + 深色正文（无反白 Palette.Mine） -->
                 <DataTrigger Binding="{Binding IsMine}" Value="True">
-                    <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Right" />
-                    <Setter TargetName="StandaloneWebCardsHost" Property="HorizontalAlignment" Value="Right" />
-                    <Setter TargetName="WebCardAuthorHeader" Property="HorizontalAlignment" Value="Right" />
-                    <Setter TargetName="Status" Property="HorizontalAlignment" Value="Right" />
-                    <Setter TargetName="Bubble" Property="Background" Value="{DynamicResource Brush.Bubble.MineFill}" />
-                    <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.MineBorder}" />
-                    <Setter TargetName="Bubble" Property="behaviors:ScopedPalette.Key" Value="Palette.Mine" />
-                    <Setter TargetName="Wash" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="Spine" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="AvatarColumn" Property="Width" Value="0" />
                     <Setter TargetName="Avatar" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="MineAvatar" Property="Visibility" Value="Visible" />
-                    <Setter TargetName="WebCardAuthorAvatar" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="WebCardMineAvatar" Property="Visibility" Value="Visible" />
-                    <!-- 圆片上已经写着“我”，不再重复名字 -->
-                    <Setter TargetName="AuthorText" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="WebCardAuthorText" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Header" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Right" />
+                    <Setter TargetName="Bubble" Property="Margin" Value="48,0,0,0" />
+                    <Setter TargetName="Bubble" Property="CornerRadius" Value="16,4,16,16" />
+                    <Setter TargetName="Bubble" Property="Background" Value="{DynamicResource Brush.Bubble.Mine}" />
+                    <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.MineBorder}" />
+                    <Setter TargetName="BodyText" Property="Foreground" Value="{DynamicResource Brush.Bubble.MineText}" />
+                    <Setter TargetName="Quote" Property="Background" Value="{DynamicResource Brush.Bubble.MineMentionBg}" />
+                    <Setter TargetName="StandaloneWebCardsHost" Property="HorizontalAlignment" Value="Right" />
+                    <Setter TargetName="Status" Property="HorizontalAlignment" Value="Right" />
+                    <Setter TargetName="MineDeliveredIcon" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="MineTimeText" Property="Visibility" Value="Visible" />
                 </DataTrigger>
-                <!-- 单 Harness 历史任务会话：只有一位好友，不重复好友的头像和名字 -->
+                <!-- 单 Harness 历史任务会话：隐藏好友头行与头像 -->
                 <DataTrigger Binding="{Binding DataContext.SelectedGroup.HideTaskAuthors, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True">
-                    <Setter TargetName="Header" Property="Visibility" Value="Collapsed"/>
-                    <Setter TargetName="Avatar" Property="Visibility" Value="Collapsed"/>
-                    <Setter TargetName="WebCardAuthorHeader" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="AvatarColumn" Property="Width" Value="0" />
+                    <Setter TargetName="Avatar" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Header" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
-                <!-- ……但“我”的气泡仍标出“我”（同一段连续发言只标第一条） -->
-                <MultiDataTrigger>
-                    <MultiDataTrigger.Conditions>
-                        <Condition Binding="{Binding IsMine}" Value="True" />
-                        <Condition Binding="{Binding IsGroupStart}" Value="True" />
-                    </MultiDataTrigger.Conditions>
-                    <Setter TargetName="Header" Property="Visibility" Value="Visible" />
-                </MultiDataTrigger>
                 <DataTrigger Binding="{Binding IsFailed}" Value="True">
                     <Setter TargetName="StatusText" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
                     <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
-                    <Setter TargetName="Bubble" Property="BorderThickness" Value="2" />
+                    <Setter TargetName="Bubble" Property="BorderThickness" Value="1.5" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsPending}" Value="True">
-                    <Setter TargetName="Bubble" Property="Opacity" Value="0.7" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding IsThreadExpanded}" Value="True">
-                    <Setter TargetName="ThreadChevron" Property="behaviors:Motion.Turn" Value="180" />
+                    <Setter TargetName="Bubble" Property="Opacity" Value="0.72" />
                 </DataTrigger>
             </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- 第一阶段：消息锚定好友活动气泡（集成历史左右翻页、优先待处理审批卡、真实步骤/进度/详情与列表定位） -->
+        <DataTemplate DataType="{x:Type chat:FriendActivityBubbleViewModel}">
+            <chatViews:FriendActivityBubbleView Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged" />
+        </DataTemplate>
+
+        <!-- 第一阶段：主楼平铺回复折叠摘要条（对齐 chat-mode.html .thread：叠放头像 + 强调色计数 + 细横线 + 右侧展开切换） -->
+        <DataTemplate DataType="{x:Type chat:FlatThreadBarViewModel}">
+            <StackPanel Margin="44,12,0,4" HorizontalAlignment="Stretch">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ItemsControl Grid.Column="0" ItemsSource="{Binding Participants}" Margin="0,0,10,0" Focusable="False" VerticalAlignment="Center"
+                                  Visibility="{Binding Participants.Count, Converter={StaticResource VisibleWhen}}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border CornerRadius="12" Margin="0,0,-5,0" BorderThickness="2"
+                                        BorderBrush="{DynamicResource Brush.Surface.ReadingSolid}">
+                                    <controls:Avatar Size="18"
+                                                     Initial="{Binding Initial}" StartColor="{Binding StartColor}"
+                                                     EndColor="{Binding EndColor}" ImageSource="{Binding AvatarImage}"
+                                                     AutomationProperties.Name="{Binding Name}" />
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="12.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,12,0">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Text" Value="{Binding CountText}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasPreviewSummary}" Value="True">
+                                        <Setter Property="Text" Value="{Binding PreviewSuffixText}" />
+                                        <Setter Property="FontWeight" Value="Normal" />
+                                        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <Rectangle Grid.Column="2" Height="1" VerticalAlignment="Center" Fill="{DynamicResource Brush.BorderHairline}" />
+                    <Button x:Name="FlatThreadToggleButton" Grid.Column="3" Style="{StaticResource ThreadToggleButton}"
+                            Foreground="{DynamicResource Brush.TextSubtle}" FontWeight="Normal" Padding="8,2,2,2" Margin="6,0,0,0"
+                            Click="OnFlatThreadToggle" AutomationProperties.Name="{Binding AccessibleText}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding ToggleLabel}" FontSize="12" VerticalAlignment="Center" />
+                            <controls:HubIcon Kind="ChevronDown" Width="12" Height="12" Margin="4,1,0,0" VerticalAlignment="Center">
+                                <controls:HubIcon.Style>
+                                    <Style TargetType="controls:HubIcon">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                                                <Setter Property="behaviors:Motion.Turn" Value="180" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </controls:HubIcon.Style>
+                            </controls:HubIcon>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+                <TextBlock Text="{loc:T Chat.0586}" Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
+                           Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                <TextBlock Text="{Binding Error}" FontSize="12" Margin="0,3,0,0" Foreground="{DynamicResource Brush.Warning}"
+                           TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
+                           Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- 第一阶段：旧轮次仍在运行的后台任务条（留在原归属主楼下方持续更新） -->
+        <DataTemplate DataType="{x:Type chat:OldRoundActivityViewModel}">
+            <Border Margin="44,6,0,2" Padding="10,7" CornerRadius="10" HorizontalAlignment="Left"
+                    Background="{DynamicResource Brush.Timeline.BackgroundSoft}"
+                    BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1"
+                    MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
+                    AutomationProperties.Name="{Binding AccessibleText}">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                        <Ellipse Width="6" Height="6" Margin="0,0,6,0" VerticalAlignment="Center"
+                                 Fill="{DynamicResource Brush.Timeline.Background}" />
+                        <TextBlock Text="{Binding HeaderText}" FontSize="11.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Timeline.Background}" />
+                    </StackPanel>
+                    <ItemsControl ItemsSource="{Binding RunningTasks}" Focusable="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel Margin="0,2,0,0">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding StatusText}" FontSize="11"
+                                               Foreground="{DynamicResource Brush.TextMuted}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                    <TextBlock DockPanel.Dock="Left" Text="{Binding Owner.Name}" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.Text}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding Title}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
+                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
         </DataTemplate>
 
         <!-- 系统事件也是一行，时间只在右侧保留弱提示。 -->
@@ -731,10 +799,19 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
-        <!-- 日期分隔：和时间同一种写法，不画水平线 -->
+        <!-- 日期分隔（对齐 chat-mode.html .sepr）：两侧 1px 细线 + 居中淡色日期 -->
         <DataTemplate DataType="{x:Type chat:DayDividerViewModel}">
-            <TextBlock Text="{Binding Text}" HorizontalAlignment="Center" Margin="0,16,0,4" FontSize="12" FontWeight="SemiBold"
-                       Foreground="{DynamicResource Brush.TextSubtle}" />
+            <Grid Margin="0,12,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Rectangle Grid.Column="0" Height="1" VerticalAlignment="Center" Fill="{DynamicResource Brush.BorderHairline}" />
+                <TextBlock Grid.Column="1" Text="{Binding Text}" Margin="12,0" FontSize="11.5"
+                           Foreground="{DynamicResource Brush.TextFaint}" VerticalAlignment="Center" />
+                <Rectangle Grid.Column="2" Height="1" VerticalAlignment="Center" Fill="{DynamicResource Brush.BorderHairline}" />
+            </Grid>
         </DataTemplate>
 
         <!-- 聊天卡片（2026-11-02 返修）的共同结构：
@@ -1329,7 +1406,7 @@
             <!-- 2026-11-16 定稿：所有条目（气泡、卡片、系统条目、日期）共用居中阅读列 ChatColumnWidth；两侧留白，导航条留在右侧空白里 -->
             <ListBox x:Name="MessageList" Style="{StaticResource ChatList}" Padding="0,4,0,14"
                      VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
-                     ItemsSource="{Binding SelectedGroup.TimelineItems}"
+                     ItemsSource="{Binding SelectedGroup.ChatItems}"
                      behaviors:ChatScroll.IsEnabled="True"
                      AutomationProperties.Name="{loc:T Chat.0634}">
                 <ListBox.ItemContainerStyle>
@@ -1436,157 +1513,268 @@
                 <ColumnDefinition x:Name="RightSlot" Width="0" />
             </Grid.ColumnDefinitions>
 
-            <!-- 标题区（没有群时不显示） -->
-            <!-- Keep the inset inside the drag surface so the whole header, not just its content, accepts dragging. -->
-            <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="20,10,12,10" Background="Transparent" behaviors:WindowDrag.IsEnabled="True" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-            <DockPanel Background="Transparent">
-                <!-- 后台任务（2026-11-05，取代原来的入口位置）：Harness 自发的子 Agent / 后台命令，只看正在查看的分支；
-                     群聊直接编辑群信息；群聊 / 私聊均可直接打开会话扩展。主窗口与弹出窗口共用这一行。
-                     2026-11-10 第四轮：按钮组右对齐，标题栏到达窗口右上角时放在窗口按钮下方，上下各留间距。 -->
-                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
-                <FrameworkElement Height="{Binding (controls:CaptionArea.Inset), RelativeSource={RelativeSource Self}, Converter={StaticResource CaptionSpacer}}" IsHitTestVisible="False" />
-                <StackPanel x:Name="HeaderTools" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,2" WindowChrome.IsHitTestVisibleInChrome="True">
-                    <ToggleButton x:Name="ListFilterButton" Style="{StaticResource IconToggleButton}" Width="34" Height="34"
-                                  Click="OnListFilterClick" ToolTip="{loc:T Chat.List.Filter}" AutomationProperties.Name="{loc:T Chat.List.Filter}"
-                                  Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                        <Grid>
-                            <controls:HubIcon Kind="Settings" />
-                            <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-1,-1,0"
-                                     Fill="{DynamicResource Brush.Warning}"
-                                     Visibility="{Binding Filter.HasPending, ElementName=ListSurface, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                        </Grid>
-                    </ToggleButton>
-                    <Button x:Name="EditGroupButton" Style="{StaticResource IconButton}" Width="34" Height="34"
-                            ToolTip="{loc:T Shell.0122}" AutomationProperties.Name="{loc:T Shell.0122}" Command="{Binding OpenGroupSettingsCommand}"
-                            Visibility="{Binding ShowsGroupTools, Converter={StaticResource VisibleWhen}}">
-                        <controls:HubIcon Kind="Edit" />
-                    </Button>
-                    <Button x:Name="ExtensionsButton" Style="{StaticResource IconButton}" Width="34" Height="34"
-                            Click="OnOpenExtensions" ToolTip="{loc:T Chat.0636}" AutomationProperties.Name="{loc:T Chat.0637}"
-                            Visibility="{Binding SelectedGroup.ShowsLegacySessionExtensions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                        <controls:HubIcon Kind="Extensions" />
-                    </Button>
-                    <!-- 新窗口（2026-11-05 用户：“这个新窗口放在左边好丑啊，放右边按钮组里面去”）：把正在看的会话分支弹到独立窗口，
-                         两个窗口的会话各自运行。分支窗口本身已固定在一个分支上，不显示。 -->
-                    <Button x:Name="BranchPopOutButton" Width="34" Height="34" ToolTip="{loc:T Chat.0638}"
-                            Command="{Binding SelectedGroup.Branches.OpenWindowCommand}" CommandParameter="{Binding SelectedGroup.Branches.ViewedBranch}"
-                            AutomationProperties.Name="{loc:T Chat.0639}">
-                        <Button.Style>
-                            <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                                <Style.Triggers>
-                                    <MultiDataTrigger>
-                                        <MultiDataTrigger.Conditions>
-                                            <Condition Binding="{Binding SelectedGroup.Branches.IsSupported, FallbackValue=False}" Value="True" />
-                                            <Condition Binding="{Binding SelectedGroup.Branches.IsPinned, FallbackValue=True}" Value="False" />
-                                        </MultiDataTrigger.Conditions>
-                                        <Setter Property="Visibility" Value="Visible" />
-                                    </MultiDataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                        <controls:HubIcon Kind="PopOut" />
-                    </Button>
-                    <Button x:Name="BrowserPreviewButton" Style="{StaticResource IconButton}" Width="34" Height="34"
-                            Click="OnOpenBrowserPreviews" ToolTip="{loc:T Chat.0640}"
-                            AutomationProperties.Name="{loc:T Chat.0641}" Visibility="Collapsed">
-                        <controls:HubIcon Kind="Globe" />
-                    </Button>
-                    <!-- 2026-11-24：主窗口和会话弹出窗统一只切换磁贴显隐，聊天宽度不变。 -->
-                    <ToggleButton x:Name="PanelToggleButton" Style="{StaticResource IconToggleButton}" Width="34" Height="34"
-                                  Click="OnTogglePanel" ToolTip="{loc:T Chat.0642}" AutomationProperties.Name="{loc:T Chat.0643}" Visibility="Collapsed">
-                        <controls:HubIcon Kind="Tiles" />
-                    </ToggleButton>
-                </StackPanel>
-                <!-- 列表筛选：快捷条件 + 真实条目类型 + 聚合程度；没有数据的类型不放假行。 -->
-                <Popup x:Name="ListFilterPopup" PlacementTarget="{Binding ElementName=ListFilterButton}" Placement="Bottom"
-                       HorizontalOffset="-268" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
-                       Closed="OnListFilterPopupClosed">
-                    <controls:GlassCard HasShadow="True" Width="306" Padding="14,12,14,10" DataContext="{Binding Filter, ElementName=ListSurface}">
-                        <StackPanel>
-                            <TextBlock Text="{loc:T Chat.List.Filter}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
-                            <WrapPanel Margin="0,10,0,0">
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.MentionsMe}"
-                                              IsChecked="{Binding MentionsMe}" AutomationProperties.Name="{loc:T Chat.List.MentionsMe}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Pending}"
-                                              IsChecked="{Binding PendingOnly}" AutomationProperties.Name="{loc:T Chat.List.Pending}" />
-                            </WrapPanel>
-                            <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,2,0,10" />
-                            <TextBlock Text="{loc:T Chat.List.Types}" Style="{StaticResource Text.Section}" Margin="0,0,0,7" />
-                            <WrapPanel>
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Messages}"
-                                              IsChecked="{Binding ShowMessages}" AutomationProperties.Name="{loc:T Chat.List.Messages}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Cards}"
-                                              IsChecked="{Binding ShowCards}" AutomationProperties.Name="{loc:T Chat.List.Cards}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Tasks}"
-                                              IsChecked="{Binding ShowTasks}" AutomationProperties.Name="{loc:T Chat.List.Tasks}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Decisions}"
-                                              IsChecked="{Binding ShowDecisions}" AutomationProperties.Name="{loc:T Chat.List.Decisions}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Phases}"
-                                              IsChecked="{Binding ShowPhases}" AutomationProperties.Name="{loc:T Chat.List.Phases}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Tools}"
-                                              IsChecked="{Binding ShowTools}" AutomationProperties.Name="{loc:T Chat.List.Tools}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Skills}"
-                                              IsChecked="{Binding ShowSkills}" AutomationProperties.Name="{loc:T Chat.List.Skills}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Plans}"
-                                              IsChecked="{Binding ShowPlanChanges}" AutomationProperties.Name="{loc:T Chat.List.Plans}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Background}"
-                                              IsChecked="{Binding ShowBackground}" AutomationProperties.Name="{loc:T Chat.List.Background}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Subagents}"
-                                              IsChecked="{Binding ShowSubagents}" AutomationProperties.Name="{loc:T Chat.List.Subagents}" />
-                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.System}"
-                                              IsChecked="{Binding ShowSystem}" AutomationProperties.Name="{loc:T Chat.List.System}" />
-                            </WrapPanel>
-                            <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,2,0,10" />
-                            <TextBlock Text="{loc:T Chat.List.Aggregation}" Style="{StaticResource Text.Section}" Margin="0,0,0,7" />
-                            <WrapPanel>
-                                <RadioButton Style="{StaticResource ListFilterRadio}" GroupName="ListAggregation"
-                                             Content="{loc:T Chat.List.ByPhase}" IsChecked="{Binding AggregateByPhase}"
-                                             AutomationProperties.Name="{loc:T Chat.List.ByPhase}" />
-                                <RadioButton Style="{StaticResource ListFilterRadio}" GroupName="ListAggregation"
-                                             Content="{loc:T Chat.List.ByDay}" IsChecked="{Binding AggregateByDay}"
-                                             AutomationProperties.Name="{loc:T Chat.List.ByDay}" />
-                                <RadioButton Style="{StaticResource ListFilterRadio}" GroupName="ListAggregation"
-                                             Content="{loc:T Chat.List.NoAggregation}" IsChecked="{Binding NoAggregation}"
-                                             AutomationProperties.Name="{loc:T Chat.List.NoAggregation}" />
-                            </WrapPanel>
-                            <DockPanel Margin="0,8,0,0" LastChildFill="True">
-                                <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Chat.List.Clear}"
-                                        Click="OnClearListFilters" Margin="8,0,0,0" />
-                                <TextBlock Text="{Binding Summary}" Style="{StaticResource Text.Caption}" FontSize="11.5"
-                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                            </DockPanel>
-                        </StackPanel>
-                    </controls:GlassCard>
-                </Popup>
-                </StackPanel>
-                <StackPanel x:Name="ConversationHeading" VerticalAlignment="Center" Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="True">
-                    <StackPanel.ContextMenu>
-                        <ContextMenu x:Name="DirectHeaderMenu" Opened="OnDirectHeaderMenuOpened" />
-                    </StackPanel.ContextMenu>
-                    <TextBlock x:Name="ConversationTitle" Text="{Binding SelectedGroup.HeaderTitle}"
-                               HorizontalAlignment="Left"
-                               FontFamily="{StaticResource Font.Display}" FontSize="19" FontWeight="SemiBold"
-                               Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
-                               VerticalAlignment="Center" />
-                    <StackPanel x:Name="PresentationTabs" Orientation="Horizontal" Margin="0,5,0,-4"
-                                WindowChrome.IsHitTestVisibleInChrome="True">
-                        <ToggleButton x:Name="BubbleTab" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.List.Bubble}"
-                                      IsChecked="True" Click="OnBubbleTabClick" AutomationProperties.Name="{loc:T Chat.List.Bubble}" />
-                        <ToggleButton x:Name="ListTab" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.List.List}"
-                                      Click="OnListTabClick" AutomationProperties.Name="{loc:T Chat.List.List}" />
-                    </StackPanel>
-                    <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="1,3,0,0"
-                               Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
-                               Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                </StackPanel>
-            </DockPanel>
-            </Border>
-            <Rectangle Grid.Row="1" Height="1" Fill="{DynamicResource Brush.Border}" />
+            <!-- 统一页头（与阅读底色连续的 #FAFBF9，单行对齐标题+状态+工具图标并水平避让窗口按钮，下方为「聊天 / 列表」Tab） -->
+            <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="28,12,12,0" Background="{DynamicResource Brush.Chat.Base}"
+                    behaviors:WindowDrag.IsEnabled="True" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                <StackPanel Background="Transparent">
+                    <!-- Row 0: 标题与实时状态在左，工具图标在右，右侧水平避让右上角窗口按钮 -->
+                    <DockPanel Background="Transparent">
+                        <FrameworkElement DockPanel.Dock="Right"
+                                          Width="{Binding (controls:CaptionArea.Inset), RelativeSource={RelativeSource Self}}"
+                                          IsHitTestVisible="False" />
+                        <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                            <StackPanel x:Name="HeaderTools" Orientation="Horizontal" HorizontalAlignment="Right" Margin="8,0,4,0" WindowChrome.IsHitTestVisibleInChrome="True">
+                                <!-- 工作目录只读信息 / 打开 / 未锁定时设置 / 故障恢复（移除旧文件夹活动面板） -->
+                                <ToggleButton x:Name="FolderInfoButton" Style="{StaticResource IconToggleButton}" Width="32" Height="32"
+                                              Click="OnFolderInfoClick" ToolTip="{loc:T Chat.Header.Folder}" AutomationProperties.Name="{loc:T Chat.Header.Folder}">
+                                    <Grid>
+                                        <controls:HubIcon Kind="Folder" Width="16" Height="16" />
+                                        <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-1,-1,0"
+                                                 Fill="{DynamicResource Brush.Warning}"
+                                                 Visibility="{Binding SelectedGroup.HasWorkspaceFailures, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                    </Grid>
+                                </ToggleButton>
+                                <Button x:Name="EditGroupButton" Style="{StaticResource IconButton}" Width="32" Height="32"
+                                        ToolTip="{loc:T Shell.0122}" AutomationProperties.Name="{loc:T Shell.0122}" Command="{Binding OpenGroupSettingsCommand}"
+                                        Visibility="{Binding ShowsGroupTools, Converter={StaticResource VisibleWhen}}">
+                                    <controls:HubIcon Kind="Edit" Width="16" Height="16" />
+                                </Button>
+                                <Button x:Name="ExtensionsButton" Style="{StaticResource IconButton}" Width="32" Height="32"
+                                        Click="OnOpenExtensions" ToolTip="{loc:T Chat.0636}" AutomationProperties.Name="{loc:T Chat.0637}"
+                                        Visibility="{Binding SelectedGroup.ShowsLegacySessionExtensions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <controls:HubIcon Kind="Extensions" Width="16" Height="16" />
+                                </Button>
+                                <Button x:Name="BranchPopOutButton" Width="32" Height="32" ToolTip="{loc:T Chat.0638}"
+                                        Command="{Binding SelectedGroup.Branches.OpenWindowCommand}" CommandParameter="{Binding SelectedGroup.Branches.ViewedBranch}"
+                                        AutomationProperties.Name="{loc:T Chat.0639}">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <MultiDataTrigger>
+                                                    <MultiDataTrigger.Conditions>
+                                                        <Condition Binding="{Binding SelectedGroup.Branches.IsSupported, FallbackValue=False}" Value="True" />
+                                                        <Condition Binding="{Binding SelectedGroup.Branches.IsPinned, FallbackValue=True}" Value="False" />
+                                                    </MultiDataTrigger.Conditions>
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </MultiDataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <controls:HubIcon Kind="PopOut" Width="16" Height="16" />
+                                </Button>
+                                <Button x:Name="BrowserPreviewButton" Style="{StaticResource IconButton}" Width="32" Height="32"
+                                        Click="OnOpenBrowserPreviews" ToolTip="{loc:T Chat.0640}"
+                                        AutomationProperties.Name="{loc:T Chat.0641}" Visibility="Collapsed">
+                                    <controls:HubIcon Kind="Globe" Width="16" Height="16" />
+                                </Button>
+                                <!-- 更多操作：搜索、成员与后台任务、邀请、决策规则、扩展 -->
+                                <Button x:Name="ConversationMoreButton" Style="{StaticResource IconButton}" Width="32" Height="32"
+                                        Click="OnConversationMoreClick" ToolTip="{loc:T Chat.Header.MoreActions}"
+                                        AutomationProperties.Name="{loc:T Chat.Header.MoreActions}">
+                                    <controls:HubIcon Kind="More" Width="16" Height="16" />
+                                </Button>
+                            </StackPanel>
 
-            <!-- 阅读区的极光底：气泡本身不透明，正文可读性不受影响。2026-11-16 定稿：铺到输入区底下，输入框与药丸浮在同一片底色上；
-                 历史视口（ReadingArea）在浮动区上方截止，浮动区和两者空隙里没有聊天文字可透出。 -->
-            <Border x:Name="ChatAurora" Grid.Row="2" Grid.RowSpan="3" Background="{DynamicResource Brush.Aurora}" IsHitTestVisible="False" />
+                            <!-- 目录只读信息浮层：保留路径、锁定状态、打开目录、未锁定分支初始设置与故障恢复 -->
+                            <Popup x:Name="FolderInfoPopup" PlacementTarget="{Binding ElementName=FolderInfoButton}" Placement="Bottom"
+                                   HorizontalOffset="-280" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
+                                   Closed="OnFolderInfoPopupClosed">
+                                <controls:GlassCard HasShadow="True" Width="344" Padding="14,12">
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
+                                            <controls:HubIcon Kind="Folder" Width="14" Height="14" Margin="0,0,6,0"
+                                                              Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                            <TextBlock Text="{loc:T Chat.Header.Folder}" FontSize="13" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
+                                        </StackPanel>
+
+                                        <Border CornerRadius="8" Padding="9,6" Background="{DynamicResource Brush.Surface.Sunken}"
+                                                BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1">
+                                            <TextBox x:Name="FolderReadOnlyPath" Style="{StaticResource SelectableText}" FontFamily="{StaticResource Font.Code}" FontSize="12"
+                                                     AutomationProperties.Name="{loc:T Chat.Header.Folder}">
+                                                <TextBox.Text>
+                                                    <PriorityBinding>
+                                                        <Binding Path="SelectedGroup.FolderDisplayPath" Mode="OneWay" />
+                                                        <Binding Path="SelectedGroup.FolderDisplayName" Mode="OneWay" />
+                                                    </PriorityBinding>
+                                                </TextBox.Text>
+                                            </TextBox>
+                                        </Border>
+
+                                        <TextBlock x:Name="FolderLockReasonText" FontSize="11.5" Margin="2,6,0,0" TextWrapping="Wrap"
+                                                   Foreground="{DynamicResource Brush.TextMuted}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Text" Value="{loc:T Chat.Header.FolderUnlockedHint}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding SelectedGroup.ViewedFolderLockReason, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
+                                                            <Setter Property="Text" Value="{Binding SelectedGroup.ViewedFolderLockReason}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+
+                                        <TextBlock Text="{Binding SelectedGroup.WorkspaceSessions.FolderWorkspaceStatusText}" FontSize="11.5"
+                                                   Margin="2,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextSubtle}"
+                                                   Visibility="{Binding SelectedGroup.WorkspaceSessions.FolderWorkspaceStatusText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+
+                                        <TextBlock Text="{Binding SelectedGroup.Resources.TreeError}" FontSize="11.5" Margin="2,6,0,0"
+                                                   TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
+                                                   Visibility="{Binding SelectedGroup.Resources.TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+
+                                        <!-- 存在工作区故障时直接提供真实恢复操作 -->
+                                        <ItemsControl ItemsSource="{Binding SelectedGroup.WorkspaceFailures}" Margin="0,8,0,0" Focusable="False"
+                                                      Visibility="{Binding SelectedGroup.HasWorkspaceFailures, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Style="{StaticResource Secondary.CalloutWarning}" Padding="8,6" Margin="0,0,0,4">
+                                                        <DockPanel>
+                                                            <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" MinHeight="24" Padding="9,2"
+                                                                    Margin="8,0,0,0" VerticalAlignment="Center" Content="{Binding PrimaryActionLabel}"
+                                                                    Click="OnFallbackRecoverClick" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}" />
+                                                            <StackPanel>
+                                                                <TextBlock Text="{Binding Title}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" />
+                                                                <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
+                                                            </StackPanel>
+                                                        </DockPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+
+                                        <WrapPanel Margin="0,10,0,0">
+                                            <Button x:Name="FolderOpenButton" Style="{StaticResource CardSecondaryButton}" MinHeight="28" Padding="11,4" Margin="0,0,8,0"
+                                                    Content="{loc:T Chat.Header.FolderOpen}" Command="{Binding SelectedGroup.Resources.OpenFolderCommand}" />
+                                            <Button x:Name="FolderChangeButton" Style="{StaticResource CardSecondaryButton}" MinHeight="28" Padding="11,4" Margin="0,0,8,0"
+                                                    Content="{loc:T Chat.Header.FolderChange}" Click="OnChooseFolder"
+                                                    Visibility="{Binding SelectedGroup.WorkspaceSessions.CanChangeFolder, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                            <Button Style="{StaticResource GhostButton}" MinHeight="28" Padding="10,4"
+                                                    Content="{loc:T Chat.Header.FolderRetryTree}" Command="{Binding SelectedGroup.Resources.RefreshTreeCommand}"
+                                                    Visibility="{Binding SelectedGroup.Resources.TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </controls:GlassCard>
+                            </Popup>
+                        </StackPanel>
+
+                        <StackPanel x:Name="ConversationHeading" VerticalAlignment="Center" Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="True">
+                            <StackPanel.ContextMenu>
+                                <ContextMenu x:Name="DirectHeaderMenu" Opened="OnDirectHeaderMenuOpened" />
+                            </StackPanel.ContextMenu>
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="ConversationTitle" Text="{Binding SelectedGroup.HeaderTitle}"
+                                           HorizontalAlignment="Left" FontFamily="{StaticResource Font.Display}" FontSize="16" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                           Margin="0,0,12,0" />
+                                <StackPanel x:Name="HeaderLiveStatus" Orientation="Horizontal" VerticalAlignment="Center"
+                                            Visibility="{Binding SelectedGroup.HeaderStatusText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <Grid Width="13" Height="13" Margin="0,1,5,0" VerticalAlignment="Center"
+                                          Visibility="{Binding SelectedGroup.HasHeaderWorkingStatus, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                        <Ellipse Width="13" Height="13" Fill="{DynamicResource Brush.Presence.Working}" Opacity="0.22" />
+                                        <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Presence.Working}"
+                                                 HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <TextBlock Text="{Binding SelectedGroup.HeaderStatusText}" FontSize="12"
+                                               Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </WrapPanel>
+                            <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="1,3,0,0"
+                                       Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
+                                       Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                        </StackPanel>
+                    </DockPanel>
+
+                    <!-- Row 1: 统一「聊天 / 列表」下划线 Tab + 列表专属筛选按钮/浮层（方案 A：集成时可将 Popup 内面板替换为 ChatListFilterPanel） -->
+                    <DockPanel Margin="0,8,0,0" Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="True">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+                            <ToggleButton x:Name="ListFilterButton" Style="{StaticResource IconToggleButton}" Width="30" Height="30"
+                                          Click="OnListFilterClick" ToolTip="{loc:T Chat.List.Filter}" AutomationProperties.Name="{loc:T Chat.List.Filter}"
+                                          Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                                <Grid>
+                                    <controls:HubIcon Kind="Settings" Width="15" Height="15" />
+                                    <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-1,-1,0"
+                                             Fill="{DynamicResource Brush.Warning}"
+                                             Visibility="{Binding Filter.HasPending, ElementName=ListSurface, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                </Grid>
+                            </ToggleButton>
+                            <!-- 列表筛选弹窗（Proposal A 壳层：保留 ListFilterButton + ListFilterPopup + ListSurface.Filter 契约） -->
+                            <Popup x:Name="ListFilterPopup" PlacementTarget="{Binding ElementName=ListFilterButton}" Placement="Bottom"
+                                   HorizontalOffset="-268" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
+                                   Closed="OnListFilterPopupClosed">
+                                <controls:GlassCard HasShadow="True" Width="306" Padding="14,12,14,10" DataContext="{Binding Filter, ElementName=ListSurface}">
+                                    <StackPanel>
+                                        <TextBlock Text="{loc:T Chat.List.Filter}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
+                                        <WrapPanel Margin="0,10,0,0">
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.MentionsMe}"
+                                                          IsChecked="{Binding MentionsMe}" AutomationProperties.Name="{loc:T Chat.List.MentionsMe}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Pending}"
+                                                          IsChecked="{Binding PendingOnly}" AutomationProperties.Name="{loc:T Chat.List.Pending}" />
+                                        </WrapPanel>
+                                        <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,2,0,10" />
+                                        <TextBlock Text="{loc:T Chat.List.Types}" Style="{StaticResource Text.Section}" Margin="0,0,0,7" />
+                                        <WrapPanel>
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Messages}"
+                                                          IsChecked="{Binding ShowMessages}" AutomationProperties.Name="{loc:T Chat.List.Messages}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Cards}"
+                                                          IsChecked="{Binding ShowCards}" AutomationProperties.Name="{loc:T Chat.List.Cards}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Tasks}"
+                                                          IsChecked="{Binding ShowTasks}" AutomationProperties.Name="{loc:T Chat.List.Tasks}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Decisions}"
+                                                          IsChecked="{Binding ShowDecisions}" AutomationProperties.Name="{loc:T Chat.List.Decisions}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Phases}"
+                                                          IsChecked="{Binding ShowPhases}" AutomationProperties.Name="{loc:T Chat.List.Phases}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Tools}"
+                                                          IsChecked="{Binding ShowTools}" AutomationProperties.Name="{loc:T Chat.List.Tools}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Skills}"
+                                                          IsChecked="{Binding ShowSkills}" AutomationProperties.Name="{loc:T Chat.List.Skills}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Plans}"
+                                                          IsChecked="{Binding ShowPlanChanges}" AutomationProperties.Name="{loc:T Chat.List.Plans}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Background}"
+                                                          IsChecked="{Binding ShowBackground}" AutomationProperties.Name="{loc:T Chat.List.Background}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Subagents}"
+                                                          IsChecked="{Binding ShowSubagents}" AutomationProperties.Name="{loc:T Chat.List.Subagents}" />
+                                            <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.System}"
+                                                          IsChecked="{Binding ShowSystem}" AutomationProperties.Name="{loc:T Chat.List.System}" />
+                                        </WrapPanel>
+                                        <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,2,0,10" />
+                                        <TextBlock Text="{loc:T Chat.List.Aggregation}" Style="{StaticResource Text.Section}" Margin="0,0,0,7" />
+                                        <WrapPanel>
+                                            <RadioButton Style="{StaticResource ListFilterRadio}" GroupName="ListAggregation"
+                                                         Content="{loc:T Chat.List.ByPhase}" IsChecked="{Binding AggregateByPhase}"
+                                                         AutomationProperties.Name="{loc:T Chat.List.ByPhase}" />
+                                            <RadioButton Style="{StaticResource ListFilterRadio}" GroupName="ListAggregation"
+                                                         Content="{loc:T Chat.List.ByDay}" IsChecked="{Binding AggregateByDay}"
+                                                         AutomationProperties.Name="{loc:T Chat.List.ByDay}" />
+                                            <RadioButton Style="{StaticResource ListFilterRadio}" GroupName="ListAggregation"
+                                                         Content="{loc:T Chat.List.NoAggregation}" IsChecked="{Binding NoAggregation}"
+                                                         AutomationProperties.Name="{loc:T Chat.List.NoAggregation}" />
+                                        </WrapPanel>
+                                        <DockPanel Margin="0,8,0,0" LastChildFill="True">
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Chat.List.Clear}"
+                                                    Click="OnClearListFilters" Margin="8,0,0,0" />
+                                            <TextBlock Text="{Binding Summary}" Style="{StaticResource Text.Caption}" FontSize="11.5"
+                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </StackPanel>
+                                </controls:GlassCard>
+                            </Popup>
+                        </StackPanel>
+
+                        <StackPanel x:Name="PresentationTabs" Orientation="Horizontal" VerticalAlignment="Bottom">
+                            <ToggleButton x:Name="BubbleTab" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.Header.TabChat}"
+                                          IsChecked="True" Click="OnBubbleTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabChat}" />
+                            <ToggleButton x:Name="ListTab" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.Header.TabList}"
+                                          Click="OnListTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabList}" />
+                        </StackPanel>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+            <Rectangle Grid.Row="1" Grid.ColumnSpan="2" Height="1" Fill="{DynamicResource Brush.BorderHairline}" />
+
+            <!-- 平净阅读底色（移除旧极光渐变，沿用 DropRoot 的 Brush.Chat.Base） -->
+            <Border x:Name="ChatAurora" Grid.Row="2" Grid.RowSpan="3" Background="Transparent" IsHitTestVisible="False" />
 
             <!-- 消息区 -->
             <Grid x:Name="ReadingArea" Grid.Row="2">
@@ -1597,7 +1785,7 @@
 
                 <!-- 第一次使用：还没有群 -->
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="360" Panel.ZIndex="2"
-                            Visibility="{Binding ShowFirstRun, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="12">
+                            Visibility="{Binding ShowFirstRun, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" behaviors:Motion.RevealOffsetY="12">
                     <TextBlock Text="{loc:T Chat.0645}" FontFamily="{StaticResource Font.Display}" FontSize="24" FontWeight="Bold"
                                HorizontalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
                     <TextBlock Text="{loc:T Chat.0646}" Style="{StaticResource Text.Caption}" FontSize="13"
@@ -1607,7 +1795,7 @@
                 </StackPanel>
 
                 <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                           Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
+                           Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
 
                 <!-- 新建的会话分支还没有消息：说明一下，并指向分支按钮（2026-11-04） -->
                 <StackPanel x:Name="EmptyBranchHint" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="360" Margin="24" Panel.ZIndex="2" IsHitTestVisible="False"
@@ -1673,7 +1861,7 @@
                     <!-- 服务异常：温和、持续，可重试 -->
                     <Border Padding="14,6,6,6" CornerRadius="10" HorizontalAlignment="Center"
                             Background="{DynamicResource Brush.WarningSoft}"
-                            Visibility="{Binding ServiceErrorText, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="-8">
+                            Visibility="{Binding ServiceErrorText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" behaviors:Motion.RevealOffsetY="-8">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE7BA;" Style="{StaticResource Text.Icon}" FontSize="12" Foreground="{DynamicResource Brush.Warning}" />
                             <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding ServiceErrorText}" FontSize="12.5" Margin="8,0,10,0" VerticalAlignment="Center"
@@ -1789,27 +1977,11 @@
                     Visibility="{Binding WebDrafts.HasCards, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
             </Grid>
 
-            <!-- 输入区（没有群时不显示）；顶部留出“思考中”那一行的位置，它出现时输入框不移动 -->
-            <StackPanel Grid.Row="4" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                <!-- 活动条出现时上边距 24 → 10，药丸在上方与输入卡片之间上下各 12 居中，整块也矮 10
-                     （2026-11-07 用户：“这个没居中，看的难受，或者减少区域高度”）；2026-11-16 定稿：与居中阅读列对齐，水平边距清零 -->
-                <StackPanel.Style>
-                    <Style TargetType="StackPanel">
-                        <Setter Property="Margin" Value="0,24,0,14" />
-                        <Style.Triggers>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding SelectedGroup.Activity.HasRows, FallbackValue=False}" Value="True" />
-                                    <Condition Binding="{Binding DataContext.Settings.ShowFriendActivity, ElementName=Root, FallbackValue=True}" Value="True" />
-                                </MultiDataTrigger.Conditions>
-                                <Setter Property="Margin" Value="0,10,0,14" />
-                            </MultiDataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </StackPanel.Style>
+            <!-- 输入区（聊天与列表共用，切换 Tab 不丢草稿、附件、回复或焦点） -->
+            <StackPanel Grid.Row="4" Margin="0,8,0,14" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                 <!-- 私聊接入：好友还收不到时如实说明，只在用户点选后授权那一个接入端 -->
                 <Border Style="{StaticResource SubCard}" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,10" behaviors:Motion.RevealOffsetY="6"
-                        Visibility="{Binding ShowsDirectSetup, Converter={StaticResource VisibleWhen}}">
+                        Visibility="{Binding ShowsDirectSetup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                     <StackPanel>
                         <DockPanel>
                             <TextBlock Text="&#xE71B;" Style="{StaticResource Text.Icon}" FontSize="13" Margin="0,2,8,0" VerticalAlignment="Top"
@@ -1886,417 +2058,61 @@
                         </ItemsControl>
                     </ScrollViewer>
                 </Expander>
-                <!-- 活动条（2026-11-07；2026-11-18 Exia 两行；2026-12-05 恢复紧凑 +N）：
-                     74 DIP 药丸 + 48 DIP 头像，最多三颗；放不下的成员由右侧小 +N 打开现有全部成员窗口。
-                     全局“显示输入框上方的好友状态”关闭时整条带和背后预留遮罩一起收起。 -->
-                        <StackPanel x:Name="BarSessionNotice" Width="{Binding ActivityWidth, ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <StackPanel.Style>
-                                <Style TargetType="StackPanel">
-                                    <Setter Property="Visibility" Value="Visible" />
-                                    <Style.Triggers>
-                                        <MultiDataTrigger>
-                                            <MultiDataTrigger.Conditions>
-                                                <Condition Binding="{Binding SelectedGroup.WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
-                                                <Condition Binding="{Binding Visibility, ElementName=BarSessionFeedback}" Value="Collapsed" />
-                                                <Condition Binding="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
-                                                <Condition Binding="{Binding ActivityLayout.HasHiddenWorkspaceFailures, ElementName=Root, FallbackValue=False}" Value="False" />
-                                            </MultiDataTrigger.Conditions>
-                                            <Setter Property="Visibility" Value="Collapsed" />
-                                        </MultiDataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </StackPanel.Style>
-                            <ItemsControl x:Name="WorkspaceRecoveryFallback" ItemsSource="{Binding ActivityLayout.HiddenWorkspaceFailures, ElementName=Root}"
-                                          Margin="0,0,0,4"
-                                          Visibility="{Binding ActivityLayout.HasHiddenWorkspaceFailures, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Style="{StaticResource Secondary.CalloutWarning}" Padding="10,5" Margin="0,2,0,0"
-                                                ToolTip="{Binding Detail}" AutomationProperties.Name="{Binding AccessibleText}">
-                                            <Border.ContextMenu>
-                                                <ContextMenu Opened="OnFallbackRecoveryMenuOpened" />
-                                            </Border.ContextMenu>
-                                            <DockPanel>
-                                                <Button x:Name="FallbackRecoverButton" DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}"
-                                                        MinHeight="24" Padding="10,2" Margin="8,0,0,0" VerticalAlignment="Center"
-                                                        Content="{Binding PrimaryActionLabel}" Click="OnFallbackRecoverClick"
-                                                        IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}" />
-                                                <controls:HubIcon DockPanel.Dock="Left" Kind="Warning" Width="13" Height="13" Margin="0,0,6,0"
-                                                                  VerticalAlignment="Center" Foreground="{DynamicResource Brush.Warning}" />
-                                                <TextBlock Text="{Binding Title}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
-                                            </DockPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <DockPanel Margin="0,0,0,2" Visibility="{Binding SelectedGroup.WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" Style="{StaticResource Text.Icon}" Foreground="{DynamicResource Brush.Warning}"
-                                           VerticalAlignment="Center" Margin="0,0,6,0" />
-                                <TextBlock Text="{Binding SelectedGroup.WorkspaceSessions.Error}" FontSize="11.5" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
-                                           AutomationProperties.Name="{Binding SelectedGroup.WorkspaceSessions.Error}" behaviors:LiveRegion.IsLive="True" />
-                            </DockPanel>
-                            <TextBlock x:Name="BarSessionFeedback" Text="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}" TextWrapping="Wrap" FontSize="11.5"
-                                       ToolTip="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}" AutomationProperties.Name="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}"
-                                       Foreground="{DynamicResource Brush.TextMuted}" Visibility="Collapsed" behaviors:LiveRegion.IsLive="True" />
-                            <TextBlock x:Name="ModelChangeNotice" Text="{Binding SelectedGroup.ModelChangeNotice}" TextWrapping="Wrap" FontSize="11.5"
-                                       Visibility="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                                       Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True" />
-                        </StackPanel>
-                <Border x:Name="ActivityBar" Width="{Binding ActivityLayout.BandWidth, ElementName=Root, FallbackValue={x:Static sys:Double.NaN}, TargetNullValue={x:Static sys:Double.NaN}}"
-                        MaxWidth="{Binding ActivityWidth, ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,10" Background="Transparent"
-                        AutomationProperties.Name="{loc:F Chat.0667, Path=SelectedGroup.Activity.AccessibleText}">
-                    <Border.Resources>
-                        <Style x:Key="ActivityBarCircleButton" TargetType="Button">
-                            <Setter Property="Width" Value="40" />
-                            <Setter Property="Height" Value="40" />
-                            <Setter Property="Padding" Value="0" />
-                            <Setter Property="Cursor" Value="Hand" />
-                            <Setter Property="DockPanel.Dock" Value="Right" />
-                            <Setter Property="Margin" Value="4,0,0,0" />
-                            <Setter Property="VerticalAlignment" Value="Center" />
-                            <Setter Property="HorizontalAlignment" Value="Right" />
-                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
-                            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="Button">
-                                        <Grid HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
-                                            <Border x:Name="Circle" CornerRadius="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource HalfCornerRadius}}"
-                                                    Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
-                                            <Border x:Name="HoverFill" CornerRadius="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource HalfCornerRadius}}"
-                                                    Background="{DynamicResource Brush.Hover}" Opacity="0" IsHitTestVisible="False" />
-                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                        </Grid>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="HoverFill" Property="Opacity" Value="1" />
-                                                <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                                            </Trigger>
-                                            <Trigger Property="IsPressed" Value="True">
-                                                <Setter TargetName="HoverFill" Property="Opacity" Value="1" />
-                                                <Setter TargetName="HoverFill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
-                                                <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Style>
-                    </Border.Resources>
-                    <Border.Style>
-                        <Style TargetType="Border">
-                            <Setter Property="Visibility" Value="Collapsed" />
-                            <Setter Property="Height" Value="78" />
+                <!-- 会话通知、模型切换提示与工作区故障恢复条（已移除底部独立好友活动栏，好友状态迁入消息锚定活动气泡） -->
+                <StackPanel x:Name="BarSessionNotice" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,6">
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Setter Property="Visibility" Value="Visible" />
                             <Style.Triggers>
                                 <MultiDataTrigger>
                                     <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding ActivityLayout.HasRows, ElementName=Root, FallbackValue=False}" Value="True" />
-                                        <Condition Binding="{Binding DataContext.Settings.ShowFriendActivity, ElementName=Root, FallbackValue=True}" Value="True" />
+                                        <Condition Binding="{Binding SelectedGroup.WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
+                                        <Condition Binding="{Binding Visibility, ElementName=BarSessionFeedback}" Value="Collapsed" />
+                                        <Condition Binding="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
+                                        <Condition Binding="{Binding SelectedGroup.HasWorkspaceFailures, FallbackValue=False}" Value="False" />
                                     </MultiDataTrigger.Conditions>
-                                    <Setter Property="Visibility" Value="Visible" />
+                                    <Setter Property="Visibility" Value="Collapsed" />
                                 </MultiDataTrigger>
-                                <DataTrigger Binding="{Binding ActivityLayout.HasRows, ElementName=Root, FallbackValue=False}" Value="False">
-                                    <Setter Property="Height" Value="Auto" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding Visibility, ElementName=BarSessionFeedback}" Value="Visible">
-                                    <Setter Property="Height" Value="Auto" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
-                                    <Setter Property="Height" Value="Auto" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding SelectedGroup.WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
-                                    <Setter Property="Height" Value="Auto" />
-                                </DataTrigger>
                             </Style.Triggers>
                         </Style>
-                    </Border.Style>
-                    <DockPanel>
-                        <!-- 药丸上的会话操作反馈（重开原生会话 / 会话错误） -->
-
-                        <!-- 药丸的就地浮层：锚在被点的那一段上方 -->
-                        <!-- 点药丸头像：好友运行卡（上下文构成 / 缓存命中 / Token / 费用），附“查看好友资料与权限”入口 -->
-                        <Popup x:Name="PillCardPopup" DockPanel.Dock="Right" Placement="Top" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
-                               Closed="OnPillCardClosed">
-                            <controls:LiquidBorder Margin="12" CornerRadius="16" Padding="14,12" Background="{DynamicResource Brush.Tip}"
-                                                   BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1" KeyDown="OnPillCardKeyDown">
-                                <Border.Effect>
-                                    <DropShadowEffect BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.18" Color="{DynamicResource Color.Shadow}" />
-                                </Border.Effect>
-                                <StackPanel>
-                                    <ContentPresenter x:Name="PillCardContent" ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
-                                    <Button x:Name="PillCardProfileButton" Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch"
-                                            Margin="0,8,0,0" Padding="8,5" Click="OnPillCardProfileClick"
-                                            CommandParameter="{Binding Content.Member, ElementName=PillCardContent}"
-                                            Visibility="{Binding Content.Member, ElementName=PillCardContent, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                        <DockPanel>
-                                            <controls:HubIcon DockPanel.Dock="Left" Kind="Person" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                            <TextBlock Text="{loc:T Chat.0668}" FontSize="12" VerticalAlignment="Center" />
-                                        </DockPanel>
-                                    </Button>
-                                </StackPanel>
-                            </controls:LiquidBorder>
-                        </Popup>
-                        <Popup x:Name="ActivityFlyout" DockPanel.Dock="Right" Placement="Top" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None"
-                               Closed="OnActivityFlyoutClosed">
-                            <chatViews:ActivityFlyoutView x:Name="ActivityFlyoutContent" />
-                        </Popup>
-                        <Button x:Name="ActivityOverflow" DockPanel.Dock="Right" Style="{StaticResource ActivityBarCircleButton}"
-                                Width="32" Height="32" Margin="6,0,0,0" FontSize="11.5" FontWeight="SemiBold"
-                                Content="{Binding ActivityLayout.OverflowText, ElementName=Root}"
-                                Click="OnActivityOverflowClick"
-                                ToolTip="{loc:T Chat.ToggleMembersTile}"
-                                AutomationProperties.Name="{loc:T Chat.ToggleMembersTile}"
-                                AutomationProperties.HelpText="{Binding ActivityLayout.OverflowHeading, ElementName=Root}"
-                                Visibility="{Binding ActivityLayout.HasOverflow, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                        <ItemsControl x:Name="ActivityRows" ItemsSource="{Binding ActivityLayout.Rows, ElementName=Root}" Focusable="False"
-                                      AutomationProperties.Name="{loc:T Chat.0669}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <UniformGrid Rows="1" Columns="{Binding ActivityLayout.Columns, ElementName=Root, FallbackValue=1}" />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Grid x:Name="ActivityRow" Height="74" Margin="0,2,6,2" Background="Transparent" behaviors:Motion.EnterOnLoad="True" AutomationProperties.Name="{Binding AccessibleName}">
-                                        <Border CornerRadius="16" Background="{DynamicResource Brush.Composer.Fill}" />
-                                        <Border CornerRadius="16" Background="{DynamicResource Brush.Card.Sheen}" IsHitTestVisible="False" />
-                                        <Border x:Name="Wash" CornerRadius="16" Background="{Binding Member.StartColor, Converter={StaticResource Tint}}" />
-                                        <Border x:Name="Frame" CornerRadius="16" BorderThickness="1"
-                                                BorderBrush="{Binding Member.StartColor, Converter={StaticResource IdentityStroke}}" />
-                                        <Grid x:Name="PillContent" Margin="4">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition />
-                                                <RowDefinition />
-                                            </Grid.RowDefinitions>
-                                            <!-- 停止 / 继续：位置保留，药丸内容不挪动 -->
-                                            <Button x:Name="ActivityTurn" Grid.Column="2" Grid.RowSpan="2" Style="{StaticResource PillSegment}" Width="32" Padding="0"
-                                                    HorizontalContentAlignment="Center" Click="OnActivityTurnClick" IsEnabled="{Binding TurnEnabled}"
-                                                    ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="{Binding TurnTip}">
-                                                <Grid Width="24" Height="24">
-                                                    <Ellipse x:Name="TurnDisc" Fill="{DynamicResource Brush.Surface.Card}" Stroke="{DynamicResource Brush.Border}" StrokeThickness="1" />
-                                                    <controls:HubIcon x:Name="TurnIcon" Kind="Stop" Width="10" Height="10" Foreground="{DynamicResource Brush.Danger}" />
-                                                </Grid>
-                                            </Button>
-                                            <!-- 谁：48 DIP 大头像 + 56 DIP 上下文环（点击直接打开好友详情，右键成员菜单；不再绑双击私聊） -->
-                                            <Button x:Name="ActivityWho" Grid.RowSpan="2" Style="{StaticResource PillAvatarSegment}" Padding="2,0,4,0"
-                                                    Click="OnActivityWhoClick"
-                                                    ToolTipOpening="OnPillMemberTipOpening" ToolTipService.InitialShowDelay="250" ToolTipService.ShowDuration="60000"
-                                                    AutomationProperties.Name="{Binding Name}"
-                                                    AutomationProperties.HelpText="{loc:T Chat.0670}">
-                                                <Button.ToolTip>
-                                                    <ToolTip Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="{loc:T Chat.0671}" />
-                                                </Button.ToolTip>
-                                                <Button.ContextMenu>
-                                                    <ContextMenu Opened="OnPillMemberMenuOpened" />
-                                                </Button.ContextMenu>
-                                                <Grid Width="56" Height="56" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5" behaviors:AvatarHover.IsEnabled="True">
-                                                    <controls:ContextRing x:Name="ContextRing" Thickness="3.5" Width="56" Height="56" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                                          Value="{Binding Member.ChatRuntime.ContextRingValue, FallbackValue=NaN}"
-                                                                          TrackBrush="{DynamicResource Brush.Ring.Track}"
-                                                                          IsSwitchingModel="{Binding IsSwitchingModel}" SwitchBrush="{DynamicResource Brush.AccentStrong}"
-                                                                          AutomationProperties.Name="{loc:Fallback Path=Member.ChatRuntime.ContextAccessibleText, FallbackKey=Member.0294}"
-                                                                          AutomationProperties.ItemStatus="{Binding ModelSwitchStatus}"
-                                                                          Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
-                                                    <controls:Avatar x:Name="ActivityAvatar" Size="48" Initial="{Binding Member.Initial}" StartColor="{Binding Member.StartColor}" EndColor="{Binding Member.EndColor}"
-                                                                     ImageSource="{Binding Member.AvatarImage}"
-                                                                     Connection="{Binding AvatarConnection}" ConnectionText="{Binding AvatarConnectionText}"
-                                                                     HasPendingModelSwitch="{Binding HasPendingModelSwitch}"
-                                                                     HorizontalAlignment="Center" Margin="0" VerticalAlignment="Center"
-                                                                     Visibility="{Binding HasMember, Converter={StaticResource VisibleWhen}}" />
-                                                </Grid>
-                                            </Button>
-                                            <!-- 首行显示名称与活动，次行 Step 靠左，速率和用时靠右。 -->
-                                            <Grid x:Name="RowHeader" Grid.Column="1" Margin="2,0,0,0" VerticalAlignment="Bottom">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <TextBlock x:Name="RowName" Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                                               MaxWidth="112" VerticalAlignment="Center" AutomationProperties.ItemStatus="{Binding ModelSpeedName}" />
-                                                    <controls:HubIcon x:Name="RowModelSpeed" Kind="{Binding ModelSpeedIcon}" Width="12" Height="12" Margin="4,0,0,0"
-                                                                      VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}"
-                                                                      ToolTip="{Binding ModelSpeedName}" AutomationProperties.Name="{Binding ModelSpeedName}"
-                                                                      Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
-                                                </StackPanel>
-                                                <Rectangle x:Name="ActivityDivider" Grid.Column="1" Width="1" Height="14" Margin="6,0,4,0" VerticalAlignment="Center"
-                                                           Fill="{DynamicResource Brush.Border}" Visibility="{Binding HasInline, Converter={StaticResource VisibleWhen}}" />
-                                                <Button x:Name="ActivityNow" Grid.Column="2" Style="{StaticResource PillSegment}" Padding="2,2"
-                                                        HorizontalContentAlignment="Stretch" Click="OnActivityNowClick"
-                                                        ToolTip="{Binding TipText}"
-                                                        AutomationProperties.Name="{loc:F Chat.0672, Path=InlineText, NullKey=Chat.0673}"
-                                                        AutomationProperties.HelpText="{loc:T Chat.0674}">
-                                                    <Button.ContextMenu>
-                                                        <ContextMenu Opened="OnPillMemberMenuOpened" />
-                                                    </Button.ContextMenu>
-                                                    <DockPanel>
-                                                        <controls:HubIcon x:Name="RowIcon" DockPanel.Dock="Left" Kind="{Binding InlineIcon}" Width="13" Height="13" Margin="0,0,5,0"
-                                                                          VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}"
-                                                                          Visibility="{Binding HasInline, Converter={StaticResource VisibleWhen}}" />
-                                                        <TextBlock x:Name="RowDetail" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" FontSize="13"
-                                                                   Foreground="{DynamicResource Brush.TextMuted}" Text="{Binding InlineText}" />
-                                                    </DockPanel>
-                                                </Button>
-                                            </Grid>
-                                            <Grid x:Name="RowMetrics" Grid.Row="1" Grid.Column="1" Margin="2,4,5,0" VerticalAlignment="Top">
-                                                <DockPanel LastChildFill="True">
-                                                    <TextBlock x:Name="RowElapsed" DockPanel.Dock="Right" Text="{Binding ElapsedText}" FontSize="12" FontFamily="{StaticResource Font.Code}"
-                                                               VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}"
-                                                               Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
-                                                    <Rectangle x:Name="ThroughputDivider" DockPanel.Dock="Right" Width="1" Height="10" Margin="6,0,6,0"
-                                                               VerticalAlignment="Center" Fill="{DynamicResource Brush.Border}" Visibility="Collapsed" />
-                                                    <Button x:Name="ActivityStep" DockPanel.Dock="Left" Style="{StaticResource PillSegment}" Padding="2,1" Margin="0,0,5,0"
-                                                            HorizontalContentAlignment="Stretch" VerticalAlignment="Center" Click="OnActivityStepClick"
-                                                            ToolTip="{Binding StepTip}"
-                                                            AutomationProperties.Name="{loc:F Chat.0675, Path=StepBadge}" AutomationProperties.HelpText="{loc:T Chat.0676}"
-                                                            Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}">
-                                                        <controls:FitChoicePanel x:Name="StepFit" Reserve="68" VerticalAlignment="Center">
-                                                            <TextBlock x:Name="StepFull" Text="{Binding StepBadge}" FontSize="12" FontWeight="SemiBold" FontFamily="{StaticResource Font.Code}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                                                       Foreground="{DynamicResource Brush.AccentStrong}" />
-                                                            <TextBlock x:Name="StepShort" Text="{Binding StepShortBadge}" FontSize="12" FontWeight="SemiBold" FontFamily="{StaticResource Font.Code}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                                                       Foreground="{DynamicResource Brush.AccentStrong}" />
-                                                        </controls:FitChoicePanel>
-                                                    </Button>
-                                                    <TextBlock x:Name="RowThroughput" FontSize="12" FontFamily="{StaticResource Font.Code}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                                               Text="{Binding Member.ChatRuntime.PillThroughputValueText}"
-                                                               AutomationProperties.Name="{Binding Member.ChatRuntime.ThroughputAccessibleText}"
-                                                               VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}"
-                                                               Visibility="{Binding Member.ChatRuntime.HasThroughputValue, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                                                </DockPanel>
-                                            </Grid>
-                                        </Grid>
-                                    </Grid>
-                                    <DataTemplate.Triggers>
-                                        <DataTrigger Binding="{Binding HasInline}" Value="True">
-                                            <Setter TargetName="RowName" Property="MaxWidth" Value="96" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Member.ChatRuntime.HasThroughputValue, FallbackValue=False}" Value="False">
-                                            <Setter TargetName="StepFit" Property="Reserve" Value="0" />
-                                        </DataTrigger>
-                                        <MultiDataTrigger>
-                                            <MultiDataTrigger.Conditions>
-                                                <Condition Binding="{Binding HasElapsed}" Value="True" />
-                                                <Condition Binding="{Binding Member.ChatRuntime.HasThroughputValue, FallbackValue=False}" Value="True" />
-                                            </MultiDataTrigger.Conditions>
-                                            <Setter TargetName="ThroughputDivider" Property="Visibility" Value="Visible" />
-                                        </MultiDataTrigger>
-                                        <DataTrigger Binding="{Binding InlineIsCode}" Value="True">
-                                            <Setter TargetName="RowDetail" Property="FontFamily" Value="{StaticResource Font.Code}" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding HasTurn}" Value="False">
-                                            <Setter TargetName="ActivityTurn" Property="Visibility" Value="Hidden" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding TurnAction}" Value="resume">
-                                            <Setter TargetName="TurnIcon" Property="Kind" Value="Play" />
-                                            <Setter TargetName="TurnIcon" Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
-                                            <Setter TargetName="TurnIcon" Property="Kind" Value="Play" />
-                                            <Setter TargetName="TurnIcon" Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding TurnEnabled}" Value="False">
-                                            <Setter TargetName="TurnIcon" Property="Opacity" Value="0.45" />
-                                            <Setter TargetName="TurnDisc" Property="Opacity" Value="0.6" />
-                                        </DataTrigger>
-                                        <!-- 停止后原位保留、整项变淡，不移除（2026-11-07 用户：“我不想抖动”） -->
-                                        <!-- 空闲行只保留姓名和可用入口，不再用整块身份色制造噪声。 -->
-                                        <DataTrigger Binding="{Binding IsIdle}" Value="True">
-                                            <Setter TargetName="Wash" Property="Opacity" Value="0" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-                                            <Setter TargetName="RowName" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                                            <Setter TargetName="RowName" Property="FontWeight" Value="Normal" />
-                                            <Setter TargetName="RowMetrics" Property="Visibility" Value="Collapsed" />
-                                            <Setter TargetName="ActivityWho" Property="Opacity" Value="0.65" />
-                                        </DataTrigger>
-                                        <!-- 正在工作：身份色留在头像/第一行，边框用强调色，当前状态/任务在第二行。 -->
-                                        <DataTrigger Binding="{Binding Status}" Value="thinking">
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Status}" Value="processing">
-                                            <Setter TargetName="Wash" Property="Opacity" Value="0.35" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
-                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                                        </DataTrigger>
-                                        <!-- 待确认/重试：文字和图标先说明状态，颜色只做辅助。 -->
-                                        <DataTrigger Binding="{Binding Status}" Value="waiting">
-                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
-                                            <Setter TargetName="Wash" Property="Opacity" Value="0.55" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Warning}" />
-                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Status}" Value="retrying">
-                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
-                                            <Setter TargetName="Wash" Property="Opacity" Value="0.55" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Warning}" />
-                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Status}" Value="blocked">
-                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
-                                            <Setter TargetName="Wash" Property="Opacity" Value="0.6" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
-                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Status}" Value="unavailable">
-                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
-                                            <Setter TargetName="Wash" Property="Opacity" Value="0.6" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
-                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsStopped}" Value="True">
-                                            <Setter TargetName="Wash" Property="Opacity" Value="0.35" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-                                            <Setter TargetName="RowName" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                                            <Setter TargetName="RowDetail" Property="Opacity" Value="0.7" />
-                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
-                                        </DataTrigger>
-                                        <!-- 结束/上次记录继续可读，但不再和正在工作抢视觉。 -->
-                                        <DataTrigger Binding="{Binding IsRecord}" Value="True">
-                                            <Setter TargetName="Wash" Property="Opacity" Value="0.2" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-                                            <Setter TargetName="RowName" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                                            <Setter TargetName="RowMetrics" Property="Opacity" Value="0.75" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding HasWorkspaceWarning}" Value="True">
-                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
-                                            <Setter TargetName="Wash" Property="Opacity" Value="0.6" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
-                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding HasWorkspaceSelectionRequired}" Value="True">
-                                            <Setter TargetName="Wash" Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
-                                            <Setter TargetName="Wash" Property="Opacity" Value="0.65" />
-                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Warning}" />
-                                            <Setter TargetName="RowIcon" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                            <Setter TargetName="RowDetail" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                            <Setter TargetName="RowDetail" Property="FontWeight" Value="SemiBold" />
-                                        </DataTrigger>
-                                    </DataTemplate.Triggers>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                    </StackPanel.Style>
+                    <ItemsControl x:Name="WorkspaceRecoveryFallback" ItemsSource="{Binding SelectedGroup.WorkspaceFailures}"
+                                  Margin="0,0,0,4"
+                                  Visibility="{Binding SelectedGroup.HasWorkspaceFailures, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource Secondary.CalloutWarning}" Padding="10,5" Margin="0,2,0,0"
+                                        ToolTip="{Binding Detail}" AutomationProperties.Name="{Binding AccessibleText}">
+                                    <Border.ContextMenu>
+                                        <ContextMenu Opened="OnFallbackRecoveryMenuOpened" />
+                                    </Border.ContextMenu>
+                                    <DockPanel>
+                                        <Button x:Name="FallbackRecoverButton" DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}"
+                                                MinHeight="24" Padding="10,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                Content="{Binding PrimaryActionLabel}" Click="OnFallbackRecoverClick"
+                                                IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}" />
+                                        <controls:HubIcon DockPanel.Dock="Left" Kind="Warning" Width="13" Height="13" Margin="0,0,6,0"
+                                                          VerticalAlignment="Center" Foreground="{DynamicResource Brush.Warning}" />
+                                        <TextBlock Text="{Binding Title}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
+                                    </DockPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <DockPanel Margin="0,0,0,2" Visibility="{Binding SelectedGroup.WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                        <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" Style="{StaticResource Text.Icon}" Foreground="{DynamicResource Brush.Warning}"
+                                   VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <TextBlock Text="{Binding SelectedGroup.WorkspaceSessions.Error}" FontSize="11.5" Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"
+                                   AutomationProperties.Name="{Binding SelectedGroup.WorkspaceSessions.Error}" behaviors:LiveRegion.IsLive="True" />
                     </DockPanel>
-                </Border>
+                    <TextBlock x:Name="BarSessionFeedback" Text="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}" TextWrapping="Wrap" FontSize="11.5"
+                               ToolTip="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}" AutomationProperties.Name="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}"
+                               Foreground="{DynamicResource Brush.TextMuted}" Visibility="Collapsed" behaviors:LiveRegion.IsLive="True" />
+                    <TextBlock x:Name="ModelChangeNotice" Text="{Binding SelectedGroup.ModelChangeNotice}" TextWrapping="Wrap" FontSize="11.5"
+                               Visibility="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                               Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True" />
+                </StackPanel>
                 <!-- 2026-11-07 用户：“输入区域左边以后可能还会加按钮，但不可能每次都是减少输入框长度，需要进行整合……最好保留图标”。
                      2026-11-16 定稿（0706aa3e）：与阅读列同宽居中；回复预览始终为框内第一行（有目标才占位）；去掉附件/表情按钮（保留粘贴/拖入与系统 Win+.），
                      保留会话权限、模型胶囊、广播、发送（图标与命中区约 +20%）；宽列紧凑单行、窄列“文字 + 工具栏”两行。 -->
@@ -2314,13 +2130,12 @@
                             Background="Transparent">
                         <Border.Style>
                             <Style TargetType="Border">
-                                <!-- 边框粗细固定 1：聚焦高亮由下方叠加的 InputFocusRing 画，不改内容区，输入区高度不抖
-                                     （2026-11-07 用户：“修复输入框高亮出现的边框会造成输入区域高度变化的抖动”） -->
-                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                <!-- 边框粗细固定 1：轻中性描边对齐 chat-mode.html .cbox，聚焦高亮由下方叠加的 InputFocusRing 画，输入区高度不抖 -->
+                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
                                 <Setter Property="BorderThickness" Value="1" />
                                 <Style.Triggers>
                                     <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
                                     </Trigger>
                                 </Style.Triggers>
                             </Style>
@@ -2547,9 +2362,9 @@
                                        Visibility="{Binding SelectedGroup.Composer.HasNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                             <!-- 2026-11-10 Exia：@提及 的下划线浮在快捷设置上面。提及 / 彩色 emoji 叠画放进输入框自己的装饰层，
                                  跟输入框一起被上层浮层盖住，而不是画在整窗最顶层的 AdornerLayer。 -->
-                            <AdornerDecorator x:Name="ComposerAdorners" Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="2" VerticalAlignment="Center" Margin="0,4,0,4">
+                            <AdornerDecorator x:Name="ComposerAdorners" Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="2" VerticalAlignment="Center" Margin="0,2,0,4">
                                 <Grid>
-                                    <TextBox x:Name="Composer" Style="{StaticResource ComposerTextBox}" FontSize="15"
+                                    <TextBox x:Name="Composer" Style="{StaticResource ComposerTextBox}" FontSize="13.5"
                                              IsReadOnly="{Binding SelectedGroup.CanSend, Converter={StaticResource Not}}"
                                              Text="{Binding SelectedGroup.Draft, UpdateSourceTrigger=PropertyChanged}"
                                              behaviors:ChatInput.SendCommand="{Binding ComposerSendCommand, ElementName=Root}"
@@ -2565,16 +2380,16 @@
                                              behaviors:ComposerAttachmentInput.PasteSettings="{Binding Settings}"
                                              AutomationProperties.Name="{loc:T Chat.0693}" AutomationProperties.HelpText="{Binding Settings.SendHint}" />
                                     <TextBlock x:Name="ComposerPlaceholder" IsHitTestVisible="False" VerticalAlignment="Center" Margin="12,6,10,6"
-                                               Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource Brush.TextFaint}" TextTrimming="CharacterEllipsis"
                                                Visibility="{Binding Text, ElementName=Composer, Converter={StaticResource CollapsedWhen}}">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
-                                                <Setter Property="FontSize" Value="15" />
+                                                <Setter Property="FontSize" Value="13.5" />
                                                 <Setter Property="Text" Value="{loc:F Chat.ComposerHintDropFormat, Path=SelectedGroup.ComposerHint}" />
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding SelectedGroup.Branches.HasSendHint, FallbackValue=False}" Value="True">
                                                         <Setter Property="Text" Value="{Binding SelectedGroup.Branches.SendHint}" />
-                                                        <Setter Property="FontSize" Value="13.5" />
+                                                        <Setter Property="FontSize" Value="13" />
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -2582,20 +2397,18 @@
                                     </TextBlock>
                                 </Grid>
                             </AdornerDecorator>
-                            <!-- 图标工具栏：左侧工具按钮，右侧模型胶囊与发送。输入法组合中禁用发送，避免把未确认的拼音发出去 -->
-                            <DockPanel x:Name="ComposerToolbar" Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,2,0,0" VerticalAlignment="Stretch" LastChildFill="False">
+                            <!-- 图标工具栏：左侧模型胶囊、会话权限与附件；右侧广播开关与发送 -->
+                            <DockPanel x:Name="ComposerToolbar" Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="2" Margin="4,4,4,2" VerticalAlignment="Stretch" LastChildFill="False">
                                 <StackPanel x:Name="ComposerActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                     <StackPanel x:Name="ComposerRightSlot" Orientation="Horizontal" VerticalAlignment="Center" />
-                                    <!-- 广播（2026-11-10 一期：放到发送左侧）：开启 = 未提及好友的新消息也通知本会话的好友。
-                                         开启时强调色底 + 广播图标；关闭时换成“广播关”图标并调暗；保存中显示省略号。只对当前会话生效。 -->
-                                    <ToggleButton x:Name="BranchNotifyButton" Style="{StaticResource ComposerBroadcastToggle}" Margin="0,0,6,0" VerticalAlignment="Center"
+                                    <ToggleButton x:Name="BranchNotifyButton" Style="{StaticResource ComposerBroadcastToggle}" Margin="0,0,8,0" VerticalAlignment="Center"
                                                   Visibility="{Binding SelectedGroup.Branches.ShowsNotifySetting, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                                   IsChecked="{Binding SelectedGroup.Branches.ViewedNotifyUnmentioned, Mode=TwoWay}"
                                                   IsEnabled="{Binding SelectedGroup.Branches.CanEditNotify, FallbackValue=False}"
                                                   ToolTip="{Binding SelectedGroup.Branches.NotifyToggleTip}" ToolTipService.ShowOnDisabled="True"
                                                   AutomationProperties.Name="{loc:T Chat.0694}"
                                                   AutomationProperties.HelpText="{loc:T Chat.0695}">
-                                        <controls:HubIcon Width="20" Height="20">
+                                        <controls:HubIcon Width="16" Height="16">
                                             <controls:HubIcon.Style>
                                                 <Style TargetType="controls:HubIcon">
                                                     <Setter Property="Kind" Value="BroadcastOff" />
@@ -2613,36 +2426,35 @@
                                     </ToggleButton>
                                     <Border VerticalAlignment="Center"
                                             IsEnabled="{Binding (behaviors:ChatInput.IsComposing), ElementName=Composer, Converter={StaticResource Not}}">
-                                        <Button x:Name="SendButton" Style="{StaticResource AccentButton}" Width="43" Height="43" FontSize="16"
+                                        <Button x:Name="SendButton" Style="{StaticResource AccentButton}" Width="34" Height="34" FontSize="15"
                                                 Click="OnComposerActionClick" LostKeyboardFocus="OnComposerActionLostFocus"
                                                 Command="{Binding ComposerSendCommand, ElementName=Root}"
                                                 ToolTip="{Binding SelectedGroup.SendToolTip}"
                                                 ToolTipService.ShowOnDisabled="True"
-                                                AutomationProperties.Name="{loc:T Chat.0696}"><controls:HubIcon Kind="Send" Width="18" Height="18" /></Button>
+                                                AutomationProperties.Name="{loc:T Chat.0696}"><controls:HubIcon Kind="Send" Width="15" Height="15" /></Button>
                                     </Border>
                                 </StackPanel>
                                 <StackPanel x:Name="ComposerLeftSlot" Orientation="Horizontal" VerticalAlignment="Center" Margin="0">
-                                    <!-- 统一模型与思考级别入口（v5）：替代发送旁的双段胶囊，群聊和私聊共用。 -->
-                                    <Button x:Name="ModelButton" Margin="0,0,8,0" VerticalAlignment="Center" Click="OnModelButtonClick"
+                                    <Button x:Name="ModelButton" Margin="0,0,6,0" VerticalAlignment="Center" Click="OnModelButtonClick"
                                             Visibility="{Binding SelectedGroup.HasModelPicker, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                             AutomationProperties.Name="{loc:T Chat.0345}"
                                             AutomationProperties.HelpText="{loc:T Chat.0697}"
                                             ToolTip="{loc:T Chat.0698}">
                                         <Button.Style>
                                             <Style TargetType="Button">
-                                                <Setter Property="Height" Value="30" />
+                                                <Setter Property="Height" Value="28" />
                                                 <Setter Property="Padding" Value="10,0,10,0" />
                                                 <Setter Property="Cursor" Value="Hand" />
-                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                                <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
                                                 <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-                                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                                                <Setter Property="BorderBrush" Value="Transparent" />
                                                 <Setter Property="BorderThickness" Value="1" />
                                                 <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
                                                 <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
                                                 <Setter Property="Template">
                                                     <Setter.Value>
                                                         <ControlTemplate TargetType="Button">
-                                                            <Border x:Name="Pill" CornerRadius="15" Background="{TemplateBinding Background}"
+                                                            <Border x:Name="Pill" CornerRadius="8" Background="{TemplateBinding Background}"
                                                                     BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
                                                                     Padding="{TemplateBinding Padding}">
                                                                 <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
@@ -2665,22 +2477,27 @@
                                             </Style>
                                         </Button.Style>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <controls:HubIcon Kind="Settings" Width="14" Height="14" VerticalAlignment="Center" />
-                                            <TextBlock Text="{loc:T Chat.0433}" FontSize="12.5" FontWeight="Medium" Margin="6,0,0,0" VerticalAlignment="Center" />
-                                            <controls:HubIcon Kind="ChevronDown" Width="11" Height="11" Margin="5,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                            <controls:HubIcon Kind="Settings" Width="13" Height="13" VerticalAlignment="Center" />
+                                            <TextBlock Text="{loc:T Chat.0433}" FontSize="12" FontWeight="Medium" Margin="5,0,0,0" VerticalAlignment="Center" />
+                                            <controls:HubIcon Kind="ChevronDown" Width="10" Height="10" Margin="4,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
                                         </StackPanel>
                                     </Button>
-                                    <Button x:Name="SessionPermissionsButton" Style="{StaticResource IconButton}" Width="38" Height="38" Margin="0,0,4,0"
+                                    <Button x:Name="SessionPermissionsButton" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="0,0,4,0"
                                             Click="OnOpenSessionPermissions" ToolTip="{loc:T Settings.0243}" AutomationProperties.Name="{loc:T Settings.0243}"
                                             Visibility="{Binding SelectedGroup.Branches.IsSupported, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                        <controls:HubIcon Kind="Shield" Width="22" Height="22" />
+                                        <controls:HubIcon Kind="Shield" Width="16" Height="16" />
+                                    </Button>
+                                    <Button x:Name="AttachFileButton" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="0,0,4,0"
+                                            Click="OnAttachFileClick" IsEnabled="{Binding SelectedGroup.CanSend, FallbackValue=False}"
+                                            ToolTip="{loc:T Chat.Composer.AttachFile}" AutomationProperties.Name="{loc:T Chat.Composer.AttachFile}">
+                                        <controls:HubIcon Kind="Attach" Width="16" Height="16" />
                                     </Button>
                                 </StackPanel>
                             </DockPanel>
                         </Grid>
                     </Border>
-                    <!-- 聚焦环：叠在卡片上、不参与布局、不拦截鼠标 -->
-                    <Border x:Name="InputFocusRing" CornerRadius="14" Margin="0" BorderThickness="2" IsHitTestVisible="False"
+                    <!-- 聚焦环：叠在卡片上、低饱和柔和描边、不参与布局、不拦截鼠标 -->
+                    <Border x:Name="InputFocusRing" CornerRadius="14" Margin="0" BorderThickness="1" Opacity="0.55" IsHitTestVisible="False"
                             BorderBrush="{DynamicResource Brush.Accent}"
                             Visibility="{Binding IsKeyboardFocusWithin, ElementName=InputField, Converter={StaticResource VisibleWhen}}" />
                     <!-- 拖动卡片上沿调高输入框（2026-11-07 用户：“允许拖拽改变高度，现在的作为最低高度”）；双击恢复。

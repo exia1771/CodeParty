@@ -36,7 +36,7 @@ public partial class ChatView
         Loaded += (_, _) => SetComposerHeight(ShellLayoutStore.Shared?.Current.ComposerHeight);
         SizeChanged += (_, _) => SetComposerHeight(composerHeight);
         InputField.SizeChanged += (_, _) => SetComposerHeight(composerHeight);
-        ActivityBar.SizeChanged += (_, _) => SetComposerHeight(composerHeight);
+        BarSessionNotice.SizeChanged += (_, _) => SetComposerHeight(composerHeight);
     }
 
     private double MinEffectiveHeight() => Math.Max(DefaultMinHeight,
@@ -58,7 +58,7 @@ public partial class ChatView
         var floor = MinEffectiveHeight();
         var attachmentHeight = ComposerAttachmentsStrip.IsVisible ? ComposerAttachmentsStrip.ActualHeight : 0;
         var otherRows = Math.Max(0, InputField.ActualHeight - Composer.ActualHeight - attachmentHeight)
-            + (ActivityBar.IsVisible ? ActivityBar.ActualHeight + ActivityBar.Margin.Bottom : 0);
+            + (BarSessionNotice.IsVisible ? BarSessionNotice.ActualHeight + BarSessionNotice.Margin.Bottom : 0);
         var budget = ActualHeight > 0 ? ActualHeight * 0.5 : double.PositiveInfinity;
         // Single-line horizontal attachments keep a compact row budget without shrinking the draft box.
         var attachmentLimit = Math.Max(AttachmentRowHeight, budget - otherRows - floor);

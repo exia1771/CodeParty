@@ -908,9 +908,7 @@ public partial class MainWindow : Window
         OverviewGap.Width = new GridLength(0);
         OverviewSplitter.Visibility = Visibility.Collapsed;
         OverviewFrame.Visibility = Visibility.Collapsed;
-        OverviewPane.Visibility = viewModel.IsRightPanelPreferred && viewModel.IsChatSection
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        OverviewPane.Visibility = Visibility.Collapsed;
         // The header spans the whole row, so the chat header always reaches the caption buttons.
         ApplyCaptionInset(chatReachesCorner: true);
         UpdateChatInset();

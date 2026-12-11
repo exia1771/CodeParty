@@ -1,0 +1,201 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using HarnessHub.Client.Localization;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views.Members;
+
+namespace HarnessHub.Client.Views.Chat;
+
+public sealed class NavigationTargetRoutedEventArgs(RoutedEvent routedEvent, ChatNavigationTarget target) : RoutedEventArgs(routedEvent)
+{
+    public ChatNavigationTarget Target { get; } = target;
+}
+
+public sealed class MessageIdRoutedEventArgs(RoutedEvent routedEvent, Guid messageId) : RoutedEventArgs(routedEvent)
+{
+    public Guid MessageId { get; } = messageId;
+}
+
+public sealed class WorkspaceFailureRoutedEventArgs(RoutedEvent routedEvent, WorkspaceFailureRow failure) : RoutedEventArgs(routedEvent)
+{
+    public WorkspaceFailureRow Failure { get; } = failure;
+}
+
+public sealed class MemberRoutedEventArgs(RoutedEvent routedEvent, MemberViewModel member) : RoutedEventArgs(routedEvent)
+{
+    public MemberViewModel Member { get; } = member;
+}
+
+public partial class FriendActivityBubbleView : UserControl
+{
+    public static readonly RoutedEvent ViewInListRequestedEvent = EventManager.RegisterRoutedEvent(
+        nameof(ViewInListRequested), RoutingStrategy.Bubble, typeof(EventHandler<NavigationTargetRoutedEventArgs>), typeof(FriendActivityBubbleView));
+
+    public static readonly RoutedEvent JumpToMessageRequestedEvent = EventManager.RegisterRoutedEvent(
+        nameof(JumpToMessageRequested), RoutingStrategy.Bubble, typeof(EventHandler<MessageIdRoutedEventArgs>), typeof(FriendActivityBubbleView));
+
+    public static readonly RoutedEvent RecoverWorkspaceRequestedEvent = EventManager.RegisterRoutedEvent(
+        nameof(RecoverWorkspaceRequested), RoutingStrategy.Bubble, typeof(EventHandler<WorkspaceFailureRoutedEventArgs>), typeof(FriendActivityBubbleView));
+
+    public static readonly RoutedEvent OpenActivityDetailRequestedEvent = EventManager.RegisterRoutedEvent(
+        nameof(OpenActivityDetailRequested), RoutingStrategy.Bubble, typeof(EventHandler<MemberRoutedEventArgs>), typeof(FriendActivityBubbleView));
+
+    public static readonly RoutedEvent OpenModelPickerRequestedEvent = EventManager.RegisterRoutedEvent(
+        nameof(OpenModelPickerRequested), RoutingStrategy.Bubble, typeof(EventHandler<MemberRoutedEventArgs>), typeof(FriendActivityBubbleView));
+
+    public event EventHandler<NavigationTargetRoutedEventArgs> ViewInListRequested
+    {
+        add => AddHandler(ViewInListRequestedEvent, value);
+        remove => RemoveHandler(ViewInListRequestedEvent, value);
+    }
+
+    public event EventHandler<MessageIdRoutedEventArgs> JumpToMessageRequested
+    {
+        add => AddHandler(JumpToMessageRequestedEvent, value);
+        remove => RemoveHandler(JumpToMessageRequestedEvent, value);
+    }
+
+    public event EventHandler<WorkspaceFailureRoutedEventArgs> RecoverWorkspaceRequested
+    {
+        add => AddHandler(RecoverWorkspaceRequestedEvent, value);
+        remove => RemoveHandler(RecoverWorkspaceRequestedEvent, value);
+    }
+
+    public event EventHandler<MemberRoutedEventArgs> OpenActivityDetailRequested
+    {
+        add => AddHandler(OpenActivityDetailRequestedEvent, value);
+        remove => RemoveHandler(OpenActivityDetailRequestedEvent, value);
+    }
+
+    public event EventHandler<MemberRoutedEventArgs> OpenModelPickerRequested
+    {
+        add => AddHandler(OpenModelPickerRequestedEvent, value);
+        remove => RemoveHandler(OpenModelPickerRequestedEvent, value);
+    }
+
+    public FriendActivityBubbleView()
+    {
+        InitializeComponent();
+    }
+
+    private FriendActivityBubbleViewModel? Bubble => DataContext as FriendActivityBubbleViewModel;
+
+    private IChatHost? FindHost()
+    {
+        for (DependencyObject? current = this; current is not null; current = System.Windows.Media.VisualTreeHelper.GetParent(current))
+        {
+            if (current is ChatView view) return view.DataContext as IChatHost;
+        }
+        return null;
+    }
+
+    private ICommand? ResolveOpenMemberCommand()
+    {
+        var host = FindHost();
+        return (host as MainWindowViewModel)?.OpenMemberCommand
+            ?? (host as ChatWindowViewModel)?.OpenMemberCommand
+            ?? Bubble?.Group.OpenMemberCommand;
+    }
+
+    private void OnAvatarClick(object sender, RoutedEventArgs args)
+    {
+        if (Bubble?.Member is not { } member) return;
+        if (ResolveOpenMemberCommand() is { } command && command.CanExecute(member))
+            command.Execute(member);
+    }
+
+    private void OnAvatarMenuOpened(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ContextMenu menu) return;
+        if (Bubble is not { } bubble)
+        {
+            menu.Items.Clear();
+            menu.IsOpen = false;
+            return;
+        }
+        MemberMenu.Build(menu, bubble.Group, bubble.Member, ResolveOpenMemberCommand(),
+            openModelPicker: () => RaiseEvent(new MemberRoutedEventArgs(OpenModelPickerRequestedEvent, bubble.Member)),
+            host: FindHost());
+    }
+
+    private void OnBubbleMenuOpened(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ContextMenu menu) return;
+        menu.Items.Clear();
+        if (Bubble is not { CurrentMessage: { } message, Group: { } group })
+        {
+            menu.IsOpen = false;
+            return;
+        }
+
+        if (message.IsFailed)
+        {
+            menu.Items.Add(new MenuItem
+            {
+                Header = Loc.T("Chat.0588"),
+                Command = ChatView.RetryMessageCommand,
+                CommandParameter = message,
+                CommandTarget = BubbleSurface
+            });
+        }
+        if (message.ShowsReplyAction)
+        {
+            menu.Items.Add(new MenuItem
+            {
+                Header = Loc.T("Chat.0063"),
+                Command = group.ReplyCommand,
+                CommandParameter = message,
+                InputGestureText = "Enter"
+            });
+        }
+        if (message.HasBody)
+        {
+            menu.Items.Add(new MenuItem
+            {
+                Header = Loc.T("Chat.0809"),
+                Command = group.QuoteCommand,
+                CommandParameter = message
+            });
+        }
+        menu.Items.Add(new MenuItem
+        {
+            Header = Loc.T("Chat.0064"),
+            Command = group.CopyCommand,
+            CommandParameter = message
+        });
+        if (menu.Items.Count == 0) menu.IsOpen = false;
+    }
+
+    private void OnViewInListClick(object sender, RoutedEventArgs args)
+    {
+        if (Bubble is not { } bubble) return;
+        RaiseEvent(new NavigationTargetRoutedEventArgs(ViewInListRequestedEvent, bubble.BuildListNavigationTarget()));
+    }
+
+    private void OnQuoteClick(object sender, RoutedEventArgs args)
+    {
+        if (Bubble?.CurrentMessage?.QuoteJumpTargetId is not { } targetId) return;
+        RaiseEvent(new MessageIdRoutedEventArgs(JumpToMessageRequestedEvent, targetId));
+    }
+
+    private void OnRecoverWorkspaceClick(object sender, RoutedEventArgs args)
+    {
+        if (Bubble?.WorkspaceFailure is not { } failure) return;
+        RaiseEvent(new WorkspaceFailureRoutedEventArgs(RecoverWorkspaceRequestedEvent, failure));
+    }
+
+    private void OnPopOutDetailsClick(object sender, RoutedEventArgs args)
+    {
+        if (Bubble?.Member is not { } member) return;
+        RaiseEvent(new MemberRoutedEventArgs(OpenActivityDetailRequestedEvent, member));
+    }
+
+    private void OnCopyPendingCommand(object sender, RoutedEventArgs args)
+    {
+        if (Bubble?.ActivePendingInteraction is { HasActionCommandText: true } card)
+            Presentation.ClipboardText.TrySet(card.ActionCommandText);
+    }
+}

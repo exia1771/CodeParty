@@ -69,6 +69,9 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     /// </summary>
     public Guid? ReplyToMessageId { get; init; }
 
+    /// <summary>Stable target ID jumped to when clicking the flat reply quote bar.</summary>
+    public Guid? QuoteJumpTargetId => ReplyToMessageId ?? ParentMessageId;
+
     /// <summary>Exact number of replies when known (the thread was read in full); null = unknown, never shown as 0.</summary>
     public int? ReplyCount
     {

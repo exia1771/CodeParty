@@ -137,7 +137,7 @@ public partial class ChatWindow : Window
 
     private void ApplyLayout()
     {
-        OverviewPane.Visibility = ViewModel.IsTilesVisible ? Visibility.Visible : Visibility.Collapsed;
+        OverviewPane.Visibility = Visibility.Collapsed;
         OverviewSplitter.Visibility = Visibility.Collapsed;
         OverviewColumn.MinWidth = 0;
         OverviewColumn.MaxWidth = 0;

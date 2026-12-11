@@ -44,9 +44,12 @@ internal static class BubbleLayoutChecks
             var list = history.ActiveList!;
             var scroll = Descendants<ScrollViewer>(list).First();
             var messages = list.Items.OfType<MessageItemViewModel>().ToArray();
-            Assert(messages.Length == 6 && messages[0].IsGroupStart && !messages[1].IsGroupStart && !messages[2].IsGroupStart
-                && messages[3].IsGroupStart && !messages[4].IsGroupStart && messages[5].IsGroupStart,
-                "consecutive friend/mine grouping flags are wrong");
+            var activeBubbles = list.Items.OfType<FriendActivityBubbleViewModel>().ToArray();
+            Assert(messages.Length == 5 && activeBubbles.Length == 1
+                && messages[0].IsGroupStart && !messages[1].IsGroupStart && !messages[2].IsGroupStart
+                && messages[3].IsGroupStart && !messages[4].IsGroupStart
+                && activeBubbles[0].CurrentMessage?.Body == "换人后重新开始视觉组：头像和名字再次出现。",
+                "consecutive friend/mine grouping flags or anchored latest friend bubble are wrong");
 
             scroll.ScrollToTop();
             Pause(300);
@@ -64,10 +67,7 @@ internal static class BubbleLayoutChecks
             var secondFriendRow = RowFor(list, messages[1]);
             Assert(IsVisible(firstFriendRow, "Header") && !IsVisible(secondFriendRow, "Header"),
                 "a consecutive friend group repeated its header/avatar");
-            Assert(IsVisible(firstFriendRow, "Wash") && !IsVisible(secondFriendRow, "Wash")
-                && !IsVisible(secondFriendRow, "Spine"),
-                "a continuation kept the large identity wash/spine");
-            Assert(firstFriendRow.Margin.Top > secondFriendRow.Margin.Top && secondFriendRow.Margin.Top <= 3,
+            Assert(firstFriendRow.Margin.Top > secondFriendRow.Margin.Top && secondFriendRow.Margin.Top <= 4,
                 "the group gap did not distinguish a new speaker from a continuation");
             var firstBubble = Descendants<Border>(firstFriendRow).Single(border => border.Name == "Bubble");
             var secondBubble = Descendants<Border>(secondFriendRow).Single(border => border.Name == "Bubble");
@@ -86,9 +86,9 @@ internal static class BubbleLayoutChecks
             Save(window, output, "bubble-groups-mine-light.png");
             var firstMineRow = RowFor(list, messages[3]);
             var secondMineRow = RowFor(list, messages[4]);
-            Assert(IsVisible(firstMineRow, "Header") && !IsVisible(secondMineRow, "Header")
-                && IsVisible(firstMineRow, "MineAvatar") && !IsVisible(secondMineRow, "MineAvatar"),
-                "a consecutive own-message group repeated its '我' header");
+            Assert(!IsVisible(firstMineRow, "Header") && !IsVisible(secondMineRow, "Header")
+                && !IsVisible(firstMineRow, "Avatar") && !IsVisible(secondMineRow, "Avatar"),
+                "Phase 1 own-message bubbles should omit avatar and speaker header");
 
             window.Width = 420;
             Pause(250);
@@ -137,7 +137,8 @@ internal static class BubbleLayoutChecks
             prepare.Stop();
             var list = history.ActiveList!;
             var scroll = Descendants<ScrollViewer>(list).First();
-            var total = list.Items.OfType<MessageItemViewModel>().Count();
+            var total = list.Items.OfType<MessageItemViewModel>().Count()
+                + list.Items.OfType<FriendActivityBubbleViewModel>().Count();
             // Warm the virtualization/scroll path before sampling; the first pass is JIT/layout, not the benchmark.
             scroll.ScrollToTop();
             list.UpdateLayout();

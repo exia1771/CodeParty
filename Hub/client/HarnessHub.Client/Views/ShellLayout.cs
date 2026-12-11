@@ -23,14 +23,18 @@ public static class ShellLayout
     public const double WindowMinHeight = 560;
     public const double ChatMinWidth = 420;
     public const double ChatColumnMinWidth = 320;
-    public const double ChatColumnGutter = 56;
+    public const double ChatColumnMaxWidth = 860;
+    public const double ChatColumnGutter = 24;
     public const double ChatColumnRatio = 0.50;
     public const double ActivityBandRatio = 0.55;
     public const double RailCollapsedWidth = 72;
     public const double RailExpandedMinWidth = 260;
     public const double RailExpandedMaxWidth = 480;
     public const double RightMinWidth = 300;
-    public static double PreferredColumnWidth(double referenceArea) => PreferredWidth(referenceArea, ChatColumnRatio);
+    public static double PreferredColumnWidth(double referenceArea) =>
+        double.IsFinite(referenceArea) && referenceArea > 0
+            ? Math.Floor(Math.Min(ChatColumnMaxWidth, Math.Max(ChatColumnMinWidth, referenceArea - 2 * ChatColumnGutter)))
+            : ChatColumnMinWidth;
 
     public static double PreferredActivityWidth(double referenceArea) => PreferredWidth(referenceArea, ActivityBandRatio);
 
@@ -39,11 +43,11 @@ public static class ShellLayout
             ? Math.Floor(referenceArea * ratio)
             : ChatColumnMinWidth;
 
-    /// <summary>Reserve the activity band and its gutters before docking optional panes; small windows keep their usable remainder.</summary>
+    /// <summary>Reserve chat reading width before docking the expanded rail; small windows keep their usable remainder.</summary>
     public static double ChatWidthBudget(double width, double permanentRailWidth = RailCollapsedWidth)
     {
         var available = Math.Max(ChatMinWidth, width - permanentRailWidth);
-        return Math.Min(available, Math.Max(ChatMinWidth, PreferredActivityWidth(available) + 2 * ChatColumnGutter));
+        return Math.Min(available, Math.Max(ChatMinWidth, PreferredActivityWidth(available) + 2 * 56));
     }
 
     public static double RightWidthLimit(double width, double leftWidth, double permanentRailWidth = RailCollapsedWidth) =>

@@ -148,17 +148,19 @@ internal static class DualRailChecks
         model.SelectedGroup.Append(message);
         Drain();
         var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
-        list.ScrollIntoView(message);
+        var displayItem = list.Items.Contains(message)
+            ? (object)message
+            : list.Items.OfType<FriendActivityBubbleViewModel>().Single(b => ReferenceEquals(b.CurrentMessage, message));
+        list.ScrollIntoView(displayItem);
         Drain();
-        var row = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(message);
+        var row = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(displayItem);
         var body = Descendants<SelectableMessage>(row).First(element => element.Name == "BodyText");
         var height = body.ActualHeight;
         var bodyWidth = body.ActualWidth;
         var root = (FrameworkElement)window.FindName("Root");
         var expected = ShellLayout.PreferredColumnWidth(root.ActualWidth - ShellLayout.RailCollapsedWidth);
-            Assert(expected <= (root.ActualWidth - ShellLayout.RailCollapsedWidth) * .50
-                && expected > (root.ActualWidth - ShellLayout.RailCollapsedWidth) * .50 - 1,
-                "the normal reading target must be at most 50% of the window before optional panes");
+        Assert(Math.Abs(expected - ShellLayout.ChatColumnMaxWidth) < 1,
+            $"Phase 1 wide reading target should cap at {ShellLayout.ChatColumnMaxWidth} DIP, got {expected}");
         foreach (var right in new[] { false, true })
         foreach (var left in new[] { false, true })
         {

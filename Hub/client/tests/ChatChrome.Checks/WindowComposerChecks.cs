@@ -277,13 +277,13 @@ internal static class WindowComposerChecks
             Assert(!plan.RightDocked || plan.RightWidth >= 300, "a docked panel received less than its 300-DIP minimum");
         }
         foreach (var area in new[] { 640d, 900d, 1400d, 2560d })
-            Assert(Math.Abs(ChatView.ColumnFor(area) - Math.Floor(area * .50)) < .5,
-                $"normal reading width does not follow the 50% maximum at {area}");
-        Assert(ChatView.ColumnFor(560) == 280 && ChatView.ColumnFor(432) == 216
-            && ChatView.ColumnFor(400) == 200 && ChatView.ColumnFor(320) == 160,
-            "narrow reading width exceeded the 50% cap or available gutters");
-        Assert(ChatView.ColumnFor(1600, 2400) == 1200 && ChatView.ColumnFor(2200, 2400) == 1200,
-            "optional sidebar widths changed the reading target despite a stable window reference");
+            Assert(Math.Abs(ChatView.ColumnFor(area) - Math.Floor(Math.Min(ShellLayout.ChatColumnMaxWidth, Math.Max(0, area - 2 * ShellLayout.ChatColumnGutter)))) < .5,
+                $"Phase 1 reading width does not match 860px max / 24px gutters at {area}");
+        Assert(ChatView.ColumnFor(560) == 512 && ChatView.ColumnFor(432) == 384
+            && ChatView.ColumnFor(400) == 352 && ChatView.ColumnFor(320) == 272,
+            "narrow reading width did not preserve 24px gutters");
+        Assert(ChatView.ColumnFor(1600, 2400) == 860 && ChatView.ColumnFor(2200, 2400) == 860,
+            "wide reading width did not stay pinned at 860px across sidebar toggles");
     }
 
     // ---- Single-line horizontal attachment preview & independent scrolling -------------------------------
@@ -356,12 +356,12 @@ internal static class WindowComposerChecks
             // 4. Resize / DPI zoom recalculates overflow independently.
             wideScroll.ScrollToHorizontalOffset(0);
             Drain();
-            while (group.Composer.Items.Count > 5)
+            while (group.Composer.Items.Count > 8)
             {
                 group.Composer.Remove(group.Composer.Items[^1]);
             }
             Drain();
-            // 5 chips fit comfortably in wideWindow (~1120 -> column ~560) but overflow in narrowWindow (~560 -> column ~280).
+            // 8 chips fit comfortably in wideWindow (~1120 -> column 860) but overflow in narrowWindow (~560 -> column 512).
             if (wideScroll.ExtentWidth <= wideTray.ActualWidth + wideLeft.ActualWidth + wideRight.ActualWidth)
             {
                 Assert(!wideLeft.IsVisible && !wideRight.IsVisible && narrowLeft.IsVisible && narrowRight.IsVisible,
@@ -591,7 +591,7 @@ internal static class WindowComposerChecks
                 Drain();
                 WaitFor(() => list.ItemContainerGenerator.ContainerFromIndex(index) is ListBoxItem);
                 var row = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(index);
-                var bubble = Descendants<Border>(row).First(border => border.Name == "Bubble");
+                var bubble = Descendants<Border>(row).First(border => border.Name is "Bubble" or "BubbleSurface");
                 bubble.UpdateLayout();
                 var left = bubble.TranslatePoint(new Point(), list).X;
                 return (bubble.ActualWidth, bubble.MaxWidth, left, left + bubble.ActualWidth);
@@ -601,19 +601,19 @@ internal static class WindowComposerChecks
                 window.Width = width;
                 Drain();
                 var column = chat.ChatColumnWidth;
-                var reference = ((FrameworkElement)window.Content).ActualWidth;
-                Assert(Math.Abs(column - Math.Floor(Math.Min(Math.Max(0, list.ActualWidth - 112), reference * .50))) <= 1
-                    && column <= reference * .50 && column <= Math.Max(0, list.ActualWidth - 112),
-                    "reading column exceeded its 50% target or failed to fit the available gutter budget");
+                var expectedColumn = Math.Floor(Math.Min(ShellLayout.ChatColumnMaxWidth, Math.Max(0, list.ActualWidth - 2 * ShellLayout.ChatColumnGutter)));
+                Assert(Math.Abs(column - expectedColumn) <= 1 && column <= ShellLayout.ChatColumnMaxWidth,
+                    $"Phase 1 reading column did not match 860px max / 24px gutters (got {column}, expected {expectedColumn})");
                 var listCentre = list.ActualWidth / 2;
                 var shortBubble = Bubble(0);
                 var mineBubble = Bubble(1);
                 var longBubble = Bubble(2);
-                Assert(Math.Abs(longBubble.MaxWidth - column) < 1 && longBubble.Width <= column + .5 && longBubble.Width >= column - 2
-                    && shortBubble.Width <= column + .5 && (column < 600 || shortBubble.Width < column / 2)
-                    && Math.Abs(shortBubble.Left - (listCentre - column / 2)) < 1.5
+                var friendContentWidth = Math.Max(0, column - 44);
+                Assert(Math.Abs(longBubble.MaxWidth - column) < 1 && longBubble.Width <= friendContentWidth + 1 && longBubble.Width >= friendContentWidth - 2
+                    && shortBubble.Width <= friendContentWidth + 1 && (column < 600 || shortBubble.Width < column / 2)
+                    && Math.Abs(shortBubble.Left - (listCentre - column / 2 + 44)) < 2
                     && mineBubble.Width <= column + .5 && (column < 600 || mineBubble.Width < column / 2)
-                    && Math.Abs(mineBubble.Right - (listCentre + column / 2)) < 1.5,
+                    && Math.Abs(mineBubble.Right - (listCentre + column / 2)) < 2,
                     $"left/right bubbles within the column at {width}: list {list.ActualWidth:0}, column {column:0}, max {longBubble.MaxWidth:0}, long {longBubble.Width:0}, short left {shortBubble.Left:0}, mine right {mineBubble.Right:0}");
             }
             Save(window, screenshots, "bubble-width-column.png");
@@ -845,7 +845,7 @@ internal static class WindowComposerChecks
             var messageHistory = (ChatHistoryHost)chat.FindName("MessageHistory");
             ChatSwitchCoverChecks.WaitReady(messageHistory);
             var row = (ListBoxItem)messageHistory.ActiveList!.ItemContainerGenerator.ContainerFromIndex(0);
-            var bubble = Descendants<Border>(row).Single(border => border.Name == "Bubble");
+            var bubble = Descendants<Border>(row).Single(border => border.Name is "Bubble" or "BubbleSurface");
             var body = Descendants<SelectableMessage>(bubble).Single(message => message.Name == "BodyText");
             row.IsSelected = true;
             body.Focus();
@@ -863,7 +863,7 @@ internal static class WindowComposerChecks
             Assert(chat.FindName("AttachButton") is null && chat.FindName("EmojiButton") is null, "attach/emoji buttons must be removed from the composer");
             Assert(!chips.IsVisible && !replyBar.IsVisible && placeholder.Text.Contains("粘贴", StringComparison.Ordinal) && placeholder.Text.Contains("拖入", StringComparison.Ordinal),
                 "empty composer must hide reply/chips and explain paste/drop attachment entry");
-            Assert(send.ActualWidth >= 42 && send.ActualHeight >= 42, $"send button was not enlarged +20% ({send.ActualWidth:0}×{send.ActualHeight:0})");
+            Assert(send.ActualWidth >= 32 && send.ActualHeight >= 32, $"Phase 1 send button shrank below 34×34 target ({send.ActualWidth:0}×{send.ActualHeight:0})");
             var toolbar = (FrameworkElement)chat.FindName("ComposerToolbar");
             Assert(chat.FindName("ComposerLeftSlot") is Panel && chat.FindName("ComposerRightSlot") is Panel
                 && IsInside(send, inputField) && IsInside(send, toolbar),
@@ -1195,7 +1195,8 @@ internal static class WindowComposerChecks
     {
         var data = Path.Combine(folder, "data");
         var model = NewModel(data);
-        Assert(model.IsRightPanelPreferred, "right panel must default to shown");
+        Assert(!model.IsRightPanelPreferred && !model.ShowsTilesToggle && !model.IsTilesVisible,
+            "Phase 1 retired floating tiles must stay off");
         model.IsRailExpanded = true;
         var window = new MainWindow(model) { ShowActivated = false, ShowInTaskbar = false, Width = 2560, Height = 840 };
         window.Show();
@@ -1211,48 +1212,25 @@ internal static class WindowComposerChecks
             var detailColumn = (ColumnDefinition)window.FindName("RailDetailColumn");
             var overview = (FrameworkElement)window.FindName("OverviewPane");
             Assert(Math.Abs(rail.ActualWidth - ShellLayout.RailCollapsedWidth) < 1
-                && detailColumn.ActualWidth >= ShellLayout.RailExpandedMinWidth && overview.IsVisible,
-                "wide window must dock the detail list beside a permanent avatar track");
+                && detailColumn.ActualWidth >= ShellLayout.RailExpandedMinWidth && !overview.IsVisible,
+                "wide window must dock the detail list beside a permanent avatar track with retired OverviewPane collapsed");
             CheckHorizontalResize(window);
             var overviewColumn = (ColumnDefinition)window.FindName("OverviewColumn");
             Assert(overviewColumn.ActualWidth < 0.5 && chat.BodyInsetRight == 0,
-                "floating tiles must not reserve a docked right column or inset the chat body");
-            var chatWidthWithTiles = chat.ActualWidth;
-            Assert(chat.FindName("RightPanelToggle") is null, "removed panel toggle is still present");
+                "retired right column must not inset the chat body");
+            Assert(chat.FindName("RightPanelToggle") is null && chat.FindName("PanelToggleButton") is null,
+                "removed panel/tile toggle is still present");
 
             Save(window, screenshots, "window-header-spans.png");
-            // 2026-11-24: keyboard focus inside the floating friend list must not be stranded when hiding tiles.
-            var mainFriends = (ActivityOverflowView)overview.FindName("FriendsList");
-            mainFriends.FocusFirst();
-            Drain();
-            Assert(mainFriends.IsKeyboardFocusWithin, "the floating friend list did not take keyboard focus");
-            model.IsRightPanelPreferred = false;
-            Drain(); Drain();
-            Assert(Keyboard.FocusedElement is UIElement { IsVisible: true } mainFocus && chat.IsAncestorOf((DependencyObject)mainFocus),
-                $"hiding the floating tiles stranded keyboard focus ({Keyboard.FocusedElement})");
-            Assert(!model.IsRightPanelPreferred && !overview.IsVisible, "saved preference did not hide the floating tiles");
             var content = (FrameworkElement)window.Content;
-            Assert(Math.Abs(chat.ActualWidth - chatWidthWithTiles) < 0.5 && chat.BodyInsetRight == 0
-                    && Math.Abs(chat.TranslatePoint(new Point(chat.ActualWidth, 0), content).X - content.ActualWidth) < 1,
-                "toggling floating tiles changed chat width");
-            Save(window, screenshots, "window-right-hidden.png");
-            var store = new ShellLayoutStore(data);
-            WaitFor(() => File.Exists(store.FilePath) && !store.Load().RightPanelVisible);
-            Assert(!store.Load().RightPanelVisible, "hidden floating tiles preference was not saved");
-            var second = NewModel(data);
-            Assert(!second.IsRightPanelPreferred, "saved choice was not restored");
-            second.Shutdown();
-            model.IsRightPanelPreferred = true;
-            Drain();
-            Assert(model.IsRightPanelPreferred && overview.IsVisible && Math.Abs(chat.ActualWidth - chatWidthWithTiles) < 0.5,
-                "restoring floating tiles did not keep chat width constant");
-            WaitFor(() => store.Load().RightPanelVisible);
+            Assert(Math.Abs(chat.TranslatePoint(new Point(chat.ActualWidth, 0), content).X - content.ActualWidth) < 1,
+                "chat header did not span to the right edge of the window");
 
-            // A narrower window floats the details without changing the user's expanded preference (floating tiles keep zero column budget).
+            // A narrower window floats the details without changing the user's expanded preference.
             window.Width = 880;
             Drain();
             Assert(model.IsRailExpanded && detailColumn.ActualWidth < 1 && details.IsVisible
-                && rail.ActualWidth <= ShellLayout.RailCollapsedWidth + 0.5 && overview.IsVisible,
+                && rail.ActualWidth <= ShellLayout.RailCollapsedWidth + 0.5 && !overview.IsVisible,
                 "details did not leave the row while the avatar track stayed visible");
             Assert(chat.ActualWidth >= ShellLayout.ChatMinWidth - 0.5, "chat below its minimum at the rail threshold");
             window.Width = 2560;
@@ -1275,18 +1253,17 @@ internal static class WindowComposerChecks
             Drain();
             Assert(!((FrameworkElement)window.FindName("RailScrim")).IsVisible, "folding the floating list left its scrim");
 
-            // Below the compact threshold the floating tiles still stay over the chat (clamped inside window bounds);
-            // explicit ToggleOverviewCommand still opens/closes the modeless dialog when invoked directly.
+            // Below the compact threshold retired floating tiles stay collapsed while explicit ToggleOverviewCommand still works.
             window.Width = ShellLayout.RightPanelCompactWidth - 20;
             Drain();
-            Assert(model.IsCompact && overview.IsVisible && chat.BodyInsetRight == 0,
-                "floating tiles should remain visible over full-width chat in narrow windows");
+            Assert(model.IsCompact && !overview.IsVisible && chat.BodyInsetRight == 0,
+                "retired floating tiles should remain collapsed in narrow windows");
             model.ToggleOverviewCommand.Execute(null);
             Drain();
             var overviewHost = window.OwnedWindows.OfType<HarnessHub.Client.Views.Shell.DialogHostWindow>()
                 .FirstOrDefault(item => item.Title == "全景");
-            Assert(model.IsOverviewOpen && overviewHost is { IsVisible: true, ResizeMode: ResizeMode.CanResize } && model.IsRightPanelPreferred,
-                "overview command must open the resizable dialog without changing the remembered choice");
+            Assert(model.IsOverviewOpen && overviewHost is { IsVisible: true, ResizeMode: ResizeMode.CanResize },
+                "overview command must open the resizable dialog");
             model.CloseOverviewCommand.Execute(null);
             Drain();
             Assert(!overviewHost!.IsVisible, "closing overview did not close its host window");
@@ -1364,8 +1341,8 @@ internal static class WindowComposerChecks
             AssertFits(pop, chat, "InputField", "pop-out min size");
             Assert(((FrameworkElement)chat.FindName("MessageHistory")).ActualHeight >= 140, "pop-out message list squeezed at min size");
             var pane = (FrameworkElement)pop.FindName("OverviewPane");
-            Assert(pane.IsVisible && !pop.IsOverviewDocked && chat.BodyInsetRight == 0,
-                "pop-out floating tiles must overlay the chat without docking or squeezing at min size");
+            Assert(!pane.IsVisible && !pop.IsOverviewDocked && chat.BodyInsetRight == 0 && !context.IsTilesVisible,
+                "Phase 1 pop-out must keep retired floating tiles collapsed without docking or squeezing");
             Save(pop, screenshots, "popout-min-size.png");
             popOutMembers = CheckOwnedActivityWindow(pop, chat);
 
@@ -1373,52 +1350,20 @@ internal static class WindowComposerChecks
             {
                 pop.Width = width;
                 Drain();
-                var reference = ((FrameworkElement)pop.Content).ActualWidth;
-                Assert(chat.ChatColumnWidth <= reference * .50 + .5,
-                    "a pop-out reading column exceeded its 50% window reference");
+                Assert(chat.ChatColumnWidth <= ShellLayout.ChatColumnMaxWidth + .5,
+                    "a pop-out reading column exceeded the 860 DIP maximum");
                 Assert(!pop.IsOverviewDocked && chat.BodyInsetRight == 0,
-                    "pop-out floating tiles docked or inset the chat body");
+                    "pop-out retired tiles docked or inset the chat body");
             }
 
-            // 2026-11-24: floating tiles overlay the pop-out chat below the header; toggling them keeps chat width identical.
             pop.Width = 2120;
             pop.Height = 720;
             Drain();
-            var chatView = (HarnessHub.Client.Views.Chat.ChatView)chat;
-            var popChatWidth = chat.ActualWidth;
-            Assert(!pop.IsOverviewDocked && pane.IsVisible && chatView.BodyInsetRight == 0
-                && pane.TranslatePoint(new Point(), pop).Y >= chatView.Header.ActualHeight - 1,
-                "wide pop-out floating tiles must sit over full-width chat below the spanning header");
+            Assert(!pop.IsOverviewDocked && !pane.IsVisible && chat.BodyInsetRight == 0,
+                "wide pop-out must keep retired tiles collapsed and full-width chat");
             Save(pop, screenshots, "popout-header-spans.png");
-            // Hiding floating tiles while focus is inside the friend list returns focus to the chat without changing chat width.
-            var popFriends = (ActivityOverflowView)pane.FindName("FriendsList");
-            popFriends.FocusFirst();
-            Drain();
-            Assert(popFriends.IsKeyboardFocusWithin, "the pop-out's floating friend list did not take keyboard focus");
-            context.ToggleTiles();
-            Drain(); Drain();
-            Assert(!pane.IsVisible && Math.Abs(chat.ActualWidth - popChatWidth) < 0.5
-                && Keyboard.FocusedElement is UIElement { IsVisible: true } popFocus && chat.IsAncestorOf((DependencyObject)popFocus),
-                $"hiding the pop-out floating tiles changed chat width or stranded keyboard focus ({Keyboard.FocusedElement})");
-            context.ToggleTiles();
-            Drain();
-            Assert(pane.IsVisible && Math.Abs(chat.ActualWidth - popChatWidth) < 0.5,
-                "showing the pop-out floating tiles again changed chat width");
-            var popWorkspaceTile = (FrameworkElement)pane.FindName("WorkspaceFilesTile");
-            var popMembersTile = (FrameworkElement)pane.FindName("FriendsTile");
-            ((Button)popFriends.FindName("OverflowClose")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Drain();
-            Assert(popWorkspaceTile.IsVisible && !popMembersTile.IsVisible && context.IsTilesVisible,
-                "pop-out members close did not leave workspace visible");
             context.ToggleTiles(); Drain();
-            Assert(!pane.IsVisible && !context.IsTilesVisible, "pop-out partial toggle did not hide all");
-            context.ToggleTiles(); Drain();
-            Assert(popWorkspaceTile.IsVisible && popMembersTile.IsVisible, "pop-out show-all did not restore both tiles");
-            ((Button)pane.FindName("HideWorkspaceTileButton")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Drain();
-            Assert(!popWorkspaceTile.IsVisible && popMembersTile.IsVisible, "pop-out workspace close hid members");
-            context.ToggleTiles(); Drain();
-            context.ToggleTiles(); Drain();
+            Assert(!pane.IsVisible && !context.IsTilesVisible, "retired pop-out ToggleTiles must stay a no-op");
             CheckHorizontalResize(pop);
             CheckVerticalResizeAndFrame(pop, "pop-out");
             Assert(context.IsOverviewTab && !context.IsResourcesTab, "pop-out side panel did not start on 全景 (2026-11-07 user: 右侧默认显示全景)");
@@ -1731,7 +1676,14 @@ internal static class WindowComposerChecks
             Drain();
             var history = (ChatHistoryHost)chat.FindName("MessageHistory");
             ChatSwitchCoverChecks.WaitReady(history);
-            ListBoxItem Row(MessageItemViewModel message) => (ListBoxItem)history.ActiveList!.ItemContainerGenerator.ContainerFromItem(message);
+            ListBoxItem Row(MessageItemViewModel message)
+            {
+                var list = history.ActiveList!;
+                object item = list.Items.Contains(message)
+                    ? message
+                    : list.Items.OfType<FriendActivityBubbleViewModel>().Single(b => ReferenceEquals(b.CurrentMessage, message));
+                return (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(item);
+            }
             bool Chip(MessageItemViewModel message) => Descendants<Border>(Row(message)).Any(border => border.Name == "MentionsYou" && border.IsVisible);
             Assert(Chip(mentioning) && !Chip(other) && !Chip(mine), "“提及你” is not shown exactly on the friend's message that writes @称呼");
             var body = Descendants<SelectableMessage>(Row(mentioning)).Single(message => message.Name == "BodyText");

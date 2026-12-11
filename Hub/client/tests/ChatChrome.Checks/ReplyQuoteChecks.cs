@@ -219,12 +219,16 @@ internal static class ReplyQuoteChecks
             Assert(group.ReplyTarget is not null, "ReplyCommand failed when invoked with matching MessageId after rebuild");
             group.CancelReplyCommand.Execute(null);
 
-            // Verify HasBody == false hides 引用 in BubbleMenu and MessageMenu.
-            await ScrollToAsync(list, emptyBody);
-            var emptyRow = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(emptyBody);
-            InvokePopupControlService(emptyRow);
-            var emptyMenu = emptyRow.ContextMenu;
-            Assert(emptyMenu is { IsOpen: true }, "emptyBody MessageMenu did not open");
+            // Verify HasBody == false hides 引用 in BubbleMenu / ActivityBubbleMenu / MessageMenu.
+            var emptyDisplayItem = group.ChatStream.ResolveDisplayItem(emptyBody.MessageId!.Value) ?? emptyBody;
+            await ScrollToAsync(list, emptyDisplayItem);
+            var emptyRow = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(emptyDisplayItem);
+            FrameworkElement emptyMenuOwner = emptyDisplayItem is FriendActivityBubbleViewModel
+                ? Descendants<Border>(emptyRow).Single(b => b.Name == "BubbleSurface")
+                : emptyRow;
+            InvokePopupControlService(emptyMenuOwner);
+            var emptyMenu = emptyMenuOwner.ContextMenu;
+            Assert(emptyMenu is { IsOpen: true }, "emptyBody context menu did not open");
             var emptyQuoteItem = emptyMenu!.Items.OfType<MenuItem>().FirstOrDefault(i => Equals(i.Header, "引用"));
             Assert(emptyQuoteItem is null || emptyQuoteItem.Visibility != Visibility.Visible, "引用 must be hidden when HasBody is false");
             emptyMenu.IsOpen = false;
