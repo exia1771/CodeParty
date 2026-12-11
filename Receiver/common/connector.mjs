@@ -29,7 +29,7 @@ import { RequestUsageLedger, RequestUsageSync } from './request-usage.mjs';
 import { MemoryManagement } from './memory-management.mjs';
 import { QuotaSync } from './quota-sync.mjs';
 import { TurnControls } from './turn-controls.mjs';
-import { WorkLog, WorkStore, WorkSync, workSessionKey } from './work-log.mjs';
+import { WorkLog, WorkStore, WorkSync, workSessionKey, timelineTurnKey } from './work-log.mjs';
 import { LiveActivity } from './live-activity.mjs';
 import { hasInteractionOutput, PLAN_CONTINUATION_PROMPT, planContinuationAllowed } from './plan-continuation.mjs';
 import { upstreamRetryDelay, UPSTREAM_RECOVERY_PROMPT } from './upstream-recovery.mjs';
@@ -299,6 +299,7 @@ export class Connector {
     this.backgroundTaskTargets = false;
     this.unplannedActivity = false;
     this.displayMetadata = false;
+    this.timelineActivities = false;
     // Desktop work panel (receiver-work): only while the Hub declares receiver_work.
     this.runtime.on('work', data => {
       const route = [...this.routes.values()].find(item => item.threadId === data.threadId);
@@ -2069,6 +2070,7 @@ export class Connector {
   configureWork() {
     if (this.stopped) return;
     this.workSync.configure(this.interactionEntries?.receiver_work === true);
+    this.timelineActivities = this.workSync.enabled && this.interactionEntries?.timeline_activities === true;
     this.configureLiveWork();
     this.backgroundTasks = this.workSync.enabled && this.interactionEntries?.receiver_background_tasks === true;
     this.runtime.configureBackgroundTaskResults?.(this.backgroundTasks);
@@ -2082,7 +2084,7 @@ export class Connector {
         route.work.backgroundTaskDetails === this.backgroundTaskDetails &&
         route.work.backgroundTaskTargets === this.backgroundTaskTargets &&
         route.work.unplannedActivity === this.unplannedActivity && route.work.fileWorktrees === this.fileWorktrees &&
-        route.work.displayMetadata === this.displayMetadata)) continue;
+        route.work.displayMetadata === this.displayMetadata && route.work.timelineActivities === this.timelineActivities)) continue;
       route.work.backgroundTasks = this.backgroundTasks;
       route.work.backgroundTaskHistory = this.backgroundTaskHistory;
       route.work.backgroundTaskDetails = this.backgroundTaskDetails;
@@ -2090,6 +2092,7 @@ export class Connector {
       route.work.unplannedActivity = this.unplannedActivity;
       route.work.fileWorktrees = this.fileWorktrees;
       route.work.displayMetadata = this.displayMetadata;
+      route.work.timelineActivities = this.timelineActivities;
       this.workSync.changed(route, { urgent: true });
     }
     if (!this.workSync.enabled) {
@@ -2134,7 +2137,8 @@ export class Connector {
       route.work = new WorkLog({ redact: value => this.redactWork(value), backgroundTasks: this.backgroundTasks,
         backgroundTaskHistory: this.backgroundTaskHistory, backgroundTaskDetails: this.backgroundTaskDetails,
         backgroundTaskTargets: this.backgroundTaskTargets,
-        unplannedActivity: this.unplannedActivity, fileWorktrees: this.fileWorktrees, displayMetadata: this.displayMetadata });
+        unplannedActivity: this.unplannedActivity, fileWorktrees: this.fileWorktrees, displayMetadata: this.displayMetadata,
+        timelineActivities: this.timelineActivities });
       const work = route.work;
       work.onFile = ({ path: filePath, root }, update) => {
         const threadId = route.threadId;
@@ -2162,6 +2166,7 @@ export class Connector {
     route.work.unplannedActivity = this.unplannedActivity;
     route.work.fileWorktrees = this.fileWorktrees;
     route.work.displayMetadata = this.displayMetadata;
+    route.work.timelineActivities = this.timelineActivities;
     route.work.ensureSession(key, route.threadId);
     const restored = created ? this.workStore.adopt(storeKey, route.work) : false;
     if (created) this.runtime.attachWork?.(route.threadId, route.work, options => {
@@ -2201,8 +2206,11 @@ export class Connector {
       return;
     }
     const at = data.at ?? undefined;
+    // Only explicit turn identity from the adapter's already owner-checked work event.
+    // Never borrow the current source/turn for missing IDs or derive identities from UI labels.
+    const turnKey = work.timelineActivities && data.threadId === route.threadId ? timelineTurnKey(work.sessionKey, data.turnId) : null;
     if (data.type === 'plan') {
-      if (work.setPlan(data.plan, at)) this.workSync.changed(route, { urgent: true });
+      if (work.setPlan(data.plan, at, turnKey)) this.workSync.changed(route, { urgent: true });
       return;
     }
     const { item } = data;
@@ -2210,7 +2218,8 @@ export class Connector {
     const lines = files.length ? (files.every(file => file.lines) ? files.reduce((total, file) => ({
       added: total.added + file.lines.added, removed: total.removed + file.lines.removed }), { added: 0, removed: 0 }) : null) : undefined;
     const changed = work.item(item.id, { kind: item.kind, title: item.title, command: item.command ?? undefined,
-      text: item.text, status: item.status, exitCode: item.exitCode, durationMs: item.durationMs, paths: item.paths, lines }, at);
+      text: item.text, status: item.status, exitCode: item.exitCode, durationMs: item.durationMs, paths: item.paths, lines }, at,
+      work.timelineActivities ? { turnKey, skill: item.skill === true && data.threadId === route.threadId } : undefined);
     for (const file of files) work.file(file, at);
     if (changed || files.length) this.workSync.changed(route);
   }

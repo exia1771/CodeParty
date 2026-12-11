@@ -42,6 +42,7 @@ public static class DesktopProtocol
     public const string ReceiverTurnProgressHeader = "X-HarnessHub-Receiver-Turn-Progress";
     public const string CacheUsageHeader = "X-HarnessHub-Cache-Usage";
     public const string RequestUsageHeader = "X-HarnessHub-Request-Usage";
+    public const string TimelineActivitiesHeader = "X-HarnessHub-Timeline-Activities";
     public const string MemoryManagementHeader = "X-HarnessHub-Memory-Management";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";

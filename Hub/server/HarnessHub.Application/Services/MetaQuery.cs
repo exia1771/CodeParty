@@ -105,6 +105,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverLifetimeCosts = true,
                 ReceiverUsageLedger = true,
                 ReceiverRequestUsage = true,
+                TimelineActivities = true,
                 UsageCacheHits = true,
                 ReceiverMemoryManagement = true,
                 ReceiverEndpointProfiles = true,

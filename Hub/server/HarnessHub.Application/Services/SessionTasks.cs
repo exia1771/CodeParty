@@ -115,7 +115,7 @@ internal static class SessionTasks
     }
 
     /// <summary>§4 inside an accepted receiver-work sync, after the identity and revision fences.</summary>
-    public static async Task ObserveAsync(IDataSession session, ProjectMember member, Guid branchId, string sessionKey,
+    public static async Task<SessionTaskRecord?> ObserveAsync(IDataSession session, ProjectMember member, Guid branchId, string sessionKey,
         ReceiverWorkSnapshot snapshot, DateTimeOffset now, CancellationToken cancellationToken)
     {
         var current = Current(session, member.ProjectId, member.MembershipId, branchId);
@@ -132,12 +132,12 @@ internal static class SessionTasks
         {
             if (plan.Count > 0) current.AttachPlan(SerializePlan(snapshot), sessionKey, now);
             else current.AdoptSession(sessionKey);
-            return;
+            return current;
         }
         if (plan.Count == 0)
         {
             current?.AdoptSession(sessionKey);
-            return;
+            return current;
         }
 
         if (current is not null)
@@ -146,7 +146,7 @@ internal static class SessionTasks
             if (!Replaces(previous, plan))
             {
                 current.AttachPlan(SerializePlan(snapshot), sessionKey, now);
-                return;
+                return current;
             }
             var allDone = previous.Count > 0 && previous.All(entry => entry.Status == ReceiverWorkPlanStatuses.Completed);
             current.End(allDone ? SessionTaskStatuses.Completed : SessionTaskStatuses.Replaced, now);
@@ -158,6 +158,7 @@ internal static class SessionTasks
         started.AttachPlan(SerializePlan(snapshot), sessionKey, now);
         session.Add(started);
         Trim(session, member.ProjectId, member.MembershipId, branchId, started);
+        return started;
     }
 
     /// <summary>A Hub-side fresh session replaces the native session; its current task ends, history stays.</summary>

@@ -232,6 +232,9 @@ export function workItem(id, name, input, status = 'running') {
   if (name === 'WebSearch') return { ...base, kind: 'search', title: text(value.query) };
   if (name === 'WebFetch') return { ...base, kind: 'fetch', title: text(value.url) };
   if (name.startsWith('mcp__')) return { ...base, kind: 'tool', title: name.slice(5).replace('__', '.') };
+  // The native tool_use name proves a Skill invocation; the name/parameters of a
+  // selected skill are not timeline metadata, nor is a mounted extension a use.
+  if (name === 'Skill') return { ...base, kind: 'tool', title: name, skill: true };
   if (name === 'Task' || name === 'Agent') return { ...base, kind: 'tool', title: text(value.description) ?? name };
   return { ...base, kind: 'tool', title: name };
 }

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using HarnessHub.Application.Abstractions;
@@ -7,10 +8,13 @@ using HarnessHub.Application.Services;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Desktop;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
+using HarnessHub.Contracts.Sessions;
 using HarnessHub.Domain;
+using HarnessHub.Remote;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
 using Xunit;
@@ -424,6 +428,314 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
         var tools = await mcp.ListToolsAsync();
         Assert.DoesNotContain(tools, tool => tool.Name.Contains("work", StringComparison.OrdinalIgnoreCase) &&
             !tool.Name.Contains("workspace", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(tools, tool => tool.Name.Contains("timeline_activit", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Timeline_observes_real_changes_without_private_payload_or_inferred_ancestry()
+    {
+        var route = await RouteAsync();
+        var branch = (await Queries.GetSnapshotAsync(route.ProjectId)).Project.ActiveBranchId!.Value;
+        var cursor = (await Queries.GetSnapshotAsync(route.ProjectId)).EventCursor;
+        var skill = new ReceiverWorkItem { Id = "native-skill", Kind = ReceiverWorkItemKinds.Tool, Title = "PRIVATE-SKILL-TITLE",
+            Status = ReceiverWorkItemStatuses.Running, StartedAt = At.AddSeconds(5), DurationMs = 100 };
+        var live = skill with { Id = "live-" + new string('a', 40) };
+        var labeled = skill with { Id = "system-marker", SystemLabel = ReceiverWorkSystemLabels.Waiting };
+        var key = new string('a', 64);
+        var command = Command(route, "timeline-session", 1);
+        command = command with
+        {
+            Snapshot = command.Snapshot with { UnplannedActivity = new ReceiverWorkActivity { Items = [skill, live, labeled], ItemsTruncated = false } },
+            TimelineAttribution = [new() { ItemId = skill.Id, TurnKey = key, Skill = true }], TimelinePlanTurnKey = key
+        };
+        Assert.True((await SyncAsync(route, command)).Accepted);
+        var first = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new());
+        Assert.Equal("partial", first.Coverage);
+        Assert.Equal(3, first.Items.Count);
+        Assert.All(first.Items, item => { Assert.Equal(branch, item.BranchId); Assert.Equal(route.MembershipId, item.MembershipId); });
+        var plan = Assert.Single(first.Items, item => item.Kind == "plan");
+        Assert.Equal("initial", plan.Subtype);
+        Assert.Equal(2, plan.StepsTotal);
+        Assert.Equal(1, plan.StepsInProgress);
+        Assert.Equal(key, plan.TurnKey);
+        var commandItem = Assert.Single(first.Items, item => item.Subtype == "command");
+        Assert.Equal("0", commandItem.PlanEntryId);
+        Assert.NotNull(commandItem.SessionTaskId);
+        Assert.Equal(At, commandItem.PlanUpdatedAt);
+        var beforeSkill = Assert.Single(first.Items, item => item.Subtype == "skill");
+        Assert.Equal("Skill", beforeSkill.Summary);
+        Assert.Equal(key, beforeSkill.TurnKey);
+        Assert.Null(beforeSkill.SessionTaskId);
+        Assert.Null(beforeSkill.PlanEntryId);
+        Assert.Null(beforeSkill.PlanUpdatedAt);
+        Assert.False((await SyncAsync(route, command)).Accepted);
+        Assert.True((await SyncAsync(route, command with { Revision = 2 })).Accepted);
+        Assert.Empty((await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(AfterSequence: first.LatestSequence))).Items);
+
+        // Native completion is a new version, preserving first observation and not
+        // rebinding work into the plan which now happens to group it.
+        var completedSkill = skill with { Status = ReceiverWorkItemStatuses.Completed, EndedAt = At.AddSeconds(7), DurationMs = 2000 };
+        var planEntries = command.Snapshot.Plan.Select((item, index) => index == 0 ? item with { Status = ReceiverWorkPlanStatuses.Completed } : item).ToArray();
+        var adjusted = command with
+        {
+            Revision = 3, TimelineAttribution = null, TimelinePlanTurnKey = null,
+            Snapshot = command.Snapshot with
+            {
+                Plan = planEntries, PlanUpdatedAt = At.AddSeconds(2), UnplannedActivity = null,
+                Steps = [command.Snapshot.Steps[0] with { Items = [..command.Snapshot.Steps[0].Items, completedSkill] }]
+            }
+        };
+        Assert.True((await SyncAsync(route, adjusted)).Accepted);
+        var delta = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(AfterSequence: first.LatestSequence));
+        Assert.Equal(2, delta.Items.Count);
+        var afterSkill = Assert.Single(delta.Items, item => item.Subtype == "skill");
+        Assert.Equal(beforeSkill.ActivityId, afterSkill.ActivityId);
+        Assert.Equal(ReceiverWorkItemStatuses.Completed, afterSkill.Status);
+        Assert.Equal(2000, afterSkill.DurationMs);
+        Assert.Equal(beforeSkill.StartedAt, afterSkill.StartedAt);
+        Assert.Equal(key, afterSkill.TurnKey);
+        Assert.Null(afterSkill.SessionTaskId);
+        Assert.Null(afterSkill.PlanEntryId);
+        Assert.Null(afterSkill.PlanUpdatedAt);
+        var adjustedPlan = Assert.Single(delta.Items, item => item.Kind == "plan");
+        Assert.Equal("adjustment", adjustedPlan.Subtype);
+        Assert.NotEqual(plan.ActivityId, adjustedPlan.ActivityId);
+        Assert.Equal(1, adjustedPlan.StepsCompleted);
+
+        var regressed = adjusted with { Revision = 4, Snapshot = adjusted.Snapshot with { Steps = [adjusted.Snapshot.Steps[0] with
+            { Items = [..command.Snapshot.Steps[0].Items, skill] }] } };
+        Assert.True((await SyncAsync(route, regressed)).Accepted);
+        Assert.Empty((await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(AfterSequence: delta.LatestSequence))).Items);
+        var all = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new());
+        Assert.Equal(5, all.Items.Count);
+        using (var remote = new RemoteServiceFactory(new DesktopConnectionOptions { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, fixture.Client))
+        {
+            var rpc = await remote.Create<IAdminService>().GetTimelineActivitiesAsync(route.ProjectId, branch, new(Limit: 2));
+            Assert.Equal(all.Items.Take(2).Select(item => item.Sequence), rpc.Items.Select(item => item.Sequence));
+            Assert.True(rpc.HasMore);
+        }
+        var serialized = JsonSerializer.Serialize(all, HarnessJson.Options);
+        foreach (var forbidden in new[] { FakeThought, FakeCommand, FakePath, "Fixed first step", "Fixed title", "PRIVATE-SKILL-TITLE", "native-skill", "system-marker" })
+            Assert.DoesNotContain(forbidden, serialized, StringComparison.Ordinal);
+        Assert.Equal(cursor, (await Queries.GetSnapshotAsync(route.ProjectId)).EventCursor);
+
+        var latestPage = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(Limit: 2));
+        Assert.True(latestPage.HasMore);
+        Assert.Equal(latestPage.Items.Last().Sequence, latestPage.NextSequence);
+        var olderPage = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(BeforeSequence: latestPage.NextSequence, Limit: 2));
+        Assert.True(olderPage.Items.All(item => item.Sequence < latestPage.NextSequence));
+        var forward = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(AfterSequence: 0, Limit: 2));
+        Assert.True(forward.HasMore);
+        Assert.Equal(forward.Items.Last().Sequence, forward.NextSequence);
+        Assert.True(forward.NextSequence < forward.LatestSequence);
+        Assert.Equal(all.Items.Reverse().Take(2).Select(item => item.Sequence), forward.Items.Select(item => item.Sequence));
+
+        // A new Receiver instance resuming the same native session may restart its
+        // revision counter, but must not create a duplicate logical item observation.
+        route.InstanceId = Guid.NewGuid(); route.StartedAt = route.StartedAt.AddSeconds(1);
+        await ReportAsync(route);
+        Assert.True((await SyncAsync(route, adjusted with { Revision = 1, ReceiverInstanceId = route.InstanceId })).Accepted);
+        Assert.Empty((await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(AfterSequence: all.LatestSequence))).Items);
+        Assert.True((await SyncAsync(route, adjusted with { Revision = 1, ReceiverInstanceId = route.InstanceId, SessionKey = "next-native-session" })).Accepted);
+        var nextSession = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(AfterSequence: all.LatestSequence));
+        Assert.Equal(3, nextSession.Items.Count);
+        Assert.DoesNotContain(nextSession.Items, item => item.ActivityId == beforeSkill.ActivityId);
+        // The stream appended new observations after the earlier forward page.
+        // Resuming that page's actual boundary includes every unread old and new version.
+        var resumed = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(AfterSequence: forward.NextSequence));
+        Assert.Equal(all.Items.Reverse().Skip(2).Concat(nextSession.Items).Select(item => item.Sequence),
+            resumed.Items.Select(item => item.Sequence));
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
+        using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+            Assert.Equal(BusinessErrorCodes.Forbidden, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+                Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new()))).Code);
+        using var publicRead = await route.World.Developer.Client.GetAsync($"/api/v1/projects/{route.ProjectId}/timeline-activities");
+        Assert.False(publicRead.IsSuccessStatusCode);
+    }
+
+    [Fact]
+    public async Task Timeline_clear_fence_blocks_later_versions_and_invalid_attribution_is_rejected()
+    {
+        var route = await RouteAsync();
+        var branch = (await Queries.GetSnapshotAsync(route.ProjectId)).Project.ActiveBranchId!.Value;
+        var command = Command(route, "clear-timeline", 1);
+        var running = command.Snapshot.Steps[0].Items[1] with { Status = ReceiverWorkItemStatuses.Running, EndedAt = null, DurationMs = null };
+        command = command with { Snapshot = command.Snapshot with { Plan = [], PlanUpdatedAt = null, Steps = [],
+            UnplannedActivity = new ReceiverWorkActivity { Items = [running] } } };
+        using (var invalid = await SyncRawAsync(route, command with { TimelineAttribution = [new() { ItemId = "not-in-snapshot", TurnKey = new string('a', 64) }] }))
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        using (var invalid = await SyncRawAsync(route, command with { TimelinePlanTurnKey = new string('a', 64) }))
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        Assert.True((await SyncAsync(route, command)).Accepted);
+        var before = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new());
+        Assert.Single(before.Items);
+        await Admin.ClearConversationBranchHistoryAsync(route.ProjectId, branch, fixture.Options());
+        Assert.Empty((await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new())).Items);
+        var completed = running with { Status = ReceiverWorkItemStatuses.Completed, EndedAt = At.AddSeconds(8), DurationMs = 5000 };
+        var newItem = running with { Id = "fresh-native-operation", StartedAt = fixture.Clock.UtcNow.AddSeconds(1) };
+        Assert.True((await SyncAsync(route, command with { Revision = 2, Snapshot = command.Snapshot with
+        { UnplannedActivity = new ReceiverWorkActivity { Items = [completed, newItem] } } })).Accepted);
+        var visible = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new());
+        Assert.Single(visible.Items);
+        Assert.NotEqual(before.Items[0].ActivityId, visible.Items[0].ActivityId);
+        var another = await RouteAsync();
+        var differentBranch = (await Queries.GetSnapshotAsync(another.ProjectId)).Project.ActiveBranchId!.Value;
+        Assert.Empty((await Admin.GetTimelineActivitiesAsync(another.ProjectId, differentBranch, new())).Items);
+        Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+            Admin.GetTimelineActivitiesAsync(route.ProjectId, differentBranch, new()))).Code);
+    }
+
+    [Fact]
+    public async Task Timeline_old_cropped_items_and_plans_do_not_resurrect_after_clear_and_retention()
+    {
+        var route = await RouteAsync();
+        var branch = (await Queries.GetSnapshotAsync(route.ProjectId)).Project.ActiveBranchId!.Value;
+        var old = Command(route, "same-native-session", 1);
+        Assert.True((await SyncAsync(route, old)).Accepted);
+        Assert.Equal(2, (await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new())).Items.Count);
+        await Admin.ClearConversationBranchHistoryAsync(route.ProjectId, branch, fixture.Options());
+        // The next accepted snapshot clips old activities and no longer carries a plan.
+        Assert.True((await SyncAsync(route, old with { Revision = 2, Snapshot = old.Snapshot with { Plan = [], Steps = [], PlanUpdatedAt = null } })).Accepted);
+        // Simulate the exact outcome of bounded history eviction without thousands of
+        // unrelated fixtures. The previous work snapshot also lacks the old native item.
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            foreach (var row in write.Query<TimelineActivityRecord>().Where(row => row.ProjectId == route.ProjectId).ToList()) write.Remove(row);
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+        Assert.True((await SyncAsync(route, old with { Revision = 3 })).Accepted);
+        Assert.Empty((await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new())).Items);
+        var freshAt = fixture.Clock.UtcNow.AddSeconds(1);
+        var freshItem = old.Snapshot.Steps[0].Items[1] with { Id = "new-native-item", StartedAt = freshAt.AddSeconds(1), EndedAt = freshAt.AddSeconds(2) };
+        var freshPlan = old.Snapshot.Plan.Select(entry => entry with { Text = "new observed plan" + entry.Id }).ToArray();
+        var fresh = old with { Revision = 4, Snapshot = old.Snapshot with { Plan = freshPlan, PlanUpdatedAt = freshAt,
+            Steps = [old.Snapshot.Steps[0] with { Items = [freshItem] }] } };
+        Assert.True((await SyncAsync(route, fresh)).Accepted);
+        var visible = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new());
+        Assert.Equal(2, visible.Items.Count);
+        Assert.All(visible.Items, item => Assert.True(item.StartedAt >= freshAt));
+    }
+
+    [Fact]
+    public async Task Timeline_late_step_items_bind_only_to_an_observed_plan_version_not_a_new_declaration()
+    {
+        var route = await RouteAsync();
+        var branch = (await Queries.GetSnapshotAsync(route.ProjectId)).Project.ActiveBranchId!.Value;
+        var initial = Command(route, "plan-version", 1);
+        Assert.True((await SyncAsync(route, initial)).Accepted);
+        var first = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new());
+        var plan = Assert.Single(first.Items, item => item.Kind == "plan");
+        Assert.NotNull(plan.SessionTaskId);
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
+        Guid declaredTask;
+        using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+            declaredTask = (await fixture.GetService<ICommandService>().SetSessionTaskAsync(route.ProjectId,
+                new SetSessionTaskCommand { Title = "new declared task without a plan change" }, fixture.Options())).Data.TaskId;
+        Assert.NotEqual(plan.SessionTaskId, declaredTask);
+        var late = initial.Snapshot.Steps[0].Items[1] with { Id = "late-native-item", StartedAt = At.AddSeconds(5), EndedAt = At.AddSeconds(6) };
+        var second = initial with { Revision = 2, Snapshot = initial.Snapshot with
+        { Steps = [initial.Snapshot.Steps[0] with { Items = [late] }] } };
+        Assert.True((await SyncAsync(route, second)).Accepted);
+        var lateView = Assert.Single((await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(AfterSequence: first.LatestSequence))).Items);
+        Assert.Equal(plan.SessionTaskId, lateView.SessionTaskId);
+        Assert.Equal(At, lateView.PlanUpdatedAt);
+        // If the original plan summary was evicted, a current task cannot substitute it.
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            foreach (var row in write.Query<TimelineActivityRecord>().Where(row => row.ProjectId == route.ProjectId && row.Kind == "plan").ToList()) write.Remove(row);
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+        var missingProof = second with { Revision = 3, Snapshot = second.Snapshot with
+        { Steps = [second.Snapshot.Steps[0] with { Items = [late with { Id = "unproved-native-item" }] }] } };
+        Assert.True((await SyncAsync(route, missingProof)).Accepted);
+        var unproved = Assert.Single((await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new(AfterSequence: lateView.Sequence))).Items);
+        Assert.Null(unproved.SessionTaskId);
+        Assert.Null(unproved.PlanEntryId);
+        Assert.Null(unproved.PlanUpdatedAt);
+    }
+
+    [Fact]
+    public async Task Timeline_retention_is_bounded_and_separate_tenant_storage_cannot_read_it()
+    {
+        var route = await RouteAsync();
+        var branch = (await Queries.GetSnapshotAsync(route.ProjectId)).Project.ActiveBranchId!.Value;
+        var initial = Command(route, "bounded-timeline", 1);
+        Assert.True((await SyncAsync(route, initial)).Accepted);
+        var first = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch, new());
+        Assert.Equal(2, first.Items.Count);
+
+        // Seed only safe synthetic observation versions at the documented cap,
+        // then exercise real work sync and the actual eviction/paging path.
+        await using (var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            var sample = write.Query<TimelineActivityRecord>().First(item => item.ProjectId == route.ProjectId);
+            for (var index = first.Items.Count; index < TimelineActivityLimits.RetainedVersionsPerRoute; index++)
+                write.Add(new TimelineActivityRecord
+                {
+                    ProjectId = sample.ProjectId, AgentId = sample.AgentId, MembershipId = sample.MembershipId,
+                    BranchId = sample.BranchId, ConnectorId = sample.ConnectorId, SessionKey = sample.SessionKey,
+                    ActivityId = $"synthetic-{index}", Kind = "tool", Subtype = "read", Status = "completed",
+                    StartedAt = At, ObservedAt = At, TimeSource = "receiver_observed", FirstObservedEventSeq = sample.FirstObservedEventSeq
+                });
+            await write.SaveChangesAsync(CancellationToken.None);
+            await write.CommitAsync(CancellationToken.None);
+        }
+        var next = initial.Snapshot.Steps[0].Items[1] with { Id = "new-bounded-operation" };
+        Assert.True((await SyncAsync(route, initial with { Revision = 2, Snapshot = initial.Snapshot with
+        { Steps = [initial.Snapshot.Steps[0] with { Items = [..initial.Snapshot.Steps[0].Items, next] }] } })).Accepted);
+
+        var oldestEvicted = first.Items.Min(item => item.Sequence);
+        var count = 0;
+        var cursor = 0L;
+        TimelineActivityPage page;
+        do
+        {
+            page = await Admin.GetTimelineActivitiesAsync(route.ProjectId, branch,
+                new(AfterSequence: cursor, Limit: TimelineActivityLimits.MaxPageSize));
+            Assert.All(page.Items, item => Assert.True(item.Sequence > cursor && item.Sequence > oldestEvicted));
+            count += page.Items.Count;
+            cursor = page.NextSequence!.Value;
+        } while (page.HasMore);
+        Assert.Equal(TimelineActivityLimits.RetainedVersionsPerRoute, count);
+        Assert.Equal(page.LatestSequence, cursor);
+
+        // Each tenant worker has its own data directory/session factory. A second
+        // isolated host with its own desktop admin still cannot read the first.
+        var other = new ServerTestFixture();
+        try
+        {
+            await other.InitializeAsync();
+            Assert.NotEqual(fixture.DataDirectory, other.DataDirectory);
+            Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+                other.GetService<IAdminService>().GetTimelineActivitiesAsync(route.ProjectId, branch, new()))).Code);
+            await using var read = await other.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+            Assert.Empty(read.QueryNoTracking<TimelineActivityRecord>().ToList());
+        }
+        finally { await other.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task Timeline_capability_is_opt_in_for_public_and_desktop_meta()
+    {
+        foreach (var optIn in new[] { false, true })
+        foreach (var desktop in new[] { false, true })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, desktop ? "/desktop/v1/connection" : "/api/v1/meta");
+            if (desktop)
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestFixture.DesktopToken);
+                request.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
+            }
+            if (optIn) request.Headers.Add(DesktopProtocol.TimelineActivitiesHeader, DesktopProtocol.Version);
+            using var response = await fixture.Client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var entries = json.RootElement.GetProperty(desktop ? "meta" : "data").GetProperty("entries");
+            Assert.Equal(optIn, entries.TryGetProperty("timeline_activities", out var flag));
+            if (optIn) Assert.True(flag.GetBoolean());
+        }
     }
 
     private async Task AssertNoStoredThoughtAsync(Route route)
