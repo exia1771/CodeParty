@@ -155,13 +155,51 @@ test('native empty-output failures and explicit cancellation retain their real t
   assert.equal('exitCode' in actual.messages[0], false);
 });
 
+test('agy exit receipts with elapsed time complete an already observed background command', async t => {
+  const f = await fixture(t);
+  const input = { CommandLine: 'synthetic command', WaitMsBeforeAsync: 500, toolSummary: 'Synthetic task' };
+  await f.transcript([
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at,
+      tool_calls: [{ name: 'run_command', args: input }] },
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'RUNNING', created_at: at,
+      content: `Created At: ${at}\nTool is running as a background task with task id: ${parent}/task-2\nTask Description: Synthetic task` },
+  ]);
+  const events = [];
+  const observer = new AntigravityBackground({ home: f.home, threadId: parent, isCurrent: () => true,
+    emit: event => events.push(event) });
+  t.after(() => observer.close());
+  observer.configure(true);
+  const turn = { id: 'synthetic-turn', active: true };
+  observer.observe(turn, { id: 'synthetic-call-2', kind: 'execute', rawInput: input, terminal: true, status: 'completed' });
+  await observer.refresh();
+  assert.deepEqual(events.map(event => event.task.status), ['running']);
+
+  turn.active = false;
+  const receipt = commandMessage();
+  await f.json('messages', messageId, { ...receipt, content: receipt.content.replace('Command exited', 'Duration: 2s\nCommand exited') });
+  await observer.refresh();
+  assert.deepEqual(events.map(event => event.task.status), ['running', 'completed']);
+  assert.deepEqual(events.at(-1).task, { status: 'completed', exitCode: 0, result: 'Synthetic finished' });
+  assert.equal(events.at(-1).afterTurn, true);
+
+  for (const [content, status, exitCode] of [
+    [`Task id "${parent}/task-2" finished with result:\nDuration: 3s\nCommand exited with code 7.\n\nNo output from the command.\nLog: file:///synthetic.log`, 'failed', 7],
+    [`Task id "${parent}/task-2" was canceled with result:\nDuration: 1s\nTool execution was canceled\nLog: file:///synthetic.log`, 'cancelled', undefined],
+  ]) {
+    await f.json('messages', messageId, { ...receipt, content });
+    const snapshot = await readBackgroundArtifacts({ home: f.home, sessionId: parent });
+    assert.equal(snapshot.messages[0]?.status, status);
+    assert.equal(snapshot.messages[0]?.exitCode, exitCode);
+  }
+});
+
 test('native previews of long background output preserve the exit status', async t => {
   const f = await fixture(t);
   await f.transcript([]);
   const notice = "The tool's output was truncated due to being too long. You can find the full output in a file at "
     + 'file:///synthetic/.system_generated/steps/2/output.txt.\n\nHere is a preview with the middle of the output truncated:\n';
   const result = code => 'Task id "' + parent + '/task-2" finished with result:\n' + notice
-    + 'Command exited with code ' + code + '.\n\nCommand output:\nSynthetic head\r\n...\r\nSynthetic tail\n\nLog: file:///synthetic.log';
+    + 'Duration: 2s\nCommand exited with code ' + code + '.\n\nCommand output:\nSynthetic head\r\n...\r\nSynthetic tail\n\nLog: file:///synthetic.log';
   for (const [exitCode, status] of [[0, 'completed'], [7, 'failed']]) {
     await f.json('messages', messageId, commandMessage({ content: result(exitCode) }));
     const actual = await readBackgroundArtifacts({ home: f.home, sessionId: parent });
