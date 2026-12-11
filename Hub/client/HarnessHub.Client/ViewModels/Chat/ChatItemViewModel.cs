@@ -31,6 +31,23 @@ public abstract class ChatItemViewModel : ObservableObject
         set => SetProperty(ref isNew, value);
     }
 
+    private bool isListExpanded;
+
+    /// <summary>
+    /// List presentation: the compact row is unfolded in place. Kept on the item, like
+    /// <see cref="IsCardExpanded"/>, so it survives container recycling and a switch back to bubbles.
+    /// </summary>
+    public bool IsListExpanded
+    {
+        get => isListExpanded;
+        set
+        {
+            if (SetProperty(ref isListExpanded, value)) OnPropertyChanged(nameof(ListChevronKind));
+        }
+    }
+
+    public string ListChevronKind => IsListExpanded ? "ChevronUp" : "ChevronDown";
+
     /// <summary>Whether the item offers reply / copy actions.</summary>
     public virtual bool CanReply => false;
 

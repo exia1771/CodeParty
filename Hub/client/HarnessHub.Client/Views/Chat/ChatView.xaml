@@ -15,6 +15,76 @@
              x:Name="Root">
     <UserControl.Resources>
         <views:HalfCornerRadiusConverter x:Key="HalfCornerRadius" />
+
+        <!-- 标题下的「气泡 / 列表」：与现有标题层级一致，只用底部细强调线表示选中。 -->
+        <Style x:Key="PresentationTab" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="Padding" Value="2,5,2,8" />
+            <Setter Property="Margin" Value="0,0,20,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Grid Background="Transparent">
+                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Border x:Name="Underline" Height="2" VerticalAlignment="Bottom" CornerRadius="1"
+                                    Background="{DynamicResource Brush.Accent}" Opacity="0" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                                <Setter TargetName="Underline" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 筛选浮层里的单个条件：固定小圆角，不重复造开关控件。 -->
+        <Style x:Key="ListFilterChip" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Face" CornerRadius="7" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 <DataTemplate x:Key="SpecialThreadAreaTemplate">
 <Grid x:Name="ThreadArea" Margin="20,6,0,0" Visibility="{Binding ShowsThreadArea, Converter={StaticResource VisibleWhen}}">
                     <Border Width="2" HorizontalAlignment="Left" CornerRadius="1" Margin="0,2,0,2" IsHitTestVisible="False"
@@ -1373,6 +1443,16 @@
                 <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
                 <FrameworkElement Height="{Binding (controls:CaptionArea.Inset), RelativeSource={RelativeSource Self}, Converter={StaticResource CaptionSpacer}}" IsHitTestVisible="False" />
                 <StackPanel x:Name="HeaderTools" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,2" WindowChrome.IsHitTestVisibleInChrome="True">
+                    <ToggleButton x:Name="ListFilterButton" Style="{StaticResource IconToggleButton}" Width="34" Height="34"
+                                  Click="OnListFilterClick" ToolTip="{loc:T Chat.List.Filter}" AutomationProperties.Name="{loc:T Chat.List.Filter}"
+                                  Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource VisibleWhen}}">
+                        <Grid>
+                            <controls:HubIcon Kind="Settings" />
+                            <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-1,-1,0"
+                                     Fill="{DynamicResource Brush.Warning}"
+                                     Visibility="{Binding Filter.HasPending, ElementName=ListSurface, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                        </Grid>
+                    </ToggleButton>
                     <Button x:Name="EditGroupButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                             ToolTip="{loc:T Shell.0122}" AutomationProperties.Name="{loc:T Shell.0122}" Command="{Binding OpenGroupSettingsCommand}"
                             Visibility="{Binding ShowsGroupTools, Converter={StaticResource VisibleWhen}}">
@@ -1415,6 +1495,45 @@
                         <controls:HubIcon Kind="Tiles" />
                     </ToggleButton>
                 </StackPanel>
+                <!-- 列表筛选：单一浮层，快捷条件 + 真实存在的条目类型；活动行待读契约接入后再出现在这里。 -->
+                <Popup x:Name="ListFilterPopup" PlacementTarget="{Binding ElementName=ListFilterButton}" Placement="Bottom"
+                       HorizontalOffset="-268" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
+                       Closed="OnListFilterPopupClosed">
+                    <controls:GlassCard HasShadow="True" Width="306" Padding="14,12,14,10" DataContext="{Binding Filter, ElementName=ListSurface}">
+                        <StackPanel>
+                            <TextBlock Text="{loc:T Chat.List.Filter}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
+                            <WrapPanel Margin="0,10,0,0">
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.MentionsMe}"
+                                              IsChecked="{Binding MentionsMe}" AutomationProperties.Name="{loc:T Chat.List.MentionsMe}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Pending}"
+                                              IsChecked="{Binding PendingOnly}" AutomationProperties.Name="{loc:T Chat.List.Pending}" />
+                            </WrapPanel>
+                            <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,2,0,10" />
+                            <TextBlock Text="{loc:T Chat.List.Types}" Style="{StaticResource Text.Section}" Margin="0,0,0,7" />
+                            <WrapPanel>
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Messages}"
+                                              IsChecked="{Binding ShowMessages}" AutomationProperties.Name="{loc:T Chat.List.Messages}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Cards}"
+                                              IsChecked="{Binding ShowCards}" AutomationProperties.Name="{loc:T Chat.List.Cards}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Tasks}"
+                                              IsChecked="{Binding ShowTasks}" AutomationProperties.Name="{loc:T Chat.List.Tasks}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.Decisions}"
+                                              IsChecked="{Binding ShowDecisions}" AutomationProperties.Name="{loc:T Chat.List.Decisions}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.System}"
+                                              IsChecked="{Binding ShowSystem}" AutomationProperties.Name="{loc:T Chat.List.System}" />
+                                <ToggleButton Style="{StaticResource ListFilterChip}" Content="{loc:T Chat.List.ByDay}"
+                                              IsChecked="{Binding ShowDayDividers}" AutomationProperties.Name="{loc:T Chat.List.ByDay}" />
+                            </WrapPanel>
+                            <TextBlock Text="{loc:T Chat.List.ActivityNote}" Style="{StaticResource Text.Caption}" FontSize="11" Margin="0,6,0,0" />
+                            <DockPanel Margin="0,10,0,0" LastChildFill="True">
+                                <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Chat.List.Clear}"
+                                        Click="OnClearListFilters" Margin="8,0,0,0" />
+                                <TextBlock Text="{Binding Summary}" Style="{StaticResource Text.Caption}" FontSize="11.5"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            </DockPanel>
+                        </StackPanel>
+                    </controls:GlassCard>
+                </Popup>
                 </StackPanel>
                 <StackPanel x:Name="ConversationHeading" VerticalAlignment="Center" Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="True">
                     <StackPanel.ContextMenu>
@@ -1425,6 +1544,13 @@
                                FontFamily="{StaticResource Font.Display}" FontSize="19" FontWeight="SemiBold"
                                Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
                                VerticalAlignment="Center" />
+                    <StackPanel x:Name="PresentationTabs" Orientation="Horizontal" Margin="0,5,0,-4"
+                                WindowChrome.IsHitTestVisibleInChrome="True">
+                        <ToggleButton x:Name="BubbleTab" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.List.Bubble}"
+                                      IsChecked="True" Click="OnBubbleTabClick" AutomationProperties.Name="{loc:T Chat.List.Bubble}" />
+                        <ToggleButton x:Name="ListTab" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.List.List}"
+                                      Click="OnListTabClick" AutomationProperties.Name="{loc:T Chat.List.List}" />
+                    </StackPanel>
                     <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="1,3,0,0"
                                Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
                                Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
@@ -1536,13 +1662,18 @@
                 <controls:ChatHistoryHost x:Name="MessageHistory" SelectedGroup="{Binding SelectedGroup}"
                                           HistoryTemplate="{StaticResource ChatHistoryTemplate}"
                                           PopOutCommand="{Binding PopOutCommand}"
+                                          Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource CollapsedWhen}}"
                                           ContextMenuOpening="OnChatMenuOpening">
                     <controls:ChatHistoryHost.ContextMenu>
                         <ContextMenu x:Name="ChatMenu" />
                     </controls:ChatHistoryHost.ContextMenu>
                 </controls:ChatHistoryHost>
+                <!-- 列表模式复用同一个 SelectedGroup 的真实时间线；气泡树保持存活，切回时不重新加载。 -->
+                <chatViews:ChatListView x:Name="ListSurface" Group="{Binding SelectedGroup}" Panel.ZIndex="2"
+                                        Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                 <!-- 2026-11-10 一期 R6：右侧垂直导航条（我的消息锚点 + 好友回复气泡），盖在消息列表右侧的留白上 -->
                 <chatViews:ChatNavigator x:Name="Navigator" Margin="0,6,4,10" Panel.ZIndex="4"
+                                         Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource CollapsedWhen}}"
                                          List="{Binding ActiveList, ElementName=MessageHistory}" Group="{Binding SelectedGroup}" />
 
                 <!-- 读到展开的回复里、被回复的消息已经滚出上方时，把它钉在顶部：点它回去，箭头收起回复 -->
@@ -1612,17 +1743,19 @@
                     </StackPanel>
                 </Border>
 
-                <Button x:Name="NewMessagesButton" Style="{StaticResource SoftButton}" VerticalAlignment="Bottom" HorizontalAlignment="Center"
-                        Margin="0,0,0,14" Click="OnNewMessagesClick"
-                        AutomationProperties.Name="{loc:F Chat.NewMessagesJumpFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}"
-                        Background="{DynamicResource Brush.Glass.FillDense}"
-                        Visibility="{Binding ActiveUnseenCount, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}"
-                        behaviors:Motion.RevealOffsetY="12">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="&#xE74B;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,6,0" />
-                        <TextBlock Text="{loc:F Branch.0161, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}" />
-                    </StackPanel>
-                </Button>
+                <Grid Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource CollapsedWhen}}">
+                    <Button x:Name="NewMessagesButton" Style="{StaticResource SoftButton}" VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                            Margin="0,0,0,14" Click="OnNewMessagesClick"
+                            AutomationProperties.Name="{loc:F Chat.NewMessagesJumpFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}"
+                            Background="{DynamicResource Brush.Glass.FillDense}"
+                            Visibility="{Binding ActiveUnseenCount, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}"
+                            behaviors:Motion.RevealOffsetY="12">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE74B;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,6,0" />
+                            <TextBlock Text="{loc:F Branch.0161, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
                 <!-- Transient in-chat webpage drafts: at the latest-message edge, never a sidebar or persisted message. -->
                 <previewViews:LiveWebDraftsView x:Name="WebDraftCardsPanel" Grid.Row="1" Margin="0,2,0,6"
                     HorizontalAlignment="Center" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}"
