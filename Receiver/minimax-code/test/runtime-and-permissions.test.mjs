@@ -8,7 +8,7 @@ import { normalizeNativeModels } from '../../common/native-harness.mjs';
 import { MINIMAX_HARNESS } from '../src/harness.mjs';
 import { listMinimaxModels } from '../src/native/catalog.mjs';
 import { isChannelToolCall, isSafeWorkspaceEdit, NativeRuntime } from '../src/native/runtime.mjs';
-import { defaultMcodeCapabilities, FakeMinimaxPeer } from './fake-peer.mjs';
+import { defaultMcodeCapabilities, defaultMcodeConfigOptions, FakeMinimaxPeer } from './fake-peer.mjs';
 
 const PERM_OPTIONS = [
   { kind: 'allow_once', optionId: 'opt-allow-once', name: 'Allow once' },
@@ -150,6 +150,42 @@ test('model catalog normalizes custom providers and applies model/thinkingEffort
     runtime.reconfigure(s1, { model: 'MiniMax-M2.7', reasoning_effort: 'bogus_effort' }),
     err => err.code === 'ACP_REQUEST_FAILED' && err.nativeStage === 'model_apply',
   );
+});
+
+test('a bare managed model keeps thinking enabled when the native catalog advertises non-thinking first', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-managed-variant-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const disabled = 'm:minimax:MiniMax-M4:v:';
+  const enabled = 'm:minimax:MiniMax-M4:v:thinking';
+  const peer = new FakeMinimaxPeer({
+    configOptionsFactory() {
+      const options = defaultMcodeConfigOptions(disabled, 'default');
+      options[0].options = [{ value: disabled, name: 'MiniMax-M4' }, { value: enabled, name: 'MiniMax-M4 · thinking' }];
+      return options;
+    },
+    onPrompt(native, { sessionId }) {
+      const variant = native.sessions.get(sessionId).configOptions[0].currentValue;
+      if (variant !== enabled) throw Object.assign(new Error('Internal error'), {
+        rpcCode: -32603, rpcData: { details: 'Invalid model reasoning' },
+      });
+      return { stopReason: 'end_turn', _meta: { 'minimax-code/turn': { model: 'MiniMax-M4' } } };
+    },
+  });
+  const runtime = new NativeRuntime({ home: path.join(dir, 'home'), workspace: dir, peer });
+  t.after(() => runtime.stop());
+  let rerouted = false;
+  runtime.on('model-rerouted', () => { rerouted = true; });
+  await runtime.start();
+  const id = await runtime.open({ settings: { model: 'MiniMax-M4', modelProvider: 'minimax', reasoningEffort: 'high' } });
+  assert.equal(peer.sessions.get(id).configOptions[0].currentValue, enabled);
+  assert.equal(runtime.getMetadata(id).reasoningEffort, 'high');
+  assert.equal((await runtime.prompt(id, 'Synthetic model variant test')).status, 'completed');
+  assert.equal(rerouted, false);
+
+  await runtime.reconfigure(id, { model: disabled });
+  await assert.rejects(runtime.prompt(id, 'Synthetic model variant test'), {
+    code: 'ACP_REQUEST_FAILED', nativeStage: 'native_prompt', nativeCode: -32603, nativeReason: 'invalid_model_reasoning',
+  });
 });
 
 test('permissions fail honestly for unconfirmed native modes, fence stale cards, and only auto-allow channel MCP inside active turns', async t => {

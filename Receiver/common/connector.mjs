@@ -101,7 +101,7 @@ export function reportStatusAction(error) {
 const ERROR_CODES = new Set(['TIMEOUT', 'CLEANUP_FAILED', 'PROTOCOL_MISMATCH', 'PROCESS_EXIT', 'PEER_CLOSED',
   'AUTH_REQUIRED', 'CODEX_AUTH_REQUIRED', 'CODEX_REQUEST_FAILED', 'CODEX_UNSUPPORTED', 'NETWORK', 'HTTP_ERROR',
   'CLAUDE_AUTH_REQUIRED', 'CLAUDE_REQUEST_FAILED', 'CLAUDE_UNSUPPORTED',
-  'ANTIGRAVITY_AUTH_REQUIRED', 'ANTIGRAVITY_REQUEST_FAILED', 'ANTIGRAVITY_UNSUPPORTED', 'MINIMAX_AUTH_REQUIRED',
+  'ANTIGRAVITY_AUTH_REQUIRED', 'ANTIGRAVITY_REQUEST_FAILED', 'ANTIGRAVITY_UNSUPPORTED', 'MINIMAX_AUTH_REQUIRED', 'ACP_REQUEST_FAILED',
   'MESSAGE_NOT_FOUND', 'INBOX_CURSOR_INVALID', 'STALE_REPORT', 'RECEIVER_CONFLICT', 'PARTICIPATION_STALE',
   'IDEMPOTENCY_CONFLICT', 'UNAUTHENTICATED', 'FORBIDDEN', 'TOKEN_REVOKED', 'VALIDATION_ERROR', 'INVALID_TRANSITION',
   'BRANCH_CONTEXT_UNAVAILABLE', 'BRANCH_CONTEXT_INVALID', 'EXTENSIONS_UNSUPPORTED', 'EXTENSIONS_UNAVAILABLE',
@@ -5108,7 +5108,9 @@ export class Connector {
       } else if (reconcilingOutputs && error.code !== 'OUTPUT_RECONCILIATION_CANCELLED') route.error = 'internal';
       else if (submitted && error.code !== 'OUTPUT_RECONCILIATION_CANCELLED') route.error = 'agent_exited';
       if (!staleRetry) this.log.warn('event-failed', { eventId: item.eventId, code: safeCode(error),
-        ...(typeof error?.nativeStage === 'string' ? { stage: error.nativeStage } : {}) });
+        ...(typeof error?.nativeStage === 'string' ? { stage: error.nativeStage } : {}),
+        ...(Number.isSafeInteger(error?.nativeCode) ? { nativeCode: error.nativeCode } : {}),
+        ...(error?.nativeReason === 'invalid_model_reasoning' ? { reason: error.nativeReason } : {}) });
       if (error.status === 401) await this.handleFailure(error);
       if (!reconcilingOutputs && [403, 404].includes(error.status)) await this.dropRoute(route);
     } finally {
