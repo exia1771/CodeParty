@@ -554,6 +554,7 @@ public partial class ChatView : UserControl
         ListTab.IsChecked = IsListMode;
         ListFilterPopup.IsOpen = false;
         FolderInfoPopup.IsOpen = false;
+        CloseActivityFlyout(restoreFocus: false);
         if (IsListMode)
         {
             StickyRoot.Visibility = Visibility.Collapsed;
@@ -627,11 +628,21 @@ public partial class ChatView : UserControl
             ObservedGroup?.Activity.SetShown(this, false);
             ObservedGroup?.Work.SetWatched(this, false);
             FolderInfoPopup.IsOpen = false;
+            CloseActivityFlyout(restoreFocus: false);
             CloseModelPickerPopup(restoreFocus: false);
             ObserveAttachmentItems(null);
             if (observedComposer is not null) observedComposer.Removed -= OnComposerAttachmentRemoved;
             observedComposer = null;
             SetActivityLayout(null);
+        };
+        ActivityFlyoutContent.CloseRequested += () => CloseActivityFlyout(restoreFocus: true);
+        ActivityFlyoutContent.PopOutRequested += () =>
+        {
+            if (flyoutModel is { CanPopOut: true, Member: { } member } && ObservedGroup is { } shown)
+            {
+                CloseActivityFlyout(restoreFocus: false);
+                ActivityDetailWindow.Open(shown, member, Window.GetWindow(this));
+            }
         };
         AddHandler(FriendActivityBubbleView.ViewInListRequestedEvent, new EventHandler<NavigationTargetRoutedEventArgs>((_, args) =>
         {
@@ -659,6 +670,26 @@ public partial class ChatView : UserControl
             args.Handled = true;
             OpenModelPickerPopup(args.Member);
         }));
+        AddHandler(FriendActivityBubbleView.OpenRoundFlyoutRequestedEvent, new EventHandler<RoundFlyoutRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            ToggleBubbleActivityFlyout(args.Bubble, args.Mode, args.Anchor);
+        }));
+        AddHandler(FriendActivityBubbleView.OpenSubagentRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            if (args.Task is { } task) OpenSubagentEntry(task);
+        }));
+        AddHandler(FriendActivityBubbleView.OpenCommandTaskRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            if (args.Task is { } task) OpenCommandTaskEntry(task);
+        }));
+        AddHandler(FriendActivityBubbleView.OpenBackgroundTasksPanelRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            OpenBackgroundTasksPanelEntry(args.Anchor, args.Task);
+        }));
         IsVisibleChanged += (_, _) => UpdateActivityShown();
         BindHistoryInventory();
     }
@@ -680,7 +711,7 @@ public partial class ChatView : UserControl
 
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || FolderInfoPopup.IsOpen || ModelPickerWindow?.IsActive == true)
+            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || FolderInfoPopup.IsOpen || ActivityFlyout.IsOpen || ModelPickerWindow?.IsActive == true)
             {
                 return;
             }
@@ -735,6 +766,7 @@ public partial class ChatView : UserControl
         SetActivityLayout(next);
         if (BarSessionFeedback is not null) BarSessionFeedback.Visibility = Visibility.Collapsed;
         FolderInfoPopup.IsOpen = false;
+        CloseActivityFlyout(restoreFocus: false);
         if (previous is not null)
         {
             ActivityDetailWindow.CloseFor(previous);
@@ -1481,6 +1513,7 @@ public partial class ChatView : UserControl
         navigation?.Cancel();
         ConversationLocationHighlight.Clear(this);
         SearchPalette.Close(restoreFocus: false);
+        CloseActivityFlyout(restoreFocus: false);
         CloseModelPickerPopup(restoreFocus: false);
         MessageHistory.PrepareFor(group);
     }
@@ -1762,6 +1795,7 @@ public partial class ChatView : UserControl
             return current.ViewModel;
         }
         FolderInfoPopup.IsOpen = false;
+        CloseActivityFlyout(restoreFocus: false);
         CloseModelPickerPopup(restoreFocus: false);
 
         var window = new ModelPickerWindow(owner, group, ModelButton);
@@ -1790,11 +1824,105 @@ public partial class ChatView : UserControl
         if (Window.GetWindow(this)?.IsActive == true && IsVisible && ModelButton is { IsVisible: true }) ModelButton.Focus();
     }
 
-    /// <summary>Retired bottom activity flyout (in-place details live inside anchored friend activity bubbles).</summary>
-    public ActivityFlyoutViewModel? ActivityFlyoutModel => null;
+    private ActivityFlyoutViewModel? flyoutModel;
+    private FrameworkElement? flyoutAnchor;
+    private (string Key, ActivityFlyoutMode Mode)? flyoutKey, closedFlyoutKey;
+    private DateTime flyoutClosedAt;
 
-    /// <summary>Compat no-op for callers closing any transient activity overlay.</summary>
-    public void CloseActivityFlyout(bool restoreFocus) { }
+    /// <summary>The in-place task plan / activity flyout opened from a bubble's Step or tool count button.</summary>
+    public ActivityFlyoutViewModel? ActivityFlyoutModel => ActivityFlyout.IsOpen ? flyoutModel : null;
+
+    private void ToggleBubbleActivityFlyout(FriendActivityBubbleViewModel bubble, ActivityFlyoutMode mode, FrameworkElement anchor)
+    {
+        if (ObservedGroup is not { } group) return;
+        var key = (bubble.BubbleKey, mode);
+        if (ActivityFlyout.IsOpen && flyoutKey == key || closedFlyoutKey == key && (DateTime.UtcNow - flyoutClosedAt).TotalMilliseconds < 300)
+        {
+            CloseActivityFlyout(restoreFocus: true);
+            closedFlyoutKey = null;
+            return;
+        }
+        OpenBubbleActivityFlyout(group, bubble, mode, anchor);
+    }
+
+    private void OpenBubbleActivityFlyout(GroupViewModel group, FriendActivityBubbleViewModel bubble, ActivityFlyoutMode mode, FrameworkElement anchor)
+    {
+        FolderInfoPopup.IsOpen = false;
+        ListFilterPopup.IsOpen = false;
+        if (ActivityFlyout.IsOpen) ActivityFlyout.IsOpen = false;
+        flyoutModel?.Dispose();
+        flyoutModel = new ActivityFlyoutViewModel(group, bubble.Member, mode, bubble);
+        ActivityFlyoutContent.DataContext = flyoutModel;
+        flyoutAnchor = anchor;
+        flyoutKey = (bubble.BubbleKey, mode);
+        ActivityFlyout.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        ActivityFlyout.CustomPopupPlacementCallback = null;
+        ActivityFlyout.PlacementRectangle = Rect.Empty;
+        ActivityFlyout.PlacementTarget = anchor;
+        ActivityFlyout.HorizontalOffset = -14;
+        ActivityFlyout.VerticalOffset = 2;
+        ActivityFlyout.IsOpen = true;
+        Motion.Pop(ActivityFlyoutContent.FlyoutRoot);
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, ActivityFlyoutContent.FocusFirst);
+    }
+
+    private void OnActivityFlyoutClosed(object? sender, EventArgs eventArgs)
+    {
+        flyoutClosedAt = DateTime.UtcNow;
+        closedFlyoutKey = flyoutKey;
+        flyoutKey = null;
+        ActivityFlyoutContent.DataContext = null;
+        flyoutModel?.Dispose();
+        flyoutModel = null;
+    }
+
+    /// <summary>Closes any open round plan/activity flyout and optionally restores focus to its anchor button.</summary>
+    public void CloseActivityFlyout(bool restoreFocus)
+    {
+        if (!ActivityFlyout.IsOpen) return;
+        var anchor = flyoutAnchor;
+        flyoutKey = null;
+        ActivityFlyout.IsOpen = false;
+        closedFlyoutKey = null;
+        if (restoreFocus && anchor is { IsVisible: true }) anchor.Focus();
+    }
+
+    private void OnOldRoundTaskClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: ViewModels.Background.BackgroundTaskItemViewModel task } anchor) return;
+        args.Handled = true;
+        if (task.IsSubagent) OpenSubagentEntry(task);
+        else if (task.IsCommand) OpenCommandTaskEntry(task);
+        else OpenBackgroundTasksPanelEntry(anchor, task);
+    }
+
+    private void OpenSubagentEntry(ViewModels.Background.BackgroundTaskItemViewModel task)
+    {
+        if (ObservedGroup is not { } group) return;
+        CloseActivityFlyout(restoreFocus: false);
+        SubagentActivityWindow.Open(
+            group.Background,
+            task,
+            Window.GetWindow(this),
+            (messageId, token) => JumpToMessageAsync(group, messageId, token));
+    }
+
+    private void OpenCommandTaskEntry(ViewModels.Background.BackgroundTaskItemViewModel task)
+    {
+        if (ObservedGroup is not { } group) return;
+        CloseActivityFlyout(restoreFocus: false);
+        CommandActivityWindow.Open(group.Background, task, Window.GetWindow(this));
+    }
+
+    private void OpenBackgroundTasksPanelEntry(FrameworkElement? anchor, ViewModels.Background.BackgroundTaskItemViewModel? focusTask)
+    {
+        if (ObservedGroup is not { } group || DataContext is not IChatHost host || Window.GetWindow(this) is not { } owner) return;
+        CloseActivityFlyout(restoreFocus: false);
+        EnsureActivityLayout();
+        if (ActivityLayout is not { } layout) return;
+        var window = ActivityOverflowWindow.Open(owner, host, group, layout, anchor);
+        window.ShowBackgroundTasks(focusTask, (targetGroup, messageId, token) => JumpToMessageAsync(targetGroup, messageId, token));
+    }
 
     /// <summary>Compat no-op: the bottom +N button is retired in Phase 1.</summary>
     internal bool TryGetExposedActivityOverflowBounds(Visual relativeTo, out Rect bounds)

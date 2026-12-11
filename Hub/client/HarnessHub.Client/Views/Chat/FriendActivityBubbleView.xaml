@@ -51,18 +51,98 @@
             <Setter Property="Padding" Value="0" />
         </Style>
 
-        <!-- In-bubble clickable numbered position marker (<= 6 items) -->
-        <Style x:Key="HistoryMarkerBtn" TargetType="Button">
-            <Setter Property="MinWidth" Value="22" />
-            <Setter Property="Height" Value="22" />
-            <Setter Property="Padding" Value="6,0" />
-            <Setter Property="Margin" Value="0,0,3,0" />
-            <Setter Property="Background" Value="Transparent" />
+        <!-- Classic clickable Step 1 of 4 pill beside activity status -->
+        <Style x:Key="ClassicStepBtn" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+            <Setter Property="FontFamily" Value="{StaticResource Font.Code}" />
             <Setter Property="FontSize" Value="11" />
-            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Padding" Value="7,1.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" CornerRadius="10"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Compact Stop / Continue icon button immediately following Step or activity status (live round only) -->
+        <Style x:Key="TurnIconBtn" TargetType="Button">
+            <Setter Property="Width" Value="22" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Disc" CornerRadius="11"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Disc" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter TargetName="Disc" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Disc" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.42" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Left / right history switch arrows flanking the message body -->
+        <Style x:Key="BodyPagerArrowBtn" TargetType="Button" BasedOn="{StaticResource CompactGhostBtn}">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- Compact icon + count clickable chip for tools, subagents, and background tasks -->
+        <Style x:Key="CountChipBtn" TargetType="Button">
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="6,0" />
+            <Setter Property="Margin" Value="0,1.5,6,1.5" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Template">
@@ -76,18 +156,12 @@
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
-                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                                <Setter Property="FontWeight" Value="SemiBold" />
-                            </DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                <Setter TargetName="Face" Property="Opacity" Value="0.92" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                                <Setter TargetName="Face" Property="Opacity" Value="0.80" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -95,11 +169,12 @@
             </Setter>
         </Style>
 
-        <!-- Compact row button inside the >6 items history jump-list popup -->
-        <Style x:Key="JumpListRowBtn" TargetType="Button">
+        <!-- Clickable colored bottom-edge history segment (distinguishes current item, involves-me, and cards) -->
+        <Style x:Key="HistorySegmentBtn" TargetType="Button">
+            <Setter Property="Height" Value="14" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="Margin" Value="1.5,0" />
+            <Setter Property="Padding" Value="0" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Cursor" Value="Hand" />
@@ -107,20 +182,47 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Face" CornerRadius="7" Background="{TemplateBinding Background}"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
-                        </Border>
+                        <Grid Background="Transparent">
+                            <Border x:Name="SegBar" Height="3.5" VerticalAlignment="Center" CornerRadius="2"
+                                    Background="{DynamicResource Brush.BorderStrong}" Opacity="0.58"
+                                    BorderBrush="Transparent" BorderThickness="0" />
+                        </Grid>
                         <ControlTemplate.Triggers>
-                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Surface.SelectedRow}" />
+                            <DataTrigger Binding="{Binding MarkerKind}" Value="mention">
+                                <Setter TargetName="SegBar" Property="Background" Value="{DynamicResource Brush.Accent}" />
+                                <Setter TargetName="SegBar" Property="Opacity" Value="0.78" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding MarkerKind}" Value="reply">
+                                <Setter TargetName="SegBar" Property="Background" Value="{DynamicResource Brush.Info}" />
+                                <Setter TargetName="SegBar" Property="Opacity" Value="0.78" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding MarkerKind}" Value="card">
+                                <Setter TargetName="SegBar" Property="Background" Value="{DynamicResource Brush.Warning}" />
+                                <Setter TargetName="SegBar" Property="Opacity" Value="0.82" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding MarkerKind}" Value="pending">
+                                <Setter TargetName="SegBar" Property="Background" Value="{DynamicResource Brush.Warning}" />
+                                <Setter TargetName="SegBar" Property="Opacity" Value="0.88" />
                             </DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter TargetName="SegBar" Property="Height" Value="5" />
+                                <Setter TargetName="SegBar" Property="Opacity" Value="0.95" />
                             </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
-                            </Trigger>
+                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                <Setter TargetName="SegBar" Property="Height" Value="6" />
+                                <Setter TargetName="SegBar" Property="CornerRadius" Value="3" />
+                                <Setter TargetName="SegBar" Property="Opacity" Value="1" />
+                                <Setter TargetName="SegBar" Property="BorderThickness" Value="1" />
+                                <Setter TargetName="SegBar" Property="BorderBrush" Value="{DynamicResource Brush.Text}" />
+                            </DataTrigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsSelected}" Value="True" />
+                                    <Condition Binding="{Binding MarkerKind}" Value="normal" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter TargetName="SegBar" Property="Background" Value="{DynamicResource Brush.Text}" />
+                                <Setter TargetName="SegBar" Property="BorderBrush" Value="{DynamicResource Brush.Text}" />
+                            </MultiDataTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -313,7 +415,7 @@
                            VerticalAlignment="Center" Margin="0,0,8,0"
                            Visibility="{Binding DisplayTimeText, Converter={StaticResource VisibleWhen}}" />
                 <!-- Live / old-round-running status badge -->
-                <Border x:Name="LiveStatusPill" CornerRadius="10" Padding="7,1.5" Margin="0,0,6,0" VerticalAlignment="Center"
+                <Border x:Name="LiveStatusPill" CornerRadius="10" Padding="7,1.5" Margin="0,1,6,1" VerticalAlignment="Center"
                         Visibility="{Binding LiveStatusText, Converter={StaticResource VisibleWhen}}">
                     <Border.Style>
                         <Style TargetType="Border">
@@ -379,6 +481,40 @@
                         </TextBlock>
                     </StackPanel>
                 </Border>
+                <!-- Classic clickable Step 1 of 4 + live-only Stop/Continue kept together so narrow wrap never orphans Stop -->
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,0,1">
+                    <Button x:Name="StepButton" Style="{StaticResource ClassicStepBtn}" Margin="0,0,6,0" VerticalAlignment="Center"
+                            Content="{Binding StepBadge}"
+                            Click="OnStepClick"
+                            ToolTip="{Binding StepTip}"
+                            AutomationProperties.Name="{Binding StepAccessibleName}"
+                            AutomationProperties.HelpText="{loc:T Chat.0676}"
+                            Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}" />
+                    <Button x:Name="TurnActionButton" Style="{StaticResource TurnIconBtn}" Margin="0,0,6,0" VerticalAlignment="Center"
+                            Command="{Binding ToggleTurnCommand}"
+                            ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True"
+                            AutomationProperties.Name="{Binding TurnTip}"
+                            Visibility="{Binding HasTurn, Converter={StaticResource VisibleWhen}}">
+                        <controls:HubIcon x:Name="TurnActionIcon" Width="9.5" Height="9.5">
+                            <controls:HubIcon.Style>
+                                <Style TargetType="controls:HubIcon">
+                                    <Setter Property="Kind" Value="Stop" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding TurnAction}" Value="resume">
+                                            <Setter Property="Kind" Value="Play" />
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
+                                            <Setter Property="Kind" Value="Play" />
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </controls:HubIcon.Style>
+                        </controls:HubIcon>
+                    </Button>
+                </StackPanel>
                 <!-- Subtle historical snapshot label -->
                 <Border x:Name="SnapshotBadge" CornerRadius="5" Padding="6,1" Margin="0,0,6,0" VerticalAlignment="Center"
                         Background="{DynamicResource Brush.Surface.Sunken}"
@@ -795,17 +931,27 @@
                 <Border.Style>
                     <Style TargetType="Border">
                         <Setter Property="Margin" Value="0" />
+                        <Setter Property="MinWidth" Value="0" />
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding HasPendingInteractions}" Value="True">
                                 <Setter Property="Margin" Value="0,7,0,0" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding ShowsHistoryNavigation}" Value="True">
+                                <Setter Property="MinWidth" Value="180" />
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
                 </Border.Style>
                 <StackPanel>
-                    <!-- Section B: Current Message or Settled History Card Body (with 3px left mention accent bar scoped to body only) -->
+                    <!-- Section B: Current Message or Settled History Card Body flanked by left/right history arrows -->
                     <Grid>
-                        <Border x:Name="MentionAccentBar" Width="3" HorizontalAlignment="Left" Margin="0,11,0,11"
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border x:Name="MentionAccentBar" Grid.ColumnSpan="3" Width="3" HorizontalAlignment="Left" Margin="0,11,0,11"
                                 CornerRadius="1.5" Background="{DynamicResource Brush.Accent}" IsHitTestVisible="False">
                             <Border.Visibility>
                                 <MultiBinding Converter="{StaticResource MentionsSelfVisible}">
@@ -816,7 +962,27 @@
                             </Border.Visibility>
                         </Border>
 
-                        <StackPanel x:Name="MessageBodyArea" Margin="16,11,16,12">
+                        <!-- Left history switch arrow (<) flanking message body -->
+                        <Button x:Name="PrevMessageButton" Grid.Column="0" Style="{StaticResource BodyPagerArrowBtn}"
+                                Margin="4,6,0,6" VerticalAlignment="Center"
+                                Command="{Binding PreviousMessageCommand}"
+                                ToolTip="{loc:T Chat.Activity.PrevMessage}"
+                                AutomationProperties.Name="{loc:T Chat.Activity.PrevMessage}"
+                                Visibility="{Binding ShowsHistoryNavigation, Converter={StaticResource VisibleWhen}}">
+                            <controls:HubIcon Kind="ChevronLeft" Width="13" Height="13" />
+                        </Button>
+
+                        <StackPanel x:Name="MessageBodyArea" Grid.Column="1">
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Setter Property="Margin" Value="16,11,16,12" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowsHistoryNavigation}" Value="True">
+                                            <Setter Property="Margin" Value="6,11,6,10" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
                             <!-- Message content when a message entry is selected -->
                             <StackPanel Visibility="{Binding HasCurrentMessage, Converter={StaticResource VisibleWhen}}">
                                 <!-- Clickable Quote Bar matching chat-mode.html .quote -->
@@ -923,559 +1089,191 @@
                                        FontSize="13" LineHeight="21" Foreground="{DynamicResource Brush.TextMuted}"
                                        TextWrapping="Wrap"
                                        Visibility="{Binding HasCurrentContent, Converter={StaticResource CollapsedWhen}}" />
+
+                            <!-- Compact back-to-latest pill shown ONLY while browsing an older history item -->
+                            <Button x:Name="BackToLatestButton" HorizontalAlignment="Right" Margin="0,6,0,0"
+                                    Command="{Binding JumpToLatestCommand}"
+                                    Visibility="{Binding ShowsBackToLatest, Converter={StaticResource VisibleWhen}}"
+                                    AutomationProperties.Name="{Binding NewMessagesBannerText}"
+                                    FocusVisualStyle="{StaticResource FocusRing}" Cursor="Hand">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Pill" CornerRadius="10" Padding="8,2"
+                                                Background="{DynamicResource Brush.AccentSoft}"
+                                                BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Ellipse x:Name="NewDot" Width="5.5" Height="5.5" Margin="0,0,5,0" VerticalAlignment="Center"
+                                                         Fill="{DynamicResource Brush.Accent}"
+                                                         Visibility="{Binding HasNewMessagesWhileBrowsing, Converter={StaticResource VisibleWhen}}" />
+                                                <TextBlock Text="{Binding NewMessagesBannerText}" FontSize="11" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Pill" Property="Opacity" Value="0.9" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
                         </StackPanel>
+
+                        <!-- Right history switch arrow (>) flanking message body -->
+                        <Button x:Name="NextMessageButton" Grid.Column="2" Style="{StaticResource BodyPagerArrowBtn}"
+                                Margin="0,6,4,6" VerticalAlignment="Center"
+                                Command="{Binding NextMessageCommand}"
+                                ToolTip="{loc:T Chat.Activity.NextMessage}"
+                                AutomationProperties.Name="{loc:T Chat.Activity.NextMessage}"
+                                Visibility="{Binding ShowsHistoryNavigation, Converter={StaticResource VisibleWhen}}">
+                            <controls:HubIcon Kind="ChevronRight" Width="13" Height="13" />
+                        </Button>
                     </Grid>
 
-                        <!-- Section B2: In-Bubble History Navigation & Arbitrary-Index Markers (moved inside bubble body) -->
-                        <Border x:Name="InBubbleHistoryBar" BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
-                                Padding="14,6,14,6"
-                                Visibility="{Binding ShowsHistoryNavigation, Converter={StaticResource VisibleWhen}}">
-                            <DockPanel LastChildFill="True">
-                                <!-- Right: Back-to-latest pill when browsing older items + compact count -->
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-                                    <Button x:Name="BackToLatestButton" Margin="0,0,6,0"
-                                            Command="{Binding JumpToLatestCommand}"
-                                            Visibility="{Binding ShowsBackToLatest, Converter={StaticResource VisibleWhen}}"
-                                            AutomationProperties.Name="{Binding NewMessagesBannerText}"
-                                            FocusVisualStyle="{StaticResource FocusRing}" Cursor="Hand">
-                                        <Button.Template>
-                                            <ControlTemplate TargetType="Button">
-                                                <Border x:Name="Pill" CornerRadius="10" Padding="8,2"
-                                                        Background="{DynamicResource Brush.AccentSoft}"
-                                                        BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1">
-                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <Ellipse x:Name="NewDot" Width="5.5" Height="5.5" Margin="0,0,5,0" VerticalAlignment="Center"
-                                                                 Fill="{DynamicResource Brush.Accent}"
-                                                                 Visibility="{Binding HasNewMessagesWhileBrowsing, Converter={StaticResource VisibleWhen}}" />
-                                                        <TextBlock Text="{Binding NewMessagesBannerText}" FontSize="11" FontWeight="SemiBold"
-                                                                   Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                </Border>
-                                                <ControlTemplate.Triggers>
-                                                    <Trigger Property="IsMouseOver" Value="True">
-                                                        <Setter TargetName="Pill" Property="Opacity" Value="0.9" />
-                                                    </Trigger>
-                                                </ControlTemplate.Triggers>
-                                            </ControlTemplate>
-                                        </Button.Template>
-                                    </Button>
-                                    <TextBlock x:Name="HistoryPositionText" Text="{Binding HistoryPositionText}"
-                                               FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}"
-                                               VerticalAlignment="Center"
-                                               Visibility="{Binding UsesInlineMarkers, Converter={StaticResource VisibleWhen}}" />
-                                </StackPanel>
-
-                                <!-- Left: < [clickable markers OR jump-list trigger] > -->
-                                <StackPanel x:Name="HistoryPager" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button x:Name="PrevMessageButton" Style="{StaticResource PagerIconBtn}" Margin="0,0,3,0"
-                                            Command="{Binding PreviousMessageCommand}"
-                                            ToolTip="{loc:T Chat.Activity.PrevMessage}"
-                                            AutomationProperties.Name="{loc:T Chat.Activity.PrevMessage}">
-                                        <controls:HubIcon Kind="ChevronLeft" Width="11" Height="11" />
-                                    </Button>
-
-                                    <!-- <= 6 items: clickable numbered markers with low-noise colored indicator dots -->
-                                    <ItemsControl x:Name="InlineHistoryMarkers" ItemsSource="{Binding HistoryEntries}"
-                                                  Focusable="False" VerticalAlignment="Center"
-                                                  Visibility="{Binding UsesInlineMarkers, Converter={StaticResource VisibleWhen}}">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate>
-                                                <StackPanel Orientation="Horizontal" />
-                                            </ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Button Style="{StaticResource HistoryMarkerBtn}"
-                                                        Command="{Binding SelectCommand}"
-                                                        ToolTip="{Binding TooltipText}"
-                                                        AutomationProperties.Name="{Binding AccessibleName}">
-                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding Number}" VerticalAlignment="Center" />
-                                                        <Ellipse Width="5" Height="5" Margin="3,0,0,0" VerticalAlignment="Center"
-                                                                 Visibility="{Binding HasMarker, Converter={StaticResource VisibleWhen}}">
-                                                            <Ellipse.Style>
-                                                                <Style TargetType="Ellipse">
-                                                                    <Setter Property="Fill" Value="{DynamicResource Brush.Accent}" />
-                                                                    <Style.Triggers>
-                                                                        <DataTrigger Binding="{Binding MarkerKind}" Value="reply">
-                                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Info}" />
-                                                                        </DataTrigger>
-                                                                        <DataTrigger Binding="{Binding MarkerKind}" Value="card">
-                                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Warning}" />
-                                                                        </DataTrigger>
-                                                                        <DataTrigger Binding="{Binding MarkerKind}" Value="pending">
-                                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Warning}" />
-                                                                        </DataTrigger>
-                                                                    </Style.Triggers>
-                                                                </Style>
-                                                            </Ellipse.Style>
-                                                        </Ellipse>
-                                                    </StackPanel>
-                                                </Button>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-
-                                    <!-- > 6 items: compact counter + arbitrary-index jump-list popup -->
-                                    <Grid Visibility="{Binding UsesJumpList, Converter={StaticResource VisibleWhen}}" Margin="0,0,3,0">
-                                        <Button x:Name="HistoryJumpButton" Style="{StaticResource CompactGhostBtn}" Height="22" Padding="8,0"
-                                                Background="{DynamicResource Brush.Surface.Sunken}"
-                                                BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1"
-                                                Command="{Binding ToggleJumpListCommand}"
-                                                ToolTip="{loc:T Chat.Activity.JumpHistory}"
-                                                AutomationProperties.Name="{loc:T Chat.Activity.JumpHistory}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding HistoryPositionText}" FontSize="11" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
-                                                <controls:HubIcon Kind="ChevronDown" Width="10" Height="10" Margin="4,1,0,0" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Popup x:Name="HistoryJumpPopup"
-                                               PlacementTarget="{Binding ElementName=HistoryJumpButton}"
-                                               Placement="Top" VerticalOffset="-6"
-                                               StaysOpen="False" AllowsTransparency="True"
-                                               IsOpen="{Binding IsJumpListOpen, Mode=TwoWay}">
-                                            <Border CornerRadius="10" Padding="6" MinWidth="240" MaxWidth="340"
-                                                    Background="{DynamicResource Brush.Surface.Card}"
-                                                    BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1"
-                                                    Effect="{DynamicResource Effect.Raised}">
-                                                <StackPanel>
-                                                    <TextBlock Text="{loc:T Chat.Activity.JumpHistory}" FontSize="11.5" FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource Brush.TextMuted}" Margin="6,2,6,6" />
-                                                    <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                                                        <ItemsControl ItemsSource="{Binding HistoryEntries}" Focusable="False">
-                                                            <ItemsControl.ItemTemplate>
-                                                                <DataTemplate>
-                                                                    <Button Style="{StaticResource JumpListRowBtn}"
-                                                                            Command="{Binding SelectCommand}"
-                                                                            AutomationProperties.Name="{Binding AccessibleName}">
-                                                                        <DockPanel LastChildFill="True">
-                                                                            <TextBlock DockPanel.Dock="Left" Text="{Binding Number, StringFormat=#{0}}"
-                                                                                       FontSize="11" FontWeight="SemiBold" Width="24"
-                                                                                       Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
-                                                                            <TextBlock DockPanel.Dock="Right" Text="{Binding TimeText}"
-                                                                                       FontSize="10.5" Foreground="{DynamicResource Brush.TextFaint}"
-                                                                                       Margin="8,0,0,0" VerticalAlignment="Center" />
-                                                                            <Border DockPanel.Dock="Right" CornerRadius="4" Padding="5,1" Margin="6,0,0,0"
-                                                                                    VerticalAlignment="Center"
-                                                                                    Visibility="{Binding HasMarker, Converter={StaticResource VisibleWhen}}">
-                                                                                <Border.Style>
-                                                                                    <Style TargetType="Border">
-                                                                                        <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                                                                        <Style.Triggers>
-                                                                                            <DataTrigger Binding="{Binding MarkerKind}" Value="reply">
-                                                                                                <Setter Property="Background" Value="{DynamicResource Brush.InfoSoft}" />
-                                                                                            </DataTrigger>
-                                                                                            <DataTrigger Binding="{Binding MarkerKind}" Value="card">
-                                                                                                <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
-                                                                                            </DataTrigger>
-                                                                                            <DataTrigger Binding="{Binding MarkerKind}" Value="pending">
-                                                                                                <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
-                                                                                            </DataTrigger>
-                                                                                        </Style.Triggers>
-                                                                                    </Style>
-                                                                                </Border.Style>
-                                                                                <TextBlock Text="{Binding MarkerBadgeText}" FontSize="10" FontWeight="SemiBold">
-                                                                                    <TextBlock.Style>
-                                                                                        <Style TargetType="TextBlock">
-                                                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                                                                                            <Style.Triggers>
-                                                                                                <DataTrigger Binding="{Binding MarkerKind}" Value="reply">
-                                                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Info}" />
-                                                                                                </DataTrigger>
-                                                                                                <DataTrigger Binding="{Binding MarkerKind}" Value="card">
-                                                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                                                                                </DataTrigger>
-                                                                                                <DataTrigger Binding="{Binding MarkerKind}" Value="pending">
-                                                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                                                                                </DataTrigger>
-                                                                                            </Style.Triggers>
-                                                                                        </Style>
-                                                                                    </TextBlock.Style>
-                                                                                </TextBlock>
-                                                                            </Border>
-                                                                            <TextBlock Text="{Binding PreviewText}" FontSize="12"
-                                                                                       Foreground="{DynamicResource Brush.Text}"
-                                                                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                                                                       VerticalAlignment="Center" />
-                                                                        </DockPanel>
-                                                                    </Button>
-                                                                </DataTemplate>
-                                                            </ItemsControl.ItemTemplate>
-                                                        </ItemsControl>
-                                                    </ScrollViewer>
-                                                </StackPanel>
-                                            </Border>
-                                        </Popup>
-                                    </Grid>
-
-                                    <Button x:Name="NextMessageButton" Style="{StaticResource PagerIconBtn}"
-                                            Command="{Binding NextMessageCommand}"
-                                            ToolTip="{loc:T Chat.Activity.NextMessage}"
-                                            AutomationProperties.Name="{loc:T Chat.Activity.NextMessage}">
-                                        <controls:HubIcon Kind="ChevronRight" Width="11" Height="11" />
-                                    </Button>
-                                </StackPanel>
-                            </DockPanel>
-                        </Border>
-
-                        <!-- Section C: Workspace Failure Recovery Banner -->
-                        <Border x:Name="WorkspaceFailureBanner" Margin="14,0,14,10" Padding="10,7" CornerRadius="8"
-                                Background="{DynamicResource Brush.DangerSoft}"
-                                BorderBrush="{DynamicResource Brush.Danger}" BorderThickness="1"
-                                Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}">
-                            <DockPanel>
-                                <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" MinHeight="24"
-                                        Padding="10,2" Margin="8,0,0,0" VerticalAlignment="Center"
-                                        Content="{Binding WorkspaceFailure.PrimaryActionLabel}"
-                                        Click="OnRecoverWorkspaceClick"
-                                        IsEnabled="{Binding WorkspaceFailure.IsBusy, Converter={StaticResource Not}, FallbackValue=True}" />
-                                <controls:HubIcon DockPanel.Dock="Left" Kind="Warning" Width="14" Height="14" Margin="0,1,7,0"
-                                                  VerticalAlignment="Top" Foreground="{DynamicResource Brush.Danger}" />
-                                <StackPanel>
-                                    <TextBlock Text="{Binding WorkspaceFailure.Title}" FontSize="12" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" />
-                                    <TextBlock Text="{Binding WorkspaceFailure.Detail}" Style="{StaticResource Text.Caption}"
-                                               TextWrapping="Wrap" Margin="0,2,0,0" />
-                                </StackPanel>
-                            </DockPanel>
-                        </Border>
-
-                        <!-- Section D: Integrated Process / Plan / Live Metrics & Stop/Resume Footer Strip -->
-                        <Border x:Name="ProcessFooter" BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
-                                Padding="16,8,14,9"
-                                Visibility="{Binding HasFooter, Converter={StaticResource VisibleWhen}}">
+                    <!-- Section C: Workspace Failure Recovery Banner -->
+                    <Border x:Name="WorkspaceFailureBanner" Margin="14,0,14,10" Padding="10,7" CornerRadius="8"
+                            Background="{DynamicResource Brush.DangerSoft}"
+                            BorderBrush="{DynamicResource Brush.Danger}" BorderThickness="1"
+                            Visibility="{Binding HasWorkspaceWarning, Converter={StaticResource VisibleWhen}}">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" MinHeight="24"
+                                    Padding="10,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                    Content="{Binding WorkspaceFailure.PrimaryActionLabel}"
+                                    Click="OnRecoverWorkspaceClick"
+                                    IsEnabled="{Binding WorkspaceFailure.IsBusy, Converter={StaticResource Not}, FallbackValue=True}" />
+                            <controls:HubIcon DockPanel.Dock="Left" Kind="Warning" Width="14" Height="14" Margin="0,1,7,0"
+                                              VerticalAlignment="Top" Foreground="{DynamicResource Brush.Danger}" />
                             <StackPanel>
-                                <DockPanel LastChildFill="True">
-                                    <!-- Right actions: Real Stop/Resume (live bubble only) + Details expand/collapse + View in List -->
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
-                                        <Button x:Name="TurnActionButton" Style="{StaticResource PagerIconBtn}" Width="24" Height="24" Margin="0,0,4,0"
-                                                Command="{Binding ToggleTurnCommand}"
-                                                ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True"
-                                                AutomationProperties.Name="{Binding TurnTip}"
-                                                Visibility="{Binding HasTurn, Converter={StaticResource VisibleWhen}}">
-                                            <controls:HubIcon x:Name="TurnActionIcon" Width="12" Height="12">
-                                                <controls:HubIcon.Style>
-                                                    <Style TargetType="controls:HubIcon">
-                                                        <Setter Property="Kind" Value="Stop" />
-                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding TurnAction}" Value="resume">
-                                                                <Setter Property="Kind" Value="Play" />
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
-                                                                <Setter Property="Kind" Value="Play" />
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </controls:HubIcon.Style>
-                                            </controls:HubIcon>
-                                        </Button>
-                                        <Button x:Name="ToggleDetailsButton" Style="{StaticResource CompactGhostBtn}" Margin="0,0,4,0"
-                                                Command="{Binding ToggleDetailsCommand}"
-                                                AutomationProperties.Name="{Binding DetailsToggleLabel}"
-                                                Visibility="{Binding HasDetailsContent, Converter={StaticResource VisibleWhen}}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding DetailsToggleLabel}" FontSize="11.5" VerticalAlignment="Center" />
-                                                <controls:HubIcon x:Name="DetailsChevron" Kind="ChevronDown" Width="11" Height="11" Margin="4,1,0,0" VerticalAlignment="Center">
-                                                    <controls:HubIcon.Style>
-                                                        <Style TargetType="controls:HubIcon">
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsDetailsExpanded}" Value="True">
-                                                                    <Setter Property="behaviors:Motion.Turn" Value="180" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </controls:HubIcon.Style>
-                                                </controls:HubIcon>
-                                            </StackPanel>
-                                        </Button>
-                                        <Button x:Name="ViewInListButton" Style="{StaticResource CompactGhostBtn}"
-                                                Foreground="{DynamicResource Brush.AccentStrong}"
-                                                Click="OnViewInListClick"
-                                                AutomationProperties.Name="{loc:T Chat.Activity.ViewInList}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="{loc:T Chat.Activity.ViewInList}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                                <controls:HubIcon Kind="ChevronRight" Width="12" Height="12" Margin="2,1,0,0" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                        </Button>
+                                <TextBlock Text="{Binding WorkspaceFailure.Title}" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding WorkspaceFailure.Detail}" Style="{StaticResource Text.Caption}"
+                                           TextWrapping="Wrap" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Section D: Compact Icon+Count Entry Chips & Live/Recorded Metrics Footer (generic "展开详情" removed) -->
+                    <Border x:Name="ProcessFooter" BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
+                            Padding="14,7,12,7"
+                            Visibility="{Binding HasFooter, Converter={StaticResource VisibleWhen}}">
+                        <DockPanel LastChildFill="True">
+                            <!-- Right action: View in List -->
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                <Button x:Name="ViewInListButton" Style="{StaticResource CompactGhostBtn}"
+                                        Foreground="{DynamicResource Brush.AccentStrong}"
+                                        Click="OnViewInListClick"
+                                        AutomationProperties.Name="{loc:T Chat.Activity.ViewInList}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="{loc:T Chat.Activity.ViewInList}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <controls:HubIcon Kind="ChevronRight" Width="12" Height="12" Margin="2,1,0,0" VerticalAlignment="Center" />
                                     </StackPanel>
+                                </Button>
+                            </StackPanel>
 
-                                    <!-- Left real process icons + counts + segmented plan bar + elapsed + live-only runtime metrics -->
-                                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Border Width="20" Height="20" CornerRadius="6" Margin="0,0,4,0" VerticalAlignment="Center"
-                                                Background="{DynamicResource Brush.Surface.Sunken}"
-                                                Visibility="{Binding HasTools, Converter={StaticResource VisibleWhen}}">
-                                            <controls:HubIcon Kind="Terminal" Width="11" Height="11" Foreground="{DynamicResource Brush.TextMuted}"
-                                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                        </Border>
-                                        <Border Width="20" Height="20" CornerRadius="6" Margin="0,0,4,0" VerticalAlignment="Center"
-                                                Background="{DynamicResource Brush.Timeline.SubagentSoft}"
-                                                Visibility="{Binding HasSubagents, Converter={StaticResource VisibleWhen}}">
-                                            <controls:HubIcon Kind="People" Width="11" Height="11" Foreground="{DynamicResource Brush.Timeline.Subagent}"
-                                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                        </Border>
-                                        <Border Width="20" Height="20" CornerRadius="6" Margin="0,0,4,0" VerticalAlignment="Center"
-                                                Background="{DynamicResource Brush.Timeline.BackgroundSoft}"
-                                                Visibility="{Binding HasBackgroundCommands, Converter={StaticResource VisibleWhen}}">
-                                            <controls:HubIcon Kind="Tasks" Width="11" Height="11" Foreground="{DynamicResource Brush.Timeline.Background}"
-                                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                        </Border>
-                                        <Border Width="20" Height="20" CornerRadius="6" Margin="0,0,8,0" VerticalAlignment="Center"
-                                                Background="{DynamicResource Brush.AccentSoft}"
-                                                Visibility="{Binding HasPlanProgress, Converter={StaticResource VisibleWhen}}">
-                                            <controls:HubIcon Kind="Check" Width="11" Height="11" Foreground="{DynamicResource Brush.AccentStrong}"
-                                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                        </Border>
+                            <!-- Left: icon+count entry buttons (tools -> round activity, subagents/background -> original windows) + live/recorded metrics -->
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="ToolsCountButton" Style="{StaticResource CountChipBtn}"
+                                        Click="OnToolsClick"
+                                        ToolTip="{Binding ToolsToolTip}"
+                                        AutomationProperties.Name="{Binding ToolsAccessibleName}"
+                                        Visibility="{Binding HasTools, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <controls:HubIcon Kind="Terminal" Width="11.5" Height="11.5" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RealToolCount}" FontFamily="{StaticResource Font.Code}" FontSize="11.5" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
 
-                                        <TextBlock x:Name="ProcessSummaryText" Text="{Binding ProcessSummaryText}"
-                                                   FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}"
-                                                   VerticalAlignment="Center" Margin="0,0,8,0"
-                                                   TextTrimming="CharacterEllipsis" MaxWidth="360"
-                                                   Visibility="{Binding ProcessSummaryText, Converter={StaticResource VisibleWhen}}" />
+                                <Button x:Name="SubagentsCountButton" Style="{StaticResource CountChipBtn}"
+                                        Background="{DynamicResource Brush.Timeline.SubagentSoft}"
+                                        Foreground="{DynamicResource Brush.Timeline.Subagent}"
+                                        Click="OnSubagentsClick"
+                                        ToolTip="{Binding SubagentsToolTip}"
+                                        AutomationProperties.Name="{Binding SubagentsAccessibleName}"
+                                        Visibility="{Binding HasSubagents, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <controls:HubIcon Kind="People" Width="11.5" Height="11.5" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RealSubagentCount}" FontFamily="{StaticResource Font.Code}" FontSize="11.5" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
 
-                                        <!-- Segmented real plan progress bar -->
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0"
-                                                    Visibility="{Binding HasPlanProgress, Converter={StaticResource VisibleWhen}}">
-                                            <ItemsControl ItemsSource="{Binding PlanSegments}" Focusable="False" VerticalAlignment="Center">
-                                                <ItemsControl.ItemsPanel>
-                                                    <ItemsPanelTemplate>
-                                                        <StackPanel Orientation="Horizontal" />
-                                                    </ItemsPanelTemplate>
-                                                </ItemsControl.ItemsPanel>
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <Border Width="12" Height="4" CornerRadius="2" Margin="0,0,3,0">
-                                                            <Border.Style>
-                                                                <Style TargetType="Border">
-                                                                    <Setter Property="Background" Value="{DynamicResource Brush.Border}" />
-                                                                    <Style.Triggers>
-                                                                        <DataTrigger Binding="{Binding IsDone}" Value="True">
-                                                                            <Setter Property="Background" Value="{DynamicResource Brush.Accent}" />
-                                                                        </DataTrigger>
-                                                                        <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                                                            <Setter Property="Background" Value="{DynamicResource Brush.Presence.Working}" />
-                                                                        </DataTrigger>
-                                                                    </Style.Triggers>
-                                                                </Style>
-                                                            </Border.Style>
-                                                        </Border>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                            <TextBlock Text="{Binding PlanFractionText}" FontSize="11.5"
-                                                       Foreground="{DynamicResource Brush.TextSubtle}" Margin="4,0,0,0" VerticalAlignment="Center" />
-                                        </StackPanel>
+                                <Button x:Name="BackgroundTasksCountButton" Style="{StaticResource CountChipBtn}"
+                                        Background="{DynamicResource Brush.Timeline.BackgroundSoft}"
+                                        Foreground="{DynamicResource Brush.Timeline.Background}"
+                                        Click="OnBackgroundTasksClick"
+                                        ToolTip="{Binding BackgroundToolTip}"
+                                        AutomationProperties.Name="{Binding BackgroundAccessibleName}"
+                                        Visibility="{Binding HasBackgroundCommands, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <controls:HubIcon Kind="Tasks" Width="11.5" Height="11.5" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RealBackgroundCommandCount}" FontFamily="{StaticResource Font.Code}" FontSize="11.5" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
 
-                                        <!-- Real elapsed duration -->
-                                        <TextBlock Text="{Binding ElapsedText}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}"
-                                                   VerticalAlignment="Center" Margin="0,0,8,0"
-                                                   Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
+                                <!-- Real elapsed duration -->
+                                <TextBlock Text="{Binding ElapsedText}" FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}"
+                                           VerticalAlignment="Center" Margin="0,1.5,8,1.5"
+                                           Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}" />
 
-                                        <!-- Live-only context metric (hover for detail, never shown on historical snapshots) -->
-                                        <TextBlock x:Name="LiveContextMetric" Text="{Binding LiveContextText}" FontSize="11.5"
-                                                   Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" Margin="0,0,8,0"
-                                                   ToolTip="{Binding LiveContextDetail}"
-                                                   AutomationProperties.Name="{Binding LiveContextAccessibleText}"
-                                                   Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}" />
+                                <!-- Live-only context metric (hover for detail, never shown on historical snapshots) -->
+                                <TextBlock x:Name="LiveContextMetric" Text="{Binding LiveContextText}" FontSize="11.5"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" Margin="0,1.5,8,1.5"
+                                           ToolTip="{Binding LiveContextDetail}"
+                                           AutomationProperties.Name="{Binding LiveContextAccessibleText}"
+                                           Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}" />
 
-                                        <!-- Live-only throughput metric (hover for estimation basis, never shown on historical snapshots) -->
-                                        <TextBlock x:Name="LiveThroughputMetric" Text="{Binding LiveThroughputText}" FontSize="11.5"
-                                                   Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" Margin="0,0,8,0"
-                                                   ToolTip="{Binding LiveThroughputToolTip}"
-                                                   Visibility="{Binding HasLiveThroughput, Converter={StaticResource VisibleWhen}}" />
+                                <!-- Live-only throughput metric (hover for estimation basis, never shown on historical snapshots) -->
+                                <TextBlock x:Name="LiveThroughputMetric" Text="{Binding LiveThroughputText}" FontSize="11.5"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" Margin="0,1.5,8,1.5"
+                                           ToolTip="{Binding LiveThroughputToolTip}"
+                                           Visibility="{Binding HasLiveThroughput, Converter={StaticResource VisibleWhen}}" />
 
-                                        <!-- Recorded completed-turn ledger usage summary (truthfully marks UsageHasMore truncation) -->
-                                        <StackPanel x:Name="RecordedUsageMetric" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0"
-                                                    ToolTip="{Binding RecordedUsageMoreHint}"
-                                                    Visibility="{Binding HasRecordedUsage, Converter={StaticResource VisibleWhen}}">
-                                            <Ellipse Width="5.5" Height="5.5" Margin="0,0,4,0" VerticalAlignment="Center"
-                                                     Fill="{DynamicResource Brush.Data.Partial}"
-                                                     Visibility="{Binding UsageHasMore, Converter={StaticResource VisibleWhen}}" />
-                                            <TextBlock Text="{Binding RecordedUsageSummaryText}" FontSize="11.5"
-                                                       Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                                        </StackPanel>
+                                <!-- Recorded completed-turn ledger usage summary (hover shows breakdown & UsageHasMore truncation) -->
+                                <StackPanel x:Name="RecordedUsageMetric" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1.5,8,1.5"
+                                            ToolTip="{Binding RecordedUsageToolTip}"
+                                            Visibility="{Binding HasRecordedUsage, Converter={StaticResource VisibleWhen}}">
+                                    <Ellipse Width="5.5" Height="5.5" Margin="0,0,4,0" VerticalAlignment="Center"
+                                             Fill="{DynamicResource Brush.Data.Partial}"
+                                             Visibility="{Binding UsageHasMore, Converter={StaticResource VisibleWhen}}" />
+                                    <TextBlock Text="{Binding RecordedUsageSummaryText}" FontSize="11.5"
+                                               Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                                </StackPanel>
 
-                                        <!-- Pending model switch indicator -->
-                                        <Border x:Name="PendingModelSwitchBadge" CornerRadius="5" Padding="6,1" Margin="0,0,6,0"
-                                                VerticalAlignment="Center" Background="{DynamicResource Brush.Timeline.SkillSoft}"
-                                                ToolTip="{Binding PendingModelSwitchTip}"
-                                                Visibility="{Binding HasPendingModelSwitch, Converter={StaticResource VisibleWhen}}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Ellipse Width="5.5" Height="5.5" Margin="0,0,4,0" VerticalAlignment="Center"
-                                                         Fill="{DynamicResource Brush.Connection.PendingModelSwitch}" />
-                                                <TextBlock Text="{loc:T Chat.Activity.ModelSwitchPending}" FontSize="10.5" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource Brush.Timeline.Skill}" />
-                                            </StackPanel>
-                                        </Border>
-                                    </WrapPanel>
-                                </DockPanel>
-
-                                <!-- Expandable in-place execution details drawer -->
-                                <Border x:Name="DetailsDrawer" Margin="0,8,0,0" Padding="10,8" CornerRadius="8"
-                                        Background="{DynamicResource Brush.Surface.Sunken}"
-                                        BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1"
-                                        Visibility="{Binding IsDetailsExpanded, Converter={StaticResource VisibleWhen}}">
-                                    <StackPanel>
-                                        <!-- Live runtime metrics & estimation basis (strictly omitted on historical snapshots) -->
-                                        <StackPanel x:Name="RuntimeMetricsDetails" Margin="0,0,0,8"
-                                                    Visibility="{Binding HasRuntimeMetrics, Converter={StaticResource VisibleWhen}}">
-                                            <WrapPanel Orientation="Horizontal" Margin="0,0,0,3">
-                                                <TextBlock FontSize="11.5" Foreground="{DynamicResource Brush.Text}" Margin="0,0,12,0"
-                                                           Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}">
-                                                    <Run Text="{loc:T Chat.Activity.ContextLabel}" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                                    <Run Text=" " />
-                                                    <Run Text="{Binding LiveContextText, Mode=OneWay}" FontWeight="SemiBold" />
-                                                </TextBlock>
-                                                <TextBlock FontSize="11.5" Foreground="{DynamicResource Brush.Text}" Margin="0,0,12,0"
-                                                           Visibility="{Binding HasLiveThroughput, Converter={StaticResource VisibleWhen}}">
-                                                    <Run Text="{Binding LiveThroughputLine, Mode=OneWay}" FontWeight="SemiBold" />
-                                                </TextBlock>
-                                                <TextBlock FontSize="11.5" Foreground="{DynamicResource Brush.Text}" Margin="0,0,12,0"
-                                                           Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}">
-                                                    <Run Text="{loc:T Chat.Activity.SpeedLabel}" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                                    <Run Text=" " />
-                                                    <Run Text="{Binding ModelSpeedName, Mode=OneWay}" FontWeight="SemiBold" />
-                                                </TextBlock>
-                                            </WrapPanel>
-                                            <TextBlock Text="{Binding LiveContextDetail}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}"
-                                                       TextWrapping="Wrap" Margin="0,1,0,0"
-                                                       Visibility="{Binding LiveContextDetail, Converter={StaticResource VisibleWhen}}" />
-                                            <TextBlock Text="{Binding LiveThroughputDetail}" FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}"
-                                                       TextWrapping="Wrap" Margin="0,1,0,0"
-                                                       Visibility="{Binding LiveThroughputDetail, Converter={StaticResource VisibleWhen}}" />
-                                            <TextBlock Text="{Binding PendingModelSwitchTip}" FontSize="11" Foreground="{DynamicResource Brush.Timeline.Skill}"
-                                                       TextWrapping="Wrap" Margin="0,2,0,0"
-                                                       Visibility="{Binding PendingModelSwitchTip, Converter={StaticResource VisibleWhen}}" />
-                                        </StackPanel>
-                                        <DockPanel Margin="0,0,0,6">
-                                            <Button x:Name="PopOutDetailsButton" DockPanel.Dock="Right" Style="{StaticResource CompactGhostBtn}"
-                                                    Click="OnPopOutDetailsClick"
-                                                    AutomationProperties.Name="{loc:T Chat.Activity.PopOutDetails}">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <controls:HubIcon Kind="PopOut" Width="11" Height="11" Margin="0,0,4,0" />
-                                                    <TextBlock Text="{loc:T Chat.Activity.PopOutDetails}" FontSize="11" />
-                                                </StackPanel>
-                                            </Button>
-                                            <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
-                                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Setter Property="Text" Value="{loc:T Chat.Activity.PlanLabel}" />
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding HasCurrentTaskTitle}" Value="True">
-                                                                <Setter Property="Text" Value="{Binding CurrentTaskTitle}" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
-                                        </DockPanel>
-
-                                        <!-- Explicit notice when durable plan only recorded counts without step checklist -->
-                                        <TextBlock x:Name="PlanEntriesUnavailableText" Text="{loc:T Chat.Activity.PlanEntriesNotRecorded}"
-                                                   FontSize="11.5" Foreground="{DynamicResource Brush.TextSubtle}" TextWrapping="Wrap" Margin="0,2,0,4"
-                                                   Visibility="{Binding HasPlanEntriesNotRecorded, Converter={StaticResource VisibleWhen}}" />
-
-                                        <!-- Plan steps -->
-                                        <ItemsControl ItemsSource="{Binding DetailPlanEntries}" Focusable="False"
-                                                      Visibility="{Binding DetailPlanEntries.Count, Converter={StaticResource VisibleWhen}}">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate>
-                                                    <DockPanel Margin="0,2,0,2">
-                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding StatusLabel}" FontSize="11"
-                                                                   Foreground="{DynamicResource Brush.TextSubtle}" Margin="8,0,0,0" VerticalAlignment="Center" />
-                                                        <Ellipse DockPanel.Dock="Left" Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
-                                                            <Ellipse.Style>
-                                                                <Style TargetType="Ellipse">
-                                                                    <Setter Property="Fill" Value="{DynamicResource Brush.BorderStrong}" />
-                                                                    <Style.Triggers>
-                                                                        <DataTrigger Binding="{Binding IsCompleted}" Value="True">
-                                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Accent}" />
-                                                                        </DataTrigger>
-                                                                        <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Presence.Working}" />
-                                                                        </DataTrigger>
-                                                                    </Style.Triggers>
-                                                                </Style>
-                                                            </Ellipse.Style>
-                                                        </Ellipse>
-                                                        <TextBlock Text="{Binding Text}" FontSize="12" Foreground="{DynamicResource Brush.Text}"
-                                                                   TextWrapping="Wrap" VerticalAlignment="Center" />
-                                                    </DockPanel>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-
-                                        <!-- Recent real tool/work operations -->
-                                        <ItemsControl ItemsSource="{Binding DetailRecentOperations}" Margin="0,6,0,0" Focusable="False"
-                                                      Visibility="{Binding DetailRecentOperations.Count, Converter={StaticResource VisibleWhen}}">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate>
-                                                    <DockPanel Margin="0,2,0,2">
-                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding StatusLabel}" FontSize="11"
-                                                                   Foreground="{DynamicResource Brush.TextSubtle}" Margin="8,0,0,0" VerticalAlignment="Center" />
-                                                        <controls:HubIcon DockPanel.Dock="Left" Kind="{Binding KindIcon}" Width="12" Height="12"
-                                                                          Margin="0,0,6,0" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
-                                                        <TextBlock Text="{Binding Title}" FontSize="11.5" Foreground="{DynamicResource Brush.TextMuted}"
-                                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                                    </DockPanel>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-
-                                        <!-- Active / recorded background tasks for this round -->
-                                        <ItemsControl ItemsSource="{Binding BackgroundTasks}" Margin="0,6,0,0" Focusable="False"
-                                                      Visibility="{Binding BackgroundTasks.Count, Converter={StaticResource VisibleWhen}}">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate>
-                                                    <DockPanel Margin="0,2,0,2">
-                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding StatusText}" FontSize="11"
-                                                                   Foreground="{DynamicResource Brush.TextSubtle}" Margin="8,0,0,0" VerticalAlignment="Center" />
-                                                        <controls:HubIcon DockPanel.Dock="Left" Kind="{Binding KindIcon}" Width="12" Height="12"
-                                                                          Margin="0,0,6,0" Foreground="{DynamicResource Brush.Timeline.Background}" VerticalAlignment="Center" />
-                                                        <TextBlock Text="{Binding Title}" FontSize="11.5" Foreground="{DynamicResource Brush.Text}"
-                                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                                    </DockPanel>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-
-                                        <!-- Recorded completed native-turn usage samples from ChatActivitySnapshotView.Usage -->
-                                        <StackPanel x:Name="RecordedUsageDetails" Margin="0,8,0,0"
-                                                    Visibility="{Binding HasRecordedUsage, Converter={StaticResource VisibleWhen}}">
-                                            <TextBlock Text="{loc:T Chat.Activity.RecordedUsageHeading}" FontSize="11.5" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,3" />
-                                            <ItemsControl ItemsSource="{Binding RecordedUsageSamples}" Focusable="False">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <DockPanel Margin="0,2,0,2">
-                                                            <TextBlock DockPanel.Dock="Right" Text="{Binding CostText}" FontSize="11"
-                                                                       Foreground="{DynamicResource Brush.TextSubtle}" Margin="8,0,0,0" VerticalAlignment="Center"
-                                                                       Visibility="{Binding CostText, Converter={StaticResource VisibleWhen}}" />
-                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                                <TextBlock Text="{Binding HeaderText}" FontSize="11.5" FontWeight="Medium"
-                                                                           Foreground="{DynamicResource Brush.Text}" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                                                <TextBlock Text="{Binding DetailText}" FontSize="11"
-                                                                           Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                                                            </StackPanel>
-                                                        </DockPanel>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                            <TextBlock x:Name="RecordedUsageMoreHintText" Text="{Binding RecordedUsageMoreHint}"
-                                                       FontSize="11" Foreground="{DynamicResource Brush.Data.Partial}" Margin="0,3,0,0"
-                                                       Visibility="{Binding UsageHasMore, Converter={StaticResource VisibleWhen}}" />
-                                        </StackPanel>
-
-                                        <TextBlock Text="{loc:T Chat.Activity.NoDetailsYet}" Style="{StaticResource Text.Caption}"
-                                                   Visibility="{Binding HasDetailsContent, Converter={StaticResource CollapsedWhen}}" />
+                                <!-- Pending model switch indicator -->
+                                <Border x:Name="PendingModelSwitchBadge" CornerRadius="5" Padding="6,1" Margin="0,0,6,0"
+                                        VerticalAlignment="Center" Background="{DynamicResource Brush.Timeline.SkillSoft}"
+                                        ToolTip="{Binding PendingModelSwitchTip}"
+                                        Visibility="{Binding HasPendingModelSwitch, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="5.5" Height="5.5" Margin="0,0,4,0" VerticalAlignment="Center"
+                                                 Fill="{DynamicResource Brush.Connection.PendingModelSwitch}" />
+                                        <TextBlock Text="{loc:T Chat.Activity.ModelSwitchPending}" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.Timeline.Skill}" />
                                     </StackPanel>
                                 </Border>
-                            </StackPanel>
-                        </Border>
+                            </WrapPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Section E: Directly clickable colored bottom-edge history segments (replaces separate numbered nav row) -->
+                    <ItemsControl x:Name="HistorySegmentsBar" ItemsSource="{Binding HistoryEntries}" Focusable="False"
+                                  Margin="12,0,12,4"
+                                  AutomationProperties.Name="{loc:T Chat.Activity.JumpHistory}"
+                                  Visibility="{Binding ShowsHistoryNavigation, Converter={StaticResource VisibleWhen}}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Rows="1" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button Style="{StaticResource HistorySegmentBtn}"
+                                        Command="{Binding SelectCommand}"
+                                        ToolTip="{Binding TooltipText}"
+                                        AutomationProperties.Name="{Binding AccessibleName}"
+                                        AutomationProperties.ItemStatus="{Binding SegmentStatusText}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 

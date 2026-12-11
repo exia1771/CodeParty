@@ -2,6 +2,7 @@ using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Client.Localization;
+using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Client.ViewModels.Chat;
 
@@ -12,21 +13,40 @@ public enum ActivityFlyoutMode { Plan, Activity }
 /// The flyout a pill segment opens in place (2026-11-07 user: “点击 Step 后在所在的位置弹开任务清单，点击后面的活动弹开活动界面”).
 /// Plan: the friend's task list (current task, progress, steps); a step opens its own activity. Activity: the timeline of the step
 /// in progress (or the step picked from the list, or the unplanned activity), newest first, the running item ticking each second.
-/// Reads the conversation's work snapshots (kept coming while open); a refresh keeps the rows (stable items); nothing is invented.
+/// Reads the conversation's work snapshots (kept coming while open) for live rounds, or strictly isolates a historical round's
+/// own persisted/frozen plan and attributed operations so clicking a historical Step never pulls a newer round's live plan.
 /// </summary>
 public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
 {
     private readonly GroupViewModel group;
-    private readonly Action<WorkChange> onWork;
+    private readonly Action<WorkChange>? onWork;
+    private readonly FriendActivityBubbleViewModel? sourceBubble;
+    private readonly bool isHistoricalRound;
+    private readonly WorkPlanViewModel? historicalPlan;
+    private readonly WorkPlanEntryViewModel? historicalActivityEntry;
+    private readonly bool hasPlanEntriesNotRecorded;
+    private readonly string? historicalStepBadge;
+    private readonly IReadOnlyList<PlanSegmentItem> historicalPlanSegments = [];
     private (string SessionKey, string Id)? pinned;
     private bool disposed;
 
-    public ActivityFlyoutViewModel(GroupViewModel group, MemberViewModel member, ActivityFlyoutMode mode)
+    public ActivityFlyoutViewModel(GroupViewModel group, MemberViewModel member, ActivityFlyoutMode mode, FriendActivityBubbleViewModel? sourceBubble = null)
     {
         this.group = group;
+        this.sourceBubble = sourceBubble;
         Member = member;
-        AgentId = member.AgentId!.Value;
+        AgentId = member.AgentId ?? Guid.Empty;
         Mode = mode;
+        isHistoricalRound = sourceBubble?.IsHistoricalSnapshot == true;
+
+        if (isHistoricalRound && sourceBubble is not null)
+        {
+            (historicalPlan, historicalActivityEntry, hasPlanEntriesNotRecorded, historicalStepBadge, historicalPlanSegments) =
+                BuildHistoricalRoundData(sourceBubble);
+            Refresh();
+            return;
+        }
+
         onWork = _ => Refresh();
         group.Work.Changed += onWork;
         group.Thinking.EntriesChanged += Refresh;
@@ -38,12 +58,16 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     public MemberViewModel Member { get; }
     public Guid AgentId { get; }
     public string Name => Member.Name;
+    public bool IsHistoricalRound => isHistoricalRound;
+    public bool CanPopOut => !isHistoricalRound && Member.AgentId is not null;
     public ActivityFlyoutMode Mode { get; private set; }
     public bool IsPlanMode => Mode == ActivityFlyoutMode.Plan;
     public bool IsActivityMode => Mode == ActivityFlyoutMode.Activity;
 
     public WorkPlanViewModel? Plan { get; private set; }
     public bool HasPlan => Plan is { HasPlan: true };
+    public bool HasPlanEntriesNotRecorded => hasPlanEntriesNotRecorded;
+    public IReadOnlyList<PlanSegmentItem> HistoricalPlanSegments => historicalPlanSegments;
     public bool HasCurrentTask => Plan?.HasCurrentTask == true;
 
     /// <summary>The activity shown in <see cref="ActivityFlyoutMode.Activity"/>.</summary>
@@ -51,15 +75,15 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     public bool HasEntry => Entry is not null;
     public bool HasItems => Entry?.HasActivity == true;
     /// <summary>Back to the task list from a step's activity.</summary>
-    public bool CanShowPlan => IsActivityMode && HasPlan;
+    public bool CanShowPlan => IsActivityMode && (HasPlan || HasPlanEntriesNotRecorded);
 
     public string Heading => IsPlanMode ? Loc.T("Chat.0098") : Entry is { IsPlanStep: true } step ? step.StepText : Loc.T("Chat.0099");
     public string? SubHeading => IsPlanMode
-        ? HasPlan ? Plan!.StepText : null
+        ? HasPlan ? Plan!.StepText : HasPlanEntriesNotRecorded ? historicalStepBadge : null
         : Entry is { IsPlanStep: true } step ? step.Text : Entry is null ? null : Loc.T("Chat.0100");
     public string EmptyText => IsPlanMode ? Loc.F("Chat.0101", Name)
         : Entry?.EmptyActivityText ?? Loc.F("Chat.0102", Name);
-    public bool ShowsEmpty => IsPlanMode ? !HasPlan : !HasItems;
+    public bool ShowsEmpty => IsPlanMode ? (!HasPlan && !HasPlanEntriesNotRecorded) : !HasItems;
     public string AccessibleName => Loc.F("Chat.0103", Name, Heading) + (SubHeading is { } sub ? "，" + sub : string.Empty);
 
     public void ShowPlan()
@@ -89,7 +113,21 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     {
         if (disposed) return;
         var now = DateTimeOffset.UtcNow;
-        Plan = group.Work.FindPlan(AgentId);
+
+        if (isHistoricalRound)
+        {
+            Plan = historicalPlan;
+            var pickedHist = pinned is { } histKey
+                ? Plan?.Entries.FirstOrDefault(step => step.SessionKey == histKey.SessionKey && step.Id == histKey.Id)
+                : null;
+            Entry = pickedHist
+                ?? Plan?.LatestTimeline
+                ?? historicalActivityEntry;
+            OnPropertyChanged(string.Empty);
+            return;
+        }
+
+        Plan = AgentId != Guid.Empty ? group.Work.FindPlan(AgentId) : null;
         var picked = pinned is { } key ? Plan?.Entries.FirstOrDefault(step => step.SessionKey == key.SessionKey && step.Id == key.Id) : null;
         // Between two steps no step is active for a moment; falling back to the unplanned activity then swapped the whole
         // timeline away and back, which looked like a re-render (2026-11-08 user: “活动列表偶尔还是会发生抖动”). Keep showing
@@ -104,8 +142,115 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
         Entry = picked
             ?? (Plan?.Current is { IsActive: true } active ? active : null)
             ?? Newest(shown, Plan?.LatestTimeline);
+        if ((Entry is null || !Entry.HasActivity) && sourceBubble is { AttributedTimelineActivities.Count: > 0 })
+            Entry = BuildAttributedActivityEntry(sourceBubble, live: true, now);
         foreach (var item in Entry?.Items ?? []) item.Tick(now);
         OnPropertyChanged(string.Empty);
+    }
+
+    private static (WorkPlanViewModel? Plan, WorkPlanEntryViewModel? FallbackActivity, bool EntriesNotRecorded, string? StepBadge, IReadOnlyList<PlanSegmentItem> Segments)
+        BuildHistoricalRoundData(FriendActivityBubbleViewModel bubble)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var owner = new WorkOwner(
+            bubble.Member.AgentId ?? Guid.Empty,
+            bubble.Member.Name,
+            bubble.Member.Initial,
+            bubble.Member.StartColor,
+            bubble.Member.EndColor,
+            bubble.Member.AvatarImage,
+            IsCurrent: false);
+        var attributedEntry = BuildAttributedActivityEntry(bubble, live: false, now);
+
+        if (bubble.DurableSnapshot?.Plan is { } durablePlan)
+        {
+            if (durablePlan.Entries is { Count: > 0 } persistedEntries)
+            {
+                var sessionKey = bubble.AttributedTimelineActivities.FirstOrDefault()?.SessionKey
+                    ?? bubble.ActionId
+                    ?? "snapshot";
+                var groupedSteps = new Dictionary<string, List<ReceiverWorkItem>>(StringComparer.Ordinal);
+                var unplannedItems = new List<ReceiverWorkItem>();
+                foreach (var act in bubble.AttributedTimelineActivities)
+                {
+                    var item = ToWorkItem(act);
+                    if (!string.IsNullOrWhiteSpace(act.PlanEntryId))
+                    {
+                        if (!groupedSteps.TryGetValue(act.PlanEntryId!, out var list))
+                            groupedSteps[act.PlanEntryId!] = list = [];
+                        list.Add(item);
+                    }
+                    else
+                    {
+                        unplannedItems.Add(item);
+                    }
+                }
+
+                var steps = groupedSteps.Select(pair => new ReceiverWorkStep
+                {
+                    PlanEntryId = pair.Key,
+                    Items = pair.Value
+                }).ToArray();
+
+                var snapshot = new ReceiverWorkSnapshot
+                {
+                    UpdatedAt = durablePlan.PlanUpdatedAt ?? bubble.DurableSnapshot.ObservedAt ?? now,
+                    PlanUpdatedAt = durablePlan.PlanUpdatedAt,
+                    Plan = persistedEntries,
+                    Steps = steps,
+                    UnplannedActivity = unplannedItems.Count > 0 ? new ReceiverWorkActivity { Items = unplannedItems } : null,
+                    Files = []
+                };
+                var planVm = new WorkPlanViewModel(owner, sessionKey, snapshot, showOwner: false, now);
+                return (planVm, attributedEntry, false, bubble.StepBadge, bubble.PlanSegments.ToArray());
+            }
+
+            if (durablePlan.Entries is null && durablePlan.StepsTotal is > 0)
+            {
+                return (null, attributedEntry, true, bubble.StepBadge, bubble.PlanSegments.ToArray());
+            }
+        }
+
+        return (bubble.Plan, attributedEntry, bubble.HasPlanEntriesNotRecorded, bubble.StepBadge, bubble.PlanSegments.ToArray());
+    }
+
+    private static WorkPlanEntryViewModel? BuildAttributedActivityEntry(FriendActivityBubbleViewModel bubble, bool live, DateTimeOffset now)
+    {
+        if (bubble.AttributedTimelineActivities.Count == 0) return null;
+        var owner = new WorkOwner(
+            bubble.Member.AgentId ?? Guid.Empty,
+            bubble.Member.Name,
+            bubble.Member.Initial,
+            bubble.Member.StartColor,
+            bubble.Member.EndColor,
+            bubble.Member.AvatarImage,
+            IsCurrent: live);
+        var sessionKey = bubble.AttributedTimelineActivities[0].SessionKey ?? bubble.ActionId ?? "round";
+        var items = bubble.AttributedTimelineActivities.Select(ToWorkItem).ToArray();
+        return new WorkPlanEntryViewModel(owner, sessionKey, new ReceiverWorkActivity { Items = items }, now);
+    }
+
+    private static ReceiverWorkItem ToWorkItem(TimelineActivityView act)
+    {
+        var kind = act.Subtype?.ToLowerInvariant() switch
+        {
+            "command" or "shell" or "bash" => ReceiverWorkItemKinds.Command,
+            "read" => ReceiverWorkItemKinds.Read,
+            "edit" or "write" => ReceiverWorkItemKinds.Edit,
+            "search" => ReceiverWorkItemKinds.Search,
+            "web" or "fetch" => ReceiverWorkItemKinds.Fetch,
+            _ => ReceiverWorkItemKinds.Tool
+        };
+        return new ReceiverWorkItem
+        {
+            Id = act.ActivityId,
+            Kind = kind,
+            Title = string.IsNullOrWhiteSpace(act.Summary) ? act.Subtype : act.Summary,
+            Status = act.Status,
+            StartedAt = act.StartedAt == default ? act.ObservedAt : act.StartedAt,
+            EndedAt = act.EndedAt,
+            DurationMs = act.DurationMs.HasValue ? (int)Math.Clamp(act.DurationMs.Value, 0, int.MaxValue) : null
+        };
     }
 
     /// <summary>The candidate whose latest activity started last; earlier candidates win ties, entries without activity lose.</summary>
@@ -131,8 +276,11 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     {
         if (disposed) return;
         disposed = true;
-        group.Work.Changed -= onWork;
-        group.Thinking.EntriesChanged -= Refresh;
-        group.Work.SetWatched(this, false);
+        if (onWork is not null)
+        {
+            group.Work.Changed -= onWork;
+            group.Thinking.EntriesChanged -= Refresh;
+            group.Work.SetWatched(this, false);
+        }
     }
 }

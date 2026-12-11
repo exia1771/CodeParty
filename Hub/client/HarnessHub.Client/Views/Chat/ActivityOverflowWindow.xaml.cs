@@ -71,6 +71,15 @@ public partial class ActivityOverflowWindow : Window
         return window;
     }
 
+    /// <summary>Opens the in-card 「后台任务」 view directly (reusing the original background-tasks panel entry).</summary>
+    public void ShowBackgroundTasks(ViewModels.Background.BackgroundTaskItemViewModel? focusTask = null,
+        Func<GroupViewModel, Guid, CancellationToken, Task>? navigateToMessage = null)
+    {
+        if (navigateToMessage is not null) OverflowView.NavigateToMessage = navigateToMessage;
+        OverflowView.ShowBackgroundTasks(focusFirst: focusTask is null);
+        if (focusTask is not null) OverflowView.FocusTask(focusTask);
+    }
+
     /// <summary>Rebinds an already open window after the opener’s group or its own activity layout changed.</summary>
     internal void Update(IChatHost? host, GroupViewModel? group, ActivityBarLayout? layout)
     {

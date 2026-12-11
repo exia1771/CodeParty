@@ -451,7 +451,8 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         var attributionByBg = new Dictionary<(Guid MembershipId, string SessionKey, string TaskId), ActivityTurnAttribution>
         {
             [(aliceMem, "sess-alice-1", "bg-alice-r1")] = aliceR1Attr,
-            [(aliceMem, "sess-alice-1", "bg-alice-sub1")] = aliceR2Attr
+            [(aliceMem, "sess-alice-1", "bg-alice-sub1")] = aliceR2Attr,
+            [(aliceMem, "sess-alice-1", "bg-alice-cmd1")] = aliceR2Attr
         };
 
         var aliceR1Snapshot = new ChatActivitySnapshotView
@@ -725,9 +726,25 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                 Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddMinutes(6), UpdatedAt = now.AddMinutes(7)
             }
         };
+        var cmdBg = new BackgroundTaskView
+        {
+            AgentId = aliceId, AgentName = alice.Name, MembershipId = aliceMem, BranchId = branchId,
+            SessionKey = "sess-alice-1", ReceivedAt = now.AddMinutes(7), Live = true,
+            Task = new ReceiverBackgroundTask
+            {
+                Id = "bg-alice-cmd1", Kind = ReceiverBackgroundTaskKinds.Command, Title = "dotnet test --filter ActivityAttribution",
+                Detail = "dotnet test Hub/client/tests/ChatChrome.Checks -- --chat-redesign-phase1-only",
+                Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddMinutes(6).AddSeconds(30), UpdatedAt = now.AddMinutes(7)
+            }
+        };
+        group.Background.SetAvailable(true);
         group.Background.Apply(
-            [oldRoundBg, subBg],
-            [BackgroundTaskRow.Create(oldRoundBg, aliceOwner, now.AddMinutes(7)), BackgroundTaskRow.Create(subBg, aliceOwner, now.AddMinutes(7))]);
+            [oldRoundBg, subBg, cmdBg],
+            [
+                BackgroundTaskRow.Create(oldRoundBg, aliceOwner, now.AddMinutes(7)),
+                BackgroundTaskRow.Create(subBg, aliceOwner, now.AddMinutes(7)),
+                BackgroundTaskRow.Create(cmdBg, aliceOwner, now.AddMinutes(7))
+            ]);
         group.Thinking.Update([alice, bob]);
         group.NotifyRouteModelPickersChanged();
 

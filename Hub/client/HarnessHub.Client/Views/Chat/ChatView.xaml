@@ -757,14 +757,18 @@
                     <ItemsControl ItemsSource="{Binding RunningTasks}" Focusable="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <DockPanel Margin="0,2,0,0">
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding StatusText}" FontSize="11"
-                                               Foreground="{DynamicResource Brush.TextMuted}" Margin="10,0,0,0" VerticalAlignment="Center" />
-                                    <TextBlock DockPanel.Dock="Left" Text="{Binding Owner.Name}" FontSize="12" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Brush.Text}" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding Title}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
-                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                </DockPanel>
+                                <Button Style="{StaticResource GhostButton}" Padding="4,2" Margin="-4,2,-4,0"
+                                        HorizontalContentAlignment="Stretch" Click="OnOldRoundTaskClick"
+                                        AutomationProperties.Name="{Binding Title}">
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding StatusText}" FontSize="11"
+                                                   Foreground="{DynamicResource Brush.TextMuted}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                        <TextBlock DockPanel.Dock="Left" Text="{Binding Owner.Name}" FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.Text}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding Title}" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </Button>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
@@ -1504,7 +1508,6 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <!-- 2026-11-10 第三轮（Exia：“让顶部这个标题栏直接横跨区域，将原本是全景的地方也作为它的子容器”）：
                  主窗口里聊天视图横跨到右栏，标题栏占满整行；RightSlot 是标题栏下面留给右栏的宽度（由 MainWindow 设置，弹出窗口为 0）。 -->
@@ -1774,7 +1777,7 @@
             <Rectangle Grid.Row="1" Grid.ColumnSpan="2" Height="1" Fill="{DynamicResource Brush.BorderHairline}" />
 
             <!-- 平净阅读底色（移除旧极光渐变，沿用 DropRoot 的 Brush.Chat.Base） -->
-            <Border x:Name="ChatAurora" Grid.Row="2" Grid.RowSpan="3" Background="Transparent" IsHitTestVisible="False" />
+            <Border x:Name="ChatAurora" Grid.Row="2" Grid.RowSpan="2" Background="Transparent" IsHitTestVisible="False" />
 
             <!-- 消息区 -->
             <Grid x:Name="ReadingArea" Grid.Row="2">
@@ -1978,7 +1981,7 @@
             </Grid>
 
             <!-- 输入区（聊天与列表共用，切换 Tab 不丢草稿、附件、回复或焦点） -->
-            <StackPanel Grid.Row="4" Margin="0,8,0,14" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+            <StackPanel Grid.Row="3" Margin="0,8,0,14" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                 <!-- 私聊接入：好友还收不到时如实说明，只在用户点选后授权那一个接入端 -->
                 <Border Style="{StaticResource SubCard}" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="700" HorizontalAlignment="Center" Margin="0,0,0,10" behaviors:Motion.RevealOffsetY="6"
                         Visibility="{Binding ShowsDirectSetup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
@@ -2526,7 +2529,7 @@
             </StackPanel>
 
             <!-- 拖入提示：只在拖着文件 / 图片经过会话时出现；不拦截鼠标，没有动画（减少动态效果同样适用），高对比度下用系统色 -->
-            <Grid x:Name="DropOverlay" Grid.RowSpan="5" IsHitTestVisible="False" Focusable="False"
+            <Grid x:Name="DropOverlay" Grid.RowSpan="4" IsHitTestVisible="False" Focusable="False"
                   Visibility="{Binding (behaviors:ComposerAttachmentInput.IsDragActive), ElementName=DropRoot, Converter={StaticResource VisibleWhen}}">
                 <Border Background="{DynamicResource Brush.Surface.ReadingSolid}" Opacity="0.82" />
                 <Rectangle Margin="10" RadiusX="12" RadiusY="12" StrokeThickness="2" StrokeDashArray="6 4"
@@ -2543,8 +2546,14 @@
                 </Border>
             </Grid>
 
+            <!-- 经典任务清单 / 活动浮层（由活动气泡 Step 1 of 4 或工具计数按钮就地打开，严格隔离当前轮与历史快照轮） -->
+            <Popup x:Name="ActivityFlyout" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None"
+                   Closed="OnActivityFlyoutClosed">
+                <chatViews:ActivityFlyoutView x:Name="ActivityFlyoutContent" />
+            </Popup>
+
             <!-- 搜索聊天记录（2026-11-10）：Ctrl+F / 左侧图标组的搜索打开的命令面板，盖住整个会话 -->
-            <chatViews:SearchPalette x:Name="SearchPalette" Grid.RowSpan="5" Grid.ColumnSpan="2" Panel.ZIndex="50" />
+            <chatViews:SearchPalette x:Name="SearchPalette" Grid.RowSpan="4" Grid.ColumnSpan="2" Panel.ZIndex="50" />
         </Grid>
     </Border>
 </UserControl>

@@ -124,7 +124,8 @@
                         <controls:HubIcon Kind="Close" Width="12" Height="12" />
                     </Button>
                     <Button x:Name="FlyoutPopOut" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28" VerticalAlignment="Top"
-                            Click="OnPopOutClick" ToolTip="{loc:T Chat.0509}" AutomationProperties.Name="{loc:T Chat.0509}">
+                            Click="OnPopOutClick" ToolTip="{loc:T Chat.0509}" AutomationProperties.Name="{loc:T Chat.0509}"
+                            Visibility="{Binding CanPopOut, Converter={StaticResource VisibleWhen}}">
                         <controls:HubIcon Kind="PopOut" Width="13" Height="13" />
                     </Button>
                     <Button x:Name="FlyoutBack" DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,4,0" VerticalAlignment="Center"
@@ -206,6 +207,29 @@
                         <ItemsControl x:Name="PlanSteps" behaviors:StableItems.Source="{Binding Plan.Entries}" ItemTemplate="{StaticResource FlyoutStepTemplate}"
                                       Focusable="False" AutomationProperties.Name="{loc:T Chat.0098}" KeyboardNavigation.DirectionalNavigation="Contained" />
                     </ScrollViewer>
+                    <StackPanel x:Name="CountsOnlyPlanSection" Margin="2,4,2,6"
+                                Visibility="{Binding HasPlanEntriesNotRecorded, Converter={StaticResource VisibleWhen}}">
+                        <ItemsControl ItemsSource="{Binding HistoricalPlanSegments}" Margin="0,0,0,8" Height="5" Focusable="False" IsHitTestVisible="False">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="Segment" Margin="1.5,0" CornerRadius="2.5" Background="{DynamicResource Brush.Liquid.Track}" />
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding IsDone}" Value="True">
+                                            <Setter TargetName="Segment" Property="Background" Value="{DynamicResource Brush.Work.Done}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                            <Setter TargetName="Segment" Property="Background" Value="{DynamicResource Brush.Hero.Accent}" />
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="PlanEntriesUnavailableText" Text="{loc:T Chat.Activity.PlanEntriesNotRecorded}"
+                                   FontSize="13.5" Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap" Margin="2,2,2,0" />
+                    </StackPanel>
                 </DockPanel>
 
                 <!-- 活动：时间线旧到新，正在运行的一项每秒走时 -->

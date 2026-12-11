@@ -61,6 +61,7 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
     public bool IsPendingCard => Card is { IsPending: true };
     public bool MentionsMe { get; }
     public bool RepliesToMe { get; }
+    public bool InvolvesMe => MentionsMe || RepliesToMe;
     public ICommand SelectCommand { get; }
 
     public Guid? StableMessageId => Message?.MessageId ?? (Card is { MessageId: var id } && id != Guid.Empty ? id : null);
@@ -69,7 +70,11 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
     public bool IsSelected
     {
         get => isSelected;
-        internal set => SetProperty(ref isSelected, value);
+        internal set
+        {
+            if (SetProperty(ref isSelected, value))
+                OnPropertyChanged(nameof(SegmentStatusText));
+        }
     }
 
     public bool IsLatest
@@ -95,6 +100,10 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
         "reply" => Loc.T("Chat.Activity.MarkerReplyToMe"),
         _ => null
     };
+
+    public string SegmentStatusText => IsSelected
+        ? (string.IsNullOrEmpty(MarkerBadgeText) ? Loc.T("Chat.Activity.CurrentItem") : $"{Loc.T("Chat.Activity.CurrentItem")} · {MarkerBadgeText}")
+        : (MarkerBadgeText ?? string.Empty);
 
     public string PreviewText => Message is not null
         ? (!string.IsNullOrWhiteSpace(Message.BodyLine) ? Message.BodyLine : Message.ListAttachmentText ?? Loc.T("Chat.0063"))
@@ -124,10 +133,11 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
 /// </summary>
 public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 {
-    public const int InlineMarkerLimit = 6;
-
     private readonly GroupViewModel group;
     private readonly List<MessageItemViewModel> messages = [];
+    private readonly List<TimelineActivityView> attributedTimelineActivities = [];
+    private readonly List<BackgroundTaskItemViewModel> subagentTasks = [];
+    private readonly List<BackgroundTaskItemViewModel> backgroundCommandTasks = [];
     private readonly ObservableCollection<BubbleHistoryEntryViewModel> historyEntries = [];
     private readonly ObservableCollection<InteractionCardViewModel> pendingInteractions = [];
     private readonly ObservableCollection<BackgroundTaskItemViewModel> backgroundTasks = [];
@@ -142,9 +152,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private readonly LocalCommand previousPendingCommand;
     private readonly LocalCommand nextPendingCommand;
     private readonly LocalCommand togglePendingDetailsCommand;
-    private readonly LocalCommand toggleDetailsCommand;
     private readonly LocalCommand toggleTurnCommand;
-    private readonly LocalCommand toggleJumpListCommand;
 
     private ActivityRowViewModel? activityRow;
     private WorkPlanViewModel? plan;
@@ -154,14 +162,15 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private bool hasPlanEntriesNotRecorded;
     private string? planFractionText;
     private bool hasPlanProgress;
+    private string? stepBadge;
+    private string? stepShortBadge;
+    private string? stepText;
     private BubbleHistoryEntryViewModel? currentEntry;
     private int selectedIndex = -1;
     private bool isViewingCurrentRound = true;
     private int newMessagesWhileBrowsing;
     private int activePendingIndex = -1;
     private bool isPendingDetailsExpanded;
-    private bool isDetailsExpanded;
-    private bool isJumpListOpen;
     private Guid? anchorRootMessageId;
     private Guid? triggerMessageId;
     private Guid? unloadedAnchorMessageId;
@@ -185,14 +194,12 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         previousPendingCommand = new LocalCommand(GoPreviousPending, () => CanGoPrevPending);
         nextPendingCommand = new LocalCommand(GoNextPending, () => CanGoNextPending);
         togglePendingDetailsCommand = new LocalCommand(() => IsPendingDetailsExpanded = !IsPendingDetailsExpanded);
-        toggleDetailsCommand = new LocalCommand(() => IsDetailsExpanded = !IsDetailsExpanded);
         toggleTurnCommand = new LocalCommand(
             () =>
             {
                 if (!isHistoricalSnapshot && activityRow is { } row) _ = group.Activity.ToggleTurnAsync(row);
             },
             () => !isHistoricalSnapshot && activityRow is { HasTurn: true, TurnEnabled: true });
-        toggleJumpListCommand = new LocalCommand(() => IsJumpListOpen = !IsJumpListOpen, () => UsesJumpList);
 
         PropertyChangedEventManager.AddHandler(member, OnMemberChanged, string.Empty);
         ObserveLanguage<FriendActivityBubbleViewModel>(static self =>
@@ -278,8 +285,6 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public int TotalMessageCount => messages.Count;
     public bool HasMultipleMessages => historyEntries.Count > 1;
     public bool ShowsHistoryNavigation => historyEntries.Count > 1 || IsBrowsingHistory;
-    public bool UsesInlineMarkers => ShowsHistoryNavigation && historyEntries.Count <= InlineMarkerLimit;
-    public bool UsesJumpList => ShowsHistoryNavigation && historyEntries.Count > InlineMarkerLimit;
     public bool IsViewingLatest => isViewingCurrentRound;
     public bool IsBrowsingHistory => !isViewingCurrentRound && selectedIndex >= 0 && selectedIndex < historyEntries.Count;
     public bool CanGoPrevious => isViewingCurrentRound
@@ -303,16 +308,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             : null;
     public bool ShowsBackToLatest => IsBrowsingHistory;
 
-    public bool IsJumpListOpen
-    {
-        get => isJumpListOpen;
-        set => SetProperty(ref isJumpListOpen, value);
-    }
-
     public ICommand PreviousMessageCommand => previousMessageCommand;
     public ICommand NextMessageCommand => nextMessageCommand;
     public ICommand JumpToLatestCommand => jumpToLatestCommand;
-    public ICommand ToggleJumpListCommand => toggleJumpListCommand;
 
     // Priority pending interactions (never hidden while browsing history).
     public ObservableCollection<InteractionCardViewModel> PendingInteractions => pendingInteractions;
@@ -403,8 +401,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     public bool ShowsPendingExpandedArea => HasPendingInteractions && (PendingRequiresFormArea || IsPendingDetailsExpanded);
 
-    /// <summary>False when this bubble only hosts a pending approval row with no message/card, active status, or footer.</summary>
-    public bool HasBubbleSurface => HasCurrentContent || HasFooter || HasWorkspaceWarning
+    /// <summary>False when this bubble only hosts a pending approval row with no message/card, active status, plan, or footer.</summary>
+    public bool HasBubbleSurface => HasCurrentContent || HasFooter || HasStep || HasWorkspaceWarning
         || IsWorking || HasTurn || ShowsHistoryNavigation || !HasPendingInteractions;
 
     // Header & status (strictly truthful: historical snapshots never borrow live turn status or live runtime).
@@ -482,6 +480,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public ActivityRowViewModel? ActivityRow => isHistoricalSnapshot ? null : activityRow;
     public WorkPlanViewModel? Plan => isHistoricalSnapshot ? frozenHistoricalPlan : plan;
     public ObservableCollection<BackgroundTaskItemViewModel> BackgroundTasks => backgroundTasks;
+    public IReadOnlyList<BackgroundTaskItemViewModel> SubagentTasks => subagentTasks;
+    public IReadOnlyList<BackgroundTaskItemViewModel> BackgroundCommandTasks => backgroundCommandTasks;
+    public IReadOnlyList<TimelineActivityView> AttributedTimelineActivities => attributedTimelineActivities;
     public ObservableCollection<PlanSegmentItem> PlanSegments => planSegments;
     public ObservableCollection<BubblePlanStepItem> DetailPlanEntries => detailPlanEntries;
     public ObservableCollection<BubbleOperationItem> DetailRecentOperations => detailRecentOperations;
@@ -493,10 +494,22 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasTools => realToolCount > 0;
     public bool HasSubagents => realSubagentCount > 0;
     public bool HasBackgroundCommands => realBackgroundCommandCount > 0;
+    public string ToolsAccessibleName => HasTools ? Loc.F("Chat.Activity.ToolsCount", realToolCount) : string.Empty;
+    public string? ToolsToolTip => HasTools ? Loc.F("Chat.Activity.ToolsTip", realToolCount) : null;
+    public string SubagentsAccessibleName => HasSubagents ? Loc.F("Chat.Activity.SubagentsCount", realSubagentCount) : string.Empty;
+    public string? SubagentsToolTip => HasSubagents ? Loc.F("Chat.Activity.SubagentsTip", realSubagentCount) : null;
+    public string BackgroundAccessibleName => HasBackgroundCommands ? Loc.F("Chat.Activity.BackgroundCount", realBackgroundCommandCount) : string.Empty;
+    public string? BackgroundToolTip => HasBackgroundCommands ? Loc.F("Chat.Activity.BackgroundTip", realBackgroundCommandCount) : null;
     public bool HasPlanProgress => hasPlanProgress;
     public bool HasPlanEntriesNotRecorded => hasPlanEntriesNotRecorded;
     public string? PlanFractionText => planFractionText;
-    public string? StepBadge => (!isHistoricalSnapshot ? activityRow?.StepBadge : null) ?? (HasPlanProgress ? PlanFractionText : null);
+    public string? StepBadge => stepBadge;
+    public string? StepShortBadge => stepShortBadge ?? stepBadge;
+    public bool HasStep => !string.IsNullOrEmpty(stepBadge);
+    public string? StepTip => HasStep
+        ? stepBadge + (string.IsNullOrWhiteSpace(stepText) ? string.Empty : "：" + stepText) + Loc.T("Chat.0079")
+        : null;
+    public string? StepAccessibleName => HasStep ? Loc.F("Chat.0675", stepBadge!) : null;
     public string? CurrentActivityText => isHistoricalSnapshot ? null : activityRow?.InlineText;
     public bool CurrentActivityIsCode => !isHistoricalSnapshot && activityRow?.InlineIsCode == true;
     public string? ElapsedText => !isHistoricalSnapshot && activityRow is { IsWorking: true, HasElapsed: true } ? activityRow.ElapsedText : null;
@@ -511,32 +524,34 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? RecordedUsageMoreHint => UsageHasMore
         ? Loc.F("Chat.Activity.RecordedUsageMoreHint", recordedUsageSamples.Count)
         : null;
+    public string? RecordedUsageToolTip
+    {
+        get
+        {
+            if (!HasRecordedUsage) return null;
+            var lines = new List<string>(recordedUsageSamples.Count + 2)
+            {
+                Loc.T("Chat.Activity.RecordedUsageHeading")
+            };
+            foreach (var sample in recordedUsageSamples)
+            {
+                var line = $"{sample.HeaderText} · {sample.DetailText}";
+                if (!string.IsNullOrEmpty(sample.CostText)) line += $" · {sample.CostText}";
+                lines.Add(line);
+            }
+            if (!string.IsNullOrEmpty(RecordedUsageMoreHint))
+                lines.Add(RecordedUsageMoreHint!);
+            return string.Join("\n", lines);
+        }
+    }
     public string ProcessSummaryText => processSummaryText;
     public bool HasProcessSummary =>
         HasTools || HasSubagents || HasBackgroundCommands || HasPlanProgress
         || !string.IsNullOrEmpty(CurrentActivityText) || HasElapsed;
-    public bool HasFooter => HasProcessSummary || HasRuntimeMetrics || HasRecordedUsage || HasTurn || HasDetailsContent;
-    public bool HasDetailsContent =>
-        detailPlanEntries.Count > 0 || detailRecentOperations.Count > 0 || backgroundTasks.Count > 0
-        || HasRuntimeMetrics || HasRecordedUsage || HasPlanEntriesNotRecorded;
+    public bool HasFooter => HasTools || HasSubagents || HasBackgroundCommands
+        || HasElapsed || HasRuntimeMetrics || HasRecordedUsage;
     public string? CurrentTaskTitle => !isHistoricalSnapshot ? Plan?.CurrentTask?.Title : frozenHistoricalPlan?.CurrentTask?.Title;
     public bool HasCurrentTaskTitle => !string.IsNullOrWhiteSpace(CurrentTaskTitle);
-
-    public bool IsDetailsExpanded
-    {
-        get => isDetailsExpanded;
-        set
-        {
-            if (SetProperty(ref isDetailsExpanded, value))
-                OnPropertyChanged(nameof(DetailsToggleLabel));
-        }
-    }
-
-    public string DetailsToggleLabel => IsDetailsExpanded
-        ? Loc.T("Chat.Activity.CollapseDetails")
-        : Loc.T("Chat.Activity.ExpandDetails");
-
-    public ICommand ToggleDetailsCommand => toggleDetailsCommand;
 
     public override bool CanReply => CurrentMessage?.CanReply == true;
 
@@ -580,7 +595,6 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public void SelectEntry(int index)
     {
         if (index < 0 || index >= historyEntries.Count) return;
-        IsJumpListOpen = false;
         var latestIdx = historyEntries.Count - 1;
         isViewingCurrentRound = index == latestIdx;
         selectedIndex = index;
@@ -642,7 +656,6 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             OnPropertyChanged(nameof(ShowsContextRing));
             OnPropertyChanged(nameof(HasRuntimeMetrics));
             OnPropertyChanged(nameof(HasFooter));
-            OnPropertyChanged(nameof(HasDetailsContent));
             OnPropertyChanged(nameof(HasBubbleSurface));
         }
         OnPropertyChanged(nameof(AccessibleText));
@@ -661,6 +674,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     private void OnActivityRowChanged(object? sender, PropertyChangedEventArgs args)
     {
+        RefreshStepState();
         RebuildProcessSummary();
         RaiseAllDisplayProperties();
     }
@@ -708,7 +722,6 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             selectedIndex = -1;
             currentEntry = null;
             newMessagesWhileBrowsing = 0;
-            IsJumpListOpen = false;
             RaiseNavigationCommands();
             return;
         }
@@ -839,10 +852,17 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         var activePlan = isHistoricalSnapshot ? frozenHistoricalPlan : plan;
 
         backgroundTasks.Clear();
-        foreach (var task in nextBackground) backgroundTasks.Add(task);
+        subagentTasks.Clear();
+        backgroundCommandTasks.Clear();
+        foreach (var task in nextBackground)
+        {
+            backgroundTasks.Add(task);
+            if (task.IsSubagent) subagentTasks.Add(task);
+            else backgroundCommandTasks.Add(task);
+        }
 
-        realSubagentCount = nextBackground.Count(task => task.IsSubagent);
-        realBackgroundCommandCount = nextBackground.Count(task => !task.IsSubagent);
+        realSubagentCount = subagentTasks.Count;
+        realBackgroundCommandCount = backgroundCommandTasks.Count;
 
         // 1. Real tool/skill operations: prefer attributed TimelineActivityView pagination records (deduped by ActivityId,
         //    highest Sequence wins) for durable historical accuracy; supplement with live WorkPlanViewModel operations when live.
@@ -858,8 +878,10 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             }
         }
 
+        attributedTimelineActivities.Clear();
         foreach (var act in timelineTools.Values.OrderBy(a => a.StartedAt == default ? a.ObservedAt : a.StartedAt).ThenBy(a => a.Sequence))
         {
+            attributedTimelineActivities.Add(act);
             var row = new ChatListActivityRowViewModel(act);
             var statusPart = FormatActivityStatus(act.Status);
             var meta = row.MetaText is { Length: > 0 } m ? $"{statusPart} · {m}" : statusPart;
@@ -946,7 +968,70 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
                 recordedUsageSamples.Add(BuildUsageSampleItem(sample));
         }
 
+        RefreshStepState();
         RebuildProcessSummary();
+    }
+
+    private void RefreshStepState()
+    {
+        stepBadge = null;
+        stepShortBadge = null;
+        stepText = null;
+
+        if (!isHistoricalSnapshot && activityRow is { HasStep: true, StepBadge: { Length: > 0 } liveBadge })
+        {
+            stepBadge = liveBadge;
+            stepShortBadge = activityRow.StepShortBadge ?? liveBadge;
+            stepText = activityRow.StepText;
+            return;
+        }
+
+        if (isHistoricalSnapshot && durableSnapshot?.Plan is { } durablePlan)
+        {
+            if (durablePlan.Entries is { Count: > 0 } entries)
+            {
+                var total = entries.Count;
+                var activeIndex = -1;
+                string? activeText = null;
+                var completed = 0;
+                for (var i = 0; i < total; i++)
+                {
+                    if (string.Equals(entries[i].Status, ReceiverWorkPlanStatuses.Completed, StringComparison.OrdinalIgnoreCase))
+                    {
+                        completed++;
+                    }
+                    else if (activeIndex < 0 && string.Equals(entries[i].Status, ReceiverWorkPlanStatuses.InProgress, StringComparison.OrdinalIgnoreCase))
+                    {
+                        activeIndex = i + 1;
+                        activeText = entries[i].Text;
+                    }
+                }
+                var stepNum = activeIndex > 0 ? activeIndex : completed;
+                stepBadge = $"Step {stepNum} of {total}";
+                stepShortBadge = $"Step {stepNum}";
+                stepText = activeText ?? (stepNum > 0 ? entries[Math.Clamp(stepNum - 1, 0, total - 1)].Text : null);
+                return;
+            }
+
+            if (durablePlan.StepsTotal is > 0)
+            {
+                var total = durablePlan.StepsTotal.Value;
+                var completed = Math.Clamp(durablePlan.StepsCompleted ?? 0, 0, total);
+                var inProgress = Math.Clamp(durablePlan.StepsInProgress ?? 0, 0, Math.Max(0, total - completed));
+                var stepNum = inProgress > 0 ? Math.Min(total, completed + 1) : completed;
+                stepBadge = $"Step {stepNum} of {total}";
+                stepShortBadge = $"Step {stepNum}";
+                return;
+            }
+        }
+
+        var activePlan = isHistoricalSnapshot ? frozenHistoricalPlan : plan;
+        if (activePlan is { HasPlan: true, Total: > 0 })
+        {
+            stepBadge = activePlan.StepText;
+            stepShortBadge = $"Step {activePlan.StepNumber}";
+            stepText = activePlan.Current?.Text ?? activePlan.CurrentTask?.Title;
+        }
     }
 
     private static string? ResolveHistoricalOutcomeText(ChatActivitySnapshotView? snapshot)
@@ -1062,7 +1147,6 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     private void JumpToLatest()
     {
-        IsJumpListOpen = false;
         isViewingCurrentRound = true;
         newMessagesWhileBrowsing = 0;
         selectedIndex = historyEntries.Count - 1;
@@ -1114,7 +1198,6 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         nextMessageCommand.RaiseCanExecuteChanged();
         jumpToLatestCommand.RaiseCanExecuteChanged();
         toggleTurnCommand.RaiseCanExecuteChanged();
-        toggleJumpListCommand.RaiseCanExecuteChanged();
     }
 
     private void RaiseAllDisplayProperties()

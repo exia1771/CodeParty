@@ -1,8 +1,11 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Members;
@@ -29,6 +32,26 @@ public sealed class MemberRoutedEventArgs(RoutedEvent routedEvent, MemberViewMod
     public MemberViewModel Member { get; } = member;
 }
 
+public sealed class RoundFlyoutRoutedEventArgs(
+    RoutedEvent routedEvent,
+    FriendActivityBubbleViewModel bubble,
+    ActivityFlyoutMode mode,
+    FrameworkElement anchor) : RoutedEventArgs(routedEvent)
+{
+    public FriendActivityBubbleViewModel Bubble { get; } = bubble;
+    public ActivityFlyoutMode Mode { get; } = mode;
+    public FrameworkElement Anchor { get; } = anchor;
+}
+
+public sealed class BackgroundTaskRoutedEventArgs(
+    RoutedEvent routedEvent,
+    BackgroundTaskItemViewModel? task,
+    FrameworkElement? anchor) : RoutedEventArgs(routedEvent)
+{
+    public BackgroundTaskItemViewModel? Task { get; } = task;
+    public FrameworkElement? Anchor { get; } = anchor;
+}
+
 public partial class FriendActivityBubbleView : UserControl
 {
     public static readonly RoutedEvent ViewInListRequestedEvent = EventManager.RegisterRoutedEvent(
@@ -45,6 +68,18 @@ public partial class FriendActivityBubbleView : UserControl
 
     public static readonly RoutedEvent OpenModelPickerRequestedEvent = EventManager.RegisterRoutedEvent(
         nameof(OpenModelPickerRequested), RoutingStrategy.Bubble, typeof(EventHandler<MemberRoutedEventArgs>), typeof(FriendActivityBubbleView));
+
+    public static readonly RoutedEvent OpenRoundFlyoutRequestedEvent = EventManager.RegisterRoutedEvent(
+        nameof(OpenRoundFlyoutRequested), RoutingStrategy.Bubble, typeof(EventHandler<RoundFlyoutRoutedEventArgs>), typeof(FriendActivityBubbleView));
+
+    public static readonly RoutedEvent OpenSubagentRequestedEvent = EventManager.RegisterRoutedEvent(
+        nameof(OpenSubagentRequested), RoutingStrategy.Bubble, typeof(EventHandler<BackgroundTaskRoutedEventArgs>), typeof(FriendActivityBubbleView));
+
+    public static readonly RoutedEvent OpenCommandTaskRequestedEvent = EventManager.RegisterRoutedEvent(
+        nameof(OpenCommandTaskRequested), RoutingStrategy.Bubble, typeof(EventHandler<BackgroundTaskRoutedEventArgs>), typeof(FriendActivityBubbleView));
+
+    public static readonly RoutedEvent OpenBackgroundTasksPanelRequestedEvent = EventManager.RegisterRoutedEvent(
+        nameof(OpenBackgroundTasksPanelRequested), RoutingStrategy.Bubble, typeof(EventHandler<BackgroundTaskRoutedEventArgs>), typeof(FriendActivityBubbleView));
 
     public event EventHandler<NavigationTargetRoutedEventArgs> ViewInListRequested
     {
@@ -74,6 +109,30 @@ public partial class FriendActivityBubbleView : UserControl
     {
         add => AddHandler(OpenModelPickerRequestedEvent, value);
         remove => RemoveHandler(OpenModelPickerRequestedEvent, value);
+    }
+
+    public event EventHandler<RoundFlyoutRoutedEventArgs> OpenRoundFlyoutRequested
+    {
+        add => AddHandler(OpenRoundFlyoutRequestedEvent, value);
+        remove => RemoveHandler(OpenRoundFlyoutRequestedEvent, value);
+    }
+
+    public event EventHandler<BackgroundTaskRoutedEventArgs> OpenSubagentRequested
+    {
+        add => AddHandler(OpenSubagentRequestedEvent, value);
+        remove => RemoveHandler(OpenSubagentRequestedEvent, value);
+    }
+
+    public event EventHandler<BackgroundTaskRoutedEventArgs> OpenCommandTaskRequested
+    {
+        add => AddHandler(OpenCommandTaskRequestedEvent, value);
+        remove => RemoveHandler(OpenCommandTaskRequestedEvent, value);
+    }
+
+    public event EventHandler<BackgroundTaskRoutedEventArgs> OpenBackgroundTasksPanelRequested
+    {
+        add => AddHandler(OpenBackgroundTasksPanelRequestedEvent, value);
+        remove => RemoveHandler(OpenBackgroundTasksPanelRequestedEvent, value);
     }
 
     public FriendActivityBubbleView()
@@ -169,6 +228,84 @@ public partial class FriendActivityBubbleView : UserControl
         if (menu.Items.Count == 0) menu.IsOpen = false;
     }
 
+    private void OnStepClick(object sender, RoutedEventArgs args)
+    {
+        if (Bubble is not { HasStep: true } bubble || sender is not FrameworkElement anchor) return;
+        RaiseEvent(new RoundFlyoutRoutedEventArgs(OpenRoundFlyoutRequestedEvent, bubble, ActivityFlyoutMode.Plan, anchor));
+    }
+
+    private void OnToolsClick(object sender, RoutedEventArgs args)
+    {
+        if (Bubble is not { HasTools: true } bubble || sender is not FrameworkElement anchor) return;
+        RaiseEvent(new RoundFlyoutRoutedEventArgs(OpenRoundFlyoutRequestedEvent, bubble, ActivityFlyoutMode.Activity, anchor));
+    }
+
+    private void OnSubagentsClick(object sender, RoutedEventArgs args)
+    {
+        if (Bubble is not { SubagentTasks: { Count: > 0 } tasks } || sender is not FrameworkElement anchor) return;
+        if (tasks.Count == 1)
+        {
+            RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenSubagentRequestedEvent, tasks[0], anchor));
+            return;
+        }
+        OpenTaskPickerMenu(anchor, tasks);
+    }
+
+    private void OnBackgroundTasksClick(object sender, RoutedEventArgs args)
+    {
+        if (Bubble is not { BackgroundCommandTasks: { Count: > 0 } tasks } || sender is not FrameworkElement anchor) return;
+        if (tasks.Count == 1)
+        {
+            var single = tasks[0];
+            RaiseEvent(new BackgroundTaskRoutedEventArgs(
+                single.IsCommand ? OpenCommandTaskRequestedEvent : OpenBackgroundTasksPanelRequestedEvent,
+                single, anchor));
+            return;
+        }
+        OpenTaskPickerMenu(anchor, tasks);
+    }
+
+    private void OpenTaskPickerMenu(FrameworkElement anchor, IReadOnlyList<BackgroundTaskItemViewModel> tasks)
+    {
+        var menu = new ContextMenu();
+        menu.SetResourceReference(Control.BackgroundProperty, "Brush.Surface.Card");
+        menu.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
+        menu.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
+
+        foreach (var task in tasks)
+        {
+            var item = new MenuItem
+            {
+                Header = $"{task.Title} · {task.StatusText}",
+                Icon = new HubIcon { Kind = task.KindIcon, Width = 13, Height = 13 }
+            };
+            item.Click += (_, _) =>
+            {
+                var routed = task.IsSubagent
+                    ? OpenSubagentRequestedEvent
+                    : task.IsCommand
+                        ? OpenCommandTaskRequestedEvent
+                        : OpenBackgroundTasksPanelRequestedEvent;
+                RaiseEvent(new BackgroundTaskRoutedEventArgs(routed, task, anchor));
+            };
+            menu.Items.Add(item);
+        }
+
+        menu.Items.Add(new Separator());
+        var openAll = new MenuItem
+        {
+            Header = Loc.T("Chat.Activity.OpenAllBackground"),
+            Icon = new HubIcon { Kind = "Tasks", Width = 13, Height = 13 }
+        };
+        openAll.Click += (_, _) =>
+            RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenBackgroundTasksPanelRequestedEvent, null, anchor));
+        menu.Items.Add(openAll);
+
+        menu.PlacementTarget = anchor;
+        menu.Placement = PlacementMode.Top;
+        menu.IsOpen = true;
+    }
+
     private void OnViewInListClick(object sender, RoutedEventArgs args)
     {
         if (Bubble is not { } bubble) return;
@@ -191,12 +328,6 @@ public partial class FriendActivityBubbleView : UserControl
     {
         if (Bubble?.WorkspaceFailure is not { } failure) return;
         RaiseEvent(new WorkspaceFailureRoutedEventArgs(RecoverWorkspaceRequestedEvent, failure));
-    }
-
-    private void OnPopOutDetailsClick(object sender, RoutedEventArgs args)
-    {
-        if (Bubble?.Member is not { } member) return;
-        RaiseEvent(new MemberRoutedEventArgs(OpenActivityDetailRequestedEvent, member));
     }
 
     private void OnCopyPendingCommand(object sender, RoutedEventArgs args)
