@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { BROWSER_PREVIEW_TOOLS, SITE_TABS_GUARD_VERIFIED, callBrowserPreviewTool, closeBrowserPreviews, launchBrowserPreviewEngine } from '../browser-preview.mjs';
+import { BROWSER_PREVIEW_TOOLS, CONTROLLED_SITE_TABS_AVAILABLE, callBrowserPreviewTool, closeBrowserPreviews, launchBrowserPreviewEngine } from '../browser-preview.mjs';
 import { decodeFrameHeader } from '../browser-frame-stream.mjs';
 
 const PROJECT = '11111111-1111-4111-8111-111111111111';
@@ -18,8 +18,8 @@ const USAGE = '66666666-6666-4666-8666-666666666666';
 
 const smoke = { skip: process.env.HARNESSHUB_BROWSER_SMOKE !== '1'
   ? 'Set HARNESSHUB_BROWSER_SMOKE=1 for isolated Chromium multi-tab candidate smoke.' : false, timeout: 120000 };
-const guardedTabsSmoke = { ...smoke, skip: smoke.skip || (!SITE_TABS_GUARD_VERIFIED
-  ? 'Multi-target authorization is not verified; keep the positive lifecycle test for a future guarded implementation.' : false) };
+const guardedTabsSmoke = { ...smoke, skip: smoke.skip || (!CONTROLLED_SITE_TABS_AVAILABLE
+  ? 'The controlled link candidate is unavailable.' : false) };
 
 async function listen(t, handler) {
   const server = createServer(handler);
@@ -35,7 +35,7 @@ const wait = async predicate => {
   assert.fail('Timed out waiting for real browser tab state');
 };
 
-async function fixture(t, { enableSiteTabs = false } = {}) {
+async function fixture(t, { enableSiteTabs, failGuardOnLaunch = 0 } = {}) {
   const scratch = path.resolve(process.env.HARNESSHUB_TEST_SCRATCH ?? os.tmpdir());
   const workspace = await mkdtemp(path.join(scratch, 'hh-browser-tabs-'));
   t.after(async () => {
@@ -43,15 +43,18 @@ async function fixture(t, { enableSiteTabs = false } = {}) {
     assert.match(path.relative(scratch, workspace), /^hh-browser-tabs-[^\\/]+$/);
     await rm(workspace, { recursive: true, force: true });
   });
-  let deniedRequests = 0, context;
+  let deniedRequests = 0, authorizationUnavailable = false, launches = 0, sites;
+  const contexts = [], browsers = [];
   const denied = await listen(t, (_req, res) => { deniedRequests++; html(res, '<h1>Not approved</h1>'); });
   const second = await listen(t, (_req, res) => html(res, '<title>Second site</title><h1>Second site</h1><input id="field">'));
   const root = await listen(t, (req, res) => {
     if (req.url === '/login') return html(res, '<title>First tab</title><h1 id="label">Before</h1><button id="change" onclick="label.textContent=\'After\'">Change</button><form><input id="user"><input id="pw" type="password"></form>');
     return html(res, `<title>Root tab</title><h1>Root</h1><a id="blank" target="_blank" href="/login">First</a>
-      <button id="window" onclick="window.open('${second}/second')">Second</button>
+      <a id="second" target="_blank" href="${second}/second">Second</a>
+      <button id="window" onclick="window.open('${second}/second')">Dynamic popup</button>
       <a id="denied" target="_blank" href="${denied}/landing">Denied</a><input id="field">`);
   });
+  sites = [{ origin: root }, { origin: second }];
   const reports = [], sockets = [];
   const bridge = { meta: { entries: { receiver_browser_previews: true, receiver_browser_preview_stream: true, receiver_browser_interactive: true } },
     config: { projectId: PROJECT, membershipId: MEMBER, workspace, baseUrl: 'https://hub.example.invalid', token: 'synthetic',
@@ -70,26 +73,36 @@ async function fixture(t, { enableSiteTabs = false } = {}) {
     }
     close(code = 1000) { this.readyState = 3; this.emit('close', { code }); }
   }
-  const options = { enableSiteTabs, allowLoopback: true, testOrigins: [root, second],
-    idleIntervalMs: 60000, siteAuthorizations: async () => [{ origin: root }, { origin: second }],
+  const options = { ...(enableSiteTabs == null ? {} : { enableSiteTabs }), allowLoopback: true, testOrigins: [root, second],
+    idleIntervalMs: 60000, siteAuthorizations: async () => {
+      if (authorizationUnavailable) throw new Error('synthetic authorization unavailable');
+      return sites;
+    },
     webSocketFactory: () => new Socket(), launchEngine: async arg => {
       const browser = await launchBrowserPreviewEngine(arg);
-      return { async newContext(opts) { context = await browser.newContext(opts); return context; },
-        newBrowserCDPSession: browser.newBrowserCDPSession.bind(browser),
+      browsers.push(browser);
+      const launch = ++launches;
+      return { async newContext(opts) { const context = await browser.newContext(opts); contexts.push(context); return context; },
+        ...(launch !== failGuardOnLaunch ? { newBrowserCDPSession: browser.newBrowserCDPSession.bind(browser) } : {}),
         on: browser.on.bind(browser), close: browser.close.bind(browser) };
     } };
   const call = (name, args) => callBrowserPreviewTool(bridge, name, args, options);
   const opened = await call('browser_open_site', { url: `${root}/start`, title: 'Synthetic tabs' });
-  return { opened, options, call, reports, sockets, root, second, denied, get deniedRequests() { return deniedRequests; }, get context() { return context; } };
+  return { opened, options, call, reports, sockets, root, second, denied, contexts, browsers,
+    get deniedRequests() { return deniedRequests; }, get pages() { return contexts.flatMap(context => context.pages()); },
+    get context() { return contexts[0]; }, setSites(value) { sites = value; }, setAuthorizationUnavailable(value) { authorizationUnavailable = value; } };
 }
 
-test('internal tab candidate is not registered by default', () => {
-  assert.ok(!BROWSER_PREVIEW_TOOLS.some(tool => tool.name === 'browser_tab'));
-  assert.ok(!BROWSER_PREVIEW_TOOLS.find(tool => tool.name === 'browser_click').inputSchema.properties.epoch);
+test('controlled tab tool has bounded operations and no arbitrary URL input', () => {
+  const tab = BROWSER_PREVIEW_TOOLS.find(tool => tool.name === 'browser_tab');
+  assert.deepEqual(tab.inputSchema.properties.action.enum, ['list', 'select', 'close']);
+  assert.ok(!tab.inputSchema.properties.url);
+  assert.ok(BROWSER_PREVIEW_TOOLS.find(tool => tool.name === 'browser_click').inputSchema.properties.epoch);
 });
 
-test('actual isolated Chromium approved tabs, page identity and lifecycle', guardedTabsSmoke, async t => {
-  const f = await fixture(t, { enableSiteTabs: true }), socket = f.sockets[0], preview_id = f.opened.preview_id;
+test('actual Chromium independently guarded normal-link tabs, page identity and lifecycle', guardedTabsSmoke, async t => {
+  // Exercise the actual registered candidate default, not a special testing override.
+  const f = await fixture(t), socket = f.sockets[0], preview_id = f.opened.preview_id;
   assert.equal(socket.sent.length, 0);
   socket.connect(true);
   assert.ok(socket.sent[0].capabilities.includes('tabs-v1'));
@@ -98,12 +111,17 @@ test('actual isolated Chromium approved tabs, page identity and lifecycle', guar
   assert.equal(first.tabs.length, 1);
   const rootTab = first.active_tab_id;
   const rootPage = f.context.pages()[0];
+  await f.context.addCookies([{ name: 'synthetic-tab-isolation', value: 'root-only', url: f.root }]);
   const ref = state => ({ preview_id, tab_id: state.active_tab_id, epoch: state.epoch });
   await f.call('browser_click', { ...ref(first), selector: '#blank' });
   const popup = await wait(() => tabs()?.tabs.length === 2 && tabs().active_tab_id !== rootTab && tabs());
-  assert.equal(f.context.pages().length, 2);
-  const firstPage = f.context.pages().find(page => page !== rootPage);
+  assert.equal(f.pages.length, 2);
+  assert.equal(f.contexts.length, 2);
+  assert.notEqual(f.contexts[0], f.contexts[1]);
+  assert.notEqual(f.browsers[0], f.browsers[1]);
+  const firstPage = f.pages.find(page => page !== rootPage);
   assert.equal(new URL(firstPage.url()).pathname, '/login');
+  assert.equal((await f.contexts[1].cookies(f.root)).some(cookie => cookie.name === 'synthetic-tab-isolation'), false);
   await assert.rejects(f.call('browser_click', { ...ref(first), selector: '#change' }), { code: 'BROWSER_TAB_REJECTED' });
   assert.equal(await firstPage.locator('#label').textContent(), 'Before');
   const observed = await f.call('browser_observe', { preview_id });
@@ -130,7 +148,9 @@ test('actual isolated Chromium approved tabs, page identity and lifecycle', guar
   assert.equal(reloaded.active_tab_id, rootTab);
   assert.ok(reloaded.epoch > selectRoot.epoch);
   assert.equal(await firstPage.locator('#label').textContent(), 'After');
-  await f.call('browser_click', { ...ref(reloaded), selector: '#window' });
+  const secondLink = await rootPage.locator('#second').boundingBox();
+  await f.call('browser_click', { ...ref(reloaded), x: Math.round(secondLink.x + secondLink.width / 2),
+    y: Math.round(secondLink.y + secondLink.height / 2) });
   const third = await wait(() => tabs()?.tabs.length === 3 && tabs().site_origin === f.second && tabs());
   await wait(() => socket.frames.some(frame => frame.epoch === third.epoch));
 
@@ -158,28 +178,36 @@ test('actual isolated Chromium approved tabs, page identity and lifecycle', guar
   socket.receive({ type: 'control', controller: 'agent', revision: 3 });
   await wait(() => socket.sent.some(message => message.type === 'control_state' && message.revision === 3 && message.applied));
 
-  await f.call('browser_click', { ...ref(tabs()), selector: '#denied' });
-  await wait(() => socket.sent.some(message => message.type === 'navigation_notice' && message.reason === 'navigation_blocked'));
+  await assert.rejects(f.call('browser_click', { ...ref(tabs()), selector: '#denied' }),
+    error => error.code === 'BROWSER_TAB_REJECTED' && error.details.reason === 'site_not_allowed');
+  await wait(() => socket.sent.some(message => message.type === 'navigation_notice' && message.reason === 'popup_blocked'));
   await delay(300);
   assert.equal(f.deniedRequests, 0, 'unapproved direct popup must not reach its synthetic endpoint');
   assert.equal(tabs().tabs.length, 3);
   assert.equal(tabs().active_tab_id, rootTab);
+  const noticeCount = socket.sent.filter(message => message.type === 'navigation_notice' && message.reason === 'popup_blocked').length;
+  await f.call('browser_click', { ...ref(tabs()), selector: '#window' }).catch(error => {
+    assert.ok(['BROWSER_TAB_REJECTED', 'BROWSER_PREVIEW_ACTION_FAILED', 'BROWSER_PREVIEW_NAVIGATION_BLOCKED'].includes(error.code));
+  });
+  await wait(() => socket.sent.filter(message => message.type === 'navigation_notice' && message.reason === 'popup_blocked').length > noticeCount);
+  await wait(() => f.pages.length === 3);
+  assert.equal(tabs().tabs.length, 3, 'dynamic popup was not adopted as a tab');
   const closedActive = await f.call('browser_tab', { preview_id, action: 'close', tab_id: rootTab, epoch: tabs().epoch });
   assert.equal(closedActive.tabs.length, 2);
   assert.notEqual(closedActive.active_tab_id, rootTab);
-  assert.equal(f.context.pages().length, 2);
+  assert.equal(f.pages.length, 2);
+  assert.equal(f.browsers[0].isConnected(), false);
   const closedOther = await f.call('browser_tab', { preview_id, action: 'close', tab_id: closedActive.tabs.find(tab => tab.tab_id !== closedActive.active_tab_id).tab_id, epoch: closedActive.epoch });
   assert.equal(closedOther.tabs.length, 1);
   await assert.rejects(f.call('browser_tab', { preview_id, action: 'close', tab_id: closedOther.active_tab_id, epoch: closedOther.epoch }), { code: 'BROWSER_TAB_REJECTED' });
   await f.call('browser_close', { preview_id });
-  assert.equal(f.context.pages().length, 0);
+  assert.equal(f.pages.length, 0);
+  assert.ok(f.browsers.every(browser => !browser.isConnected()));
   assert.equal(f.reports.at(-1).state, 'closed');
 });
 
-test('actual isolated Chromium keeps unverified tabs disabled even with the internal opt-in', {
-  ...smoke, skip: smoke.skip || (SITE_TABS_GUARD_VERIFIED ? 'Verified multi-target guard uses the positive lifecycle test.' : false),
-}, async t => {
-  const f = await fixture(t, { enableSiteTabs: true }), socket = f.sockets[0], preview_id = f.opened.preview_id;
+test('actual isolated Chromium keeps the explicit off path single-page', smoke, async t => {
+  const f = await fixture(t, { enableSiteTabs: false }), socket = f.sockets[0], preview_id = f.opened.preview_id;
   socket.connect(true);
   assert.ok(!socket.sent[0].capabilities.includes('tabs-v1'));
   const rootPage = f.context.pages()[0];
@@ -206,6 +234,75 @@ test('actual isolated Chromium keeps unverified tabs disabled even with the inte
   await f.call('browser_close', { preview_id });
   assert.equal(f.context.pages().length, 0);
   assert.equal(f.reports.at(-1).state, 'closed');
+});
+
+test('controlled link fails closed on fresh authorization or new renderer guard failure', guardedTabsSmoke, async t => {
+  const f = await fixture(t, { enableSiteTabs: true, failGuardOnLaunch: 2 }), socket = f.sockets[0], preview_id = f.opened.preview_id;
+  socket.connect(true);
+  const tabs = () => socket.sent.filter(message => message.type === 'tabs_state').at(-1);
+  const before = await wait(() => tabs());
+  const args = { preview_id, tab_id: before.active_tab_id, epoch: before.epoch, selector: '#blank' };
+  f.setAuthorizationUnavailable(true);
+  await assert.rejects(f.call('browser_click', args), { code: 'BROWSER_TAB_REJECTED' });
+  assert.equal(f.browsers.length, 1);
+  assert.equal(tabs().active_tab_id, before.active_tab_id);
+  f.setAuthorizationUnavailable(false);
+  await assert.rejects(f.call('browser_click', args), error => ['BROWSER_PREVIEW_UNAVAILABLE', 'BROWSER_TAB_REJECTED'].includes(error.code));
+  assert.equal(f.browsers.length, 2);
+  assert.equal(f.browsers[1].isConnected(), false);
+  assert.equal(f.pages.length, 1);
+  assert.equal(tabs().tabs.length, 1);
+  assert.equal(tabs().epoch, before.epoch);
+  await f.call('browser_close', { preview_id });
+  assert.ok(f.browsers.every(browser => !browser.isConnected()));
+});
+
+test('revoking a nonactive controlled tab closes the entire authorized preview', guardedTabsSmoke, async t => {
+  const f = await fixture(t, { enableSiteTabs: true }), socket = f.sockets[0], preview_id = f.opened.preview_id;
+  socket.connect(true);
+  const tabs = () => socket.sent.filter(message => message.type === 'tabs_state').at(-1);
+  const root = await wait(() => tabs());
+  const opened = await f.call('browser_click', { preview_id, tab_id: root.active_tab_id, epoch: root.epoch, selector: '#second' });
+  assert.equal(opened.tabs.length, 2);
+  await f.call('browser_tab', { preview_id, action: 'select', tab_id: root.active_tab_id, epoch: opened.epoch });
+  assert.equal(tabs().active_tab_id, root.active_tab_id);
+  f.setSites([{ origin: f.root }]);
+  await wait(() => f.reports.at(-1)?.state === 'closed');
+  assert.equal(f.pages.length, 0);
+  assert.ok(f.browsers.every(browser => !browser.isConnected()));
+});
+
+test('native background page close advances membership epoch and releases active input', guardedTabsSmoke, async t => {
+  const f = await fixture(t), socket = f.sockets[0], preview_id = f.opened.preview_id;
+  socket.connect(true);
+  const tabs = () => socket.sent.filter(message => message.type === 'tabs_state').at(-1);
+  const first = await wait(() => tabs());
+  const rootPage = f.pages[0];
+  const opened = await f.call('browser_click', { preview_id, tab_id: first.active_tab_id, epoch: first.epoch, selector: '#blank' });
+  const background = f.pages.find(page => page !== rootPage);
+  const active = await f.call('browser_tab', { preview_id, action: 'select', tab_id: first.active_tab_id, epoch: opened.epoch });
+  await rootPage.evaluate(() => {
+    window.syntheticReleased = 0;
+    document.addEventListener('keyup', event => { if (event.key === 'Shift') window.syntheticReleased++; });
+  });
+  socket.receive({ type: 'control', controller: 'user', revision: 1 });
+  await wait(() => socket.sent.some(message => message.type === 'control_state' && message.revision === 1 && message.applied));
+  socket.receive({ type: 'input', event: 'key_down', key: 'Shift', input_seq: 1, control_revision: 1,
+    tab_id: active.active_tab_id, epoch: active.epoch });
+  assert.equal((await wait(() => socket.sent.find(message => message.type === 'input_ack' && message.input_seq === 1))).accepted, true);
+  await background.close(); // Synthetic normal native page lifecycle, not a popup adoption.
+  const closed = await wait(() => tabs().tabs.length === 1 && tabs());
+  assert.equal(closed.active_tab_id, first.active_tab_id);
+  assert.ok(closed.epoch > active.epoch);
+  assert.equal(await rootPage.evaluate(() => window.syntheticReleased), 1);
+  const membershipByEpoch = new Map();
+  for (const state of socket.sent.filter(message => message.type === 'tabs_state')) {
+    const ids = state.tabs.map(tab => tab.tab_id);
+    if (membershipByEpoch.has(state.epoch)) assert.deepEqual(ids, membershipByEpoch.get(state.epoch));
+    membershipByEpoch.set(state.epoch, ids);
+  }
+  await f.call('browser_close', { preview_id });
+  assert.ok(f.browsers.every(browser => !browser.isConnected()));
 });
 
 test('actual isolated Chromium older Hub never enables new tabs', smoke, async t => {

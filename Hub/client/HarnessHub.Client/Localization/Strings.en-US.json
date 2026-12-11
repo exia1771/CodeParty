@@ -3584,7 +3584,7 @@
   "Preview.Tabs.Close": "Close tab: {0}",
   "Preview.Tabs.Takeover": "Take control of the browser to switch or close tabs",
   "Preview.Tabs.WaitingFrame": "Waiting for the current tab",
-  "Preview.Tabs.PopupBlocked": "The new tab was blocked: site not approved or tab limit reached.",
+  "Preview.Tabs.PopupBlocked": "Popup blocked: not approved, tab limit reached, or complex popup not yet supported.",
   "Preview.Tabs.Timeout": "Tab action not confirmed. Control release requested; confirm the current tab and take control again.",
   "Preview.Tabs.Rejected": "Tab action was not applied. Confirm control and try again.",
   "Preview.Tabs.Stale": "The tab has changed. Try again using the current frame.",

@@ -178,7 +178,7 @@ const call = (f, name, args, engine, options = {}) =>
 
 test('tool inventory is bounded and the capability plus exact native route are required', async t => {
   const f = await fixture(t), engine = fakeEngine();
-  assert.equal(BROWSER_PREVIEW_TOOLS.length, 9);
+  assert.equal(BROWSER_PREVIEW_TOOLS.length, 10);
   assert.ok(BROWSER_PREVIEW_TOOLS.every(tool => isBrowserPreviewTool(tool.name) && tool.name.length <= 20
     && tool.inputSchema.additionalProperties === false));
   assert.equal(isBrowserPreviewTool('browser_eval'), false);
