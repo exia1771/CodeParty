@@ -368,7 +368,7 @@ test('prompt normalizes disjoint usage for RouteInsights, projects todowrite + t
   assert.equal(res.status, 'completed');
   assert.equal(res.text.includes('sk-top-secret-999'), false);
   assert.equal(JSON.stringify(workEvents).includes('sk-top-secret-999'), false);
-  assert.ok(workEvents.some(e => e.type === 'plan' && e.plan.items[0].label === 'Run tests'));
+  assert.ok(workEvents.some(e => e.type === 'plan' && e.plan[0].text === 'Run tests'));
   assert.ok(workEvents.some(e => e.type === 'item' && e.item.changes?.[0]?.lines?.added === 1));
   assert.equal(rerouted[0].model, 'MiniMax-M2.7-highspeed');
 

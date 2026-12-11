@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createConnector } from '../../common/connector.mjs';
 import { Store } from '../../common/store.mjs';
 import { MINIMAX_HARNESS } from '../src/harness.mjs';
@@ -48,6 +49,7 @@ function createFakeHub({ autoApprove = true, workspace = null } = {}) {
           action_outputs: true,
           message_lookup: true,
           receiver_work: true,
+          receiver_work_unplanned_activity: true,
           receiver_thoughts: true,
           receiver_turn_controls: true,
           session_permission_modes: true,
@@ -150,6 +152,23 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
     workspace: null,
   });
 
+  const sqliteDir = path.join(dir, 'home', 'v2', 'sqlite');
+  await mkdir(sqliteDir, { recursive: true });
+  const writeContext = (sessionId, used, createdAt) => {
+    const db = new DatabaseSync(path.join(sqliteDir, 'runtime-state.sqlite'));
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS local_runtime_message_rows (
+        id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, created_at_ms INTEGER, data_json TEXT
+      )`);
+      db.prepare('INSERT INTO local_runtime_message_rows (session_id, role, created_at_ms, data_json) VALUES (?, ?, ?, ?)')
+        .run(sessionId, 'assistant', createdAt, JSON.stringify({ msg_content: 'private fixture text', context_usage: {
+          used_tokens: used, context_window_tokens: 200000, components: [
+            { kind: 'SYSTEM_PROMPT', tokens: 600 }, { kind: 'TOOLS', tokens: 0 }, { kind: 'MESSAGES', tokens: 2000 },
+          ],
+        } }));
+    } finally { db.close(); }
+  };
+
   const peer = new FakeMinimaxPeer({
     onPrompt: async (p, { sessionId }) => {
       const perm = await p.requestPermission({
@@ -161,9 +180,28 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
         ],
       });
       assert.deepEqual(perm, { outcome: { outcome: 'selected', optionId: 'allow-1' } });
+      const update = (sessionUpdate, fields) => p.sendUpdate(sessionId, { sessionUpdate, ...fields });
+      update('tool_call', { toolCallId: 'todos', title: 'todowrite', kind: 'edit', status: 'in_progress',
+        rawInput: { todos: [{ content: 'Inspect', status: 'in_progress' }, { content: 'Verify', status: 'pending' }] } });
+      update('tool_call_update', { toolCallId: 'todos', status: 'completed' });
+      update('agent_thought_chunk', { messageId: 'step-a', content: { type: 'text', text: 'First ' } });
+      update('agent_thought_chunk', { messageId: 'step-a', content: { type: 'text', text: 'segment' } });
+      update('tool_call', { toolCallId: 'read', name: 'read', kind: 'read', status: 'in_progress', rawInput: { path: 'README.md' } });
+      update('tool_call_update', { toolCallId: 'read', status: 'completed' });
+      update('plan', { entries: [{ content: 'Inspect', status: 'completed' }, { content: 'Verify', status: 'in_progress' }] });
+      update('agent_thought_chunk', { messageId: 'step-b', content: { type: 'text', text: 'Second segment' } });
+      update('tool_call', { toolCallId: 'shell', name: 'bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'pwd' } });
+      update('tool_call', { toolCallId: 'task', title: 'task', kind: 'other', status: 'in_progress',
+        rawInput: { description: 'Check fixture', prompt: 'private fixture text' } });
+      update('tool_call_update', { toolCallId: 'shell', status: 'completed', rawOutput: { exitCode: 0 } });
+      update('tool_call_update', { toolCallId: 'task', status: 'completed' });
+      update('plan', { entries: [{ content: 'Inspect', status: 'completed' }, { content: 'Verify', status: 'completed' }] });
       p.sendUpdate(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reply ready' } });
       hub.markReply();
-      setTimeout(() => p.sendUpdate(sessionId, { sessionUpdate: 'usage_update', used: 3100, size: 200000 }), 30);
+      // The shipped CLI can persist context even when neither ACP nor /context returns it.
+      writeContext(sessionId, 3100, Date.now());
+      writeContext('another-session', 9999, Date.now());
+      writeContext(sessionId, 9998, Date.now() - 60_000);
       return {
         stopReason: 'end_turn',
         usage: { inputTokens: 80, cachedReadTokens: 20, cachedWriteTokens: 0, outputTokens: 15, totalTokens: 115 },
@@ -216,12 +254,29 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
   assert.equal(finalReport.runtime.usage.output_tokens.value, 15);
   assert.equal(finalReport.runtime.usage.cached_input_tokens.value, 20);
 
-  // The late context update arrives after the turn's report; it must refresh the
-  // runtime block rather than leave the card at "not provided / window unknown".
-  await until(() => hub.reports.some(r => r.runtime?.context?.used_tokens?.value === 3100));
+  await until(() => hub.reports.some(r => r.runtime?.context?.breakdown?.message_tokens?.value === 2000));
   const contextReport = hub.reports.findLast(r => r.runtime?.context?.used_tokens?.value === 3100);
   assert.equal(contextReport.runtime.context.window_tokens.value, 200000);
   assert.equal(contextReport.runtime.context.basis, 'estimated_window');
+  assert.equal(contextReport.runtime.context.breakdown.system_tokens.value, 600);
+  assert.equal(contextReport.runtime.context.breakdown.tools_tokens.value, 0);
+  assert.equal(peer.requests.filter(r => r.method === 'session/prompt').length, 1);
+
+  await until(() => hub.work.some(r => r.snapshot.steps.some(step => step.items.some(item => item.title === 'task · Check fixture' && item.status === 'completed'))));
+  const work = hub.work.at(-1).snapshot;
+  const [inspect, verify] = work.steps;
+  assert.deepEqual(inspect.items.filter(item => item.kind === 'thought').map(item => item.text), ['First segment']);
+  assert.deepEqual(verify.items.filter(item => item.kind === 'thought').map(item => item.text), ['Second segment']);
+  assert.ok(inspect.items.some(item => item.kind === 'read' && item.title === 'read' && item.paths.includes('README.md')));
+  assert.ok(verify.items.some(item => item.kind === 'command' && item.title === 'bash' && item.command === 'pwd' && item.exit_code === 0));
+  assert.equal(JSON.stringify({ work, contextReport }).includes('private fixture text'), false);
+
+  const session = peer.requests.find(r => r.method === 'session/prompt').params.sessionId;
+  peer.sendUpdate(session, { sessionUpdate: 'usage_update', used: 3100, size: 200000 });
+  assert.equal(connector.routes.values().next().value.insights.block({ runtimeV2: true }).context.breakdown.system_tokens.value, 600);
+  peer.sendUpdate(session, { sessionUpdate: 'usage_update', used: 3200, size: 200000 });
+  await until(() => hub.reports.some(r => r.runtime?.context?.used_tokens?.value === 3200));
+  assert.equal(hub.reports.findLast(r => r.runtime?.context?.used_tokens?.value === 3200).runtime.context.breakdown, undefined);
 });
 
 test('Connector enforces approval card decline and cancels active turn on stop request', async t => {

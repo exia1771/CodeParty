@@ -3,9 +3,9 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { RouteInsights } from '../../codex-app-server/src/insights.mjs';
 import { CloneSupervisor } from '../../common/clone-supervisor.mjs';
 import { extensionSecretNames } from '../../common/extensions.mjs';
+import { MiniMaxInsights } from './context.mjs';
 import { spawnCommand } from './native/peer.mjs';
 import { NativeRuntime, parseMcodeModelValue } from './native/runtime.mjs';
 
@@ -123,7 +123,7 @@ export const MINIMAX_HARNESS = Object.freeze({
     customEnvValues: config.customEnv?.values ?? {},
     scrubEnv: [config.hub?.tokenEnv, config.hub?.credentialEnv].filter(Boolean),
   }),
-  createInsights: options => new RouteInsights(options),
+  createInsights: options => new MiniMaxInsights(options),
   reportPayload(payload, { connector, route }) {
     const runtime = connector.runtime;
     const rawAgentName = runtime?.agentInfo?.name;
