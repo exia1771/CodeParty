@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -81,12 +82,20 @@ test('runtime reads the signed-in personal workspace quota and picks up a refres
   const dir = await mkdtemp(path.join(os.tmpdir(), 'minimax-oauth-quota-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const home = path.join(dir, 'home');
-  const auth = path.join(home, 'auth', 'prod', 'en', 'mcode-public');
+  const authHome = path.join(home, 'auth');
+  const auth = path.join(authHome, 'prod', 'en', 'mcode-public');
+  const service = 'com.minimax.mcode.oauth.prod.en';
+  const namespace = createHash('sha256').update(`${authHome}\0mcode-public`).digest('base64url');
   await mkdir(auth, { recursive: true });
-  await writeFile(path.join(auth, 'auth-state.json'), JSON.stringify({ status: 'authenticated' }));
-  const saveToken = (accessToken, expiresAtMs = Date.now() + 60_000) => writeFile(path.join(auth, 'auth.json'), JSON.stringify({
-    records: { 'com.minimax.mcode.oauth.prod.en': { accessToken, expiresAtMs } },
-  }));
+  let generation = 0;
+  const saveToken = async (accessToken, { expiresAtMs = Date.now() + 60_000, recordGeneration, active = true } = {}) => {
+    generation++;
+    await writeFile(path.join(auth, 'auth-state.json'), JSON.stringify({ status: 'authenticated', generation }));
+    await writeFile(path.join(auth, 'auth.json'), JSON.stringify({ schemaVersion: 1, records: {
+      [`${service}\0other-directory`]: { accessToken: 'other-instance-token', expiresAtMs: Date.now() + 120_000, generation },
+      ...(active ? { [`${service}\0${namespace}`]: { accessToken, expiresAtMs, generation: recordGeneration ?? generation } } : {}),
+    } }));
+  };
   await saveToken('synthetic-oauth-first');
   const reset = Date.now() + 60_000;
   const requested = [];
@@ -146,12 +155,18 @@ test('runtime reads the signed-in personal workspace quota and picks up a refres
   await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unauthorized', quotaStage: 'subscription' });
   await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unauthorized', quotaStage: 'subscription' });
   const fetched = requested.length;
-  await saveToken('synthetic-oauth-expired', Date.now() - 1);
-  await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unauthorized', quotaStage: 'oauth_store' });
+  await saveToken('synthetic-oauth-expired', { expiresAtMs: Date.now() - 1 });
+  await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unauthorized', quotaStage: 'oauth_store', quotaReason: 'token_expired' });
+  await saveToken('synthetic-oauth-stale', { recordGeneration: 0 });
+  await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unavailable', quotaStage: 'oauth_store', quotaReason: 'generation_mismatch' });
+  await saveToken('synthetic-oauth-absent', { active: false });
+  await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unauthorized', quotaStage: 'oauth_store', quotaReason: 'record_missing' });
   assert.equal(requested.length, fetched);
   assert.deepEqual(warnings.filter(warning => warning.event === 'minimax-quota-refresh-failed'), [
     { event: 'minimax-quota-refresh-failed', stage: 'subscription', code: 'unauthorized' },
-    { event: 'minimax-quota-refresh-failed', stage: 'oauth_store', code: 'unauthorized' },
+    { event: 'minimax-quota-refresh-failed', stage: 'oauth_store', code: 'unauthorized', reason: 'token_expired' },
+    { event: 'minimax-quota-refresh-failed', stage: 'oauth_store', code: 'unavailable', reason: 'generation_mismatch' },
+    { event: 'minimax-quota-refresh-failed', stage: 'oauth_store', code: 'unauthorized', reason: 'record_missing' },
   ]);
 });
 
