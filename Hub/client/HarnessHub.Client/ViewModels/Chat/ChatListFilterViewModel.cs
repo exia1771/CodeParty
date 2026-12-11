@@ -2,6 +2,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows.Data;
+using System.Windows.Input;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
@@ -61,10 +62,14 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     {
         this.group = group;
         View = new ListCollectionView(group.TimelineItems) { Filter = Matches };
+        ClearCommand = new RelayCommand(Clear);
         group.TimelineItems.CollectionChanged += OnItemsChanged;
         Retrack();
         RefreshCounts();
     }
+
+    /// <summary>Bound by the shell's filter surface so its reset button needs no code-behind.</summary>
+    public ICommand ClearCommand { get; }
 
     /// <summary>The filtered projection of the group's own timeline items.</summary>
     public ListCollectionView View { get; }

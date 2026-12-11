@@ -424,17 +424,35 @@ internal static class ChatListModeChecks
             Pause(200);
             Assert(surface.Activities.Items.Count == 0 && !surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Any(),
                 "history clear did not drop the old activity rows/cursors");
-            // 跨 Tab 定位接口：按稳定身份（MessageId / SessionTaskId）找回行，并请求回聊天。
+            // 跨 Tab 定位接口：按稳定身份找回行；被筛选隐藏或尚未加载时给出可区分的结果。
             ChatListLocateRequest? located = null;
             surface.LocateInChatRequested += request => located = request;
             Assert(surface.RevealMessage(first.MessageId!.Value), "RevealMessage did not find the stored message");
             Assert(first.IsListExpanded, "revealing a message did not expand its row");
-            Assert(surface.NavigateTo(new ChatListLocateRequest(MessageId: mention.MessageId!.Value)),
+            Assert(surface.NavigateTo(new ChatListLocateRequest(MessageId: mention.MessageId!.Value)) == ChatListLocateResult.Revealed,
                 "NavigateTo did not resolve a stored message id");
-            Assert(surface.NavigateTo(new ChatListLocateRequest(SessionTaskId: folded[0].Phase.TaskId)),
+            Assert(surface.NavigateTo(new ChatListLocateRequest(SessionTaskId: folded[0].Phase.TaskId)) == ChatListLocateResult.Revealed,
                 "NavigateTo did not unfold and resolve a folded session task");
-            Assert(!surface.NavigateTo(new ChatListLocateRequest(MessageId: Guid.NewGuid())),
+            Assert(surface.NavigateTo(new ChatListLocateRequest(MessageId: Guid.NewGuid())) == ChatListLocateResult.NotFound,
                 "NavigateTo claimed a message this branch does not hold");
+
+            surface.Filter!.ShowMessages = false;
+            Pause(220);
+            Assert(surface.NavigateTo(new ChatListLocateRequest(MessageId: mention.MessageId!.Value)) == ChatListLocateResult.HiddenByFilter,
+                "a record hidden by the filter was not reported as hidden");
+            Assert(!surface.Filter.ShowMessages, "NavigateTo changed the reader's filter without being asked");
+            Assert(surface.NavigateTo(new ChatListLocateRequest(MessageId: mention.MessageId!.Value), clearFiltersWhenHidden: true)
+                == ChatListLocateResult.Revealed, "clearing the filter on request did not reveal the record");
+            Assert(surface.Filter.ShowMessages, "the opt-in filter clear did not restore the default filter");
+
+            surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
+            Pause(500);
+            Assert(surface.NavigateTo(new ChatListLocateRequest(ActivityId: "not-loaded-yet")) == ChatListLocateResult.NotLoaded,
+                "a record that only older history can hold was not reported as not loaded");
+            surface.Activities!.Stop();
+            surface.Activities.Reset();
+            Pause(200);
+
             surface.RequestLocateInChat(first);
             Assert(located?.MessageId == first.MessageId, "locate-in-chat request did not carry the real message id");
 

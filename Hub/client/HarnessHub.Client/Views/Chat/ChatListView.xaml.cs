@@ -154,12 +154,33 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         RevealRow(observedGroup?.TimelineItems.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == messageId));
 
     /// <summary>
-    /// Cross-tab locating by the shared identity: resolves the row in this branch and reveals it.
-    /// Returns false when this branch holds no such record; nothing is matched by time or position.
+    /// Cross-tab locating by the shared identity: resolves the row in this branch and reveals it, or
+    /// reports why nothing was shown. Nothing is matched by time or position.
     /// </summary>
-    public bool NavigateTo(ChatListLocateRequest request)
+    /// <param name="clearFiltersWhenHidden">
+    /// Opt-in only: when the record exists but the current filter hides it, clear the filter and retry.
+    /// The reader's filter is never changed silently.
+    /// </param>
+    public ChatListLocateResult NavigateTo(ChatListLocateRequest request, bool clearFiltersWhenHidden = false)
     {
-        if (request.IsEmpty || observedGroup is null) return false;
+        if (request.IsEmpty || observedGroup is null || filter is null) return ChatListLocateResult.NotFound;
+        var row = ResolveRow(request);
+        if (row is null) return CanLoadMore() ? ChatListLocateResult.NotLoaded : ChatListLocateResult.NotFound;
+        if (RevealRow(row)) return ChatListLocateResult.Revealed;
+        if (!IsHiddenByFilter(row)) return ChatListLocateResult.NotFound;
+        if (!clearFiltersWhenHidden) return ChatListLocateResult.HiddenByFilter;
+
+        filter.Clear();
+        dirty = true;
+        RebuildVisibleRows();
+        row = ResolveRow(request);
+        return row is not null && RevealRow(row) ? ChatListLocateResult.Revealed : ChatListLocateResult.NotFound;
+    }
+
+    /// <summary>Resolves the request against this branch's real data; null when nothing loaded holds it.</summary>
+    private object? ResolveRow(ChatListLocateRequest request)
+    {
+        if (observedGroup is null) return null;
         object? row = null;
         if (request.MessageId is { } messageId)
         {
@@ -184,8 +205,21 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             }
             row = VisibleRows.OfType<ChatListPhaseRowViewModel>().FirstOrDefault(phase => phase.TaskId == taskId);
         }
-        return RevealRow(row);
+        return row;
     }
+
+    /// <summary>The branch holds the row, but the current filter keeps it off the list.</summary>
+    private bool IsHiddenByFilter(object row) => row switch
+    {
+        ChatItemViewModel item => !filter!.Matches(item),
+        ChatListActivityRowViewModel activity => !MatchesActivity(activity),
+        ChatListPhaseRowViewModel => true,
+        _ => false
+    };
+
+    private bool CanLoadMore() =>
+        observedGroup?.TimelineItems.OfType<HistoryEdgeViewModel>().Any(edge => edge.HasMore) == true
+        || activityFeed?.HasMoreHistory == true;
 
     /// <summary>Ask the shell to show this row in bubble mode, carrying the shared identity.</summary>
     public void RequestLocateInChat(object row) => LocateInChatRequested?.Invoke(ChatListLocateRequest.FromRow(row));

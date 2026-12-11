@@ -33,3 +33,22 @@ public sealed record ChatListLocateRequest(
         _ => new ChatListLocateRequest()
     };
 }
+
+/// <summary>
+/// What a cross-tab locate actually achieved. The caller can tell the reader why nothing was shown
+/// instead of silently landing on some other row.
+/// </summary>
+public enum ChatListLocateResult
+{
+    /// <summary>The record is on screen now; folded phases or aggregated rows were expanded first.</summary>
+    Revealed,
+
+    /// <summary>The branch holds the record, but the current filter hides it. The filter was left alone.</summary>
+    HiddenByFilter,
+
+    /// <summary>Nothing loaded holds the record, and older history is still available to load.</summary>
+    NotLoaded,
+
+    /// <summary>This branch does not hold the record at all.</summary>
+    NotFound
+}
