@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Ellipse = System.Windows.Shapes.Ellipse;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
@@ -664,6 +665,53 @@ internal static class ChatListModeChecks
             var actionsTop = narrowActions!.TransformToAncestor((Visual)narrowContainer).Transform(new Point(0, 0)).Y;
             Assert(actionsTop >= titleBottom - 0.5, "the actions were not placed below the title in the narrow window");
             Save(window, output, "list-mode-narrow.png");
+
+            // 窄窗展开审批：说明是 Markdown 时仍走原卡。标题和两个真实操作都要完整落在行宽之内，
+            // 不能只剩一个按钮、也不能被行宽裁掉一半。
+            pendingCard.Apply(new InteractionView
+            {
+                InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
+                RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Body = "**运行**隔离回归：只读临时目录",
+                BodyFormat = "markdown", Options = [], AllowText = false, State = InteractionStates.Pending, Version = 5,
+                CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
+            });
+            Pause(300);
+            list.ScrollIntoView(pendingCard);
+            list.UpdateLayout();
+            Pause(250);
+            var expandedCardContainer = list.ItemContainerGenerator.ContainerFromItem(pendingCard) as DependencyObject
+                ?? throw new InvalidOperationException("the expanded approval row was not realized in the narrow window");
+            var expandedHost = Descendants<StackPanel>(expandedCardContainer).FirstOrDefault(panel => panel.Name == "FullCardHost");
+            Assert(expandedHost is not null && expandedHost.IsVisible,
+                "the narrow window flattened the expanded approval instead of keeping the original card");
+            var cardHeader = Descendants<Button>(expandedHost!).FirstOrDefault(button => button.Name == "CardHeader");
+            Assert(cardHeader is not null && cardHeader.IsVisible,
+                "the expanded approval card did not render its own header in the narrow window");
+            var cardTitle = Descendants<TextBlock>(cardHeader!).FirstOrDefault(text => text.Text == "确认运行测试命令" && text.IsVisible);
+            Assert(cardTitle is not null, "the expanded approval card lost its title in the narrow window");
+            var cardConfirm = Descendants<Button>(expandedHost!).FirstOrDefault(button => ReferenceEquals(button.Command, pendingCard.ConfirmCommand) && button.IsVisible);
+            var cardDecline = Descendants<Button>(expandedHost!).FirstOrDefault(button => ReferenceEquals(button.Command, pendingCard.DeclineCommand) && button.IsVisible);
+            Assert(cardConfirm is not null && cardDecline is not null,
+                "the expanded approval card lost one of its real actions in the narrow window");
+            var expandedWidth = ((FrameworkElement)expandedCardContainer).ActualWidth;
+            double RightEdge(FrameworkElement element) =>
+                element.TransformToAncestor((Visual)expandedCardContainer).Transform(new Point(element.ActualWidth, 0)).X;
+            Assert(RightEdge(cardTitle!) <= expandedWidth + 0.5, "the approval title was clipped by the narrow row");
+            Assert(RightEdge(cardConfirm!) <= expandedWidth + 0.5 && RightEdge(cardDecline!) <= expandedWidth + 0.5,
+                $"an approval action was clipped by the narrow row ({RightEdge(cardConfirm!):0.0}/{RightEdge(cardDecline!):0.0} > {expandedWidth:0.0})");
+            Save(window, output, "list-mode-narrow-approval.png");
+
+            // 还原成纯文本说明，后续断言与截图看到的仍是常见形态。
+            pendingCard.Apply(new InteractionView
+            {
+                InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
+                RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Body = plainExplanation,
+                Options = [], AllowText = false, State = InteractionStates.Pending, Version = 6,
+                CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
+            });
+            Pause(250);
             surface.Activities!.Stop();
             surface.Activities.Reset();
             Pause(200);
@@ -719,6 +767,22 @@ internal static class ChatListModeChecks
 
                 var typeChecks = Descendants<CheckBox>(panel).Where(check => check.Content is string).ToArray();
                 Assert(typeChecks.Length >= 6, "combined filter panel lost its content-type switches");
+
+                // 面板内部布局：三个分组自上而下不重叠，内容类型的圆点对齐在同一条右边缘。
+                double Top(FrameworkElement element) => element.TransformToAncestor(panel).Transform(new Point(0, 0)).Y;
+                double Right(FrameworkElement element) => element.TransformToAncestor(panel).Transform(new Point(element.ActualWidth, 0)).X;
+                var sectionHeaders = new[] { "Chat.List.ContentTypes", "Chat.List.MoreTypes", "Chat.List.Granularity" }
+                    .Select(key => Descendants<TextBlock>(panel).First(text => text.Text == Loc.T(key)))
+                    .ToArray();
+                for (var index = 1; index < sectionHeaders.Length; index++)
+                {
+                    Assert(Top(sectionHeaders[index]) >= Top(sectionHeaders[index - 1]) + sectionHeaders[index - 1].ActualHeight - 0.5,
+                        "two filter panel sections overlap");
+                }
+                var dots = Descendants<Ellipse>(panel).ToArray();
+                Assert(dots.Length == 6, "the panel lost one of its content-type dots");
+                Assert(dots.Max(dot => Right(dot)) - dots.Min(dot => Right(dot)) <= 0.5,
+                    "the content-type dots are not aligned on one right edge");
                 var toolsCheck = typeChecks.First(check => Mentions(check.Content as string, "工具", "Tools"));
                 toolsCheck.IsChecked = false;
                 Pause(200);
@@ -836,7 +900,7 @@ internal static class ChatListModeChecks
                 InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
                 RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
                 Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Options = [], AllowText = false,
-                State = InteractionStates.Answered, Version = 5,
+                State = InteractionStates.Answered, Version = 7,
                 CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
             });
             Pause(600);
@@ -861,7 +925,7 @@ internal static class ChatListModeChecks
                 InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
                 RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
                 Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Options = [], AllowText = false,
-                State = InteractionStates.Pending, Version = 6,
+                State = InteractionStates.Pending, Version = 8,
                 CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
             });
             Pause(400);
@@ -882,7 +946,7 @@ internal static class ChatListModeChecks
                 InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
                 RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
                 Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Options = [], AllowText = false,
-                State = InteractionStates.Answered, Version = 7,
+                State = InteractionStates.Answered, Version = 9,
                 CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
             });
             Pause(700);
