@@ -9,7 +9,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | [friend-usage-dashboard.md](friend-usage-dashboard.md) | 好友完成轮用量与独立的部分覆盖请求明细、去重、查询与兼容 |
-| [receiver-memory-management.md](receiver-memory-management.md) | 用户本人只读 Memory 目录与授权 View、路由隔离、短期回执和旧端降级 |
+| [receiver-memory-management.md](receiver-memory-management.md) | Receiver 本地 Memory 总开关与三级范围、设置同步、旧目录/正文读取退场和旧端降级 |
 | decision-api.md | Hub Decision API v1：租户单活 Provider、命名预设、群规则与独立代理、桌面管理/RPC、MCP 封闭判定及兼容/错误语义 |
 | key-vault.md | Hub Key Vault v1：租户独立主密钥与 AES-GCM 密文隔离存储、网站账号域名归类与明确 HTTPS 起源绑定、好友受控引用创建与元数据维护、好友/用途/会话授权范围、只写掩码、活跃租约与不可变审计 |
 | mcp-tool-help.md | Hub MCP 只读 `tool_help(topic)` 与 `meta.entries.tool_help`（`X-HarnessHub-Tool-Help: 1` opt-in）、12 个静态主题格式；阶段 B 的 legacy `/mcp` 26 项与模型面 `/mcp/model` 17 项（`X-HarnessHub-Model-Mcp: 1` / `model_mcp_surface`）兼容契约 |

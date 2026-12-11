@@ -119,6 +119,17 @@
             <Setter Property="Width" Value="28" />
             <Setter Property="Padding" Value="0" />
         </Style>
+
+        <!-- Embedded close hot zone: no independent border/surface until hovered. -->
+        <Style x:Key="BrowserTabCloseButton" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
     </Window.Resources>
 
     <Border x:Name="WindowSurface" Background="{DynamicResource Brush.Surface.ReadingSolid}"
@@ -317,6 +328,14 @@
                 </Border>
 
                 <!-- 3. 失效 / 断联 / 暂停提示横幅 -->
+                <Border x:Name="BrowserTabsBar" DockPanel.Dock="Top" Visibility="Collapsed"
+                        Background="{DynamicResource Brush.Surface.Sunken}" Padding="14,4"
+                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                  Focusable="False" CanContentScroll="False">
+                        <StackPanel x:Name="BrowserTabsList" Orientation="Horizontal" />
+                    </ScrollViewer>
+                </Border>
                 <Border x:Name="NoticeBanner" DockPanel.Dock="Top" Margin="14,10,14,0"
                         Style="{StaticResource Secondary.CalloutWarning}" Visibility="Collapsed">
                     <TextBlock x:Name="NoticeBannerText" FontSize="12" Foreground="{DynamicResource Brush.Warning}"

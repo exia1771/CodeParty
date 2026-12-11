@@ -205,7 +205,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             new KeyVaultViewModel(
                 new GatewayKeyVaultSource(gateway, ResolveTeamAsync),
                 new KeyVaultWebsiteViewModel(new GatewayKeyVaultWebsiteSource(gateway, ResolveTeamAsync))),
-            new Settings.ReceiverMemoryViewModel(gateway, ResolveTeamAsync, CollectOpenMemoryRouteSnapshots));
+            new Settings.ReceiverMemoryViewModel(gateway));
         AllSettings.DecisionApiEnabledChanged += () =>
         {
             OnPropertyChanged(nameof(ShowsDecisionGroupTool));
@@ -698,27 +698,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
     public UsageDashboardViewModel UsageDashboard { get; }
 
     public ICommand OpenUsageDashboardCommand { get; }
-
-    /// <summary>The team the desktop is managing: the open group's, else the first one known.</summary>
-    private IReadOnlyList<Settings.ReceiverMemoryRouteSnapshot> CollectOpenMemoryRouteSnapshots()
-    {
-        var list = new List<Settings.ReceiverMemoryRouteSnapshot>();
-        foreach (var group in serviceGroups)
-        {
-            if (group.ProjectId is not { } projectId || group.WorkspaceSessions is not { } ws) continue;
-            var branchLabel = group.Branches is { IsSupported: true, ViewedBranch.Title: { Length: > 0 } bt } ? bt : null;
-            foreach (var member in ws.Members)
-            {
-                list.Add(new Settings.ReceiverMemoryRouteSnapshot(
-                    projectId,
-                    group.Name,
-                    group.IsDirect,
-                    member.Member,
-                    branchLabel));
-            }
-        }
-        return list;
-    }
 
     private async Task<Guid?> ResolveTeamAsync()
     {

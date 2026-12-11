@@ -817,6 +817,7 @@ public partial class BrowserPreviewWindow : Window
         var next = Interlocked.Increment(ref transportEpoch);
         lock (decodeGate)
         {
+            Volatile.Write(ref receivedTabEpoch, 0);
             pendingRawFrame = null;
             pendingDecodedFrame = null;
         }
@@ -1315,6 +1316,7 @@ public partial class BrowserPreviewWindow : Window
                         isStreamFallbackToHttp = false;
                         isStreamMode = true;
                         isStreamReconnecting = false;
+                        ResetTabsState();
                         controlSession.BindContext(previewId, connectionEpoch);
                         timer.Stop();
                         if (autoPollEnabled) streamListTimer.Start();
@@ -1397,9 +1399,29 @@ public partial class BrowserPreviewWindow : Window
                                 _ = Dispatcher.BeginInvoke(() => ApplyStreamError(previewId, streamCts, errorCode, errorMessage));
                                 break;
                             }
+                            case "tabs_state":
+                            {
+                                if (message.TabsState is { } tabs && ReceiveTabEpoch(connectionEpoch, tabs))
+                                {
+                                    await Dispatcher.InvokeAsync(() =>
+                                    {
+                                        if (!closed && !isInvalidated && activeStreamCts == streamCts && currentPreview == previewId
+                                            && connectionEpoch == Volatile.Read(ref transportEpoch))
+                                            ApplyTabsState(tabs);
+                                    });
+                                }
+                                break;
+                            }
+                            case "tab_action_ack":
+                            {
+                                if (message.TabActionAck is { } ack)
+                                    _ = Dispatcher.BeginInvoke(() => ApplyTabActionAck(connectionEpoch, ack));
+                                break;
+                            }
                             case "frame":
                             {
-                                if (message.FramePayload is { Length: > 0 } payload && !isPaused)
+                                if (message.FramePayload is { Length: > 0 } payload && !isPaused
+                                    && message.FrameHeader.Reserved == Volatile.Read(ref receivedTabEpoch))
                                 {
                                     EnqueueRawFrame(new PendingRawFrame(previewId, connectionEpoch, message.FrameHeader, payload));
                                 }
@@ -1643,7 +1665,9 @@ public partial class BrowserPreviewWindow : Window
             ready = pendingDecodedFrame;
             pendingDecodedFrame = null;
         }
-        if (ready is null || ready.PreviewId != currentPreview || ready.TransportEpoch != Volatile.Read(ref transportEpoch)) return;
+        if (ready is null || ready.PreviewId != currentPreview || ready.TransportEpoch != Volatile.Read(ref transportEpoch)
+            || ready.Header.Reserved != Volatile.Read(ref receivedTabEpoch)
+            || ready.Header.Reserved != (tabsState?.Epoch ?? 0)) return;
 
         var resolutionChanged = displayedWidth != ready.Header.Width || displayedHeight != ready.Header.Height;
         var encodingChanged = !string.Equals(lastFrameEncoding, ready.Header.MediaType, StringComparison.Ordinal);
@@ -1652,6 +1676,14 @@ public partial class BrowserPreviewWindow : Window
         hadObservedSession = true;
         displayedWidth = ready.Header.Width;
         displayedHeight = ready.Header.Height;
+        if (tabsState is not null)
+        {
+            // Receiver tab-stream frames are captured at the active page's CSS viewport.
+            logicalViewportWidth = ready.Header.Width;
+            logicalViewportHeight = ready.Header.Height;
+            presentedTabEpoch = ready.Header.Reserved;
+            UpdateTabAvailability();
+        }
         lastFrameEncoding = ready.Header.MediaType;
         if (ready.Header.FrameSequence > 0)
         {

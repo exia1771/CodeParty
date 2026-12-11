@@ -91,27 +91,15 @@ internal sealed class RemoteBrowserPreviewStream(WebSocket socket) : IBrowserPre
     {
         if (!BrowserPreviewStreamProtocol.TryValidateInput(input))
             throw new ArgumentException("Browser preview input command is invalid.", nameof(input));
-        var json = JsonSerializer.Serialize(new
-        {
-            type = "input",
-            control_revision = input.ControlRevision,
-            input_seq = input.InputSeq,
-            @event = input.Event,
-            x = input.X,
-            y = input.Y,
-            viewport_width = input.ViewportWidth,
-            viewport_height = input.ViewportHeight,
-            button = input.Button,
-            click_count = input.ClickCount,
-            delta_x = input.DeltaX,
-            delta_y = input.DeltaY,
-            key = input.Key,
-            code = input.Code,
-            repeat = input.Repeat,
-            modifiers = input.Modifiers,
-            text = input.Text
-        }, HarnessJson.Options);
+        var json = BrowserPreviewStreamProtocol.SerializeInput(input);
         return SendTextAsync(json, cancellationToken);
+    }
+
+    public Task SendTabActionAsync(BrowserPreviewTabActionCommand command, CancellationToken cancellationToken = default)
+    {
+        if (!BrowserPreviewStreamProtocol.TryValidateTabAction(command))
+            throw new ArgumentException("Browser preview tab command is invalid.", nameof(command));
+        return SendTextAsync(JsonSerializer.Serialize(command, HarnessJson.Options), cancellationToken);
     }
 
     private async Task SendTextAsync(string json, CancellationToken cancellationToken)
@@ -185,6 +173,11 @@ internal sealed class RemoteBrowserPreviewStream(WebSocket socket) : IBrowserPre
                 "navigation_notice" => new BrowserPreviewStreamMessage("navigation_notice",
                     NavigationNotice: doc.RootElement.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String
                         ? reason.GetString() : null),
+                "tabs_state" => doc.RootElement.Deserialize<BrowserPreviewTabsState>(HarnessJson.Options) is { } tabs &&
+                    BrowserPreviewStreamProtocol.TryValidateTabsState(tabs)
+                        ? new BrowserPreviewStreamMessage("tabs_state", TabsState: tabs) : null,
+                "tab_action_ack" => doc.RootElement.Deserialize<BrowserPreviewTabActionAck>(HarnessJson.Options) is { Epoch: > 0 } tabAck
+                    ? new BrowserPreviewStreamMessage("tab_action_ack", TabActionAck: tabAck) : null,
                 "control" => new BrowserPreviewStreamMessage(
                     "control",
                     Control: doc.RootElement.TryGetProperty("control", out var ctrl)

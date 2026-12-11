@@ -27,6 +27,7 @@ public static class DesktopProtocol
     public const string BrowserPreviewsHeader = "X-HarnessHub-Browser-Previews";
     public const string BrowserPreviewStreamHeader = "X-HarnessHub-Browser-Preview-Stream";
     public const string BrowserPreviewInteractiveHeader = "X-HarnessHub-Browser-Interactive";
+    public const string BrowserPreviewTabsHeader = "X-HarnessHub-Browser-Tabs";
     public const string BrowserPreviewStreamSubprotocol = "harnesshub.browser-frame.v1";
     public const string UnifiedExtensionsHeader = "X-HarnessHub-Unified-Extensions";
     public const string BuiltinExtensionMentionsHeader = "X-HarnessHub-Builtin-Extensions";
@@ -43,7 +44,7 @@ public static class DesktopProtocol
     public const string CacheUsageHeader = "X-HarnessHub-Cache-Usage";
     public const string RequestUsageHeader = "X-HarnessHub-Request-Usage";
     public const string TimelineActivitiesHeader = "X-HarnessHub-Timeline-Activities";
-    public const string MemoryManagementHeader = "X-HarnessHub-Memory-Management";
+    public const string MemorySettingsHeader = "X-HarnessHub-Memory-Settings";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";
 
@@ -74,7 +75,7 @@ public static class DesktopProtocol
                 nameof(IAdminService.OpenTaskConversationAsync) or nameof(IAdminService.ArchiveTaskConversationAsync) or
                 nameof(IAdminService.RestoreTaskConversationAsync) or nameof(IAdminService.MarkTaskDirectoryUnavailableAsync));
         if (method.DeclaringType == typeof(IReceiverMemoryService))
-            return method.Name is nameof(IReceiverMemoryService.ListAsync) or nameof(IReceiverMemoryService.ReadAsync);
+            return method.Name is nameof(IReceiverMemoryService.GetSettingsAsync) or nameof(IReceiverMemoryService.UpdateSettingsAsync);
         if (method.DeclaringType == typeof(IReceiverResourceService))
             return method.Name == nameof(IReceiverResourceService.BrowseAsync);
         if (method.DeclaringType == typeof(ICommandService))

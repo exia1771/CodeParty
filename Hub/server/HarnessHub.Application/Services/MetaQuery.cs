@@ -107,7 +107,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverRequestUsage = true,
                 TimelineActivities = true,
                 UsageCacheHits = true,
-                ReceiverMemoryManagement = true,
+                ReceiverMemorySettings = true,
                 ReceiverEndpointProfiles = true,
                 ReceiverDirectoryVerify = true,
                 ReceiverDirectoryAbsolute = true,

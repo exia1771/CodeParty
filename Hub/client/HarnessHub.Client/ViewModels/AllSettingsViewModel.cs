@@ -29,7 +29,7 @@ public enum SettingsCategory
     KeyVaultWebsite,
     /// <summary>“Key Vault → 其他凭据”。</summary>
     KeyVaultCredentials,
-    /// <summary>“Memory”：接收端只读记忆目录与按需查看。</summary>
+    /// <summary>“Memory”：Receiver 本地记忆开关（总开关与三级范围）。</summary>
     Memory,
     /// <summary>“实验室”：实验性功能的开关。</summary>
     Lab
@@ -123,7 +123,7 @@ public sealed class AllSettingsViewModel : ObservableObject
     /// <summary>客户端具备 Key Vault 设置页；不具备时导航隐藏。</summary>
     public bool HasKeyVault => KeyVault is not null;
 
-    /// <summary>Receiver read-only Memory management page; null until wired.</summary>
+    /// <summary>Receiver-owned local memory switches; null until wired.</summary>
     public ReceiverMemoryViewModel? Memory { get; }
 
     public bool HasMemory => Memory is not null;
@@ -508,7 +508,7 @@ public sealed class SettingsNavFilter : ObservableObject
         new(SettingsCategory.Server, "连接服务", "Server", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接", "server", "connection", "tenant", "reconnect"]),
         new(SettingsCategory.KeyVaultWebsite, "网站账号", "Website accounts", KeyVaultGroup, ["Key Vault", "网站", "账号", "密码", "website", "account", "password", "login"]),
         new(SettingsCategory.KeyVaultCredentials, "其他凭据", "Other credentials", KeyVaultGroup, ["Key Vault", "凭据", "密钥", "Vault", "secret", "credential", "token", "api key"]),
-        new(SettingsCategory.Memory, "Memory", "Memory", null, ["记忆", "memory", "目录", "只读", "查看", "receiver", "global", "friend", "conversation"]),
+        new(SettingsCategory.Memory, "Memory", "Memory", null, ["记忆", "memory", "开关", "范围", "receiver", "global", "friend", "conversation"]),
         new(SettingsCategory.Lab, "实验室", "Labs", null, ["实验", "实验性", "Decision API", "Browser Use", "browser", "浏览器", "实时观察", "lab", "labs", "experimental"]),
         new(SettingsCategory.Update, "应用更新", "App Updates", null, ["版本", "更新", "安装", "GitHub", "Release", "Releases", "update", "updates", "version", "install"])
     ];

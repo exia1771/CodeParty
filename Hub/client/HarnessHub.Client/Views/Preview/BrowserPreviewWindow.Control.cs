@@ -131,6 +131,7 @@ public partial class BrowserPreviewWindow
 
     private void ResetControlContextOnStreamStop()
     {
+        ResetTabsState();
         CancelInFlightAckTimeout();
         ReleaseControlInputs(emitRemoteReleases: false);
         pendingHandbackAfterRelease = false;
@@ -148,7 +149,7 @@ public partial class BrowserPreviewWindow
     {
         if (closed || isInvalidated || currentPreview != previewId || Volatile.Read(ref transportEpoch) != connectionEpoch)
             return;
-        if (info.ViewportWidth > 0 && info.ViewportHeight > 0)
+        if (tabsState is null && Volatile.Read(ref receivedTabEpoch) == 0 && info.ViewportWidth > 0 && info.ViewportHeight > 0)
         {
             logicalViewportWidth = info.ViewportWidth;
             logicalViewportHeight = info.ViewportHeight;
@@ -302,6 +303,7 @@ public partial class BrowserPreviewWindow
             pendingHandbackReason = null;
             _ = SendHandbackSafeAsync(reason);
         }
+        UpdateTabAvailability();
     }
 
     private async void OnToggleTakeover(object sender, RoutedEventArgs args)
@@ -715,7 +717,7 @@ public partial class BrowserPreviewWindow
 
     private void EnqueueAndSendControlInput(BrowserInputPayload payload)
     {
-        if (ActiveControlChannel is not { } channel) return;
+        if (!CanUsePresentedTab || ActiveControlChannel is not { } channel) return;
         if (payload.Kind is BrowserQueuedInputKind.MouseMove or BrowserQueuedInputKind.MouseDown or BrowserQueuedInputKind.MouseUp or BrowserQueuedInputKind.Wheel)
             payload = payload with { ViewportWidth = EffectiveViewportWidth, ViewportHeight = EffectiveViewportHeight };
         var ready = controlSession.EnqueueInput(payload);
@@ -730,7 +732,8 @@ public partial class BrowserPreviewWindow
 
     private async Task SendOutboundInputCoreAsync(IBrowserPreviewControlChannel channel, PendingBrowserInput pending, bool armAckTimeout)
     {
-        if (closed || isInvalidated || Volatile.Read(ref transportEpoch) != pending.TransportEpoch)
+        if (closed || isInvalidated || Volatile.Read(ref transportEpoch) != pending.TransportEpoch
+            || !MatchesPendingTab(pending))
             return;
 
         if (armAckTimeout)
@@ -751,7 +754,9 @@ public partial class BrowserPreviewWindow
             pending.Sequence,
             pending.Payload,
             viewportWidth,
-            viewportHeight);
+            viewportHeight,
+            pending.TabId,
+            pending.TabEpoch);
 
         try
         {
@@ -847,6 +852,7 @@ public partial class BrowserPreviewWindow
         !closed &&
         !isInvalidated &&
         !isPaused &&
+        CanUsePresentedTab &&
         controlSession.Phase == BrowserControlPhase.Controlling &&
         BrowserFrame.Source is not null &&
         !IsInsideScrollBar(originalSource);
@@ -934,6 +940,7 @@ public partial class BrowserPreviewWindow
 
         UpdateModeBadge();
         ApplyActiveNoticeState();
+        UpdateTabAvailability();
     }
 
     private void UpdateModeBadge()
@@ -1001,7 +1008,7 @@ public partial class BrowserPreviewWindow
         if (reason == "navigation_blocked")
             SetControlFeedbackNotice(Loc.T("Preview.0330"), isAccent: false);
         else if (reason == "popup_blocked")
-            SetControlFeedbackNotice(Loc.T("Preview.0331"), isAccent: false);
+            SetControlFeedbackNotice(Loc.T(tabsState is null ? "Preview.0331" : "Preview.Tabs.PopupBlocked"), isAccent: false);
     }
 
     private void ClearControlFeedbackNotice()

@@ -46,7 +46,7 @@ public sealed class ReceiverStatusViewModel
         (ReceiverCapabilityKeys.WorkspaceResources, "Member.0407"),
         (ReceiverCapabilityKeys.TurnControls, "Member.0408"),
         (ReceiverCapabilityKeys.ConversationBranches, "Member.0409"),
-        (ReceiverCapabilityKeys.MemoryManagement, "Member.MemoryManagement")
+        (ReceiverCapabilityKeys.MemorySettings, "Member.MemorySettings")
     ];
 
     private readonly string headline;
@@ -94,8 +94,8 @@ public sealed class ReceiverStatusViewModel
     /// <summary>The receiver declared conversation_branches (honest resume receipts, reads @branch transcripts).</summary>
     public bool SupportsConversationBranches { get; private init; }
 
-    /// <summary>The receiver declared memory_management (short-lived user directory &amp; policy-checked View).</summary>
-    public bool SupportsMemoryManagement { get; private init; }
+    /// <summary>The receiver declared memory_settings (user-controlled local memory switches).</summary>
+    public bool SupportsMemorySettings { get; private init; }
 
     public Guid? ReceiverInstanceId { get; private init; }
 
@@ -174,7 +174,7 @@ public sealed class ReceiverStatusViewModel
             Capabilities = CapabilitiesOf(view.Capabilities),
             IsLive = view.Status == ReceiverStatuses.Live,
             SupportsConversationBranches = view.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.ConversationBranches)?.State == ReceiverCapabilityStates.Supported,
-            SupportsMemoryManagement = view.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.MemoryManagement)?.State == ReceiverCapabilityStates.Supported,
+            SupportsMemorySettings = view.Capabilities?.GetValueOrDefault(ReceiverCapabilityKeys.MemorySettings)?.State == ReceiverCapabilityStates.Supported,
             ReceiverInstanceId = view.ReceiverInstanceId,
             ExpiresAt = view.ExpiresAt,
             HasReport = true,

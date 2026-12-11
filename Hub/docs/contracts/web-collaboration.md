@@ -82,10 +82,24 @@
   - 所有网络请求（含顶层文档、子文档/OOPIF iframe、`<object>`/`<embed>`、每一跳 HTTP `3xx` 重定向目标、弹窗与 Worker）在发包前统一经 `Fetch.requestPaused` + `context.route` 复检：仅放行属于主页面白名单 `frameId` 且满足当前站点授权的请求；未知/次级 `page` 目标与无归属请求默认拒绝并关闭次级目标。
   - 文档生命周期全路径受检：`captureStreamFrame`（含 `"original"` 无损 PNG）、`browser_observe`、`browser_reload`、人工接管 `onInput`、`browser_login`（含 `documentIdentityTrusted`、`page.frames()` 跨源帧、表单 `[formaction]` 与 Step 2 恒定 `formOrigin`）均在操作前校验授权与主/子文档；顶层非 HTTP(S) 文档（`blob:`、`data:`、`about:blank`、`about:srcdoc`、`chrome-error:`）与未授权子帧均触发拦截并恢复至仍获准的 `lastApprovedUrl` 或关闭预览；启动禁用 `BackForwardCache`、`Prerender2` 与 `QUIC`，并在 Window 侧禁用 `RTCPeerConnection`、`WebTransport` 与 `SharedWorker`。
   - 每次新文档导航强制实时刷新 `GET /browser-sites`（并发合并、文档导航绕过 60s DNS 正缓存）；`401/403/404/409/410` 立即撤销并关闭标签，瞬时查询失败时**拒绝新文档导航**。IPv4/IPv6 私网分类覆盖 IPv4-mapped IPv6（`::ffff:0:0/96`）、`::/96`、NAT64（`64:ff9b::/96`）、`::`、`fe80::/10`、`fec0::/10`、`fc00::/7`、`ff00::/8`、`*.localhost`、尾点域名与 `.local`/`.internal`/`.invalid`。
-  - **已知实际边界**：(1) 预解析仅收窄 DNS 重绑定窗口，浏览器后续自行解析仍存在 TOCTOU，不构成 OS 级网络防火墙；(2) Chromium `DedicatedWorker` 中 `WebTransport` 符号仍存在，当前通过 `--disable-quic` 与非白名单帧拦截缓解，未对外部 HTTP/3 端点做实网探测；(3) Connector 进程的 SSE `workspace_intents` 与承载 Playwright 的 `attachments-mcp.mjs` 子进程分属不同进程，活标签撤销以“每次新文档导航实时拉取 + 2s 空闲强制轮询”生效，Hub 侧 `ReportAsync`/`browser_login` 复检 `BrowserSitesJson` 与 `SetBrowserSitesAsync` 即时踢断 WS 槽位留待后续独立服务端变更；(4) 当前维持单标签页策略（次级弹窗默认关闭），多标签能力需在后续集成中显式接入同一浏览器级 `Fetch`/白名单守卫后再启用。
+  - **已知实际边界**：(1) 预解析仅收窄 DNS 重绑定窗口，浏览器后续自行解析仍存在 TOCTOU，不构成 OS 级网络防火墙；(2) Chromium `DedicatedWorker` 中 `WebTransport` 符号仍存在，当前通过 `--disable-quic` 与非白名单帧拦截缓解，未对外部 HTTP/3 端点做实网探测；(3) Connector 进程的 SSE `workspace_intents` 与承载 Playwright 的 `attachments-mcp.mjs` 子进程分属不同进程，活标签撤销以“每次新文档导航实时拉取 + 2s 空闲强制轮询”生效，Hub 侧 `ReportAsync`/`browser_login` 复检 `BrowserSitesJson` 与 `SetBrowserSitesAsync` 即时踢断 WS 槽位留待后续独立服务端变更；(4) 每个原生浏览器仍只允许一个受验证的主页面（次级弹窗默认关闭）；§8 的受控标签各用独立原生浏览器及同等授权防护，不承诺自动接纳动态弹窗。
 
 ## 7. HTML 文件预览独立卡片与默认交互窗口（2026-12-04）
 
 - **界面术语统一**：桌面界面统一使用“HTML 文件预览”（英文 `HTML File Preview`），移除面向用户的“作品 / 网页作品”表述，导出按钮统一为“另存为”（英文 `Save As`）。`.hhweb` 线协议格式（`harnesshub.web-artifact/1`、`artifact_id`）及内置工具/扩展标识保持兼容不变。
 - **独立可折叠预览卡片**：聊天中的 HTML / `.hhweb` 附件移出聊天气泡（不承接气泡背景与 `Palette.Mine`），以独立可折叠卡片展示；默认展开显示离屏静态隔离快照并可折叠为单行标题条，支持切换「界面 / 源码」、另存为与独立窗口打开。聊天消息流中仍绝不运行常驻活动浏览器。
 - **独立预览窗口默认交互与窗口生命周期**：独立非模态 `WebPreviewWindow` 默认以本地交互模式打开（允许预览内本地脚本，继续严格隔离用户数据目录、虚拟主机并拦截外部网络请求、外部导航与新窗口，可随时切回静态隔离）；支持自由拖拽四边/四角调整宽高、标题栏双击最大化/恢复。窗口最大化边框调整通过异步调度与 `MaximizedWindowFrame.Fit` 重入保护执行，避免 `WM_WINDOWPOSCHANGED` 同步重入崩溃，并在普通态为 `WebView2` 留出缩放边距避免 HWND 空域遮挡。
+
+## 8. 外站 Browser Use 受控新标签（2026-12-11，独立候选）
+
+**只支持受控普通链接，不承诺完整自动弹窗。** 保留 `ac9c0af` 的单页原生授权执行。每张受控标签单独启动 Receiver 隔离浏览器及 browser context、先建立可信主页面与完整原生导航 guard，再导航；不在一个 guard 的浏览器中接纳其他原生 target，不共享或复制 cookie、登录状态、用户 profile、凭据。逻辑 preview、路由授权及撤销生命周期共享，任一标签的已提交授权撤销关闭整个 preview。本独立候选在真实合成正向证明后启用受控能力注册，实际仍需原生 guard 与流能力协商成功；不等于获准合入 main。未新增用户设置，也未改变本地 HTML 文件预览 / 草稿策略。
+
+- 仅外站在已有路由绑定且 Receiver `hello.capabilities` 声明、Hub `welcome.capabilities` 回显 `tabs-v1` 后支持受控标签，最多 4 个独立浏览器。首期入口为好友在当前已观察页上实际 `browser_click` 的明确顶层普通 `<a href target="_blank">`（selector 或可视坐标）；不执行原生点击脚本、拒绝下载、复杂或无法确认的链接，不提供任意新页 URL 参数。先核对页身份/epoch、实际链接、当下授权，建立新独立 guard；创建期间再验证来源与授权，实际有效文档成功后才成为 active。失败不在 tabs_state 创建行，不伪造成功。原生 window.open、动态弹页、非受控的 WPF 原始点击仍由严格单页 guard 拒绝并提示；WPF 用户可按既有接管协议切换和关闭实际受控标签。最后一页使用原 `browser_close` 整体关闭；授权撤销及整体关闭清理含 pending 的全部 renderer。
+- `tabs_state` 是 Receiver 权威状态（`epoch` 正 uint32、`active_tab_id` UUID、`tabs:[{tab_id,title}]`，以及当前已清理 query/fragment 的 `site_origin,entry`）。页切换、增删及当前 native 文档替换递增 epoch；标题仅有界显示元数据，不是授权证据。帧沿用 BPF1 24 字节，协商后 reserved (20..23) 携对应 epoch，未协商为 0。只接受当前 epoch 帧，切换清理旧帧/viewport/输入；HTTP 后续 open report 可选 `tab_epoch`，协商后必须匹配现有权威状态，避免异步旧截图覆盖新页。初始 open/整体 close 保持旧 envelope。
+- 桌面 WS opt-in `X-HarnessHub-Browser-Tabs: 1`；仅声明该头并且已有协商 tabs_state 的观察窗可控制多 Tab 预览。旧桌面在该预览上安全降级为当前画面只读，不接收新消息/非零 reserved；旧 Hub 或旧 Receiver 无回显时保持单页。未协商或重连失败时不伪造 Tab 能力。
+- 桌面用户在原接管确认后才发送 `tab_action{action:select|close,tab_id,epoch,control_revision}`；同一用户切页时 Hub 递增控制 revision、废弃旧输入与待 ACK、重新等待 Receiver applied，Receiver 先释放旧页的按键/鼠标并在同一个 page mutex 验证。输入额外携实际生成时的 active `tab_id,epoch`，不能按发送时的新页改绑。ACK 不是切页成功画面，只有新权威 tabs_state + 匹配 epoch 的帧改变显示。登录准备由原 page generation/control revision 和页身份共同失效，不能在同源另一 Tab 填入凭据。
+- 模型工具仅在实际注册且协商可用时使用。 `browser_observe` / `browser_snapshot` 返回 `active_tab_id,epoch,tabs`；`browser_tab` 使用 `preview_id,action:list|select|close`，后两者还需目标 `tab_id,epoch`。协商后 click/fill/scroll/reload 均要求观察时返回的 active tab_id/epoch；用户接管期间仍不可由好友改页。旧单页工具参数/行为保持兼容。完整低频说明见 `tool_help("browser")`，不把条件工具当成默认可调用。
+
+### 受控能力与安全验收边界
+
+任何无法建立原生授权执行的 renderer 不得发布画面、身份或控制；旧版未协商保持单页。候选用真实隔离 Chromium 的正常允许/拒绝合成页面验证：普通链接受控打开、跨独立 renderer 切换/刷新/关闭、无 cookie 复制、授权不明/原生能力缺失时拒绝、非当前页撤销完整关闭；原生动态弹页仍被阻止，不修改未经验证的多目标自动弹窗路径。没有真实站点、账户或凭据的验收；单页防护与受控标签证据不能泛化到全部网页弹窗。

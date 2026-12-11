@@ -226,6 +226,21 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 
     public bool HasAttachments => Attachments.Count > 0;
 
+    /// <summary>Compact list metadata: only counts, never attachment names or paths.</summary>
+    public string? ListAttachmentText
+    {
+        get
+        {
+            if (!HasAttachments) return null;
+            var images = Attachments.Count(attachment => attachment.IsImage);
+            var files = Attachments.Count - images;
+            var parts = new List<string>(2);
+            if (images > 0) parts.Add(Loc.F("Chat.0330", images));
+            if (files > 0) parts.Add(Loc.F("Background.0003", files));
+            return string.Join(" · ", parts);
+        }
+    }
+
     /// <summary>Non-web attachments (images and ordinary files) rendered inside the chat bubble.</summary>
     public IReadOnlyList<MessageAttachmentViewModel> BubbleAttachments =>
         bubbleAttachments ??= Attachments.Where(item => !item.IsWebPreviewable).ToArray();

@@ -373,6 +373,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         request.Headers.Add(DesktopProtocol.BrowserPreviewsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BrowserPreviewStreamHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BrowserPreviewInteractiveHeader, DesktopProtocol.Version);
+        request.Headers.Add(DesktopProtocol.BrowserPreviewTabsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.UnifiedExtensionsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.BuiltinExtensionMentionsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.ReceiverDisplayMetadataHeader, DesktopProtocol.Version);
@@ -385,7 +386,7 @@ public sealed partial class RemoteServiceFactory : IDisposable, IAsyncDisposable
         request.Headers.Add(DesktopProtocol.RequestUsageHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.TimelineActivitiesHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.CacheUsageHeader, DesktopProtocol.Version);
-        request.Headers.Add(DesktopProtocol.MemoryManagementHeader, DesktopProtocol.Version);
+        request.Headers.Add(DesktopProtocol.MemorySettingsHeader, DesktopProtocol.Version);
         request.Headers.Add(DesktopProtocol.UpdatesHeader, DesktopProtocol.UpdatesVersion);
         request.Headers.Add(DesktopProtocol.SessionHeader, sessionId.ToString());
         if (current.ClientId is { } clientId) request.Headers.Add(DesktopProtocol.ClientIdHeader, clientId.ToString());

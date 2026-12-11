@@ -1,0 +1,457 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using HarnessHub.Client.Controls;
+using HarnessHub.Client.Data;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Events;
+using HarnessHub.Contracts.Interactions;
+using HarnessHub.Client.ViewModels.Background;
+using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Sessions;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.Views.Chat;
+
+/// <summary>
+/// Synthetic, desktop-only checks for the chat list presentation. The data is created in memory;
+/// no user history or real command text is read or rendered.
+/// </summary>
+internal static class ChatListModeChecks
+{
+    public static void Run(string? output)
+    {
+        var friend = new MemberViewModel("合成好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []);
+        var group = new GroupViewModel("列表模式候选", "固定合成数据", [Colors.CadetBlue, Colors.SteelBlue], [friend], new Channel());
+        group.SetUserCallName("Exia");
+        var now = DateTimeOffset.Now.AddMinutes(-40);
+
+        var first = new MessageItemViewModel(friend, "把聊天列表做成标题下的 Tab，气泡模式保留，先出设计再实施。", now) { MessageId = Guid.NewGuid() };
+        group.AppendTimeline(first, now);
+        group.AppendTimeline(new MessageItemViewModel(null, "可以。列表里先接真实消息和卡片，详情沿用现有气泡。", now.AddMinutes(1)), now.AddMinutes(1));
+        var mention = new MessageItemViewModel(friend, "@Exia 列表行的展开先复用消息详情，不另做一套审批界面。", now.AddMinutes(2)) { MessageId = Guid.NewGuid() };
+        group.AppendTimeline(mention, now.AddMinutes(2));
+        var longMessage = new MessageItemViewModel(friend,
+            "长内容检查：" + string.Concat(Enumerable.Repeat("这一行只显示安全摘要，整行展开后仍由原来的消息气泡呈现附件、引用和状态。", 4)),
+            now.AddMinutes(3)) { MessageId = Guid.NewGuid() };
+        group.AppendTimeline(longMessage, now.AddMinutes(3));
+        group.AppendTimeline(new SystemEventViewModel("\uE946", "列表候选已接入真实时间线。", now.AddMinutes(4)), now.AddMinutes(4));
+        group.AppendTimeline(new TaskCardViewModel("实现列表行展开与筛选", friend, "进行中", TaskTone.Active, "等待跨端审查", now.AddMinutes(5)), now.AddMinutes(5));
+        var reply = new MessageItemViewModel(friend, "回复：阶段标题用真实 SessionTask，历史分页沿 NextSequence。", now.AddMinutes(1))
+        {
+            ParentMessageId = first.MessageId
+        };
+        var thread = new ThreadViewModel(first, group.HeaderTitle, new Channel(), _ => []);
+        thread.Replies.Add(reply);
+        first.ReplyCount = 1;
+        first.InlineThread = thread;
+
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 820, 900);
+        try
+        {
+            var history = (ChatHistoryHost)view.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            var filterButton = (ToggleButton)view.FindName("ListFilterButton");
+            Assert(filterButton.Visibility == Visibility.Collapsed, "filter button was visible before list mode");
+            view.SetListMode(true);
+            Pause(350);
+            Assert(filterButton.Visibility == Visibility.Visible, "filter button did not appear with list mode");
+
+            var surface = (ChatListView)view.FindName("ListSurface");
+            var list = (ListBox)surface.FindName("Rows");
+            Assert(view.IsListMode, "list mode was not selected");
+            Assert(surface.IsVisible && history.Visibility == Visibility.Collapsed, "switching to list did not swap the surfaces");
+            Assert(surface.Filter is not null
+                && list.Items.Count == group.TimelineItems.Count(item => item is not DayDividerViewModel),
+                "list rows are not the group's real timeline");
+
+            // Existing authoritative SessionTask + BackgroundTask data: phase header and background row.
+            var agentId = Guid.NewGuid();
+            var membershipId = Guid.NewGuid();
+            var branchId = Guid.NewGuid();
+            var projectId = Guid.NewGuid();
+            var owner = new WorkOwner(agentId, friend.Name, friend.Initial, friend.StartColor, friend.EndColor, friend.AvatarImage, true);
+            var snapshot = new ReceiverWorkSnapshot { UpdatedAt = now, Files = [], Plan = [], Steps = [] };
+            var work = new ReceiverWorkListView
+            {
+                ProjectId = projectId,
+                Items = [new ReceiverWorkView
+                {
+                    AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId,
+                    SessionKey = "synthetic-session", Revision = 1, ReceivedAt = now, Current = true,
+                    Snapshot = snapshot, BranchId = branchId
+                }]
+            };
+            var tasks = new SessionTaskListView
+            {
+                ProjectId = projectId,
+                BranchId = branchId,
+                Items =
+                [
+                    new SessionTaskView
+                    {
+                        AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId, BranchId = branchId,
+                        TaskId = Guid.NewGuid(), Title = "需求确认", Origin = SessionTaskOrigins.Declared,
+                        Status = SessionTaskStatuses.Active, StartedAt = now.AddMinutes(-4), UpdatedAt = now,
+                        StepsTotal = 5, StepsCompleted = 3, PreviousSession = false
+                    },
+                    new SessionTaskView
+                    {
+                        AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId, BranchId = branchId,
+                        TaskId = Guid.NewGuid(), Title = "方案确认", Origin = SessionTaskOrigins.Declared,
+                        Status = SessionTaskStatuses.Completed, StartedAt = now.AddMinutes(-12), EndedAt = now.AddMinutes(-8),
+                        UpdatedAt = now.AddMinutes(-8), StepsTotal = 3, StepsCompleted = 3, PreviousSession = false
+                    }
+                ]
+            };
+            group.Work.Apply(work, new Dictionary<Guid, WorkOwner> { [agentId] = owner }, tasks);
+
+            var backgroundTask = new ReceiverBackgroundTask
+            {
+                Id = "synthetic-subagent", Kind = ReceiverBackgroundTaskKinds.Subagent,
+                Title = "独立审查列表边界", Status = ReceiverWorkItemStatuses.Running,
+                StartedAt = now.AddMinutes(-2), UpdatedAt = now
+            };
+            var backgroundView = new BackgroundTaskView
+            {
+                AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId, BranchId = branchId,
+                SessionKey = "synthetic-session", ReceivedAt = now, Live = true, Task = backgroundTask
+            };
+            group.Background.Apply([backgroundView], [BackgroundTaskRow.Create(backgroundView, owner, now)]);
+            var interactionId = Guid.NewGuid();
+            var interactionMessageId = Guid.NewGuid();
+            var pendingCard = new InteractionCardViewModel(interactionId, interactionMessageId, friend, "确认运行测试命令",
+                now.AddMinutes(-2), (_, _) => Task.CompletedTask);
+            pendingCard.Apply(new InteractionView
+            {
+                InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
+                RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Options = [], AllowText = false,
+                State = InteractionStates.Pending, Version = 1, CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
+            });
+            group.InsertTimelineChronologically(pendingCard, now.AddMinutes(-2));
+            Pause(350);
+            var phases = surface.VisibleRows.OfType<ChatListPhaseRowViewModel>().ToArray();
+            if (phases.Length != 2 || phases.All(row => !row.HasDuration))
+                throw new InvalidOperationException("authoritative SessionTask did not produce active + completed phase rows");
+            var phase = phases.First(row => row.IsActive);
+            Assert(phase.HasSteps && phase.StepsText is not null, "phase row lost the real step counts");
+            var background = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().SingleOrDefault()
+                ?? throw new InvalidOperationException("authoritative BackgroundTask did not produce a compact row");
+            Assert(background.IsSubagent && background.StatusText.Length > 0, "background row lost its real kind/status");
+
+            for (var index = 0; index < 8; index++)
+            {
+                var extra = new MessageItemViewModel(friend, $"补充消息 {index + 1}：用于验证历史前插时的滚动锚定。",
+                    now.AddMinutes(8 + index)) { MessageId = Guid.NewGuid() };
+                group.AppendTimeline(extra, now.AddMinutes(8 + index));
+            }
+            Pause(300);
+
+            var page = new TimelineActivityPage(projectId, branchId,
+            [
+                new TimelineActivityView
+                {
+                    Sequence = 1, ActivityId = "synth-tool", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "read",
+                    Summary = "读取 2 个文件", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now.AddMinutes(-1), EndedAt = now, ObservedAt = now, DurationMs = 420,
+                    TimeSource = "receiver_observed"
+                },
+                new TimelineActivityView
+                {
+                    Sequence = 2, ActivityId = "synth-skill", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "skill",
+                    Summary = "加载 wpf-timeline-patterns", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now.AddMinutes(-1), EndedAt = now, ObservedAt = now, DurationMs = 800,
+                    TimeSource = "receiver_observed"
+                },
+                new TimelineActivityView
+                {
+                    Sequence = 3, ActivityId = "synth-plan", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "plan", Subtype = "adjustment",
+                    Summary = "更新为 5 步", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now, ObservedAt = now, TimeSource = "hub_observed",
+                    StepsTotal = 5, StepsCompleted = 3, StepsInProgress = 1
+                }
+            ], true, 3, 1, "partial");
+            var olderPage = new TimelineActivityPage(projectId, branchId,
+            [
+                new TimelineActivityView
+                {
+                    Sequence = 0, ActivityId = "synth-older", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "command",
+                    Summary = "运行验证命令", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now.AddMinutes(-3), ObservedAt = now.AddMinutes(-3), TimeSource = "receiver_observed"
+                }
+            ], false, 3, null, "partial");
+            var never = SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name));
+            var admin = SearchChecksProxy.Make<IAdminService>((method, args) =>
+            {
+                if (method.Name != nameof(IAdminService.GetTimelineActivitiesAsync)) throw new NotSupportedException(method.Name);
+                var query = (TimelineActivityQuery)args![2]!;
+                return Task.FromResult(query.BeforeSequence is not null ? olderPage : page);
+            });
+            var gateway = new ServiceGateway(never,
+                SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+                admin,
+                SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+                entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, TimelineActivities = true });
+            surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
+            Pause(500);
+            var observed = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().ToArray();
+            Assert(observed.Length == 3 && observed.Count(row => row.IsPlan) == 1 && observed.Any(row => row.IsSkill)
+                && surface.Activities!.Coverage == "partial",
+                "DTO activity rows did not include tool/skill/plan with partial coverage");
+            surface.Filter!.PendingOnly = true;
+            Pause(220);
+            Assert(surface.VisibleRows.OfType<InteractionCardViewModel>().Any(card => card.IsPending),
+                "pending filter did not keep the real pending card");
+            surface.Filter!.PendingOnly = false;
+            Pause(150);
+
+            surface.Filter!.ShowSkills = false;
+            Pause(220);
+            Assert(surface.VisibleRows.OfType<ChatListActivityRowViewModel>().All(row => !row.IsSkill),
+                "Skill filter did not hide the real Skill row");
+            surface.Filter!.ShowSkills = true;
+            Pause(150);
+
+            Assert(surface.Activities!.HasMoreHistory, "initial page did not expose older history");
+            var pagingScroll = Descendants<ScrollViewer>(list).First();
+            pagingScroll.ScrollToTop();
+            list.UpdateLayout();
+            Pause(150);
+            var beforeOffset = pagingScroll.VerticalOffset;
+            Pump(surface.Activities.LoadOlderAsync());
+            Pause(250);
+            Assert(surface.Activities.Items.Count == 4 && surface.Activities.Items.Any(row => row.View.ActivityId == "synth-older"),
+                "NextSequence history page did not prepend the older observation");
+            Assert(pagingScroll.ScrollableHeight <= 1 || pagingScroll.VerticalOffset > beforeOffset + 1,
+                "older page did not keep the reader's viewport anchored");
+            surface.Activities.Reset();
+            Pause(500);
+            Assert(surface.Activities.Items.Count == 3 && surface.Activities.Items.All(row => row.View.ActivityId != "synth-older"),
+                "history reset kept a row from the previous generation");
+
+            var popup = (Popup)view.FindName("ListFilterPopup");
+            popup.IsOpen = true;
+            Pause(250);
+            if (popup.Child is not GlassCard filterCard || filterCard.DataContext is not ChatListFilterViewModel)
+                throw new InvalidOperationException("filter popover did not bind to the list filter");
+            filterCard.UpdateLayout();
+            SaveElement(filterCard, output, "list-mode-filter-light.png");
+            popup.IsOpen = false;
+            Pause(120);
+
+            // Compact row exists, and the full bubble is not instantiated until the row is opened.
+            list.ScrollIntoView(first);
+            list.UpdateLayout();
+            Pause(150);
+            var container = list.ItemContainerGenerator.ContainerFromItem(first) as DependencyObject
+                ?? throw new InvalidOperationException("threaded row was not realized");
+            var rowButton = Descendants<Button>(container).FirstOrDefault(button => button.Name == "RowButton")
+                ?? throw new InvalidOperationException("compact row button was not found");
+            Assert(rowButton.IsVisible, "compact row is hidden");
+            Assert(!Descendants<Border>(container).Any(border => border.Name == "Bubble" && border.IsVisible),
+                "full bubble was created before the row was expanded");
+
+            first.IsListExpanded = true;
+            list.ScrollIntoView(first);
+            list.UpdateLayout();
+            Pause(300);
+            var expandedContainer = list.ItemContainerGenerator.ContainerFromItem(first) as DependencyObject
+                ?? throw new InvalidOperationException("expanded row was not realized");
+            Assert(Descendants<SelectableMessage>(expandedContainer).Any(body => body.IsVisible),
+                "expanding the row did not show the reused message body");
+            Assert(Descendants<TextBlock>(expandedContainer).Any(text => text.Text.Contains("回复：", StringComparison.Ordinal)),
+                "expanded detail did not include the real thread reply");
+            Assert(!Descendants<Border>(expandedContainer).Any(border => border.Name == "Bubble" && border.IsVisible),
+                "expanding the row fell back to a full bubble instead of the flat detail");
+            window.Width = 820;
+            window.Height = 900;
+            Pause(150);
+            Save(window, output, "list-mode-expanded-light.png");
+
+            first.IsListExpanded = false;
+            surface.Filter!.MentionsMe = true;
+            Pause(250);
+            var mentioned = list.Items.OfType<MessageItemViewModel>().ToArray();
+            Assert(mentioned.Length == 1 && ReferenceEquals(mentioned[0], mention),
+                $"mention filter returned {mentioned.Length} messages instead of the one @Exia message");
+            Assert(surface.Filter.PendingCount == 1 && surface.Filter.MentionCount == 1,
+                "filter counts do not match the synthetic timeline");
+
+            surface.Filter.ShowMessages = false;
+            surface.Filter.ShowCards = false;
+            surface.Filter.ShowTasks = false;
+            surface.Filter.ShowDecisions = false;
+            surface.Filter.ShowSystem = false;
+            surface.Filter.MentionsMe = false;
+            Pause(250);
+            Assert(surface.Filter.IsEmpty, "empty state was not reported when every content kind was filtered out");
+
+            surface.Filter.Clear();
+            Pause(250);
+            Assert(!surface.Filter.IsEmpty, "clearing the filter did not restore content");
+
+            surface.Filter.Aggregation = ChatListAggregation.Day;
+            Pause(220);
+            Assert(list.Items.OfType<DayDividerViewModel>().Any(), "day aggregation did not show day dividers");
+            surface.Filter.Aggregation = ChatListAggregation.Phase;
+            Pause(150);
+            Assert(!list.Items.OfType<DayDividerViewModel>().Any(), "phase aggregation kept day dividers");
+
+            var appended = new MessageItemViewModel(friend, "实时追加：这条消息只验证列表的增量可见性。", now.AddMinutes(6)) { MessageId = Guid.NewGuid() };
+            group.AppendTimeline(appended, now.AddMinutes(6));
+            Pause(300);
+            Assert(list.Items.Contains(appended), "live message did not appear in the list projection");
+
+            // The list control stays alive while bubbles are shown, so a mode switch must not reset its scroll position.
+            var scroll = Descendants<ScrollViewer>(list).First();
+            list.ScrollIntoView(first);
+            list.UpdateLayout();
+            Pause(150);
+            var offset = scroll.VerticalOffset;
+            view.SetListMode(false);
+            Pause(200);
+            Assert(history.Visibility == Visibility.Visible && surface.Visibility == Visibility.Collapsed,
+                "switching back to bubbles did not restore the history host");
+            view.SetListMode(true);
+            Pause(300);
+            Assert(Math.Abs(scroll.VerticalOffset - offset) < 1.5,
+                $"list scroll position changed across a mode switch: {offset:0.0} -> {scroll.VerticalOffset:0.0}");
+
+            window.Width = 820;
+            window.Height = 900;
+            Pause(200);
+            scroll.ScrollToTop();
+            Pause(250);
+            Save(window, output, "list-mode-light.png");
+
+            foreach (var palette in new[] { "Dark", "HighContrast" })
+            {
+                var dictionary = Palette(palette);
+                Application.Current.Resources.MergedDictionaries.Add(dictionary);
+                Drain();
+                Save(window, output, $"list-mode-{palette.ToLowerInvariant()}.png");
+                Application.Current.Resources.MergedDictionaries.Remove(dictionary);
+                Drain();
+            }
+
+            window.Width = 440;
+            Pause(350);
+            Save(window, output, "list-mode-narrow.png");
+            surface.Activities!.Stop();
+            surface.Activities.Reset();
+            Pause(200);
+            Assert(surface.Activities.Items.Count == 0 && !surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Any(),
+                "history clear did not drop the old activity rows/cursors");
+            Console.WriteLine("PASS: chat list mode swaps real timeline rows, filters @me, expands through the existing message detail, restores bubbles, and keeps narrow/light/dark/high-contrast layout.");
+        }
+        finally
+        {
+            window.Close();
+            Drain();
+        }
+    }
+
+    private static void Pump(Task task)
+    {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        var frame = new DispatcherFrame();
+        task.ContinueWith(_ => dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false)));
+        Dispatcher.PushFrame(frame);
+        task.GetAwaiter().GetResult();
+    }
+
+    private static void SaveElement(FrameworkElement element, string? folder, string name)
+    {
+        if (folder is null || element.ActualWidth <= 0 || element.ActualHeight <= 0) return;
+        Directory.CreateDirectory(folder);
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(element.ActualWidth), (int)Math.Ceiling(element.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(element);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var file = File.Create(Path.Combine(folder, name));
+        encoder.Save(file);
+    }
+
+    private static void Save(Window window, string? folder, string name)
+    {
+        if (folder is null) return;
+        Directory.CreateDirectory(folder);
+        var width = (int)Math.Ceiling(window.ActualWidth);
+        var height = (int)Math.Ceiling(window.ActualHeight);
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(window);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var file = File.Create(Path.Combine(folder, name));
+        encoder.Save(file);
+    }
+
+    private static Window Show(FrameworkElement content, double width, double height)
+    {
+        var window = new Window
+        {
+            Content = content,
+            Width = width,
+            Height = height,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "Synthetic chat list — no user data"
+        };
+        window.Show();
+        Drain();
+        return window;
+    }
+
+    private static ResourceDictionary Palette(string name) => new()
+    {
+        Source = new Uri($"pack://application:,,,/HarnessHub.Client;component/Themes/Palette.{name}.xaml")
+    };
+
+    private static void Drain()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, () => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void Pause(int milliseconds)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+        timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is T match) yield return match;
+            foreach (var descendant in Descendants<T>(child)) yield return descendant;
+        }
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private sealed class Channel : IMessageChannel
+    {
+        public Task<SendOutcome> SendAsync(MessageItemViewModel message) => Task.FromResult(new SendOutcome(SendState.Received));
+    }
+}

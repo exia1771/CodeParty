@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using HarnessHub.Contracts.Serialization;
 
 namespace HarnessHub.Contracts.Receivers;
 
@@ -29,6 +31,8 @@ public sealed record BrowserPreviewReport
     public bool SourceTruncated { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SiteOrigin { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? TabEpoch { get; init; }
     public required string Action { get; init; }
 }
 
@@ -140,6 +144,10 @@ public sealed record BrowserPreviewInputCommand
 {
     public int ControlRevision { get; init; }
     public long InputSeq { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? TabId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? Epoch { get; init; }
     public required string Event { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? X { get; init; }
@@ -176,6 +184,27 @@ public sealed record BrowserPreviewInputAck
     public int ControlRevision { get; init; }
     public long InputSeq { get; init; }
     public bool Accepted { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Reason { get; init; }
+}
+
+public sealed record BrowserPreviewTab(Guid TabId, string Title);
+
+/// <summary>Receiver-authoritative current page, without cookies, query/fragment tokens or page contents.</summary>
+public sealed record BrowserPreviewTabsState(uint Epoch, Guid ActiveTabId, IReadOnlyList<BrowserPreviewTab> Tabs,
+    string SiteOrigin, string Entry)
+{
+    public string Type { get; init; } = "tabs_state";
+}
+
+public sealed record BrowserPreviewTabActionCommand(string Action, Guid TabId, uint Epoch, int ControlRevision)
+{
+    public string Type { get; init; } = "tab_action";
+}
+
+public sealed record BrowserPreviewTabActionAck(bool Accepted, uint Epoch)
+{
+    public string Type { get; init; } = "tab_action_ack";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Reason { get; init; }
 }
@@ -296,6 +325,9 @@ public static class BrowserPreviewStreamProtocol
     public const string CapabilityQualityOriginalV1 = "quality-original-v1";
     public const string CapabilityLayoutViewportV1 = "layout-viewport-v1";
     public const string CapabilityNavigationNoticeV1 = "navigation-notice-v1";
+    public const string CapabilityTabsV1 = "tabs-v1";
+    public const int MaxTabs = 8;
+    public const int MaxTabTitleChars = 160;
     public const int MaxLayoutViewportDimension = 4096;
 
     public static readonly int[] AllowedFps = [5, 10, 15, 30];
@@ -338,7 +370,8 @@ public static class BrowserPreviewStreamProtocol
     public static bool TryValidateInput([NotNullWhen(true)] BrowserPreviewInputCommand? input)
     {
         if (input is null || input.ControlRevision < 0 || input.InputSeq < 1 ||
-            !BrowserPreviewInputEvents.IsValid(input.Event))
+            !BrowserPreviewInputEvents.IsValid(input.Event) || (input.TabId is null) != (input.Epoch is null) ||
+            input.TabId == Guid.Empty || input.Epoch == 0)
             return false;
 
         if (input.Modifiers is { } modifiers)
@@ -383,6 +416,37 @@ public static class BrowserPreviewStreamProtocol
             BrowserPreviewInputEvents.ReleaseAll => true,
             _ => false
         };
+    }
+
+    public static bool TryValidateTabAction([NotNullWhen(true)] BrowserPreviewTabActionCommand? command) =>
+        command is { Type: "tab_action", Action: "select" or "close", Epoch: > 0, ControlRevision: >= 0 } && command.TabId != Guid.Empty;
+
+    public static bool TryValidateTabsState([NotNullWhen(true)] BrowserPreviewTabsState? state) =>
+        state is { Type: "tabs_state", Epoch: > 0, Tabs.Count: >= 1 and <= MaxTabs } && state.ActiveTabId != Guid.Empty &&
+        state.Tabs.All(tab => tab is not null && tab.TabId != Guid.Empty && !string.IsNullOrWhiteSpace(tab.Title) &&
+            tab.Title.Length <= MaxTabTitleChars && !tab.Title.Any(char.IsControl)) &&
+        state.Tabs.Select(tab => tab.TabId).Distinct().Count() == state.Tabs.Count &&
+        state.Tabs.Any(tab => tab.TabId == state.ActiveTabId) &&
+        !string.IsNullOrWhiteSpace(state.SiteOrigin) && !string.IsNullOrWhiteSpace(state.Entry);
+
+    // Preserve the existing input envelope for old peers; page identity is present only
+    // when a tabs-v1 state was actually observed and the input was bound to that page.
+    public static string SerializeInput(BrowserPreviewInputCommand input)
+    {
+        var json = JsonSerializer.SerializeToNode(new
+        {
+            type = "input", control_revision = input.ControlRevision, input_seq = input.InputSeq,
+            @event = input.Event, x = input.X, y = input.Y, viewport_width = input.ViewportWidth,
+            viewport_height = input.ViewportHeight, button = input.Button, click_count = input.ClickCount,
+            delta_x = input.DeltaX, delta_y = input.DeltaY, key = input.Key, code = input.Code,
+            repeat = input.Repeat, modifiers = input.Modifiers, text = input.Text
+        }, HarnessJson.Options)!.AsObject();
+        if (input.TabId is { } tabId && input.Epoch is { } epoch)
+        {
+            json["tab_id"] = tabId;
+            json["epoch"] = epoch;
+        }
+        return json.ToJsonString(HarnessJson.Options);
     }
 
     public static bool TryParseFrame(ReadOnlySpan<byte> packet, out BrowserPreviewFrameHeader header, out ReadOnlySpan<byte> payload) =>
@@ -453,7 +517,9 @@ public sealed record BrowserPreviewStreamMessage(
     BrowserPreviewInputAck? InputAck = null,
     string? ErrorCode = null,
     string? ErrorMessage = null,
-    string? NavigationNotice = null);
+    string? NavigationNotice = null,
+    BrowserPreviewTabsState? TabsState = null,
+    BrowserPreviewTabActionAck? TabActionAck = null);
 
 public interface IBrowserPreviewStreamConnection : IAsyncDisposable
 {
@@ -462,6 +528,8 @@ public interface IBrowserPreviewStreamConnection : IAsyncDisposable
     Task SetPausedAsync(bool paused, CancellationToken cancellationToken = default);
     Task SendControlAsync(string action, CancellationToken cancellationToken = default) => Task.CompletedTask;
     Task SendInputAsync(BrowserPreviewInputCommand input, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    Task SendTabActionAsync(BrowserPreviewTabActionCommand command, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Browser preview tabs are not supported by this connection.");
 }
 
 public static class BrowserSiteLimits

@@ -18,6 +18,13 @@ const WIDTH = 1280, HEIGHT = 720;
 const IDLE_INTERVAL_MS = 5000, HEARTBEAT_MS = 20000;
 const DRAFT_INTERVAL_MS = 1500, MAX_DRAFT_SOURCE_BYTES = 64 * 1024;
 const MAX_DRAFTS_PER_ROUTE = 4;
+const MAX_SITE_TABS = 4;
+// Controlled tabs use one independently guarded browser/context per page, not native
+// popup adoption or multiple primary targets in the original guard's browser.
+// The controlled-link candidate only; each renderer must still establish its own guard.
+export const CONTROLLED_SITE_TABS_AVAILABLE = true;
+const SITE_TABS_ENABLED_BY_DEFAULT = true;
+const SITE_TABS_REGISTERED = SITE_TABS_ENABLED_BY_DEFAULT && CONTROLLED_SITE_TABS_AVAILABLE;
 const ACTION_TIMEOUT_MS = 5000, NAVIGATION_TIMEOUT_MS = 10000, REPORT_TIMEOUT_MS = 5000;
 const DNS_TTL_MS = 60000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,21 +60,28 @@ const string = description => ({ type: 'string', description });
 const integer = (min, max) => ({ type: 'integer', minimum: min, maximum: max });
 const schema = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false });
 const previewId = string('ID returned by browser_open in the current bound session.');
+const tabRef = SITE_TABS_REGISTERED ? {
+  tab_id: string('Active tab ID returned by browser_observe/snapshot; required for writes when tabs are enabled.'),
+  epoch: integer(1, 0xffffffff) } : {};
+const BROWSER_TAB_TOOL = { name: 'browser_tab', description: 'List, select or close approved site tabs in one preview; select/close require the observed tab ID and epoch. See tool_help("browser").',
+  inputSchema: schema({ preview_id: previewId, action: { type: 'string', enum: ['list', 'select', 'close'] },
+    tab_id: string('Target tab ID.'), epoch: integer(1, 0xffffffff) }, ['preview_id', 'action']) };
 
 export const BROWSER_PREVIEW_TOOLS = [
   { name: 'browser_open', description: 'Open an isolated browser for a selected local HTML project and report its frame; not for arbitrary URLs.',
     inputSchema: schema({ root: string('Workspace-relative POSIX directory; "." explicitly selects the workspace root.'),
       entry: string('HTML/HTM path relative to root.'), title: string('Short human-readable preview title.') }, ['root', 'entry', 'title']) },
   { name: 'browser_snapshot', description: 'Capture and report the current rendered page frame.', inputSchema: schema({ preview_id: previewId }, ['preview_id']) },
-  { name: 'browser_click', description: 'Click a CSS selector or viewport coordinates in the currently open local page.',
-    inputSchema: schema({ preview_id: previewId, selector: string('One CSS selector; alternatively use both x and y.'),
+  { name: 'browser_click', description: SITE_TABS_REGISTERED ? 'Click a CSS selector or viewport coordinates on the active page. Use its observed tab_id and epoch when tabs are enabled.'
+      : 'Click a CSS selector or viewport coordinates in the currently open local page.',
+    inputSchema: schema({ preview_id: previewId, ...tabRef, selector: string('One CSS selector; alternatively use both x and y.'),
       x: integer(0, WIDTH - 1), y: integer(0, HEIGHT - 1) }, ['preview_id']) },
-  { name: 'browser_fill', description: 'Fill one input within the local page using a CSS selector.',
-    inputSchema: schema({ preview_id: previewId, selector: string('One CSS selector.'), value: string('Input text; up to 2000 characters.') }, ['preview_id', 'selector', 'value']) },
-  { name: 'browser_scroll', description: 'Scroll the current local page by bounded viewport deltas.',
-    inputSchema: schema({ preview_id: previewId, delta_x: integer(-2000, 2000), delta_y: integer(-2000, 2000) }, ['preview_id', 'delta_x', 'delta_y']) },
-  { name: 'browser_reload', description: 'Refresh the selected directory and reopen its original HTML entry.',
-    inputSchema: schema({ preview_id: previewId }, ['preview_id']) },
+  { name: 'browser_fill', description: 'Fill one input on the active page using a CSS selector.',
+    inputSchema: schema({ preview_id: previewId, ...tabRef, selector: string('One CSS selector.'), value: string('Input text; up to 2000 characters.') }, ['preview_id', 'selector', 'value']) },
+  { name: 'browser_scroll', description: 'Scroll the active page by bounded viewport deltas.',
+    inputSchema: schema({ preview_id: previewId, ...tabRef, delta_x: integer(-2000, 2000), delta_y: integer(-2000, 2000) }, ['preview_id', 'delta_x', 'delta_y']) },
+  { name: 'browser_reload', description: 'Reload the active approved site tab, or refresh the selected local HTML project.',
+    inputSchema: schema({ preview_id: previewId, ...tabRef }, ['preview_id']) },
   { name: 'browser_close', description: 'Close the isolated browser and remove its live preview.',
     inputSchema: schema({ preview_id: previewId }, ['preview_id']) },
   { name: 'browser_open_site', description: 'Open a site the user approved for this session; needs the Browser Interactive capability and fails closed without a trusted authorization set.',
@@ -75,6 +89,7 @@ export const BROWSER_PREVIEW_TOOLS = [
       title: string('Short human-readable preview title.') }, ['url', 'title']) },
   { name: 'browser_observe', description: 'List actionable elements on the current page with stable selectors and bounds.',
     inputSchema: schema({ preview_id: previewId }, ['preview_id']) },
+  ...(SITE_TABS_REGISTERED ? [BROWSER_TAB_TOOL] : []),
 ];
 
 export const WEB_DRAFT_TOOLS = [
@@ -144,29 +159,44 @@ function parseAction(name, args) {
   }
   if (!uuid(args?.preview_id)) throw invalid('preview_id 必须为当前打开的浏览器 UUID。');
   const request = { preview_id: args.preview_id.toLowerCase() };
+  const readTabRef = () => {
+    if (args.tab_id == null && args.epoch == null) return {};
+    if (!uuid(args.tab_id) || !boundedInteger(args.epoch, 1, 0xffffffff)) throw invalid('tab_id and epoch must identify the observed tab state.');
+    return { tab_id: args.tab_id.toLowerCase(), epoch: args.epoch };
+  };
   switch (name) {
     case 'browser_click': {
-      exactArgs(args, ['preview_id', 'selector', 'x', 'y']);
+      exactArgs(args, ['preview_id', 'selector', 'x', 'y', 'tab_id', 'epoch']);
+      const tab = readTabRef();
       if (args.selector != null) {
         if (args.x != null || args.y != null) throw invalid('CSS 选择器或坐标只能二选一。');
-        return { ...request, selector: selectorOf(args.selector) };
+        return { ...request, ...tab, selector: selectorOf(args.selector) };
       }
       if (!boundedInteger(args.x, 0, WIDTH - 1) || !boundedInteger(args.y, 0, HEIGHT - 1))
         throw invalid('点击坐标必须在浏览器可见视口内。');
-      return { ...request, x: args.x, y: args.y };
+      return { ...request, ...tab, x: args.x, y: args.y };
     }
     case 'browser_fill':
-      exactArgs(args, ['preview_id', 'selector', 'value']);
+      exactArgs(args, ['preview_id', 'selector', 'value', 'tab_id', 'epoch']);
       if (typeof args.value !== 'string' || args.value.length > 2000 || args.value.includes('\0')) throw invalid('输入文本不得超过 2000 字符。');
-      return { ...request, selector: selectorOf(args.selector), value: args.value };
+      return { ...request, ...readTabRef(), selector: selectorOf(args.selector), value: args.value };
     case 'browser_scroll':
-      exactArgs(args, ['preview_id', 'delta_x', 'delta_y']);
+      exactArgs(args, ['preview_id', 'delta_x', 'delta_y', 'tab_id', 'epoch']);
       if (!boundedInteger(args.delta_x, -2000, 2000) || !boundedInteger(args.delta_y, -2000, 2000))
         throw invalid('滚动距离必须为 -2000 至 2000 的整数。');
-      return { ...request, delta_x: args.delta_x, delta_y: args.delta_y };
+      return { ...request, ...readTabRef(), delta_x: args.delta_x, delta_y: args.delta_y };
+    case 'browser_tab': {
+      exactArgs(args, ['preview_id', 'action', 'tab_id', 'epoch']);
+      if (args.action === 'list' && args.tab_id == null && args.epoch == null) return { ...request, action: args.action };
+      if (['select', 'close'].includes(args.action) && args.tab_id != null && args.epoch != null)
+        return { ...request, action: args.action, ...readTabRef() };
+      throw invalid('Choose list, or select/close with the observed tab ID and epoch.');
+    }
+    case 'browser_reload':
+      exactArgs(args, ['preview_id', 'tab_id', 'epoch']);
+      return { ...request, ...readTabRef() };
     case 'browser_snapshot':
     case 'browser_observe':
-    case 'browser_reload':
     case 'browser_close':
     case 'web_draft_close':
       exactArgs(args, ['preview_id']);
@@ -385,6 +415,8 @@ async function destinationIsPublic(preview, rawUrl, { bypassCache = false } = {}
  * immediately and unverified fetches fail closed.
  */
 async function refreshSiteAuthorizations(preview, { force = false } = {}) {
+  // Independently isolated renderers share one route/authorization lifecycle.
+  preview = preview.ownerPreview ?? preview;
   if (preview.revoked) return { ok: false, revoked: true };
   if (typeof preview.siteSource !== 'function') return { ok: true, revoked: false };
   const now = Date.now();
@@ -431,11 +463,11 @@ async function refreshSiteAuthorizations(preview, { force = false } = {}) {
 
 /** Single authoritative policy decision shared by Browser CDP Fetch and Playwright context.route. */
 async function evaluateExternalRequest(preview, { url, isDocument, frameBelongsToPrimary, documentOrigin }) {
-  if (preview.closed || preview.revoked) return { allowed: false, revoked: true, isDocument, ownFrame: frameBelongsToPrimary };
+  if (preview.closed || preview.ownerPreview?.closed || preview.revoked) return { allowed: false, revoked: true, isDocument, ownFrame: frameBelongsToPrimary };
   if (!frameBelongsToPrimary) return { allowed: false, revoked: false, isDocument, ownFrame: false };
   const options = siteOptionsOf(preview);
   const refresh = await refreshSiteAuthorizations(preview, { force: isDocument });
-  const revokedNow = refresh.revoked || (!preview.navigatingEntry && siteDocumentRevoked(preview));
+  const revokedNow = refresh.revoked || (!preview.navigatingEntry && siteDocumentRevoked(preview.ownerPreview ?? preview));
   if (revokedNow) {
     preview.revoked = true;
     preview.authorizations = [];
@@ -546,6 +578,7 @@ function childFrameAllowed(url, authorizations, options) {
 }
 
 function allowedDocument(preview) {
+  if (preview.activeRenderer) return allowedDocument(preview.activeRenderer);
   if (preview.closed || preview.revoked || !preview.page) return false;
   if (preview.external) {
     const options = siteOptionsOf(preview);
@@ -567,6 +600,7 @@ function allowedDocument(preview) {
 }
 
 function recoveryUrlFor(preview) {
+  if (preview.activeRenderer) return recoveryUrlFor(preview.activeRenderer);
   if (!preview.external) return relativeUrl(preview.origin, preview.entry);
   const options = siteOptionsOf(preview);
   const authorizations = preview.authorizations ?? [];
@@ -578,6 +612,7 @@ function recoveryUrlFor(preview) {
 }
 
 async function navigateEntry(preview, overrideTarget = null) {
+  if (preview.activeRenderer) return navigateEntry(preview.activeRenderer, overrideTarget);
   const target = overrideTarget ?? (preview.external ? recoveryUrlFor(preview) : relativeUrl(preview.origin, preview.entry));
   if (!target) {
     preview.revoked = true;
@@ -600,6 +635,7 @@ async function navigateEntry(preview, overrideTarget = null) {
 }
 
 async function checkDocument(preview) {
+  if (preview.activeRenderer) return checkDocument(preview.activeRenderer);
   if (allowedDocument(preview)) return;
   if (preview.revoked) {
     void closePreview(preview).catch(() => {});
@@ -619,6 +655,7 @@ async function checkDocument(preview) {
 }
 
 function scheduleDocumentEnforcement(preview) {
+  if (preview.activeRenderer) return scheduleDocumentEnforcement(preview.activeRenderer);
   if (preview.closed || preview.enforcingDocument || preview.navigatingEntry) return;
   preview.enforcingDocument = true;
   void withPreviewPage(preview, async () => {
@@ -657,6 +694,7 @@ async function captureFrame(preview, signal) {
 }
 
 function currentSite(preview) {
+  preview = preview.activeRenderer ?? preview;
   const candidates = [preview.page?.url(), preview.lastApprovedUrl, preview.targetUrl];
   for (const raw of candidates) {
     if (typeof raw !== 'string' || !/^https?:/i.test(raw)) continue;
@@ -688,23 +726,26 @@ async function captureStreamFrame(preview, signal, maxBytes) {
     encoding: 'jpeg', quality: preview.lastFrameQuality ?? jpegQualityFor(preview.streamSettings.quality) };
 }
 
-function reportedResult(preview, action, state = 'open', frame = true, viewport = null) {
+function reportedResult(preview, action, state = 'open', frame = true, viewport = null, snapshot = null) {
   viewport = viewport ?? preview.viewport ?? { width: WIDTH, height: HEIGHT };
-  return { preview_id: preview.id, state, sequence: preview.sequence, title: preview.title, entry: preview.entry,
+  const tabs = snapshot?.tabs;
+  return { preview_id: preview.id, state, sequence: preview.sequence, title: preview.title, entry: snapshot?.site?.entry ?? preview.entry,
+    ...(tabs ? { epoch: tabs.epoch, active_tab_id: tabs.active_tab_id, tabs: tabs.tabs } : {}),
     action, reported: true, ...(frame ? { width: viewport.width, height: viewport.height } : {}),
     ...(preview.kind === 'web-draft' ? { kind: preview.kind,
       ...(state === 'open' ? { rendered: frame, source_truncated: preview.source.source_truncated, render_error: preview.renderError ?? null } : {}) } : {}) };
 }
 
-async function report(preview, action, { signal, frame = null, closed = false, viewport } = {}) {
+async function report(preview, action, { signal, frame = null, closed = false, viewport, snapshot } = {}) {
   cancelled(signal);
   const webDraft = preview.kind === 'web-draft';
   if (!closed && !webDraft && !frame) throw invalid('普通浏览器预览需要真实画面。');
   const size = viewport ?? preview.viewport ?? { width: WIDTH, height: HEIGHT };
-  const site = preview.external ? currentSite(preview) : null;
+  const site = preview.external ? snapshot?.site ?? currentSite(preview) : null;
   const body = { ...preview.binding.identity, preview_id: preview.id, state: closed ? 'closed' : 'open',
     sequence: ++preview.sequence, title: preview.title, entry: site?.entry ?? preview.entry, action,
     ...(site ? { site_origin: site.origin } : {}),
+    ...(!closed && snapshot?.tabs ? { tab_epoch: snapshot.tabs.epoch } : {}),
     ...(webDraft ? { kind: 'web-draft', ...(!closed ? preview.source : {}) } : {}),
     ...(!closed && frame ? { width: size.width, height: size.height,
       frame_type: 'image/jpeg', frame_base64: frame.toString('base64') } : {}) };
@@ -731,17 +772,17 @@ async function report(preview, action, { signal, frame = null, closed = false, v
     preview.reportedWithFrame = Boolean(frame);
     if (frame) preview.renderError = null;
   }
-  return reportedResult(preview, action, closed ? 'closed' : 'open', !closed && Boolean(frame), viewport);
+  return reportedResult(preview, action, closed ? 'closed' : 'open', !closed && Boolean(frame), viewport, snapshot);
 }
 
 async function captureAndReport(preview, action, signal, heartbeatMs = HEARTBEAT_MS) {
-  const captured = await withPreviewPage(preview, async () => ({
+  const captured = await withPreviewPage(preview, () => capturePageSnapshot(preview, async () => ({
     frame: await captureFrame(preview, signal),
     viewport: { ...(preview.viewport ?? { width: WIDTH, height: HEIGHT }) },
-  }));
+  })));
   if (action === 'idle' && Date.now() - preview.reportedAt < heartbeatMs
     && createHash('sha256').update(captured.frame).digest('hex') === preview.reportedHash) return null;
-  return await report(preview, action, { frame: captured.frame, viewport: captured.viewport, signal });
+  return await report(preview, action, { frame: captured.frame, viewport: captured.viewport, signal, snapshot: captured });
 }
 
 async function serialize(key, operation) {
@@ -762,7 +803,14 @@ async function disposePreview(preview) {
   preview.abort.abort();
   if (installed.get(preview.binding.key) === preview) installed.delete(preview.binding.key);
   if (preview.draftKey && drafts.get(preview.draftKey) === preview) drafts.delete(preview.draftKey);
-  await disposeRenderer(preview);
+  if (preview.renderers) {
+    const renderers = [...preview.renderers];
+    preview.renderers.clear();
+    preview.tabs?.clear();
+    preview.activeRenderer = null;
+    preview.page = null;
+    await Promise.allSettled(renderers.map(renderer => disposeOwnedRenderer(renderer)));
+  } else await disposeRenderer(preview);
   if (preview.kind === 'web-draft') {
     preview.frame = null;
     preview.source = null;
@@ -775,13 +823,15 @@ async function disposeRenderer(preview) {
   const context = preview.context, browser = preview.browser;
   preview.pageCdp = null; preview.browserCdp = null;
   preview.context = null; preview.browser = null; preview.page = null;
-  await pageCdp?.detach?.().catch(() => {});
-  await browserCdp?.detach?.().catch(() => {});
+  // Close the isolated browser while the guard still owns its interception channel.
   await context?.close().catch(() => {});
   await browser?.close().catch(() => {});
+  await pageCdp?.detach?.().catch(() => {});
+  await browserCdp?.detach?.().catch(() => {});
 }
 
 async function closePreview(preview, signal) {
+  if (preview.ownerPreview) return closePreview(preview.ownerPreview, signal);
   if (!preview.closing) preview.closing = (async () => {
     await disposePreview(preview);
     // Cleanup is independent of network availability; a failed final report is not a fake receipt.
@@ -825,10 +875,320 @@ function withPreviewPage(preview, operation) {
   return preview.withPage ? preview.withPage(operation) : operation();
 }
 
+const safeTabTitle = value => typeof value === 'string'
+  ? value.replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+
+function siteOfPage(preview, page) {
+  try {
+    const url = page.url();
+    if (!navigationAllowed(url, preview.authorizations ?? [], {
+      allowLoopback: preview.allowLoopback, testOrigins: preview.testOrigins })) return null;
+    const parsed = new URL(url);
+    return { origin: parsed.origin, entry: reportEntry(parsed) };
+  } catch { return null; }
+}
+
+function tabState(preview) {
+  const active = preview.tabs?.get(preview.page), site = siteOfPage(preview, preview.page);
+  if (!preview.tabEverNegotiated || !active || active.closed || !site || !allowedDocument(active.renderer)) return null;
+  return { type: 'tabs_state', epoch: preview.tabEpoch, active_tab_id: active.id,
+    // Native close may arrive while a capture holds the mutex. Keep the last committed
+    // membership until removeSiteTab removes it and advances the epoch under that mutex.
+    tabs: [...preview.tabs.values()].map(tab => ({ tab_id: tab.id, title: tab.title || 'Tab' })),
+    site_origin: site.origin, entry: site.entry };
+}
+
+/** Only mutate the selected page while holding the shared capture/control mutex. */
+function changeTabEpoch(preview) {
+  preview.tabEpoch += 1;
+  preview.pageGeneration = (preview.pageGeneration ?? 0) + 1;
+  preview.loginPrepared = null;
+  preview.reportedHash = null;
+}
+
+function queueTabSync(preview) {
+  if (!preview.tabEverNegotiated || preview.closed || preview.tabSyncPending) return;
+  preview.tabSyncPending = true;
+  void withPreviewPage(preview, async () => {
+    preview.tabSyncPending = false;
+    if (!preview.closed) await syncTabs(preview);
+  }).catch(() => {});
+}
+
+async function releaseTabInputs(preview, page) {
+  for (const release of preview.control?.drainHeldInputs?.() ?? [])
+    await releaseInput(preview, release, page).catch(() => {});
+}
+
+/** Capture/title publication, and native navigation that occurred during an input, meet here. */
+async function syncTabs(preview, force = false) {
+  if (!preview.tabEverNegotiated || preview.closed) return null;
+  if (preview.tabReleasePage) {
+    const page = preview.tabReleasePage;
+    preview.tabReleasePage = null;
+    await releaseTabInputs(preview, page);
+  }
+  for (const tab of preview.tabs.values()) {
+    if (tab.closed || !tab.dirty) continue;
+    tab.dirty = false;
+    const site = allowedDocument(tab.renderer) ? siteOfPage(preview, tab.page) : null;
+    // The native title is optional display metadata, never a URL or authorization source.
+    tab.title = site ? safeTabTitle(await tab.page.title?.().catch(() => '') ?? '')
+      || safeTabTitle(site.entry) || 'Tab' : 'Tab';
+  }
+  const state = tabState(preview);
+  if (!state || !preview.tabNegotiated) return state;
+  const signature = JSON.stringify(state);
+  if (force || preview.lastTabSignature !== signature) {
+    if (!preview.stream?.notifyTabsState(state)) return null;
+    preview.lastTabSignature = signature;
+  }
+  return state;
+}
+
+/** The site/epoch in a report or stream packet describes the same page as its image. */
+async function capturePageSnapshot(preview, capture) {
+  if (!preview.tabEverNegotiated) return capture();
+  await syncTabs(preview);
+  const page = preview.page, epoch = preview.tabEverNegotiated ? preview.tabEpoch : null;
+  const result = await capture();
+  const tabs = await syncTabs(preview);
+  if (preview.closed || preview.page !== page || (epoch !== null && preview.tabEpoch !== epoch))
+    throw new BrowserPreviewError('BROWSER_PREVIEW_FRAME_FAILED', 'Tab changed during capture; observe the current page again.');
+  if (epoch !== null && !tabs) throw tabError('tabs_unavailable');
+  return { ...result, tabs, ...(preview.external ? { site: currentSite(preview) } : {}), ...(tabs ? { epoch: tabs.epoch } : {}) };
+}
+
+function observeSiteDocument(preview, tab, loader) {
+  if (preview.closed || tab.closed) return;
+  if (loader != null && tab.loaderId === loader) return;
+  tab.loaderId = loader;
+  tab.dirty = true;
+  if (preview.activeRenderer === tab.renderer) {
+    if (preview.tabEverNegotiated) {
+      changeTabEpoch(preview);
+      preview.tabReleasePage = tab.page;
+    } else {
+      preview.pageGeneration = (preview.pageGeneration ?? 0) + 1;
+      preview.loginPrepared = null;
+    }
+  }
+  queueTabSync(preview);
+}
+
+/** One fixed primary page per isolated renderer. Guard callbacks never follow the active tab alias. */
+async function createGuardedTab(owner, target, signal, beforeNavigate = null) {
+  const renderer = { ownerPreview: owner, kind: 'site', external: true, closed: false,
+    targetUrl: target.url, lastApprovedUrl: target.url, initialNavigationCommitted: false,
+    allowLoopback: owner.allowLoopback, testOrigins: owner.testOrigins, resolver: owner.resolver,
+    withPage: owner.withPage,
+    get viewport() { return owner.viewport; },
+    get stream() { return owner.stream; },
+    get authorizations() { return owner.authorizations; },
+    set authorizations(value) { owner.authorizations = value; },
+    get revoked() { return owner.revoked; },
+    set revoked(value) { owner.revoked = value; },
+    get blockedRequests() { return owner.blockedRequests; },
+    set blockedRequests(value) { owner.blockedRequests = value; } };
+  const tab = { id: randomUUID(), renderer, page: null, title: '', dirty: true, closed: false, loaderId: null, trusted: false };
+  renderer.onDocumentChanged = loader => observeSiteDocument(owner, tab, loader);
+  renderer.onNativeClose = () => {
+    if (renderer.closed || owner.closed) return;
+    renderer.closed = true;
+    tab.closed = true;
+    if (owner.tabs.has(tab.page)) void withPreviewPage(owner, () => removeSiteTab(owner, tab)).catch(() => closePreview(owner).catch(() => {}));
+  };
+  owner.renderers.add(renderer); // Includes pending launches, so preview shutdown disposes them too.
+  try {
+    await initializeRenderer(renderer, owner.launchEngine, signal);
+    if (renderer.closed || owner.closed || !renderer.documentIdentityTrusted) throw tabError('page_unavailable');
+    if (beforeNavigate) await beforeNavigate();
+    await navigateEntry(renderer);
+    cancelled(signal);
+    if (renderer.closed || owner.closed || !renderer.initialNavigationCommitted || !renderer.documentLoaderId
+      || !allowedDocument(renderer)) throw tabError('page_unavailable');
+    tab.page = renderer.page;
+    tab.loaderId = renderer.documentLoaderId;
+    tab.trusted = true;
+    tab.page.on('load', () => { tab.dirty = true; queueTabSync(owner); });
+    return tab;
+  } catch (error) {
+    await disposeOwnedRenderer(renderer);
+    throw error;
+  }
+}
+
+async function disposeOwnedRenderer(renderer) {
+  renderer.closed = true;
+  renderer.ownerPreview.renderers?.delete(renderer);
+  await disposeRenderer(renderer);
+}
+
+async function activateSiteTab(preview, tab, sourceStillCurrent = null) {
+  const refresh = await refreshSiteAuthorizations(preview, { force: true });
+  if (refresh.revoked || siteDocumentRevoked(preview)) {
+    preview.revoked = true;
+    void closePreview(preview).catch(() => {});
+    return false;
+  }
+  if (!refresh.ok || preview.closed || tab.closed || !tab.trusted || !allowedDocument(tab.renderer)
+    || (sourceStillCurrent && !sourceStillCurrent())) return false;
+  if (preview.page !== tab.page) {
+    const oldPage = preview.page;
+    // Release held input on the OLD page before the active pointer changes.
+    await releaseTabInputs(preview, oldPage);
+    if (preview.tabReleasePage === oldPage) preview.tabReleasePage = null;
+    await tab.page.setViewportSize(preview.viewport);
+    if (preview.closed || tab.closed || !allowedDocument(tab.renderer) || (sourceStillCurrent && !sourceStillCurrent())) return false;
+    preview.activeRenderer = tab.renderer;
+    preview.page = tab.page;
+    changeTabEpoch(preview);
+  }
+  return true;
+}
+
+async function removeSiteTab(preview, tab, sourceStillCurrent = null) {
+  if (preview.closed || !preview.tabs?.has(tab.page) || (sourceStillCurrent && !sourceStillCurrent())) return false;
+  const wasActive = preview.page === tab.page;
+  // Every membership change advances the epoch. Release held input on the current
+  // page even when closing a background tab; never deliver it to a replacement.
+  await releaseTabInputs(preview, preview.page);
+  if (sourceStillCurrent && !sourceStillCurrent()) return false;
+  preview.tabs.delete(tab.page);
+  tab.closed = true;
+  await disposeOwnedRenderer(tab.renderer);
+  changeTabEpoch(preview);
+  if (!preview.tabs.size) {
+    void closePreview(preview).catch(() => {});
+    return true;
+  }
+  if (wasActive) {
+    const remaining = [...preview.tabs.values()].reverse();
+    let selected = false;
+    for (const next of remaining) {
+      try { if (await activateSiteTab(preview, next)) { selected = true; break; } } catch { /* try an existing allowed page */ }
+    }
+    if (!selected) { void closePreview(preview).catch(() => {}); return false; }
+  }
+  await syncTabs(preview);
+  return true;
+}
+
+function tabError(reason) {
+  return new BrowserPreviewError('BROWSER_TAB_REJECTED', 'The browser tab operation was not applied; observe the current tab state.', { reason });
+}
+
+/** Read only the explicit link under this click. Never accept a caller-supplied tab URL,
+ * execute a page popup handler, or adopt an unverified native popup. */
+async function directNewTabLink(preview, request) {
+  const viewport = preview.viewport ?? { width: WIDTH, height: HEIGHT };
+  return preview.page.evaluate(({ selector, x, y }) => {
+    let node;
+    if (selector) {
+      try {
+        const matches = document.querySelectorAll(selector);
+        if (matches.length !== 1) return null;
+        node = matches[0];
+      } catch { return null; }
+    } else node = document.elementFromPoint(x, y);
+    const anchor = node?.closest?.('a');
+    if (!(anchor instanceof HTMLAnchorElement) || anchor.ownerDocument !== document
+      || anchor.getAttribute('target')?.toLowerCase() !== '_blank') return null;
+    const rect = anchor.getBoundingClientRect(), style = getComputedStyle(anchor);
+    if (!anchor.hasAttribute('href') || anchor.hasAttribute('download') || anchor.hasAttribute('onclick')
+      || style.visibility !== 'visible' || style.display === 'none' || rect.width <= 0 || rect.height <= 0)
+      return { unsupported: true };
+    return { href: anchor.href };
+  // parseAction prefixes validated CSS selectors for Playwright; DOM querySelectorAll uses plain CSS.
+  }, { selector: request.selector?.slice('css='.length) ?? null, x: Math.round((request.x ?? 0) * viewport.width / WIDTH),
+    y: Math.round((request.y ?? 0) * viewport.height / HEIGHT) });
+}
+
+/** A positive controlled-link action is a separate guarded navigation, not a native popup.
+ * All source checks and the final active-page commit happen under the existing page mutex. */
+async function openControlledLink(preview, request, signal) {
+  if (!preview.tabNegotiated || !preview.activeRenderer) return false;
+  const source = preview.activeRenderer, page = preview.page, epoch = preview.tabEpoch, generation = preview.pageGeneration;
+  const link = await directNewTabLink(preview, request);
+  if (!link) return false;
+  let noticed = false;
+  const reject = reason => {
+    if (!noticed) { preview.stream?.notifyNavigationBlocked('popup_blocked'); noticed = true; }
+    noticed = true;
+    throw tabError(reason);
+  };
+  if (link.unsupported || !link.href) reject('unsupported_link');
+  if (preview.tabs.size >= MAX_SITE_TABS) reject('tab_limit');
+  const sameSource = () => !preview.closed && preview.tabNegotiated && preview.activeRenderer === source && preview.page === page
+    && preview.tabEpoch === epoch && preview.pageGeneration === generation && allowedDocument(source);
+  const verifySource = async () => {
+    if (!sameSource()) reject('stale_epoch');
+    const current = await directNewTabLink(preview, request);
+    if (!sameSource() || current?.href !== link.href) reject('stale_epoch');
+    const refresh = await refreshSiteAuthorizations(preview, { force: true });
+    if (refresh.revoked || siteDocumentRevoked(preview)) {
+      preview.revoked = true;
+      void closePreview(preview).catch(() => {});
+      reject('page_unavailable');
+    }
+    if (!refresh.ok || !sameSource()) reject('page_unavailable');
+    try { return validateSiteTarget(link.href, preview.authorizations, siteOptionsOf(preview)); }
+    catch { reject('site_not_allowed'); }
+  };
+  // Playwright's trial checks the selected link is actionable without executing its click script.
+  if (request.selector) await page.locator(request.selector).click({ trial: true, timeout: ACTION_TIMEOUT_MS });
+  const target = await verifySource();
+  let tab;
+  try {
+    tab = await createGuardedTab(preview, target, signal, verifySource);
+    await verifySource();
+    if (!preview.tabNegotiated || !await activateSiteTab(preview, tab, sameSource)) reject('page_unavailable');
+    preview.tabs.set(tab.page, tab);
+    if (!await syncTabs(preview, true) || !preview.tabNegotiated) {
+      void closePreview(preview).catch(() => {});
+      reject('tabs_unavailable');
+    }
+    return true;
+  } catch (error) {
+    if (tab && !preview.tabs.has(tab.page)) await disposeOwnedRenderer(tab.renderer);
+    else if (tab) void closePreview(preview).catch(() => {});
+    if (!noticed) preview.stream?.notifyNavigationBlocked('popup_blocked');
+    if (error instanceof BrowserPreviewError) throw error;
+    reject('page_unavailable');
+  }
+}
+
+function tabReferenceError(preview, request, { active = false } = {}) {
+  if (!preview.tabEverNegotiated) return request.tab_id != null || request.epoch != null ? 'tabs_unavailable' : null;
+  if (!preview.tabNegotiated) return 'tabs_unavailable';
+  if (request.epoch !== preview.tabEpoch || !uuid(request.tab_id)) return 'stale_epoch';
+  if (active && preview.tabs.get(preview.page)?.id !== request.tab_id) return 'stale_epoch';
+  return null;
+}
+
+async function applyTabAction(preview, request) {
+  const reason = tabReferenceError(preview, request);
+  if (reason || !preview.tabNegotiated) throw tabError(reason ?? 'tabs_unavailable');
+  const tab = [...preview.tabs.values()].find(item => item.id === request.tab_id);
+  if (!tab || tab.closed) throw tabError('tab_not_found');
+  const sourceStillCurrent = () => !preview.closed && preview.tabNegotiated && preview.tabEpoch === request.epoch;
+  if (request.action === 'select') {
+    if (!await activateSiteTab(preview, tab, sourceStillCurrent)) throw tabError('stale_epoch');
+  } else if (request.action === 'close') {
+    if (preview.tabs.size <= 1) throw tabError('last_tab');
+    if (!await removeSiteTab(preview, tab, sourceStillCurrent)) throw tabError('stale_epoch');
+  } else throw tabError('action_failed');
+  const state = await syncTabs(preview, true);
+  if (!state) throw tabError('tabs_unavailable');
+  return state;
+}
+
 function notifyPopupBlocked(preview, fromCdp = false) {
   if (!preview.external) return;
+  const owner = preview.ownerPreview ?? preview;
   if (fromCdp) {
     preview.pendingPopupNotices = (preview.pendingPopupNotices ?? 0) + 1;
+    owner.popupBlockedCount = (owner.popupBlockedCount ?? 0) + 1;
     preview.stream?.notifyNavigationBlocked('popup_blocked');
     return;
   }
@@ -836,6 +1196,7 @@ function notifyPopupBlocked(preview, fromCdp = false) {
     preview.pendingPopupNotices -= 1;
     return;
   }
+  owner.popupBlockedCount = (owner.popupBlockedCount ?? 0) + 1;
   preview.stream?.notifyNavigationBlocked('popup_blocked');
 }
 
@@ -901,6 +1262,7 @@ async function installExternalNavigationGuard(preview) {
           preview.stream?.notifyNavigationBlocked('navigation_blocked');
           scheduleDocumentEnforcement(preview);
         }
+        preview.onDocumentChanged?.(frame.loaderId ?? null);
       } else if (!childFrameAllowed(frameUrl, authorizations, options)) {
         preview.blockedRequests = (preview.blockedRequests ?? 0) + 1;
         preview.stream?.notifyNavigationBlocked('navigation_blocked');
@@ -965,7 +1327,8 @@ async function initializeRenderer(preview, launchEngine, signal) {
       };
       preview.renderDisabled = true;
       void disposeRenderer(preview).catch(() => {});
-    } else { void closePreview(preview).catch(() => {}); }
+    } else if (preview.onNativeClose) preview.onNativeClose();
+    else { void closePreview(preview).catch(() => {}); }
   });
   cancelled(signal);
   preview.context = await browser.newContext({ viewport: { ...(preview.viewport ?? { width: WIDTH, height: HEIGHT }) }, deviceScaleFactor: 1,
@@ -996,8 +1359,13 @@ async function initializeRenderer(preview, launchEngine, signal) {
   });
   preview.page.on('dialog', dialog => { void dialog.dismiss().catch(() => {}); });
   preview.page.on('download', download => { void download.cancel().catch(() => {}); });
-  preview.page.on('close', () => { if (!preview.closed && preview.kind !== 'web-draft') void closePreview(preview).catch(() => {}); });
-  preview.page.on('crash', () => { if (!preview.closed && preview.kind !== 'web-draft') void closePreview(preview).catch(() => {}); });
+  const onNativeClose = () => {
+    if (preview.closed || preview.kind === 'web-draft') return;
+    if (preview.onNativeClose) preview.onNativeClose();
+    else void closePreview(preview).catch(() => {});
+  };
+  preview.page.on('close', onNativeClose);
+  preview.page.on('crash', onNativeClose);
   cancelled(signal);
 }
 
@@ -1028,7 +1396,7 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
       if (preview.closed || !preview.page) return null;
       // An explicit MCP action currently owns the page; skip this frame instead of queueing it.
       if (pending.has(preview.binding.key)) return null;
-      return await captureStreamFrame(preview, preview.abort.signal, maxFrameBytes);
+      return await capturePageSnapshot(preview, () => captureStreamFrame(preview, preview.abort.signal, maxFrameBytes));
     },
     applySettings: async settings => {
       if (preview.closed || !preview.page) return { ...preview.viewport, quality: preview.streamSettings.quality };
@@ -1052,12 +1420,14 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
     },
     onState: ({ state }) => {
       if (state !== 'degraded') return;
+      preview.tabNegotiated = false;
+      preview.lastTabSignature = null;
       startIdle(preview, idleIntervalMs, heartbeatMs);
       // A dropped control channel must not leave a key or mouse button pressed on the page.
-      const released = preview.control?.releaseLocal('disconnected');
+      const page = preview.page, released = preview.control?.releaseLocal('disconnected');
       if (released?.applied && released.releases.length) {
         void withPreviewPage(preview, async () => {
-          for (const release of released.releases) await releaseInput(preview, release);
+          for (const release of released.releases) await releaseInput(preview, release, page);
         }).catch(() => {});
       }
     },
@@ -1066,21 +1436,41 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
       void disposePreview(preview).catch(() => {});
     },
     interactive: preview.external === true && preview.bridge?.meta?.entries?.receiver_browser_interactive === true,
-    onControl: message => queueControl(preview, async () => {
+    tabs: preview.external === true && preview.tabsEnabled === true,
+    onTabsNegotiated: negotiated => withPreviewPage(preview, async () => {
+      if (!preview.tabsEnabled || preview.closed) return;
+      if (!negotiated) {
+        if (preview.tabEverNegotiated) void closePreview(preview).catch(() => {});
+        return;
+      }
+      preview.tabNegotiated = true;
+      preview.tabEverNegotiated = true;
+      preview.lastTabSignature = null;
+      await syncTabs(preview, true);
+    }),
+    onControl: message => queueControl(preview, () => withPreviewPage(preview, async () => {
       if (!preview.control || preview.closed) return null;
       const applied = preview.control.applyControl({ controller: message.controller, revision: message.revision,
         reason: message.reason ?? null });
       // A stale control revision is not echoed as applied; the Hub already owns the newer state.
       if (!applied.applied) return null;
       for (const release of applied.releases) {
-        await withPreviewPage(preview, () => releaseInput(preview, release)).catch(() => {});
+        await releaseInput(preview, release).catch(() => {});
       }
       return applied.state;
-    }),
+    })),
+    onTabAction: message => queueControl(preview, () => withPreviewPage(preview, async () => {
+      const ack = reason => ({ type: 'tab_action_ack', epoch: message.epoch, accepted: !reason, reason: reason ?? null });
+      if (!preview.tabNegotiated || preview.closed) return ack('tabs_unavailable');
+      if (!preview.control?.confirmed || preview.control.controller !== 'user'
+        || message.control_revision !== preview.control.revision) return ack('not_in_control');
+      try { await applyTabAction(preview, message); return ack(null); }
+      catch (error) { return ack(error?.details?.reason ?? 'action_failed'); }
+    })),
     onLoginPrepare: message => queueControl(preview, async () => {
       if (!preview.control || preview.closed) return null;
       return withPreviewPage(preview, async () => {
-        if (preview.closed || !preview.documentIdentityTrusted) {
+        if (preview.closed || !(preview.activeRenderer ?? preview).documentIdentityTrusted) {
           return prepareBrowserLogin({ previewId: preview.id, usageId: message.usage_id,
             siteOrigin: message.site_origin, page: null, control: loginControl(preview), request: message });
         }
@@ -1096,7 +1486,7 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
         if (prepared.ready) {
           const expires = Date.parse(message.expires_at ?? '');
           preview.loginPrepared = { usageId: message.usage_id, generation: prepared.page_generation,
-            revision: prepared.control_revision, expires };
+            revision: prepared.control_revision, expires, tabId: preview.tabs?.get(preview.page)?.id ?? null };
         }
         return prepared;
       });
@@ -1104,7 +1494,7 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
     onLoginRequest: message => queueControl(preview, async () => {
       if (!preview.control || preview.closed) return null;
       return withPreviewPage(preview, async () => {
-        if (preview.closed || !preview.documentIdentityTrusted) {
+        if (preview.closed || !(preview.activeRenderer ?? preview).documentIdentityTrusted) {
           preview.loginPrepared = null;
           return loginResult(preview, message, 'rejected', 'page_unavailable', null);
         }
@@ -1117,14 +1507,16 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
         const page = await loginPageFacts(preview).catch(() => null);
         // Execute only for the exact preparation this preview handed out, once.
         const prepared = preview.loginPrepared;
-        if (!prepared || prepared.usageId !== message.usage_id || Date.now() > (prepared.expires ?? 0) + 2000) {
+        if (!prepared || prepared.usageId !== message.usage_id || Date.now() > (prepared.expires ?? 0) + 2000
+          || (preview.tabEverNegotiated && (!preview.tabNegotiated || prepared.tabId !== preview.tabs?.get(preview.page)?.id
+            || prepared.generation !== page?.generation || prepared.revision !== preview.control.revision))) {
           return loginResult(preview, message, 'rejected', 'page_unavailable', page?.documentOrigin);
         }
         preview.loginPrepared = null;
         const allowed = authorizeBrowserLoginFill({ request: message, page, control: loginControl(preview) });
         if (!allowed.ok) return loginResult(preview, message, 'rejected', allowed.reason, page?.documentOrigin);
         try {
-          await fillBrowserLogin(preview, message);
+          await fillBrowserLogin(preview, message, page?.generation);
           // The one shared success code with the Hub: credentials were filled, never submitted.
           return loginResult(preview, message, 'succeeded', 'filled', page.documentOrigin);
         } catch {
@@ -1135,6 +1527,9 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
     onInput: message => queueControl(preview, async () => {
       if (!preview.control || preview.closed) return null;
       return withPreviewPage(preview, async () => {
+        if (tabReferenceError(preview, message, { active: true }))
+          return { type: 'input_ack', input_seq: message.input_seq, control_revision: message.control_revision,
+            accepted: false, reason: 'stale_revision' };
         // Normalize and apply under the same page lock as setViewportSize.
         const prepared = preview.control.prepareInput(message);
         if (!prepared.ok) {
@@ -1153,6 +1548,7 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
           await applyInput(preview, prepared.event);
           const done = preview.control.complete(prepared);
           for (const release of done.releases) await releaseInput(preview, release).catch(() => {});
+          await syncTabs(preview);
           return done.ack;
         } catch {
           const failed = preview.control.abandon(prepared, 'action_failed');
@@ -1190,6 +1586,7 @@ async function selectSiteAuthorizations(bridge, options) {
 
 function siteDocumentRevoked(preview) {
   if (preview.revoked) return true;
+  if (preview.renderers) return [...preview.renderers].some(renderer => !renderer.closed && siteDocumentRevoked(renderer));
   if (!preview.external || !preview.page) return false;
   const options = siteOptionsOf(preview);
   const authorizations = preview.authorizations ?? [];
@@ -1260,11 +1657,25 @@ async function openSite(bridge, binding, request, options) {
           branchId: binding.identity.branch_id, receiverInstanceId: binding.identity.receiver_instance_id })
         : null),
     control: new PreviewControl({ previewId: id, branchId: binding.identity.branch_id }) };
+  preview.tabsEnabled = CONTROLLED_SITE_TABS_AVAILABLE && options.enableSiteTabs === true
+    && bridge.meta?.entries?.receiver_browser_preview_stream === true;
   const scopedSignal = signal ? AbortSignal.any([signal, preview.abort.signal]) : preview.abort.signal;
   opening.add(preview);
   try {
-    await initializeRenderer(preview, options.launchEngine ?? launchBrowserPreviewEngine, scopedSignal);
-    await navigateEntry(preview);
+    if (preview.tabsEnabled) {
+      preview.renderers = new Set();
+      preview.tabs = new Map();
+      preview.launchEngine = options.launchEngine ?? launchBrowserPreviewEngine;
+      preview.tabEpoch = 1;
+      const tab = await createGuardedTab(preview, target, scopedSignal);
+      preview.tabs.set(tab.page, tab);
+      preview.activeRenderer = tab.renderer;
+      preview.page = tab.page;
+      preview.pageGeneration = 1;
+    } else {
+      await initializeRenderer(preview, options.launchEngine ?? launchBrowserPreviewEngine, scopedSignal);
+      await navigateEntry(preview);
+    }
     const receipt = await captureAndReport(preview, 'open', scopedSignal);
     cancelled(scopedSignal);
     installed.set(binding.key, preview);
@@ -1555,7 +1966,10 @@ async function applyInput(preview, event) {
 
 /** Facts for browser_login: the live top document, its form action, and cross-origin frames. */
 async function loginPageFacts(preview) {
-  const facts = await preview.page.evaluate(() => {
+  const page = preview.page, generation = preview.pageGeneration ?? 0;
+  if (preview.closed || !(preview.activeRenderer ?? preview).documentIdentityTrusted || !allowedDocument(preview)
+    || (preview.tabEverNegotiated && (!preview.tabNegotiated || !preview.tabs?.get(page)?.trusted))) return null;
+  const facts = await page.evaluate(() => {
     const formPassword = document.querySelector('form input[type="password"]');
     const password = formPassword ?? document.querySelector('input[type="password"]');
     const form = password?.form ?? null;
@@ -1577,10 +1991,10 @@ async function loginPageFacts(preview) {
     return { documentOrigin: location.origin, formOrigin, hasPasswordField: Boolean(password), hasCrossOriginIframe: domCrossOriginIframe };
   });
   let frameCrossOrigin = false;
-  if (typeof preview.page.frames === 'function') {
-    const mainFrame = typeof preview.page.mainFrame === 'function' ? preview.page.mainFrame() : null;
-    const expectedOrigin = originOfHttpUrl(preview.page.url());
-    for (const frame of preview.page.frames()) {
+  if (typeof page.frames === 'function') {
+    const mainFrame = typeof page.mainFrame === 'function' ? page.mainFrame() : null;
+    const expectedOrigin = originOfHttpUrl(page.url());
+    for (const frame of page.frames()) {
       if (!frame || frame === mainFrame) continue;
       let frameUrl = '';
       try { frameUrl = frame.url(); } catch { frameCrossOrigin = true; break; }
@@ -1592,7 +2006,8 @@ async function loginPageFacts(preview) {
       }
     }
   }
-  return { ...facts, hasCrossOriginIframe: Boolean(facts?.hasCrossOriginIframe || frameCrossOrigin), generation: preview.pageGeneration ?? 0 };
+  if (preview.closed || page !== preview.page || generation !== preview.pageGeneration || !allowedDocument(preview)) return null;
+  return { ...facts, hasCrossOriginIframe: Boolean(facts?.hasCrossOriginIframe || frameCrossOrigin), generation };
 }
 
 function loginControl(preview) {
@@ -1605,18 +2020,26 @@ function loginResult(preview, message, status, outcomeCode, actualOrigin) {
 }
 
 /** Fill the bound username/password fields once. Never submits; the secret is not echoed. */
-async function fillBrowserLogin(preview, request) {
+async function fillBrowserLogin(preview, request, generation) {
   const username = typeof request.username === 'string' ? request.username : '';
-  const password = preview.page.locator('form:has(input[type="password"]) input[type="password"]').first();
+  const page = preview.page;
+  const verify = () => {
+    if (preview.closed || !(preview.activeRenderer ?? preview).documentIdentityTrusted || page !== preview.page || generation !== preview.pageGeneration
+      || !allowedDocument(preview) || (preview.tabEverNegotiated && !preview.tabNegotiated)) throw tabError('stale_epoch');
+  };
+  verify();
+  const password = page.locator('form:has(input[type="password"]) input[type="password"]').first();
   const formScoped = await password.count().catch(() => 0) > 0;
+  verify();
   if (username) {
     // A site's search box often sits above the login form; never fill anything outside that form.
     const field = formScoped
-      ? preview.page.locator('form:has(input[type="password"]) input:not([type="password"]):not([type="hidden"]):not([type="submit"]):not([type="checkbox"])').first()
-      : preview.page.locator('input[type="password"]').first().locator('xpath=preceding::input[1]');
-    if (await field.count().catch(() => 0)) await field.fill(username);
+      ? page.locator('form:has(input[type="password"]) input:not([type="password"]):not([type="hidden"]):not([type="submit"]):not([type="checkbox"])').first()
+      : page.locator('input[type="password"]').first().locator('xpath=preceding::input[1]');
+    if (await field.count().catch(() => 0)) { verify(); await field.fill(username); }
   }
-  await (formScoped ? password : preview.page.locator('input[type="password"]').first()).fill(String(request.secret ?? ''));
+  verify();
+  await (formScoped ? password : page.locator('input[type="password"]').first()).fill(String(request.secret ?? ''));
 }
 
 /** Control and input share one chain: a hand-back never races a release_all mid-apply. */
@@ -1627,17 +2050,18 @@ function queueControl(preview, operation) {
   return next;
 }
 
-async function releaseInput(preview, release) {
-  if (release.type === 'key_up') await preview.page?.keyboard.up(release.key);
-  else if (release.type === 'mouse_up') await preview.page?.mouse.up({ button: release.button });
+async function releaseInput(preview, release, page = preview.page) {
+  if (release.type === 'key_up') await page?.keyboard.up(release.key);
+  else if (release.type === 'mouse_up') await page?.mouse.up({ button: release.button });
 }
 
 /** The only model-callable actions; no generic Playwright API, eval, URL navigation or shell. */
 export async function callBrowserPreviewTool(bridge, name, args, { signal, launchEngine = launchBrowserPreviewEngine,
   idleIntervalMs = IDLE_INTERVAL_MS, heartbeatMs = HEARTBEAT_MS, draftIntervalMs = DRAFT_INTERVAL_MS,
-  webSocketFactory, siteAuthorizations, allowLoopback = false, testOrigins = [], resolver } = {}) {
+  webSocketFactory, siteAuthorizations, allowLoopback = false, testOrigins = [], resolver,
+  enableSiteTabs = SITE_TABS_ENABLED_BY_DEFAULT } = {}) {
   const webDraft = isWebDraftTool(name);
-  if (!isBrowserPreviewTool(name) && !webDraft) throw invalid('未知浏览器预览工具。');
+  if (!isBrowserPreviewTool(name) && !webDraft && !(name === 'browser_tab' && enableSiteTabs)) throw invalid('未知浏览器预览工具。');
   cancelled(signal);
   const binding = routeBinding(bridge, webDraft), request = parseAction(name, args);
   if (webDraft) {
@@ -1655,42 +2079,64 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
       { launchEngine, signal, idleIntervalMs, heartbeatMs, webSocketFactory });
     if (name === 'browser_open_site') return await openSite(bridge, binding, request,
       { launchEngine, signal, idleIntervalMs, heartbeatMs, webSocketFactory, siteAuthorizations,
-        allowLoopback, testOrigins, resolver });
+        allowLoopback, testOrigins, resolver, enableSiteTabs });
     const preview = installed.get(binding.key);
     if (!preview || preview.closed || preview.id !== request.preview_id) throw noPreview();
     preview.bridge = bridge;
     if (name === 'browser_close') return await closePreview(preview, signal);
     const action = name.slice('browser_'.length);
     const scopedSignal = signal ? AbortSignal.any([signal, preview.abort.signal]) : preview.abort.signal;
-    // While the user holds the page, the friend keeps read access but may not type or click.
-    if (preview.control?.controller === 'user' && !['snapshot', 'observe', 'close'].includes(action))
-      throw new BrowserPreviewError('BROWSER_PREVIEW_CONTROL_PAUSED', '用户正在接管该标签页，好友输入已暂停。');
-    if (name === 'browser_observe') {
+    const requireAgentControl = () => {
+      if (preview.control?.controller === 'user')
+        throw new BrowserPreviewError('BROWSER_PREVIEW_CONTROL_PAUSED', '用户正在接管该标签页，好友输入已暂停。');
+    };
+    if (name === 'browser_tab') {
       const captured = await withPreviewPage(preview, async () => {
-        await checkDocument(preview);
-        return {
-          elements: await observeElements(preview),
-          frame: await captureFrame(preview, scopedSignal),
-          viewport: { ...preview.viewport },
-        };
+        if (!preview.tabNegotiated) throw tabError('tabs_unavailable');
+        const state = await syncTabs(preview);
+        if (!state) throw tabError('tabs_unavailable');
+        if (request.action === 'list') return { tabs: state };
+        requireAgentControl();
+        await applyTabAction(preview, request);
+        return capturePageSnapshot(preview, async () => ({ frame: await captureFrame(preview, scopedSignal), viewport: { ...preview.viewport } }));
       });
-      const receipt = await report(preview, 'snapshot', { frame: captured.frame, viewport: captured.viewport, signal: scopedSignal });
+      if (request.action === 'list') return { preview_id: preview.id, state: 'open', epoch: captured.tabs.epoch,
+        active_tab_id: captured.tabs.active_tab_id, tabs: captured.tabs.tabs };
+      return report(preview, 'snapshot', { frame: captured.frame, viewport: captured.viewport, signal: scopedSignal, snapshot: captured });
+    }
+    if (name === 'browser_observe') {
+      const captured = await withPreviewPage(preview, () => capturePageSnapshot(preview, async () => {
+        await checkDocument(preview);
+        return { elements: await observeElements(preview), frame: await captureFrame(preview, scopedSignal),
+          viewport: { ...preview.viewport } };
+      }));
+      const receipt = await report(preview, 'snapshot', { frame: captured.frame, viewport: captured.viewport, signal: scopedSignal, snapshot: captured });
       return { ...receipt, elements: captured.elements, blocked_requests: preview.blockedRequests ?? 0 };
     }
     try {
       // The action and its confirmation frame are one page-locked unit: a concurrent settings
       // resize can never land between the click and the screenshot.
       const captured = await withPreviewPage(preview, async () => {
+        if (action !== 'snapshot') {
+          requireAgentControl();
+          await syncTabs(preview);
+          const reason = tabReferenceError(preview, request, { active: true });
+          if (reason) throw tabError(reason);
+        }
         if (name !== 'browser_reload') await checkDocument(preview);
         switch (name) {
-          case 'browser_click':
+          case 'browser_click': {
+            if (await openControlledLink(preview, request, scopedSignal)) break;
+            const blockedBefore = preview.popupBlockedCount ?? 0;
             if (request.selector) await preview.page.locator(request.selector).click({ timeout: ACTION_TIMEOUT_MS });
             else {
               const viewport = preview.viewport ?? { width: WIDTH, height: HEIGHT };
               await preview.page.mouse.click(Math.round(request.x * viewport.width / WIDTH),
                 Math.round(request.y * viewport.height / HEIGHT));
             }
+            if (preview.tabNegotiated && (preview.popupBlockedCount ?? 0) > blockedBefore) throw tabError('unsupported_popup');
             break;
+          }
           case 'browser_fill': await preview.page.locator(request.selector).fill(request.value, { timeout: ACTION_TIMEOUT_MS }); break;
           case 'browser_scroll': {
             const viewport = preview.viewport ?? { width: WIDTH, height: HEIGHT };
@@ -1716,9 +2162,9 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
             break;
           case 'browser_snapshot': break;
         }
-        return { frame: await captureFrame(preview, scopedSignal), viewport: { ...preview.viewport } };
+        return capturePageSnapshot(preview, async () => ({ frame: await captureFrame(preview, scopedSignal), viewport: { ...preview.viewport } }));
       });
-      return await report(preview, action, { frame: captured.frame, viewport: captured.viewport, signal: scopedSignal });
+      return await report(preview, action, { frame: captured.frame, viewport: captured.viewport, signal: scopedSignal, snapshot: captured });
     } catch (error) {
       cancelled(signal);
       if (error instanceof BrowserPreviewError || /^WEB_ARTIFACT_[A-Z_]+$/.test(error?.code ?? '')) throw error;

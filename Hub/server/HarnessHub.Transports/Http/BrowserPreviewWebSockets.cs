@@ -173,10 +173,11 @@ internal static class BrowserPreviewWebSockets
         }
 
         var supportsInteractive = context.Request.Headers[DesktopProtocol.BrowserPreviewInteractiveHeader] == DesktopProtocol.Version;
+        var supportsTabs = context.Request.Headers[DesktopProtocol.BrowserPreviewTabsHeader] == DesktopProtocol.Version;
         BrowserPreviewDesktopSubscription subscription;
         try
         {
-            subscription = await previews.SubscribeDesktopAsync(projectId, branchId, previewId, supportsInteractive, context.RequestAborted);
+            subscription = await previews.SubscribeDesktopAsync(projectId, branchId, previewId, supportsInteractive, supportsTabs, context.RequestAborted);
         }
         catch (BusinessException exception)
         {
@@ -364,6 +365,8 @@ internal static class BrowserPreviewWebSockets
         public required string Type { get; init; }
         public int ControlRevision { get; init; }
         public long InputSeq { get; init; }
+        public Guid? TabId { get; init; }
+        public uint? Epoch { get; init; }
         public required string Event { get; init; }
         public double? X { get; init; }
         public double? Y { get; init; }
@@ -427,6 +430,12 @@ internal static class BrowserPreviewWebSockets
                     return doc.RootElement.TryGetProperty("reason", out var navigationReason) &&
                         navigationReason.ValueKind == JsonValueKind.String &&
                         previews.AcceptPublisherNavigationNotice(publisher, navigationReason.GetString());
+                case "tabs_state":
+                    return doc.RootElement.Deserialize<BrowserPreviewTabsState>(HarnessJson.Options) is { } tabs &&
+                        previews.AcceptPublisherTabsState(publisher, tabs);
+                case "tab_action_ack":
+                    return doc.RootElement.Deserialize<BrowserPreviewTabActionAck>(HarnessJson.Options) is { } tabAck &&
+                        previews.AcceptPublisherTabActionAck(publisher, tabAck);
                 case "control_state":
                 {
                     if (!doc.RootElement.TryGetProperty("controller", out var ctrlProp) || ctrlProp.ValueKind != JsonValueKind.String ||
@@ -681,6 +690,8 @@ internal static class BrowserPreviewWebSockets
                         {
                             ControlRevision = envelope.ControlRevision,
                             InputSeq = envelope.InputSeq,
+                            TabId = envelope.TabId,
+                            Epoch = envelope.Epoch,
                             Event = envelope.Event,
                             X = envelope.X,
                             Y = envelope.Y,
@@ -699,6 +710,9 @@ internal static class BrowserPreviewWebSockets
                     previews.ForwardDesktopInput(subscription, input);
                     break;
                 }
+                case "tab_action":
+                    previews.RequestTabAction(subscription, doc.RootElement.Deserialize<BrowserPreviewTabActionCommand>(HarnessJson.Options));
+                    break;
             }
         }
         catch (JsonException) { }
