@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { BROWSER_PREVIEW_TOOLS, callBrowserPreviewTool, closeBrowserPreviews, launchBrowserPreviewEngine } from '../browser-preview.mjs';
+import { BROWSER_PREVIEW_TOOLS, SITE_TABS_GUARD_VERIFIED, callBrowserPreviewTool, closeBrowserPreviews, launchBrowserPreviewEngine } from '../browser-preview.mjs';
 import { decodeFrameHeader } from '../browser-frame-stream.mjs';
 
 const PROJECT = '11111111-1111-4111-8111-111111111111';
@@ -18,6 +18,8 @@ const USAGE = '66666666-6666-4666-8666-666666666666';
 
 const smoke = { skip: process.env.HARNESSHUB_BROWSER_SMOKE !== '1'
   ? 'Set HARNESSHUB_BROWSER_SMOKE=1 for isolated Chromium multi-tab candidate smoke.' : false, timeout: 120000 };
+const guardedTabsSmoke = { ...smoke, skip: smoke.skip || (!SITE_TABS_GUARD_VERIFIED
+  ? 'Multi-target authorization is not verified; keep the positive lifecycle test for a future guarded implementation.' : false) };
 
 async function listen(t, handler) {
   const server = createServer(handler);
@@ -73,6 +75,7 @@ async function fixture(t, { enableSiteTabs = false } = {}) {
     webSocketFactory: () => new Socket(), launchEngine: async arg => {
       const browser = await launchBrowserPreviewEngine(arg);
       return { async newContext(opts) { context = await browser.newContext(opts); return context; },
+        newBrowserCDPSession: browser.newBrowserCDPSession.bind(browser),
         on: browser.on.bind(browser), close: browser.close.bind(browser) };
     } };
   const call = (name, args) => callBrowserPreviewTool(bridge, name, args, options);
@@ -85,7 +88,7 @@ test('internal tab candidate is not registered by default', () => {
   assert.ok(!BROWSER_PREVIEW_TOOLS.find(tool => tool.name === 'browser_click').inputSchema.properties.epoch);
 });
 
-test('actual isolated Chromium approved tabs, page identity and lifecycle', smoke, async t => {
+test('actual isolated Chromium approved tabs, page identity and lifecycle', guardedTabsSmoke, async t => {
   const f = await fixture(t, { enableSiteTabs: true }), socket = f.sockets[0], preview_id = f.opened.preview_id;
   assert.equal(socket.sent.length, 0);
   socket.connect(true);
@@ -173,11 +176,45 @@ test('actual isolated Chromium approved tabs, page identity and lifecycle', smok
   assert.equal(f.reports.at(-1).state, 'closed');
 });
 
+test('actual isolated Chromium keeps unverified tabs disabled even with the internal opt-in', {
+  ...smoke, skip: smoke.skip || (SITE_TABS_GUARD_VERIFIED ? 'Verified multi-target guard uses the positive lifecycle test.' : false),
+}, async t => {
+  const f = await fixture(t, { enableSiteTabs: true }), socket = f.sockets[0], preview_id = f.opened.preview_id;
+  socket.connect(true);
+  assert.ok(!socket.sent[0].capabilities.includes('tabs-v1'));
+  const rootPage = f.context.pages()[0];
+  await wait(() => socket.sent.some(message => message.type === 'applied'));
+  for (const selector of ['#blank', '#window', '#denied']) {
+    const prior = socket.sent.filter(message => message.type === 'navigation_notice' && message.reason === 'popup_blocked').length;
+    // Chromium may report the click as interrupted when the guard closes its new target.
+    // Accept that truthful failure only alongside an actual popup notice and unchanged page.
+    await f.call('browser_click', { preview_id, selector }).catch(error => {
+      assert.ok(['BROWSER_PREVIEW_ACTION_FAILED', 'BROWSER_PREVIEW_NAVIGATION_BLOCKED'].includes(error.code));
+    });
+    await wait(() => socket.sent.filter(message => message.type === 'navigation_notice' && message.reason === 'popup_blocked').length > prior);
+    await wait(() => f.context.pages().length === 1);
+    assert.equal(f.context.pages()[0], rootPage);
+    assert.ok(!socket.sent.some(message => message.type === 'tabs_state'));
+  }
+  assert.equal(f.deniedRequests, 0);
+  await assert.rejects(f.call('browser_tab', { preview_id, action: 'list' }), { code: 'BROWSER_TAB_REJECTED' });
+  await f.call('browser_fill', { preview_id, selector: '#field', value: 'synthetic' });
+  assert.equal(await rootPage.locator('#field').inputValue(), 'synthetic');
+  await f.call('browser_reload', { preview_id });
+  assert.equal(f.context.pages()[0], rootPage);
+  assert.equal(new URL(rootPage.url()).origin, f.root);
+  await f.call('browser_close', { preview_id });
+  assert.equal(f.context.pages().length, 0);
+  assert.equal(f.reports.at(-1).state, 'closed');
+});
+
 test('actual isolated Chromium older Hub never enables new tabs', smoke, async t => {
   const f = await fixture(t, { enableSiteTabs: true }), socket = f.sockets[0], preview_id = f.opened.preview_id;
   socket.connect(false);
   await wait(() => socket.sent.some(message => message.type === 'applied'));
-  await f.call('browser_click', { preview_id, selector: '#blank' });
+  await f.call('browser_click', { preview_id, selector: '#blank' }).catch(error => {
+    assert.ok(['BROWSER_PREVIEW_ACTION_FAILED', 'BROWSER_PREVIEW_NAVIGATION_BLOCKED'].includes(error.code));
+  });
   await wait(() => socket.sent.some(message => message.type === 'navigation_notice' && message.reason === 'popup_blocked'));
   await delay(150);
   assert.equal(f.context.pages().length, 1);

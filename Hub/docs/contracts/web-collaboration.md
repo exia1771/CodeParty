@@ -77,6 +77,12 @@
 - **外站配置同步与回环开关**：
   - 外站交互预览复用 `kind = "browser"`，扩展 `BrowserPreviewReport.entry` 允许规范 `https://...`（生产默认禁回环/私网，仅显式配置测试开关 `HarnessHubServerOptions.AllowLoopbackBrowserOrigins=true` 时允许回环 HTTP），`web-draft` 仍严格仅限本地 `.html`/`.htm`。
   - 桌面 RPC `IAdminService.GetBrowserSitesAsync` / `SetBrowserSitesAsync` 维护每条路由（`ProjectMember` / `BranchSession`）最多 16 个站点；`BrowserSiteAuthorization.resource_origins` 保持字段兼容但可为空/省略，不再是授权前提（旧端提交的显式列表继续接受并存盘）。Receiver 对已授权站点的公开网络子资源（脚本、样式、图片、字体、XHR 等）直接放行，不再要求用户枚举资源 Origin；顶层导航与子文档仍只允许已授权站点，私网、回环、凭据 URL 继续拒绝，资源放行不构成独立站点访问权限。Receiver 在放行前解析请求主机，任一解析结果为私网或回环即拒绝（解析失败按失败关闭处理）；这是尽力而为的纵深防御——浏览器随后会自行解析，仍存在 TOCTOU/DNS 重绑定窗口，因此不构成端到端网络隔离保证，真实网络目的端未做端到端验收。Receiver 可通过 `GET /api/v1/projects/{project_id}/browser-sites` 拉取，或在携带 `X-HarnessHub-Browser-Interactive: 1` 时由 `GET /api/v1/receiver-workspaces` 与工作区 SSE `GET /api/v1/receiver-workspaces/events`（`event: workspace_intents`）按路由推送最新 `browser_sites` 快照（含单调 `revision`）；未携带该头的老端自动省略 `browser_sites`。
+- **外站导航授权强制拦截与实际边界（Receiver 防护）**：
+  - 打开外站前，Receiver 必须成功建立浏览器级 CDP `Fetch.enable` / `Target.setDiscoverTargets` 与页面级 `Page.enable` / `Page.frameNavigated`；任一能力不可用或初始化失败即按**失败关闭**拒绝打开外站，不降级为无拦截继续浏览。
+  - 所有网络请求（含顶层文档、子文档/OOPIF iframe、`<object>`/`<embed>`、每一跳 HTTP `3xx` 重定向目标、弹窗与 Worker）在发包前统一经 `Fetch.requestPaused` + `context.route` 复检：仅放行属于主页面白名单 `frameId` 且满足当前站点授权的请求；未知/次级 `page` 目标与无归属请求默认拒绝并关闭次级目标。
+  - 文档生命周期全路径受检：`captureStreamFrame`（含 `"original"` 无损 PNG）、`browser_observe`、`browser_reload`、人工接管 `onInput`、`browser_login`（含 `documentIdentityTrusted`、`page.frames()` 跨源帧、表单 `[formaction]` 与 Step 2 恒定 `formOrigin`）均在操作前校验授权与主/子文档；顶层非 HTTP(S) 文档（`blob:`、`data:`、`about:blank`、`about:srcdoc`、`chrome-error:`）与未授权子帧均触发拦截并恢复至仍获准的 `lastApprovedUrl` 或关闭预览；启动禁用 `BackForwardCache`、`Prerender2` 与 `QUIC`，并在 Window 侧禁用 `RTCPeerConnection`、`WebTransport` 与 `SharedWorker`。
+  - 每次新文档导航强制实时刷新 `GET /browser-sites`（并发合并、文档导航绕过 60s DNS 正缓存）；`401/403/404/409/410` 立即撤销并关闭标签，瞬时查询失败时**拒绝新文档导航**。IPv4/IPv6 私网分类覆盖 IPv4-mapped IPv6（`::ffff:0:0/96`）、`::/96`、NAT64（`64:ff9b::/96`）、`::`、`fe80::/10`、`fec0::/10`、`fc00::/7`、`ff00::/8`、`*.localhost`、尾点域名与 `.local`/`.internal`/`.invalid`。
+  - **已知实际边界**：(1) 预解析仅收窄 DNS 重绑定窗口，浏览器后续自行解析仍存在 TOCTOU，不构成 OS 级网络防火墙；(2) Chromium `DedicatedWorker` 中 `WebTransport` 符号仍存在，当前通过 `--disable-quic` 与非白名单帧拦截缓解，未对外部 HTTP/3 端点做实网探测；(3) Connector 进程的 SSE `workspace_intents` 与承载 Playwright 的 `attachments-mcp.mjs` 子进程分属不同进程，活标签撤销以“每次新文档导航实时拉取 + 2s 空闲强制轮询”生效，Hub 侧 `ReportAsync`/`browser_login` 复检 `BrowserSitesJson` 与 `SetBrowserSitesAsync` 即时踢断 WS 槽位留待后续独立服务端变更；(4) 当前维持单标签页策略（次级弹窗默认关闭），多标签能力需在后续集成中显式接入同一浏览器级 `Fetch`/白名单守卫后再启用。
 
 ## 7. HTML 文件预览独立卡片与默认交互窗口（2026-12-04）
 
@@ -86,7 +92,7 @@
 
 ## 8. 外站 Browser Use 多 Tab（2026-12-11，研究候选，默认关闭）
 
-**未获准实际启用。** Receiver 内部 `SITE_TABS_ENABLED_BY_DEFAULT=false`，默认产品不注册多 Tab 工具、不声明相应流能力、仍关闭弹页；隔离合成测试显式开启。未新增用户设置，也未变更本地 HTML 文件预览 / 草稿的策略。下列契约是可测试的候选接口，不代表真实外站多 Tab 或完整网络隔离已验收。
+**未获准实际启用。** 已合入独立授权防护 `ac9c0af`。该防护可靠地建立主页面身份，但尚无可验证的多目标授权执行契约；Receiver `SITE_TABS_GUARD_VERIFIED=false` 和 `SITE_TABS_ENABLED_BY_DEFAULT=false` 双重门控。即使内部请求开启，亦不注册多 Tab 工具、不声明 `tabs-v1`、关闭新弹页，单页继续接受严谨防护。未新增用户设置，也未变更本地 HTML 文件预览 / 草稿的策略。下列为保留的候选协议，桌面/Hub 合成状态验证不等同于真实多 Tab 防护验收。
 
 - 仅外站浏览器在同一已有路由绑定、独立 browser context 且 Receiver `hello.capabilities` 声明、Hub `welcome.capabilities` 回显 `tabs-v1` 后保留获准的真实 top-level page，最多 8 个；初始、网页弹出、切换、关闭全部使用现有 context 授权、私网/回环、资源、WebSocket、下载与凭据边界。新弹页确认有效文档后才成为 active；无有效文档、未授权、超上限的弹页关闭并提示。关闭活跃非末页回落到存活页，最后一页使用原 `browser_close` 整体关闭，网页自行关闭末页亦关闭预览。授权撤销及整个 preview 关闭清理全部页。
 - `tabs_state` 是 Receiver 权威状态（`epoch` 正 uint32、`active_tab_id` UUID、`tabs:[{tab_id,title}]`，以及当前已清理 query/fragment 的 `site_origin,entry`）。页切换、增删及当前 native 文档替换递增 epoch；标题仅有界显示元数据，不是授权证据。帧沿用 BPF1 24 字节，协商后 reserved (20..23) 携对应 epoch，未协商为 0。只接受当前 epoch 帧，切换清理旧帧/viewport/输入；HTTP 后续 open report 可选 `tab_epoch`，协商后必须匹配现有权威状态，避免异步旧截图覆盖新页。初始 open/整体 close 保持旧 envelope。
@@ -94,15 +100,6 @@
 - 桌面用户在原接管确认后才发送 `tab_action{action:select|close,tab_id,epoch,control_revision}`；同一用户切页时 Hub 递增控制 revision、废弃旧输入与待 ACK、重新等待 Receiver applied，Receiver 先释放旧页的按键/鼠标并在同一个 page mutex 验证。输入额外携实际生成时的 active `tab_id,epoch`，不能按发送时的新页改绑。ACK 不是切页成功画面，只有新权威 tabs_state + 匹配 epoch 的帧改变显示。登录准备由原 page generation/control revision 和页身份共同失效，不能在同源另一 Tab 填入凭据。
 - 模型工具仅在实际注册且协商可用时使用。 `browser_observe` / `browser_snapshot` 返回 `active_tab_id,epoch,tabs`；`browser_tab` 使用 `preview_id,action:list|select|close`，后两者还需目标 `tab_id,epoch`。协商后 click/fill/scroll/reload 均要求观察时返回的 active tab_id/epoch；用户接管期间仍不可由好友改页。旧单页工具参数/行为保持兼容。完整低频说明见 `tool_help("browser")`，不把条件工具当成默认可调用。
 
-### 独立防护修复阻塞（不得据多 Tab 合成验收解除）
+### 合并后的安全验收边界
 
-使用 pinned Playwright-core 1.65.1 / MS Edge 158.0.4370.61、独立浏览器及随机回环测试源（仅明确授权的 synthetic origin），无真实站点、账号、凭据或 MITM：
-
-| 防护探测 | 实际结果 |
-| --- | --- |
-| 已提交 main 的常规 context.route，单页、target=_blank | HTTP redirect 链只拦第一跳；两个独立合成源中未授权第二源在两种场景分别收到 1 次请求。直接未授权新页仍被拦截，不能用此代替逐跳授权。 |
-| 已创建 page 上公开 CDP Fetch request-stage；与 context.route、routeWebSocket、download cancel 共存（两种注册顺序） | 合成允许的文档/脚本及重定向正常加载；未授权 Document/Script 重定向被原生拦截，第二源 0 次请求。正常页面的这项证据不是全部 target 的覆盖。 |
-| opener CDP session / root auto-attach | opener 未收到 popup 首导航；根会话只能 flat autoattach，而公开 Playwright CDPSession 不提供向 child session 指定 sessionId 的 API；另行 nonflat 会话虽能安装 Fetch，合成已授权正常页面启动也被阻塞，不能作为可用方案。 |
-| 浏览器原生 declarativeNetRequest | 潜在后续方案，需要分别验证隔离持久 context、可控扩展启动、逐 top-origin 资源策略、DNS/私网、frame/worker target、部署平台与失败关闭；当前品牌浏览器及依赖不足以证明可用。 |
-
-不通过改写响应内容、代理站点、放宽授权域或信任最终 URL 冒充完整网络隔离。现有单页共用安全策略未在该候选中作为独立修复变更；任何可用防护修复需单独候选和针对性真实合成回归，经审查再决定启用。未证明弹页首跳及每个重定向网络请求均可失败关闭前，保持多 Tab 默认关闭。
+合并保留单页独立修复的浏览器级原生授权拦截、严格页面归属、撤销、登录及资源保护；任何无法建立原生授权执行的外站预览默认拒绝。当前证据仅足以验证单页：尚无法可靠证明网页新 Tab 在其首个网络请求前具有可信身份并接受同等授权保护。因此禁用真实多 Tab 的内部 opt-in，而非放宽页面归属、授权域、网络规则或信任最终 URL。正常合成测试应验证即使新 Tab 被请求也不协商、不切换、不开启未知页面；原正向多 Tab 生命周期用例保留且明确跳过，直到可信多目标防护存在。无真实站点、账户或凭据的探测，避免将早期未防护候选的功能证据视为安全结论。

@@ -81,6 +81,28 @@ internal static class UsageDashboardChecks
             WaitFor(() => !vm.IsLoading && vm.HasLoadedView && vm.BarItems.Count == 3, "initial usage dashboard load");
             Drain();
 
+            // Default product state hides the request tab without removing its implementation.
+            var hiddenRequestsTab = (RadioButton)window.FindName("RequestsTabButton");
+            var hiddenRequestsView = (UsageDashboardRequestsView)window.FindName("RequestsViewHost");
+            Assert(!vm.IsRequestUsageEnabled && hiddenRequestsTab.Visibility == Visibility.Collapsed
+                && !hiddenRequestsView.IsVisible && hub.RequestQueriesCount == 0,
+                "Request page must be collapsed by default and must not query the request ledger");
+            foreach (var tabName in new[] { "OverviewTabButton", "TrendsTabButton", "DetailsTabButton" })
+                Assert(((RadioButton)window.FindName(tabName)).IsVisible, $"Visible usage tab {tabName} was hidden");
+
+            // A stale/historical selection or direct call must not bypass the switch.
+            vm.ActiveTab = UsageDashboardViewTab.Trends;
+            vm.ActiveTab = UsageDashboardViewTab.Requests;
+            Assert(vm.IsOverviewTab && !vm.IsRequestsTab, "Disabled historical Requests selection must fall back to Overview");
+            vm.IsRequestsTab = true;
+            Pump(vm.RefreshRequestsAsync());
+            Pump(vm.RefreshAsync());
+            Assert(vm.IsOverviewTab && !vm.HasRequestLoadedView && !vm.IsRequestsLoading
+                && hub.RequestQueriesCount == 0 && !hiddenRequestsView.IsVisible,
+                "Disabled Requests must not load even via programmatic selection or refresh");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-hidden.png");
+
             // Verify raw original-currency ledger remains intact while unified display currency converts via ECB snapshot.
             Assert(vm.SummaryCosts.Any(c => c.Currency == "CNY" && c.AmountText == "USD 4.82") == false && vm.SummaryCosts.Any(c => c.Currency == "USD" && c.AmountText == "USD 4.82"), "USD subtotal lost");
             Assert(vm.SummaryCosts.Any(c => c.Currency == "CNY" && c.AmountText == "CNY 18.5"), "CNY subtotal lost or rounded incorrectly");
@@ -1094,6 +1116,7 @@ internal static class UsageDashboardChecks
                 "unsupported Hub did not enter explicit IsUnsupported banner state");
 
             // 10. C06 Independent Model Request Usage view, honesty bounds, pagination, legacy fallback, and screenshots.
+            Assert(hub.RequestQueriesCount == 0, "Overview, Trends and Details must not query Requests while hidden");
             VerifyRequestUsageTab(hub, fixedRates, screenshots);
 
             Console.WriteLine("PASS: global usage dashboard (Overview/Trends/Details + C06 Requests partial-coverage tab, filters, pagination, honesty bounds, Light/Dark/HighContrast/Narrow themes)");
@@ -2290,7 +2313,7 @@ internal static class UsageDashboardChecks
 
     private static void VerifyRequestUsageTab(UsageHub hub, FixedExchangeRateProvider fixedRates, string? screenshots)
     {
-        var reqVm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, fixedRates);
+        var reqVm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, fixedRates, requestUsageEnabled: true);
         var window = new UsageDashboardWindow(reqVm)
         {
             ShowActivated = false,
@@ -2306,7 +2329,7 @@ internal static class UsageDashboardChecks
             var turnSummaryBefore = reqVm.SummaryTotalTokens.PrimaryText;
 
             var requestsTabButton = (RadioButton)window.FindName("RequestsTabButton");
-            Assert(requestsTabButton is not null && requestsTabButton.IsVisible, "RequestsTabButton missing from UsageDashboardWindow");
+            Assert(reqVm.IsRequestUsageEnabled && requestsTabButton is not null && requestsTabButton.IsVisible, "RequestsTabButton missing from explicitly enabled UsageDashboardWindow");
 
             reqVm.IsRequestsTab = true;
             WaitFor(() => reqVm.HasRequestLoadedView && !reqVm.IsRequestsLoading, "Request usage initial load");
@@ -2470,7 +2493,7 @@ internal static class UsageDashboardChecks
 
             // 7. Verify Legacy Hub (!SupportsRequestUsage in meta) skips RPC & enters IsRequestUsageUnsupported
             var callsBeforeLegacy = hub.RequestQueriesCount;
-            var legacyVm = new UsageDashboardViewModel(hub.LegacyMetaGateway, () => hub.TeamId, fixedRates);
+            var legacyVm = new UsageDashboardViewModel(hub.LegacyMetaGateway, () => hub.TeamId, fixedRates, requestUsageEnabled: true);
             Pump(legacyVm.EnsureLoadedAsync());
             legacyVm.IsRequestsTab = true;
             WaitFor(() => legacyVm.IsRequestUsageUnsupported && !legacyVm.IsRequestsLoading, "Legacy Hub meta unsupported Requests view");
@@ -2480,7 +2503,7 @@ internal static class UsageDashboardChecks
                 "Legacy Hub unsupported Requests view must leave Overview/Turn view intact");
 
             // 8. Verify NotSupportedException from server also enters IsRequestUsageUnsupported cleanly
-            var errVm = new UsageDashboardViewModel(hub.UnsupportedGateway, () => hub.TeamId, fixedRates);
+            var errVm = new UsageDashboardViewModel(hub.UnsupportedGateway, () => hub.TeamId, fixedRates, requestUsageEnabled: true);
             Pump(errVm.EnsureLoadedAsync());
             errVm.IsRequestsTab = true;
             WaitFor(() => errVm.IsRequestUsageUnsupported && !errVm.IsRequestsLoading, "NotSupportedException Requests view");
@@ -2630,7 +2653,7 @@ internal static class UsageDashboardChecks
             // 10. Verify distinct request models (including same ModelId under different Provider) merge into
             //     non-empty Turn model dropdown when unfiltered, remain selectable by provider+modelId,
             //     and skip re-merging while a model filter is active
-            var mergeVm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, fixedRates);
+            var mergeVm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, fixedRates, requestUsageEnabled: true);
             Pump(mergeVm.EnsureLoadedAsync());
             Assert(mergeVm.ModelOptions.Any(o => o.Provider == "openai" && o.ModelId == "gpt-5")
                 && !mergeVm.ModelOptions.Any(o => o.Provider == "openrouter" && o.ModelId == "gpt-5")
