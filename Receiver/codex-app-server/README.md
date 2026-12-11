@@ -71,6 +71,8 @@
 - **模型、Provider 与速度档位**：支持从 Codex 导入原生模型目录与速度档位（`codex.default_speed` / `serviceTierForTurn`），支持按 `(provider, model_id)` 切换模型与思考级别。
 - **实时工作台与额度同步**：同步 `live.work.v1` 实时流摘要、文件改动行数、后台终端/子代理状态，以及通过 `account/rateLimits/read` 同步 5 小时/周剩余额度与积分；支持分支好友克隆。
 
+- **上下文用量**：显示 Codex 原生报告的上下文占用和窗口大小。已核对 `codex-cli 0.177.0-alpha.2.1` 的 app-server 协议与隔离会话的 rollout 用量记录，两者均未提供系统、工具和消息各占多少 token。此版本的上下文卡片保留总量，不从聊天正文推算分类。
+
 ## 配置示例与常见问题
 
 `config.json` 由安装脚本或管理页自动生成，只记录环境变量名，不写明文凭据：

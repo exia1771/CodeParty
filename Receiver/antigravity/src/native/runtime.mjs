@@ -16,6 +16,7 @@ import { performance } from 'node:perf_hooks';
 import { AcpPeer } from './peer.mjs';
 import { AntigravityPlan } from './plan.mjs';
 import { AntigravityBackground } from './background.mjs';
+import { readContextGeneration } from './context-breakdown.mjs';
 import { startLifecycleHooks } from './lifecycle-hooks.mjs';
 import { HELPER_TOOL, helperToolArguments, startHelperBridge } from './helper-bridge.mjs';
 import { HELPER_NATIVE_VERSION, runHelperSession } from './helper-session.mjs';
@@ -879,7 +880,7 @@ export class NativeRuntime extends EventEmitter {
     }
   }
 
-  _recordUsageUpdate(thread, turn, update) {
+  _recordUsageUpdate(thread, turn, update, contextBreakdown = null) {
     const used = tokenCount(update.used);
     const size = tokenCount(update.size);
     if (used !== null) thread.contextUsedTokens = used;
@@ -895,13 +896,14 @@ export class NativeRuntime extends EventEmitter {
       thread.tokenTotals = Object.fromEntries(Object.keys(USAGE_COUNTERS)
         .map(key => [key, addTokens(turn.usageBase[key], values[key])]));
     }
-    if (used === null && !(size > 0) && !rawUsage) return;
+    if (used === null && !(size > 0) && !rawUsage && !contextBreakdown) return;
     const turnId = turn?.id ?? thread.lastTurnId ?? 'session-usage';
     this.emit('usage', {
       threadId: thread.id,
       turnId,
       receivedTick: performance.now(),
       ...(turn?.usageSnapshot ? { turnUsage: { ...turn.usageSnapshot } } : {}),
+      ...(contextBreakdown ? { contextBreakdown } : {}),
       tokenUsage: {
         ...(thread.tokenTotals ? { total: { ...thread.tokenTotals } } : {}),
         last: { totalTokens: thread.contextUsedTokens ?? null },
@@ -1980,9 +1982,12 @@ export class NativeRuntime extends EventEmitter {
     }
 
     await thread.background?.refresh();
+    const contextIndex = this.entries.receiver_runtime === true && this.entries.receiver_runtime_v2 === true
+      ? await readContextGeneration(this.options.home, threadId) : null;
     if (!this.ready || this.closed || this.peer?.closed || thread.closing || this.threads.get(threadId) !== thread) {
       throw nativeError('PARTICIPATION_STALE', 'Session changed before input submission', { nativeInputNotSubmitted: true });
     }
+    if (thread.active) throw nativeError('ANTIGRAVITY_REQUEST_FAILED', 'Antigravity thread already has an active turn', { nativeInputNotSubmitted: true });
     const backgroundAfterStep = thread.background?.frontier ?? -1;
     try {
       onInputSubmitted?.();
@@ -2080,19 +2085,17 @@ export class NativeRuntime extends EventEmitter {
     }
 
     this._cancelApprovals(threadId, 'turn_ended');
-    if (thread.active === turn) thread.active = null;
     turn.active = false;
     turn.backgroundOrigin.active = false;
     await thread.background?.refresh();
 
-    if (plainObject(result?.usage)) {
-      this._recordUsageUpdate(thread, turn, { usage: result.usage });
-    } else if (!turn.usageSeen || result?.stopReason === 'cancelled') {
-      // Missing counters (including the unreported tail of a cancelled turn) are not zero usage.
-      this._recordUsageUpdate(thread, turn, { usage: {} });
-    }
-
     const interrupted = result?.stopReason === 'cancelled';
+    const breakdown = !interrupted && contextIndex !== null && this.entries.receiver_runtime === true && this.entries.receiver_runtime_v2 === true
+      ? await readContextGeneration(this.options.home, threadId, contextIndex) : null;
+    if (thread.active === turn) thread.active = null;
+    // Missing counters (including the unreported tail of a cancelled turn) are not zero usage.
+    const update = plainObject(result?.usage) ? { usage: result.usage } : !turn.usageSeen || interrupted ? { usage: {} } : {};
+    this._recordUsageUpdate(thread, turn, update, breakdown);
     const status = interrupted ? 'interrupted' : 'completed';
     live?.end(interrupted ? 'cancelled' : 'completed');
 

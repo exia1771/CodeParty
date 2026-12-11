@@ -10,6 +10,7 @@ import { RouteInsights } from '../../../codex-app-server/src/insights.mjs';
 import assert from 'node:assert/strict';
 
 const executable = process.argv[2];
+const checkBreakdown = process.argv.includes('--breakdown');
 if (!executable) throw new Error('Expected agy executable');
 const home = await mkdtemp(path.join(tmpdir(), 'hh-agy-usage-'));
 await writeFile(path.join(home, 'synthetic.txt'), 'Synthetic read fixture.\n');
@@ -37,7 +38,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
 try {
   child = spawn(executable, ['acp', '--stdio', '--disable-telemetry', '--gemini-dir', path.join(home, '.gemini'),
     '--app-data-dir', 'antigravity-cli', '--cloud_code_endpoint', base, '--log-file', path.join(home, 'agy.log')], {
-    cwd: home, env: { HOME: home, PATH: process.env.PATH, GEMINI_API_KEY: 'synthetic-loopback-key',
+    cwd: home, env: { HOME: home, PATH: process.env.PATH, AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_API_KEY: 'synthetic-loopback-key',
       GOOGLE_GEMINI_BASE_URL: base, NO_PROXY: '127.0.0.1,localhost', HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -72,6 +73,7 @@ try {
     }
   }
   const runtime = new NativeRuntime({ peer, home, workspace: home, apiKey: 'synthetic-loopback-key', writeMcpConfig: false });
+  if (checkBreakdown) runtime.setEntries({ receiver_runtime: true, receiver_runtime_v2: true });
   const views = new Map();
   const view = id => {
     if (!views.has(id)) views.set(id, new RouteInsights({ source: 'antigravity', freshSession: !runtime.wasResumed(id) }));
@@ -90,18 +92,26 @@ try {
     view(id).startTurn();
     await runtime.prompt(id, 'Synthetic adapter usage probe.');
     view(id).endTurn();
-    const block = view(id).block({ sessionUsage: true });
+    const block = view(id).block({ sessionUsage: true, runtimeV2: checkBreakdown });
     assert.equal(block.usage.input_tokens.value, 1000);
     assert.equal(block.usage.cached_input_tokens.value, 700);
     if (name === 'restored') assert.equal(block.session_usage, undefined);
     else assert.equal(block.session_usage.input_tokens.value, 1000);
-    evidence.adapter.push({ name, usage: block.usage, sessionUsage: block.session_usage ?? null });
+    if (checkBreakdown) {
+      for (const key of ['system_tokens', 'tools_tokens', 'message_tokens']) assert.ok(block.context.breakdown?.[key].value > 0, key);
+      assert.equal(view(id).block().context.breakdown, undefined);
+    }
+    evidence.adapter.push({ name, usage: block.usage, sessionUsage: block.session_usage ?? null, breakdown: block.context.breakdown });
   }
   await runtime.stop();
   console.log(JSON.stringify(evidence, null, 2));
 } finally {
   peer?.close();
-  child?.kill();
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise(resolve => child.once('exit', resolve));
+    child.kill();
+    await exited;
+  }
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));
   await rm(home, { recursive: true, force: true });

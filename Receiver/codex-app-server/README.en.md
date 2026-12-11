@@ -71,6 +71,8 @@ Credentials are stored by Codex inside the instance's isolated home directory (`
 - **Models, Providers & Speed Tiers**: Imports native model catalogs and speed tiers (`codex.default_speed` / `serviceTierForTurn`) and switches models and reasoning effort by `(provider, model_id)`.
 - **Live Work Panel & Quotas**: Synchronizes `live.work.v1` streaming summaries, line diffs, background terminals/subagents, and 5-hour/weekly rate limits and credits via `account/rateLimits/read`; supports branch friend cloning.
 
+- **Context usage**. The card shows context usage and window size from Codex. In `codex-cli 0.177.0-alpha.2.1`, the app-server protocol and usage records from an isolated rollout provided no counts for system instructions, tools or messages. For this version the receiver shows the total and leaves the breakdown unavailable.
+
 ## Configuration Example & Troubleshooting
 
 `config.json` is generated automatically and references only environment variable names:

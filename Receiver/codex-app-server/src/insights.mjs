@@ -56,6 +56,7 @@ export class RouteInsights {
   #metadata = { model: null, modelProvider: null, reasoningEffort: null };
   #latest = null;
   #contextUsed = null;
+  #contextBreakdown = null;
   #window = null;
   #baseline = null;
   #usage = null;
@@ -110,12 +111,17 @@ export class RouteInsights {
     for (const [key, max] of Object.entries({ model: 200, modelProvider: 100, reasoningEffort: 64 })) {
       if (data[key] === undefined) continue;
       const value = text(data[key], max, key === 'modelProvider');
-      if (this.#metadata[key] !== value) { this.#metadata[key] = value; changed = true; }
+      if (this.#metadata[key] !== value) {
+        this.#metadata[key] = value;
+        this.#contextBreakdown = null;
+        changed = true;
+      }
     }
     if (changed) this.#touch();
   }
 
   startTurn() {
+    this.#contextBreakdown = null;
     this.#baseline = this.#latest && { ...this.#latest };
     this.#costBaseline = this.#latest && { ...this.#latest };
     if (!this.#costBaseline && this.#freshCostSession) this.#costBaseline = Object.fromEntries(Object.values(COUNTERS).map(key => [key, 0]));
@@ -139,7 +145,7 @@ export class RouteInsights {
     this.#touch();
   }
 
-  setUsage({ turnId, tokenUsage, turnUsage, durationApiMs, resultOutputTokens, turnOutputTokens, receivedTick } = {}) {
+  setUsage({ turnId, tokenUsage, turnUsage, contextBreakdown, durationApiMs, resultOutputTokens, turnOutputTokens, receivedTick } = {}) {
     if (!text(turnId, 200) || !tokenUsage || typeof tokenUsage !== 'object') return;
     // Ownership first: a late or foreign usage event must never touch this turn's sample.
     // The SDK result pair is accepted atomically, and only while the turn is still active,
@@ -171,10 +177,16 @@ export class RouteInsights {
     }
     if (this.#contextUsed !== nextContextUsed) {
       this.#contextUsed = nextContextUsed;
+      this.#contextBreakdown = null;
       changed = true;
     }
     if (Object.hasOwn(tokenUsage, 'modelContextWindow') && this.#window !== nextWindow) {
       this.#window = nextWindow;
+      this.#contextBreakdown = null;
+      changed = true;
+    }
+    if (ownsTurn && contextBreakdown) {
+      this.#contextBreakdown = contextBreakdown;
       changed = true;
     }
     if (this.#active) {
@@ -445,6 +457,7 @@ export class RouteInsights {
           : { value: this.#window, quality: 'reported', source: this.#src(WINDOW_SOURCE) },
         basis: this.#contextUsed !== null && this.#window !== null ? 'estimated_window' : 'unknown',
         compaction_count: this.#compactions?.size ?? null, public_summary: null,
+        ...(runtimeV2 && this.#contextBreakdown ? { breakdown: structuredClone(this.#contextBreakdown) } : {}),
       },
       ...(this.#usage ? { usage: Object.fromEntries(Object.entries(structuredClone(this.#usage))
         .filter(([key]) => costEstimates || key !== 'cache_write_input_tokens')) } : {}),

@@ -1,0 +1,100 @@
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const SOURCE = 'antigravity.gen_metadata.token_breakdown';
+// agy 1.5.29 top-level TokenBreakdown groups. Children are already counted in their parents.
+const buckets = {
+  1: 'system_tokens',   // System prompt
+  2: 'tools_tokens',    // Built-in tool definitions
+  3: 'system_tokens',   // Rules
+  4: 'tools_tokens',    // MCP tool definitions
+  5: 'system_tokens',   // Skills
+  6: 'system_tokens',   // Subagent definitions
+  7: 'message_tokens',  // Messages in the request, including prior tool interactions
+  8: 'system_tokens',   // Legacy workflows
+  9: 'system_tokens',   // Plugins
+  10: 'system_tokens',  // Workflows
+};
+
+// Walk a single protobuf message. Length-delimited fields remain views of the original
+// bytes. Only the path to the numerical groups below is traversed, never text or steps.
+function* fields(bytes) {
+  let pos = 0;
+  function varint() {
+    let value = 0;
+    for (let i = 0; i < 10 && pos < bytes.length; i++) {
+      const byte = bytes[pos++];
+      value += (byte & 127) * 2 ** (7 * i);
+      if (byte < 128) return value;
+    }
+    throw new Error('Invalid varint');
+  }
+  while (pos < bytes.length) {
+    const tag = varint();
+    if (!Number.isSafeInteger(tag) || tag < 8 || tag > 0xffffffff) throw new Error('Invalid field');
+    const wire = tag % 8, id = Math.floor(tag / 8);
+    if (wire === 0) { yield [id, varint()]; continue; }
+    const length = wire === 2 ? varint() : wire === 1 ? 8 : wire === 5 ? 4 : -1;
+    if (length < 0 || length > bytes.length - pos) throw new Error('Invalid field length');
+    if (wire === 2) yield [id, bytes.subarray(pos, pos + length)];
+    pos += length;
+  }
+}
+
+function decodeBreakdown(bytes) {
+  // Generation -> chat -> chat start -> context window metadata -> token breakdown.
+  for (const field of [1, 9, 10, 3]) {
+    let child;
+    for (const [id, value] of fields(bytes)) if (id === field && value instanceof Uint8Array) { child = value; break; }
+    if (!child) return null;
+    bytes = child;
+  }
+  const totals = new Map();
+  const seen = new Set();
+  for (const [id, group] of fields(bytes)) {
+    if (id !== 1) continue;
+    let type = 0, tokens = 0; // Omitted proto3 scalars default to zero within a present group.
+    for (const [field, value] of fields(group)) {
+      if (field === 2) type = value;
+      if (field === 4) tokens = value;
+    }
+    if (!Number.isInteger(type) || !Number.isSafeInteger(tokens) || tokens < 0 || tokens > 0x7fffffff) return null;
+    const key = buckets[type];
+    if (!key) continue; // Unspecified and new group types stay unattributed.
+    seen.add(type);
+    totals.set(key, (totals.get(key) ?? 0) + tokens);
+  }
+  // A chat-only record can exist when instructions and tool accounting are unavailable.
+  if (![1, 2, 7].every(type => seen.has(type))) return null;
+  return Object.fromEntries([...totals].map(([key, value]) => [key, { value, quality: 'estimated', source: SOURCE }]));
+}
+
+// Before submission take the generation index only. At completion accept only a newer
+// row from this session, including the first request after resuming an existing session.
+export async function readContextGeneration(home, sessionId, afterIndex) {
+  if (!path.isAbsolute(home ?? '') || !UUID.test(sessionId) || afterIndex === null) return null;
+  let db;
+  try {
+    const root = await realpath(home);
+    const file = path.join(root, '.gemini', 'antigravity-cli', 'conversations', sessionId + '.db');
+    try {
+      if (path.relative(file, await realpath(file)) !== '') return null;
+    } catch (error) {
+      return error.code === 'ENOENT' && afterIndex === undefined ? -1 : null;
+    }
+    const { DatabaseSync } = await import('node:sqlite');
+    db = new DatabaseSync(file, { readOnly: true });
+    if (afterIndex === undefined) {
+      return db.prepare('SELECT idx FROM gen_metadata ORDER BY idx DESC LIMIT 1').get()?.idx ?? -1;
+    }
+    const row = db.prepare(`SELECT CASE WHEN length(data) <= 16777216 THEN data END AS data
+      FROM gen_metadata WHERE idx > ? ORDER BY idx DESC LIMIT 1`).get(afterIndex);
+    return row?.data ? decodeBreakdown(row.data) : null;
+  } catch {
+    // Missing/busy databases, changed schemas and malformed records leave normal ACP usage intact.
+    return null;
+  } finally {
+    db?.close();
+  }
+}

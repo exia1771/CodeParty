@@ -67,6 +67,8 @@ Authentication credentials are stored in the instance's isolated home directory 
 - **Task Checklists, Live Work Panel & Quotas**: Syncs step progress (`[ ]` / `[/]` / `[x]`) from `brain/<sessionId>/task.md`, `live.work.v1` streaming updates, thought summaries, background tasks/subagents, and weekly/5-hour model group quotas and AI credits under Google sign-in.
 - **Branch Friend Cloning**: Automatically claims branch clone requests with isolated branch workspaces and runtime directories when connected to a clone-capable Hub.
 
+- **Context breakdown**. On Hubs that support v2 runtime metrics, the friend's context card shows estimates for the latest model request. System covers instructions and customizations such as rules, skills and subagent definitions. Tools covers built-in and MCP tool definitions. Messages covers the native chat history. The receiver reads counters from `gen_metadata` in its own session database. Unclassified groups are omitted, so the three amounts can differ from the ACP total. If no compatible record was written during the turn, only the usual context totals are available. Verified with agy 1.5.29 on WSL for new and resumed sessions.
+
 ## Configuration Example & Troubleshooting
 
 `config.json` is generated automatically and references only environment variable names:
