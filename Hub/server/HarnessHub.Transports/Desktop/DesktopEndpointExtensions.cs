@@ -373,7 +373,7 @@ public static class DesktopEndpointExtensions
             };
             if (messages is not null)
             {
-                var includeCards = result is PageResult<MessageView> &&
+                var includeCards = (result is MessageView or PageResult<MessageView>) &&
                     context.Request.Headers[DesktopMessageReceipts.HistoryCardsHeader] == DesktopMessageReceipts.Version;
                 var historyCards = includeCards
                     ? messages.Where(message => message.DesktopInteraction is not null)
