@@ -276,6 +276,7 @@ export class NativeRuntime extends EventEmitter {
   #processModePinned = false;
   #probeProviders;
   #quotaCredential = null;
+  #lastQuotaFailure = null;
 
   constructor(options = {}) {
     super();
@@ -471,6 +472,7 @@ export class NativeRuntime extends EventEmitter {
     this.beginShutdown();
     this.#started = false;
     this.#quotaCredential = null;
+    this.#lastQuotaFailure = null;
     const threads = [...this.#threads.values()];
     this.#threads.clear();
     for (const thread of threads) {
@@ -494,10 +496,20 @@ export class NativeRuntime extends EventEmitter {
     const credential = this.#quotaCredential;
     if (!credential) throw Object.assign(new Error('MINIMAX_QUOTA_UNSUPPORTED'), { code: 'unsupported' });
     const fetchImpl = this.options.quotaFetchImpl;
-    const meters = credential.kind === 'oauth'
-      ? await fetchMiniMaxCodingPlan({ ...credential, fetchImpl })
-      : await fetchMiniMaxBalance({ ...credential, region: await resolvePaygRegion(credential.home, credential.region), fetchImpl });
-    return { observed_at: new Date().toISOString(), stale_after_seconds: 900, meters };
+    try {
+      const meters = credential.kind === 'oauth'
+        ? await fetchMiniMaxCodingPlan({ ...credential, fetchImpl })
+        : await fetchMiniMaxBalance({ ...credential, region: await resolvePaygRegion(credential.home, credential.region), fetchImpl });
+      this.#lastQuotaFailure = null;
+      return { observed_at: new Date().toISOString(), stale_after_seconds: 900, meters };
+    } catch (error) {
+      if (error?.quotaStage) {
+        const failure = `${error.quotaStage}:${error.code}`;
+        if (failure !== this.#lastQuotaFailure) this.log?.warn?.('minimax-quota-refresh-failed', { stage: error.quotaStage, code: error.code });
+        this.#lastQuotaFailure = failure;
+      }
+      throw error;
+    }
   }
 
   modelCatalog() {

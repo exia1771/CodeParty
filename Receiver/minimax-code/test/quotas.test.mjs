@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { balanceMeters, fetchMiniMaxBalance, officialProviderRegion, resolvePaygRegion } from '../src/quotas.mjs';
+import { balanceMeters, fetchMiniMaxBalance, fetchMiniMaxCodingPlan, officialProviderRegion, resolvePaygRegion } from '../src/quotas.mjs';
 import { normalizeQuotaSnapshot } from '../../common/quota-sync.mjs';
 import { NativeRuntime } from '../src/native/runtime.mjs';
 import { FakeMinimaxPeer } from './fake-peer.mjs';
@@ -77,7 +77,7 @@ test('runtime exposes the same configured API key balance through the shared quo
   await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unsupported' });
 });
 
-test('runtime reads the selected OAuth account quota and picks up a refreshed native access token', async t => {
+test('runtime reads the signed-in personal workspace quota and picks up a refreshed native access token', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'minimax-oauth-quota-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const home = path.join(dir, 'home');
@@ -90,19 +90,36 @@ test('runtime reads the selected OAuth account quota and picks up a refreshed na
   await saveToken('synthetic-oauth-first');
   const reset = Date.now() + 60_000;
   const requested = [];
-  let usePercentEndpoint = false;
+  const warnings = [];
+  let reply = 'percent';
   const runtime = new NativeRuntime({ home, workspace: dir, peer: new FakeMinimaxPeer(), verifyAuth: true, region: 'global',
     customEnvValues: { MINIMAX_API_KEY: 'sk-api-stale-fixture' },
+    log: { info() {}, warn(event, fields) { warnings.push({ event, ...fields }); } },
     quotaFetchImpl: async (url, options) => {
       assert.equal(options.redirect, 'error');
-      requested.push(options.headers.Authorization);
-      if (url === 'https://api.minimax.io/backend/account/token_plan/remains_percent') {
-        assert.ok(usePercentEndpoint);
-        return Response.json({ model_remains: [{ model_name: 'general', current_interval_used_percent: '25%',
-          current_interval_total_percent: '100%', current_interval_status: 1, current_weekly_status: 3 }] });
+      const target = new URL(url);
+      requested.push([target.pathname, options.headers.Authorization]);
+      if (target.pathname === '/v1/api/user/info') {
+        assert.equal(target.origin, 'https://agent.minimax.io');
+        assert.equal(target.searchParams.get('user_id'), '0');
+        assert.equal(options.method, 'GET');
+        return Response.json({ data: { userInfo: { realUserID: 'synthetic-user' } } });
       }
-      assert.equal(url, 'https://api.minimax.io/v1/api/openplatform/coding_plan/remains');
-      if (usePercentEndpoint) return Response.json({ base_resp: { status_code: 1004 } });
+      if (target.pathname === '/matrix/api/v1/user/get_user_extra_info') {
+        assert.equal(target.origin, 'https://agent.minimax.io');
+        assert.equal(target.searchParams.get('user_id'), 'synthetic-user');
+        assert.equal(options.method, 'POST');
+        assert.equal(options.body, '{}');
+        assert.match(options.headers['x-signature'], /^[a-f0-9]{32}$/);
+        return Response.json({ workspaces: [{ workspace_type: 1, op_group_id: 'team-fixture' },
+          { workspace_type: 0, op_group_id: 'personal-fixture' }] });
+      }
+      assert.equal(url, 'https://platform.minimax.io/v1/api/openplatform/coding_plan/remains');
+      assert.equal(options.headers['X-Group-Id'], 'personal-fixture');
+      if (reply === 'denied') return new Response(null, { status: 403 });
+      if (reply === 'inactive') return Response.json({ base_resp: { status_code: 2062 } });
+      if (reply === 'counts') return Response.json({ model_remains: [{ model_name: 'general', current_interval_usage_count: 75,
+        current_interval_total_count: 100, current_weekly_status: 3 }] });
       return Response.json({ base_resp: { status_code: 0 }, model_remains: [
         { model_name: 'general', current_interval_remaining_percent: 0, end_time: reset, current_weekly_remaining_percent: 62.5 },
         { model_name: 'video', current_interval_remaining_percent: 100 },
@@ -115,11 +132,56 @@ test('runtime reads the selected OAuth account quota and picks up a refreshed na
     ['window', '0', 18000], ['period', '62.5', 604800],
   ]);
   assert.equal(snapshot.meters[0].resets_at, new Date(reset).toISOString());
+  assert.doesNotMatch(JSON.stringify(snapshot), /synthetic-user|personal-fixture|synthetic-oauth/);
   await saveToken('synthetic-oauth-renewed');
-  usePercentEndpoint = true;
+  reply = 'counts';
   const refreshed = normalizeQuotaSnapshot(await runtime.readQuotaSnapshot());
   assert.deepEqual(refreshed.meters.map(m => [m.kind, m.remaining]), [['window', '75']]);
+  assert.deepEqual(requested.slice(0, 6).map(([, bearer]) => bearer), [
+    ...Array(3).fill('Bearer synthetic-oauth-first'), ...Array(3).fill('Bearer synthetic-oauth-renewed'),
+  ]);
+  reply = 'inactive';
+  assert.deepEqual((await runtime.readQuotaSnapshot()).meters, []);
+  reply = 'denied';
+  await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unauthorized', quotaStage: 'subscription' });
+  await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unauthorized', quotaStage: 'subscription' });
+  const fetched = requested.length;
   await saveToken('synthetic-oauth-expired', Date.now() - 1);
-  await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unauthorized' });
-  assert.deepEqual(requested, ['Bearer synthetic-oauth-first', 'Bearer synthetic-oauth-renewed', 'Bearer synthetic-oauth-renewed']);
+  await assert.rejects(runtime.readQuotaSnapshot(), { code: 'unauthorized', quotaStage: 'oauth_store' });
+  assert.equal(requested.length, fetched);
+  assert.deepEqual(warnings.filter(warning => warning.event === 'minimax-quota-refresh-failed'), [
+    { event: 'minimax-quota-refresh-failed', stage: 'subscription', code: 'unauthorized' },
+    { event: 'minimax-quota-refresh-failed', stage: 'oauth_store', code: 'unauthorized' },
+  ]);
+});
+
+test('China OAuth uses regional account and platform hosts and requires a personal group', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'minimax-cn-quota-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const auth = path.join(home, 'auth', 'prod', 'cn', 'mcode-public');
+  await mkdir(auth, { recursive: true });
+  await writeFile(path.join(auth, 'auth-state.json'), JSON.stringify({ status: 'authenticated' }));
+  await writeFile(path.join(auth, 'auth.json'), JSON.stringify({ records: {
+    'com.minimax.mcode.oauth.prod.cn': { accessToken: 'synthetic-cn-oauth', expiresAtMs: Date.now() + 60_000 },
+  } }));
+  let hasPersonalGroup = false;
+  let quotaCalls = 0;
+  const readQuota = () => fetchMiniMaxCodingPlan({ region: 'cn', home, fetchImpl: async (url, options) => {
+    const target = new URL(url);
+    if (target.pathname === '/v1/api/openplatform/coding_plan/remains') {
+      quotaCalls++;
+      assert.equal(target.origin, 'https://www.minimaxi.com');
+      assert.equal(options.headers['X-Group-Id'], 'account-fixture');
+      return Response.json({ model_remains: [{ model_name: 'general', current_interval_remaining_percent: 84 }] });
+    }
+    assert.equal(target.origin, 'https://agent.minimaxi.com');
+    assert.equal(target.searchParams.get('lang'), 'zh');
+    if (target.pathname === '/v1/api/user/info') return Response.json({ data: { user_info: { real_user_id: 'fixture' } } });
+    return Response.json({ data: { workspaces: [{ workspace_type: hasPersonalGroup ? 0 : 1, op_group_id: 'account-fixture' }] } });
+  } });
+  await assert.rejects(readQuota(), { code: 'unavailable', quotaStage: 'workspace' });
+  assert.equal(quotaCalls, 0);
+  hasPersonalGroup = true;
+  assert.equal((await readQuota())[0].remaining, '84');
+  assert.equal(quotaCalls, 1);
 });

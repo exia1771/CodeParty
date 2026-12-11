@@ -1,11 +1,18 @@
 // MiniMax wallet and coding plan meters. Only the meters cross to the Hub.
+import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { msg } from '../../common/locale.mjs';
 
 const REGIONS = Object.freeze({
-  cn: { origin: 'https://api.minimaxi.com', currency: 'CNY' },
-  en: { origin: 'https://api.minimax.io', currency: 'USD' },
+  cn: {
+    origin: 'https://api.minimaxi.com', agent: 'https://agent.minimaxi.com', platform: 'https://www.minimaxi.com',
+    currency: 'CNY', language: 'zh',
+  },
+  en: {
+    origin: 'https://api.minimax.io', agent: 'https://agent.minimax.io', platform: 'https://platform.minimax.io',
+    currency: 'USD', language: 'en',
+  },
 });
 const fault = code => Object.assign(new Error('MINIMAX_QUOTA_' + code.toUpperCase()), { code });
 
@@ -47,17 +54,22 @@ export function balanceMeters(body, region) {
   }];
 }
 
-function requireProviderSuccess(body) {
-  const status = body?.base_resp?.status_code;
-  if (status !== 0) throw fault(status === 1004 || status === 2049 ? 'unauthorized' : status === 1002 ? 'rate_limited' : 'unavailable');
+function providerFault(status) {
+  if ([1004, 2049, 1000048].includes(status)) return fault('unauthorized');
+  return fault(status === 1002 ? 'rate_limited' : 'unavailable');
 }
 
-async function fetchQuota(url, token, fetchImpl) {
+function requireProviderSuccess(body) {
+  if (body?.base_resp?.status_code !== 0) throw providerFault(body?.base_resp?.status_code);
+}
+
+async function fetchQuota(url, token, fetchImpl, { headers, body, timeout = 10_000 } = {}) {
   let response;
   try {
     response = await fetchImpl(url, {
-      method: 'GET', headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
-      redirect: 'error', signal: AbortSignal.timeout(10_000),
+      method: body === undefined ? 'GET' : 'POST', body,
+      headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...headers },
+      redirect: 'error', signal: AbortSignal.timeout(timeout),
     });
   } catch { throw fault('unavailable'); }
   if (!response.ok) throw fault([401, 403].includes(response.status) ? 'unauthorized' : response.status === 429
@@ -89,14 +101,56 @@ async function readOAuthAccessToken(home, region) {
   return record.accessToken;
 }
 
+const md5 = value => createHash('md5').update(value).digest('hex');
+const accountId = value => (typeof value === 'string' && /^[\w-]{1,128}$/.test(value)) || (Number.isSafeInteger(value) && value >= 0)
+  ? String(value) : null;
+
+// MiniMax Code's public account client uses these fields for client attribution.
+// The OAuth bearer remains the only credential. Keep account data out of Hub snapshots.
+async function accountRequest(spec, endpoint, token, fetchImpl, userId) {
+  const now = Date.now();
+  const seconds = Math.floor(now / 1000);
+  const url = new URL(endpoint, spec.agent);
+  url.search = new URLSearchParams({
+    device_platform: 'mcode', biz_id: '3', app_id: '3001', version_code: '22201', unix: String(now),
+    timezone_offset: String(-new Date(now).getTimezoneOffset() * 60),
+    sys_language: spec.language, lang: spec.language, device_id: '0', os_name: process.platform,
+    browser_name: 'mcode', user_id: userId ?? '0', client: 'mcode',
+  }).toString();
+  const response = await fetchQuota(url.href, token, fetchImpl, {
+    timeout: 5_000,
+    body: userId ? '{}' : undefined,
+    headers: {
+      'Content-Type': 'application/json', 'User-Agent': 'MiniMaxCode',
+      yy: md5(`${encodeURIComponent(url.pathname + url.search)}_{}${md5(String(now))}ooui`),
+      'x-timestamp': String(seconds), 'x-signature': md5(`${seconds}I*7Cf%WZ#S&%1RlZJ&C2${userId ? '{}' : ''}`),
+    },
+  });
+  for (const status of [response?.statusInfo?.code, response?.base_resp?.status_code]) {
+    if (typeof status === 'number' && status !== 0) throw providerFault(status);
+  }
+  return response;
+}
+
+async function withQuotaStage(stage, query) {
+  try { return await query(); }
+  catch (error) {
+    const code = ['unauthorized', 'rate_limited', 'unsupported'].includes(error?.code) ? error.code : 'unavailable';
+    throw Object.assign(fault(code), { quotaStage: stage });
+  }
+}
+
 function percent(value) {
   if (typeof value === 'string' && /^\d+(?:\.\d+)?%?$/.test(value)) return Number.parseFloat(value);
   return typeof value === 'number' ? value : NaN;
 }
 
-function planMeters(body, { percentEndpoint = false } = {}) {
-  if (!percentEndpoint || body?.base_resp != null) requireProviderSuccess(body);
-  const coding = Array.isArray(body.model_remains) ? body.model_remains.find(item => item?.model_name === 'general') : null;
+function planMeters(body) {
+  if (body?.base_resp?.status_code === 2062) return [];
+  if (body?.base_resp != null) requireProviderSuccess(body);
+  const rows = Array.isArray(body?.model_remains) ? body.model_remains : [];
+  const coding = rows.find(item => item?.model_name === 'general') ?? rows.find(item =>
+    item && typeof item === 'object' && !/video|speech|music|image/i.test(item.model_name ?? ''));
   const meters = [];
   let unlimited = false;
   for (const [period, id, label, kind, seconds, reset] of [
@@ -108,8 +162,13 @@ function planMeters(body, { percentEndpoint = false } = {}) {
     const reported = percent(coding?.[`${prefix}remaining_percent`]);
     const used = percent(coding?.[`${prefix}used_percent`]);
     const total = percent(coding?.[`${prefix}total_percent`]);
+    // The legacy count named usage_count represents the remaining allowance.
+    const remainingCount = coding?.[`${prefix}usage_count`];
+    const totalCount = coding?.[`${prefix}total_count`];
     const remaining = Number.isFinite(reported) ? reported
-      : total > 0 && used >= 0 && used <= total ? (total - used) / total * 100 : NaN;
+      : total > 0 && used >= 0 && used <= total ? (total - used) / total * 100
+        : Number.isFinite(totalCount) && totalCount > 0 && Number.isFinite(remainingCount)
+          ? remainingCount / totalCount * 100 : NaN;
     if (!Number.isFinite(remaining) || remaining < 0 || remaining > 100) continue;
     const end = coding[reset];
     meters.push({ id, label, kind, unit: 'percent', quality: 'reported', window_seconds: seconds,
@@ -123,11 +182,23 @@ function planMeters(body, { percentEndpoint = false } = {}) {
 export async function fetchMiniMaxCodingPlan({ region, home, fetchImpl = globalThis.fetch } = {}) {
   const spec = REGIONS[region];
   if (!spec || !home) throw fault('unsupported');
-  const token = await readOAuthAccessToken(home, region);
-  try {
-    return planMeters(await fetchQuota(`${spec.origin}/v1/api/openplatform/coding_plan/remains`, token, fetchImpl));
-  } catch (error) {
-    if (!['unsupported', 'unavailable', 'unauthorized'].includes(error.code)) throw error;
-    return planMeters(await fetchQuota(`${spec.origin}/backend/account/token_plan/remains_percent`, token, fetchImpl), { percentEndpoint: true });
-  }
+  const token = await withQuotaStage('oauth_store', () => readOAuthAccessToken(home, region));
+  const userId = await withQuotaStage('account', async () => {
+    const body = await accountRequest(spec, '/v1/api/user/info', token, fetchImpl);
+    const user = body?.data?.userInfo ?? body?.data?.user_info ?? body?.userInfo ?? body?.user_info;
+    const id = accountId(user?.realUserID ?? user?.real_user_id);
+    if (!id) throw fault('unavailable');
+    return id;
+  });
+  const groupId = await withQuotaStage('workspace', async () => {
+    const body = await accountRequest(spec, '/matrix/api/v1/user/get_user_extra_info', token, fetchImpl, userId);
+    const workspaces = body?.workspaces ?? body?.data?.workspaces;
+    const personal = Array.isArray(workspaces) && workspaces.find(workspace => workspace?.workspace_type === 0);
+    const id = accountId(personal?.op_group_id);
+    if (!id) throw fault('unavailable');
+    return id;
+  });
+  return withQuotaStage('subscription', async () => planMeters(await fetchQuota(
+    `${spec.platform}/v1/api/openplatform/coding_plan/remains`, token, fetchImpl, { headers: { 'X-Group-Id': groupId } },
+  )));
 }
