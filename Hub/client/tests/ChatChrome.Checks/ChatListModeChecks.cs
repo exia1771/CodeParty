@@ -870,8 +870,13 @@ internal static class ChatListModeChecks
             Pause(400);
 
             // 已加载待办为 0、历史页外仍有待办：角标与面板共用同一状态，两边都要显示。
+            // 答复后的回包只保留页外那一张；第一页为空但仍有后续游标，扫描必须追到末页。
             surface.UsePendingScan(scan);
-            pages = PendingPage;
+            pages = cursor => cursor switch
+            {
+                null => new PageResult<InteractionView> { Items = [], NextCursor = "c1" },
+                _ => new PageResult<InteractionView> { Items = [PendingCard(Guid.NewGuid(), pageOutMessageId, projectId)], NextCursor = null }
+            };
             pendingCard.Apply(new InteractionView
             {
                 InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
@@ -882,7 +887,8 @@ internal static class ChatListModeChecks
             });
             Pause(700);
             Assert(surface.Filter.PendingCount == 0, "the handled card was still counted as a loaded pending card");
-            Assert(surface.Filter.HasPendingScan && surface.Filter.PendingScanCount == 2 && surface.Filter.HasPending,
+            Assert(surface.Filter.HasPendingScan && surface.Filter.IsPendingScanComplete && surface.Filter.PendingScanCount == 1
+                && surface.Filter.HasPending && surface.Filter.PendingChipText == "1",
                 "a pending card outside the loaded history did not reach the shared pending state");
 
             // 页外回复目标：按真实 ReplyToMessageId 批量核实作者；核实过才用于引用胶囊和「涉及我」，读不到只说未知。
