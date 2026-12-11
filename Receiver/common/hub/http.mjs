@@ -200,7 +200,7 @@ export class HubClient {
         'X-HarnessHub-Receiver-Turn-Progress': '1',
         'X-HarnessHub-Timeline-Activities': '1',
         'X-HarnessHub-Request-Usage': '1',
-        'X-HarnessHub-Memory-Management': '1',
+        'X-HarnessHub-Memory-Settings': '1',
       },
     }, { signal });
     const body = await response.json();

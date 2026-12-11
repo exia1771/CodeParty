@@ -80,9 +80,9 @@ public sealed class ServiceGateway
     public bool SupportsRequestUsage => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverRequestUsage: true };
 
-    /// <summary>Transient user-initiated Receiver memory directory and View advertised in Hub meta.</summary>
-    public bool SupportsMemoryManagement => (connection is null && fixedEntries is null && current()?.Memory is not null)
-        || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverMemoryManagement: true };
+    /// <summary>Receiver-owned Memory switches advertised in Hub meta.</summary>
+    public bool SupportsMemorySettings => (connection is null && fixedEntries is null && current()?.Memory is not null)
+        || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverMemorySettings: true };
 
     public bool SupportsBrowserPreviews => (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverBrowserPreviews: true };
 
@@ -225,20 +225,22 @@ public sealed class ServiceGateway
             : set.Resources.BrowseAsync(projectId, query, cancellationToken), cancellationToken));
     }
 
-    public Task<ReceiverMemoryResult> ListReceiverMemoryAsync(Guid projectId, ReceiverMemoryQuery query, CancellationToken cancellationToken = default)
+    public Task<ReceiverMemorySettingsView> GetReceiverMemorySettingsAsync(Guid connectorId, Guid receiverInstanceId,
+        CancellationToken cancellationToken = default)
     {
         var set = Capture();
         return Observe(set, Task.Run(() => set.Memory is null
             ? throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedCapability, Loc.T("Memory.HubUnsupported"))
-            : set.Memory.ListAsync(projectId, query, cancellationToken), cancellationToken));
+            : set.Memory.GetSettingsAsync(connectorId, receiverInstanceId, cancellationToken), cancellationToken));
     }
 
-    public Task<ReceiverMemoryResult> ReadReceiverMemoryAsync(Guid projectId, ReceiverMemoryQuery query, CancellationToken cancellationToken = default)
+    public Task<ReceiverMemorySettingsView> UpdateReceiverMemorySettingsAsync(Guid connectorId, Guid receiverInstanceId,
+        ReceiverMemorySettingsUpdate update, CancellationToken cancellationToken = default)
     {
         var set = Capture();
         return Observe(set, Task.Run(() => set.Memory is null
             ? throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedCapability, Loc.T("Memory.HubUnsupported"))
-            : set.Memory.ReadAsync(projectId, query, cancellationToken), cancellationToken));
+            : set.Memory.UpdateSettingsAsync(connectorId, receiverInstanceId, update, cancellationToken), cancellationToken));
     }
 
     public Task<IBrowserPreviewStreamConnection> ConnectBrowserPreviewStreamAsync(

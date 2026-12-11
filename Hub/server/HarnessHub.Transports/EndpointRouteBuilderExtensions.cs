@@ -106,8 +106,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { ReceiverRequestUsage = false } };
                 if (context.Request.Headers[DesktopProtocol.TimelineActivitiesHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { TimelineActivities = false } };
-                if (context.Request.Headers[DesktopProtocol.MemoryManagementHeader] != DesktopProtocol.Version)
-                    view = view with { Entries = view.Entries with { ReceiverMemoryManagement = false } };
+                if (context.Request.Headers[DesktopProtocol.MemorySettingsHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { ReceiverMemorySettings = false } };
                 return ApiResults.Data(context, view);
             });
 
@@ -298,14 +298,14 @@ public static class EndpointRouteBuilderExtensions
             (Guid receiver_instance_id, bool? inbox_wake, IReceiverWorkspaceService workspaces, HttpContext context) =>
                 HandleWorkspaceEventsAsync(receiver_instance_id, inbox_wake == true, context, workspaces));
 
-        api.MapPost("/projects/{projectId:guid}/receiver-memory/sync",
-            (Guid projectId, IReceiverMemoryService memory, HttpContext context) => ApiResults.RunAsync(context, async () =>
+        api.MapPost("/receiver-memory/settings/sync",
+            (IReceiverMemoryService memory, HttpContext context) => ApiResults.RunAsync(context, async () =>
             {
                 context.Response.Headers.CacheControl = "no-store";
-                RequestBodyLimit.Apply(context, 256 * 1024);
-                var command = await JsonSerializer.DeserializeAsync<ReceiverMemorySync>(context.Request.Body,
-                    HarnessJson.Options, context.RequestAborted) ?? throw Fail.Validation("A memory synchronization body is required.");
-                return ApiResults.Data(context, await memory.SyncAsync(projectId, command, context.RequestAborted));
+                RequestBodyLimit.Apply(context, 16 * 1024);
+                var command = await JsonSerializer.DeserializeAsync<ReceiverMemorySettingsSync>(context.Request.Body,
+                    HarnessJson.Options, context.RequestAborted) ?? throw Fail.Validation("A memory settings synchronization body is required.");
+                return ApiResults.Data(context, await memory.SyncSettingsAsync(command, context.RequestAborted));
             }));
 
         api.MapPost("/projects/{projectId:guid}/receiver-resources/sync",

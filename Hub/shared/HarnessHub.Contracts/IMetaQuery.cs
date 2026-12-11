@@ -301,9 +301,9 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TimelineActivities { get; init; }
 
-    [JsonPropertyName("receiver_memory_management")]
+    [JsonPropertyName("receiver_memory_settings")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool ReceiverMemoryManagement { get; init; }
+    public bool ReceiverMemorySettings { get; init; }
 
     [JsonPropertyName("receiver_endpoint_profiles")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
