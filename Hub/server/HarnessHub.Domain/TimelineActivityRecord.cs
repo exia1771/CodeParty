@@ -23,6 +23,7 @@ public sealed class TimelineActivityRecord
     public Guid? SessionTaskId { get; init; }
     public string? PlanEntryId { get; init; }
     public string? TurnKey { get; init; }
+    public Guid? SourceEventId { get; init; }
     public int? StepsTotal { get; init; }
     public int? StepsCompleted { get; init; }
     public int? StepsInProgress { get; init; }

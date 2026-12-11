@@ -18,6 +18,9 @@ public sealed record TimelineActivityAttribution
     public string? TurnKey { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Skill { get; init; }
+    /// <summary>Source delivery event observed for this exact native turn; opt-in only.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? SourceEventId { get; init; }
 }
 
 /// <summary>Before and after are mutually exclusive, exclusive sequence boundaries.</summary>

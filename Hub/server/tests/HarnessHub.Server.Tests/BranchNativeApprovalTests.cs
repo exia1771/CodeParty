@@ -24,7 +24,8 @@ public sealed partial class BranchSessionTests
         var input = await SendAsync(route, "Fixed branch native input", other);
         var row = Assert.Single(await RowsAsync(route));
         await ReportAsync(route, true, [Element(row, other)]);
-        var command = NativeApproval(route, row, operation ? await EventIdAsync(route.ProjectId, input) : null);
+        var sourceId = await EventIdAsync(route.ProjectId, input);
+        var command = NativeApproval(route, row, operation ? sourceId : null) with { ActivitySourceEventId = sourceId };
         var card = (await fixture.SendCommandAsync<InteractionView>(route.World.Developer.Client, route.ProjectId,
             CommandOperations.InteractionsCreate, command, NativeKey(route, "create"))).Data;
         Assert.Equal(other, (await Queries.GetMessageAsync(route.ProjectId, card.MessageId)).BranchId);
@@ -33,6 +34,11 @@ public sealed partial class BranchSessionTests
         var replay = await fixture.SendCommandAsync<InteractionView>(route.World.Developer.Client, route.ProjectId,
             CommandOperations.InteractionsCreate, command, NativeKey(route, "create"));
         Assert.Equal(card.InteractionId, replay.Data.InteractionId);
+        var attributionQuery = new ActivityAttributionQuery { MessageIds = [card.MessageId] };
+        var attribution = Assert.Single((await Admin.GetActivityAttributionsAsync(route.ProjectId, other, attributionQuery)).Messages);
+        Assert.Equal(sourceId, attribution.Attribution.SourceEventId);
+        Assert.Equal(input, attribution.Attribution.AnchorMessageId);
+        Assert.Empty((await Admin.GetActivityAttributionsAsync(route.ProjectId, route.Binding.BranchId!.Value, attributionQuery)).Messages);
 
         var answered = (await Commands.RespondInteractionAsync(route.ProjectId, new RespondInteractionCommand
         {
@@ -60,6 +66,7 @@ public sealed partial class BranchSessionTests
         }
         Assert.Equal(other, (await Queries.GetMessageAsync(route.ProjectId, card.MessageId)).BranchId);
         Assert.Single((await Queries.GetInteractionsAsync(route.ProjectId, null, null)).Items);
+        Assert.Equal(attribution, Assert.Single((await Admin.GetActivityAttributionsAsync(route.ProjectId, other, attributionQuery)).Messages));
     }
 
     [Fact]

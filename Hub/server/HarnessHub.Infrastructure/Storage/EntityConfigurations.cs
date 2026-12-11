@@ -244,6 +244,7 @@ internal sealed class InteractionConfiguration : IEntityTypeConfiguration<Intera
         builder.Property(x => x.ReceiverContextJson).HasColumnName("receiver_context_json");
         builder.Property(x => x.ApprovalOptionsJson).HasColumnName("approval_options_json").HasDefaultValue("[]").IsRequired();
         builder.Property(x => x.OperationContextJson).HasColumnName("operation_context_json");
+        builder.Property(x => x.ActivitySourceEventId).HasColumnName("activity_source_event_id");
         builder.Property(x => x.OperationState).HasColumnName("operation_state");
         builder.Property(x => x.OperationActionsJson).HasColumnName("operation_actions_json").HasDefaultValue("{}").IsRequired();
         builder.Property(x => x.NativeRef).HasColumnName("native_ref").HasMaxLength(256).IsRequired();

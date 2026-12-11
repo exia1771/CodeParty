@@ -1350,11 +1350,11 @@ export class NativeRuntime extends EventEmitter {
 
   // ---- Background tasks ---------------------------------------------------------------------
 
-  _emitTask(thread, id, task) {
+  _emitTask(thread, id, task, originTurnId = null) {
     const known = thread.tasks.get(id);
     if (known && ['completed', 'failed', 'cancelled', 'unknown'].includes(task.status)) known.ended = true;
     else if (known && task.status === 'running' && task.reopen) known.ended = false;
-    this.emit('background', { threadId: thread.id, id, task });
+    this.emit('background', { threadId: thread.id, id, task, ...(originTurnId ? { turnId: originTurnId } : {}) });
   }
 
   _settleTask(thread, id, known, message, patch) {
@@ -1412,7 +1412,7 @@ export class NativeRuntime extends EventEmitter {
         if (entry?.ambient === true || !id || thread.tasks.has(id)) continue;
         const held = thread.foreground.get(id);
         thread.foreground.delete(id);
-        this._trackTask(thread, held?.entry ?? entry, held?.input ?? null);
+        this._trackTask(thread, held?.entry ?? entry, held?.input ?? null, held?.originTurnId ?? null);
       }
       return;
     }
@@ -1426,21 +1426,24 @@ export class NativeRuntime extends EventEmitter {
       if (message.ambient === true || (known?.ended && (!runId || runId === known.runId))) return;
       if (known?.kind === 'command' && known.runId && (runId && runId < known.runId
         || known.commandResult && (!runId || runId === known.runId))) return;
-      const input = (turn ?? thread.active)?.tools.get(text(message.tool_use_id))?.input ?? null;
+      const owner = turn ?? thread.active;
+      const tool = owner?.tools.get(text(message.tool_use_id));
+      const input = tool?.input ?? null;
+      const originTurnId = tool ? owner.id : null;
       // A long foreground command is a task too (is_backgrounded false): part of the turn, not background
       // work, unless it is moved to the background later. Subagents are helpers either way.
       if (message.task_type === 'local_bash' && message.is_backgrounded !== true && !thread.tasks.has(id)) {
-        thread.foreground.set(id, { entry: message, input });
+        thread.foreground.set(id, { entry: message, input, originTurnId });
         if (thread.foreground.size > MAX_TASKS) thread.foreground.delete(thread.foreground.keys().next().value);
         return;
       }
-      this._trackTask(thread, message, input);
+      this._trackTask(thread, message, input, originTurnId);
       return;
     }
     if (message.subtype === 'task_updated' && message.patch?.is_backgrounded === true && thread.foreground.has(id)) {
       const held = thread.foreground.get(id);
       thread.foreground.delete(id);
-      this._trackTask(thread, held.entry, held.input);
+      this._trackTask(thread, held.entry, held.input, held.originTurnId);
     }
     if (message.subtype === 'task_notification') thread.foreground.delete(id);
     const known = thread.tasks.get(id);
@@ -1465,14 +1468,18 @@ export class NativeRuntime extends EventEmitter {
     }
   }
 
-  _trackTask(thread, entry, toolInput) {
+  _trackTask(thread, entry, toolInput, originTurnId = null) {
     const id = entry.task_id;
     const kind = TASK_KINDS[entry.task_type] ?? (text(entry.subagent_type) ? 'subagent' : 'other');
     const previous = thread.tasks.get(id);
     const agentId = text(entry.agent_id) ?? text(entry.agentID) ?? id;
-    const reopened = previous?.ended && text(entry.run_id) && text(entry.run_id) !== previous.runId;
+    const runId = text(entry.run_id);
+    const reopened = previous?.ended && runId && runId !== previous.runId;
+    // The task list can announce a helper before task_started provides its tool_use_id.
+    // Refine only that same task/run; later reopens cannot replace the initial origin.
+    const sourceTurnId = previous?.originTurnId ?? (!reopened && (!previous?.runId || previous.runId === runId) ? originTurnId : null);
     if (reopened) { thread.helperApprovalReasons.delete(id); thread.helperApprovalReasons.delete(agentId); }
-    thread.tasks.set(id, { kind, ended: false, runId: text(entry.run_id), agentId,
+    thread.tasks.set(id, { kind, ended: false, runId, agentId, originTurnId: sourceTurnId,
       ...(!reopened && previous?.stopReason ? { stopReason: previous.stopReason } : {}) });
     if (thread.tasks.size > MAX_TASKS) thread.tasks.delete(thread.tasks.keys().next().value);
     const toolUseId = text(entry.tool_use_id);
@@ -1482,7 +1489,7 @@ export class NativeRuntime extends EventEmitter {
     }
     const detail = kind === 'command' ? text(toolInput?.command) : kind === 'subagent' ? text(entry.prompt) ?? text(toolInput?.prompt) : null;
     this._emitTask(thread, id, { kind, status: 'running', reopen: true, ...(firstLine(entry.description) ? { title: firstLine(entry.description) } : {}),
-      ...(detail ? { detail } : {}), ...(text(entry.subagent_type) ? { agentLabel: entry.subagent_type } : {}) });
+      ...(detail ? { detail } : {}), ...(text(entry.subagent_type) ? { agentLabel: entry.subagent_type } : {}) }, previous?.originTurnId ? null : sourceTurnId);
   }
 
   _taskStopResult(thread, id, nativeSummary) {
@@ -1641,7 +1648,11 @@ export class NativeRuntime extends EventEmitter {
       }
       const isCurrent = () => sessionCurrent() && (Boolean(helper) || thread.active === turn && !turn.terminal);
       const sessionRule = review.sessionRule ?? null;
-      const approval = { id, threadId: thread.id, turnId: turn?.id ?? null, helperThreadId: helper, queryOwner: query, kind, forcePrompt,
+      // The SDK uses agentID for helper approvals, which need not equal task_id.
+      const helperTasks = helper ? [...thread.tasks].filter(([taskId, task]) => taskId === helper || task.agentId === helper) : [];
+      const activityTaskId = helperTasks.length === 1 ? helperTasks[0][0] : null;
+      const approval = { id, threadId: thread.id, turnId: turn?.id ?? null, helperThreadId: helper,
+        ...(activityTaskId ? { activityTaskId } : {}), queryOwner: query, kind, forcePrompt,
         decisions: sessionRule ? ['accept', 'acceptForSession', 'decline', 'cancel'] : ['accept', 'decline', 'cancel'], isCurrent,
         review: review.unavailable ? null : review, reviewUnavailable: review.unavailable,
         respond: (decision, details = {}) => {
@@ -1779,7 +1790,7 @@ export class NativeRuntime extends EventEmitter {
     }
     if (approval.helperThreadId && status === 'approved') thread.helperApprovalReasons.delete(approval.helperThreadId);
     this.emit('approval-state', { threadId: thread.id, turnId: approval.turnId ?? null,
-      helperThreadId: approval.helperThreadId ?? null, status, reason });
+      helperThreadId: approval.helperThreadId ?? null, ...(approval.activityTaskId ? { activityTaskId: approval.activityTaskId } : {}), status, reason });
   }
 
   _cancelApprovals(threadId, { turnId = null, includeHelpers = true, reason = 'approval_cancelled' } = {}) {

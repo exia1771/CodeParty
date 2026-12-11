@@ -31,6 +31,16 @@ internal static class TimelineActivities
     {
         if (command.TimelinePlanTurnKey is { } planTurnKey && (!LowerHex(planTurnKey, 64) || PlanTime(command.Snapshot) is null))
             throw Fail.Validation("A timeline plan turn key must be a lowercase SHA-256 digest with an observed plan timestamp.", "timeline_plan_turn_key");
+        if (command.TimelinePlanSourceEventId is { } planSource && (planSource == Guid.Empty || command.TimelinePlanTurnKey is null))
+            throw Fail.Validation("A plan source requires its observed native turn key.", "timeline_plan_source_event_id");
+        if (command.BackgroundAttribution is { } background)
+        {
+            var taskIds = (command.Snapshot.BackgroundTasks ?? []).Select(task => task.Id).ToHashSet(StringComparer.Ordinal);
+            if (background.Count > ReceiverBackgroundTaskLimits.MaxTasks || background.Any(row =>
+                row is null || row.SourceEventId == Guid.Empty || !taskIds.Contains(row.TaskId)) ||
+                background.Select(row => row.TaskId).Distinct(StringComparer.Ordinal).Count() != background.Count)
+                throw Fail.Validation("Background attribution must uniquely reference reported tasks.", "background_attribution");
+        }
         if (command.TimelineAttribution is not { } attribution) return;
         if (attribution.Count > TimelineActivityLimits.MaxAttributions)
             throw Fail.Validation("Too many timeline attribution records.", "timeline_attribution");
@@ -45,6 +55,8 @@ internal static class TimelineActivities
                 throw Fail.Validation("Timeline attribution must uniquely reference a real snapshot tool item.", field + ".item_id");
             if (entry.TurnKey is { } turnKey && !LowerHex(turnKey, 64))
                 throw Fail.Validation("A turn key must be a lowercase SHA-256 digest.", field + ".turn_key");
+            if (entry.SourceEventId is { } evidence && (evidence == Guid.Empty || entry.TurnKey is null))
+                throw Fail.Validation("A source requires its observed native turn key.", field + ".source_event_id");
             if (entry.Skill == false || entry.Skill == true && items[entry.ItemId].Any(value => value.Item.Kind != ReceiverWorkItemKinds.Tool))
                 throw Fail.Validation("Skill attribution requires a tool item and true.", field + ".skill");
         }
@@ -63,6 +75,10 @@ internal static class TimelineActivities
                 !EquivalentItem(previous.Item, value.Item) || previous.PlanEntryId != value.PlanEntryId || attribution.ContainsKey(value.Item.Id))
             .OrderByDescending(value => value.Item.StartedAt).ThenBy(value => value.Item.Id, StringComparer.Ordinal)
             .Select(value => (Observation: value, Id: ActivityId(member, branchId, connectorId, command.SessionKey, "tool", value.Item.Id))).ToArray();
+        ActivitySourceResolver? resolver = null;
+        Guid? Source(Guid? candidate) => candidate is { } eventId &&
+            (resolver ??= new ActivitySourceResolver(session, member.ProjectId, branchId))
+                .Delivered(member.MembershipId, member.AgentId, connectorId, eventId) is not null ? eventId : null;
         var plan = command.Snapshot.Plan;
         var previousPlan = prior?.Plan ?? [];
         var planChanged = !SamePlan(previousPlan, plan);
@@ -127,6 +143,8 @@ internal static class TimelineActivities
             var duration = matchingStatus && IsTerminal(item.Status) ? item.DurationMs ?? existing?.DurationMs :
                 existing?.DurationMs ?? (matchingStatus ? item.DurationMs : null);
             var turnKey = existing?.TurnKey ?? proof?.TurnKey;
+            var sourceEventId = existing?.SourceEventId ??
+                (turnKey != null && turnKey == proof?.TurnKey ? Source(proof?.SourceEventId) : null);
             // The first observed plan/step is the binding. A later plan may reuse its
             // index or move the tool into another grouping; that is not a new ancestry.
             var taskId = existing is not null ? existing.SessionTaskId :
@@ -134,7 +152,7 @@ internal static class TimelineActivities
             var planEntryId = existing is not null ? existing.PlanEntryId : taskId is not null ? observation.PlanEntryId : null;
             var planUpdated = existing is not null ? existing.PlanUpdatedAt : planEntryId is not null ? PlanTime(command.Snapshot) : null;
             if (existing is not null && existing.Subtype == subtype && existing.Status == status && existing.EndedAt == ended &&
-                existing.DurationMs == duration && existing.TurnKey == turnKey && existing.SessionTaskId == taskId &&
+                existing.DurationMs == duration && existing.TurnKey == turnKey && existing.SourceEventId == sourceEventId && existing.SessionTaskId == taskId &&
                 existing.PlanEntryId == planEntryId) continue;
             added.Add(new TimelineActivityRecord
             {
@@ -142,7 +160,7 @@ internal static class TimelineActivities
                 BranchId = branchId, ConnectorId = connectorId, SessionKey = command.SessionKey, ActivityId = id,
                 Kind = "tool", Subtype = subtype, Summary = subtype == "skill" ? "Skill" : null,
                 Status = status, StartedAt = started, EndedAt = ended,
-                DurationMs = duration, ObservedAt = now, TimeSource = "receiver_observed", TurnKey = turnKey,
+                DurationMs = duration, ObservedAt = now, TimeSource = "receiver_observed", TurnKey = turnKey, SourceEventId = sourceEventId,
                 SessionTaskId = taskId, PlanEntryId = planEntryId, PlanUpdatedAt = planUpdated,
                 FirstObservedEventSeq = FirstAnchor(existing, item.StartedAt)
             });
@@ -163,7 +181,7 @@ internal static class TimelineActivities
                 BranchId = branchId, ConnectorId = connectorId, SessionKey = command.SessionKey, ActivityId = id,
                 Kind = "plan", Subtype = subtype, Status = "observed", StartedAt = updated ?? now, ObservedAt = now,
                 TimeSource = updated is null ? "hub_observed" : "receiver_observed", SessionTaskId = plan.Count == 0 ? null : task?.TaskId,
-                TurnKey = command.TimelinePlanTurnKey, PlanUpdatedAt = updated, StepsTotal = plan.Count,
+                TurnKey = command.TimelinePlanTurnKey, SourceEventId = Source(command.TimelinePlanSourceEventId), PlanUpdatedAt = updated, StepsTotal = plan.Count,
                 StepsCompleted = plan.Count(entry => entry.Status == ReceiverWorkPlanStatuses.Completed),
                 StepsInProgress = plan.Count(entry => entry.Status == ReceiverWorkPlanStatuses.InProgress), FirstObservedEventSeq = FirstAnchor(null, updated)
             });

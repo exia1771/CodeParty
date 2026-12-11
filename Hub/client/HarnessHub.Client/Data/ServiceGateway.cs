@@ -80,6 +80,9 @@ public sealed class ServiceGateway
     public bool SupportsTimelineActivities => (connection is null && fixedEntries is null)
         || (connection?.Meta?.Entries ?? fixedEntries) is { TimelineActivities: true };
 
+    public bool SupportsActivityAttributions => (connection is null && fixedEntries is null)
+        || (connection?.Meta?.Entries ?? fixedEntries) is { ActivityAttributions: true };
+
     /// <summary>Model request-level usage ledger query (<c>GetRequestUsageAsync</c>) advertised in Hub meta.</summary>
     public bool SupportsRequestUsage => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { ReceiverRequestUsage: true };
