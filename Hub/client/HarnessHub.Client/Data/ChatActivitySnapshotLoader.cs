@@ -12,14 +12,23 @@ namespace HarnessHub.Client.Data;
 /// Consumes Sol's official <see cref="ChatActivitySnapshotQuery"/> / <see cref="ChatActivitySnapshotPage"/> DTOs
 /// gated by <see cref="ServiceGateway.SupportsChatActivitySnapshots"/> with zero duplicate client DTOs.
 /// <list type="bullet">
-/// <item><description>Walks durable turn history via <c>HasMore</c> / <c>NextSequence</c> (<c>BeforeSequence</c> for older, <c>AfterSequence</c> for newer) — never using <c>Sequence</c> as a message position or timestamp.</description></item>
-/// <item><description>Requests on-demand turn details via <c>Turns</c> (chunked to <see cref="ChatActivitySnapshotQuery.MaxReferences"/> = 200) because existing observations update plan/outcome/usage without creating a new sequence.</description></item>
+/// <item><description>Separates durable history pagination (<c>IncludeHistory=true</c>, <c>BeforeSequence</c>/<c>AfterSequence</c>, <c>NextSequence</c>, <c>HasMore</c>) from on-demand <c>Turns</c> detail reads (<c>IncludeHistory=false</c>) so detail sequences never corrupt history cursors.</description></item>
+/// <item><description>Drains incremental continuation pages along <c>NextSequence</c> while <c>HasMore</c> is true, never skipping intermediate unread history.</description></item>
 /// <item><description>Checks gateway generation before <c>endpointUnsupported</c>, enforces branch / clear-history fences, and issues zero RPCs against older Hubs lacking <c>chat_activity_snapshots</c>.</description></item>
 /// </list>
 /// </summary>
 public sealed class ChatActivitySnapshotLoader : IDisposable
 {
+    private const int MaxIncrementalPagesPerRefresh = 20;
     private static readonly TimeSpan CoalesceDelay = TimeSpan.FromMilliseconds(150);
+
+    private enum PageKind
+    {
+        InitialHistory,
+        OlderHistory,
+        IncrementalHistory,
+        DetailOnly
+    }
 
     private readonly ServiceGateway gateway;
     private readonly Guid projectId;
@@ -34,10 +43,12 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
     private Guid? trackedBranchId;
     private int generation;
     private bool initialLoaded;
-    private long oldestSequence = long.MaxValue;
-    private long newestSequence;
+    private long? oldestHistorySequence;
+    private long afterHistorySequence;
+    private bool hasMoreHistory;
     private bool paused = true;
     private bool busy;
+    private Task? inFlight;
     private bool again;
     private bool pendingDetailRefresh;
     private bool disposed;
@@ -63,17 +74,23 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
     /// <summary>The currently viewed branch; null when the Hub has no branch scope.</summary>
     public Func<Guid?>? ShownBranch { get; set; }
 
+    /// <summary>Raised whenever <see cref="HasMoreHistory"/> changes so the real history edge stays synchronized.</summary>
+    public event EventHandler? HistoryStateChanged;
+
     /// <summary>Number of RPC requests sent (diagnostics &amp; checks).</summary>
     public int Reads { get; private set; }
 
     /// <summary>True when older durable turn observations exist beyond <see cref="OldestSequence"/>.</summary>
-    public bool HasMoreHistory { get; private set; }
+    public bool HasMoreHistory => hasMoreHistory;
 
     /// <summary>Coverage reported by the Hub (always "partial" per contract).</summary>
     public string Coverage { get; private set; } = "partial";
 
-    /// <summary>Lowest durable observation sequence paged so far, or null before first history page.</summary>
-    public long? OldestSequence => oldestSequence < long.MaxValue ? oldestSequence : null;
+    /// <summary>Lowest durable observation sequence paged so far, or null before first non-empty history page.</summary>
+    public long? OldestSequence => oldestHistorySequence;
+
+    /// <summary>Highest durable observation sequence confirmed along the incremental history cursor.</summary>
+    public long AfterHistorySequence => afterHistorySequence;
 
     public bool IsSupported
     {
@@ -141,75 +158,115 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
     }
 
     /// <summary>Immediately runs pending snapshot history + turn-detail reads (deterministic entry for checks).</summary>
-    public Task FlushAsync(bool refreshKnownTurns = false, CancellationToken cancellationToken = default)
+    public async Task FlushAsync(bool refreshKnownTurns = false, CancellationToken cancellationToken = default)
     {
         coalesceTimer.Stop();
         if (refreshKnownTurns) pendingDetailRefresh = true;
-        return RefreshAsync(cancellationToken);
+        if (inFlight is { IsCompleted: false } current)
+        {
+            try { await current.WaitAsync(cancellationToken); }
+            catch (OperationCanceledException) { return; }
+        }
+        await RefreshAsync(cancellationToken);
     }
 
     /// <summary>Walks older durable turn observations backward using <c>BeforeSequence</c> / <c>NextSequence</c>.</summary>
-    public async Task<bool> LoadOlderAsync(CancellationToken externalToken = default)
+    public async Task<bool> LoadOlderAsync(CancellationToken externalToken = default, bool throwOnError = false)
     {
-        if (disposed || paused || busy || !HasMoreHistory || oldestSequence <= 1 || oldestSequence == long.MaxValue)
+        if (disposed || paused || lifetime.IsCancellationRequested || externalToken.IsCancellationRequested)
             return false;
 
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, externalToken);
+        var token = linked.Token;
+
+        // Wait for any in-flight refresh so user-triggered older-history clicks are never silently dropped.
+        while (inFlight is { IsCompleted: false } current)
+        {
+            try
+            {
+                await current.WaitAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                if (throwOnError) throw;
+                return false;
+            }
+        }
+
+        if (disposed || paused || token.IsCancellationRequested) return false;
         SyncGatewayGeneration();
-        if (!gateway.SupportsChatActivitySnapshots || endpointUnsupported) return false;
+        if (!gateway.SupportsChatActivitySnapshots || endpointUnsupported)
+        {
+            SetHasMoreHistory(false);
+            return false;
+        }
+        if (!hasMoreHistory || oldestHistorySequence is not { } before || before <= 1)
+            return false;
 
         var branch = ShownBranch?.Invoke();
         if (branch is not { } branchId || branchId == Guid.Empty) return false;
 
         busy = true;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        inFlight = gate.Task;
         var capturedGeneration = generation;
         var capturedGatewayGen = gateway.Generation;
         try
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, externalToken);
             Reads++;
             var query = new ChatActivitySnapshotQuery
             {
                 IncludeHistory = true,
-                BeforeSequence = oldestSequence,
+                BeforeSequence = before,
                 Limit = 100
             };
             var page = await gateway.AdminAsync(
-                capturedGatewayGen, linked.Token,
-                admin => admin.GetChatActivitySnapshotsAsync(projectId, branchId, query, linked.Token));
+                capturedGatewayGen, token,
+                admin => admin.GetChatActivitySnapshotsAsync(projectId, branchId, query, token));
 
-            if (disposed || paused || capturedGeneration != generation || capturedGatewayGen != gateway.Generation
-                || ShownBranch?.Invoke() != branchId || page.ProjectId != projectId || page.BranchId != branchId)
+            if (IsStale(capturedGeneration, capturedGatewayGen, branchId, token)
+                || page.ProjectId != projectId || page.BranchId != branchId)
             {
                 return false;
             }
 
-            ApplyPageState(page, isOlderHistory: true, isInitialHistory: false);
+            ApplyPageState(page, PageKind.OlderHistory, beforeCursor: before);
             return true;
         }
         catch (HarnessHubBusinessException ex) when (ex.Code == BusinessErrorCodes.UnsupportedCapability)
         {
             if (capturedGatewayGen == gateway.Generation)
+            {
                 endpointUnsupported = true;
+                SetHasMoreHistory(false);
+            }
             return false;
         }
         catch (Exception ex) when (ex is NotImplementedException or NotSupportedException or MissingMethodException)
         {
             if (capturedGatewayGen == gateway.Generation)
+            {
                 endpointUnsupported = true;
+                SetHasMoreHistory(false);
+            }
             return false;
         }
         catch (OperationCanceledException)
         {
+            if (throwOnError) throw;
             return false;
         }
         catch (Exception)
         {
+            if (throwOnError) throw;
             return false;
         }
         finally
         {
             busy = false;
-            if (again && !disposed && !paused)
+            inFlight = null;
+            gate.TrySetResult();
+            if (again && !disposed && !paused && !lifetime.IsCancellationRequested)
             {
                 again = false;
                 RequestRefresh();
@@ -219,12 +276,19 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
 
     private void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args) => RequestRefresh();
 
+    private void SetHasMoreHistory(bool value)
+    {
+        if (hasMoreHistory == value) return;
+        hasMoreHistory = value;
+        HistoryStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     private void ResetCursors()
     {
         initialLoaded = false;
-        oldestSequence = long.MaxValue;
-        newestSequence = 0;
-        HasMoreHistory = false;
+        oldestHistorySequence = null;
+        afterHistorySequence = 0;
+        SetHasMoreHistory(false);
         Coverage = "partial";
         queriedTurns.Clear();
         pendingDetailRefresh = false;
@@ -263,6 +327,8 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
         }
 
         busy = true;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        inFlight = gate.Task;
         var capturedGeneration = generation;
         var capturedGatewayGen = gateway.Generation;
         var refreshDetails = pendingDetailRefresh;
@@ -272,85 +338,104 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, externalToken);
             var token = linked.Token;
+            var freshlyReadTurns = new HashSet<(Guid MembershipId, string ActionId)>();
 
-            var turnsToQuery = GatherTurnRefs(branchId, includeAlreadyQueried: refreshDetails);
-            var maxRefs = ChatActivitySnapshotQuery.MaxReferences;
-            var offset = 0;
-
-            // First request: read initial or incremental durable history, piggybacking the first chunk of Turns.
-            var needHistory = !initialLoaded || refreshDetails || newestSequence > 0;
-            if (needHistory || turnsToQuery.Count > 0)
+            // 1. Durable history stream (strictly separate from on-demand Turns detail reads).
+            if (!initialLoaded)
             {
-                var firstChunk = Slice(turnsToQuery, ref offset, maxRefs);
-                var query = !initialLoaded
-                    ? new ChatActivitySnapshotQuery
-                    {
-                        IncludeHistory = true,
-                        Limit = 100,
-                        Turns = firstChunk
-                    }
-                    : needHistory
-                        ? new ChatActivitySnapshotQuery
-                        {
-                            IncludeHistory = true,
-                            AfterSequence = newestSequence,
-                            Limit = 100,
-                            Turns = firstChunk
-                        }
-                        : new ChatActivitySnapshotQuery
-                        {
-                            IncludeHistory = false,
-                            Limit = 100,
-                            Turns = firstChunk
-                        };
-
+                var initialQuery = new ChatActivitySnapshotQuery
+                {
+                    IncludeHistory = true,
+                    Limit = 100
+                };
                 Reads++;
                 var page = await gateway.AdminAsync(
                     capturedGatewayGen, token,
-                    admin => admin.GetChatActivitySnapshotsAsync(projectId, branchId, query, token));
+                    admin => admin.GetChatActivitySnapshotsAsync(projectId, branchId, initialQuery, token));
 
                 if (IsStale(capturedGeneration, capturedGatewayGen, branchId, token)) return;
                 if (page.ProjectId == projectId && page.BranchId == branchId)
                 {
-                    foreach (var turn in firstChunk) queriedTurns.Add((turn.MembershipId, turn.ActionId));
-                    ApplyPageState(page, isOlderHistory: false, isInitialHistory: !initialLoaded);
+                    RecordReturnedTurns(page, freshlyReadTurns);
+                    ApplyPageState(page, PageKind.InitialHistory);
                 }
-
-                // Drain any remaining >200 known turn references via IncludeHistory=false detail chunks.
-                while (offset < turnsToQuery.Count)
+            }
+            else
+            {
+                // Drain incremental continuation pages along NextSequence until HasMore is false.
+                var pagesRead = 0;
+                while (pagesRead < MaxIncrementalPagesPerRefresh)
                 {
                     if (IsStale(capturedGeneration, capturedGatewayGen, branchId, token)) return;
-                    var chunk = Slice(turnsToQuery, ref offset, maxRefs);
-                    var detailQuery = new ChatActivitySnapshotQuery
+                    var cursorBefore = afterHistorySequence;
+                    var incrementalQuery = new ChatActivitySnapshotQuery
                     {
-                        IncludeHistory = false,
-                        Limit = 100,
-                        Turns = chunk
+                        IncludeHistory = true,
+                        AfterSequence = cursorBefore,
+                        Limit = 100
                     };
-
                     Reads++;
-                    var detailPage = await gateway.AdminAsync(
+                    var page = await gateway.AdminAsync(
                         capturedGatewayGen, token,
-                        admin => admin.GetChatActivitySnapshotsAsync(projectId, branchId, detailQuery, token));
+                        admin => admin.GetChatActivitySnapshotsAsync(projectId, branchId, incrementalQuery, token));
 
                     if (IsStale(capturedGeneration, capturedGatewayGen, branchId, token)) return;
-                    if (detailPage.ProjectId == projectId && detailPage.BranchId == branchId)
-                    {
-                        foreach (var turn in chunk) queriedTurns.Add((turn.MembershipId, turn.ActionId));
-                        ApplyPageState(detailPage, isOlderHistory: false, isInitialHistory: false);
-                    }
+                    if (page.ProjectId != projectId || page.BranchId != branchId) break;
+
+                    RecordReturnedTurns(page, freshlyReadTurns);
+                    ApplyPageState(page, PageKind.IncrementalHistory);
+                    pagesRead++;
+
+                    if (!page.HasMore) break;
+                    if (page.NextSequence is not { } nextAfter || nextAfter <= cursorBefore) break;
+                    if (pagesRead == MaxIncrementalPagesPerRefresh) again = true;
+                }
+            }
+
+            // 2. On-demand turn details (IncludeHistory=false, chunked to MaxReferences=200).
+            // Never mutates durable history cursors even when returned items carry higher/lower Sequences.
+            var turnsToQuery = GatherTurnRefs(branchId, includeAlreadyQueried: refreshDetails, exclude: freshlyReadTurns);
+            var maxRefs = ChatActivitySnapshotQuery.MaxReferences;
+            var offset = 0;
+            while (offset < turnsToQuery.Count)
+            {
+                if (IsStale(capturedGeneration, capturedGatewayGen, branchId, token)) return;
+                var chunk = Slice(turnsToQuery, ref offset, maxRefs);
+                var detailQuery = new ChatActivitySnapshotQuery
+                {
+                    IncludeHistory = false,
+                    Limit = 100,
+                    Turns = chunk
+                };
+
+                Reads++;
+                var detailPage = await gateway.AdminAsync(
+                    capturedGatewayGen, token,
+                    admin => admin.GetChatActivitySnapshotsAsync(projectId, branchId, detailQuery, token));
+
+                if (IsStale(capturedGeneration, capturedGatewayGen, branchId, token)) return;
+                if (detailPage.ProjectId == projectId && detailPage.BranchId == branchId)
+                {
+                    foreach (var turn in chunk) queriedTurns.Add((turn.MembershipId, turn.ActionId));
+                    ApplyPageState(detailPage, PageKind.DetailOnly);
                 }
             }
         }
         catch (HarnessHubBusinessException ex) when (ex.Code == BusinessErrorCodes.UnsupportedCapability)
         {
             if (capturedGatewayGen == gateway.Generation)
+            {
                 endpointUnsupported = true;
+                SetHasMoreHistory(false);
+            }
         }
         catch (Exception ex) when (ex is NotImplementedException or NotSupportedException or MissingMethodException)
         {
             if (capturedGatewayGen == gateway.Generation)
+            {
                 endpointUnsupported = true;
+                SetHasMoreHistory(false);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -361,6 +446,8 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
         finally
         {
             busy = false;
+            inFlight = null;
+            gate.TrySetResult();
             if (again && !disposed && !paused && !lifetime.IsCancellationRequested)
             {
                 again = false;
@@ -369,48 +456,69 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
         }
     }
 
+    private void RecordReturnedTurns(ChatActivitySnapshotPage page, HashSet<(Guid MembershipId, string ActionId)> freshlyRead)
+    {
+        foreach (var item in page.Items)
+        {
+            var key = (item.Attribution.MembershipId, item.Attribution.ActionId);
+            freshlyRead.Add(key);
+            queriedTurns.Add(key);
+        }
+    }
+
     private bool IsStale(int capturedGeneration, long capturedGatewayGen, Guid branchId, CancellationToken token) =>
         disposed || paused || capturedGeneration != generation || capturedGatewayGen != gateway.Generation
         || ShownBranch?.Invoke() != branchId || token.IsCancellationRequested;
 
-    private void ApplyPageState(ChatActivitySnapshotPage page, bool isOlderHistory, bool isInitialHistory)
+    private void ApplyPageState(ChatActivitySnapshotPage page, PageKind kind, long? beforeCursor = null)
     {
         Coverage = string.IsNullOrWhiteSpace(page.Coverage) ? "partial" : page.Coverage;
 
-        if (isInitialHistory)
+        switch (kind)
         {
-            initialLoaded = true;
-            HasMoreHistory = page.HasMore;
-            newestSequence = Math.Max(newestSequence, page.LatestSequence);
-            if (page.NextSequence is { } next)
-                oldestSequence = Math.Min(oldestSequence, next);
-        }
-        else if (isOlderHistory)
-        {
-            HasMoreHistory = page.HasMore;
-            if (page.NextSequence is { } next)
-                oldestSequence = Math.Min(oldestSequence, next);
-        }
-        else if (page.NextSequence is { } next)
-        {
-            newestSequence = Math.Max(newestSequence, next);
-        }
+            case PageKind.InitialHistory:
+                initialLoaded = true;
+                oldestHistorySequence = page.NextSequence;
+                // Descending initial history starts at the branch's latest durable observation;
+                // never derive either cursor from item.Sequence values in page.Items.
+                afterHistorySequence = Math.Max(afterHistorySequence, page.LatestSequence);
+                SetHasMoreHistory(page.HasMore && oldestHistorySequence is > 1);
+                break;
 
-        foreach (var item in page.Items)
-        {
-            if (item.Sequence is { } seq)
-            {
-                if (isInitialHistory || isOlderHistory)
-                    oldestSequence = Math.Min(oldestSequence, seq);
-                newestSequence = Math.Max(newestSequence, seq);
-            }
+            case PageKind.OlderHistory:
+                if (page.NextSequence is { } nextOlder && (beforeCursor is null || nextOlder < beforeCursor.Value))
+                {
+                    oldestHistorySequence = oldestHistorySequence is { } current
+                        ? Math.Min(current, nextOlder)
+                        : nextOlder;
+                    SetHasMoreHistory(page.HasMore && oldestHistorySequence is > 1);
+                }
+                else
+                {
+                    SetHasMoreHistory(false);
+                }
+                break;
+
+            case PageKind.IncrementalHistory:
+                // Ascending AfterSequence history: advance strictly from page.NextSequence,
+                // never from page.LatestSequence or item.Sequence values in page.Items.
+                if (page.NextSequence is { } nextAfter)
+                    afterHistorySequence = Math.Max(afterHistorySequence, nextAfter);
+                break;
+
+            case PageKind.DetailOnly:
+                // On-demand Turns detail chunks never alter durable history cursors.
+                break;
         }
 
         if (group.DefaultTurnAnchorResolver.ApplySnapshotPage(page))
             group.RefreshChatStream();
     }
 
-    private List<ActivityTurnRef> GatherTurnRefs(Guid branchId, bool includeAlreadyQueried)
+    private List<ActivityTurnRef> GatherTurnRefs(
+        Guid branchId,
+        bool includeAlreadyQueried,
+        HashSet<(Guid MembershipId, string ActionId)> exclude)
     {
         var seen = new HashSet<(Guid MembershipId, string ActionId)>();
         var list = new List<ActivityTurnRef>();
@@ -420,8 +528,10 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
             if (membershipId is not { } mem || mem == Guid.Empty) return;
             var action = actionId?.Trim();
             if (!ActivityAttributionLoader.IsValidActionId(action)) return;
-            if (!includeAlreadyQueried && queriedTurns.Contains((mem, action!))) return;
-            if (seen.Add((mem, action!)))
+            var key = (mem, action!);
+            if (exclude.Contains(key)) return;
+            if (!includeAlreadyQueried && queriedTurns.Contains(key)) return;
+            if (seen.Add(key))
                 list.Add(new ActivityTurnRef(mem, action!));
         }
 

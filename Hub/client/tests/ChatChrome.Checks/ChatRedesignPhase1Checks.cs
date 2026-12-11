@@ -56,6 +56,7 @@ internal static class ChatRedesignPhase1Checks
         CheckHistoryPagingNewArrivalsAndPriorityPending(output);
         CheckFlatThreadsQuotesAndTabPreservation();
         CheckDurableSnapshotsFoldedReplyAndUnloadedAnchor(output);
+        CheckSnapshotIncrementalContinuationAndHistoryEdge();
         CheckUnifiedShellFolderAndThemes(output);
         Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, persistent snapshots & reopen recovery, in-bubble arbitrary-index nav & jump-list markers, migrated live ContextRing/throughput/speed/Stop & MemberMenu, centered 700 DIP composer, unified MainWindow chat+list light/dark & narrow).");
     }
@@ -1501,6 +1502,362 @@ internal static class ChatRedesignPhase1Checks
         Phase1MainWindowFixture.PumpTask(oldSnapLoader.FlushAsync());
         Assert(oldSnapReads == 0 && !oldSnapLoader.IsSupported,
             "old Hub without chat_activity_snapshots capability was wrongly queried");
+    }
+
+    private static void CheckSnapshotIncrementalContinuationAndHistoryEdge()
+    {
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow.AddMinutes(-15);
+
+        var aliceAgent = Guid.NewGuid();
+        var aliceMem = Guid.NewGuid();
+        var root1Id = Guid.NewGuid();
+
+        static string ActionOf(Guid evtId) => "e" + evtId.ToString("N");
+        var evt20 = Guid.NewGuid();
+        var evt120 = Guid.NewGuid();
+        var evt240 = Guid.NewGuid();
+        var evt500 = Guid.NewGuid();
+        var evt999 = Guid.NewGuid();
+        var action20 = ActionOf(evt20);
+        var action120 = ActionOf(evt120);
+        var action240 = ActionOf(evt240);
+        var action500 = ActionOf(evt500);
+        var action999 = ActionOf(evt999);
+
+        ChatActivitySnapshotView MakeSilentSnap(Guid evtId, string actionId, long seq, DateTimeOffset at) => new()
+        {
+            Attribution = new ActivityTurnAttribution(aliceMem, aliceAgent, actionId, evtId, root1Id, root1Id),
+            Sequence = seq,
+            FirstStartedAt = at,
+            ObservedAt = at.AddSeconds(8),
+            LastOutcome = new ReceiverOutcome { ActionId = actionId, EventId = evtId, Outcome = ReceiverOutcomes.NoPublicReply, At = at.AddSeconds(8) }
+        };
+
+        // ---- Part 1: Incremental continuation MUST follow NextSequence and NEVER skip on high-seq Turns/detail items! ----
+        var alice = new MemberViewModel("前端 · 灵雀", "frontend", Color.FromRgb(0xC0, 0x73, 0x8A), Color.FromRgb(0xA6, 0x5B, 0x72), Presence.Idle, "", [])
+        { AgentId = aliceAgent, MembershipId = aliceMem };
+        var part1Group = new GroupViewModel("增量防跳页", "合成数据", [Colors.CadetBlue], [alice], new Channel());
+        part1Group.AppendTimeline(new MessageItemViewModel(null, "请跟踪增量快照历史并补齐静默轮。", now) { MessageId = root1Id }, now);
+        part1Group.RefreshChatStream();
+
+        var afterSequencesSeen = new List<long>();
+        var historyQueryHadTurns = false;
+        var detailQueryCount = 0;
+
+        var snap20 = MakeSilentSnap(evt20, action20, 20, now.AddMinutes(1));
+        var snap120 = MakeSilentSnap(evt120, action120, 120, now.AddMinutes(2));
+        var snap240 = MakeSilentSnap(evt240, action240, 240, now.AddMinutes(3));
+        var snap500 = MakeSilentSnap(evt500, action500, 500, now.AddMinutes(4));
+        var snap999 = MakeSilentSnap(evt999, action999, 999, now.AddMinutes(5));
+
+        Task<ChatActivitySnapshotPage> HandlePart1Snapshots(Guid pId, Guid bId, ChatActivitySnapshotQuery query)
+        {
+            if (query.IncludeHistory)
+            {
+                if (query.Turns.Count > 0) historyQueryHadTurns = true;
+                if (query.BeforeSequence is null && query.AfterSequence is null)
+                    return Task.FromResult(new ChatActivitySnapshotPage(pId, bId, [snap20], HasMore: false, LatestSequence: 20, NextSequence: 20));
+
+                if (query.AfterSequence is { } after)
+                {
+                    afterSequencesSeen.Add(after);
+                    return after switch
+                    {
+                        // Exact repro: HasMore=true, NextSequence=120, LatestSequence=500, AND a seq=500 item on the same page!
+                        20 => Task.FromResult(new ChatActivitySnapshotPage(pId, bId, [snap120, snap500], HasMore: true, LatestSequence: 500, NextSequence: 120)),
+                        120 => Task.FromResult(new ChatActivitySnapshotPage(pId, bId, [snap240], HasMore: true, LatestSequence: 500, NextSequence: 240)),
+                        240 => Task.FromResult(new ChatActivitySnapshotPage(pId, bId, [snap500], HasMore: false, LatestSequence: 500, NextSequence: 500)),
+                        _ => Task.FromResult(new ChatActivitySnapshotPage(pId, bId, [], HasMore: false, LatestSequence: 500, NextSequence: null))
+                    };
+                }
+            }
+
+            detailQueryCount++;
+            // Detail-only query returning a much higher Sequence=999 MUST NOT advance incremental history cursor!
+            if (query.Turns.Any(t => t.ActionId == action999))
+                return Task.FromResult(new ChatActivitySnapshotPage(pId, bId, [snap999], HasMore: false, LatestSequence: 999, NextSequence: null));
+            return Task.FromResult(new ChatActivitySnapshotPage(pId, bId, [], HasMore: false, LatestSequence: 500, NextSequence: null));
+        }
+
+        var part1Admin = ContextMenuServiceProxy.Make<IAdminService>((method, args) => method.Name switch
+        {
+            nameof(IAdminService.GetChatActivitySnapshotsAsync) => HandlePart1Snapshots((Guid)args![0]!, (Guid)args[1]!, (ChatActivitySnapshotQuery)args[2]!),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var part1Gateway = new ServiceGateway(
+            ContextMenuServiceProxy.Make<IQueryService>((m, _) => throw new NotSupportedException(m.Name)),
+            ContextMenuServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+            part1Admin,
+            ContextMenuServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ChatActivitySnapshots = true });
+
+        using var part1Loader = new ChatActivitySnapshotLoader(part1Gateway, projectId, part1Group, Dispatcher.CurrentDispatcher)
+        {
+            ShownBranch = () => branchId
+        };
+        part1Loader.SetPaused(false);
+        Phase1MainWindowFixture.PumpTask(part1Loader.FlushAsync());
+        Assert(part1Loader.AfterHistorySequence == 20, $"initial history cursor expected 20, got {part1Loader.AfterHistorySequence}");
+
+        // Register a known turn at seq=999 via attribution + active turn at seq=500 before incremental refresh!
+        part1Group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
+            projectId, branchId,
+            Turns: [new ActivityTurnAttribution(aliceMem, aliceAgent, action999, evt999, root1Id, root1Id)],
+            Messages: [], Activities: [], BackgroundTasks: []));
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ActionId = action500, ExecutionId = Guid.NewGuid(), StartedAt = now.AddMinutes(4) },
+            Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 1, WaitingUser = 0, Failed = 0, Unknown = 0 }
+        }, selected: true, DateTimeOffset.UtcNow));
+
+        Phase1MainWindowFixture.PumpTask(part1Loader.FlushAsync(refreshKnownTurns: true));
+        Assert(!historyQueryHadTurns, "durable history query mixed on-demand Turns references");
+        Assert(afterSequencesSeen.SequenceEqual([20L, 120L, 240L]),
+            $"incremental snapshot cursor skipped intermediate pages: [{string.Join(", ", afterSequencesSeen)}]");
+        Assert(part1Loader.AfterHistorySequence == 500,
+            $"detail-only seq=999 corrupted incremental history cursor (expected 500, got {part1Loader.AfterHistorySequence})");
+        Assert(detailQueryCount >= 1
+            && part1Group.DefaultTurnAnchorResolver.TryGetSnapshot(branchId, aliceMem, action120, out _)
+            && part1Group.DefaultTurnAnchorResolver.TryGetSnapshot(branchId, aliceMem, action240, out _)
+            && part1Group.DefaultTurnAnchorResolver.TryGetSnapshot(branchId, aliceMem, action500, out _)
+            && part1Group.DefaultTurnAnchorResolver.TryGetSnapshot(branchId, aliceMem, action999, out _),
+            "incremental continuation or detail refresh missed expected snapshots");
+
+        // ---- Part 2: Real ProjectConnection + HistoryEdgeViewModel when messages are exhausted (NextCursor == null) ----
+        var connProjectId = Guid.NewGuid();
+        var connBranchId = Guid.NewGuid();
+        var connRootId = Guid.NewGuid();
+        var recentEvt = Guid.NewGuid();
+        var olderSilentEvt = Guid.NewGuid();
+        var recentAction = ActionOf(recentEvt);
+        var olderSilentAction = ActionOf(olderSilentEvt);
+
+        var recentSnap = new ChatActivitySnapshotView
+        {
+            Attribution = new ActivityTurnAttribution(aliceMem, aliceAgent, recentAction, recentEvt, connRootId, connRootId),
+            Sequence = 30,
+            FirstStartedAt = now.AddMinutes(2),
+            ObservedAt = now.AddMinutes(2).AddSeconds(10),
+            LastOutcome = new ReceiverOutcome { ActionId = recentAction, EventId = recentEvt, Outcome = ReceiverOutcomes.NoPublicReply, At = now.AddMinutes(2).AddSeconds(10) }
+        };
+        var olderSilentSnap = new ChatActivitySnapshotView
+        {
+            Attribution = new ActivityTurnAttribution(aliceMem, aliceAgent, olderSilentAction, olderSilentEvt, connRootId, connRootId),
+            Sequence = 10,
+            FirstStartedAt = now.AddMinutes(1),
+            ObservedAt = now.AddMinutes(1).AddSeconds(8),
+            LastOutcome = new ReceiverOutcome { ActionId = olderSilentAction, EventId = olderSilentEvt, Outcome = ReceiverOutcomes.NoPublicReply, At = now.AddMinutes(1).AddSeconds(8) }
+        };
+
+        var mainBranch = new ConversationBranchView
+        {
+            BranchId = connBranchId,
+            ProjectId = connProjectId,
+            Ordinal = 1,
+            Title = "主线",
+            IsActive = true,
+            MessageCount = 1,
+            CreatedAt = now,
+            LastActiveAt = now.AddMinutes(2),
+            Version = 1
+        };
+        var rootMessageView = new MessageView
+        {
+            MessageId = connRootId,
+            ProjectId = connProjectId,
+            BranchId = connBranchId,
+            ThreadId = connRootId,
+            Kind = "text",
+            AuthorPrincipalId = "fixed-user",
+            Body = "单页消息已全部加载，请通过真实历史入口继续翻更早静默轮。",
+            Mentions = [],
+            CreatedAt = now
+        };
+        var aliceMemberView = new MemberView
+        {
+            MembershipId = aliceMem,
+            AgentId = aliceAgent,
+            Name = "前端·灵雀",
+            Role = "developer",
+            Responsibilities = "",
+            Permissions = [],
+            Archived = false,
+            Version = 1,
+            ActiveRunCount = 0,
+            ActiveConnectorCount = 1,
+            Receiver = new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Idle,
+                ReportedAt = now.AddMinutes(3),
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10),
+                Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 }
+            }
+        };
+
+        var messagePageReads = 0;
+        var beforeCursorsRequested = new List<long>();
+
+        async IAsyncEnumerable<ProjectEventView> WaitForeverEvents(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var _ = ct.Register(() => tcs.TrySetCanceled(ct));
+            await tcs.Task;
+            yield break;
+        }
+
+        var connQueries = ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+        {
+            nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(new ProjectSnapshotView
+            {
+                Project = new ProjectView
+                {
+                    ProjectId = connProjectId,
+                    TeamId = Guid.NewGuid(),
+                    Name = "真实历史入口检查",
+                    ConversationKind = ConversationKinds.Group,
+                    Version = 1,
+                    DispatchPaused = false,
+                    CreatedAt = now,
+                    ActiveBranchId = connBranchId,
+                    BranchRevision = 1
+                },
+                Members = [aliceMemberView],
+                RecentMessages = [],
+                Tasks = [],
+                ActiveRuns = [],
+                Usage = new UsageSummaryView
+                {
+                    Scope = UsageScopes.Project,
+                    CostByCurrency = [],
+                    InputTokens = new UsageMetricSummary { Quality = "unknown", Completeness = "unknown" },
+                    OutputTokens = new UsageMetricSummary { Quality = "unknown", Completeness = "unknown" },
+                    TotalTokens = new UsageMetricSummary { Quality = "unknown", Completeness = "unknown" }
+                },
+                EventCursor = 10,
+                GeneratedAt = DateTimeOffset.UtcNow
+            }),
+            nameof(IQueryService.GetMessagesAsync) or nameof(IQueryService.GetBranchMessagesAsync) => Task.FromResult(
+                (++messagePageReads) > 0
+                    ? new PageResult<MessageView> { Items = [rootMessageView], NextCursor = null, EventCursor = 10 }
+                    : new PageResult<MessageView> { Items = [] }),
+            nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(new ConversationBranchesView
+            {
+                ProjectId = connProjectId,
+                ActiveBranchId = connBranchId,
+                BranchRevision = 1,
+                Branches = [mainBranch]
+            }),
+            _ => throw new NotSupportedException(method.Name)
+        });
+
+        var connAdmin = ContextMenuServiceProxy.Make<IAdminService>((method, args) => method.Name switch
+        {
+            nameof(IAdminService.GetReceiverWorkAsync) => Task.FromResult(new ReceiverWorkListView { ProjectId = connProjectId, Items = [] }),
+            nameof(IAdminService.GetBackgroundTasksAsync) => Task.FromResult(new BackgroundTaskListView { ProjectId = connProjectId, BranchId = connBranchId, Items = [] }),
+            nameof(IAdminService.GetReceiverEventFailuresAsync) => Task.FromResult<IReadOnlyList<ReceiverEventFailureView>>([]),
+            nameof(IAdminService.GetBranchSessionsAsync) => Task.FromResult(new BranchSessionListView { ProjectId = connProjectId, Items = [], UnsupportedMembershipIds = [] }),
+            nameof(IAdminService.SetForegroundBranchesAsync) => Task.CompletedTask,
+            nameof(IAdminService.GetBranchPermissionSettingsAsync) => Task.FromResult(new BranchPermissionSettingsView
+            {
+                BranchId = connBranchId,
+                DefaultPermissionMode = "default",
+                Version = 1,
+                FollowerCount = 1,
+                OverrideCount = 0,
+                UnavailableCount = 0,
+                Members = []
+            }),
+            nameof(IAdminService.GetTimelineActivitiesAsync) => Task.FromResult(new TimelineActivityPage(
+                connProjectId, connBranchId, [], HasMore: false, LatestSequence: 0, NextSequence: null, Coverage: "partial")),
+            nameof(IAdminService.GetActivityAttributionsAsync) => Task.FromResult(new ActivityAttributionPage(
+                (Guid)args![0]!, (Guid)args[1]!, Turns: [], Messages: [], Activities: [], BackgroundTasks: [])),
+            nameof(IAdminService.GetChatActivitySnapshotsAsync) => ((ChatActivitySnapshotQuery)args![2]!) switch
+            {
+                { IncludeHistory: true, BeforeSequence: null, AfterSequence: null } =>
+                    Task.FromResult(new ChatActivitySnapshotPage(connProjectId, connBranchId, [recentSnap], HasMore: true, LatestSequence: 30, NextSequence: 30)),
+                { IncludeHistory: true, BeforeSequence: { } before } =>
+                    Task.FromResult(HandleConnOlderSnapshot(connProjectId, connBranchId, before, beforeCursorsRequested, olderSilentSnap)),
+                _ => Task.FromResult(new ChatActivitySnapshotPage(connProjectId, connBranchId, [], HasMore: false, LatestSequence: 30, NextSequence: null))
+            },
+            _ => throw new NotSupportedException(method.Name)
+        });
+
+        var connGateway = new ServiceGateway(
+            connQueries,
+            ContextMenuServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+            connAdmin,
+            ContextMenuServiceProxy.Make<IEventStreamService>((_, args) => WaitForeverEvents((CancellationToken)args![2]!)),
+            entries: new MetaEntriesView
+            {
+                Http = true,
+                Mcp = true,
+                A2a = true,
+                EventStream = true,
+                ConversationBranches = true,
+                TimelineActivities = true,
+                ActivityAttributions = true,
+                ChatActivitySnapshots = true
+            });
+
+        var connGroup = new GroupViewModel("真实历史入口检查", "合成数据", [Colors.CadetBlue], [],
+            new ProjectMessageChannel(connGateway, connProjectId))
+        {
+            ProjectId = connProjectId
+        };
+        using var connection = new ProjectConnection(connGateway, connGroup, Dispatcher.CurrentDispatcher, _ => { });
+        Phase1MainWindowFixture.PumpTask(connection.StartAsync());
+        Phase1MainWindowFixture.PumpTask(connection.SnapshotLoader.FlushAsync());
+        Drain();
+
+        var historyEdge = connGroup.Items.OfType<HistoryEdgeViewModel>().Single();
+        Assert(connGroup.ChatItems.Contains(historyEdge), "real ChatItems stream did not expose HistoryEdgeViewModel");
+        Assert(historyEdge.HasMore && historyEdge.IsVisible && historyEdge.LoadCommand.CanExecute(null),
+            $"messages reached beginning (NextCursor==null), but HistoryEdgeViewModel MUST stay enabled while snapshots HasMoreHistory==true (HasMore={historyEdge.HasMore}, snapHasMore={connection.SnapshotLoader.HasMoreHistory})");
+        Assert(!connGroup.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(b => b.ActionId == olderSilentAction),
+            "older silent snapshot should not appear before user triggers HistoryEdgeViewModel");
+
+        var readsBeforeEdge = messagePageReads;
+        historyEdge.LoadCommand.Execute(null);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while ((historyEdge.IsLoading || historyEdge.HasMore) && DateTime.UtcNow < deadline)
+        {
+            Drain();
+            Thread.Sleep(10);
+        }
+        Drain();
+
+        Assert(beforeCursorsRequested.SequenceEqual([30L]),
+            $"HistoryEdgeViewModel did not request older snapshots with BeforeSequence=30: [{string.Join(", ", beforeCursorsRequested)}]");
+        Assert(messagePageReads == readsBeforeEdge,
+            $"HistoryEdgeViewModel issued spurious message read when olderCursor==null ({readsBeforeEdge} -> {messagePageReads})");
+        var loadedOlderBubble = connGroup.ChatItems.OfType<FriendActivityBubbleViewModel>()
+            .FirstOrDefault(b => b.ActionId == olderSilentAction);
+        Assert(loadedOlderBubble is not null && loadedOlderBubble.AnchorRootMessageId == connRootId
+            && loadedOlderBubble.EmptyBodyFallbackText == "已完成 · 无公开回复" && !loadedOlderBubble.HasTurn,
+            "older silent snapshot round did not materialize through real HistoryEdgeViewModel load");
+        Assert(!historyEdge.HasMore && historyEdge.HasPaged && !historyEdge.LoadCommand.CanExecute(null),
+            $"HistoryEdgeViewModel did not settle after both messages and snapshots reached beginning (HasMore={historyEdge.HasMore}, HasPaged={historyEdge.HasPaged})");
+    }
+
+    private static ChatActivitySnapshotPage HandleConnOlderSnapshot(
+        Guid projectId,
+        Guid branchId,
+        long before,
+        List<long> requested,
+        ChatActivitySnapshotView olderSilentSnap)
+    {
+        requested.Add(before);
+        return before == 30
+            ? new ChatActivitySnapshotPage(projectId, branchId, [olderSilentSnap], HasMore: false, LatestSequence: 30, NextSequence: 10)
+            : new ChatActivitySnapshotPage(projectId, branchId, [], HasMore: false, LatestSequence: 30, NextSequence: null);
     }
 
     private static void CheckUnifiedShellFolderAndThemes(string? output)
