@@ -34,13 +34,29 @@ test('a target must match an approved site and no query leaks into the report en
 });
 
 test('private, loopback and metadata hosts stay out of production sites and resources', () => {
-  for (const host of ['127.0.0.1', '10.1.2.3', '192.168.1.9', '169.254.169.254', 'localhost', 'printer.local', '::1'])
+  for (const host of [
+    '127.0.0.1', '10.1.2.3', '192.168.1.9', '169.254.169.254', '100.64.0.1', '192.0.0.1', '198.18.0.1', '224.0.0.1', '240.0.0.1',
+    'localhost', 'sub.localhost', 'localhost.', 'localhost.localdomain', 'printer.local', 'printer.local.', 'svc.internal', 'test.invalid',
+    '::', '::1', 'fe80::1', 'fe90::1', 'febf::1', 'fec0::1', 'fc00::1', 'fd12::1', 'ff02::1',
+    '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:169.254.169.254', '::ffff:a9fe:a9fe', '::ffff:10.0.0.1',
+    '::7f00:1', '64:ff9b::127.0.0.1', '64:ff9b::7f00:1', '64:ff9b:1::1', '2001:db8::1', 'fe80::1%eth0', '::bad::1',
+  ])
     assert.equal(isPrivateHost(host), true, host);
-  assert.equal(isPrivateHost('tieba.baidu.com'), false);
-  assert.deepEqual(normalizeSiteAuthorizations([{ origin: 'https://169.254.169.254' }]), []);
+  for (const pub of ['tieba.baidu.com', 'example.com', '93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946', '::ffff:93.184.216.34'])
+    assert.equal(isPrivateHost(pub), false, pub);
+  assert.deepEqual(normalizeSiteAuthorizations([
+    { origin: 'https://169.254.169.254' },
+    { origin: 'https://[::ffff:127.0.0.1]' },
+    { origin: 'https://[::ffff:7f00:1]' },
+    { origin: 'https://sub.localhost' },
+    { origin: 'https://localhost.' },
+  ]), []);
   const site = [{ origin: 'https://example.com', resource_origins: [] }];
   assert.equal(resourceAllowed('http://169.254.169.254/latest/meta-data', site[0]), false);
   assert.equal(resourceAllowed('https://127.0.0.1/logo.png', site[0]), false);
+  assert.equal(resourceAllowed('https://[::ffff:127.0.0.1]/logo.png', site[0]), false);
+  assert.equal(resourceAllowed('https://[::]/logo.png', site[0]), false);
+  assert.equal(resourceAllowed('https://app.localhost/logo.png', site[0]), false);
 });
 
 test('the synthetic loopback test double needs an explicit test origin', () => {

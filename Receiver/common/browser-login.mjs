@@ -54,6 +54,7 @@ export function authorizeBrowserLoginFill({ request, page, control, now = Date.n
   if (request.page_generation_expected !== page.generation) return fail('page_unavailable');
   if (originOf(request.site_origin) !== originOf(page.documentOrigin)
     || originOf(request.document_origin_expected) !== originOf(page.documentOrigin)) return fail('origin_mismatch');
+  if (page.formOrigin && originOf(page.formOrigin) !== originOf(request.site_origin)) return fail('cross_origin_form');
   if (request.form_origin_expected && originOf(request.form_origin_expected) !== originOf(page.formOrigin)) return fail('cross_origin_form');
   if (page.hasPasswordField !== true) return fail('password_field_missing');
   if (page.hasCrossOriginIframe === true) return fail('cross_origin_iframe');
