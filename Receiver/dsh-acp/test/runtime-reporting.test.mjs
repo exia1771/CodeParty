@@ -101,6 +101,7 @@ async function harness({ entries = {}, context = {}, plan = 'ok', promptTimeoutM
         state.usageAccepted.push(...accepted.map(item => item.entry_id));
         return { connector_id: connectorId, accepted };
       }
+      if (url.endsWith('/receiver-work/sync')) return { accepted: true, revision: body.revision };
       assert.equal(url, '/api/v1/receiver-costs/sync');
       state.costPosts.push(structuredClone(body));
       return { connector_id: connectorId, accepted: body.scopes.map(scope => ({ scope_id: scope.scope_id, revision: scope.revision })) };
@@ -505,6 +506,7 @@ test('one completed DSH turn produces exactly one usage ledger entry with its ac
     assert.equal(entry.membership_id, membershipId);
     assert.equal(entry.branch_id, null);
     assert.equal(entry.source_event_id, eventIds[0]);
+    assert.equal(entry.activity_source_confirmed, undefined);
     assert.equal(entry.model.provider, 'deepseek');
     assert.equal(entry.model.model_id, 'deepseek-v4');
     assert.deepEqual(entry.usage, {
@@ -528,6 +530,23 @@ test('one completed DSH turn produces exactly one usage ledger entry with its ac
     assert.equal(stored.entries.length, 0);
     const file = await readFile(path.join(h.store.dir, 'usage-ledger.json'), 'utf8');
     assert.ok(!file.includes('native-session') && !file.includes(eventIds[0]));
+  } finally {
+    await h.connector.stop();
+  }
+});
+
+test('a capable Hub receives exact activity source proof for two native turns', async () => {
+  const h = await harness({ entries: { receiver_usage_ledger: true, receiver_work: true, timeline_activities: true,
+    activity_attributions: true, chat_activity_snapshots: true }, cacheUsage: true });
+  try {
+    h.state.events = 1;
+    assert.ok(await h.until(() => h.state.usageAccepted.length === 1 && settled(h)));
+    h.state.events = 2;
+    assert.ok(await h.until(() => h.state.usageAccepted.length === 2 && settled(h)));
+    const entries = h.state.usagePosts.flatMap(post => post.entries);
+    assert.deepEqual(entries.map(entry => entry.source_event_id), eventIds.slice(0, 2));
+    assert.ok(entries.every(entry => entry.activity_source_confirmed === true));
+    assert.ok(entries.every(entry => entry.nativeTurnId === undefined));
   } finally {
     await h.connector.stop();
   }

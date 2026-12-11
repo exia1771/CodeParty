@@ -80,6 +80,7 @@ export class DshInsights {
   #effectiveModel = null;
   #costUsage = null;
   #ledgerUsage = null;
+  #nativeTurnId = null;
   #sampleId = null;
   #fresh = false;
 
@@ -106,6 +107,7 @@ export class DshInsights {
     this.#effectiveModel = null;
     this.#costUsage = null;
     this.#ledgerUsage = null;
+    this.#nativeTurnId = null;
     this.#sampleId = randomUUID();
     this.#runtime.beginTurn();
     this.#runtime.markObserved();
@@ -133,7 +135,8 @@ export class DshInsights {
     this.#runtime.markObserved();
   }
 
-  beginNativeTurn() {
+  beginNativeTurn({ turnId } = {}) {
+    this.#nativeTurnId = typeof turnId === 'string' && turnId ? turnId : null;
     this.#tools.beginTurn();
     if (this.#fresh) {
       this.#runtime.markObserved();
@@ -145,7 +148,7 @@ export class DshInsights {
     this.#tools.finishTurn();
   }
   invalidateMetrics() { this.#tools = new ToolActivity(); this.#runtime.clearTurnUsage(); }
-  resetSession() { this.#tools.reset(); this.#runtime.resetSession(); this.#costUsage = null; this.#ledgerUsage = null; this.#sampleId = null; this.#effectiveModel = null; }
+  resetSession() { this.#tools.reset(); this.#runtime.resetSession(); this.#costUsage = null; this.#ledgerUsage = null; this.#nativeTurnId = null; this.#sampleId = null; this.#effectiveModel = null; }
   setRoutedModel(data = {}) { if (data.model) this.#effectiveModel = data.model; }
 
   endTurn({ outcome, sampleId } = {}) {
@@ -179,6 +182,7 @@ export class DshInsights {
         : null;
     return {
       model,
+      nativeTurnId: this.#nativeTurnId,
       occurredAt: this.#runtime.turn?.endedAt ?? null,
       turnDurationMs: this.#runtime.turn?.durationMs ?? null,
       outputThroughput: this.#runtime.turn?.sampleId && this.#runtime.turnUsage

@@ -1,0 +1,66 @@
+using HarnessHub.Application.Commands;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Domain;
+
+namespace HarnessHub.Application.Services;
+
+/// <summary>Persist only observations from accepted, authenticated route reports, separately from the live state.</summary>
+internal static class ChatActivityTurns
+{
+    public const int RetainedPerRoute = 2000;
+
+    public static void Observe(CommandContext context, ProjectMember member, IRouteSession route,
+        Guid branchId, Guid connectorId, ReceiverActiveTurn? active, ReceiverOutcome? outcome)
+    {
+        if (!BranchSessions.IsOpen(route) || branchId == Guid.Empty) return;
+        var activeEvent = ActivitySourceResolver.EventId(active?.ActionId);
+        // A skipped input is not an observed execution. Failed/unknown can annotate an
+        // already observed attempt but alone do not prove that native work ever started.
+        Guid? outcomeEvent = null;
+        if (outcome is { } reported && reported.EventId != Guid.Empty &&
+            (reported.ActionId is null || reported.ActionId == ReceiverKeys.ActionId(reported.EventId)) &&
+            reported.At != default && reported.At <= context.Now.AddMinutes(5) &&
+            reported.Outcome != ReceiverOutcomes.Skipped)
+            outcomeEvent = reported.EventId;
+        if (activeEvent is null && outcomeEvent is null) return;
+        var scope = context.Session.Query<ChatActivityTurnRecord>().Where(row =>
+            row.ProjectId == member.ProjectId && row.BranchId == branchId && row.MembershipId == member.MembershipId);
+        var eventIds = new[] { activeEvent, outcomeEvent }.OfType<Guid>().Distinct().ToArray();
+        var existing = scope.Where(row => eventIds.Contains(row.SourceEventId)).ToDictionary(row => row.SourceEventId);
+        var added = 0;
+        ActivitySourceResolver? resolver = null;
+        foreach (var eventId in eventIds)
+        {
+            var execution = activeEvent == eventId ? active : null;
+            var result = outcomeEvent == eventId ? outcome : null;
+            existing.TryGetValue(eventId, out var row);
+            if (row is null && execution is null && result?.Outcome is not (ReceiverOutcomes.Replied or ReceiverOutcomes.NoPublicReply))
+                continue;
+            // Repeated heartbeat/outcome reports are not new durable action observations.
+            var executionChanged = execution is not null && (row is null || row.LastExecutionId != execution.ExecutionId ||
+                row.NativeProgressAt is null && execution.NativeProgressAt is not null);
+            var outcomeChanged = result is not null && (row?.LastOutcomeAt is null ||
+                result.At.ToUnixTimeMilliseconds() > row.LastOutcomeAt.Value.ToUnixTimeMilliseconds());
+            if (!executionChanged && !outcomeChanged) continue;
+            // Validate delivery and branch visibility, even for an outcome-only report.
+            // No implicit source from the current user/message, clock or an inbox entry alone.
+            resolver ??= new ActivitySourceResolver(context.Session, member.ProjectId, branchId);
+            var source = resolver.Delivered(member.MembershipId, member.AgentId, connectorId, eventId);
+            if (source is null || source.Event.Seq <= route.HistoryAfterEventSeq) continue;
+            if (row is null)
+            {
+                row = ChatActivityTurnRecord.Create(member.ProjectId, branchId, member.MembershipId,
+                    member.AgentId, connectorId, eventId, context.Now);
+                context.Session.Add(row);
+                added++;
+            }
+            if (execution is not null)
+                row.ObserveExecution(execution.ExecutionId, execution.StartedAt, execution.NativeProgressAt, context.Now);
+            if (result is not null) row.ObserveOutcome(result.Outcome, result.At, context.Now);
+        }
+        if (added == 0) return;
+        var excess = scope.Count() + added - RetainedPerRoute;
+        if (excess > 0)
+            foreach (var stale in scope.OrderBy(row => row.Id).Take(excess).ToList()) context.Session.Remove(stale);
+    }
+}

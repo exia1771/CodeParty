@@ -23,6 +23,9 @@ public sealed class ReceiverUsageEntryState
 
     /// <summary>Hub event that delivered the triggering message; the token consumer is the Receiver.</summary>
     public Guid? SourceEventId { get; private set; }
+    public bool ActivitySourceConfirmed { get; private set; }
+
+    public void ConfirmActivitySource() => ActivitySourceConfirmed = true;
 
     /// <summary>Native turn completion time; null means unknown date attribution.</summary>
     public DateTimeOffset? OccurredAt { get; private set; }

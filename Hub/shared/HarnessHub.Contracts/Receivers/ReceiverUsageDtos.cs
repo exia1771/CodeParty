@@ -36,6 +36,11 @@ public sealed record ReceiverUsageEntry
     [JsonPropertyName("source_event_id")]
     public Guid? SourceEventId { get; init; }
 
+    /// <summary>Receiver directly confirmed this completed native turn's source identity; optional display evidence, not accounting.</summary>
+    [JsonPropertyName("activity_source_confirmed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ActivitySourceConfirmed { get; init; }
+
     /// <summary>Observed native completion time. Null denotes unknown date attribution.</summary>
     [JsonPropertyName("occurred_at")]
     public DateTimeOffset? OccurredAt { get; init; }

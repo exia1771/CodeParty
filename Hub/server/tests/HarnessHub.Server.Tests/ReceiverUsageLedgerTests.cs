@@ -111,6 +111,51 @@ public sealed class ReceiverUsageLedgerTests(ServerTestFixture fixture) : IClass
     }
 
     [Fact]
+    public async Task Chat_snapshot_usage_requires_explicit_native_source_proof_and_keeps_ledger_totals()
+    {
+        var receiver = await CreateAsync();
+        await Admin.InviteProjectMembersAsync(receiver.ProjectId, new InviteProjectMembersCommand
+        { Members = [new InviteMemberSelection { AgentId = receiver.AgentId, ConnectorId = receiver.ConnectorId }] }, fixture.Options());
+        var project = (await Queries.GetProjectsAsync()).Projects.Single(item => item.ProjectId == receiver.ProjectId);
+        await Admin.UpdateProjectAsync(receiver.ProjectId, new()
+        { ExpectedVersion = project.Version, NotifyUnmentionedMembers = true }, fixture.Options());
+        await Renew(receiver);
+        var branch = (await Queries.GetConversationBranchesAsync(receiver.ProjectId)).ActiveBranchId;
+        var sent = await Commands.SendMessageAsync(receiver.ProjectId, new()
+        { Body = "Synthetic usage input", ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options());
+        using var inbox = await fixture.GetJsonAsync(receiver.Client, $"/api/v1/projects/{receiver.ProjectId}/inbox?after=0");
+        var delivery = Assert.Single(inbox.RootElement.GetProperty("data").GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("event_type").GetString() == "message.created");
+        var eventId = delivery.GetProperty("event_id").GetGuid();
+        var legacy = Entry(receiver, "legacy", 100, 50, fixture.Clock.UtcNow) with { SourceEventId = eventId, BranchId = branch };
+        var exact = Entry(receiver, "exact", 20, 10, fixture.Clock.UtcNow) with
+        { SourceEventId = eventId, BranchId = branch, ActivitySourceConfirmed = true, TurnDurationMs = 1234 };
+        var unrelated = Entry(receiver, "unrelated", 3, 2, fixture.Clock.UtcNow) with
+        { SourceEventId = Guid.NewGuid(), BranchId = branch, ActivitySourceConfirmed = true };
+        await Accept(receiver, legacy, exact, unrelated);
+        await Accept(receiver, exact);
+        var page = await Admin.GetChatActivitySnapshotsAsync(receiver.ProjectId, branch, new()
+        { IncludeHistory = false, Turns = [new(receiver.MembershipId, ReceiverKeys.ActionId(eventId)),
+            new(receiver.MembershipId, ReceiverKeys.ActionId(unrelated.SourceEventId!.Value))] });
+        var item = Assert.Single(page.Items);
+        Assert.Equal(sent.Data.MessageId, item.Attribution.AnchorMessageId);
+        Assert.Null(item.FirstStartedAt);
+        Assert.Null(item.LastExecution);
+        Assert.Null(item.LastOutcome);
+        var usage = Assert.Single(item.Usage);
+        Assert.Equal(exact.EntryId, usage.EntryId);
+        Assert.Equal(1234, usage.TurnDurationMs);
+        Assert.Equal(20, usage.Usage.InputTokens.Value);
+        Assert.Equal(10, usage.Usage.OutputTokens.Value);
+        Assert.Null(usage.OutputThroughput);
+        Assert.Null(usage.Cost);
+        Assert.False(item.UsageHasMore);
+        var dashboard = await Admin.GetUsageDashboardAsync(receiver.TeamId, new());
+        Assert.Equal(3, dashboard.TurnCount);
+        Assert.Equal(185, dashboard.TotalTokens.Value);
+    }
+
+    [Fact]
     public async Task Missing_date_is_kept_for_all_history_and_excluded_from_a_range()
     {
         var receiver = await CreateAsync();

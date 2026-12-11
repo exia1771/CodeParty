@@ -28,6 +28,7 @@ test('usage ledger sample carries the actual model and a fresh first turn delta 
   insights.beginNativeTurn({ turnId: 'native-turn' });
   usage(insights, { ...counters(1000, 20, 900, 5), cacheWriteInputTokens: 7 });
   const sample = insights.usageLedgerSample();
+  assert.equal(sample.nativeTurnId, 'native-turn');
   assert.deepEqual(sample.model, { provider: 'synthetic', model_id: 'synthetic-model' });
   assert.deepEqual(sample.counters, { input: 1000, output: 20, cached: 900, reasoning: 5, written: 7 });
   assert.deepEqual(sample.costCounters, { input: 1000, output: 20, cached: 900, written: 7 });

@@ -80,6 +80,9 @@ public sealed class ServiceGateway
     public bool SupportsTimelineActivities => (connection is null && fixedEntries is null)
         || (connection?.Meta?.Entries ?? fixedEntries) is { TimelineActivities: true };
 
+    public bool SupportsChatActivitySnapshots => (connection is null && fixedEntries is null)
+        || (connection?.Meta?.Entries ?? fixedEntries) is { ChatActivitySnapshots: true };
+
     public bool SupportsActivityAttributions => (connection is null && fixedEntries is null)
         || (connection?.Meta?.Entries ?? fixedEntries) is { ActivityAttributions: true };
 

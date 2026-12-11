@@ -21,6 +21,8 @@ internal sealed class ReceiverUsageEntryConfiguration : IEntityTypeConfiguration
         builder.Property(x => x.BranchId).HasColumnName("branch_id");
         builder.Property(x => x.ProjectKind).HasColumnName("project_kind").HasMaxLength(16).IsRequired();
         builder.Property(x => x.SourceEventId).HasColumnName("source_event_id");
+        builder.Property(x => x.ActivitySourceConfirmed).HasColumnName("activity_source_confirmed");
+        builder.HasIndex(x => new { x.ProjectId, x.BranchId, x.MembershipId, x.SourceEventId });
         builder.Property(x => x.OccurredAt).HasColumnName("occurred_at");
         builder.Property(x => x.ObservedAt).HasColumnName("observed_at").IsRequired();
         builder.Property(x => x.ReceivedAt).HasColumnName("received_at").IsRequired();

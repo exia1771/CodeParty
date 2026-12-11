@@ -80,6 +80,8 @@ public sealed class HarnessHubDbContext : DbContext
     public DbSet<ReceiverWorkState> ReceiverWork => Set<ReceiverWorkState>();
     public DbSet<TimelineActivityRecord> TimelineActivities => Set<TimelineActivityRecord>();
 
+    public DbSet<ChatActivityTurnRecord> ChatActivityTurns => Set<ChatActivityTurnRecord>();
+
     public DbSet<ReceiverBackgroundTaskRecord> ReceiverBackgroundTasks => Set<ReceiverBackgroundTaskRecord>();
 
     public DbSet<SessionTaskRecord> SessionTasks => Set<SessionTaskRecord>();
