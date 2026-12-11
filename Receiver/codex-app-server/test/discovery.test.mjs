@@ -230,6 +230,24 @@ test('a 401 while the Hub still accepts the token keeps it (e.g. a Hub shutting 
   await running;
 });
 
+test('native sign-in failure stops discovery without reannouncing or rotating the Hub token', async t => {
+  const f = await fixture(t);
+  const hub = announceHub([accepted]);
+  let connector;
+  const receiver = f.receiver(hub, async args => {
+    connector = args;
+    return { stop: () => unlink(path.join(f.stateDir, 'connector.lock')) };
+  });
+  const running = f.run(receiver);
+  const stopped = assert.rejects(running, { code: 'MINIMAX_AUTH_REQUIRED' });
+  await until(() => connector);
+  connector.onHarnessAuthFailed(Object.assign(new Error('Native sign-in required'), { code: 'MINIMAX_AUTH_REQUIRED' }));
+  await stopped;
+  assert.equal(hub.calls.length, 1);
+  assert.equal((await readFile(path.join(f.stateDir, ACCESS_TOKEN_FILE), 'utf8')).trim(), connector.config.hub.token);
+  await assert.rejects(readFile(path.join(f.stateDir, 'connector.lock')), { code: 'ENOENT' });
+});
+
 test('accepted but immediately revoked token also rotates and returns to discovery', async t => {
   const f = await fixture(t);
   const connector = fakeConnector();

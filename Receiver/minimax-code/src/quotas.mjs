@@ -1,13 +1,11 @@
-// MiniMax PAYG balance, using the instance's own configured API key. The CN
-// endpoint was measured against a live sk-api key; the international endpoint
-// uses the corresponding official API host. No credentials cross to the Hub.
-import { readFile } from 'node:fs/promises';
+// MiniMax wallet and coding plan meters. Only the meters cross to the Hub.
+import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { msg } from '../../common/locale.mjs';
 
 const REGIONS = Object.freeze({
-  cn: { url: 'https://api.minimaxi.com/account/query_balance', currency: 'CNY' },
-  en: { url: 'https://api.minimax.io/account/query_balance', currency: 'USD' },
+  cn: { origin: 'https://api.minimaxi.com', currency: 'CNY' },
+  en: { origin: 'https://api.minimax.io', currency: 'USD' },
 });
 const fault = code => Object.assign(new Error('MINIMAX_QUOTA_' + code.toUpperCase()), { code });
 
@@ -38,8 +36,7 @@ export async function resolvePaygRegion(home, region = null) {
 export function balanceMeters(body, region) {
   const spec = REGIONS[region];
   if (!spec) throw fault('unsupported');
-  const status = body?.base_resp?.status_code;
-  if (status !== 0) throw fault(status === 1004 || status === 2049 ? 'unauthorized' : status === 1002 ? 'rate_limited' : 'unavailable');
+  requireProviderSuccess(body);
   // The measured API returns a decimal string, not a usage estimate. Do not
   // turn null, malformed data or provider errors into a zero balance.
   const remaining = typeof body.available_amount === 'string' ? body.available_amount.trim() : '';
@@ -50,19 +47,87 @@ export function balanceMeters(body, region) {
   }];
 }
 
-export async function fetchMiniMaxBalance({ region, apiKey, fetchImpl = globalThis.fetch } = {}) {
-  const spec = REGIONS[region];
-  if (!spec || typeof apiKey !== 'string' || !apiKey.startsWith('sk-api-')) throw fault('unsupported');
+function requireProviderSuccess(body) {
+  const status = body?.base_resp?.status_code;
+  if (status !== 0) throw fault(status === 1004 || status === 2049 ? 'unauthorized' : status === 1002 ? 'rate_limited' : 'unavailable');
+}
+
+async function fetchQuota(url, token, fetchImpl) {
   let response;
   try {
-    response = await fetchImpl(spec.url, {
-      method: 'GET', headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` },
+    response = await fetchImpl(url, {
+      method: 'GET', headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
       redirect: 'error', signal: AbortSignal.timeout(10_000),
     });
   } catch { throw fault('unavailable'); }
   if (!response.ok) throw fault([401, 403].includes(response.status) ? 'unauthorized' : response.status === 429
     ? 'rate_limited' : [404, 405, 501].includes(response.status) ? 'unsupported' : 'unavailable');
-  let body;
-  try { body = await response.json(); } catch { throw fault('unavailable'); }
-  return balanceMeters(body, region);
+  try { return await response.json(); } catch { throw fault('unavailable'); }
+}
+
+export async function fetchMiniMaxBalance({ region, apiKey, fetchImpl = globalThis.fetch } = {}) {
+  const spec = REGIONS[region];
+  if (!spec || typeof apiKey !== 'string' || !apiKey.startsWith('sk-api-')) throw fault('unsupported');
+  return balanceMeters(await fetchQuota(`${spec.origin}/account/query_balance`, apiKey, fetchImpl), region);
+}
+
+async function readOAuthAccessToken(home, region) {
+  const dir = path.join(home, 'auth', 'prod', region, 'mcode-public');
+  const read = async file => {
+    const target = await realpath(path.join(dir, file));
+    const relative = path.relative(await realpath(home), target);
+    if (relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw fault('unavailable');
+    return JSON.parse(await readFile(target, 'utf8'));
+  };
+  let state, data;
+  try { [state, data] = await Promise.all([read('auth-state.json'), read('auth.json')]); }
+  catch (error) { throw fault(error?.code === 'ENOENT' ? 'unauthorized' : 'unavailable'); }
+  const record = data?.records?.[`com.minimax.mcode.oauth.prod.${region}`];
+  if (state?.status !== 'authenticated' || typeof record?.accessToken !== 'string'
+    || !/^[A-Za-z0-9._~+/=-]+$/.test(record.accessToken)
+    || !Number.isFinite(record.expiresAtMs) || record.expiresAtMs <= Date.now()) throw fault('unauthorized');
+  return record.accessToken;
+}
+
+function percent(value) {
+  if (typeof value === 'string' && /^\d+(?:\.\d+)?%?$/.test(value)) return Number.parseFloat(value);
+  return typeof value === 'number' ? value : NaN;
+}
+
+function planMeters(body, { percentEndpoint = false } = {}) {
+  if (!percentEndpoint || body?.base_resp != null) requireProviderSuccess(body);
+  const coding = Array.isArray(body.model_remains) ? body.model_remains.find(item => item?.model_name === 'general') : null;
+  const meters = [];
+  let unlimited = false;
+  for (const [period, id, label, kind, seconds, reset] of [
+    ['interval', 'five_hours', msg('5 小时', '5 hours'), 'window', 18000, 'end_time'],
+    ['weekly', 'weekly', msg('本周', 'Weekly'), 'period', 604800, 'weekly_end_time'],
+  ]) {
+    const prefix = `current_${period}_`;
+    if (coding?.[`${prefix}status`] === 3) { unlimited = true; continue; }
+    const reported = percent(coding?.[`${prefix}remaining_percent`]);
+    const used = percent(coding?.[`${prefix}used_percent`]);
+    const total = percent(coding?.[`${prefix}total_percent`]);
+    const remaining = Number.isFinite(reported) ? reported
+      : total > 0 && used >= 0 && used <= total ? (total - used) / total * 100 : NaN;
+    if (!Number.isFinite(remaining) || remaining < 0 || remaining > 100) continue;
+    const end = coding[reset];
+    meters.push({ id, label, kind, unit: 'percent', quality: 'reported', window_seconds: seconds,
+      remaining: remaining.toFixed(12).replace(/\.?0+$/, '') || '0',
+      ...(Number.isSafeInteger(end) && end > 0 && end <= 8.64e15 ? { resets_at: new Date(end).toISOString() } : {}) });
+  }
+  if (!meters.length && !unlimited) throw fault('unavailable');
+  return meters;
+}
+
+export async function fetchMiniMaxCodingPlan({ region, home, fetchImpl = globalThis.fetch } = {}) {
+  const spec = REGIONS[region];
+  if (!spec || !home) throw fault('unsupported');
+  const token = await readOAuthAccessToken(home, region);
+  try {
+    return planMeters(await fetchQuota(`${spec.origin}/v1/api/openplatform/coding_plan/remains`, token, fetchImpl));
+  } catch (error) {
+    if (!['unsupported', 'unavailable', 'unauthorized'].includes(error.code)) throw error;
+    return planMeters(await fetchQuota(`${spec.origin}/backend/account/token_plan/remains_percent`, token, fetchImpl), { percentEndpoint: true });
+  }
 }

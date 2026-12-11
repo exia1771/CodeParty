@@ -18,7 +18,7 @@ import { confirmNativeCompletion } from '../../../common/turn-controls.mjs';
 import { countLineDiff, countTextLines } from '../../../common/work-log.mjs';
 import { normalizeRegion } from '../config.mjs';
 import { readContextSnapshot } from '../context.mjs';
-import { fetchMiniMaxBalance, resolvePaygRegion } from '../quotas.mjs';
+import { fetchMiniMaxBalance, fetchMiniMaxCodingPlan, resolvePaygRegion } from '../quotas.mjs';
 import { buildMcodeEnv, ensureIsolatedHome } from './environment.mjs';
 import { extensionsSupported, formatConfiguredExtensionServers, formatHttpMcpServer, formatStdioMcpServer } from './extensions.mjs';
 import { AcpPeer } from './peer.mjs';
@@ -429,14 +429,14 @@ export class NativeRuntime extends EventEmitter {
           home: resolvedHome,
           env,
           apiKeyEnv: this.apiKeyEnv,
-          region: this.region,
+          region: effectiveRegion,
           executable: this.executable,
           probeProviders: this.#probeProviders,
         });
-        // Track only the configured key actually forwarded to the API-key
-        // runtime. Never read OAuth secrets or quota from an unrelated login.
-        if (['api_key', 'api_key_env'].includes(ready.method) && env.MINIMAX_API_KEY?.startsWith('sk-api-')) {
-          this.#quotaCredential = { apiKey: env.MINIMAX_API_KEY, home: resolvedHome, region: normalizeRegion(effectiveRegion) };
+        if (ready.method.startsWith('oauth:')) {
+          this.#quotaCredential = { kind: 'oauth', home: resolvedHome, region: ready.method.slice('oauth:'.length) };
+        } else if (['api_key', 'api_key_env'].includes(ready.method) && env.MINIMAX_API_KEY?.startsWith('sk-api-')) {
+          this.#quotaCredential = { kind: 'wallet', apiKey: env.MINIMAX_API_KEY, home: resolvedHome, region: normalizeRegion(effectiveRegion) };
         }
       }
 
@@ -446,7 +446,7 @@ export class NativeRuntime extends EventEmitter {
       try {
         probe = await peer.request('session/new', { cwd: probeCwd, mcpServers: [] }, { timeoutMs: SESSION_TIMEOUT_MS });
       } catch (error) {
-        if (isAuthRpcError(error)) throw coded('AUTH_REQUIRED', 'MiniMax Code authentication required.');
+        if (isAuthRpcError(error)) throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
         throw error;
       }
 
@@ -493,8 +493,10 @@ export class NativeRuntime extends EventEmitter {
   async readQuotaSnapshot() {
     const credential = this.#quotaCredential;
     if (!credential) throw Object.assign(new Error('MINIMAX_QUOTA_UNSUPPORTED'), { code: 'unsupported' });
-    const region = await resolvePaygRegion(credential.home, credential.region);
-    const meters = await fetchMiniMaxBalance({ region, apiKey: credential.apiKey, fetchImpl: this.options.quotaFetchImpl });
+    const fetchImpl = this.options.quotaFetchImpl;
+    const meters = credential.kind === 'oauth'
+      ? await fetchMiniMaxCodingPlan({ ...credential, fetchImpl })
+      : await fetchMiniMaxBalance({ ...credential, region: await resolvePaygRegion(credential.home, credential.region), fetchImpl });
     return { observed_at: new Date().toISOString(), stale_after_seconds: 900, meters };
   }
 
@@ -702,7 +704,7 @@ export class NativeRuntime extends EventEmitter {
         sessionId = opened?.sessionId ?? savedThreadId;
         resumed = true;
       } catch (error) {
-        if (isAuthRpcError(error)) throw coded('AUTH_REQUIRED', 'MiniMax Code authentication required.');
+        if (isAuthRpcError(error)) throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
         resumeError = acpResumeError(error) ?? 'session_unavailable';
       }
     }
@@ -715,7 +717,7 @@ export class NativeRuntime extends EventEmitter {
         }, { timeoutMs: SESSION_TIMEOUT_MS });
         sessionId = opened?.sessionId;
       } catch (error) {
-        if (isAuthRpcError(error)) throw coded('AUTH_REQUIRED', 'MiniMax Code authentication required.');
+        if (isAuthRpcError(error)) throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
         throw coded('ACP_REQUEST_FAILED', this.redactor(error.message ?? 'Failed to create ACP session.'), {
           nativeStage: 'open', nativeMethod: 'session/new', nativeCode: error.rpcCode,
         });
@@ -957,7 +959,7 @@ export class NativeRuntime extends EventEmitter {
       timing?.finish('failed');
       this.emit('native-turn-completed', { threadId, turnId, status: 'failed' });
       if (isAuthRpcError(error)) {
-        throw coded('AUTH_REQUIRED', 'MiniMax Code authentication required.');
+        throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
       }
       throw coded('ACP_REQUEST_FAILED', this.redactor(error.message ?? 'Prompt failed'), {
         rpcCode: error.rpcCode,

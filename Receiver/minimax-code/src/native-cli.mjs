@@ -14,7 +14,7 @@ const MESSAGES = {
   CONFIG_INVALID: () => msg('接收端配置无法读取或不完整。', 'Receiver configuration is unreadable or incomplete.'),
   MINIMAX_HOME_UNSAFE: () => msg('minimax.home 必须使用隔离目录，不能指向用户原生配置目录。', 'minimax.home must use an isolated directory, not a user native config directory.'),
   HOME_HARDLINK_UNSUPPORTED: () => msg('minimax.home 所在文件系统不支持硬链接，mcode 无法启动。', 'The filesystem for minimax.home does not support hard links required by mcode.'),
-  AUTH_REQUIRED: () => msg('MiniMax Code 尚未登录或缺少 MINIMAX_API_KEY。', 'MiniMax Code is not signed in or MINIMAX_API_KEY is missing.'),
+  MINIMAX_AUTH_REQUIRED: () => msg('MiniMax Code 尚未登录或缺少 MINIMAX_API_KEY。', 'MiniMax Code is not signed in or MINIMAX_API_KEY is missing.'),
   PROTOCOL_MISMATCH: () => msg('MiniMax Code 的 ACP 协议版本不兼容。', 'Incompatible MiniMax Code ACP protocol version.'),
   MCP_HTTP_UNSUPPORTED: () => msg('当前 MiniMax Code 未声明 HTTP MCP 支持。', 'Current MiniMax Code build does not advertise HTTP MCP support.'),
 };

@@ -307,6 +307,12 @@ test('a Harness that is not signed in is told apart from a rejected Hub token', 
   assert.match(runWithLang('en', () => failureHint({ code: 'AUTH_REQUIRED', message: '' })), /access token/i);
   assert.match(runWithLang('zh-CN', () => failureHint({ code: 'DISCOVERY_CONFLICT', message: '' })), /删除这位好友/);
   assert.match(runWithLang('en', () => failureHint({ code: 'DISCOVERY_CONFLICT', message: '' })), /delete the friend/i);
+  const failure = { code: 'MINIMAX_AUTH_REQUIRED', message: 'MiniMax Code authentication required.' };
+  assert.match(failureHint(failure, false, 'zh-CN'), /MiniMax 登录/);
+  assert.match(failureHint({ ...failure, code: 'AUTH_REQUIRED' }, false, 'zh-CN'), /MiniMax 登录/);
+  const journal = summarizeJournal(JSON.stringify({ ts: '2026-12-12T09:00:00Z', event: 'harness-auth-required', code: failure.code }));
+  assert.equal(journal.failure.code, failure.code);
+  assert.match(describeStatus({ active: 'failed', journal, minimaxLoginPending: true }, 'zh-CN').text, /重启该接收端后生效/);
 });
 
 test('sign-in status and proxy are read without exposing secrets', () => {

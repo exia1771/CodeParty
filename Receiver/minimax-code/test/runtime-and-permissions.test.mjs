@@ -33,7 +33,7 @@ test('runtime validates initialize protocolVersion and HTTP MCP support', async 
   );
 });
 
-test('runtime maps -32000 session/new failure to AUTH_REQUIRED and pins native permissionMode to default', async t => {
+test('runtime classifies session/new authentication as MiniMax auth and pins native permissionMode to default', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-pin-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
@@ -42,7 +42,7 @@ test('runtime maps -32000 session/new failure to AUTH_REQUIRED and pins native p
   });
   await assert.rejects(
     new NativeRuntime({ home: path.join(dir, 'h1'), workspace: dir, peer: unauthPeer }).start(),
-    err => err.code === 'AUTH_REQUIRED',
+    err => err.code === 'MINIMAX_AUTH_REQUIRED',
   );
 
   // Even if mcode starts in bypassPermissions or auto, Receiver MUST pin process mode back to default.

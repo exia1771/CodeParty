@@ -405,7 +405,7 @@ const TRACKED = new Set([
   'discovery-retry', 'discovery-restarted', 'auth-required', 'startup-failed', 'shutdown-requested',
   // A turn's own trouble, so a long "thinking" in the Hub can be explained here.
   'native-retrying', 'native-error', 'codex-request-unsupported', 'turn-done',
-  'session-settings-failed',
+  'session-settings-failed', 'harness-auth-required',
 ]);
 
 // The bounded journal may no longer contain connector-started. These events
@@ -433,7 +433,8 @@ export function summarizeJournal(text) {
         last = { event: 'hub-connected', at: entry.ts };
       continue;
     }
-    if (entry.event === 'startup-failed') failure = { code: entry.code ?? 'UNKNOWN', message: entry.message ?? '', at: entry.ts };
+    if (entry.event === 'startup-failed' || entry.event === 'harness-auth-required')
+      failure = { code: entry.code ?? 'UNKNOWN', message: entry.message ?? '', at: entry.ts };
     if (entry.event === 'connector-started' || entry.event === 'discovery-mode') failure = null;
     last = { event: entry.event, at: entry.ts };
     for (const field of ['kind', 'outcome', 'method']) if (typeof entry[field] === 'string') last[field] = entry[field];
@@ -445,6 +446,9 @@ export function summarizeJournal(text) {
 export function failureHint(failure, followingNativeHome = false, explicitLang = null) {
   if (!failure) return null;
   const { code, message } = failure;
+  if (code === 'MINIMAX_AUTH_REQUIRED' || (code === 'AUTH_REQUIRED' && /^MiniMax Code (?:authentication required|is not signed in)/.test(message)))
+    return msg('MiniMax 登录不可用。请在“凭据与代理”检查账号，登录后重启该接收端。',
+      'MiniMax sign-in is unavailable. Check the account under Credentials & Proxy, then restart this receiver after signing in.', explicitLang);
   if (/^[A-Z0-9]+_AUTH_REQUIRED$/.test(code)) {
     return followingNativeHome
       ? msg('本机 Harness 配置认证失败。请在 Harness 自身检查配置，然后重启接收端。', 'Authentication failed for the local Harness setup. Check it in the Harness itself, then restart the receiver.', explicitLang)
@@ -517,8 +521,10 @@ function exitHint(exitStatus, explicitLang = null) {
 }
 
 /** One line a person can act on, from the systemd state plus the receiver's own log. */
-export function describeStatus({ active, sub, exitStatus, journal, mode, followingNativeHome }, explicitLang = null) {
+export function describeStatus({ active, sub, exitStatus, journal, mode, followingNativeHome, minimaxLoginPending }, explicitLang = null) {
   const { last, failure } = journal;
+  if (minimaxLoginPending) return { tone: 'warn', text: msg('MiniMax 登录已保存，重启该接收端后生效。',
+    'MiniMax sign-in was saved. Restart this receiver to apply it.', explicitLang) };
   const hint = failureHint(failure, followingNativeHome, explicitLang);
   if (active === 'active') {
     switch (last?.event) {
@@ -871,10 +877,13 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
   const envSecretNames = new Set((customEnv?.entries ?? []).filter(entry => entry.secret).map(entry => entry.name));
   const secretNames = [...new Set([...integration.secrets, ...extensionSecrets])];
   const restart = await readRestartRequired(path.join(target.configDir, 'restart-required.json'));
-  const restartRequired = restartRequiredFor(restart, since, active);
   const mode = hasToken ? 'token' : credentialSaved ? 'discovery' : 'none';
   const journal = summarizeJournal(journalText);
-  const status = describeStatus({ active, sub, exitStatus, journal, mode, followingNativeHome });
+  const restartRequired = restartRequiredFor(restart, since, active);
+  const minimaxLoginPending = integration.name === 'minimax-code' && restart?.reason === 'login'
+    && login?.state === 'signed_in' && (restartRequired || (active === 'failed'
+      && journal.failure?.code === 'MINIMAX_AUTH_REQUIRED' && restart.at >= Date.parse(journal.failure.at)));
+  const status = describeStatus({ active, sub, exitStatus, journal, mode, followingNativeHome, minimaxLoginPending });
   const connection = connectionSettings(config, section);
   const provider = programProviderForIntegration(integration.name);
   const executable = await resolveProgramExecutable(integration.name, config);
@@ -955,8 +964,8 @@ async function inspectTarget(target, integration, credentialSaved, env, manager,
     extensionSecrets,
     configDir: target.configDir,
     dataDir: target.dataDir,
-    restartRequired,
-    restartReason: restartRequired ? restart.reason : null,
+    restartRequired: restartRequired || minimaxLoginPending,
+    restartReason: restartRequired || minimaxLoginPending ? restart.reason : null,
     // Installs from before 2026-10-24: the model key came from the Hub and the unit only read token.env.
     needsMigration: config?.dsh?.api_key_source === 'hub' || (unit !== '' && !unit.includes('service-env.sh') && !unit.includes('EnvironmentFile=-')),
     login,
