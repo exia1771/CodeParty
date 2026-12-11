@@ -134,6 +134,7 @@ test('Hub meta request opts into timeline activity attribution', async () => {
     const meta = await new HubClient({ baseUrl: 'http://synthetic.invalid', token: 'synthetic' }).meta();
     assert.equal(captured['X-HarnessHub-Timeline-Activities'], '1');
     assert.equal(captured['X-HarnessHub-Activity-Attributions'], '1');
+    assert.equal(captured['X-HarnessHub-Chat-Activity-Snapshots'], '1');
     assert.equal(meta.entries.timeline_activities, true);
   } finally { globalThis.fetch = original; }
 });

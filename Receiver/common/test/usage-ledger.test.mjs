@@ -78,6 +78,45 @@ test('one completed turn stores the Hub wire shape and the required entry id rel
   assert.ok(stored.includes(sourceMessageId));
 });
 
+test('snapshot source proof is retained locally but only sent to capable Hubs', async t => {
+  const { dir, ledger } = await setup(t);
+  const { entry } = await record(ledger, { activitySourceConfirmed: true });
+  assert.equal(usageWireEntry(entry).activity_source_confirmed, undefined);
+  const restarted = await UsageLedger.open(dir);
+  const [pending] = await restarted.pending(owner);
+  assert.equal(usageWireEntry(pending, { activitySnapshots: true }).activity_source_confirmed, true);
+  const { entry: unproved } = await record(restarted, { nativeTurnId: 'unproved' });
+  assert.equal(usageWireEntry(unproved, { activitySnapshots: true }).activity_source_confirmed, undefined);
+});
+
+test('connector confirms history only for exact native sample and accepted source binding', async t => {
+  const { ledger } = await setup(t);
+  const connector = {
+    usageSync: { enabled: true, activitySnapshots: true, ...owner },
+    usageLedger: ledger, costLedger: { prices: [] }, branchId: () => undefined,
+  };
+  const threadId = 'native-session-1';
+  const source = { item: { eventId: sourceEventId, payload: { branch_id: branchId } } };
+  let nativeTurnId = 'exact';
+  const route = {
+    threadId, binding: { project: { project_id: projectId }, membershipId,
+      workspace: { branch_id: branchId, generation: 1 } },
+    currentSource: source,
+    nativeSources: new Map([['exact', { source, threadId, branchId, generation: 1, activitySourceEventId: sourceEventId }],
+      ['mismatch', { source, threadId, branchId, generation: 1, activitySourceEventId: sourceEventId }]]),
+    insights: { usageLedgerSample: () => ({ nativeTurnId, counters: { input: 10, output: 5 } }) },
+  };
+  await Connector.prototype.recordUsageTurn.call(connector, route, { threadId, turnId: 'exact' });
+  await Connector.prototype.recordUsageTurn.call(connector, route, { threadId, turnId: 'mismatch' });
+  nativeTurnId = 'fallback';
+  await Connector.prototype.recordUsageTurn.call(connector, route, { threadId, turnId: 'fallback' });
+  const pending = await ledger.pending(owner);
+  assert.equal(pending.length, 3);
+  assert.equal(pending.filter(entry => entry.activity_source_confirmed === true).length, 1);
+  assert.equal(pending.find(entry => entry.activity_source_confirmed === true).turn_key,
+    usageTurnKey({ sessionKey: pending[0].session_key, nativeTurnId: 'exact' }));
+});
+
 test('performance fields are optional on the wire and keep a valid zero-throughput sample', async t => {
   const { ledger } = await setup(t);
   const { entry } = await record(ledger, { turnDurationMs: 0,

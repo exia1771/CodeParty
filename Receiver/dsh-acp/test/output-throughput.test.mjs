@@ -39,12 +39,15 @@ test('a new DSH turn clears the previous sample and an explicit null turn usage 
   t.mock.method(performance, 'now', () => now);
   const insights = new DshInsights();
   insights.startTurn();
+  insights.beginNativeTurn({ turnId: 'native-first' });
   insights.setUsage({ turnUsage: { input: 100, output: 1200, cached: 0 } });
   now = 2000;
   insights.endTurn({ sampleId: 'first' });
   assert.equal(insights.block({ outputThroughput: true }).output_throughput.output_tokens.value, 1200);
+  assert.equal(insights.usageLedgerSample().nativeTurnId, 'native-first');
 
   insights.startTurn();
+  assert.equal(insights.usageLedgerSample().nativeTurnId, null);
   assert.equal(insights.block({ outputThroughput: true }).output_throughput, undefined,
     'the previous turn sample leaked into the new turn');
 

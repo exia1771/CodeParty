@@ -1,6 +1,6 @@
 namespace HarnessHub.Domain;
 
-/// <summary>One immutable, desktop-only observation of a bounded activity summary. No native text or payload.</summary>
+/// <summary>One immutable, desktop-only observation of a bounded activity summary or verified checklist. No raw tool or thought payload.</summary>
 public sealed class TimelineActivityRecord
 {
     public long Id { get; private set; }
@@ -24,6 +24,8 @@ public sealed class TimelineActivityRecord
     public string? PlanEntryId { get; init; }
     public string? TurnKey { get; init; }
     public Guid? SourceEventId { get; init; }
+    /// <summary>Only the validated plan entries of this observed version; no tools, thought text or raw prompts.</summary>
+    public string? PlanEntriesJson { get; init; }
     public int? StepsTotal { get; init; }
     public int? StepsCompleted { get; init; }
     public int? StepsInProgress { get; init; }

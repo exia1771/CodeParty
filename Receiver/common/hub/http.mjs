@@ -200,6 +200,7 @@ export class HubClient {
         'X-HarnessHub-Receiver-Turn-Progress': '1',
         'X-HarnessHub-Timeline-Activities': '1',
         'X-HarnessHub-Activity-Attributions': '1',
+        'X-HarnessHub-Chat-Activity-Snapshots': '1',
         'X-HarnessHub-Request-Usage': '1',
         'X-HarnessHub-Memory-Settings': '1',
       },

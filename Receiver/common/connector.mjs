@@ -492,7 +492,8 @@ export class Connector {
     this.runtimeReports = meta.entries?.receiver_runtime === true;
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
-    this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
+    this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId,
+      meta.entries?.chat_activity_snapshots === true);
     this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
     this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
     this.memorySettingsEnabled = meta.entries?.receiver_memory_settings === true;
@@ -656,7 +657,8 @@ export class Connector {
     this.runtimeReports = meta.entries?.receiver_runtime === true;
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
-    this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
+    this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId,
+      meta.entries?.chat_activity_snapshots === true);
     this.requestUsageEnabled = meta.entries?.receiver_request_usage === true && meta.entries?.receiver_usage_ledger === true;
     this.requestUsageSync.configure(this.requestUsageEnabled, meta.hub_instance_id ?? null, this.instanceId);
     this.memorySettingsEnabled = meta.entries?.receiver_memory_settings === true;
@@ -3266,6 +3268,11 @@ export class Connector {
     if (!sample) return;
     const source = (data.turnId ? route.nativeSources?.get(data.turnId)?.source : null) ?? route.currentSource;
     const sourceEventId = UUID.test(source?.item?.eventId ?? '') ? source.item.eventId : null;
+    // The accounting ledger keeps its existing attribution. Historical chat display uses
+    // only independently matched native sample identity and source captured at turn acceptance.
+    const activitySourceConfirmed = this.usageSync.activitySnapshots && typeof data.turnId === 'string' &&
+      sample.nativeTurnId === data.turnId && sourceEventId !== null &&
+      activitySourceFor(route, data.threadId, data.turnId) === sourceEventId;
     const branchId = [source?.item?.payload?.branch_id, route.binding.scopeBranchId, route.binding.workspace?.branch_id]
       .find(id => UUID.test(id ?? '') && id !== '00000000-0000-0000-0000-000000000000') ?? null;
     const sourceMessageId = UUID.test(source?.item?.payload?.message_id ?? '')
@@ -3293,6 +3300,7 @@ export class Connector {
       nativeTurnId: data.turnId ?? null,
       sourceEventId,
       sourceMessageId,
+      activitySourceConfirmed,
       model,
       usage: usageCounters(counters, { source: sample.source ?? 'receiver.native.turn' }),
       cost,

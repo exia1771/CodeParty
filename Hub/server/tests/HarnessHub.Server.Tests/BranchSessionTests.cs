@@ -311,7 +311,8 @@ public sealed partial class BranchSessionTests(ServerTestFixture fixture) : ICla
 
         // A running turn in the branch session can be stopped from the desktop, and only that session sees the request.
         var action = ReceiverKeys.ActionId(await EventIdAsync(route.ProjectId, trigger));
-        var turn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = action, StartedAt = DateTimeOffset.UtcNow };
+        var turn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = action,
+            StartedAt = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) };
         await ReportAsync(route, true, [Element(row, other) with
         {
             Activity = "responding", ActiveTurn = turn,
@@ -327,6 +328,18 @@ public sealed partial class BranchSessionTests(ServerTestFixture fixture) : ICla
         Assert.Equal("requested", stop.State);
         Assert.Equal(stop.RequestId, (await TurnSyncAsync(route, row.SessionGeneration, other))?.RequestId);
         Assert.Null(await TurnSyncAsync(route, route.Binding.Generation, null));
+        var snapshot = Assert.Single((await Admin.GetChatActivitySnapshotsAsync(route.ProjectId, other, new())).Items);
+        Assert.Equal(trigger, snapshot.Attribution.AnchorMessageId);
+        Assert.Equal(turn, snapshot.LastExecution);
+        Assert.Null(snapshot.LastOutcome);
+        Assert.Empty((await Admin.GetChatActivitySnapshotsAsync(route.ProjectId, route.Binding.BranchId!.Value, new())).Items);
+        // Closing the branch session because the Receiver lost its capability must
+        // neither erase an observed action nor falsely mark the stop as completed.
+        await ReportAsync(route, false);
+        var historical = Assert.Single((await Admin.GetChatActivitySnapshotsAsync(route.ProjectId, other, new())).Items);
+        Assert.Equal(snapshot.Sequence, historical.Sequence);
+        Assert.Equal(turn, historical.LastExecution);
+        Assert.Null(historical.LastOutcome);
     }
 
     [Fact]

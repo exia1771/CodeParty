@@ -142,12 +142,21 @@ public sealed partial class ReceiverUsageService(IDataSessionFactory sessions, I
                 throw new BusinessException(BusinessErrorCodes.VersionConflict,
                     "This native turn was already reported under another entry id.");
 
-            session.Add(ReceiverUsageEntryState.Create(
+            // Display proof never changes accounting, attribution buckets or the entry identity.
+            // A legacy SourceEventId may have come from the route's then-current input.
+            var activitySourceConfirmed = entry.ActivitySourceConfirmed && branchId is { } provedBranch &&
+                entry.SourceEventId is { } provedEvent &&
+                new ActivitySourceResolver(session, entry.ProjectId, provedBranch)
+                    .Delivered(entry.MembershipId, agent.Id, connectorId, provedEvent) is not null;
+
+            var stored = ReceiverUsageEntryState.Create(
                 connectorId, entry.EntryId, entry.SessionKey, entry.TurnKey, agent.Id, agent.TeamId,
                 entry.ProjectId, entry.MembershipId, branchId, project.ConversationKind,
                 entry.SourceEventId, occurredAt, entry.ObservedAt.ToUniversalTime(), now,
                 entry.Model?.Provider, entry.Model?.ModelId, usageJson, costJson, entry.TurnDurationMs, throughputJson,
-                attribution, coveredByRun));
+                attribution, coveredByRun);
+            if (activitySourceConfirmed) stored.ConfirmActivitySource();
+            session.Add(stored);
             accepted.Add(new() { EntryId = entry.EntryId });
         }
 

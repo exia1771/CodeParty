@@ -63,3 +63,17 @@
 - 可选 SessionTaskId、PlanEntryId、TurnKey、StepsTotal、StepsCompleted、StepsInProgress、PlanUpdatedAt。
 
 UI：通过 ActivityId upsert、Sequence 大者优先；两个分页 cursor 分开并依照 branch+activation generation 围栏。分支 `history_cleared_after_seq` 变化时与消息清空一致，清空本地活动集合和 cursor、拒绝旧 in-flight 分页并重新首屏读取，不能只做增量 upsert。独立 ChatItem，不把活动塞进消息或审批列表，不改变消息历史 cursor、thread 结构与计数。多源按各自可靠时间+稳定 key 插入/重排；不得把活动历史盲 prepend 到消息页。TimeSource=hub_observed 要显示观察时间；计划/活动缺证据可不分组，详情无保留明细时明确不可用。
+
+## 第一阶段增量：聊天历史快照
+
+独立能力 `entries.chat_activity_snapshots` 通过 `X-HarnessHub-Chat-Activity-Snapshots: 1` 声明；旧端缺少能力时保持未知，不调用新桌面 RPC。Receiver 只在该能力存在时附加用量证据 `activity_source_confirmed`，旧用量 wire 与既有账本统计不变。
+
+- 每个真实逻辑轮次 `(branch_id, membership_id, action_id)` 最多一条观察记录，来自已接受的实际 active_turn 或可证实的回复/无公开回复 outcome。单纯投递、skip、断线及消失不构成开始或完成；failed/unknown 仅更新已有执行观察。source 仍以真实投递、原成员身份、分支及清历史 fence 校验。每 route 保留 2000 个观察，历史裁剪及未观测的部分均为 partial。
+- 每次实际变化且有确证源的 plan 版本复用现有 timeline 记录保存有界、经既有工作快照校验的 checklist；旧 plan 仅保留当时已记录的计数，绝不将当前 SessionTask.PlanJson 回填旧版。清空计划的实际版本可返回空 entries；null 表示未记录明细。
+- 用量仅读取已有 native completed-turn ledger，Receiver 必须同时确认原生样本身份与已接受 native turn 的源绑定，Hub 再验证投递与分支。旧账本没有确证不回填归属；不复制用量、工具正文、消息、卡片或实时 runtime。原估算口径保留；无历史证据的 context、速度、用时等不能用实时值或零代替。
+
+`IAdminService.GetChatActivitySnapshotsAsync(projectId, branchId, ChatActivitySnapshotQuery, cancellationToken)` 只读桌面授权。Query: IncludeHistory=true，BeforeSequence/AfterSequence 互斥且 exclusive，Limit=100（1..200）；Turns 为最多 200 个 `ActivityTurnRef(MembershipId,ActionId)`。历史向前按 sequence 倒序，增量按正序；详情查询 IncludeHistory=false，亦可与历史页同请求，去重键为 branch+membership+action。只返回有真实观察/计划/确证用量的条目，不以投递或请求本身制造历史。
+
+`ChatActivitySnapshotPage(ProjectId, BranchId, Items, HasMore, LatestSequence, NextSequence?, Coverage="partial")` 的分页游标只覆盖历史观察条目；指定详情不计入分页。NextSequence 为该页实际边界，LatestSequence 为现存观察的 high-water（不是日期）；详情查询无 NextSequence。观察可能更新而不产生新 sequence，刷新已显示详情用 Turns，不能只依靠增量游标。
+
+每条 `ChatActivitySnapshotView` 的 Attribution 沿用此前稳定归属契约；Sequence、FirstStartedAt、ObservedAt 可空。LastExecution、LastOutcome 是独立历史观察而非当前 live 控制态，未观测结束不能显示已完成或把历史停止指向新轮。Plan 是该真实 action 最近实际版本；Usage 是确证完成的原生用量样本（最多 100，超出 UsageHasMore=true），不冒充会话总计。未知不补造，旧记录保留原时间位置，清历史后不恢复，列表的全局 timeline 与现有 steer/stop/审批路径保持不变。
