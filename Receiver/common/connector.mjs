@@ -1516,12 +1516,26 @@ export class Connector {
     return branch ? branch === route.binding.workspace?.branch_id : !route.extraBranch;
   }
 
-  nextQueued(route) {
+  nextQueued(route, prioritizeRecent = false) {
     const now = Date.now();
-    const projectId = route.binding.project.project_id;
-    return this.store.queueItems({ projectId, states: ['queued'] }).filter(item => this.ownsItem(route, item)
+    const { binding } = route;
+    const project = binding.project;
+    const pending = this.store.queueItems({ projectId: project.project_id, states: ['queued'] }).filter(item => this.ownsItem(route, item)
       && (!item.nextAttemptAt || Date.parse(item.nextAttemptAt) <= now))
-      .sort((a, b) => a.seq - b.seq)[0] ?? null;
+      .sort((a, b) => a.seq - b.seq);
+    if (prioritizeRecent) {
+      let latest = null;
+      for (const item of pending) {
+        if (item.type !== 'message.created') break;
+        const delivery = messageDelivery({ binding, project, recipients: item.payload?.ambient_recipients });
+        if (delivery === 'ambient') continue;
+        // Structured events and directed messages that require their own ordered delivery are barriers.
+        if (delivery !== 'directed' || item.payload?.steer_active_turn !== true) break;
+        latest = item;
+      }
+      if (latest) return latest;
+    }
+    return pending[0] ?? null;
   }
 
   queueCounts(route) {
@@ -3329,6 +3343,7 @@ export class Connector {
       await this.report(route);
       return;
     }
+    let prioritizeRecent = this.harness.prioritizeRecentMessages === true;
     for (;;) {
       if (!this.current(route) || route.frozen || !this.nativeReady) return;
       if (!this.workspaceReady(route)) {
@@ -3336,7 +3351,8 @@ export class Connector {
         return;
       }
       if (await this.programMaintenanceActive()) { await this.observeProgramInstance(); return; }
-      const item = this.nextQueued(route);
+      const oldest = this.nextQueued(route);
+      const item = prioritizeRecent && oldest ? this.nextQueued(route, true) : oldest;
       if (!item) break;
       deferredReport = false;
       if (this.workspaceReports && route.binding.workspace.generation > 0 && item.seq <= route.binding.workspace.history_after_event_seq) {
@@ -3345,6 +3361,8 @@ export class Connector {
         continue;
       }
       if (!this.leaseValid() && !await this.renew()) return;
+      // Let a recent message jump the backlog once per drain, then give older items their turn.
+      if (item.eventId !== oldest.eventId) prioritizeRecent = false;
       await this.processItem(route, item);
       if (this.store.event(item.eventId)?.state === 'queued') {
         if (route.retryAt && performance.now() < route.retryAt) break;
@@ -3595,9 +3613,11 @@ export class Connector {
   }
 
   async trySteer(route, state, current) {
+    if (state.deliveries?.size) return;
     const { threadId, source } = state;
     const turnId = this.runtime.steerTarget(threadId);
-    const canSubmit = () => current() && this.leaseValid() && !route.waiting.size && this.runtime.steerTarget(threadId) === turnId;
+    const canSubmit = () => current() && this.leaseValid() && !route.waiting.size && !state.gate
+      && this.runtime.steerTarget(threadId) === turnId;
     if (!turnId || !canSubmit()) return;
     const projectId = route.binding.project.project_id;
     const item = this.store.queueItems({ projectId, states: ['queued'] })
@@ -3639,9 +3659,11 @@ export class Connector {
       return;
     }
     const body = [
-      'HarnessHub 转来一条新的定向消息。根据这条消息调整当前回合的工作。',
+      this.harness.prioritizeRecentMessages === true
+        ? 'HarnessHub 转来一条新的定向消息。先处理这条消息；若它更新了同一事项，以最新的已知进度和要求为准。'
+        : 'HarnessHub 转来一条新的定向消息。根据这条消息调整当前回合的工作。',
       ...(isPeerHandoff(route.binding.project, message) ? [peerHandoffRule(message)] : []),
-      `源消息：${message.message_id}`,
+      `源消息：${message.message_id}${message.created_at ? `（${message.created_at}）` : ''}`,
       '正文：', bodyText,
       ...(hasAttachments ? attachmentLines(message, this.interactionEntries, this.protocolSupport) : []), '',
       `继续使用当前 Hub 动作 ${actionIdOf(source.eventId)}，后续写入沿用该动作下一个未用的幂等序号。`,
@@ -3651,6 +3673,7 @@ export class Connector {
       ...(['deepseek', 'antigravity'].includes(this.harness.kind) ? [
         `若需回应，下一次工具调用先用 messages_send 公开答复（优先于 ${this.harness.kind === 'antigravity' ? 'task.md' : 'todo_write'} 或原任务后续工具）；能直接答就答，否则说明已知进展、调整或阻塞后继续，不等整项任务结束。无需回应则静默，不发占位确认。`,
       ] : []),
+      ...(this.harness.kind === 'minimax-code' ? ['若需回应，下一次工具调用先用 messages_send 公开答复，再继续原任务。能直接答就答，否则说明已知进展或阻塞。'] : []),
       ...(webSkill.promptBlock ? [webSkill.promptBlock] : []),
     ].join('\n');
     const acceptsImages = this.runtime.acceptsSteeringImages === true;
@@ -3667,7 +3690,8 @@ export class Connector {
     const delivery = this.deliverSteer(route, state, item, turnId, input, canSubmit, current, webSkill);
     state.deliveries.add(delivery);
     state.delivery = Promise.allSettled([...state.deliveries]);
-    this.track(delivery.catch(error => this.handleFailure(error)).finally(() => state.deliveries.delete(delivery)));
+    this.track(delivery.finally(() => state.deliveries.delete(delivery))
+      .then(outcome => { if (outcome !== 'retry_later') state.nudge?.(); }).catch(error => this.handleFailure(error)));
   }
 
   async deliverSteer(route, state, item, turnId, { prompt, images }, canSubmit, current, webSkill = null) {
@@ -3704,9 +3728,19 @@ export class Connector {
     catch (error) {
       releaseGate('unconfirmed');
       await finishing?.catch(error => this.handleFailure(error));
-      // Not confirmed by Codex: deliver it as its own turn after this one rather than lose it.
+      if (error?.code === 'STEER_NOT_READY') {
+        // Native admission is still pending and it explicitly refused the text. The next
+        // inbox tick can retry within the same turn, with the same event identity.
+        await this.store.updateEvent(item.eventId, { state: 'queued', attempts: item.attempts, reason: null });
+        return 'retry_later';
+      }
       state.rejected.add(item.eventId);
-      await this.store.updateEvent(item.eventId, { state: 'queued', attempts: item.attempts + 1, reason: 'steering_unconfirmed' });
+      // A transport failure after ACP submission can hide an accepted input. Preserve the
+      // uncertain delivery for inspection without creating a second native turn for it.
+      const ambiguous = error?.code === 'STEER_UNCONFIRMED';
+      if (ambiguous) state.submitted = true;
+      await this.store.updateEvent(item.eventId, { state: ambiguous ? 'unknown' : 'queued',
+        attempts: item.attempts + 1, reason: 'steering_unconfirmed' });
       this.log.warn('turn-steer-unconfirmed', { eventId: item.eventId, code: safeCode(error) });
       return;
     }
@@ -3745,7 +3779,8 @@ export class Connector {
     if (this.current(route) && route.threadId === state.threadId &&
       route.binding.workspace?.generation === state.workspace?.generation &&
       route.binding.workspace?.branch_id === state.workspace?.branchId &&
-      route.binding.workspace?.request_id === state.workspace?.requestId) {
+      route.binding.workspace?.request_id === state.workspace?.requestId
+      && item.seq > (route.steeredInput?.seq ?? -1)) {
       route.steeredInput = { seq: item.seq, receipt: {
         event_id: item.eventId, message_id: item.payload.message_id, received_at: new Date().toISOString(),
       } };
@@ -4265,6 +4300,7 @@ export class Connector {
     const id = project.project_id;
     const args = { binding, project, eventId: item.eventId, entries: this.interactionEntries, harnessKind: this.harness.kind,
       protocolSupport: this.protocolSupport ?? [], queued: this.queueCounts(route).queued,
+      prioritizeRecent: this.harness.prioritizeRecentMessages === true,
       toolHelp: false, explicitWebCli: this.sessionUsesExplicitWebCli(route),
       includeTaskHistory: taskHistoryPending(project, route.threadId, this.store.binding(this.routeKey(route))) };
     route.pendingToolHelp = null;

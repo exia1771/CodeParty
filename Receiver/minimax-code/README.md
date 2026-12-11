@@ -84,7 +84,7 @@ node .\scripts\windows-service.mjs minimax-code status
 | 原生扩展目录 | 不支持 | `extensionsSupported() = false`；不提供扩展商店或全局扩展目录。共享 MCP 本机绑定不属于原生扩展目录 |
 | 独立配额查询 | 按量余额（已实测中国区） | 使用实例已有的 `sk-api-` Key 查询所在地区钱包 `available_amount`，走公共额度同步；国际区端点、Token Plan 配额及仅 OAuth 登录额度尚未实测，不支持的来源不伪报为零。 |
 | `structured_question` | 不支持 | 未声明 |
-| Steering | 不支持 | `steeringUnsupported = true`，未把扩展元数据当作已验证能力 |
+| 回合内插入定向消息 | 文本已验证 | Hub 启用 `turn_steering` 且原生声明 `mcode/session/steer` 时，文本插入当前活跃回合。已用 0.8.2 和 0.8.5 搭配本机模拟模型验证。附件提供读取入口，未声明该方法时走常规队列 |
 | 图片 / 多模态 | 未实机验证 | 协议声明 `image: true`，未跑真实图片回合 |
 | 跟随本机 `~/.minimax` 配置 | 不支持 | 不读取或复用用户原生配置；没有 `follow` 入口 |
 

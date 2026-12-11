@@ -74,6 +74,7 @@ export class FakeMinimaxPeer extends EventEmitter {
     this.onNew = options.onNew ?? null;
     this.onResume = options.onResume ?? null;
     this.onPrompt = options.onPrompt ?? null;
+    this.onSteer = options.onSteer ?? null;
     this.requests = [];
     this.notifications = [];
     this.sessions = new Map();
@@ -169,6 +170,8 @@ export class FakeMinimaxPeer extends EventEmitter {
       this.sessions.delete(params.sessionId);
       return {};
     }
+
+    if (method === 'mcode/session/steer' && this.onSteer) return this.onSteer(this, params);
 
     if (method === 'session/prompt') {
       const sessionId = params.sessionId;

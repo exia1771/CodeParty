@@ -51,6 +51,7 @@ function capabilities(runtime, connector, route) {
 }
 
 export const ANTIGRAVITY_HARNESS = Object.freeze({
+  prioritizeRecentMessages: true,
   kind: 'antigravity',
   name: 'Antigravity',
   configKey: 'antigravity',

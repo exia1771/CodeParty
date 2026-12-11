@@ -277,12 +277,13 @@ export function attachmentLines(message, entries = {}, protocolSupport = []) {
   return lines;
 }
 
-export function queuedInputsLine(count) {
+export function queuedInputsLine(count, prioritizeRecent = false) {
   if (!Number.isSafeInteger(count) || count <= 0) return [];
+  if (prioritizeRecent) return [`另有 ${count} 条定向事项等待交付，较新的消息可能在本轮插入。按已经收到的最新信息处理，不猜测未收到的内容。`];
   return [`另有 ${count} 条发给你的较新事项已在排队，本轮结束后会依次转给你。本轮先专注处理这一条并尽快公开结果；不要替尚未看到的消息作答。`];
 }
 
-export function directedMessagePrompt({ binding, project, message, eventId, persona, ambient = false, includeTaskHistory = false, entries = {}, branchContext = null, queued = 0, protocolSupport = [], harnessKind, toolHelp = false, explicitWebCli = false }) {
+export function directedMessagePrompt({ binding, project, message, eventId, persona, ambient = false, includeTaskHistory = false, entries = {}, branchContext = null, queued = 0, prioritizeRecent = false, protocolSupport = [], harnessKind, toolHelp = false, explicitWebCli = false }) {
   const actionId = actionIdOf(eventId);
   const optionalGroupMessage = ambient === true && project.conversation_kind === 'group' && message.author_agent_id == null;
   const peerHandoff = isPeerHandoff(project, message, ambient);
@@ -312,7 +313,8 @@ export function directedMessagePrompt({ binding, project, message, eventId, pers
   lines.push(peerHandoff ? peerHandoffRule(message)
     : optionalGroupMessage ? '无需回复可静默处理后正常结束，最终回答留空；不发“收到”“无需回复”等占位消息。'
       : '无需回复则最终回答留空，不发“收到”“无需回复”等占位消息。');
-  lines.push(...queuedInputsLine(queued));
+  if (prioritizeRecent && !ambient) lines.push('同一事项已有更新、已解决或已撤回时，以已收到的最新信息为准；过时的请求无需再回复。');
+  lines.push(...queuedInputsLine(queued, prioritizeRecent));
   return lines.join('\n');
 }
 

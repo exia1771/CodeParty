@@ -23,7 +23,7 @@ async function until(condition, ms = 4000) {
   }
 }
 
-function createFakeHub({ autoApprove = true, workspace = null } = {}) {
+function createFakeHub({ autoApprove = true, workspace = null, steering = false } = {}) {
   let outputs = [];
   return {
     reports: [],
@@ -52,6 +52,7 @@ function createFakeHub({ autoApprove = true, workspace = null } = {}) {
           receiver_work_unplanned_activity: true,
           receiver_thoughts: true,
           receiver_turn_controls: true,
+          turn_steering: steering,
           session_permission_modes: true,
           ...(this.workspace ? {
             receiver_workspaces: true,
@@ -115,7 +116,7 @@ function createFakeHub({ autoApprove = true, workspace = null } = {}) {
       }
       return { data: {} };
     },
-    pushMessage(body, seq = 1, msgBranchId = null) {
+    pushMessage(body, seq = 1, msgBranchId = null, steer = false) {
       const msgId = `10000000-0000-4000-8000-${String(100 + seq).padStart(12, '0')}`;
       const evtId = `10000000-0000-4000-8000-${String(200 + seq).padStart(12, '0')}`;
       this.messages.set(msgId, {
@@ -130,12 +131,72 @@ function createFakeHub({ autoApprove = true, workspace = null } = {}) {
         event_id: evtId,
         event_seq: 100 + seq,
         event_type: 'message.created',
-        payload: JSON.stringify({ message_id: msgId, ...(msgBranchId ? { branch_id: msgBranchId } : {}) }),
+        payload: JSON.stringify({ message_id: msgId, ...(msgBranchId ? { branch_id: msgBranchId } : {}),
+          ...(steer ? { steer_active_turn: true } : {}) }),
         acknowledged_at: null,
       });
+      return { eventId: evtId, messageId: msgId };
     },
   };
 }
+
+test('a directed update reaches the active MiniMax prompt, while queued chats favor the latest update once', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-steer-'));
+  let connector;
+  t.after(async () => { await connector?.stop(); await rm(dir, { recursive: true, force: true }); });
+  const hub = createFakeHub({ steering: true });
+  const held = Promise.withResolvers();
+  const prompts = [];
+  const steerAttempts = [];
+  const peer = new FakeMinimaxPeer({
+    async onPrompt(p, { sessionId, prompt }, cancelled) {
+      prompts.push(prompt[0].text);
+      if (prompts.length === 1) {
+        p.sendUpdate(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working' } });
+        await Promise.race([held.promise, cancelled]);
+      }
+      hub.markReply();
+      return { stopReason: 'end_turn' };
+    },
+    async onSteer(_peer, params) {
+      steerAttempts.push(params.clientRequestId);
+      if (steerAttempts.length === 1) throw Object.assign(new Error('Steering requires an admitted, active ACP prompt Turn for this Session.'), { rpcCode: -32602 });
+      if (params.text.includes('Native response lost')) throw Object.assign(new Error('Timeout'), { code: 'TIMEOUT' });
+      return { mode: 'steered', turnId: 'native-active-turn' };
+    },
+  });
+  const home = path.join(dir, 'home');
+  const store = await Store.open(path.join(dir, 'state'));
+  const baseUrl = 'https://127.0.0.1:7443';
+  const runtime = new NativeRuntime({ home, workspace: dir, hubUrl: baseUrl, token: 'synthetic-token', stateDir: store.dir, peer });
+  connector = await createConnector({ runtime, store, hub, log, config: {
+    harness: MINIMAX_HARNESS, hub: { baseUrl, mode: 'token', token: 'synthetic-token' },
+    minimax: { executable: 'mcode', home, workspace: dir }, stateDir: store.dir, models: [], prices: [], extensions: [],
+    poll: { inboxMs: 20, discoveryMs: 5000, backoffMs: [20], permissionTimeoutMs: 5000, messageLookupPages: 5 },
+  } });
+  const original = hub.pushMessage('Original request');
+  await until(() => prompts.length === 1);
+  const update = hub.pushMessage('Peer already finished the work', 2, null, true);
+  await until(() => store.event(update.eventId)?.reason === 'native_steered');
+  assert.deepEqual(steerAttempts, [update.eventId, update.eventId]);
+  assert.equal(store.event(original.eventId).state, 'in_flight');
+  const steer = peer.requests.find(r => r.method === 'mcode/session/steer');
+  assert.equal(steer.params.clientRequestId, update.eventId);
+  assert.match(steer.params.text, /下一次工具调用先用 messages_send/);
+  assert.match(steer.params.text, /Peer already finished the work/);
+  assert.equal(prompts.length, 1);
+
+  const uncertain = hub.pushMessage('Native response lost', 3, null, true);
+  await until(() => store.event(uncertain.eventId)?.state === 'unknown');
+  held.resolve();
+  await until(() => store.event(original.eventId)?.state === 'completed');
+  const older = hub.pushMessage('Older waiting update', 4, null, true);
+  const newest = hub.pushMessage('Newest waiting update', 5, null, true);
+  await until(() => store.event(older.eventId)?.state === 'completed' && store.event(newest.eventId)?.state === 'completed');
+  assert.deepEqual(prompts.slice(1).map(text => /(?:Older|Newest) waiting update/.exec(text)?.[0]),
+    ['Newest waiting update', 'Older waiting update']);
+  assert.equal(prompts.some(prompt => prompt.includes('Native response lost')), false);
+});
 
 test('Connector runs MiniMax Code end-to-end with honest capability report, approval card roundtrip, and usage insights', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-conn-'));

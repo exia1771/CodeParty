@@ -185,6 +185,29 @@ async function recoveryFixture(t, hub = fakeHub(), prepare = null) {
   return { hub, store, peer, runtime, instance, logs };
 }
 
+test('Antigravity handles the latest directed update ahead of the queued chat backlog', async t => {
+  const f = await recoveryFixture(t, fakeHub({ steering: true }));
+  const prompts = [];
+  f.peer.onPrompt = async (_peer, { prompt }) => {
+    prompts.push(prompt[0].text);
+    f.hub.markReply();
+    return { stopReason: 'end_turn' };
+  };
+  for (const [sequence, event, message, body] of [
+    [1, ids[10], ids[11], 'Earlier directed request'],
+    [2, ids[12], ids[13], 'Latest directed update'],
+  ]) {
+    f.hub.messages.set(message, { message_id: message, kind: 'text', author_agent_id: ids[9], body });
+    f.hub.events.push({ event_id: event, event_seq: sequence, event_type: 'message.created',
+      payload: JSON.stringify({ message_id: message, steer_active_turn: true }), acknowledged_at: null });
+  }
+  await until(() => f.store.event(ids[10])?.state === 'completed' && f.store.event(ids[12])?.state === 'completed');
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0], /Latest directed update/);
+  assert.match(prompts[1], /Earlier directed request/);
+  assert.match(prompts[1], /以已收到的最新信息为准/);
+});
+
 for (const stopped of [false, true]) test(`Antigravity steers busy inputs without replay after ${stopped ? 'stop' : 'completion'}`, async t => {
   const f = await recoveryFixture(t, fakeHub({ steering: true }));
   const input = new PassThrough(), output = new PassThrough();

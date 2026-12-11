@@ -27,6 +27,7 @@ import { readMinimaxAuthState, resolveActiveOAuthRegion, verifyAuthReady } from 
 
 const INIT_TIMEOUT_MS = 30_000;
 const SESSION_TIMEOUT_MS = 60_000;
+const STEER_METHOD = 'mcode/session/steer';
 const PERMISSION_MODES = new Set(['workspace_write', 'full_access']);
 const SAFE_WORKSPACE_EDIT_KINDS = new Set(['edit', 'delete', 'move']);
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -247,7 +248,6 @@ function buildDiffChanges(update) {
 export class NativeRuntime extends EventEmitter {
   acceptsImages = true;
   acceptsSteeringImages = false;
-  steeringUnsupported = true;
   inputSubmissionNotifications = true;
   promptTiming = true;
   // @minimax-ai/code@0.8.2 scopes permissionMode to the whole process (`permissionModeScope: 'process'`),
@@ -893,6 +893,9 @@ export class NativeRuntime extends EventEmitter {
       turnId,
       timing,
       startedAt: Date.now(),
+      steerable: false,
+      steering: false,
+      stopping: false,
       liveSeq: 0,
       replyActivityId: 'reply-main',
       replyStarted: false,
@@ -906,21 +909,28 @@ export class NativeRuntime extends EventEmitter {
       resolveDone,
     };
     thread.activeTurn = turn;
-    thread.lastTurnId = turnId;
-
-    if (typeof beforeInput === 'function') await beforeInput();
-    this.emit('native-turn-started', { threadId, turnId });
-    if (typeof onInputSubmitted === 'function') await onInputSubmitted();
-
-    this.#emitLive(threadId, turn, { type: 'start', activity_id: 'waiting-main', kind: 'waiting' });
 
     let status = 'failed';
     let stopReason = null;
+    let submitted = false;
     try {
+      if (typeof beforeInput === 'function') await beforeInput();
+      if (typeof onInputSubmitted === 'function') await onInputSubmitted();
+      if (turn.stopping || thread.closed || this.#shuttingDown) {
+        status = 'interrupted';
+        throw coded('NATIVE_INPUT_CANCELLED', 'MiniMax input cancelled before submission.', { nativeInputNotSubmitted: true });
+      }
+      submitted = true;
+      thread.lastTurnId = turnId;
+      this.emit('native-turn-started', { threadId, turnId });
+      this.#emitLive(threadId, turn, { type: 'start', activity_id: 'waiting-main', kind: 'waiting' });
+      // The agent can admit a supplement while the first model response is still in flight.
+      turn.steerable = true;
       const response = await this.#peer.request('session/prompt', {
         sessionId: threadId,
         prompt: blocks,
       }, { timeoutMs: 0 });
+      turn.steerable = false;
       stopReason = response?.stopReason ?? 'end_turn';
       status = stopReason === 'cancelled' ? 'interrupted' : stopReason === 'refusal' ? 'failed' : 'completed';
       this.#finishActiveTurnStreams(threadId, turn, status);
@@ -941,6 +951,8 @@ export class NativeRuntime extends EventEmitter {
       }
       return { status, stopReason, text: turn.replyStream.value };
     } catch (error) {
+      if (!submitted) throw error;
+      turn.steerable = false;
       this.#finishActiveTurnStreams(threadId, turn, 'failed');
       timing?.finish('failed');
       this.emit('native-turn-completed', { threadId, turnId, status: 'failed' });
@@ -958,10 +970,45 @@ export class NativeRuntime extends EventEmitter {
     }
   }
 
+  get steeringUnsupported() {
+    return this.extensionsMeta?.version !== 1 || !Array.isArray(this.extensionsMeta?.methods)
+      || !this.extensionsMeta.methods.includes(STEER_METHOD);
+  }
+
+  steerTarget(threadId) {
+    const thread = this.#threads.get(threadId);
+    const turn = thread?.activeTurn;
+    if (!this.#started || this.#shuttingDown || !this.#peer || this.#peer.closed || this.steeringUnsupported
+      || thread?.closed || !turn?.steerable || turn.stopping || turn.steering || thread.pendingApprovals.size) return null;
+    return turn.turnId;
+  }
+
+  async steer(threadId, turnId, text, { eventId } = {}) {
+    if (!turnId || this.steerTarget(threadId) !== turnId || typeof text !== 'string' || !text.trim()) return false;
+    const turn = this.#threads.get(threadId).activeTurn;
+    turn.steering = true;
+    try {
+      const receipt = await this.#peer.request(STEER_METHOD, {
+        sessionId: threadId, text, ...(eventId ? { clientRequestId: eventId } : {}),
+      }, { timeoutMs: 10_000 });
+      if (receipt?.mode === 'steered' && typeof receipt.turnId === 'string' && receipt.turnId) return true;
+    } catch (error) {
+      if (error?.rpcCode === -32602 && error.message === 'Steering requires an admitted, active ACP prompt Turn for this Session.') {
+        throw coded('STEER_NOT_READY', 'MiniMax Code is still opening the active turn.');
+      }
+      if (error?.rpcCode === -32601 || (error?.rpcCode === -32602 && error.message === 'The active ACP prompt Turn changed before steering was admitted.')
+        || ['prompt-turn-stopping', 'prompt-turn-settling'].includes(error?.rpcData?.reason)) return false;
+    } finally {
+      turn.steering = false;
+    }
+    throw coded('STEER_UNCONFIRMED', 'MiniMax Code did not confirm delivery of the new message.');
+  }
+
   async cancel(threadId) {
     const thread = this.#threads.get(threadId);
     if (!thread || thread.closed || !thread.activeTurn) return 'already_finished';
     const turn = thread.activeTurn;
+    turn.stopping = true;
     for (const cancelPending of thread.pendingApprovals) cancelPending('user_stop');
     this.#peer?.notify('session/cancel', { sessionId: threadId });
     try {

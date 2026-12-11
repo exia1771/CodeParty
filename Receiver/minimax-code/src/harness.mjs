@@ -63,6 +63,7 @@ export const MINIMAX_HARNESS = Object.freeze({
   inFlightBeforeNativeIsQueued: true,
   activeTurnAfterNativeStart: true,
   midTurnReport: true,
+  prioritizeRecentMessages: true,
   nativeSessionApproval: false,
   allowUnreviewedApproval: true,
   permissionModesSupported: runtime => runtime?.sessionPermissionModes === true,
