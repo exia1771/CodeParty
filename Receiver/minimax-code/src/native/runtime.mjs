@@ -17,6 +17,7 @@ import { collectSecretValues, secretRedactor } from '../../../common/secret-reda
 import { confirmNativeCompletion } from '../../../common/turn-controls.mjs';
 import { countLineDiff, countTextLines } from '../../../common/work-log.mjs';
 import { normalizeRegion } from '../config.mjs';
+import { readContextSnapshot } from '../context.mjs';
 import { fetchMiniMaxBalance, resolvePaygRegion } from '../quotas.mjs';
 import { buildMcodeEnv, ensureIsolatedHome } from './environment.mjs';
 import { extensionsSupported, formatConfiguredExtensionServers, formatHttpMcpServer, formatStdioMcpServer } from './extensions.mjs';
@@ -201,6 +202,20 @@ function acpKindToMetric(kind) {
   }
 }
 
+function nativeToolKind(name, kind) {
+  switch (name?.toLowerCase()) {
+    case 'task':
+    case 'task_append':
+    case 'task_query':
+    case 'task_output':
+    case 'task_stop': return 'delegate';
+    case 'todowrite': return 'think';
+    case 'glob':
+    case 'grep': return 'search';
+    default: return kind;
+  }
+}
+
 function mapToolStatus(status) {
   switch (String(status ?? '').toLowerCase()) {
     case 'completed':
@@ -250,6 +265,7 @@ export class NativeRuntime extends EventEmitter {
   #showThoughts = false;
   #instructionsFile = null;
   #threads = new Map();
+  #contextHome = null;
   #resumeErrors = new Map();
   #threadHistory = new Set();
   #modelCatalog = [];
@@ -311,7 +327,7 @@ export class NativeRuntime extends EventEmitter {
 
   configureLiveActivity({ enabled = true, showThoughts = false } = {}) {
     this.#liveActivityEnabled = Boolean(enabled);
-    this.#showThoughts = Boolean(showThoughts);
+    this.#showThoughts = showThoughts;
   }
 
   extensionsSupported() { return extensionsSupported(); }
@@ -332,6 +348,7 @@ export class NativeRuntime extends EventEmitter {
       if (!this.#injectedPeer) resolvedHome = await ensureIsolatedHome(resolvedHome, mergedEnv);
       else await mkdir(resolvedHome, { recursive: true, mode: 0o700 });
     }
+    this.#contextHome = resolvedHome;
     let includeApiKey = true;
     let effectiveRegion = this.region;
     if (resolvedHome && this.verifyAuth) {
@@ -720,6 +737,7 @@ export class NativeRuntime extends EventEmitter {
       localServerName,
       mcpNames: mcp.mcpNames,
       configOptions: Array.isArray(opened.configOptions) ? opened.configOptions : [],
+      models: opened.models,
       resumed,
       activeTurn: null,
       closed: false,
@@ -752,10 +770,15 @@ export class NativeRuntime extends EventEmitter {
     const rawModel = modelOpt?.currentValue ?? this.#defaultModelRaw ?? null;
     const matched = this.#modelEntries.find(item => item.raw === rawModel);
     const parsed = parseMcodeModelValue(rawModel ?? '');
+    const model = optionList(modelOpt).find(option => option.value === rawModel)
+      ?? thread?.models?.availableModels?.find(option => option.modelId === rawModel);
+    const windowOption = findConfigOption(opts, ['contextWindow']);
+    const contextWindow = Number(windowOption?.currentValue ?? model?._meta?.['minimax-code/model']?.contextLimit);
     return {
       model: matched?.catalogId ?? (parsed.modelId || null),
       modelProvider: matched?.provider ?? parsed.provider ?? null,
       reasoningEffort: effortOpt?.currentValue ?? this.#defaultEffort ?? null,
+      ...(Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
     };
   }
 
@@ -869,11 +892,13 @@ export class NativeRuntime extends EventEmitter {
     const turn = {
       turnId,
       timing,
+      startedAt: Date.now(),
       liveSeq: 0,
       replyActivityId: 'reply-main',
       replyStarted: false,
-      thoughtActivityId: 'thought-main',
-      thoughtStarted: false,
+      thought: null,
+      thoughtSequence: 0,
+      waiting: true,
       replyStream: new StreamingText(),
       thoughtStream: new StreamingText(),
       tools: new Map(),
@@ -910,6 +935,10 @@ export class NativeRuntime extends EventEmitter {
       this.#threadHistory.add(threadId);
       timing?.finish(status);
       this.emit('native-turn-completed', { threadId, turnId, status });
+      if (status === 'completed') {
+        const snapshot = await readContextSnapshot(this.#contextHome, threadId, turn.startedAt);
+        if (snapshot && !thread.closed) this.#updateContext(thread, turn, snapshot);
+      }
       return { status, stopReason, text: turn.replyStream.value };
     } catch (error) {
       this.#finishActiveTurnStreams(threadId, turn, 'failed');
@@ -969,17 +998,46 @@ export class NativeRuntime extends EventEmitter {
 
   #finishActiveTurnStreams(threadId, turn, status) {
     const liveStatus = status === 'interrupted' ? 'cancelled' : status;
-    if (turn.thoughtStarted) {
-      this.#emitLive(threadId, turn, {
-        type: 'complete', activity_id: turn.thoughtActivityId, text: turn.thoughtStream.value, status: liveStatus,
-      });
-    }
+    this.#finishWaiting(threadId, turn, liveStatus);
+    this.#finishThought(threadId, turn, liveStatus);
     if (turn.replyStarted) {
-      this.#emitLive(threadId, turn, {
-        type: 'complete', activity_id: turn.replyActivityId, text: turn.replyStream.value, status: liveStatus,
-      });
+      this.#emitLive(threadId, turn, { type: 'complete', activity_id: turn.replyActivityId, status: liveStatus });
     }
     this.#emitLive(threadId, turn, { type: 'end', status: liveStatus });
+  }
+
+  #finishWaiting(threadId, turn, status = 'completed') {
+    if (!turn.waiting) return;
+    turn.waiting = false;
+    this.#emitLive(threadId, turn, { type: 'complete', activity_id: 'waiting-main', status });
+  }
+
+  #finishThought(threadId, turn, status = 'completed') {
+    if (!turn.thought) return;
+    this.#emitLive(threadId, turn, {
+      type: 'complete', activity_id: turn.thought.id, text: turn.thoughtStream.value, status,
+    });
+    turn.thought = null;
+    turn.thoughtStream.clear();
+  }
+
+  #updateContext(thread, turn, { used, size, breakdown, source }) {
+    const previous = thread.lastContext;
+    used ??= previous?.used ?? null;
+    size ??= previous?.size ?? null;
+    if (breakdown === undefined && previous?.used === used && previous?.size === size) return;
+    thread.lastContext = { used, size };
+    this.emit('usage', {
+      threadId: thread.sessionId,
+      turnId: turn?.turnId ?? thread.lastTurnId ?? 'context',
+      ...(turn ? {} : { runtimeRefresh: true }),
+      context: { breakdown: breakdown ?? null, source },
+      tokenUsage: {
+        ...(thread.cumulativeTotals ? { total: { ...thread.cumulativeTotals } } : {}),
+        ...(used !== null ? { last: { totalTokens: used } } : {}),
+        ...(size !== null ? { modelContextWindow: size } : {}),
+      },
+    });
   }
 
   #emitTurnUsage(thread, turnId, rawUsage, metaTurn = null) {
@@ -1039,6 +1097,7 @@ export class NativeRuntime extends EventEmitter {
       // only a meaningful progress frame is evidence that native work started.
       const progressKind = acpPromptProgressKind(update);
       if (progressKind) {
+          this.#finishWaiting(thread.sessionId, turn);
         turn.timing?.accept();
         turn.timing?.progress(progressKind, tick);
       }
@@ -1049,37 +1108,40 @@ export class NativeRuntime extends EventEmitter {
         if (!turn || update.content?.type !== 'text' || typeof update.content.text !== 'string') break;
         const safeText = this.redactor(update.content.text);
         if (!safeText) break;
+        this.#finishThought(thread.sessionId, turn);
         if (!turn.replyStarted) {
           turn.replyStarted = true;
           this.#emitLive(thread.sessionId, turn, { type: 'start', activity_id: turn.replyActivityId, kind: 'reply' });
         }
-        const merged = turn.replyStream.append(safeText);
-        this.#emitLive(thread.sessionId, turn, { type: 'update', activity_id: turn.replyActivityId, text: merged });
+        turn.replyStream.append(safeText);
         break;
       }
       case 'agent_thought_chunk': {
-        if (!turn || !this.#showThoughts || update.content?.type !== 'text' || typeof update.content.text !== 'string') break;
+        const visible = typeof this.#showThoughts === 'function' ? this.#showThoughts(thread.sessionId) : this.#showThoughts === true;
+        if (!turn || !this.#liveActivityEnabled || !visible || update.content?.type !== 'text' || typeof update.content.text !== 'string') break;
         const safeText = this.redactor(update.content.text);
         if (!safeText) break;
-        if (!turn.thoughtStarted) {
-          turn.thoughtStarted = true;
-          this.#emitLive(thread.sessionId, turn, { type: 'start', activity_id: turn.thoughtActivityId, kind: 'thought' });
+        const messageId = typeof update.messageId === 'string' ? update.messageId : null;
+        if (messageId && turn.thought?.messageId && turn.thought.messageId !== messageId) this.#finishThought(thread.sessionId, turn);
+        if (!turn.thought) {
+          turn.thought = { id: `thought-${++turn.thoughtSequence}`, messageId };
+          this.#emitLive(thread.sessionId, turn, { type: 'start', activity_id: turn.thought.id, kind: 'thought' });
         }
+        turn.thought.messageId ??= messageId;
         const merged = turn.thoughtStream.append(safeText);
-        this.#emitLive(thread.sessionId, turn, { type: 'update', activity_id: turn.thoughtActivityId, text: merged });
+        this.#emitLive(thread.sessionId, turn, { type: 'update', activity_id: turn.thought.id, text: merged });
         break;
       }
       case 'plan': {
         const plan = projectAcpPlan(update);
-        if (plan) this.emit('work', { type: 'plan', threadId: thread.sessionId, plan, at: now });
+        if (plan && turn) {
+          this.#finishThought(thread.sessionId, turn);
+          this.emit('work', { type: 'plan', threadId: thread.sessionId, turnId: turn.turnId, plan, at: now });
+        }
         break;
       }
       case 'tool_call':
       case 'tool_call_update': {
-        const todoPlan = projectTodoWrite(update);
-        if (todoPlan) {
-          this.emit('work', { type: 'plan', threadId: thread.sessionId, plan: todoPlan, at: now });
-        }
         this.#projectToolCall(thread, turn, update, now, tick);
         break;
       }
@@ -1094,23 +1156,7 @@ export class NativeRuntime extends EventEmitter {
       case 'usage_update': {
         const used = Number.isSafeInteger(update.used) && update.used >= 0 ? update.used : null;
         const size = Number.isSafeInteger(update.size) && update.size > 0 ? update.size : null;
-        if (used !== null || size !== null) {
-          thread.lastContext = { used: used ?? thread.lastContext?.used ?? null, size: size ?? thread.lastContext?.size ?? null };
-          this.emit('usage', {
-            threadId: thread.sessionId,
-            turnId: turn?.turnId ?? thread.lastTurnId ?? 'context',
-            // MiniMax emits usage_update from its session.finish event, which can
-            // arrive after the prompt response. When it does, the turn's final
-            // report has already been built, so ask the connector for one refresh
-            // instead of leaving the card at the previous (or unknown) context.
-            ...(turn ? {} : { runtimeRefresh: true }),
-            tokenUsage: {
-              ...(thread.cumulativeTotals ? { total: { ...thread.cumulativeTotals } } : {}),
-              ...(thread.lastContext.used !== null ? { last: { totalTokens: thread.lastContext.used } } : {}),
-              ...(thread.lastContext.size !== null ? { modelContextWindow: thread.lastContext.size } : {}),
-            },
-          });
-        }
+        if (used !== null || size !== null) this.#updateContext(thread, turn, { used, size, source: 'minimax-code.acp.usage_update' });
         break;
       }
       default:
@@ -1122,16 +1168,23 @@ export class NativeRuntime extends EventEmitter {
     const id = typeof update.toolCallId === 'string' ? update.toolCallId : null;
     if (!id) return;
     let tracked = turn?.tools.get(id);
-    const kind = acpKindToReceiverWork(update.kind);
-    const metricKind = acpKindToMetric(update.kind);
-    const status = mapToolStatus(update.status);
-    const title = cleanSingleLine(this.redactor(update.title ?? update._meta?.toolName ?? update.kind ?? 'Tool'), 280);
+    const rawName = update.name ?? update._meta?.toolName ?? update.title;
+    const name = cleanSingleLine(rawName, 280);
+    const nativeKind = nativeToolKind(name, update.kind);
+    const status = update.status === undefined ? undefined : mapToolStatus(update.status);
+    const terminal = status === 'completed' || status === 'failed' || status === 'cancelled';
+    const taskDescription = (name || tracked?.name)?.toLowerCase() === 'task'
+      ? cleanSingleLine(this.redactor(update.rawInput?.description), 160) : '';
+    const displayName = cleanSingleLine(this.redactor(update.title), 280) || cleanSingleLine(this.redactor(rawName), 280);
+    const title = taskDescription ? cleanSingleLine(`${displayName || 'task'} · ${taskDescription}`, 280) : displayName;
     const command = typeof update.rawInput?.command === 'string' ? this.redactor(update.rawInput.command).slice(0, 4000) : null;
     const paths = extractToolPaths(update);
     const changes = buildDiffChanges(update);
 
     if (!tracked && turn) {
-      tracked = { startedTick: tick, metricKind, completed: false };
+      this.#finishThought(thread.sessionId, turn);
+      const metricKind = nativeKind === 'delegate' ? 'delegate' : acpKindToMetric(nativeKind);
+      tracked = { startedTick: terminal ? null : tick, metricKind, name, completed: false, plan: null };
       turn.tools.set(id, tracked);
       this.emit('metric-item', {
         threadId: thread.sessionId, turnId: turn.turnId, itemId: id, phase: 'started',
@@ -1139,8 +1192,7 @@ export class NativeRuntime extends EventEmitter {
       });
     }
 
-    const terminal = status === 'completed' || status === 'failed' || status === 'cancelled';
-    const durationMs = tracked && terminal ? Math.max(0, Math.round(tick - tracked.startedTick)) : undefined;
+    const durationMs = terminal && tracked?.startedTick != null ? Math.max(0, Math.round(tick - tracked.startedTick)) : undefined;
     if (tracked && terminal && !tracked.completed) {
       tracked.completed = true;
       this.emit('metric-item', {
@@ -1149,17 +1201,31 @@ export class NativeRuntime extends EventEmitter {
       });
     }
 
+    if (tracked) {
+      const plan = projectTodoWrite(update, name || tracked.name);
+      if (plan) tracked.plan = plan;
+      if (status === 'completed' && tracked.plan) {
+        this.emit('work', { type: 'plan', threadId: thread.sessionId, turnId: turn.turnId, plan: tracked.plan, at: now });
+        tracked.plan = null;
+      }
+    }
+
+    const exitCode = update.rawOutput?.exit_code ?? update.rawOutput?.exitCode;
+
     this.emit('work', {
       type: 'item',
       threadId: thread.sessionId,
+      turnId: turn?.turnId,
       phase: terminal ? 'completed' : 'started',
       at: now,
       item: {
         id,
-        kind,
-        title: title || 'Tool call',
+        // ACP updates are patches. The end frame often contains only id and status.
+        ...(nativeKind !== undefined ? { kind: acpKindToReceiverWork(nativeKind) } : {}),
+        ...(title ? { title } : {}),
         ...(command ? { command } : {}),
-        status,
+        ...(status !== undefined ? { status } : {}),
+        ...(Number.isSafeInteger(exitCode) ? { exitCode } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
         ...(paths.length ? { paths: paths.slice(0, 20) } : {}),
         ...(changes.length ? { changes } : {}),

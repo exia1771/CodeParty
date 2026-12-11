@@ -24,24 +24,22 @@ export function projectAcpPlan(update) {
   for (const entry of entries) {
     const label = cleanLabel(entry?.content ?? entry?.title ?? entry?.label);
     if (!label) continue;
-    items.push({ label, status: mapStatus(entry?.status) });
+    items.push({ text: label, status: mapStatus(entry?.status) });
     if (items.length >= MAX_ITEMS) break;
   }
-  return items.length ? { items } : null;
+  return items;
 }
 
 /** Extracts plan entries from MiniMax Code's `todowrite` tool_call / tool_call_update. */
-export function projectTodoWrite(update) {
-  const toolName = String(update?._meta?.toolName ?? update?.name ?? update?.title ?? '').toLowerCase();
+export function projectTodoWrite(update, toolName) {
   const todos = update?.rawInput?.todos ?? update?.rawOutput?.todos;
-  if (toolName !== 'todowrite' && !Array.isArray(todos)) return null;
-  if (!Array.isArray(todos)) return null;
+  if (toolName.toLowerCase() !== 'todowrite' || !Array.isArray(todos)) return null;
   const items = [];
   for (const todo of todos) {
     const label = cleanLabel(todo?.content ?? todo?.title ?? todo?.subject);
     if (!label) continue;
-    items.push({ label, status: mapStatus(todo?.status) });
+    items.push({ text: label, status: mapStatus(todo?.status) });
     if (items.length >= MAX_ITEMS) break;
   }
-  return { items };
+  return items;
 }
