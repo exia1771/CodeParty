@@ -48,6 +48,8 @@ test('fill is refused unless the one-time request still matches page and control
     'stale_control_revision');
   assert.equal(authorizeBrowserLoginFill({ request: { ...base, document_origin_expected: 'https://evil.example' },
     page: PAGE, control: CONTROL }).reason, 'origin_mismatch');
+  assert.equal(authorizeBrowserLoginFill({ request: { ...base, form_origin_expected: null },
+    page: { ...PAGE, formOrigin: 'https://evil.example' }, control: CONTROL }).reason, 'cross_origin_form');
 });
 
 test('prepare rejects a stale control revision and an expired request', () => {

@@ -243,7 +243,8 @@ export async function launchBrowserPreviewEngine({ signal } = {}) {
       return await chromium.launch({ channel, headless: true, chromiumSandbox: true, timeout: 8000,
         env: browserEnvironment(),
         args: ['--disable-background-networking', '--disable-component-update', '--disable-domain-reliability',
-          '--disable-sync', '--no-pings', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
+          '--disable-sync', '--no-pings', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+          '--disable-features=BackForwardCache,Prerender2', '--disable-quic'] });
     } catch { cancelled(signal); }
   }
   throw unavailable('无法启动独立 Chromium/Edge/Chrome 浏览器（或系统浏览器沙箱不可用）。请在接收端准备受支持的浏览器。');
@@ -284,18 +285,65 @@ function servedPath(origin, url) {
   } catch { return null; }
 }
 
+/** True only when the request demonstrably belongs to this preview's primary page. */
+function requestBelongsToPrimaryPage(preview, request) {
+  if (typeof request?.frame !== 'function') return typeof preview.page?.frames !== 'function';
+  try {
+    const frame = request.frame();
+    if (!frame || typeof frame.page !== 'function') return false;
+    return frame.page() === preview.page;
+  } catch { return false; }
+}
+
 /** Only explicit files in this immutable, verified page tree can satisfy a request. */
 async function serveArtifact(preview, route) {
-  const request = route.request();
-  const name = servedPath(preview.origin, request.url());
-  const bytes = name && preview.files.get(name);
-  const method = request.method();
-  if (!bytes || !['GET', 'HEAD'].includes(method) || request.isNavigationRequest() && !/\.html?$/i.test(name)) {
+  try {
+    const request = route.request();
+    if (preview.closed || !requestBelongsToPrimaryPage(preview, request)) {
+      await route.abort('blockedbyclient').catch(() => {});
+      return;
+    }
+    const name = servedPath(preview.origin, request.url());
+    const bytes = name && preview.files.get(name);
+    const method = request.method();
+    if (!bytes || !['GET', 'HEAD'].includes(method) || request.isNavigationRequest() && !/\.html?$/i.test(name)) {
+      await route.abort('blockedbyclient').catch(() => {});
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: MIME_TYPES.get(path.posix.extname(name).toLowerCase()) ?? 'application/octet-stream',
+      headers: PREVIEW_HEADERS, body: method === 'HEAD' ? Buffer.alloc(0) : bytes }).catch(() => {});
+  } catch {
     await route.abort('blockedbyclient').catch(() => {});
-    return;
   }
-  await route.fulfill({ status: 200, contentType: MIME_TYPES.get(path.posix.extname(name).toLowerCase()) ?? 'application/octet-stream',
-    headers: PREVIEW_HEADERS, body: method === 'HEAD' ? Buffer.alloc(0) : bytes }).catch(() => {});
+}
+
+function originOfHttpUrl(raw) {
+  if (typeof raw !== 'string' || !/^https?:/i.test(raw)) return null;
+  try { return new URL(raw).origin; } catch { return null; }
+}
+
+function headerValue(headers, name) {
+  if (!headers || typeof headers !== 'object') return '';
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target && typeof value === 'string') return value.trim().toLowerCase();
+  }
+  return '';
+}
+
+const DOCUMENT_FETCH_DESTS = new Set(['document', 'iframe', 'frame', 'fencedframe', 'object', 'embed']);
+
+/** Classify a CDP Fetch.requestPaused event conservatively: unknown/missing types fail closed as documents. */
+function isDocumentFetchEvent(evt) {
+  const resourceType = evt?.resourceType;
+  if (!resourceType || resourceType === 'Document' || resourceType === 'Object') return true;
+  const dest = headerValue(evt?.request?.headers, 'sec-fetch-dest');
+  if (DOCUMENT_FETCH_DESTS.has(dest)) return true;
+  return headerValue(evt?.request?.headers, 'sec-fetch-mode') === 'navigate';
+}
+
+function siteOptionsOf(preview) {
+  return { allowLoopback: preview.allowLoopback === true, testOrigins: preview.testOrigins ?? [] };
 }
 
 /**
@@ -307,15 +355,18 @@ async function serveArtifact(preview, route) {
  * any answer is private. The browser still performs its own lookup afterwards, so this narrows the
  * window rather than making the destination provable; the documented residual risk stays honest.
  */
-async function destinationIsPublic(preview, rawUrl) {
+async function destinationIsPublic(preview, rawUrl, { bypassCache = false } = {}) {
   let parsed;
   try { parsed = new URL(rawUrl); } catch { return false; }
   if (preview.allowLoopback && (preview.testOrigins ?? []).includes(parsed.origin)) return true;
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
-  if (isIP(host)) return true; // literal addresses were already classified by the site policy
+  if (!host || isPrivateHost(host)) return false;
+  if (isIP(host)) return true; // already verified non-private above (including IPv4-mapped IPv6)
   const cache = preview.dnsCache ??= new Map();
-  const cached = cache.get(host);
-  if (cached && Date.now() - cached.at < DNS_TTL_MS) return cached.public;
+  if (!bypassCache) {
+    const cached = cache.get(host);
+    if (cached && Date.now() - cached.at < DNS_TTL_MS) return cached.public;
+  }
   let recorded;
   try {
     const resolver = preview.resolver ?? (name => dnsLookup(name, { all: true }));
@@ -328,58 +379,136 @@ async function destinationIsPublic(preview, rawUrl) {
   return recorded;
 }
 
-/** Re-read the bound authorization set at most every 2s, so revocation reaches an open tab. */
-async function refreshSiteAuthorizations(preview) {
-  if (typeof preview.siteSource !== 'function' || preview.revoked) return;
-  if (Date.now() - (preview.sitesFetchedAt ?? 0) < 2000) return;
-  preview.sitesFetchedAt = Date.now();
-  try {
-    const view = await preview.siteSource();
-    const raw = Array.isArray(view) ? view : view?.sites;
-    const revision = Number.isSafeInteger(view?.revision) ? view.revision : null;
-    // An older fetch never overwrites a newer revocation/re-grant.
-    if (revision != null && preview.sitesRevision != null && revision < preview.sitesRevision) return;
-    const sites = normalizeSiteAuthorizations(raw, { allowLoopback: preview.allowLoopback,
-      testOrigins: preview.testOrigins });
-    if (revision != null) preview.sitesRevision = revision;
-    if (sites.length) preview.authorizations = sites;
-    else preview.revoked = true;
-  } catch { /* an unreachable provider keeps the last verified set, never widens it */ }
+/**
+ * Re-read the bound authorization set. Concurrent callers coalesce on one in-flight fetch; new
+ * document navigations and revocation polling pass `force: true` so revocations take effect
+ * immediately and unverified fetches fail closed.
+ */
+async function refreshSiteAuthorizations(preview, { force = false } = {}) {
+  if (preview.revoked) return { ok: false, revoked: true };
+  if (typeof preview.siteSource !== 'function') return { ok: true, revoked: false };
+  const now = Date.now();
+  if (!force) {
+    if (preview.sitesRefreshPromise) return await preview.sitesRefreshPromise;
+    if (now - (preview.sitesFetchedAt ?? 0) < 2000) return { ok: true, revoked: false };
+  } else if (preview.sitesRefreshPromise) {
+    await preview.sitesRefreshPromise.catch(() => {});
+    if (preview.revoked) return { ok: false, revoked: true };
+  }
+  const run = (async () => {
+    try {
+      const view = await preview.siteSource();
+      const raw = Array.isArray(view) ? view : view?.sites;
+      const revision = Number.isSafeInteger(view?.revision) ? view.revision : null;
+      // An older fetch never overwrites a newer revocation/re-grant.
+      if (revision != null && preview.sitesRevision != null && revision < preview.sitesRevision) {
+        return { ok: true, revoked: Boolean(preview.revoked) };
+      }
+      const sites = normalizeSiteAuthorizations(raw, siteOptionsOf(preview));
+      if (revision != null) preview.sitesRevision = revision;
+      preview.sitesFetchedAt = Date.now();
+      if (sites.length) {
+        preview.authorizations = sites;
+        return { ok: true, revoked: false };
+      }
+      preview.authorizations = [];
+      preview.revoked = true;
+      return { ok: false, revoked: true };
+    } catch (error) {
+      // Loss of token, lease, membership or branch is an authorization revocation, not a retryable blip.
+      if ([401, 403, 404, 409, 410].includes(error?.status)) {
+        preview.authorizations = [];
+        preview.revoked = true;
+        return { ok: false, revoked: true };
+      }
+      return { ok: false, revoked: false };
+    }
+  })();
+  preview.sitesRefreshPromise = run;
+  try { return await run; }
+  finally { if (preview.sitesRefreshPromise === run) preview.sitesRefreshPromise = null; }
+}
+
+/** Single authoritative policy decision shared by Browser CDP Fetch and Playwright context.route. */
+async function evaluateExternalRequest(preview, { url, isDocument, frameBelongsToPrimary, documentOrigin }) {
+  if (preview.closed || preview.revoked) return { allowed: false, revoked: true, isDocument, ownFrame: frameBelongsToPrimary };
+  if (!frameBelongsToPrimary) return { allowed: false, revoked: false, isDocument, ownFrame: false };
+  const options = siteOptionsOf(preview);
+  const refresh = await refreshSiteAuthorizations(preview, { force: isDocument });
+  const revokedNow = refresh.revoked || (!preview.navigatingEntry && siteDocumentRevoked(preview));
+  if (revokedNow) {
+    preview.revoked = true;
+    preview.authorizations = [];
+    void closePreview(preview).catch(() => {});
+    return { allowed: false, revoked: true, isDocument, ownFrame: true };
+  }
+  // Cannot reliably verify the current site grant for a new document navigation: fail closed.
+  if (isDocument && !refresh.ok) return { allowed: false, revoked: false, isDocument: true, ownFrame: true };
+
+  let allowed;
+  if (isDocument) {
+    allowed = navigationAllowed(url, preview.authorizations ?? [], options);
+  } else {
+    // Subresources must belong to a currently authorized document; never fall back to a stale initial grant.
+    const origin = documentOrigin ?? originOfHttpUrl(preview.page?.url());
+    const authorization = origin ? (preview.authorizations ?? []).find(site => site.origin === origin) ?? null : null;
+    allowed = resourceAllowed(url, authorization, options);
+  }
+  if (allowed) allowed = await destinationIsPublic(preview, url, { bypassCache: isDocument });
+  return { allowed, revoked: false, isDocument, ownFrame: true };
 }
 
 async function guardSiteRequest(preview, route) {
-  const request = route.request();
-  const url = request.url();
-  const options = { allowLoopback: preview.allowLoopback, testOrigins: preview.testOrigins };
-  await refreshSiteAuthorizations(preview);
-  const current = preview.page?.url() ?? '';
-  const httpDocument = /^https?:/i.test(current);
-  const currentRevoked = httpDocument && !navigationAllowed(current, preview.authorizations ?? [], options);
-  if (preview.revoked || currentRevoked) {
+  try {
+    const request = route.request();
+    const url = request.url();
+    const isDocument = Boolean(request.isNavigationRequest());
+    const frameBelongsToPrimary = requestBelongsToPrimaryPage(preview, request);
+    let documentOrigin = null;
+    if (!isDocument && frameBelongsToPrimary) {
+      try { documentOrigin = originOfHttpUrl(request.frame?.()?.url?.()); } catch { documentOrigin = null; }
+    }
+    const decision = await evaluateExternalRequest(preview, { url, isDocument, frameBelongsToPrimary, documentOrigin });
+    if (!decision.allowed) {
+      if (!decision.revoked) {
+        preview.blockedRequests = (preview.blockedRequests ?? 0) + 1;
+        if (decision.isDocument && decision.ownFrame) preview.stream?.notifyNavigationBlocked('navigation_blocked');
+      }
+      await route.abort(decision.isDocument ? 'aborted' : 'blockedbyclient').catch(() => {});
+      return;
+    }
+    await route.continue().catch(() => {});
+  } catch {
     await route.abort('blockedbyclient').catch(() => {});
-    // A still-open document whose own origin was just removed must close, even when other
-    // approved sites remain in the set.
-    if (currentRevoked) preview.revoked = true;
-    void closePreview(preview).catch(() => {});
-    return;
   }
-  let allowed;
-  if (request.isNavigationRequest()) allowed = navigationAllowed(url, preview.authorizations ?? [preview.authorization], options);
-  else {
-    // After an approved switch to another site, subresources follow that document's own set.
-    let origin = null;
-    try { origin = new URL(preview.page?.url() ?? preview.targetUrl).origin; } catch { /* about:blank */ }
-    const authorization = (preview.authorizations ?? []).find(site => site.origin === origin) ?? preview.authorization;
-    allowed = resourceAllowed(url, authorization, options);
+}
+
+async function guardSiteFetch(preview, browserCdp, evt) {
+  const requestId = evt?.requestId;
+  if (!requestId) return;
+  try {
+    const url = evt.request?.url ?? '';
+    const isDocument = isDocumentFetchEvent(evt);
+    const frameId = evt.frameId ?? null;
+    const frameBelongsToPrimary = Boolean(frameId)
+      && !preview.blockedTargetIds?.has(frameId)
+      && Boolean(preview.allowedFrameIds?.has(frameId));
+    const documentOrigin = !isDocument && frameBelongsToPrimary
+      ? (preview.frameOrigins?.get(frameId) ?? (frameId === preview.primaryFrameId ? originOfHttpUrl(preview.page?.url()) : null))
+      : null;
+    const decision = await evaluateExternalRequest(preview, { url, isDocument, frameBelongsToPrimary, documentOrigin });
+    if (!decision.allowed) {
+      if (!decision.revoked) {
+        preview.blockedRequests = (preview.blockedRequests ?? 0) + 1;
+        if (decision.isDocument && decision.ownFrame) preview.stream?.notifyNavigationBlocked('navigation_blocked');
+      }
+      await browserCdp.send('Fetch.failRequest', { requestId, errorReason: decision.isDocument ? 'Aborted' : 'BlockedByClient' }).catch(() => {});
+      return;
+    }
+    await browserCdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
+  } catch {
+    await browserCdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
   }
-  if (allowed) allowed = await destinationIsPublic(preview, url);
-  if (!allowed) {
-    preview.blockedRequests = (preview.blockedRequests ?? 0) + 1;
-    if (request.isNavigationRequest()) preview.stream?.notifyNavigationBlocked('navigation_blocked');
-    await route.abort('blockedbyclient').catch(() => {});
-    return;
-  }
-  await route.continue().catch(() => {});
 }
 
 async function collectTree(preview, cfg, signal) {
@@ -411,28 +540,105 @@ function draftSource(bytes) {
   }
 }
 
+function childFrameAllowed(url, authorizations, options) {
+  if (!url || url === 'about:blank') return true;
+  return navigationAllowed(url, authorizations, options);
+}
+
 function allowedDocument(preview) {
-  if (preview.external) return navigationAllowed(preview.page.url(), preview.authorizations ?? [preview.authorization],
-    { allowLoopback: preview.allowLoopback, testOrigins: preview.testOrigins });
+  if (preview.closed || preview.revoked || !preview.page) return false;
+  if (preview.external) {
+    const options = siteOptionsOf(preview);
+    const authorizations = preview.authorizations ?? [];
+    if (!navigationAllowed(preview.page.url(), authorizations, options)) return false;
+    if (typeof preview.page.frames === 'function') {
+      const mainFrame = typeof preview.page.mainFrame === 'function' ? preview.page.mainFrame() : null;
+      for (const frame of preview.page.frames()) {
+        if (!frame || frame === mainFrame) continue;
+        let frameUrl = '';
+        try { frameUrl = frame.url(); } catch { return false; }
+        if (!childFrameAllowed(frameUrl, authorizations, options)) return false;
+      }
+    }
+    return true;
+  }
   const name = servedPath(preview.origin, preview.page.url());
   return Boolean(name && /\.html?$/i.test(name) && preview.files.has(name));
 }
 
-async function navigateEntry(preview) {
-  const target = preview.external ? preview.targetUrl : relativeUrl(preview.origin, preview.entry);
-  await preview.page.goto(target, { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
+function recoveryUrlFor(preview) {
+  if (!preview.external) return relativeUrl(preview.origin, preview.entry);
+  const options = siteOptionsOf(preview);
+  const authorizations = preview.authorizations ?? [];
+  if (preview.lastApprovedUrl && navigationAllowed(preview.lastApprovedUrl, authorizations, options))
+    return preview.lastApprovedUrl;
+  if (preview.targetUrl && navigationAllowed(preview.targetUrl, authorizations, options))
+    return preview.targetUrl;
+  return null;
+}
+
+async function navigateEntry(preview, overrideTarget = null) {
+  const target = overrideTarget ?? (preview.external ? recoveryUrlFor(preview) : relativeUrl(preview.origin, preview.entry));
+  if (!target) {
+    preview.revoked = true;
+    void closePreview(preview).catch(() => {});
+    throw new BrowserPreviewError('BROWSER_PREVIEW_NAVIGATION_BLOCKED', '当前没有仍获准的站点地址，已关闭浏览器预览。');
+  }
+  preview.navigatingEntry = true;
+  try {
+    await preview.page.goto(target, { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
+  } finally {
+    preview.navigatingEntry = false;
+  }
   if (!allowedDocument(preview))
     throw new BrowserPreviewError('BROWSER_PREVIEW_NAVIGATION_BLOCKED',
       preview.external ? '目标不在本次会话获准的站点起源内。' : '浏览器只能打开当前选定网页作品内的 HTML 页面。');
+  if (preview.external) {
+    preview.initialNavigationCommitted = true;
+    preview.lastApprovedUrl = preview.page.url();
+  }
 }
 
 async function checkDocument(preview) {
   if (allowedDocument(preview)) return;
+  if (preview.revoked) {
+    void closePreview(preview).catch(() => {});
+    throw new BrowserPreviewError('BROWSER_PREVIEW_NAVIGATION_BLOCKED', '站点授权已撤销，已关闭浏览器预览。');
+  }
   // A denied link or a script attempting to leave the approved page does not become a shared
   // arbitrary browser tab. Restore the last approved entry (never the attempted destination).
-  await navigateEntry(preview);
+  const safeTarget = recoveryUrlFor(preview);
+  if (!safeTarget) {
+    preview.revoked = true;
+    void closePreview(preview).catch(() => {});
+  } else {
+    await navigateEntry(preview, safeTarget);
+  }
   throw new BrowserPreviewError('BROWSER_PREVIEW_NAVIGATION_BLOCKED',
     preview.external ? '已拦截离开获准站点的导航。' : '已拦截离开选定网页作品的导航。');
+}
+
+function scheduleDocumentEnforcement(preview) {
+  if (preview.closed || preview.enforcingDocument || preview.navigatingEntry) return;
+  preview.enforcingDocument = true;
+  void withPreviewPage(preview, async () => {
+    try {
+      if (preview.closed || preview.navigatingEntry) return;
+      if (allowedDocument(preview)) return;
+      const safeTarget = preview.revoked ? null : recoveryUrlFor(preview);
+      if (!safeTarget) {
+        preview.revoked = true;
+        await closePreview(preview).catch(() => {});
+        return;
+      }
+      await navigateEntry(preview, safeTarget).catch(async () => {
+        preview.revoked = true;
+        await closePreview(preview).catch(() => {});
+      });
+    } finally {
+      preview.enforcingDocument = false;
+    }
+  }).catch(() => { preview.enforcingDocument = false; });
 }
 
 async function captureFrame(preview, signal) {
@@ -451,14 +657,21 @@ async function captureFrame(preview, signal) {
 }
 
 function currentSite(preview) {
-  try {
-    const url = new URL(preview.page?.url() ?? preview.targetUrl);
-    return { origin: url.origin, entry: reportEntry(url) };
-  } catch { return null; }
+  const candidates = [preview.page?.url(), preview.lastApprovedUrl, preview.targetUrl];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || !/^https?:/i.test(raw)) continue;
+    try {
+      const url = new URL(raw);
+      return { origin: url.origin, entry: reportEntry(url) };
+    } catch { /* try next */ }
+  }
+  return null;
 }
 
 /** Stream frames may be lossless PNG; HTTP snapshots keep the smaller JPEG path. */
 async function captureStreamFrame(preview, signal, maxBytes) {
+  cancelled(signal);
+  await checkDocument(preview);
   if (preview.streamSettings.quality === 'original') {
     cancelled(signal);
     const png = await preview.page.screenshot({ type: 'png', scale: 'css', fullPage: false, timeout: ACTION_TIMEOUT_MS });
@@ -558,8 +771,12 @@ async function disposePreview(preview) {
 }
 
 async function disposeRenderer(preview) {
+  const pageCdp = preview.pageCdp, browserCdp = preview.browserCdp;
   const context = preview.context, browser = preview.browser;
+  preview.pageCdp = null; preview.browserCdp = null;
   preview.context = null; preview.browser = null; preview.page = null;
+  await pageCdp?.detach?.().catch(() => {});
+  await browserCdp?.detach?.().catch(() => {});
   await context?.close().catch(() => {});
   await browser?.close().catch(() => {});
 }
@@ -608,6 +825,129 @@ function withPreviewPage(preview, operation) {
   return preview.withPage ? preview.withPage(operation) : operation();
 }
 
+function notifyPopupBlocked(preview, fromCdp = false) {
+  if (!preview.external) return;
+  if (fromCdp) {
+    preview.pendingPopupNotices = (preview.pendingPopupNotices ?? 0) + 1;
+    preview.stream?.notifyNavigationBlocked('popup_blocked');
+    return;
+  }
+  if ((preview.pendingPopupNotices ?? 0) > 0) {
+    preview.pendingPopupNotices -= 1;
+    return;
+  }
+  preview.stream?.notifyNavigationBlocked('popup_blocked');
+}
+
+/**
+ * External sites require verifiable browser-level redirect/target interception and page-level
+ * document lifecycle tracking. If the engine cannot establish either layer, fail closed.
+ */
+async function installExternalNavigationGuard(preview) {
+  if (typeof preview.context?.newCDPSession !== 'function' || typeof preview.browser?.newBrowserCDPSession !== 'function') {
+    preview.documentIdentityTrusted = false;
+    throw unavailable('当前浏览器预览引擎缺少可靠的导航授权拦截能力，已拒绝打开外站。');
+  }
+  let pageCdp, browserCdp;
+  try {
+    pageCdp = await preview.context.newCDPSession(preview.page);
+    await pageCdp.send('Page.enable');
+    const frameTree = await pageCdp.send('Page.getFrameTree');
+    const targetInfoReply = await pageCdp.send('Target.getTargetInfo');
+    const primaryFrameId = frameTree?.frameTree?.frame?.id;
+    const primaryTargetId = targetInfoReply?.targetInfo?.targetId;
+    const primaryBrowserContextId = targetInfoReply?.targetInfo?.browserContextId ?? null;
+    if (typeof primaryFrameId !== 'string' || !primaryFrameId || typeof primaryTargetId !== 'string' || !primaryTargetId)
+      throw new Error('missing primary target/frame identity');
+
+    preview.pageCdp = pageCdp;
+    preview.primaryFrameId = primaryFrameId;
+    preview.primaryTargetId = primaryTargetId;
+    preview.primaryBrowserContextId = primaryBrowserContextId;
+    preview.allowedFrameIds = new Set([primaryFrameId]);
+    preview.blockedTargetIds = new Set();
+    preview.frameOrigins = new Map();
+    preview.documentIdentityTrusted = true;
+
+    pageCdp.on('Page.frameAttached', ({ frameId } = {}) => {
+      if (typeof frameId === 'string' && frameId) preview.allowedFrameIds.add(frameId);
+    });
+    pageCdp.on('Page.frameDetached', ({ frameId } = {}) => {
+      if (typeof frameId === 'string' && frameId && frameId !== primaryFrameId) {
+        preview.allowedFrameIds.delete(frameId);
+        preview.frameOrigins.delete(frameId);
+      }
+    });
+    // loaderId is assigned by the browser per document; page script cannot forge it. Same-document
+    // pushState emits Page.navigatedWithinDocument instead and must keep the prepared generation.
+    pageCdp.on('Page.frameNavigated', ({ frame } = {}) => {
+      if (!frame || preview.closed) return;
+      const frameUrl = typeof frame.url === 'string' ? frame.url : '';
+      const frameOrigin = originOfHttpUrl(frameUrl);
+      if (frame.id) {
+        if (frameOrigin) preview.frameOrigins.set(frame.id, frameOrigin);
+        else preview.frameOrigins.delete(frame.id);
+      }
+      const options = siteOptionsOf(preview);
+      const authorizations = preview.authorizations ?? [];
+      if (!frame.parentId) {
+        preview.documentLoaderId = frame.loaderId ?? null;
+        preview.pageGeneration = (preview.pageGeneration ?? 0) + 1;
+        if (navigationAllowed(frameUrl, authorizations, options)) {
+          preview.initialNavigationCommitted = true;
+          preview.lastApprovedUrl = frameUrl;
+        } else if (preview.initialNavigationCommitted || (frameUrl && frameUrl !== 'about:blank')) {
+          preview.blockedRequests = (preview.blockedRequests ?? 0) + 1;
+          preview.stream?.notifyNavigationBlocked('navigation_blocked');
+          scheduleDocumentEnforcement(preview);
+        }
+      } else if (!childFrameAllowed(frameUrl, authorizations, options)) {
+        preview.blockedRequests = (preview.blockedRequests ?? 0) + 1;
+        preview.stream?.notifyNavigationBlocked('navigation_blocked');
+        scheduleDocumentEnforcement(preview);
+      }
+    });
+
+    browserCdp = await preview.browser.newBrowserCDPSession();
+    preview.browserCdp = browserCdp;
+    await browserCdp.send('Target.setDiscoverTargets', { discover: true });
+    browserCdp.on('Target.targetCreated', ({ targetInfo } = {}) => {
+      if (!targetInfo?.targetId || preview.closed) return;
+      if (targetInfo.type === 'page' && targetInfo.targetId !== primaryTargetId) {
+        preview.blockedTargetIds.add(targetInfo.targetId);
+        preview.allowedFrameIds.delete(targetInfo.targetId);
+        notifyPopupBlocked(preview, true);
+        void browserCdp.send('Target.closeTarget', { targetId: targetInfo.targetId }).catch(() => {});
+        return;
+      }
+      if (targetInfo.type === 'iframe') {
+        const sameContext = !primaryBrowserContextId || !targetInfo.browserContextId
+          || targetInfo.browserContextId === primaryBrowserContextId;
+        if (sameContext && !preview.blockedTargetIds.has(targetInfo.openerId))
+          preview.allowedFrameIds.add(targetInfo.targetId);
+      }
+    });
+    browserCdp.on('Target.targetDestroyed', ({ targetId } = {}) => {
+      if (!targetId || targetId === primaryTargetId) return;
+      preview.allowedFrameIds.delete(targetId);
+      preview.blockedTargetIds.delete(targetId);
+      preview.frameOrigins.delete(targetId);
+    });
+
+    // Browser-level Fetch intercepts every network hop, including HTTP 3xx redirect targets,
+    // cross-origin OOPIFs, popups and worker requests that Playwright context.route cannot see.
+    await browserCdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    browserCdp.on('Fetch.requestPaused', evt => { void guardSiteFetch(preview, browserCdp, evt); });
+  } catch {
+    preview.documentIdentityTrusted = false;
+    await pageCdp?.detach?.().catch(() => {});
+    await browserCdp?.detach?.().catch(() => {});
+    preview.pageCdp = null;
+    preview.browserCdp = null;
+    throw unavailable('无法建立外站导航授权拦截通道，已拒绝打开外站。');
+  }
+}
+
 /** Same isolated Chromium boundary for Browser Use and draft rendering. */
 async function initializeRenderer(preview, launchEngine, signal) {
   const browser = await launchEngine({ signal });
@@ -638,37 +978,26 @@ async function initializeRenderer(preview, launchEngine, signal) {
   await preview.context.route('**/*', route => preview.external ? guardSiteRequest(preview, route) : serveArtifact(preview, route));
   await preview.context.routeWebSocket('**/*', route => route.close().catch(() => {}));
   await preview.context.addInitScript(() => {
-    for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
+    for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport', 'SharedWorker']) {
       try { Object.defineProperty(globalThis, key, { value: undefined, configurable: false, writable: false }); }
       catch { /* Chromium may already disable the feature. */ }
     }
   });
   preview.page = await preview.context.newPage();
   preview.page.setDefaultTimeout(ACTION_TIMEOUT_MS);
-  // Refresh, in-page links and site switches all replace the prepared document.
-  if (preview.external && typeof preview.context.newCDPSession === 'function') {
-    try {
-      const cdp = await preview.context.newCDPSession(preview.page);
-      await cdp.send('Page.enable');
-      // loaderId is assigned by the browser per document; page script cannot forge it. Same-document
-      // pushState emits Page.navigatedWithinDocument instead and must keep the prepared generation.
-      cdp.on('Page.frameNavigated', ({ frame }) => {
-        if (!frame || frame.parentId) return;
-        preview.documentLoaderId = frame.loaderId ?? null;
-        preview.pageGeneration = (preview.pageGeneration ?? 0) + 1;
-      });
-      preview.documentIdentityTrusted = true;
-    } catch { preview.documentIdentityTrusted = false; }
-  } else if (preview.external) {
-    preview.documentIdentityTrusted = false;
-  }
+  // Refresh, in-page links, redirects and site switches all obey mandatory browser-level authorization.
+  if (preview.external) await installExternalNavigationGuard(preview);
   preview.context.on('page', page => {
     if (page === preview.page) return;
-    if (preview.external) preview.stream?.notifyNavigationBlocked('popup_blocked');
-    void page.close().catch(() => {});
+    page.on?.('dialog', dialog => { void dialog.dismiss().catch(() => {}); });
+    page.on?.('download', download => { void download.cancel().catch(() => {}); });
+    notifyPopupBlocked(preview, false);
+    void page.close({ runBeforeUnload: false }).catch(() => {});
   });
   preview.page.on('dialog', dialog => { void dialog.dismiss().catch(() => {}); });
   preview.page.on('download', download => { void download.cancel().catch(() => {}); });
+  preview.page.on('close', () => { if (!preview.closed && preview.kind !== 'web-draft') void closePreview(preview).catch(() => {}); });
+  preview.page.on('crash', () => { if (!preview.closed && preview.kind !== 'web-draft') void closePreview(preview).catch(() => {}); });
   cancelled(signal);
 }
 
@@ -750,34 +1079,58 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
     }),
     onLoginPrepare: message => queueControl(preview, async () => {
       if (!preview.control || preview.closed) return null;
-      const page = await loginPageFacts(preview).catch(() => null);
-      const prepared = prepareBrowserLogin({ previewId: preview.id, usageId: message.usage_id,
-        siteOrigin: message.site_origin, page, control: loginControl(preview), request: message });
-      if (prepared.ready) {
-        const expires = Date.parse(message.expires_at ?? '');
-        preview.loginPrepared = { usageId: message.usage_id, generation: prepared.page_generation,
-          revision: prepared.control_revision, expires };
-      }
-      return prepared;
+      return withPreviewPage(preview, async () => {
+        if (preview.closed || !preview.documentIdentityTrusted) {
+          return prepareBrowserLogin({ previewId: preview.id, usageId: message.usage_id,
+            siteOrigin: message.site_origin, page: null, control: loginControl(preview), request: message });
+        }
+        const refresh = await refreshSiteAuthorizations(preview, { force: true });
+        if (!refresh.ok || !allowedDocument(preview)) {
+          if (refresh.revoked || siteDocumentRevoked(preview)) void closePreview(preview).catch(() => {});
+          return prepareBrowserLogin({ previewId: preview.id, usageId: message.usage_id,
+            siteOrigin: message.site_origin, page: null, control: loginControl(preview), request: message });
+        }
+        const page = await loginPageFacts(preview).catch(() => null);
+        const prepared = prepareBrowserLogin({ previewId: preview.id, usageId: message.usage_id,
+          siteOrigin: message.site_origin, page, control: loginControl(preview), request: message });
+        if (prepared.ready) {
+          const expires = Date.parse(message.expires_at ?? '');
+          preview.loginPrepared = { usageId: message.usage_id, generation: prepared.page_generation,
+            revision: prepared.control_revision, expires };
+        }
+        return prepared;
+      });
     }),
     onLoginRequest: message => queueControl(preview, async () => {
       if (!preview.control || preview.closed) return null;
-      const page = await loginPageFacts(preview).catch(() => null);
-      // Execute only for the exact preparation this preview handed out, once.
-      const prepared = preview.loginPrepared;
-      if (!prepared || prepared.usageId !== message.usage_id || Date.now() > (prepared.expires ?? 0) + 2000) {
-        return loginResult(preview, message, 'rejected', 'page_unavailable', page?.documentOrigin);
-      }
-      preview.loginPrepared = null;
-      const allowed = authorizeBrowserLoginFill({ request: message, page, control: loginControl(preview) });
-      if (!allowed.ok) return loginResult(preview, message, 'rejected', allowed.reason, page?.documentOrigin);
-      try {
-        await fillBrowserLogin(preview, message);
-        // The one shared success code with the Hub: credentials were filled, never submitted.
-        return loginResult(preview, message, 'succeeded', 'filled', page.documentOrigin);
-      } catch {
-        return loginResult(preview, message, 'rejected', 'action_failed', page?.documentOrigin);
-      }
+      return withPreviewPage(preview, async () => {
+        if (preview.closed || !preview.documentIdentityTrusted) {
+          preview.loginPrepared = null;
+          return loginResult(preview, message, 'rejected', 'page_unavailable', null);
+        }
+        const refresh = await refreshSiteAuthorizations(preview, { force: true });
+        if (!refresh.ok || !allowedDocument(preview)) {
+          preview.loginPrepared = null;
+          if (refresh.revoked || siteDocumentRevoked(preview)) void closePreview(preview).catch(() => {});
+          return loginResult(preview, message, 'rejected', 'page_unavailable', null);
+        }
+        const page = await loginPageFacts(preview).catch(() => null);
+        // Execute only for the exact preparation this preview handed out, once.
+        const prepared = preview.loginPrepared;
+        if (!prepared || prepared.usageId !== message.usage_id || Date.now() > (prepared.expires ?? 0) + 2000) {
+          return loginResult(preview, message, 'rejected', 'page_unavailable', page?.documentOrigin);
+        }
+        preview.loginPrepared = null;
+        const allowed = authorizeBrowserLoginFill({ request: message, page, control: loginControl(preview) });
+        if (!allowed.ok) return loginResult(preview, message, 'rejected', allowed.reason, page?.documentOrigin);
+        try {
+          await fillBrowserLogin(preview, message);
+          // The one shared success code with the Hub: credentials were filled, never submitted.
+          return loginResult(preview, message, 'succeeded', 'filled', page.documentOrigin);
+        } catch {
+          return loginResult(preview, message, 'rejected', 'action_failed', page?.documentOrigin);
+        }
+      });
     }),
     onInput: message => queueControl(preview, async () => {
       if (!preview.control || preview.closed) return null;
@@ -787,6 +1140,14 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
         if (!prepared.ok) {
           for (const release of prepared.releases ?? []) await releaseInput(preview, release).catch(() => {});
           return prepared.ack;
+        }
+        if (preview.external && (preview.revoked || !allowedDocument(preview))) {
+          const reason = preview.revoked ? 'action_failed' : 'navigation_blocked';
+          if (preview.revoked) void closePreview(preview).catch(() => {});
+          else scheduleDocumentEnforcement(preview);
+          const failed = preview.control.abandon(prepared, reason);
+          for (const release of failed.releases) await releaseInput(preview, release).catch(() => {});
+          return failed.ack;
         }
         try {
           await applyInput(preview, prepared.event);
@@ -807,31 +1168,45 @@ async function startStreaming(preview, { webSocketFactory, idleIntervalMs, heart
 }
 
 async function selectSiteAuthorizations(bridge, options) {
-  let raw;
+  let view;
   try {
-    if (typeof options?.siteAuthorizations === 'function') raw = await options.siteAuthorizations(bridge);
+    if (typeof options?.siteAuthorizations === 'function') view = await options.siteAuthorizations(bridge);
     else if (typeof bridge?.hub?.browserSites === 'function') {
       const cfg = bridge.config ?? {}, ctx = cfg.localContext ?? {};
-      raw = await bridge.hub.browserSites({ projectId: cfg.projectId, membershipId: cfg.membershipId,
+      view = await bridge.hub.browserSites({ projectId: cfg.projectId, membershipId: cfg.membershipId,
         branchId: ctx.branchId, receiverInstanceId: ctx.receiverInstanceId });
-      raw = Array.isArray(raw) ? raw : raw?.sites;
     } else throw new Error('no trusted source');
   } catch {
     throw new BrowserPreviewError('BROWSER_SITE_NOT_AUTHORIZED', '当前会话没有可信的站点授权来源，未打开任何外站。');
   }
+  const raw = Array.isArray(view) ? view : view?.sites;
+  const revision = Number.isSafeInteger(view?.revision) ? view.revision : null;
   const sites = normalizeSiteAuthorizations(raw, { allowLoopback: options.allowLoopback === true,
     testOrigins: options.testOrigins ?? [] });
   if (!sites.length)
     throw new BrowserPreviewError('BROWSER_SITE_NOT_AUTHORIZED', '当前会话没有获准的站点起源，未打开任何外站。');
-  return sites;
+  return { sites, revision };
 }
 
 function siteDocumentRevoked(preview) {
-  const current = preview.page?.url() ?? '';
   if (preview.revoked) return true;
-  return /^https?:/i.test(current)
-    && !navigationAllowed(current, preview.authorizations ?? [], { allowLoopback: preview.allowLoopback,
-      testOrigins: preview.testOrigins });
+  if (!preview.external || !preview.page) return false;
+  const options = siteOptionsOf(preview);
+  const authorizations = preview.authorizations ?? [];
+  if (!authorizations.length) return true;
+  if (preview.initialNavigationCommitted && !recoveryUrlFor(preview)) return true;
+  const current = preview.page.url() ?? '';
+  if (/^https?:/i.test(current) && !navigationAllowed(current, authorizations, options)) return true;
+  if (typeof preview.page.frames === 'function') {
+    const mainFrame = typeof preview.page.mainFrame === 'function' ? preview.page.mainFrame() : null;
+    for (const frame of preview.page.frames()) {
+      if (!frame || frame === mainFrame) continue;
+      let frameUrl = '';
+      try { frameUrl = frame.url(); } catch { return true; }
+      if (/^https?:/i.test(frameUrl) && !navigationAllowed(frameUrl, authorizations, options)) return true;
+    }
+  }
+  return false;
 }
 
 /** Revocation must reach the process that owns the page even when the tab makes no requests. */
@@ -840,9 +1215,10 @@ function startRevocationWatch(preview) {
   preview.revokeTimer = setInterval(() => {
     if (preview.closed) return;
     void (async () => {
-      await refreshSiteAuthorizations(preview);
-      if (!preview.closed && siteDocumentRevoked(preview)) {
+      const refresh = await refreshSiteAuthorizations(preview, { force: true });
+      if (!preview.closed && (refresh.revoked || siteDocumentRevoked(preview))) {
         preview.revoked = true;
+        preview.authorizations = [];
         await closePreview(preview).catch(() => {});
       }
     })();
@@ -855,7 +1231,7 @@ async function openSite(bridge, binding, request, options) {
   cancelled(signal);
   if (bridge.meta?.entries?.receiver_browser_interactive !== true)
     throw unavailable('当前 Hub 未启用外站交互预览能力。');
-  const sites = await selectSiteAuthorizations(bridge, options);
+  const { sites, revision } = await selectSiteAuthorizations(bridge, options);
   let target;
   try {
     target = validateSiteTarget(request.url, sites, { allowLoopback: options.allowLoopback === true,
@@ -872,7 +1248,8 @@ async function openSite(bridge, binding, request, options) {
     closed: false, abort: new AbortController(), reportedAt: 0, reportedHash: null, openedAt: performance.now(),
     viewport: { width: WIDTH, height: HEIGHT }, streamSettings: { ...DEFAULT_STREAM_SETTINGS },
     qualityLadder: qualityLadder(DEFAULT_STREAM_SETTINGS.quality), stream: null, withPage: createPageMutex(),
-    targetUrl: target.url, authorizations: sites,
+    targetUrl: target.url, lastApprovedUrl: target.url, initialNavigationCommitted: false,
+    authorizations: sites, sitesRevision: revision, sitesFetchedAt: Date.now(),
     authorization: sites.find(site => site.origin === target.origin),
     siteOrigin: target.origin, entry: target.entry, allowLoopback: options.allowLoopback === true,
     testOrigins: options.testOrigins ?? [], resolver: options.resolver ?? null,
@@ -1179,17 +1556,43 @@ async function applyInput(preview, event) {
 /** Facts for browser_login: the live top document, its form action, and cross-origin frames. */
 async function loginPageFacts(preview) {
   const facts = await preview.page.evaluate(() => {
-    const password = document.querySelector('input[type="password"]');
+    const formPassword = document.querySelector('form input[type="password"]');
+    const password = formPassword ?? document.querySelector('input[type="password"]');
     const form = password?.form ?? null;
     let formOrigin = null;
-    try { formOrigin = form ? new URL(form.getAttribute('action') || location.href, location.href).origin : null; } catch { formOrigin = null; }
-    const crossOriginIframe = [...document.querySelectorAll('iframe')].some(frame => {
+    if (form) {
+      try { formOrigin = new URL(form.getAttribute('action') || location.href, location.href).origin; }
+      catch { formOrigin = 'invalid://form-action'; }
+      for (const control of form.querySelectorAll('[formaction]')) {
+        try {
+          const overrideOrigin = new URL(control.getAttribute('formaction') || location.href, location.href).origin;
+          if (overrideOrigin !== location.origin) { formOrigin = overrideOrigin; break; }
+        } catch { formOrigin = 'invalid://form-action'; break; }
+      }
+    }
+    const domCrossOriginIframe = [...document.querySelectorAll('iframe')].some(frame => {
       try { return new URL(frame.getAttribute('src') || 'about:blank', location.href).origin !== location.origin; }
       catch { return true; }
     });
-    return { documentOrigin: location.origin, formOrigin, hasPasswordField: Boolean(password), hasCrossOriginIframe: crossOriginIframe };
+    return { documentOrigin: location.origin, formOrigin, hasPasswordField: Boolean(password), hasCrossOriginIframe: domCrossOriginIframe };
   });
-  return { ...facts, generation: preview.pageGeneration ?? 0 };
+  let frameCrossOrigin = false;
+  if (typeof preview.page.frames === 'function') {
+    const mainFrame = typeof preview.page.mainFrame === 'function' ? preview.page.mainFrame() : null;
+    const expectedOrigin = originOfHttpUrl(preview.page.url());
+    for (const frame of preview.page.frames()) {
+      if (!frame || frame === mainFrame) continue;
+      let frameUrl = '';
+      try { frameUrl = frame.url(); } catch { frameCrossOrigin = true; break; }
+      if (!frameUrl || frameUrl === 'about:blank') continue;
+      const childOrigin = originOfHttpUrl(frameUrl);
+      if (!childOrigin || !expectedOrigin || childOrigin !== expectedOrigin) {
+        frameCrossOrigin = true;
+        break;
+      }
+    }
+  }
+  return { ...facts, hasCrossOriginIframe: Boolean(facts?.hasCrossOriginIframe || frameCrossOrigin), generation: preview.pageGeneration ?? 0 };
 }
 
 function loginControl(preview) {
@@ -1263,11 +1666,14 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
     if (preview.control?.controller === 'user' && !['snapshot', 'observe', 'close'].includes(action))
       throw new BrowserPreviewError('BROWSER_PREVIEW_CONTROL_PAUSED', '用户正在接管该标签页，好友输入已暂停。');
     if (name === 'browser_observe') {
-      const captured = await withPreviewPage(preview, async () => ({
-        elements: await observeElements(preview),
-        frame: await captureFrame(preview, scopedSignal),
-        viewport: { ...preview.viewport },
-      }));
+      const captured = await withPreviewPage(preview, async () => {
+        await checkDocument(preview);
+        return {
+          elements: await observeElements(preview),
+          frame: await captureFrame(preview, scopedSignal),
+          viewport: { ...preview.viewport },
+        };
+      });
       const receipt = await report(preview, 'snapshot', { frame: captured.frame, viewport: captured.viewport, signal: scopedSignal });
       return { ...receipt, elements: captured.elements, blocked_requests: preview.blockedRequests ?? 0 };
     }
@@ -1294,7 +1700,13 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
           }
           case 'browser_reload':
             if (preview.external) {
-              // Reload the live tab, not a local artifact: an external page has no file tree to rescan.
+              // Refresh authorization and validate current document before reloading a live external tab.
+              const refresh = await refreshSiteAuthorizations(preview, { force: true });
+              if (!refresh.ok) {
+                if (refresh.revoked) void closePreview(preview).catch(() => {});
+                throw new BrowserPreviewError('BROWSER_PREVIEW_NAVIGATION_BLOCKED', '无法确认当前站点的授权状态，已阻止刷新。');
+              }
+              await checkDocument(preview);
               await preview.page.reload({ waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
               if (!allowedDocument(preview)) await checkDocument(preview);
             } else {
@@ -1308,8 +1720,9 @@ export async function callBrowserPreviewTool(bridge, name, args, { signal, launc
       });
       return await report(preview, action, { frame: captured.frame, viewport: captured.viewport, signal: scopedSignal });
     } catch (error) {
-      cancelled(scopedSignal);
+      cancelled(signal);
       if (error instanceof BrowserPreviewError || /^WEB_ARTIFACT_[A-Z_]+$/.test(error?.code ?? '')) throw error;
+      cancelled(scopedSignal);
       // Playwright can surface the blocked navigation as a locator error; restore before returning.
       if (!allowedDocument(preview)) await withPreviewPage(preview, () => checkDocument(preview));
       throw new BrowserPreviewError('BROWSER_PREVIEW_ACTION_FAILED', '浏览器操作未完成；请确认本地页面上的目标仍可用。');
@@ -1335,14 +1748,12 @@ export async function applyBrowserSitesSnapshot(snapshot) {
     const view = workspace?.browser_sites;
     if (!view || !Array.isArray(view.sites)) continue;
     if (Number.isSafeInteger(view.revision) && preview.sitesRevision != null && view.revision < preview.sitesRevision) continue;
-    const sites = normalizeSiteAuthorizations(view.sites, { allowLoopback: preview.allowLoopback,
-      testOrigins: preview.testOrigins });
+    const sites = normalizeSiteAuthorizations(view.sites, siteOptionsOf(preview));
     if (Number.isSafeInteger(view.revision)) preview.sitesRevision = view.revision;
     preview.authorizations = sites;
-    const current = preview.page?.url() ?? '';
-    if (!sites.length || (/^https?:/i.test(current)
-      && !navigationAllowed(current, sites, { allowLoopback: preview.allowLoopback, testOrigins: preview.testOrigins }))) {
+    if (!sites.length || siteDocumentRevoked(preview)) {
       preview.revoked = true;
+      preview.authorizations = [];
       await closePreview(preview).catch(() => {});
     }
   }

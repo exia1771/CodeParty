@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createServer } from 'node:http';
+import http, { createServer } from 'node:http';
 import { link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,28 +19,37 @@ const title = 'Synthetic local web preview';
 const openArgs = { root: 'site', entry: 'index.html', title };
 const idleLong = { idleIntervalMs: 60000 };
 
-function fakeEngine() {
+function fakeEngine({ withCdp = true, failFetchEnable = false } = {}) {
   const calls = [], routes = { http: null, ws: null };
-  const engine = { calls, routes, closed: false, contextOptions: null, frameCounter: 0, frameBytes: null, onEvents: {} };
+  const engine = { calls, routes, closed: false, contextOptions: null, frameCounter: 0, frameBytes: null, onEvents: {},
+    cdpCalls: [], fetchDecisions: [], closedTargets: [], pageCdp: null, browserCdp: null, childFrames: [] };
+  const mainFrame = {
+    url: () => page.currentUrl,
+    page: () => page,
+  };
   const page = {
     currentUrl: 'about:blank', events: {},
     url() { return this.currentUrl; },
+    mainFrame() { return mainFrame; },
+    frames() { return [mainFrame, ...engine.childFrames]; },
     setDefaultTimeout(ms) { calls.push(['timeout', ms]); },
     on(name, handler) { this.events[name] = handler; },
     async goto(url, options) {
       calls.push(['goto', url, options]);
-      const route = makeRoute(url, { navigation: true });
+      const route = makeRoute(url, { navigation: true, frame: mainFrame });
       await routes.http(route);
       if (route.aborted) { this.currentUrl = 'about:blank'; throw new Error('synthetic navigation denied'); }
       this.currentUrl = url;
       engine.frameCounter += 1;
+      engine.pageCdp?.emit('Page.frameNavigated', { frame: { id: 'frame-primary', loaderId: `loader-${engine.frameCounter}`, url } });
     },
     async reload(options) {
       calls.push(['reload', options]);
-      const route = makeRoute(this.currentUrl, { navigation: true });
+      const route = makeRoute(this.currentUrl, { navigation: true, frame: mainFrame });
       await routes.http(route);
       if (route.aborted) throw new Error('synthetic reload denied');
       engine.frameCounter += 1;
+      engine.pageCdp?.emit('Page.frameNavigated', { frame: { id: 'frame-primary', loaderId: `loader-${engine.frameCounter}`, url: this.currentUrl } });
     },
     locator(selector) {
       return {
@@ -71,31 +80,63 @@ function fakeEngine() {
       return engine.frameBytes ?? Buffer.from([0xff, 0xd8, engine.frameCounter % 256, 0xff, 0xd9]);
     },
   };
+  const makeCdp = kind => {
+    const listeners = new Map();
+    return {
+      detached: false,
+      on(name, handler) {
+        if (!listeners.has(name)) listeners.set(name, []);
+        listeners.get(name).push(handler);
+      },
+      emit(name, payload) {
+        for (const handler of listeners.get(name) ?? []) handler(payload);
+      },
+      async send(method, params = {}) {
+        engine.cdpCalls.push([kind, method, params]);
+        if (method === 'Fetch.enable' && failFetchEnable) throw new Error('synthetic fetch enable failed');
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame-primary', url: page.currentUrl } } };
+        if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'target-primary', browserContextId: 'ctx-1', type: 'page' } };
+        if (method === 'Target.closeTarget') engine.closedTargets.push(params.targetId);
+        if (method === 'Fetch.continueRequest') engine.fetchDecisions.push({ requestId: params.requestId, action: 'continue' });
+        if (method === 'Fetch.failRequest') engine.fetchDecisions.push({ requestId: params.requestId, action: 'fail', errorReason: params.errorReason });
+        return {};
+      },
+      async detach() { this.detached = true; },
+    };
+  };
   const context = {
     events: {}, page, closed: false,
     async route(pattern, handler) { calls.push(['http-route', pattern]); routes.http = handler; },
     async routeWebSocket(pattern, handler) { calls.push(['websocket-route', pattern]); routes.ws = handler; },
     async addInitScript(script) { calls.push(['init-script', typeof script]); },
     async newPage() { return page; },
+    ...(withCdp ? { async newCDPSession() { engine.pageCdp = makeCdp('page'); return engine.pageCdp; } } : {}),
     on(name, handler) { this.events[name] = handler; },
     async close() { this.closed = true; },
   };
   const browser = {
     async newContext(options) { engine.contextOptions = options; return context; },
+    ...(withCdp ? { async newBrowserCDPSession() { engine.browserCdp = makeCdp('browser'); return engine.browserCdp; } } : {}),
     on(name, handler) { engine.onEvents[name] = handler; },
     async close() { engine.closed = true; },
   };
   engine.context = context;
   engine.page = page;
+  engine.mainFrame = mainFrame;
   engine.launch = async () => browser;
   return engine;
 }
 
-function makeRoute(url, { method = 'GET', navigation = false } = {}) {
+function makeRoute(url, { method = 'GET', navigation = false, frame = null } = {}) {
   return {
-    response: null, aborted: false,
-    request: () => ({ url: () => url, method: () => method, isNavigationRequest: () => navigation }),
-    async abort() { this.aborted = true; },
+    response: null, aborted: false, abortReason: null,
+    request: () => ({
+      url: () => url,
+      method: () => method,
+      isNavigationRequest: () => navigation,
+      ...(frame ? { frame: () => frame } : {}),
+    }),
+    async abort(reason = 'failed') { this.aborted = true; this.abortReason = reason; },
     async fulfill(response) { this.response = response; },
     async continue() { this.continued = true; },
   };
@@ -175,22 +216,22 @@ test('actual browser adapter is restricted to selected relative content and send
   assert.deepEqual(engine.contextOptions.permissions, []);
   assert.deepEqual(engine.contextOptions.viewport, { width: 1280, height: 720 });
   const origin = new URL(engine.page.url()).origin;
-  const own = makeRoute(`${origin}/assets/style.css?revision=1`);
+  const own = makeRoute(`${origin}/assets/style.css?revision=1`, { frame: engine.mainFrame });
   await engine.routes.http(own);
   assert.equal(own.response.contentType, 'text/css; charset=utf-8');
   assert.equal(own.response.body.toString(), 'h1 { color: blue; }');
   assert.match(own.response.headers['content-security-policy'], /connect-src 'self'/);
   assert.match(own.response.headers['content-security-policy'], /worker-src 'none'/);
-  const unicode = makeRoute(`${origin}/assets/${encodeURIComponent('示例.js')}`);
+  const unicode = makeRoute(`${origin}/assets/${encodeURIComponent('示例.js')}`, { frame: engine.mainFrame });
   await engine.routes.http(unicode);
   assert.equal(unicode.response.body.toString(), 'console.info("synthetic");');
-  const head = makeRoute(`${origin}/assets/style.css`, { method: 'HEAD' });
+  const head = makeRoute(`${origin}/assets/style.css`, { method: 'HEAD', frame: engine.mainFrame });
   await engine.routes.http(head);
   assert.equal(head.response.body.length, 0);
   for (const route of [
-    makeRoute('https://outside.invalid/file.html', { navigation: true }), makeRoute('file:///not-allowed'),
-    makeRoute(`${origin}/not-selected.html`, { navigation: true }), makeRoute(`${origin}/assets%2Fstyle.css`),
-    makeRoute(`${origin}/index.html`, { method: 'POST' }), makeRoute(`${origin}/assets/style.css`, { navigation: true }),
+    makeRoute('https://outside.invalid/file.html', { navigation: true, frame: engine.mainFrame }), makeRoute('file:///not-allowed', { frame: engine.mainFrame }),
+    makeRoute(`${origin}/not-selected.html`, { navigation: true, frame: engine.mainFrame }), makeRoute(`${origin}/assets%2Fstyle.css`, { frame: engine.mainFrame }),
+    makeRoute(`${origin}/index.html`, { method: 'POST', frame: engine.mainFrame }), makeRoute(`${origin}/assets/style.css`, { navigation: true, frame: engine.mainFrame }),
   ]) {
     await engine.routes.http(route);
     assert.equal(route.aborted, true);
@@ -217,7 +258,7 @@ test('bounded current-page click, fill, scroll, reload and close produce monoton
   ]) await call(f, name, args, engine);
   await writeFile(path.join(f.site, 'assets', 'style.css'), 'h1 { color: red; }');
   await call(f, 'browser_reload', local, engine);
-  const own = makeRoute(`${new URL(engine.page.url()).origin}/assets/style.css`);
+  const own = makeRoute(`${new URL(engine.page.url()).origin}/assets/style.css`, { frame: engine.mainFrame });
   await engine.routes.http(own);
   assert.equal(own.response.body.toString(), 'h1 { color: red; }');
   assert.ok(engine.calls.some(call => call[0] === 'fill' && call[1] === 'css=input'));
@@ -621,17 +662,17 @@ test('external sites open only through a trusted authorization set and keep the 
   assert.equal(body.site_origin, 'https://example.com');
   assert.doesNotMatch(JSON.stringify(body), /token=secret/);
 
-  const approved = makeRoute('https://static.example.com/app.js');
+  const approved = makeRoute('https://static.example.com/app.js', { frame: engine.mainFrame });
   await engine.routes.http(approved);
   assert.equal(approved.continued, true);
   // Public subresources of an approved document load without per-host approval; private ones do not.
-  const crossOriginCdn = makeRoute('https://cdn.example.net/app.js');
+  const crossOriginCdn = makeRoute('https://cdn.example.net/app.js', { frame: engine.mainFrame });
   await engine.routes.http(crossOriginCdn);
   assert.equal(crossOriginCdn.continued, true);
-  const privateResource = makeRoute('https://127.0.0.1/app.js');
+  const privateResource = makeRoute('https://127.0.0.1/app.js', { frame: engine.mainFrame });
   await engine.routes.http(privateResource);
   assert.equal(privateResource.aborted, true);
-  const redirect = makeRoute('https://evil.example/login', { navigation: true });
+  const redirect = makeRoute('https://evil.example/login', { navigation: true, frame: engine.mainFrame });
   await engine.routes.http(redirect);
   assert.equal(redirect.aborted, true);
   await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
@@ -681,13 +722,13 @@ test('interactive preview resizes pointer coordinates and reports blocked naviga
     await waitFor(() => socket.sent.some(m => m.type === 'applied' && m.revision === revision));
     await click(width, height, width - 100, height - 100);
   }
-  const sameSite = makeRoute('https://example.com/other', { navigation: true });
+  const sameSite = makeRoute('https://example.com/other', { navigation: true, frame: engine.mainFrame });
   await engine.routes.http(sameSite);
   assert.equal(sameSite.continued, true);
-  const rejectedResource = makeRoute('https://127.0.0.1/image.png');
+  const rejectedResource = makeRoute('https://127.0.0.1/image.png', { frame: engine.mainFrame });
   await engine.routes.http(rejectedResource);
   assert.equal(rejectedResource.aborted, true);
-  const rejectedNav = makeRoute('https://other.example/path', { navigation: true });
+  const rejectedNav = makeRoute('https://other.example/path', { navigation: true, frame: engine.mainFrame });
   await engine.routes.http(rejectedNav);
   assert.equal(rejectedNav.aborted, true);
   let popupClosed = false;
@@ -723,6 +764,7 @@ test('actual isolated Chromium/Edge interactive pointer coordinates after viewpo
   const launchEngine = async options => {
     const browser = await launchBrowserPreviewEngine(options);
     return { async newContext(options) { context = await browser.newContext(options); return context; },
+      newBrowserCDPSession: browser.newBrowserCDPSession.bind(browser),
       on: browser.on.bind(browser), close: browser.close.bind(browser) };
   };
   class TestSocket {
@@ -815,13 +857,13 @@ test('a hostname that resolves to a private address is denied before it loads', 
   const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
     { url: 'https://rebind.example/page', title: 'Rebind' }, options);
 
-  const metadata = makeRoute('https://metadata.example/app.js');
+  const metadata = makeRoute('https://metadata.example/app.js', { frame: engine.mainFrame });
   await engine.routes.http(metadata);
   assert.equal(metadata.aborted, true, 'a private DNS answer must abort the request');
-  const broken = makeRoute('https://broken.example/app.js');
+  const broken = makeRoute('https://broken.example/app.js', { frame: engine.mainFrame });
   await engine.routes.http(broken);
   assert.equal(broken.aborted, true, 'resolution failure fails closed');
-  const publicCdn = makeRoute('https://cdn.example.net/app.js');
+  const publicCdn = makeRoute('https://cdn.example.net/app.js', { frame: engine.mainFrame });
   await engine.routes.http(publicCdn);
   assert.equal(publicCdn.continued, true);
   await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
@@ -869,7 +911,7 @@ test('removing the current document origin while another site remains closes the
   revision = 2;
   sites = [{ origin: 'https://b.example', resource_origins: [] }];
   await delay(2100);
-  const navigation = makeRoute('https://a.example/next', { navigation: true });
+  const navigation = makeRoute('https://a.example/next', { navigation: true, frame: engine.mainFrame });
   await engine.routes.http(navigation);
   await delay(30);
   assert.equal(navigation.aborted, true);
@@ -890,4 +932,370 @@ test('an idle external tab still closes when its document origin is revoked', as
   await delay(2300);
   assert.ok(f.hub.reports.some(item => item.body.action === 'close'), 'idle tab must close on revocation');
   assert.equal(receipt.preview_id.length, 36);
+});
+
+test('external sites fail closed when browser lacks verifiable CDP navigation interception', async t => {
+  const f = await fixture(t);
+  const bridge = { ...f.bridge, meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } } };
+  const baseOptions = { ...idleLong, resolver: PUBLIC_DNS,
+    siteAuthorizations: async () => [{ origin: 'https://example.com', resource_origins: [] }] };
+
+  const noCdp = fakeEngine({ withCdp: false });
+  await assert.rejects(callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: 'https://example.com/start', title: 'No CDP' }, { ...baseOptions, launchEngine: noCdp.launch }),
+    { code: 'BROWSER_PREVIEW_UNAVAILABLE' });
+  assert.equal(noCdp.closed, true, 'browser must be disposed when navigation guard cannot initialize');
+
+  const fetchFail = fakeEngine({ withCdp: true, failFetchEnable: true });
+  await assert.rejects(callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: 'https://example.com/start', title: 'Fetch fail' }, { ...baseOptions, launchEngine: fetchFail.launch }),
+    { code: 'BROWSER_PREVIEW_UNAVAILABLE' });
+  assert.equal(fetchFail.closed, true, 'browser must be disposed when Fetch.enable fails');
+  assert.equal(f.hub.reports.length, 0);
+});
+
+test('browser-level CDP Fetch enforces redirect hops, private subresource redirects, and positive frame ownership', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const bridge = { ...f.bridge,
+    meta: { entries: { receiver_browser_previews: true, receiver_browser_preview_stream: true, receiver_browser_interactive: true } },
+    config: { ...f.bridge.config, baseUrl: 'https://hub.example.test', token: 'synthetic-token' } };
+  let socket;
+  class TestSocket {
+    constructor() { this.readyState = 0; this.bufferedAmount = 0; this.sent = []; this.listeners = new Map(); socket = this; }
+    addEventListener(name, handler) { this.listeners.set(name, handler); }
+    emit(name, event) { this.listeners.get(name)?.(event); }
+    send(data) { if (typeof data === 'string') this.sent.push(JSON.parse(data)); }
+    close(code = 1000) { this.readyState = 3; this.emit('close', { code }); }
+  }
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: 'https://a.example/start', title: 'Redirect guard' }, {
+      ...idleLong, launchEngine: engine.launch, resolver: PUBLIC_DNS,
+      siteAuthorizations: async () => [{ origin: 'https://a.example' }, { origin: 'https://b.example' }],
+      webSocketFactory: () => new TestSocket(),
+    });
+  socket.readyState = 1;
+  socket.emit('open', {});
+  socket.emit('message', { data: JSON.stringify({ type: 'welcome', stream_id: 's', viewer_count: 0,
+    capabilities: ['navigation-notice-v1'], settings: { revision: 1, fps: 5, height: 720, quality: 'auto' } }) });
+  await delay(30);
+
+  const waitDecision = async requestId => {
+    for (let i = 0; i < 50; i++) {
+      const hit = engine.fetchDecisions.find(item => item.requestId === requestId);
+      if (hit) return hit;
+      await delay(10);
+    }
+    assert.fail(`timed out waiting for decision on ${requestId}`);
+  };
+
+  // Approved 302 redirect hop to second authorized origin succeeds.
+  engine.browserCdp.emit('Fetch.requestPaused', {
+    requestId: 'req-ok-b', frameId: 'frame-primary', resourceType: 'Document', redirectedRequestId: 'req-prev',
+    request: { url: 'https://b.example/landing', headers: {} },
+  });
+  assert.equal((await waitDecision('req-ok-b')).action, 'continue');
+
+  // Unapproved 302 redirect hop fails closed with Aborted and notifies desktop.
+  engine.browserCdp.emit('Fetch.requestPaused', {
+    requestId: 'req-denied-doc', frameId: 'frame-primary', resourceType: 'Document', redirectedRequestId: 'req-prev-2',
+    request: { url: 'https://evil.example/landing', headers: {} },
+  });
+  assert.deepEqual(await waitDecision('req-denied-doc'), { requestId: 'req-denied-doc', action: 'fail', errorReason: 'Aborted' });
+
+  // Subresource 302 redirect to IPv4-mapped loopback fails closed.
+  engine.browserCdp.emit('Fetch.requestPaused', {
+    requestId: 'req-denied-ipv6', frameId: 'frame-primary', resourceType: 'Image', redirectedRequestId: 'req-prev-3',
+    request: { url: 'https://[::ffff:127.0.0.1]/pixel.png', headers: {} },
+  });
+  assert.deepEqual(await waitDecision('req-denied-ipv6'), { requestId: 'req-denied-ipv6', action: 'fail', errorReason: 'BlockedByClient' });
+
+  // Popup target is immediately closed and its Fetch request (even to an approved origin!) is rejected.
+  engine.browserCdp.emit('Target.targetCreated', { targetInfo: { targetId: 'target-popup', type: 'page', browserContextId: 'ctx-1' } });
+  assert.ok(engine.closedTargets.includes('target-popup'));
+  engine.browserCdp.emit('Fetch.requestPaused', {
+    requestId: 'req-popup', frameId: 'target-popup', resourceType: 'Document',
+    request: { url: 'https://a.example/popup-action', headers: {} },
+  });
+  assert.deepEqual(await waitDecision('req-popup'), { requestId: 'req-popup', action: 'fail', errorReason: 'Aborted' });
+
+  // Orphan / unknown target request (e.g. SharedWorker without allowed frameId) fails closed.
+  engine.browserCdp.emit('Fetch.requestPaused', {
+    requestId: 'req-orphan', frameId: 'unknown-worker-frame', resourceType: 'XHR',
+    request: { url: 'https://a.example/api', headers: {} },
+  });
+  assert.deepEqual(await waitDecision('req-orphan'), { requestId: 'req-orphan', action: 'fail', errorReason: 'BlockedByClient' });
+
+  // Secondary context.on('page') callback for the same popup closes cleanly without duplicating popup_blocked.
+  let secondaryClosed = false;
+  engine.context.events.page({ async close() { secondaryClosed = true; } });
+  assert.equal(secondaryClosed, true);
+
+  // context.route also rejects requests belonging to a non-primary page or lacking verifiable frame ownership.
+  const foreignRoute = makeRoute('https://a.example/other', { navigation: true, frame: { page: () => ({}), url: () => 'https://a.example/' } });
+  await engine.routes.http(foreignRoute);
+  assert.equal(foreignRoute.aborted, true);
+  const unknownFrameRoute = makeRoute('https://a.example/other', { navigation: true });
+  await engine.routes.http(unknownFrameRoute);
+  assert.equal(unknownFrameRoute.aborted, true);
+
+  const notices = socket.sent.filter(m => m.type === 'navigation_notice').map(m => m.reason);
+  assert.deepEqual(notices, ['navigation_blocked', 'popup_blocked']);
+
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
+});
+
+test('original PNG stream, browser_observe, browser_reload, and non-HTTP documents fail closed', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+  const bridge = { ...f.bridge,
+    meta: { entries: { receiver_browser_previews: true, receiver_browser_preview_stream: true, receiver_browser_interactive: true } },
+    config: { ...f.bridge.config, baseUrl: 'https://hub.example.test', token: 'synthetic-token' } };
+  let socket;
+  class TestSocket {
+    constructor() { this.readyState = 0; this.bufferedAmount = 0; this.sent = []; this.listeners = new Map(); socket = this; }
+    addEventListener(name, handler) { this.listeners.set(name, handler); }
+    emit(name, event) { this.listeners.get(name)?.(event); }
+    send(data) { this.sent.push(data); }
+    close(code = 1000) { this.readyState = 3; this.emit('close', { code }); }
+  }
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: 'https://example.com/start', title: 'Original stream guard' }, {
+      ...idleLong, launchEngine: engine.launch, resolver: PUBLIC_DNS,
+      siteAuthorizations: async () => [{ origin: 'https://example.com' }],
+      webSocketFactory: () => new TestSocket(),
+    });
+  socket.readyState = 1;
+  socket.emit('open', {});
+  socket.emit('message', { data: JSON.stringify({ type: 'welcome', stream_id: 's', viewer_count: 1,
+    capabilities: ['quality-original-v1', 'navigation-notice-v1'],
+    settings: { revision: 1, fps: 15, height: 720, quality: 'original' } }) });
+  await delay(80);
+
+  // Switch frame bytes to PNG and simulate unauthorized blob: document drift.
+  engine.frameBytes = pngBytes;
+  engine.page.currentUrl = 'blob:https://example.com/11111111-2222-3333-4444-555555555555';
+  const shotsBefore = engine.calls.filter(c => c[0] === 'screenshot' && c[1]?.type === 'png').length;
+  await delay(120);
+  // captureStreamFrame must detect the unauthorized blob: URL and restore https://example.com/start instead of streaming PNG.
+  assert.equal(engine.page.url(), 'https://example.com/start');
+  assert.ok(engine.calls.some(c => c[0] === 'goto' && c[1] === 'https://example.com/start'));
+  void shotsBefore;
+
+  // Subresources must NOT fall back to stale initial authorization when current document is non-HTTP.
+  engine.page.currentUrl = 'about:blank';
+  const subresource = makeRoute('https://cdn.example.net/app.js', { frame: engine.mainFrame });
+  await engine.routes.http(subresource);
+  assert.equal(subresource.aborted, true, 'about:blank must not inherit stale preview.authorization');
+
+  // browser_observe must refuse to evaluate DOM on an unauthorized document.
+  const evalsBefore = engine.calls.filter(c => c[0] === 'evaluate').length;
+  await assert.rejects(callBrowserPreviewTool(bridge, 'browser_observe', { preview_id: receipt.preview_id },
+    { launchEngine: engine.launch }), { code: 'BROWSER_PREVIEW_NAVIGATION_BLOCKED' });
+  assert.equal(engine.calls.filter(c => c[0] === 'evaluate').length, evalsBefore, 'DOM must not be evaluated before checkDocument');
+
+  // Unauthorized child frame also fails allowedDocument.
+  engine.childFrames.push({ url: () => 'https://unapproved.example/frame', page: () => engine.page });
+  await assert.rejects(callBrowserPreviewTool(bridge, 'browser_snapshot', { preview_id: receipt.preview_id },
+    { launchEngine: engine.launch }), { code: 'BROWSER_PREVIEW_NAVIGATION_BLOCKED' });
+  engine.childFrames.length = 0;
+
+  await callBrowserPreviewTool(bridge, 'browser_close', { preview_id: receipt.preview_id }, { launchEngine: engine.launch });
+});
+
+test('authorization loss, transient verification failure, and Site A -> B recovery all fail closed', async t => {
+  const f = await fixture(t), engine = fakeEngine();
+  let revision = 1;
+  let sites = [{ origin: 'https://a.example' }, { origin: 'https://b.example' }];
+  let sourceError = null;
+  let fetchCount = 0;
+  const bridge = { ...f.bridge,
+    meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } },
+    hub: { ...f.hub, async browserSites() {
+      fetchCount += 1;
+      await delay(15);
+      if (sourceError) throw sourceError;
+      return { revision, sites };
+    } } };
+  const receipt = await callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: 'https://a.example/start', title: 'Auth fail closed' },
+    { ...idleLong, launchEngine: engine.launch, resolver: PUBLIC_DNS });
+
+  // Approved switch from Site A -> Site B updates lastApprovedUrl.
+  await engine.page.goto('https://b.example/work');
+  assert.equal(engine.page.url(), 'https://b.example/work');
+
+  // Transient siteSource failure must deny new document navigation instead of failing open.
+  sourceError = new Error('synthetic transient hub outage');
+  const blockedOnError = makeRoute('https://b.example/next', { navigation: true, frame: engine.mainFrame });
+  await engine.routes.http(blockedOnError);
+  assert.equal(blockedOnError.aborted, true, 'unverifiable document navigation must fail closed');
+  assert.equal(engine.closed, false, 'transient outage does not permanently destroy still-valid open tab');
+  sourceError = null;
+
+  // Revoking Site A while on Site B keeps Site B open, and recovery restores Site B (never revoked Site A).
+  revision = 2;
+  sites = [{ origin: 'https://b.example' }];
+  engine.page.currentUrl = 'https://evil.example/drifted';
+  await assert.rejects(callBrowserPreviewTool(bridge, 'browser_snapshot', { preview_id: receipt.preview_id },
+    { launchEngine: engine.launch }), { code: 'BROWSER_PREVIEW_NAVIGATION_BLOCKED' });
+  assert.equal(engine.page.url(), 'https://b.example/work', 'recovery must return to still-approved Site B, not revoked Site A');
+
+  // HTTP 401/403 from siteSource immediately revokes and closes the tab on reload or navigation.
+  sourceError = Object.assign(new Error('token revoked'), { status: 401 });
+  const reloadsBefore = engine.calls.filter(c => c[0] === 'reload').length;
+  await assert.rejects(callBrowserPreviewTool(bridge, 'browser_reload', { preview_id: receipt.preview_id },
+    { launchEngine: engine.launch }), { code: 'BROWSER_PREVIEW_NAVIGATION_BLOCKED' });
+  assert.equal(engine.calls.filter(c => c[0] === 'reload').length, reloadsBefore, 'browser_reload must not reload after auth loss');
+  await delay(30);
+  assert.equal(engine.closed, true, '401 from siteSource must close the preview');
+  assert.ok(fetchCount >= 3);
+});
+
+test('actual isolated Chromium enforces site authorization across allowed/disallowed navigations, 302 redirects, iframes, popups, blob and revocation (explicit opt-in)', {
+  skip: process.env.HARNESSHUB_BROWSER_SMOKE !== '1' ? 'Set HARNESSHUB_BROWSER_SMOKE=1 after restoring the isolated Playwright dependency.' : false,
+  timeout: 60000,
+}, async t => {
+  const f = await fixture(t);
+  const hits = { siteA: [], siteB: [], siteC: [] };
+  const startServer = (bucket, handler) => new Promise(resolve => {
+    const server = http.createServer((req, res) => { hits[bucket].push(req.url); handler(req, res); });
+    server.listen(0, '127.0.0.1', () => resolve({ server, origin: `http://127.0.0.1:${server.address().port}` }));
+  });
+  const siteC = await startServer('siteC', (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<h1>DISALLOWED SITE C</h1>');
+  });
+  const siteB = await startServer('siteB', (req, res) => {
+    if (req.url === '/redir-c') { res.writeHead(302, { location: `${siteC.origin}/from-b` }); res.end(); return; }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(`<h1>APPROVED SITE B</h1><a id="to-c" href="${siteC.origin}/direct">c</a><a id="to-c-redir" href="/redir-c">rc</a>`);
+  });
+  const siteA = await startServer('siteA', (req, res) => {
+    if (req.url === '/redir-b') { res.writeHead(302, { location: `${siteB.origin}/landing` }); res.end(); return; }
+    if (req.url === '/redir-c') { res.writeHead(302, { location: `${siteC.origin}/doc` }); res.end(); return; }
+    if (req.url === '/redir-img-c') { res.writeHead(302, { location: `${siteC.origin}/img.png` }); res.end(); return; }
+    if (req.url === '/popup-approved') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('POPUP'); return; }
+    if (req.url === '/page2') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end('<h1>APPROVED PAGE 2</h1><a id="go-b" href="/redir-b">b</a>'); return; }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(`<!doctype html><h1>APPROVED SITE A</h1>
+      <a id="next" href="/page2">next</a>
+      <a id="bad-redir" href="/redir-c">bad-redir</a>
+      <a id="pop-ok" href="/popup-approved" target="_blank">pop-ok</a>
+      <a id="pop-bad" href="${siteC.origin}/pop" target="_blank">pop-bad</a>
+      <img src="/redir-img-c" alt="">
+      <iframe src="/redir-c"></iframe>`);
+  });
+  t.after(() => { siteA.server.close(); siteB.server.close(); siteC.server.close(); });
+
+  let revision = 1;
+  let sites = [{ origin: siteA.origin, resource_origins: [] }, { origin: siteB.origin, resource_origins: [] }];
+  const bridge = { ...f.bridge,
+    meta: { entries: { receiver_browser_previews: true, receiver_browser_interactive: true } },
+    hub: { ...f.hub, async browserSites() { return { revision, sites }; } } };
+  let actualContext;
+  const cdpAudit = { fetchEnabled: false, targetDiscoverEnabled: false, failedRequests: [], closedTargets: [] };
+  const launchEngine = async options => {
+    const browser = await launchBrowserPreviewEngine(options);
+    return {
+      async newContext(ctxOptions) { actualContext = await browser.newContext(ctxOptions); return actualContext; },
+      async newBrowserCDPSession() {
+        const session = await browser.newBrowserCDPSession();
+        const pausedUrls = new Map();
+        session.on('Fetch.requestPaused', evt => {
+          if (evt?.requestId && evt?.request?.url) pausedUrls.set(evt.requestId, evt.request.url);
+        });
+        const rawSend = session.send.bind(session);
+        session.send = async (method, params) => {
+          if (method === 'Fetch.enable') cdpAudit.fetchEnabled = true;
+          if (method === 'Target.setDiscoverTargets') cdpAudit.targetDiscoverEnabled = true;
+          if (method === 'Target.closeTarget' && params?.targetId) cdpAudit.closedTargets.push(params.targetId);
+          if (method === 'Fetch.failRequest' && params?.requestId) {
+            cdpAudit.failedRequests.push({ url: pausedUrls.get(params.requestId) ?? null, errorReason: params.errorReason });
+          }
+          return await rawSend(method, params);
+        };
+        return session;
+      },
+      on: browser.on.bind(browser),
+      close: browser.close.bind(browser),
+    };
+  };
+  const siteOpts = { ...idleLong, launchEngine, allowLoopback: true, testOrigins: [siteA.origin, siteB.origin] };
+  const opened = await callBrowserPreviewTool(bridge, 'browser_open_site',
+    { url: `${siteA.origin}/`, title: 'Real Chromium Guard' }, siteOpts);
+  const firstFrame = Buffer.from(f.hub.reports[0].body.frame_base64, 'base64');
+  assert.ok(firstFrame.length > 1000 && firstFrame[0] === 0xff && firstFrame[1] === 0xd8, 'real Chromium must render a real JPEG frame');
+  assert.equal(cdpAudit.fetchEnabled, true, 'real browser-level CDP Fetch.enable must be active');
+  assert.equal(cdpAudit.targetDiscoverEnabled, true, 'real browser-level Target.setDiscoverTargets must be active');
+  const page = actualContext.pages()[0];
+  await delay(200);
+
+  // 1. Disallowed 302 redirect (main frame) is blocked; page stays on Site A and Site C gets 0 requests.
+  await callBrowserPreviewTool(bridge, 'browser_click', { preview_id: opened.preview_id, selector: '#bad-redir' }, siteOpts);
+  assert.equal(page.url(), `${siteA.origin}/`);
+  assert.ok(hits.siteA.includes('/redir-c'), 'real Chromium must actually hit Site A /redir-c to exercise 302 redirect guard');
+  assert.ok(hits.siteA.includes('/redir-img-c'), 'real Chromium must actually hit Site A /redir-img-c to exercise subresource 302 guard');
+  assert.ok(cdpAudit.failedRequests.some(item => item.url === `${siteC.origin}/doc` && item.errorReason === 'Aborted'),
+    'browser CDP Fetch must explicitly abort the 302 document redirect to Site C');
+  assert.ok(cdpAudit.failedRequests.some(item => item.url === `${siteC.origin}/img.png` && item.errorReason === 'BlockedByClient'),
+    'browser CDP Fetch must explicitly block the 302 image redirect to Site C');
+  assert.equal(hits.siteC.length, 0, 'disallowed 302 doc/img/iframe redirects must never reach Site C');
+
+  // 2. Popups to both approved and disallowed targets are closed with zero requests reaching targets.
+  await callBrowserPreviewTool(bridge, 'browser_click', { preview_id: opened.preview_id, selector: '#pop-ok' }, siteOpts);
+  await callBrowserPreviewTool(bridge, 'browser_click', { preview_id: opened.preview_id, selector: '#pop-bad' }, siteOpts);
+  await delay(150);
+  assert.equal(actualContext.pages().length, 1);
+  assert.ok(cdpAudit.closedTargets.length >= 2, 'real Target.closeTarget must close both popup targets');
+  assert.ok(!hits.siteA.includes('/popup-approved'), 'popup targeting an approved site must not execute a request');
+  assert.equal(hits.siteC.length, 0);
+
+  // 3. Non-HTTP blob: navigation is detected and automatically restored to the last approved URL.
+  let sawBlob = false;
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame() && frame.url().startsWith('blob:')) sawBlob = true;
+  });
+  await page.evaluate(() => {
+    const blob = new Blob(['<h1>BLOB</h1>'], { type: 'text/html' });
+    location.href = URL.createObjectURL(blob);
+  });
+  for (let i = 0; i < 60 && (!sawBlob || page.url() !== `${siteA.origin}/`); i++) await delay(50);
+  assert.equal(sawBlob, true, 'test setup must actually enter blob: navigation');
+  await page.locator('#next').waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(page.url(), `${siteA.origin}/`, 'blob: main-frame navigation must be recovered to approved site');
+
+  // 4. Allowed same-site navigation and allowed 302 redirect to Site B both succeed.
+  await callBrowserPreviewTool(bridge, 'browser_click', { preview_id: opened.preview_id, selector: '#next' }, siteOpts);
+  await page.waitForURL(`${siteA.origin}/page2`, { timeout: 5000 });
+  assert.equal(page.url(), `${siteA.origin}/page2`);
+  await callBrowserPreviewTool(bridge, 'browser_click', { preview_id: opened.preview_id, selector: '#go-b' }, siteOpts);
+  await page.waitForURL(`${siteB.origin}/landing`, { timeout: 5000 });
+  assert.equal(page.url(), `${siteB.origin}/landing`);
+  assert.ok(hits.siteA.includes('/redir-b') && hits.siteB.includes('/landing'));
+
+  // 5. Direct link & 302 redirect from Site B -> disallowed Site C are blocked; page stays on Site B.
+  await callBrowserPreviewTool(bridge, 'browser_click', { preview_id: opened.preview_id, selector: '#to-c' }, siteOpts);
+  await callBrowserPreviewTool(bridge, 'browser_click', { preview_id: opened.preview_id, selector: '#to-c-redir' }, siteOpts);
+  assert.equal(page.url(), `${siteB.origin}/landing`);
+  assert.ok(hits.siteB.includes('/redir-c'), 'real Chromium must hit Site B /redir-c before CDP aborts the 302 hop');
+  assert.ok(cdpAudit.failedRequests.some(item => item.url === `${siteC.origin}/from-b` && item.errorReason === 'Aborted'));
+  assert.equal(hits.siteC.length, 0, 'Site C must receive zero requests across all navigation vectors');
+
+  const observed = await callBrowserPreviewTool(bridge, 'browser_observe', { preview_id: opened.preview_id }, siteOpts);
+  assert.ok(observed.blocked_requests >= 5, `expected >= 5 recorded blocked navigations/requests, got ${observed.blocked_requests}`);
+
+  // 6. Revoking Site A blocks history.back() (BFCache disabled + Fetch rejects revoked Site A).
+  const siteAHitsBeforeBack = hits.siteA.length;
+  revision = 2;
+  sites = [{ origin: siteB.origin, resource_origins: [] }];
+  await page.evaluate(() => { history.back(); });
+  await delay(250);
+  assert.equal(page.url(), `${siteB.origin}/landing`, 'history.back() must not resurrect revoked Site A');
+  assert.equal(hits.siteA.length, siteAHitsBeforeBack, 'revoked Site A must receive zero new requests on history.back()');
+
+  // 7. Revoking Site B closes the live preview cleanly.
+  revision = 3;
+  sites = [];
+  await delay(2300);
+  assert.ok(f.hub.reports.some(item => item.body.action === 'close'));
 });
