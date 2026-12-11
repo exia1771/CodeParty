@@ -69,7 +69,7 @@ export function qualityLadder(quality) {
   return ladder;
 }
 
-export function encodeFrameHeader({ flags = 0, quality = 0, encoding = FRAME_ENCODING_JPEG, frameSeq, tsMs, width, height }) {
+export function encodeFrameHeader({ flags = 0, quality = 0, encoding = FRAME_ENCODING_JPEG, frameSeq, tsMs, width, height, epoch = 0 }) {
   if (!Number.isInteger(frameSeq) || frameSeq < 1 || frameSeq > 0xffffffff) throw new FrameStreamError('FRAME_SEQUENCE_INVALID', 'frame_seq 必须是 1..2^32-1 的整数。');
   if (!Number.isInteger(width) || width < 1 || width > 1920) throw new FrameStreamError('FRAME_SIZE_INVALID', '帧宽度超出限制。');
   if (!Number.isInteger(height) || height < 1 || height > 1080) throw new FrameStreamError('FRAME_SIZE_INVALID', '帧高度超出限制。');
@@ -86,7 +86,8 @@ export function encodeFrameHeader({ flags = 0, quality = 0, encoding = FRAME_ENC
   header.writeUInt32BE(tsMs >>> 0, 12);
   header.writeUInt16BE(width, 16);
   header.writeUInt16BE(height, 18);
-  header.writeUInt32BE(0, 20);
+  if (!Number.isInteger(epoch) || epoch < 0 || epoch > 0xffffffff) throw new FrameStreamError('FRAME_EPOCH_INVALID', 'Invalid tab epoch');
+  header.writeUInt32BE(epoch, 20);
   return header;
 }
 
@@ -103,6 +104,7 @@ export function decodeFrameHeader(buffer) {
   const width = bytes.readUInt16BE(16);
   const height = bytes.readUInt16BE(18);
   if (width < 1 || width > 1920 || height < 1 || height > 1080) throw new FrameStreamError('FRAME_SIZE_INVALID', '帧尺寸超出限制。');
+  const epoch = bytes.readUInt32BE(20);
   return {
     version,
     encoding,
@@ -113,14 +115,15 @@ export function decodeFrameHeader(buffer) {
     width,
     height,
     payloadBytes: bytes.length - FRAME_HEADER_BYTES,
+    ...(epoch ? { epoch } : {}),
   };
 }
 
 /** One WebSocket binary message: 24-byte header followed by the encoded image. */
-export function encodeFrameMessage({ flags, quality, encoding, frameSeq, tsMs, width, height, payload, maxFrameBytes = MAX_FRAME_BYTES }) {
+export function encodeFrameMessage({ flags, quality, encoding, frameSeq, tsMs, width, height, epoch = 0, payload, maxFrameBytes = MAX_FRAME_BYTES }) {
   const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload ?? []);
   if (body.length < 3 || body.length > maxFrameBytes) throw new FrameStreamError('FRAME_PAYLOAD_INVALID', '帧图像大小超出限制。');
-  return Buffer.concat([encodeFrameHeader({ flags, quality, encoding, frameSeq, tsMs, width, height }), body]);
+  return Buffer.concat([encodeFrameHeader({ flags, quality, encoding, frameSeq, tsMs, width, height, epoch }), body]);
 }
 
 export function decodeFrameMessage(message) {
@@ -167,6 +170,8 @@ export class BrowserPreviewStream {
   #original = false;
   #layoutViewport = false;
   #navigationNotice = false;
+  #tabs = false;
+  #tabsEpoch = 0;
   #lastEncoding = 'image/jpeg';
 
   constructor(options = {}) {
@@ -225,7 +230,8 @@ export class BrowserPreviewStream {
         preview_id: previewId,
         ...this.#options.hello,
         capabilities: this.#options.interactive
-          ? ['frame-stream-v1', 'settings-v1', 'control-v1', 'quality-original-v1', 'layout-viewport-v1', 'navigation-notice-v1']
+          ? ['frame-stream-v1', 'settings-v1', 'control-v1', 'quality-original-v1', 'layout-viewport-v1', 'navigation-notice-v1',
+            ...(this.#options.tabs ? ['tabs-v1'] : [])]
           : ['frame-stream-v1', 'settings-v1'],
         // Declare this Receiver's ceiling on every (re)connect; welcome/settings choose what is used.
         ...(this.#options.interactive ? { max_frame_bytes: this.#options.maxFrameBytesCapability ?? MAX_FRAME_BYTES_NEGOTIATED } : {}),
@@ -246,6 +252,8 @@ export class BrowserPreviewStream {
       this.#ws = null;
       this.#clearWelcomeTimeout();
       this.#stopPump();
+      this.#tabs = false;
+      this.#tabsEpoch = 0;
       if (this.#closed) return;
       if ([4401, 4403, 4404, 4409, 4410, 4422].includes(event.code)) {
         this.#terminate(event.code, event.reason || 'authorization_revoked');
@@ -275,6 +283,9 @@ export class BrowserPreviewStream {
           && this.#options.interactive) this.#layoutViewport = true;
         this.#navigationNotice = this.#options.interactive && Array.isArray(message.capabilities)
           && message.capabilities.includes('navigation-notice-v1');
+        this.#tabs = this.#options.interactive && this.#options.tabs === true && Array.isArray(message.capabilities)
+          && message.capabilities.includes('tabs-v1');
+        this.#tabsEpoch = 0;
         if (Number.isSafeInteger(message.max_frame_bytes)) {
           this.#negotiatedMaxFrameBytes = Math.max(MAX_FRAME_BYTES, Math.min(MAX_FRAME_BYTES_NEGOTIATED, message.max_frame_bytes));
           this.#maxFrameBytes = this.#negotiatedMaxFrameBytes;
@@ -283,6 +294,8 @@ export class BrowserPreviewStream {
           { reset: true });
         // The socket may have closed while the viewport change was in flight: a stale welcome
         // must never stop the HTTP fallback or start a pump for a dead connection.
+        if (!this.#isCurrent(socket)) return;
+        await this.#options.onTabsNegotiated?.(this.#tabs);
         if (!this.#isCurrent(socket)) return;
         this.#options.onViewers?.(this.#viewers);
         this.#options.onState?.({ state: 'streaming', viewers: this.#viewers });
@@ -312,6 +325,12 @@ export class BrowserPreviewStream {
       case 'input': {
         if (typeof this.#options.onInput !== 'function') return;
         const ack = await this.#options.onInput(message);
+        if (ack) this.#sendJson(ack, socket);
+        return;
+      }
+      case 'tab_action': {
+        if (!this.#tabs || typeof this.#options.onTabAction !== 'function') return;
+        const ack = await this.#options.onTabAction(message);
         if (ack) this.#sendJson(ack, socket);
         return;
       }
@@ -431,6 +450,9 @@ export class BrowserPreviewStream {
       if (!frame?.bytes?.length) { this.#dropped += 1; return; }
       if (frame.bytes.length > this.#maxFrameBytes) { this.#dropped += 1; return; }
       if (this.#closed || this.#ws !== socket || socket.readyState !== 1) { this.#dropped += 1; return; }
+      // A switch can publish a newer tabs_state while the capture is finishing. Never send
+      // an image for a different epoch or without a successfully published matching state.
+      if (this.#tabs && (!frame.epoch || frame.epoch !== this.#tabsEpoch)) { this.#dropped += 1; return; }
       const width = frame.width ?? this.#options.viewport?.()?.width ?? 1280;
       const height = frame.height ?? this.#options.viewport?.()?.height ?? 720;
       this.#frameSeq += 1;
@@ -446,6 +468,7 @@ export class BrowserPreviewStream {
         tsMs: this.#options.now() - this.#openedAt,
         width,
         height,
+        epoch: this.#tabs ? frame.epoch : 0,
         payload: frame.bytes,
         maxFrameBytes: this.#maxFrameBytes,
       });
@@ -493,6 +516,13 @@ export class BrowserPreviewStream {
   notifyNavigationBlocked(reason) {
     if (this.#welcomed && this.#navigationNotice && ['navigation_blocked', 'popup_blocked'].includes(reason))
       this.#sendJson({ type: 'navigation_notice', reason });
+  }
+
+  notifyTabsState(state) {
+    if (!this.#welcomed || !this.#tabs || !state?.epoch) return false;
+    if (!this.#sendJson(state)) return false;
+    this.#tabsEpoch = state.epoch;
+    return true;
   }
 
   #measuredFps() {

@@ -30,6 +30,7 @@ internal static class BrowserPreviewInteractionChecks
         CheckInputQueueCoalescingAndOrderedRelease();
         CheckImeAndKeyboardTracking();
         CheckRealWindowTakeoverInputMappingImeBlurAndReconnectFence(tempRoot, screenshots);
+        CheckRealWindowTabsAndEpochFence(tempRoot, screenshots);
         CheckRealRemoteStreamTransportEndToEnd(tempRoot, screenshots);
         BrowserSitesChecks.Run(tempRoot, screenshots);
         Console.WriteLine("PASS: BrowserPreviewInteractionChecks (coordinate mapping/letterboxing/congestion scale, cross-generation late-ack fence, queue coalescing & focus/disconnect release, Chinese IME, real BrowserPreviewWindow + RemoteBrowserPreviewStream takeover/original/mixed-viewer/IME/blur/reconnect)");
@@ -711,6 +712,7 @@ internal static class BrowserPreviewInteractionChecks
         using var sendGate = new SemaphoreSlim(1, 1);
         var inboundMessages = new ConcurrentQueue<string>();
         string? observedInteractiveHeader = null;
+        string? observedTabsHeader = null;
         WebSocket? serverSocket = null;
         var socketConnected = new ManualResetEventSlim(false);
 
@@ -757,6 +759,7 @@ internal static class BrowserPreviewInteractionChecks
                     }
 
                     observedInteractiveHeader = context.Request.Headers[DesktopProtocol.BrowserPreviewInteractiveHeader];
+                    observedTabsHeader = context.Request.Headers[DesktopProtocol.BrowserPreviewTabsHeader];
                     var wsContext = await context.AcceptWebSocketAsync(DesktopProtocol.BrowserPreviewStreamSubprotocol);
                     serverSocket = wsContext.WebSocket;
                     socketConnected.Set();
@@ -803,6 +806,8 @@ internal static class BrowserPreviewInteractionChecks
             WaitFor(() => socketConnected.IsSet, 4000, () => "real ClientWebSocket handshake");
             Assert(string.Equals(observedInteractiveHeader, DesktopProtocol.Version, StringComparison.Ordinal),
                 $"expected {DesktopProtocol.BrowserPreviewInteractiveHeader}={DesktopProtocol.Version}, got '{observedInteractiveHeader}'");
+            Assert(string.Equals(observedTabsHeader, DesktopProtocol.Version, StringComparison.Ordinal),
+                "Modern RemoteBrowserPreviewStream must opt in to tab metadata explicitly");
 
             string StateJson(
                 int viewerCount,
@@ -970,6 +975,8 @@ internal static class BrowserPreviewInteractionChecks
                    IsAbsentOrNull(textInputDoc.RootElement, "x") &&
                    IsAbsentOrNull(textInputDoc.RootElement, "y"),
                 "real wire text_input must keep pointer coordinates and viewport dimensions null/omitted");
+            Assert(!textInputDoc.RootElement.TryGetProperty("tab_id", out _) && !textInputDoc.RootElement.TryGetProperty("epoch", out _),
+                "Legacy single-page stream must keep the old input JSON shape");
             WaitTask(SendServerTextAsync(JsonSerializer.Serialize(new { type = "input_ack", control_revision = 1, input_seq = 2, accepted = true })));
             WaitFor(() => window.InFlightInputForTest is null, 4000, () => "real wire input_ack seq=2");
 
@@ -1072,6 +1079,49 @@ internal static class BrowserPreviewInteractionChecks
             {
                 BrowserPreviewWindow.InputAckTimeoutOverride = prevAckTimeout;
             }
+
+            // The real Remote WS transport must preserve the tab identity and epoch on
+            // both the inbound metadata/frame and outbound control/input messages.
+            var firstTab = Guid.NewGuid();
+            var otherTab = Guid.NewGuid();
+            string TabsJson(uint epoch, Guid active) => JsonSerializer.Serialize(new
+            {
+                type = "tabs_state", epoch, active_tab_id = active,
+                tabs = new[] { new { tab_id = firstTab, title = "Sign in" }, new { tab_id = otherTab, title = "Approved details" } },
+                site_origin = "https://login.example.test", entry = "https://login.example.test/signin"
+            });
+            byte[] EpochPacket(uint epoch, uint seq) => BrowserPreviewStreamProtocol.BuildPacket(
+                new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingPng, 0, 0, seq, seq * 10, 1280, 720, epoch), pngBytes);
+            parsedInbound.Clear();
+            while (inboundMessages.TryDequeue(out _)) { }
+            WaitTask(SendServerTextAsync(TabsJson(1, firstTab)));
+            WaitTask(SendServerTextAsync(StateJson(1, "original", "original", "image/png", 2, "user", "user", 4, 4, true)));
+            WaitTask(SendServerBinaryAsync(EpochPacket(1, 2)));
+            WaitFor(() => window.ActiveTabIdForTest == firstTab && window.PresentedTabEpochForTest == 1 && window.ControlGenerationForTest == 4);
+            window.UpdateLayout();
+            Drain();
+            topLeft = frameImage.TranslatePoint(new Point(0, 0), surface);
+            centerOnSurface = new Point(topLeft.X + frameImage.ActualWidth / 2, topLeft.Y + frameImage.ActualHeight / 2);
+            Assert(window.SimulatePointerDownForTest(centerOnSurface, BrowserMouseButton.Left), "Real wire tab input should apply to the presented tab");
+            WaitFor(() => TryPullInbound("input", out var input) &&
+                input!.RootElement.GetProperty("tab_id").GetGuid() == firstTab &&
+                input.RootElement.GetProperty("epoch").GetUInt32() == 1 &&
+                input.RootElement.GetProperty("control_revision").GetInt32() == 4);
+            WaitTask(SendServerTextAsync(JsonSerializer.Serialize(new { type = "input_ack", control_revision = 4, input_seq = 1, accepted = true })));
+            WaitFor(() => window.InFlightInputForTest is null);
+            var tabsList = (StackPanel)window.FindName("BrowserTabsList");
+            var otherButton = (Button)((StackPanel)tabsList.Children[1]).Children[0];
+            ((IInvokeProvider)new ButtonAutomationPeer(otherButton).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => TryPullInbound("tab_action", out var action) &&
+                action!.RootElement.GetProperty("tab_id").GetGuid() == otherTab &&
+                action.RootElement.GetProperty("epoch").GetUInt32() == 1 &&
+                action.RootElement.GetProperty("action").GetString() == "select");
+            WaitTask(SendServerTextAsync(TabsJson(2, otherTab)));
+            WaitTask(SendServerBinaryAsync(EpochPacket(1, 3)));
+            WaitFor(() => window.ActiveTabIdForTest == otherTab && !window.HasFrameForTest);
+            WaitTask(SendServerTextAsync(StateJson(1, "original", "original", "image/png", 2, "user", "user", 5, 5, true)));
+            WaitTask(SendServerBinaryAsync(EpochPacket(2, 4)));
+            WaitFor(() => window.PresentedTabEpochForTest == 2 && window.ControlGenerationForTest == 5);
         }
         finally
         {
@@ -1099,6 +1149,146 @@ internal static class BrowserPreviewInteractionChecks
 
         public async Task<IBrowserPreviewStreamConnection?> ConnectStreamAsync(Guid projectId, Guid branchId, Guid previewId, CancellationToken cancellationToken) =>
             await factory.ConnectBrowserPreviewStreamAsync(projectId, branchId, previewId, cancellationToken);
+    }
+
+    private static void CheckRealWindowTabsAndEpochFence(string tempRoot, string? screenshots)
+    {
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var previewId = Guid.NewGuid();
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var preview = new BrowserPreviewView
+        {
+            PreviewId = previewId, MembershipId = Guid.NewGuid(), AgentId = Guid.NewGuid(),
+            AgentName = "合成好友", BranchId = branchId, Sequence = 1, Title = "合成站点",
+            Entry = "https://example.invalid/home", SiteOrigin = "https://example.invalid",
+            Width = 1280, Height = 720, Action = "open", UpdatedAt = DateTimeOffset.UtcNow,
+            StreamCapable = true, StreamConnected = true, ControlCapable = true
+        };
+        var source = new SyntheticControlPreviewSource { Session = preview, SupportsControl = true };
+        var window = BrowserPreviewWindow.OpenWithSource(source, projectId, branchId, "多 Tab 合成检查",
+            owner: null, autoPoll: false, preferencesStore: new BrowserPreviewPreferencesStore(Path.Combine(tempRoot, "tabs-preferences")));
+        try
+        {
+            window.ShowActivated = false;
+            window.ShowInTaskbar = false;
+            window.Left = -16000;
+            window.Top = -16000;
+            window.Width = 1040;
+            window.Height = 740;
+            WaitFor(() => source.ActiveChannel is not null && window.IsStreamModeForTest);
+            var conn = source.ActiveChannel!;
+            var tabsBar = (Border)window.FindName("BrowserTabsBar");
+            var tabsList = (StackPanel)window.FindName("BrowserTabsList");
+            Assert(tabsBar.Visibility == Visibility.Collapsed, "Old/no-tabs stream must not show a fabricated tab");
+            conn.Push(new BrowserPreviewStreamMessage("state", Preview: preview,
+                Stream: new BrowserPreviewStreamState
+                {
+                    Capable = true, Connected = true, ControlCapable = true, ViewerCount = 1,
+                    Requested = new BrowserPreviewStreamSettings { Revision = 1, Fps = 15, Height = 720, Quality = "auto" }
+                }));
+            var firstImage = CreateSyntheticPagePng(1280, 720, Colors.Teal);
+            var secondImage = CreateSyntheticPagePng(1280, 720, Colors.SteelBlue);
+            BrowserPreviewTabsState State(uint epoch, Guid active, bool closedSecond = false) => new(
+                epoch, active, closedSecond
+                    ? [new BrowserPreviewTab(first, "工作台 – 首页")]
+                    : [new BrowserPreviewTab(first, "工作台 – 首页"), new BrowserPreviewTab(second, "订单明细 – 合成新页")],
+                "https://example.invalid",
+                active == first ? "https://example.invalid/home" : "https://example.invalid/details");
+            void PushFrame(uint epoch, uint seq, byte[] image) => conn.Push(new BrowserPreviewStreamMessage("frame",
+                FrameHeader: new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingPng, 0, 0, seq, seq * 10, 1280, 720, epoch),
+                FramePayload: image));
+            void PushTabs(uint epoch, Guid active, bool closedSecond = false) =>
+                conn.Push(new BrowserPreviewStreamMessage("tabs_state", TabsState: State(epoch, active, closedSecond)));
+            Button TabButton(int row, int button) => (Button)((StackPanel)tabsList.Children[row]).Children[button];
+
+            PushTabs(1, first);
+            PushFrame(1, 1, firstImage);
+            WaitFor(() => tabsBar.IsVisible && window.ActiveTabIdForTest == first && window.PresentedTabEpochForTest == 1);
+            Assert(tabsList.Children.Count == 2 && !TabButton(1, 0).IsEnabled, "Tab strip must be read-only without takeover");
+            conn.EmitControlState(new BrowserPreviewControlUpdate(previewId, "user", "user", 1, 1, OwnedBySelf: true));
+            WaitFor(() => window.ControlPhaseForTest == BrowserControlPhase.Controlling && TabButton(1, 0).IsEnabled);
+            ((IInvokeProvider)new ButtonAutomationPeer(TabButton(1, 0)).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => conn.SentTabActions.Count == 1);
+            Assert(conn.SentTabActions[0] is { Action: "select", Epoch: 1, ControlRevision: 1 } firstAction
+                && firstAction.TabId == second && window.ActiveTabIdForTest == first,
+                "Tab selection must bind exact target+epoch and wait for authoritative state");
+            conn.Push(new BrowserPreviewStreamMessage("tab_action_ack", TabActionAck: new BrowserPreviewTabActionAck(true, 1)));
+            Drain();
+            Assert(window.ActiveTabIdForTest == first, "Accepted acknowledgement alone must not switch the rendered tab");
+
+            PushTabs(2, second);
+            PushFrame(1, 2, firstImage); // delayed old packet
+            WaitFor(() => window.ActiveTabIdForTest == second && window.PresentedTabEpochForTest == 0);
+            Drain();
+            Assert(!window.HasFrameForTest, "Old page frame must not display under new tab identity");
+            conn.EmitControlState(new BrowserPreviewControlUpdate(previewId, "user", "user", 2, 2, OwnedBySelf: true));
+            PushFrame(2, 3, secondImage);
+            WaitFor(() => window.PresentedTabEpochForTest == 2 && window.ControlPhaseForTest == BrowserControlPhase.Controlling);
+            window.UpdateLayout();
+            Drain();
+            Save(window, screenshots, "browser-preview-tabs-active.png");
+            window.Width = 460;
+            SwitchPalette("Dark");
+            window.UpdateLayout();
+            Drain();
+            Assert(tabsBar.IsVisible && tabsList.Children.Count == 2 && window.ActiveTabIdForTest == second,
+                "Narrow dark browser preview must retain real tab selection");
+            Save(window, screenshots, "browser-preview-tabs-narrow-dark.png");
+            SwitchPalette("Light");
+            window.Width = 1040;
+            window.UpdateLayout();
+            Drain();
+            var surface = (FrameworkElement)window.FindName("ViewportSurface");
+            var image = (Image)window.FindName("BrowserFrame");
+            var origin = image.TranslatePoint(new Point(0, 0), surface);
+            var center = origin + new Vector(image.ActualWidth / 2, image.ActualHeight / 2);
+            Assert(window.SimulatePointerDownForTest(center, BrowserMouseButton.Left), "Current Tab must accept input");
+            WaitFor(() => conn.SentInputs.Count == 1);
+            var input = conn.SentInputs[0];
+            Assert(input.TabId == second && input.TabEpoch == 2 && input.ControlGeneration == 2
+                && Math.Abs(input.Payload.X - 640) < 2 && Math.Abs(input.Payload.Y - 360) < 2,
+                "Pointer input must carry current rendered tab and viewport coordinates");
+            conn.EmitInputAck(new BrowserPreviewControlAck(previewId, 2, input.InputSequence, Accepted: true));
+            WaitFor(() => window.InFlightInputForTest is null);
+
+            // Native active tab replacement invalidates held input; late acknowledgements cannot
+            // resume old queued work or be re-labelled with the replacement tab's identity.
+            PushTabs(3, first);
+            PushFrame(2, 4, secondImage);
+            WaitFor(() => window.ActiveTabIdForTest == first && !window.HasFrameForTest);
+            conn.EmitInputAck(new BrowserPreviewControlAck(previewId, 2, input.InputSequence, Accepted: true));
+            conn.EmitControlState(new BrowserPreviewControlUpdate(previewId, "user", "user", 3, 3, OwnedBySelf: true));
+            PushFrame(3, 5, firstImage);
+            WaitFor(() => window.PresentedTabEpochForTest == 3 && window.ControlPhaseForTest == BrowserControlPhase.Controlling);
+            Assert(!window.HasDispatchedHeldInputsForTest && conn.SentInputs.Count == 1,
+                "Tab epoch change must discard old held/queued client inputs");
+
+            ((IInvokeProvider)new ButtonAutomationPeer(TabButton(1, 0)).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => conn.SentTabActions.Count == 2);
+            WaitFor(() => conn.HandbackCalls.Any(call => call.PreviewId == previewId && call.Generation == 3 && call.Reason == "timeout")
+                && window.ControlPhaseForTest == BrowserControlPhase.Observing, 7000, () => "unconfirmed tab action handback");
+            Assert(window.ActiveTabIdForTest == first && window.PresentedTabEpochForTest == 3,
+                "Unconfirmed action must not change the active page or retry the command");
+            conn.EmitControlState(new BrowserPreviewControlUpdate(previewId, "user", "user", 4, 4, OwnedBySelf: true));
+            WaitFor(() => window.ControlPhaseForTest == BrowserControlPhase.Controlling);
+
+            // Closing a non-active tab leaves the selected tab and image fenced by a new epoch.
+            ((IInvokeProvider)new ButtonAutomationPeer(TabButton(1, 1)).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitFor(() => conn.SentTabActions.Count == 3);
+            Assert(conn.SentTabActions[2] is { Action: "close", Epoch: 3, ControlRevision: 4 } closeAction
+                && closeAction.TabId == second, "Close must target the selected stable tab id");
+            PushTabs(4, first, closedSecond: true);
+            PushFrame(4, 6, firstImage);
+            WaitFor(() => tabsList.Children.Count == 1 && window.PresentedTabEpochForTest == 4);
+            Assert(((StackPanel)tabsList.Children[0]).Children.Count == 1, "Do not offer last-tab close in the tab bar");
+        }
+        finally
+        {
+            window.Close();
+            Drain();
+        }
     }
 
     private sealed class SyntheticControlPreviewSource : IBrowserPreviewSource
@@ -1135,6 +1325,7 @@ internal static class BrowserPreviewInteractionChecks
         public List<Guid> TakeoverRequests { get; } = [];
         public List<(Guid PreviewId, long Generation, string Reason)> HandbackCalls { get; } = [];
         public List<BrowserPreviewOutboundInput> SentInputs { get; } = [];
+        public List<BrowserPreviewTabActionCommand> SentTabActions { get; } = [];
         public bool FailNextSendInput { get; set; }
 
         public bool SupportsControl => supportsControl;
@@ -1180,6 +1371,12 @@ internal static class BrowserPreviewInteractionChecks
                 return Task.FromException(new InvalidOperationException("synthetic send failure"));
             }
             SentInputs.Add(input);
+            return Task.CompletedTask;
+        }
+
+        public Task SendTabActionAsync(BrowserPreviewTabActionCommand command, CancellationToken cancellationToken = default)
+        {
+            SentTabActions.Add(command);
             return Task.CompletedTask;
         }
 

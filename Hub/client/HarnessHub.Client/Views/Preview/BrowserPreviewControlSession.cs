@@ -49,6 +49,8 @@ internal sealed class PendingBrowserInput
     public required long ControlGeneration { get; init; }
     public required long Sequence { get; init; }
     public required BrowserInputPayload Payload { get; init; }
+    public Guid? TabId { get; init; }
+    public uint? TabEpoch { get; init; }
     public bool Accepted { get; private set; }
     public bool Completed { get; private set; }
     public string? RejectionReason { get; private set; }
@@ -84,6 +86,8 @@ internal sealed class BrowserPreviewControlSession
     public Guid? PreviewId { get; private set; }
     public long TransportEpoch { get; private set; }
     public long ControlGeneration { get; private set; }
+    public Guid? TabId { get; private set; }
+    public uint? TabEpoch { get; private set; }
     public BrowserControlPhase Phase { get; private set; } = BrowserControlPhase.Observing;
     public PendingBrowserInput? InFlightInput { get; private set; }
     public int QueuedCount => queued.Count;
@@ -98,6 +102,16 @@ internal sealed class BrowserPreviewControlSession
         if (PreviewId == previewId && TransportEpoch == transportEpoch) return;
         PreviewId = previewId;
         TransportEpoch = transportEpoch;
+        TabId = null;
+        TabEpoch = null;
+        ClearActiveControlState(BrowserControlPhase.Observing, reason: null);
+    }
+
+    public void BindTab(Guid? tabId, uint? tabEpoch)
+    {
+        if (TabId == tabId && TabEpoch == tabEpoch) return;
+        TabId = tabId;
+        TabEpoch = tabEpoch;
         ClearActiveControlState(BrowserControlPhase.Observing, reason: null);
     }
 
@@ -319,6 +333,8 @@ internal sealed class BrowserPreviewControlSession
             TransportEpoch = TransportEpoch,
             ControlGeneration = ControlGeneration,
             Sequence = ++nextInputSeq,
+            TabId = TabId,
+            TabEpoch = TabEpoch,
             Payload = new BrowserInputPayload(BrowserQueuedInputKind.ReleaseAll)
         };
     }
@@ -359,6 +375,8 @@ internal sealed class BrowserPreviewControlSession
             TransportEpoch = TransportEpoch,
             ControlGeneration = ControlGeneration,
             Sequence = ++nextInputSeq,
+            TabId = TabId,
+            TabEpoch = TabEpoch,
             Payload = payload
         };
         InFlightInput = pending;

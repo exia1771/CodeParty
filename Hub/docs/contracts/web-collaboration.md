@@ -83,3 +83,26 @@
 - **界面术语统一**：桌面界面统一使用“HTML 文件预览”（英文 `HTML File Preview`），移除面向用户的“作品 / 网页作品”表述，导出按钮统一为“另存为”（英文 `Save As`）。`.hhweb` 线协议格式（`harnesshub.web-artifact/1`、`artifact_id`）及内置工具/扩展标识保持兼容不变。
 - **独立可折叠预览卡片**：聊天中的 HTML / `.hhweb` 附件移出聊天气泡（不承接气泡背景与 `Palette.Mine`），以独立可折叠卡片展示；默认展开显示离屏静态隔离快照并可折叠为单行标题条，支持切换「界面 / 源码」、另存为与独立窗口打开。聊天消息流中仍绝不运行常驻活动浏览器。
 - **独立预览窗口默认交互与窗口生命周期**：独立非模态 `WebPreviewWindow` 默认以本地交互模式打开（允许预览内本地脚本，继续严格隔离用户数据目录、虚拟主机并拦截外部网络请求、外部导航与新窗口，可随时切回静态隔离）；支持自由拖拽四边/四角调整宽高、标题栏双击最大化/恢复。窗口最大化边框调整通过异步调度与 `MaximizedWindowFrame.Fit` 重入保护执行，避免 `WM_WINDOWPOSCHANGED` 同步重入崩溃，并在普通态为 `WebView2` 留出缩放边距避免 HWND 空域遮挡。
+
+## 8. 外站 Browser Use 多 Tab（2026-12-11，研究候选，默认关闭）
+
+**未获准实际启用。** Receiver 内部 `SITE_TABS_ENABLED_BY_DEFAULT=false`，默认产品不注册多 Tab 工具、不声明相应流能力、仍关闭弹页；隔离合成测试显式开启。未新增用户设置，也未变更本地 HTML 文件预览 / 草稿的策略。下列契约是可测试的候选接口，不代表真实外站多 Tab 或完整网络隔离已验收。
+
+- 仅外站浏览器在同一已有路由绑定、独立 browser context 且 Receiver `hello.capabilities` 声明、Hub `welcome.capabilities` 回显 `tabs-v1` 后保留获准的真实 top-level page，最多 8 个；初始、网页弹出、切换、关闭全部使用现有 context 授权、私网/回环、资源、WebSocket、下载与凭据边界。新弹页确认有效文档后才成为 active；无有效文档、未授权、超上限的弹页关闭并提示。关闭活跃非末页回落到存活页，最后一页使用原 `browser_close` 整体关闭，网页自行关闭末页亦关闭预览。授权撤销及整个 preview 关闭清理全部页。
+- `tabs_state` 是 Receiver 权威状态（`epoch` 正 uint32、`active_tab_id` UUID、`tabs:[{tab_id,title}]`，以及当前已清理 query/fragment 的 `site_origin,entry`）。页切换、增删及当前 native 文档替换递增 epoch；标题仅有界显示元数据，不是授权证据。帧沿用 BPF1 24 字节，协商后 reserved (20..23) 携对应 epoch，未协商为 0。只接受当前 epoch 帧，切换清理旧帧/viewport/输入；HTTP 后续 open report 可选 `tab_epoch`，协商后必须匹配现有权威状态，避免异步旧截图覆盖新页。初始 open/整体 close 保持旧 envelope。
+- 桌面 WS opt-in `X-HarnessHub-Browser-Tabs: 1`；仅声明该头并且已有协商 tabs_state 的观察窗可控制多 Tab 预览。旧桌面在该预览上安全降级为当前画面只读，不接收新消息/非零 reserved；旧 Hub 或旧 Receiver 无回显时保持单页。未协商或重连失败时不伪造 Tab 能力。
+- 桌面用户在原接管确认后才发送 `tab_action{action:select|close,tab_id,epoch,control_revision}`；同一用户切页时 Hub 递增控制 revision、废弃旧输入与待 ACK、重新等待 Receiver applied，Receiver 先释放旧页的按键/鼠标并在同一个 page mutex 验证。输入额外携实际生成时的 active `tab_id,epoch`，不能按发送时的新页改绑。ACK 不是切页成功画面，只有新权威 tabs_state + 匹配 epoch 的帧改变显示。登录准备由原 page generation/control revision 和页身份共同失效，不能在同源另一 Tab 填入凭据。
+- 模型工具仅在实际注册且协商可用时使用。 `browser_observe` / `browser_snapshot` 返回 `active_tab_id,epoch,tabs`；`browser_tab` 使用 `preview_id,action:list|select|close`，后两者还需目标 `tab_id,epoch`。协商后 click/fill/scroll/reload 均要求观察时返回的 active tab_id/epoch；用户接管期间仍不可由好友改页。旧单页工具参数/行为保持兼容。完整低频说明见 `tool_help("browser")`，不把条件工具当成默认可调用。
+
+### 独立防护修复阻塞（不得据多 Tab 合成验收解除）
+
+使用 pinned Playwright-core 1.65.1 / MS Edge 158.0.4370.61、独立浏览器及随机回环测试源（仅明确授权的 synthetic origin），无真实站点、账号、凭据或 MITM：
+
+| 防护探测 | 实际结果 |
+| --- | --- |
+| 已提交 main 的常规 context.route，单页、target=_blank | HTTP redirect 链只拦第一跳；两个独立合成源中未授权第二源在两种场景分别收到 1 次请求。直接未授权新页仍被拦截，不能用此代替逐跳授权。 |
+| 已创建 page 上公开 CDP Fetch request-stage；与 context.route、routeWebSocket、download cancel 共存（两种注册顺序） | 合成允许的文档/脚本及重定向正常加载；未授权 Document/Script 重定向被原生拦截，第二源 0 次请求。正常页面的这项证据不是全部 target 的覆盖。 |
+| opener CDP session / root auto-attach | opener 未收到 popup 首导航；根会话只能 flat autoattach，而公开 Playwright CDPSession 不提供向 child session 指定 sessionId 的 API；另行 nonflat 会话虽能安装 Fetch，合成已授权正常页面启动也被阻塞，不能作为可用方案。 |
+| 浏览器原生 declarativeNetRequest | 潜在后续方案，需要分别验证隔离持久 context、可控扩展启动、逐 top-origin 资源策略、DNS/私网、frame/worker target、部署平台与失败关闭；当前品牌浏览器及依赖不足以证明可用。 |
+
+不通过改写响应内容、代理站点、放宽授权域或信任最终 URL 冒充完整网络隔离。现有单页共用安全策略未在该候选中作为独立修复变更；任何可用防护修复需单独候选和针对性真实合成回归，经审查再决定启用。未证明弹页首跳及每个重定向网络请求均可失败关闭前，保持多 Tab 默认关闭。

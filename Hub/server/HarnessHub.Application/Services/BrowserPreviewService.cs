@@ -86,6 +86,10 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
         public bool SupportsOriginalQuality { get; set; }
         public bool SupportsLayoutViewport { get; set; }
         public bool SupportsNavigationNotice { get; set; }
+        public bool SupportsTabs { get; set; }
+        public bool TabsReady { get; set; }
+        public BrowserPreviewTabsState? TabsState { get; set; }
+        public PendingTabAction? PendingTab { get; set; }
         public int NegotiatedMaxFrameBytes { get; set; } = BrowserPreviewStreamProtocol.MaxPayloadBytes;
         public string ControlController { get; set; } = BrowserPreviewControllers.Agent;
         public string AppliedControlController { get; set; } = BrowserPreviewControllers.Agent;
@@ -137,9 +141,19 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
                     throw Stale();
                 if (previous.Closed || report.Sequence <= previous.ReportSequence)
                     return new BrowserPreviewReportResult(false, previous.ReportSequence);
+                // HTTP reports and the live WebSocket are independent transports. A
+                // delayed snapshot must never replace a newer active page's image/origin.
+                if (report.State == "open" && previous.SupportsTabs &&
+                    (previous.TabsState is not { } tabs || report.TabEpoch != tabs.Epoch ||
+                        !string.Equals(tabs.SiteOrigin, normalizedSiteOrigin, StringComparison.Ordinal)))
+                    throw Fail.Validation("The browser snapshot does not match the current tab epoch.", "tab_epoch");
+                if (!previous.SupportsTabs && report.TabEpoch is not null)
+                    throw Fail.Validation("Browser preview tabs were not negotiated.", "tab_epoch");
             }
             else if (report.State == "open")
             {
+                if (report.TabEpoch is not null)
+                    throw Fail.Validation("Browser preview tabs must be negotiated after opening.", "tab_epoch");
                 // A replaced generation/instance/credential no longer owns one
                 // of this route's live slots. A different still-authorized token
                 // may have its own preview, but cannot update another token's ID.
@@ -162,7 +176,7 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
             var closing = report.State == "closed";
             var streamCapable = !closing && previous?.StreamCapable == true;
             var streamConnected = !closing && previous?.Publisher is not null;
-            var controlCapable = !closing && previous?.ControlCapable == true;
+            var controlCapable = !closing && previous is { ControlCapable: true, SupportsTabs: false };
             var nextReadSequence = previous is null
                 ? report.Sequence
                 : Math.Max(previous.ReadSequence + 1, report.Sequence);
@@ -172,7 +186,8 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
                 Kind = report.Kind, AgentName = agentName, BranchId = branchId, Sequence = nextReadSequence, Title = report.Title,
                 // A source-only draft replaces, rather than silently retaining,
                 // the old rendered frame. Its list projection has no dimensions.
-                Entry = report.Entry, SiteOrigin = normalizedSiteOrigin, Width = report.Width ?? (closing ? previous?.View.Width : null) ?? 0,
+                Entry = previous?.TabsState?.Entry ?? report.Entry, SiteOrigin = previous?.TabsState?.SiteOrigin ?? normalizedSiteOrigin,
+                Width = report.Width ?? (closing ? previous?.View.Width : null) ?? 0,
                 Height = report.Height ?? (closing ? previous?.View.Height : null) ?? 0,
                 Action = report.Action, UpdatedAt = now,
                 StreamCapable = streamCapable,
@@ -247,7 +262,8 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
                             0,
                             0,
                             (ushort)view.Width,
-                            (ushort)view.Height),
+                            (ushort)view.Height,
+                            slot.TabsState?.Epoch ?? 0),
                         decodedFrame);
                     if (slot.Publisher is null)
                     {
@@ -530,6 +546,8 @@ public sealed partial class BrowserPreviewService(IDataSessionFactory sessions, 
             string.IsNullOrWhiteSpace(report.Title) || report.Title.Length > 160 || report.Title.Any(char.IsControl) ||
             !IsValidReportAction(report.Action))
             throw Fail.Validation("Invalid browser preview report.");
+        if (report.TabEpoch == 0 || (report.TabEpoch is not null && (report.Kind != "browser" || report.State != "open")))
+            throw Fail.Validation("Only open tabbed browser previews may carry a positive tab epoch.", "tab_epoch");
 
         string? normalizedSiteOrigin = null;
         if (report.Kind == "web-draft")

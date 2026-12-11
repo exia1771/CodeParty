@@ -9,7 +9,9 @@ internal sealed record BrowserPreviewOutboundInput(
     long InputSequence,
     BrowserInputPayload Payload,
     int? ViewportWidth = null,
-    int? ViewportHeight = null);
+    int? ViewportHeight = null,
+    Guid? TabId = null,
+    uint? TabEpoch = null);
 
 internal sealed record BrowserPreviewControlUpdate(
     Guid PreviewId,
@@ -165,6 +167,8 @@ internal sealed class StreamBrowserPreviewControlChannel(
 
         return new BrowserPreviewInputCommand
         {
+            TabId = input.TabId,
+            Epoch = input.TabEpoch,
             ControlRevision = input.ControlGeneration > int.MaxValue ? int.MaxValue : checked((int)input.ControlGeneration),
             InputSeq = input.InputSequence,
             Event = payload.Kind switch

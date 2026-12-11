@@ -1470,6 +1470,113 @@ public sealed class BrowserPreviewInteractiveTests(ServerTestFixture fixture) : 
         Assert.Equal(BusinessErrorCodes.ValidationError, privErr.Code);
     }
 
+    [Fact]
+    public async Task Tabs_v1_binds_frames_actions_and_input_to_the_authoritative_epoch_and_downgrades_legacy_desktop()
+    {
+        using var route = await RouteAsync();
+        var preview = OpenExternal(route, "https://example.com/one");
+        Assert.True((await ReportAsync(route, preview)).Accepted);
+        using var receiver = await ConnectReceiverStreamAsync(route);
+        await SendHelloAsync(receiver, route, preview.PreviewId,
+            [BrowserPreviewStreamProtocol.CapabilityFrameStreamV1, BrowserPreviewStreamProtocol.CapabilityControlV1,
+                BrowserPreviewStreamProtocol.CapabilityTabsV1]);
+        using var welcome = JsonDocument.Parse(await ReceiveTextWsAsync(receiver));
+        Assert.Contains(BrowserPreviewStreamProtocol.CapabilityTabsV1, welcome.RootElement.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()));
+
+        using var modern = await ConnectDesktopStreamAsync(route, preview.PreviewId, includeInteractive: true, includeTabs: true);
+        using var legacy = await ConnectDesktopStreamAsync(route, preview.PreviewId, includeInteractive: true);
+        using var initial = await ReceiveControlMatchingAsync(modern, root => root.GetProperty("type").GetString() == "state");
+        Assert.False(initial.RootElement.GetProperty("stream").TryGetProperty("control_capable", out _));
+        var one = Guid.NewGuid(); var two = Guid.NewGuid();
+        var first = new BrowserPreviewTabsState(1, one, [new(one, "One"), new(two, "Two")], "https://example.com", "https://example.com/one");
+        await SendTextWsAsync(receiver, JsonSerializer.Serialize(first, HarnessJson.Options));
+        using var agent = await ReceiveControlMatchingAsync(receiver, root => root.GetProperty("type").GetString() == "control");
+        Assert.Equal(1, agent.RootElement.GetProperty("revision").GetInt32());
+        await SendTextWsAsync(receiver, """{"type":"control_state","controller":"agent","revision":1,"applied":true}""");
+        using var firstTabs = await ReceiveControlMatchingAsync(modern, root => root.GetProperty("type").GetString() == "tabs_state");
+        Assert.Equal(one, firstTabs.RootElement.GetProperty("active_tab_id").GetGuid());
+        using var ready = await ReceiveControlMatchingAsync(modern, root => root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("applied_revision").GetInt32() == 1);
+        Assert.True(ready.RootElement.GetProperty("stream").GetProperty("control_capable").GetBoolean());
+        await SendTextWsAsync(legacy, """{"type":"control","action":"acquire"}""");
+        using var rejected = await ReceiveControlMatchingAsync(legacy, root => root.GetProperty("type").GetString() == "control_rejected");
+        Assert.Equal("unsupported_capability", rejected.RootElement.GetProperty("reason").GetString());
+        Assert.False(Assert.Single(await Admin.ListBrowserPreviewsAsync(route.ProjectId, route.BranchId)).ControlCapable);
+
+        byte[] Frame(uint seq, uint epoch) => BrowserPreviewStreamProtocol.BuildPacket(
+            new BrowserPreviewFrameHeader(1, BrowserPreviewStreamProtocol.EncodingPng, 0, 0, seq, 0, 2, 3, epoch),
+            Convert.FromBase64String(SmallPngBase64));
+        await receiver.SendAsync(Frame(1, 1), WebSocketMessageType.Binary, true, CancellationToken.None);
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32BigEndian((await ReceiveNextBinaryAsync(modern)).AsSpan(20, 4)));
+        Assert.Equal(0u, BinaryPrimitives.ReadUInt32BigEndian((await ReceiveNextBinaryAsync(legacy)).AsSpan(20, 4)));
+
+        await SendTextWsAsync(modern, """{"type":"control","action":"acquire"}""");
+        using var user = await ReceiveControlMatchingAsync(receiver, root => root.GetProperty("type").GetString() == "control");
+        Assert.Equal(2, user.RootElement.GetProperty("revision").GetInt32());
+        await SendTextWsAsync(receiver, """{"type":"control_state","controller":"user","revision":2,"applied":true}""");
+        using var userReady = await ReceiveControlMatchingAsync(modern, root => root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("applied_revision").GetInt32() == 2);
+        var action = new BrowserPreviewTabActionCommand("select", two, 1, 2);
+        await SendTextWsAsync(modern, JsonSerializer.Serialize(action, HarnessJson.Options));
+        using var forwardedAction = await ReceiveControlMatchingAsync(receiver, root => root.GetProperty("type").GetString() == "tab_action");
+        Assert.Equal(two, forwardedAction.RootElement.GetProperty("tab_id").GetGuid());
+        var second = first with { Epoch = 2, ActiveTabId = two, Entry = "https://example.com/two" };
+        await SendTextWsAsync(receiver, JsonSerializer.Serialize(second, HarnessJson.Options));
+        using var reconfirm = await ReceiveControlMatchingAsync(receiver, root => root.GetProperty("type").GetString() == "control");
+        Assert.Equal("user", reconfirm.RootElement.GetProperty("controller").GetString());
+        Assert.Equal(3, reconfirm.RootElement.GetProperty("revision").GetInt32());
+        await SendTextWsAsync(receiver, """{"type":"tab_action_ack","accepted":true,"epoch":1,"reason":null}""");
+        await SendTextWsAsync(receiver, """{"type":"control_state","controller":"user","revision":3,"applied":true}""");
+        using var secondTabs = await ReceiveControlMatchingAsync(modern, root => root.GetProperty("type").GetString() == "tabs_state");
+        Assert.Equal(two, secondTabs.RootElement.GetProperty("active_tab_id").GetGuid());
+        using var actionAck = await ReceiveControlMatchingAsync(modern, root => root.GetProperty("type").GetString() == "tab_action_ack");
+        Assert.True(actionAck.RootElement.GetProperty("accepted").GetBoolean());
+        using var applied = await ReceiveControlMatchingAsync(modern, root => root.GetProperty("type").GetString() == "state" &&
+            root.GetProperty("stream").GetProperty("control").GetProperty("applied_revision").GetInt32() == 3);
+        Assert.True(applied.RootElement.GetProperty("stream").GetProperty("control").GetProperty("owned_by_self").GetBoolean());
+
+        // The old image is not a fallback for the new tab, including the HTTP read path.
+        var empty = await Admin.ReadBrowserPreviewAsync(route.ProjectId, route.BranchId, preview.PreviewId, 0);
+        Assert.NotNull(empty);
+        Assert.Null(empty.FrameBase64);
+        using var staleReport = await RawAsync(route, preview with { Action = "snapshot", Sequence = 2, TabEpoch = 1 });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, staleReport.StatusCode);
+        using var missingEpoch = await RawAsync(route, preview with { Action = "snapshot", Sequence = 3 });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, missingEpoch.StatusCode);
+        await receiver.SendAsync(Frame(2, 1), WebSocketMessageType.Binary, true, CancellationToken.None);
+        await receiver.SendAsync(Frame(3, 2), WebSocketMessageType.Binary, true, CancellationToken.None);
+        var matchingFrame = await ReceiveNextBinaryAsync(modern);
+        Assert.Equal(3u, BinaryPrimitives.ReadUInt32BigEndian(matchingFrame.AsSpan(8, 4)));
+        Assert.Equal(2u, BinaryPrimitives.ReadUInt32BigEndian(matchingFrame.AsSpan(20, 4)));
+
+        var input = new BrowserPreviewInputCommand { ControlRevision = 3, InputSeq = 1, Event = BrowserPreviewInputEvents.ReleaseAll, TabId = one, Epoch = 1 };
+        await SendTextWsAsync(modern, BrowserPreviewStreamProtocol.SerializeInput(input));
+        using var staleInput = await ReceiveControlMatchingAsync(modern, root => root.GetProperty("type").GetString() == "input_ack");
+        Assert.False(staleInput.RootElement.GetProperty("accepted").GetBoolean());
+        Assert.Equal("stale_tab", staleInput.RootElement.GetProperty("reason").GetString());
+        await SendTextWsAsync(modern, BrowserPreviewStreamProtocol.SerializeInput(input with { TabId = two, Epoch = 2 }));
+        using var forwardedInput = await ReceiveControlMatchingAsync(receiver, root => root.GetProperty("type").GetString() == "input");
+        Assert.Equal(two, forwardedInput.RootElement.GetProperty("tab_id").GetGuid());
+        Assert.Equal(2u, forwardedInput.RootElement.GetProperty("epoch").GetUInt32());
+        await SendTextWsAsync(receiver, """{"type":"input_ack","control_revision":3,"input_seq":1,"accepted":true}""");
+        using var accepted = await ReceiveControlMatchingAsync(modern, root => root.GetProperty("type").GetString() == "input_ack");
+        Assert.True(accepted.RootElement.GetProperty("accepted").GetBoolean());
+
+        // A different document origin must advance the page epoch, even when the tab
+        // identity is unchanged. Otherwise an old prepared action could look current.
+        var wrongOrigin = new BrowserPreviewTabsState(2, two, [new(one, "One"), new(two, "Two")],
+            "https://other.example.com", "https://other.example.com/details");
+        await SendTextWsAsync(receiver, JsonSerializer.Serialize(wrongOrigin, HarnessJson.Options));
+        var closedForInvalidEpoch = false;
+        for (var i = 0; i < 8; i++)
+        {
+            if ((await ReceiveWsMessageAsync(receiver)).MessageType != WebSocketMessageType.Close) continue;
+            closedForInvalidEpoch = true;
+            break;
+        }
+        Assert.True(closedForInvalidEpoch);
+    }
+
     private static async Task<BrowserPreviewStreamMessage> WaitForAsync(
         List<BrowserPreviewStreamMessage> messages,
         Func<BrowserPreviewStreamMessage, bool> predicate)
@@ -1539,7 +1646,7 @@ public sealed class BrowserPreviewInteractiveTests(ServerTestFixture fixture) : 
             CancellationToken.None);
     }
 
-    private async Task<WebSocket> ConnectDesktopStreamAsync(Route route, Guid previewId, bool includeInteractive)
+    private async Task<WebSocket> ConnectDesktopStreamAsync(Route route, Guid previewId, bool includeInteractive, bool includeTabs = false)
     {
         var wsClient = fixture.App.GetTestServer().CreateWebSocketClient();
         wsClient.SubProtocols.Add(DesktopProtocol.BrowserPreviewStreamSubprotocol);
@@ -1550,6 +1657,8 @@ public sealed class BrowserPreviewInteractiveTests(ServerTestFixture fixture) : 
             req.Headers[DesktopProtocol.BrowserPreviewStreamHeader] = DesktopProtocol.Version;
             if (includeInteractive)
                 req.Headers[DesktopProtocol.BrowserPreviewInteractiveHeader] = DesktopProtocol.Version;
+            if (includeTabs)
+                req.Headers[DesktopProtocol.BrowserPreviewTabsHeader] = DesktopProtocol.Version;
         };
         return await wsClient.ConnectAsync(
             new Uri($"ws://localhost{DesktopProtocol.Path}/projects/{route.ProjectId}/branches/{route.BranchId}/browser-previews/{previewId}/stream"),

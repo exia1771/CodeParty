@@ -111,13 +111,14 @@ export class PreviewControl {
         ackFor(this.#previewId, this.#revision, this.#pending.inputSeq, false, 'publisher_disconnected'));
       this.#pending = null;
     }
-    const wasUser = this.#controller === 'user';
     this.#controller = controller;
     this.#revision = revision;
     this.#appliedRevision = revision;
     this.#confirmed = true;
     this.#releasedReason = reason;
-    if (controller === 'user' && (!wasUser || this.#appliedRevision !== revision)) {
+    // Every genuinely new user revision starts at sequence one, including a tab
+    // switch which keeps the same owner while replacing the target page.
+    if (controller === 'user') {
       this.#appliedSeq = 0;
       this.#acks.clear();
     }

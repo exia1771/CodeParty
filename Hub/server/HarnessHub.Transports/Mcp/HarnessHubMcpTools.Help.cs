@@ -126,6 +126,7 @@ internal static class McpToolHelpCatalog
                 "browser_open launches an isolated Receiver-owned browser ONLY for a selected local workspace HTML project (root/entry/title); never pass arbitrary URLs to browser_open.",
                 "browser_open_site launches an isolated preview for a user-approved external HTTPS site URL (requires receiver_browser_interactive and fails closed without a route authorization set); approved external sites are bounded per route (up to 16 sites); resource_origins stays optional and is only a legacy hint, while public page subresources load without per-host approval and unapproved top-level navigation stays blocked.",
                 "browser_observe lists actionable elements on the current page with stable selectors and bounds before calling browser_click or browser_fill.",
+                "External previews may support tabs only when the actual local browser_tab tool is available and observe returns active_tab_id and epoch. Re-observe after a tab/document change; pass the observed active_tab_id as tab_id alongside epoch on click/fill/scroll/reload. Tab actions never bypass site authorization or desktop takeover.",
                 "When the desktop user acquires interactive control of the preview, wait cleanly until control returns to agent before mutating the page; never fight user input or echo sensitive text/passwords in logs.",
                 "Browser Use is separate from web_draft_open: closing a web draft does not stop Browser Use, and closing Browser Use does not close a draft.",
                 "Never paste base64 frames or raw credentials into chat; Key Vault login (when enabled) stays inside the Hub/Receiver trusted boundary and fills only without exposing secrets."
@@ -137,7 +138,8 @@ internal static class McpToolHelpCatalog
                 "browser_observe / browser_snapshot / browser_reload / browser_close: preview_id",
                 "browser_click: preview_id, selector OR (x, y)",
                 "browser_fill: preview_id, selector, value (<=2000 chars)",
-                "browser_scroll: preview_id, delta_x (-2000..2000), delta_y (-2000..2000)"
+                "browser_scroll: preview_id, delta_x (-2000..2000), delta_y (-2000..2000)",
+                "browser_tab (only if registered and negotiated): preview_id, action=list|select|close; select/close require tab_id and observed epoch. Close the whole preview with browser_close."
             ]),
         new(
             Topic: "decision",

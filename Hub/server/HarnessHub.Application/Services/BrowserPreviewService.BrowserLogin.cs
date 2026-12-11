@@ -417,6 +417,11 @@ public sealed partial class BrowserPreviewService
             failureCode = "control_takeover_active";
             return false;
         }
+        if (slot.SupportsTabs && (!slot.TabsReady || slot.AppliedControlRevision != slot.ControlRevision))
+        {
+            failureCode = "tab_changed";
+            return false;
+        }
 
         if (expectedControlRevision is { } expectedRev && slot.ControlRevision != expectedRev)
         {

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using System.Buffers.Binary;
 using HarnessHub.Application.Abstractions;
 using HarnessHub.Application.Commands;
 using HarnessHub.Application.Errors;
@@ -144,13 +145,15 @@ public sealed class BrowserPreviewDesktopSubscription : IDisposable
         Guid projectId,
         Guid branchId,
         Guid previewId,
-        bool supportsInteractive)
+        bool supportsInteractive,
+        bool supportsTabs = false)
     {
         SubscriberId = subscriberId;
         ProjectId = projectId;
         BranchId = branchId;
         PreviewId = previewId;
         SupportsInteractive = supportsInteractive;
+        SupportsTabs = supportsInteractive && supportsTabs;
         Frames = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
@@ -176,6 +179,7 @@ public sealed class BrowserPreviewDesktopSubscription : IDisposable
     public Guid BranchId { get; }
     public Guid PreviewId { get; }
     public bool SupportsInteractive { get; }
+    public bool SupportsTabs { get; }
     public bool IsPaused { get; internal set; }
     public ChannelReader<byte[]> FrameReader => Frames.Reader;
     public ChannelReader<string> ControlReader => Controls.Reader;
@@ -202,6 +206,7 @@ public sealed class BrowserPreviewDesktopSubscription : IDisposable
 
 public sealed partial class BrowserPreviewService
 {
+    private sealed record PendingTabAction(Guid SubscriberId, uint Epoch);
     public async Task<BrowserPreviewStreamState?> UpdateStreamSettingsAsync(
         Guid projectId,
         Guid branchId,
@@ -307,6 +312,9 @@ public sealed partial class BrowserPreviewService
             var supportsOriginal = caps.Contains(BrowserPreviewStreamProtocol.CapabilityQualityOriginalV1);
             var supportsLayoutViewport = caps.Contains(BrowserPreviewStreamProtocol.CapabilityLayoutViewportV1);
             var supportsNavigationNotice = supportsControl && caps.Contains(BrowserPreviewStreamProtocol.CapabilityNavigationNoticeV1);
+            var supportsTabs = supportsControl && slot.View.SiteOrigin is not null && caps.Contains(BrowserPreviewStreamProtocol.CapabilityTabsV1);
+            if (slot.SupportsTabs && !supportsTabs)
+                throw Fail.Validation("A tabbed preview cannot reconnect without its negotiated tab capability.");
             var negotiatedMaxFrameBytes = supportsOriginal
                 ? (hello.MaxFrameBytes is > 0
                     ? Math.Clamp(hello.MaxFrameBytes.Value, MaxFrameBytes, BrowserPreviewStreamProtocol.MaxLargePayloadBytes)
@@ -320,6 +328,10 @@ public sealed partial class BrowserPreviewService
             slot.SupportsOriginalQuality = supportsOriginal;
             slot.SupportsLayoutViewport = supportsLayoutViewport;
             slot.SupportsNavigationNotice = supportsNavigationNotice;
+            slot.SupportsTabs = supportsTabs;
+            slot.TabsReady = false;
+            CancelPendingTabLocked(slot, "publisher_replaced");
+            if (supportsTabs) ClearTabFramesLocked(slot);
             slot.NegotiatedMaxFrameBytes = negotiatedMaxFrameBytes;
             slot.ActiveStreamId = streamId;
             slot.LastAliveAt = now;
@@ -348,7 +360,9 @@ public sealed partial class BrowserPreviewService
             }
             if (hello.Actual is not null && ValidateActual(hello.Actual, allowViewport: false) && slot.AppliedSettings is null)
                 slot.AppliedSettings = hello.Actual;
-            slot.View = slot.View with { StreamCapable = true, StreamConnected = true, ControlCapable = supportsControl };
+            // HTTP/List consumers have no page epoch; only an opted-in desktop WS can
+            // take control of a tabbed preview, once its current tabs_state arrives.
+            slot.View = slot.View with { StreamCapable = true, StreamConnected = true, ControlCapable = supportsControl && !supportsTabs };
 
             var negotiatedCaps = new List<string>(5)
             {
@@ -359,6 +373,7 @@ public sealed partial class BrowserPreviewService
             if (supportsOriginal) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityQualityOriginalV1);
             if (supportsLayoutViewport) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityLayoutViewportV1);
             if (supportsNavigationNotice) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityNavigationNoticeV1);
+            if (supportsTabs) negotiatedCaps.Add(BrowserPreviewStreamProtocol.CapabilityTabsV1);
 
             var viewerCount = ActiveViewerCountLocked(slot, now);
             slot.LastNotifiedViewerCount = viewerCount;
@@ -445,6 +460,10 @@ public sealed partial class BrowserPreviewService
                 return BrowserPreviewFrameAcceptStatus.StaleSession;
             if (header.FrameSequence == 0 || header.FrameSequence <= slot.LastAcceptedFrameSeq)
                 return BrowserPreviewFrameAcceptStatus.IgnoredOutOfOrder;
+            if (slot.SupportsTabs && (!slot.TabsReady || slot.TabsState?.Epoch != header.Reserved))
+                return BrowserPreviewFrameAcceptStatus.IgnoredOutOfOrder;
+            if (!slot.SupportsTabs && header.Reserved != 0)
+                return BrowserPreviewFrameAcceptStatus.InvalidFormat;
 
             var copy = packet.ToArray();
             var dimensionsChanged = slot.View.Width != header.Width || slot.View.Height != header.Height;
@@ -467,11 +486,88 @@ public sealed partial class BrowserPreviewService
                 UpdatedAt = now,
                 StreamCapable = true,
                 StreamConnected = true,
-                ControlCapable = slot.ControlCapable
+                ControlCapable = slot.ControlCapable && !slot.SupportsTabs
             };
             BroadcastFrameLocked(slot, copy);
             if (dimensionsChanged || settingsChanged) BroadcastStateLocked(slot, now);
             return BrowserPreviewFrameAcceptStatus.Accepted;
+        }
+    }
+
+    public bool AcceptPublisherTabsState(BrowserPreviewPublisherSession publisher, BrowserPreviewTabsState state)
+    {
+        if (!BrowserPreviewStreamProtocol.TryValidateTabsState(state) ||
+            !BrowserSitePolicies.TryNormalizeSiteOrigin(state.SiteOrigin, serverOptions.AllowLoopbackBrowserOrigins, out var origin) ||
+            !BrowserSitePolicies.TryNormalizeExternalEntry(state.Entry, serverOptions.AllowLoopbackBrowserOrigins, out var entryOrigin) ||
+            !string.Equals(origin, entryOrigin, StringComparison.Ordinal)) return false;
+        var now = clock.UtcNow;
+        lock (gate)
+        {
+            if (!frames.TryGetValue(publisher.PreviewId, out var slot) || slot.Closed ||
+                slot.ActiveStreamId != publisher.StreamId || !slot.SupportsTabs) return false;
+            var previous = slot.TabsState;
+            if (previous is not null && state.Epoch < previous.Epoch) return true;
+            if (previous is not null && state.Epoch == previous.Epoch &&
+                (state.ActiveTabId != previous.ActiveTabId || !string.Equals(previous.SiteOrigin, origin, StringComparison.Ordinal) ||
+                    !state.Tabs.Select(tab => tab.TabId).SequenceEqual(previous.Tabs.Select(tab => tab.TabId))))
+                return false;
+
+            var changedEpoch = previous?.Epoch != state.Epoch || !slot.TabsReady;
+            slot.TabsState = state with { SiteOrigin = origin! };
+            slot.TabsReady = true;
+            slot.LastAliveAt = now;
+            slot.View = slot.View with
+            {
+                Entry = state.Entry, SiteOrigin = origin, UpdatedAt = now,
+                Sequence = ++slot.ReadSequence
+            };
+            if (changedEpoch)
+            {
+                ClearTabFramesLocked(slot);
+                slot.View = slot.View with { Width = 0, Height = 0 };
+                CancelPendingBrowserLoginsLocked(slot.View.PreviewId, "tab_changed");
+                if (slot.ControlController == BrowserPreviewControllers.User &&
+                    (slot.ControlOwnerSubscriberId is not { } ownerId ||
+                        !slot.Subscribers.TryGetValue(ownerId, out var owner) || !owner.SupportsTabs))
+                {
+                    ReleaseControlLocked(slot, "tab_changed");
+                }
+                else
+                {
+                    // The same modern owner may continue, but only after Receiver
+                    // confirms a new revision. Old queued/acknowledged inputs cannot
+                    // consume sequence numbers belonging to the newly selected page.
+                    slot.ControlRevision++;
+                    slot.ControlReason = "tab_changed";
+                    ResetTakeoverInputTrackingLocked(slot);
+                    if (!publisher.OutboundControls.Writer.TryWrite(SerializeControlCommand(
+                        slot.ControlController, slot.ControlRevision, slot.ControlReason)))
+                    {
+                        // No successful handoff without native confirmation. A fresh
+                        // connection must reset local held inputs and re-announce tabs.
+                        publisher.SignalReplaced();
+                    }
+                }
+            }
+            BroadcastTabsStateLocked(slot);
+            BroadcastStateLocked(slot, now);
+            return true;
+        }
+    }
+
+    public bool AcceptPublisherTabActionAck(BrowserPreviewPublisherSession publisher, BrowserPreviewTabActionAck ack)
+    {
+        if (ack is null || ack.Type != "tab_action_ack" || ack.Epoch == 0) return false;
+        lock (gate)
+        {
+            if (!frames.TryGetValue(publisher.PreviewId, out var slot) || slot.Closed ||
+                slot.ActiveStreamId != publisher.StreamId || !slot.SupportsTabs) return false;
+            if (slot.PendingTab is not { } pending || pending.Epoch != ack.Epoch) return true;
+            slot.PendingTab = null;
+            if (slot.ControlOwnerSubscriberId == pending.SubscriberId &&
+                slot.Subscribers.TryGetValue(pending.SubscriberId, out var owner))
+                SendTabActionAck(owner, ack.Epoch, ack.Accepted, SanitizeControlCode(ack.Reason));
+            return true;
         }
     }
 
@@ -563,6 +659,8 @@ public sealed partial class BrowserPreviewService
             slot.LastAliveAt = now;
             if (revision < slot.AppliedControlRevision || revision > slot.ControlRevision)
                 return true;
+            if (slot.SupportsTabs && revision != slot.ControlRevision)
+                return true;
 
             if (!applied)
             {
@@ -572,6 +670,7 @@ public sealed partial class BrowserPreviewService
                 }
                 else if (controller == BrowserPreviewControllers.Agent)
                 {
+                    CancelPendingTabLocked(slot, safeReason ?? "receiver_rejected");
                     slot.ControlController = BrowserPreviewControllers.Agent;
                     slot.ControlOwnerSubscriberId = null;
                     slot.AppliedControlController = BrowserPreviewControllers.Agent;
@@ -586,6 +685,7 @@ public sealed partial class BrowserPreviewService
                 slot.AppliedControlRevision = revision;
                 if (controller == BrowserPreviewControllers.Agent && slot.ControlController == BrowserPreviewControllers.User)
                 {
+                    CancelPendingTabLocked(slot, safeReason ?? "receiver_released");
                     slot.ControlController = BrowserPreviewControllers.Agent;
                     slot.ControlOwnerSubscriberId = null;
                     slot.ControlReason = safeReason ?? "receiver_released";
@@ -664,6 +764,8 @@ public sealed partial class BrowserPreviewService
                 return;
             slot.ActiveStreamId = null;
             slot.Publisher = null;
+            slot.TabsReady = false;
+            CancelPendingTabLocked(slot, "publisher_disconnected");
             slot.LastPushedSettings = null;
             slot.DowngradeReason = null;
             slot.EffectiveMaxFrameBytes = null;
@@ -697,6 +799,15 @@ public sealed partial class BrowserPreviewService
         Guid branchId,
         Guid previewId,
         bool supportsInteractive,
+        CancellationToken cancellationToken = default) =>
+        await SubscribeDesktopAsync(projectId, branchId, previewId, supportsInteractive, supportsTabs: false, cancellationToken);
+
+    public async Task<BrowserPreviewDesktopSubscription> SubscribeDesktopAsync(
+        Guid projectId,
+        Guid branchId,
+        Guid previewId,
+        bool supportsInteractive,
+        bool supportsTabs,
         CancellationToken cancellationToken = default)
     {
         if (!accessor.Current.IsAdmin) throw Fail.Forbidden("Only the desktop user may subscribe to browser previews.");
@@ -719,21 +830,23 @@ public sealed partial class BrowserPreviewService
             if (!frames.TryGetValue(previewId, out var current) || current.Closed ||
                 current.ProjectId != projectId || current.View.BranchId != branchId || current.View.Kind != "browser")
                 throw Fail.NotFound("Browser preview");
-            var sub = new BrowserPreviewDesktopSubscription(Guid.NewGuid(), projectId, branchId, previewId, supportsInteractive);
+            var sub = new BrowserPreviewDesktopSubscription(Guid.NewGuid(), projectId, branchId, previewId, supportsInteractive, supportsTabs);
             current.Subscribers[sub.SubscriberId] = sub;
             var changed = SyncPublisherViewerCountLocked(current, now);
             var settingsChanged = SyncPublisherSettingsLocked(current, now);
+            if (sub.SupportsTabs && current.TabsReady && current.TabsState is { } initialTabs)
+                sub.Controls.Writer.TryWrite(JsonSerializer.Serialize(initialTabs, HarnessJson.Options));
             sub.Controls.Writer.TryWrite(SerializeStateMessageLocked(current, sub, now));
             var initialPacket = EnsureLatestPacketLocked(current);
             if (initialPacket is not null)
             {
                 if (sub.SupportsInteractive || initialPacket.Length <= BrowserPreviewStreamProtocol.MaxBinaryMessageBytes)
                 {
-                    sub.Frames.Writer.TryWrite(initialPacket);
+                    sub.Frames.Writer.TryWrite(ProjectFrameForSubscriber(current, sub, initialPacket));
                 }
                 else if (BuildBoundedFallbackPacketLocked(current) is { } boundedInitial)
                 {
-                    sub.Frames.Writer.TryWrite(boundedInitial);
+                    sub.Frames.Writer.TryWrite(ProjectFrameForSubscriber(current, sub, boundedInitial));
                 }
             }
             if ((changed || settingsChanged) && current.Subscribers.Count > 1)
@@ -769,7 +882,7 @@ public sealed partial class BrowserPreviewService
                 var latest = EnsureLatestPacketLocked(slot);
                 if (latest is not null &&
                     (subscription.SupportsInteractive || latest.Length <= BrowserPreviewStreamProtocol.MaxBinaryMessageBytes))
-                    subscription.Frames.Writer.TryWrite(latest);
+                    subscription.Frames.Writer.TryWrite(ProjectFrameForSubscriber(slot, subscription, latest));
             }
         }
     }
@@ -803,7 +916,7 @@ public sealed partial class BrowserPreviewService
                 slot.View.Kind != "browser" || !slot.Subscribers.ContainsKey(subscription.SubscriberId))
                 return;
 
-            if (!slot.ControlCapable)
+            if (!CanControlSlot(slot, subscription))
             {
                 subscription.Controls.Writer.TryWrite(SerializeControlRejected("unsupported_capability", BuildControlStateLocked(slot, subscription.SubscriberId)));
                 return;
@@ -878,7 +991,7 @@ public sealed partial class BrowserPreviewService
                 slot.View.Kind != "browser" || !slot.Subscribers.ContainsKey(subscription.SubscriberId))
                 return;
 
-            if (!slot.ControlCapable)
+            if (!CanControlSlot(slot, subscription))
             {
                 subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "unsupported_capability"));
                 return;
@@ -904,6 +1017,17 @@ public sealed partial class BrowserPreviewService
                 slot.AppliedControlRevision != slot.ControlRevision)
             {
                 subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "control_pending"));
+                return;
+            }
+            if ((slot.SupportsTabs && (slot.TabsState is not { } tabs || input.Epoch != tabs.Epoch || input.TabId != tabs.ActiveTabId)) ||
+                (!slot.SupportsTabs && input.Epoch is not null))
+            {
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "stale_tab"));
+                return;
+            }
+            if (slot.PendingTab is not null)
+            {
+                subscription.InputAcks.Writer.TryWrite(SerializeInputAck(input.ControlRevision, input.InputSeq, accepted: false, "tab_pending"));
                 return;
             }
 
@@ -940,6 +1064,36 @@ public sealed partial class BrowserPreviewService
             }
 
             slot.InFlightInputSeq = input.InputSeq;
+        }
+    }
+
+    public void RequestTabAction(BrowserPreviewDesktopSubscription subscription, BrowserPreviewTabActionCommand? command)
+    {
+        if (!BrowserPreviewStreamProtocol.TryValidateTabAction(command)) return;
+        lock (gate)
+        {
+            if (!frames.TryGetValue(subscription.PreviewId, out var slot) || slot.Closed ||
+                slot.ProjectId != subscription.ProjectId || slot.View.BranchId != subscription.BranchId ||
+                !slot.Subscribers.ContainsKey(subscription.SubscriberId)) return;
+            string? reason = null;
+            if (!subscription.SupportsTabs || !slot.SupportsTabs || !CanControlSlot(slot, subscription)) reason = "unsupported_capability";
+            else if (slot.Publisher is null) reason = "publisher_disconnected";
+            else if (slot.ControlController != BrowserPreviewControllers.User || slot.ControlOwnerSubscriberId != subscription.SubscriberId)
+                reason = "not_in_control";
+            else if (command.ControlRevision != slot.ControlRevision) reason = "stale_revision";
+            else if (slot.AppliedControlController != BrowserPreviewControllers.User || slot.AppliedControlRevision != slot.ControlRevision)
+                reason = "control_pending";
+            else if (slot.TabsState is not { } tabs || command.Epoch != tabs.Epoch || !tabs.Tabs.Any(tab => tab.TabId == command.TabId))
+                reason = "stale_tab";
+            else if (command.Action == "close" && tabs.Tabs.Count == 1) reason = "last_tab";
+            else if (slot.PendingTab is not null || slot.InFlightInputSeq is not null) reason = "tab_pending";
+            else if (!slot.Publisher.OutboundControls.Writer.TryWrite(JsonSerializer.Serialize(command, HarnessJson.Options))) reason = "throttled";
+            else
+            {
+                slot.PendingTab = new PendingTabAction(subscription.SubscriberId, command.Epoch);
+                return;
+            }
+            SendTabActionAck(subscription, command.Epoch, false, reason);
         }
     }
 
@@ -1114,7 +1268,8 @@ public sealed partial class BrowserPreviewService
                 slot.LastAcceptedFrameSeq,
                 0,
                 (ushort)slot.LastBoundedWidth,
-                (ushort)slot.LastBoundedHeight),
+                (ushort)slot.LastBoundedHeight,
+                slot.TabsState?.Epoch ?? 0),
             bytes);
     }
 
@@ -1123,6 +1278,50 @@ public sealed partial class BrowserPreviewService
         slot.NextExpectedInputSeq = 1;
         slot.InFlightInputSeq = null;
         slot.LastCompletedInputAck = null;
+    }
+
+    private static bool CanControlSlot(PreviewSlot slot, BrowserPreviewDesktopSubscription? subscriber) =>
+        slot.ControlCapable && (!slot.SupportsTabs || (subscriber?.SupportsTabs == true && slot.TabsReady));
+
+    private static void ClearTabFramesLocked(PreviewSlot slot)
+    {
+        slot.LatestPacket = null;
+        slot.FrameBytes = null;
+        slot.FrameType = null;
+        slot.LastBoundedFrameBytes = null;
+        slot.LastBoundedFrameType = null;
+        slot.LastBoundedWidth = 0;
+        slot.LastBoundedHeight = 0;
+        slot.BoundedFrameWaiter?.TrySetResult(false);
+        slot.BoundedFrameWaiter = null;
+        slot.LatestStats = null;
+        if (slot.AppliedSettings is { } applied) slot.AppliedSettings = applied with { Viewport = null };
+    }
+
+    private static void SendTabActionAck(BrowserPreviewDesktopSubscription subscriber, uint epoch, bool accepted, string? reason) =>
+        subscriber.Controls.Writer.TryWrite(JsonSerializer.Serialize(new BrowserPreviewTabActionAck(accepted, epoch) { Reason = reason }, HarnessJson.Options));
+
+    private static void CancelPendingTabLocked(PreviewSlot slot, string reason)
+    {
+        if (slot.PendingTab is not { } pending) return;
+        slot.PendingTab = null;
+        if (slot.Subscribers.TryGetValue(pending.SubscriberId, out var owner))
+            SendTabActionAck(owner, pending.Epoch, false, reason);
+    }
+
+    private static void BroadcastTabsStateLocked(PreviewSlot slot)
+    {
+        if (slot.TabsState is not { } tabs) return;
+        var json = JsonSerializer.Serialize(tabs, HarnessJson.Options);
+        foreach (var sub in slot.Subscribers.Values.Where(item => item.SupportsTabs).ToArray())
+        {
+            if (sub.Controls.Writer.TryWrite(json)) continue;
+            // Never silently lose page identity while continuing to offer input.
+            slot.Subscribers.Remove(sub.SubscriberId);
+            if (slot.ControlOwnerSubscriberId == sub.SubscriberId)
+                ReleaseControlLocked(slot, "throttled");
+            sub.Complete();
+        }
     }
 
     private static int ActiveViewerCountLocked(PreviewSlot slot, DateTimeOffset now)
@@ -1189,26 +1388,7 @@ public sealed partial class BrowserPreviewService
         }, HarnessJson.Options);
 
     private static string SerializeInputMessage(BrowserPreviewInputCommand input) =>
-        JsonSerializer.Serialize(new
-        {
-            type = "input",
-            control_revision = input.ControlRevision,
-            input_seq = input.InputSeq,
-            @event = input.Event,
-            x = input.X,
-            y = input.Y,
-            viewport_width = input.ViewportWidth,
-            viewport_height = input.ViewportHeight,
-            button = input.Button,
-            click_count = input.ClickCount,
-            delta_x = input.DeltaX,
-            delta_y = input.DeltaY,
-            key = input.Key,
-            code = input.Code,
-            repeat = input.Repeat,
-            modifiers = input.Modifiers,
-            text = input.Text
-        }, HarnessJson.Options);
+        BrowserPreviewStreamProtocol.SerializeInput(input);
 
     private static string SerializeInputAck(int controlRevision, long inputSeq, bool accepted, string? reason) =>
         JsonSerializer.Serialize(new
@@ -1229,6 +1409,7 @@ public sealed partial class BrowserPreviewService
 
     private static void ReleaseControlLocked(PreviewSlot slot, string reason)
     {
+        CancelPendingTabLocked(slot, reason);
         slot.ControlRevision++;
         slot.ControlController = BrowserPreviewControllers.Agent;
         slot.ControlOwnerSubscriberId = null;
@@ -1301,7 +1482,7 @@ public sealed partial class BrowserPreviewService
             Applied = slot.AppliedSettings,
             AppliedRevision = slot.AppliedRevision,
             Stats = slot.LatestStats,
-            ControlCapable = slot.ControlCapable,
+            ControlCapable = CanControlSlot(slot, subscriber),
             MaxFrameBytes = slot.NegotiatedMaxFrameBytes,
             SupportedQualities = slot.SupportsOriginalQuality
                 ? BrowserPreviewStreamProtocol.InteractiveQualities
@@ -1319,7 +1500,7 @@ public sealed partial class BrowserPreviewService
     {
         var interactive = subscriber is null || subscriber.SupportsInteractive;
         var preview = interactive
-            ? slot.View
+            ? slot.View with { ControlCapable = CanControlSlot(slot, subscriber) }
             : slot.View with { SiteOrigin = null, ControlCapable = false };
         return JsonSerializer.Serialize(new
         {
@@ -1344,7 +1525,8 @@ public sealed partial class BrowserPreviewService
                 0,
                 0,
                 (ushort)slot.View.Width,
-                (ushort)slot.View.Height),
+                (ushort)slot.View.Height,
+                slot.TabsState?.Epoch ?? 0),
             slot.FrameBytes);
         return slot.LatestPacket;
     }
@@ -1358,17 +1540,28 @@ public sealed partial class BrowserPreviewService
 
     private static void BroadcastFrameLocked(PreviewSlot slot, byte[] packet)
     {
+        byte[]? legacyPacket = null;
         foreach (var sub in slot.Subscribers.Values)
         {
             if (sub.IsPaused) continue;
             if (!sub.SupportsInteractive && packet.Length > BrowserPreviewStreamProtocol.MaxBinaryMessageBytes) continue;
-            sub.Frames.Writer.TryWrite(packet);
+            sub.Frames.Writer.TryWrite(slot.SupportsTabs && !sub.SupportsTabs
+                ? legacyPacket ??= ProjectFrameForSubscriber(slot, sub, packet) : packet);
         }
+    }
+
+    private static byte[] ProjectFrameForSubscriber(PreviewSlot slot, BrowserPreviewDesktopSubscription subscriber, byte[] packet)
+    {
+        if (!slot.SupportsTabs || subscriber.SupportsTabs) return packet;
+        var copy = packet.ToArray();
+        BinaryPrimitives.WriteUInt32BigEndian(copy.AsSpan(20, 4), 0);
+        return copy;
     }
 
     private void CloseStreamParticipantsLocked(PreviewSlot slot)
     {
         CancelPendingBrowserLoginsLocked(slot.View.PreviewId, "preview_closed");
+        CancelPendingTabLocked(slot, "preview_closed");
         if (slot.ControlController == BrowserPreviewControllers.User)
             ReleaseControlLocked(slot, "preview_closed");
 

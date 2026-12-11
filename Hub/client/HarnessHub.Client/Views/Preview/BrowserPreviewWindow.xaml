@@ -317,6 +317,14 @@
                 </Border>
 
                 <!-- 3. 失效 / 断联 / 暂停提示横幅 -->
+                <Border x:Name="BrowserTabsBar" DockPanel.Dock="Top" Visibility="Collapsed"
+                        Background="{DynamicResource Brush.Surface.Sunken}" Padding="14,4"
+                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                  Focusable="False" CanContentScroll="False">
+                        <StackPanel x:Name="BrowserTabsList" Orientation="Horizontal" />
+                    </ScrollViewer>
+                </Border>
                 <Border x:Name="NoticeBanner" DockPanel.Dock="Top" Margin="14,10,14,0"
                         Style="{StaticResource Secondary.CalloutWarning}" Visibility="Collapsed">
                     <TextBlock x:Name="NoticeBannerText" FontSize="12" Foreground="{DynamicResource Brush.Warning}"
