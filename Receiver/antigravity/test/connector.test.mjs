@@ -362,7 +362,7 @@ test('Antigravity restores known command status and child history without replay
     await writeFile(path.join(messages, receiptId + '.json'), JSON.stringify({
       id: receiptId, recipient: sessionId, sender: taskId, timestamp: new Date().toISOString(),
       content: 'Task id "' + taskId + '" finished with result:\n'
-        + 'Command exited with code 0.\n\nCommand output:\nSynthetic result\n\nLog: file:///synthetic.log',
+        + 'Duration: 2s\nCommand exited with code 0.\n\nCommand output:\nSynthetic result\n\nLog: file:///synthetic.log',
       sourceMetadata: { tool: { conversationId: sessionId, stepIndex: 2,
         toolCall: { id: 'synthetic-call', name: 'run_command', argumentsJson: '{"CommandLine":"synthetic command"}' } } },
     }));

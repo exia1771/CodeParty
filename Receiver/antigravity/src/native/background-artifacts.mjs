@@ -14,6 +14,7 @@ const MAX_CHILD_TRANSCRIPT = 512 * 1024;
 const MAX_FILES = 500;
 const INVALID_TOOL_NAME = /[^A-Za-z0-9_.:/-]/;
 const COMMAND_PREVIEW = /^The tool's output was truncated due to being too long\. You can find the full output in a file at file:\/\/[^\r\n]+\/\.system_generated\/steps\/\d+\/output\.txt\.\n\nHere is a preview with the middle of the output truncated:\n/;
+const COMMAND_DURATION = /^Duration: [^\r\n]+\r?\n/;
 const object = v => v && typeof v === 'object' && !Array.isArray(v);
 const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
 const index = value => Number.isSafeInteger(value) && value >= 0;
@@ -211,9 +212,10 @@ export async function readBackgroundArtifacts({ home, sessionId, afterStep = -1,
     if (source?.toolName === 'run_command') {
       const taskId = `${sessionId}/task-${source.stepIndex}`;
       const prefix = `Task id "${taskId}" finished with result:\n`;
-      const cancelled = `Task id "${taskId}" was canceled with result:\nTool execution was canceled\nLog: file://`;
+      const cancelled = `Task id "${taskId}" was canceled with result:\n`;
       if (value.sender !== taskId) continue;
-      if (value.content.startsWith(cancelled)) {
+      if (value.content.startsWith(cancelled) && value.content.slice(cancelled.length).replace(COMMAND_DURATION, '')
+        .startsWith('Tool execution was canceled\nLog: file://')) {
         result.messages.push({ kind: 'command', id: value.id, taskId, ...source, timestamp: value.timestamp,
           status: 'cancelled', result: msg('原生后台命令已取消', 'Native background command cancelled'),
           resultKey: 'native_command_cancelled' });
@@ -222,14 +224,16 @@ export async function readBackgroundArtifacts({ home, sessionId, afterStep = -1,
       if (!value.content.startsWith(prefix)) continue;
       // Long output wraps the normal exit envelope in a preview notice. The
       // file URI is part of the envelope and is never opened.
-      const envelope = value.content.slice(prefix.length);
-      const body = envelope.replace(COMMAND_PREVIEW, '');
+      const envelope = value.content.slice(prefix.length).replace(COMMAND_DURATION, '');
+      const preview = envelope.replace(COMMAND_PREVIEW, '');
+      // agy 1.5.29 adds elapsed time before the command exit line.
+      const body = preview.replace(COMMAND_DURATION, '');
       const match = /^Command exited with code (-?\d+)\.\n\n(?:Command output:\n([\s\S]*?)|No output from the command\.)\n\n?Log: file:\/\/[^\n]+\s*$/.exec(body);
       if (!match || !Number.isSafeInteger(Number(match[1]))) continue;
       const output = (match[2] ?? '').trimEnd();
       result.messages.push({ kind: 'command', id: value.id, taskId, ...source, timestamp: value.timestamp,
         status: Number(match[1]) === 0 ? 'completed' : 'failed', exitCode: Number(match[1]), result: output.slice(-8000),
-        ...(envelope !== body || output.length > 8000 ? { resultTruncated: true } : {}) });
+        ...(envelope !== preview || output.length > 8000 ? { resultTruncated: true } : {}) });
     } else if (value.sender === 'system') {
       const match = /^Subagent ([0-9a-f-]{36}) has gone idle\. This was the subagent's most recent response: ([\s\S]*)$/i.exec(value.content);
       if (match && UUID.test(match[1])) result.messages.push({ kind: 'subagent', id: value.id,
