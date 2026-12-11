@@ -32,6 +32,13 @@ internal static class ChatListModeChecks
         group.SetUserCallName("Exia");
         var now = DateTimeOffset.Now.AddMinutes(-40);
 
+        // 较早完成阶段里的真实消息：用于验证该阶段默认折叠成一行摘要。
+        var early = new MessageItemViewModel(friend, "方案阶段的早期消息：较早完成的阶段默认收缩成一行。", now.AddMinutes(-10))
+        {
+            MessageId = Guid.NewGuid()
+        };
+        group.AppendTimeline(early, now.AddMinutes(-10));
+
         var first = new MessageItemViewModel(friend, "把聊天列表做成标题下的 Tab，气泡模式保留，先出设计再实施。", now) { MessageId = Guid.NewGuid() };
         group.AppendTimeline(first, now);
         group.AppendTimeline(new MessageItemViewModel(null, "可以。列表里先接真实消息和卡片，详情沿用现有气泡。", now.AddMinutes(1)), now.AddMinutes(1));
@@ -51,6 +58,20 @@ internal static class ChatListModeChecks
         thread.Replies.Add(reply);
         first.ReplyCount = 1;
         first.InlineThread = thread;
+
+        // 「涉及我」的第二种来源：好友回复了我的消息（回复本身在主楼的线程里）。
+        var myMessage = new MessageItemViewModel(null, "我的消息：回复我的消息也要算涉及我。", now.AddMinutes(7)) { MessageId = Guid.NewGuid() };
+        group.AppendTimeline(myMessage, now.AddMinutes(7));
+        var replyToMe = new MessageItemViewModel(friend, "回复你的消息：这条回复指向你的主楼。", now.AddMinutes(7))
+        {
+            MessageId = Guid.NewGuid(),
+            ParentMessageId = myMessage.MessageId,
+            ReplyToMessageId = myMessage.MessageId
+        };
+        var myThread = new ThreadViewModel(myMessage, group.HeaderTitle, new Channel(), _ => []);
+        myThread.Replies.Add(replyToMe);
+        myMessage.ReplyCount = 1;
+        myMessage.InlineThread = myThread;
 
         var view = new ChatView { DataContext = new ChatFixture(group) };
         var window = Show(view, 820, 900);
@@ -139,10 +160,16 @@ internal static class ChatListModeChecks
             group.InsertTimelineChronologically(pendingCard, now.AddMinutes(-2));
             Pause(350);
             var phases = surface.VisibleRows.OfType<ChatListPhaseRowViewModel>().ToArray();
-            if (phases.Length != 2 || phases.All(row => !row.HasDuration))
-                throw new InvalidOperationException("authoritative SessionTask did not produce active + completed phase rows");
-            var phase = phases.First(row => row.IsActive);
+            var folded = surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().ToArray();
+            Assert(phases.Length == 1 && phases[0].IsActive,
+                "the active phase must stay expanded as its own header");
+            Assert(folded.Length == 1 && folded[0].Phase.IsCompleted && folded[0].Rows.Count > 0 && folded[0].HasDuration,
+                "the earlier finished phase was not folded into one summary line carrying its real rows");
+            var phase = phases[0];
             Assert(phase.HasSteps && phase.StepsText is not null, "phase row lost the real step counts");
+            Assert(phase.HasProgress && phase.Segments.Count == 5 && phase.Segments.Count(segment => segment.IsDone) == 3,
+                "phase progress segments do not match the task's own step counts");
+            Assert(pendingCard.IsListExpanded, "the pending card row was not opened with its real controls");
             var background = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().SingleOrDefault()
                 ?? throw new InvalidOperationException("authoritative BackgroundTask did not produce a compact row");
             Assert(background.IsSubagent && background.StatusText.Length > 0, "background row lost its real kind/status");
@@ -207,9 +234,48 @@ internal static class ChatListModeChecks
             surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
             Pause(500);
             var observed = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().ToArray();
-            Assert(observed.Length == 3 && observed.Count(row => row.IsPlan) == 1 && observed.Any(row => row.IsSkill)
-                && surface.Activities!.Coverage == "partial",
-                "DTO activity rows did not include tool/skill/plan with partial coverage");
+            var groups = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().ToArray();
+            Assert(groups.Length == 1 && groups[0].Items.Count == 2
+                && groups[0].Items.Any(row => row.IsSkill) && groups[0].Items.Any(row => row.IsTool),
+                "adjacent observations of one real activity were not folded into a single group row");
+            Assert(observed.Length == 1 && observed[0].IsPlan, "the plan observation must stay its own row");
+            Assert(surface.Activities!.Coverage == "partial", "activity coverage was lost");
+
+            // 展示粒度：全部展开恢复折叠的阶段与聚合行，适度聚合再折回去。
+            surface.Filter!.Granularity = ChatListGranularity.Expanded;
+            Pause(250);
+            Assert(!surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().Any()
+                && surface.VisibleRows.OfType<ChatListPhaseRowViewModel>().Count() == 2,
+                "全部展开 did not restore the folded phase header and its rows");
+            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().All(group => group.IsExpanded),
+                "全部展开 did not expand the aggregated activity rows");
+            surface.Filter.Granularity = ChatListGranularity.Aggregated;
+            Pause(250);
+            Assert(surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().Count() == 1,
+                "适度聚合 did not fold the earlier finished phase again");
+
+            // 聚合行原位展开：子行是原始观测，不是新造的摘要。
+            var activityGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
+            activityGroup.IsExpanded = true;
+            Pause(150);
+            var expandedGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
+                .FirstOrDefault(group => group.Key == activityGroup.Key) ?? activityGroup;
+            expandedGroup.IsExpanded = true;
+            list.ScrollIntoView(expandedGroup);
+            list.UpdateLayout();
+            Pause(300);
+            var groupContainer = list.ItemContainerGenerator.ContainerFromItem(expandedGroup) as DependencyObject;
+            for (var attempt = 0; groupContainer is null && attempt < 3; attempt++)
+            {
+                list.UpdateLayout();
+                Pause(300);
+                groupContainer = list.ItemContainerGenerator.ContainerFromItem(expandedGroup) as DependencyObject;
+            }
+            if (groupContainer is null) throw new InvalidOperationException("aggregated activity row was not realized");
+            Assert(Descendants<TextBlock>(groupContainer).Any(text => text.Text.Contains("读取 2 个文件", StringComparison.Ordinal)),
+                "expanding the aggregated row did not show the original observations");
+            expandedGroup.IsExpanded = false;
+            Pause(120);
             surface.Filter!.PendingOnly = true;
             Pause(220);
             Assert(surface.VisibleRows.OfType<InteractionCardViewModel>().Any(card => card.IsPending),
@@ -260,6 +326,8 @@ internal static class ChatListModeChecks
             var rowButton = Descendants<Button>(container).FirstOrDefault(button => button.Name == "RowButton")
                 ?? throw new InvalidOperationException("compact row button was not found");
             Assert(rowButton.IsVisible, "compact row is hidden");
+            var capsule = Descendants<Button>(container).FirstOrDefault(button => Equals(button.Content, first.ThreadSummary));
+            Assert(capsule is not null && capsule.IsVisible, "reply-count capsule was not rendered on the threaded row");
             Assert(!Descendants<Border>(container).Any(border => border.Name == "Bubble" && border.IsVisible),
                 "full bubble was created before the row was expanded");
 
@@ -284,9 +352,11 @@ internal static class ChatListModeChecks
             surface.Filter!.MentionsMe = true;
             Pause(250);
             var mentioned = list.Items.OfType<MessageItemViewModel>().ToArray();
-            Assert(mentioned.Length == 1 && ReferenceEquals(mentioned[0], mention),
-                $"mention filter returned {mentioned.Length} messages instead of the one @Exia message");
-            Assert(surface.Filter.PendingCount == 1 && surface.Filter.MentionCount == 1,
+            Assert(mentioned.Length == 2 && mentioned.Contains(mention) && mentioned.Contains(myMessage),
+                $"涉及我 returned {mentioned.Length} messages instead of the @Exia message and the thread that answers me");
+            Assert(list.Items.OfType<InteractionCardViewModel>().Any(card => card.IsPending),
+                "涉及我 dropped the card that is waiting on me");
+            Assert(surface.Filter.PendingCount == 1 && surface.Filter.MentionCount == 2,
                 "filter counts do not match the synthetic timeline");
 
             surface.Filter.ShowMessages = false;
@@ -354,6 +424,54 @@ internal static class ChatListModeChecks
             Pause(200);
             Assert(surface.Activities.Items.Count == 0 && !surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Any(),
                 "history clear did not drop the old activity rows/cursors");
+            // 跨 Tab 定位接口：按稳定身份（MessageId）找回行，并请求回聊天。
+            object? located = null;
+            surface.LocateInChatRequested += row => located = row;
+            Assert(surface.RevealMessage(first.MessageId!.Value), "RevealMessage did not find the stored message");
+            Assert(first.IsListExpanded, "revealing a message did not expand its row");
+            surface.RequestLocateInChat(first);
+            Assert(ReferenceEquals(located, first), "locate-in-chat request did not carry the real row");
+
+            // 组合筛选面板（列表自有控件）驱动同一个 Filter，并出真实窗口截图。
+            var panel = new ChatListFilterPanel { Filter = surface.Filter };
+            var panelHost = new Border
+            {
+                Background = (Brush)Application.Current.FindResource("Brush.Surface.Card"),
+                Padding = new Thickness(14, 12, 14, 10),
+                Child = panel
+            };
+            var panelWindow = Show(panelHost, 380, 780);
+            try
+            {
+                Pause(300);
+                static bool Mentions(string? text, string zh, string en) =>
+                    text is not null && (text.Contains(zh, StringComparison.Ordinal)
+                        || text.Contains(en, StringComparison.OrdinalIgnoreCase));
+
+                var typeChecks = Descendants<CheckBox>(panel).Where(check => check.Content is string).ToArray();
+                Assert(typeChecks.Length >= 6, "combined filter panel lost its content-type switches");
+                var toolsCheck = typeChecks.First(check => Mentions(check.Content as string, "工具", "Tools"));
+                toolsCheck.IsChecked = false;
+                Pause(200);
+                Assert(!surface.Filter!.ShowTools && !surface.Filter.ShowSkills,
+                    "the panel's 工具与 Skill switch did not drive the real filter");
+                Save(panelWindow, output, "list-mode-filter-panel-light.png");
+                toolsCheck.IsChecked = true;
+                Pause(150);
+
+                surface.Filter.ShowToolsAndSkills = false;
+                Pause(150);
+                var reset = Descendants<Button>(panel).First(button => Mentions(button.Content as string, "重置", "Reset"));
+                reset.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Pause(150);
+                Assert(!surface.Filter.HasFilters, "重置 did not restore the default filter state");
+            }
+            finally
+            {
+                panelWindow.Close();
+                Drain();
+            }
+
             Console.WriteLine("PASS: chat list mode swaps real timeline rows, filters @me, expands through the existing message detail, restores bubbles, and keeps narrow/light/dark/high-contrast layout.");
         }
         finally

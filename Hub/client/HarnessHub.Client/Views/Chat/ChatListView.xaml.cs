@@ -17,12 +17,17 @@ namespace HarnessHub.Client.Views.Chat;
 /// List presentation of the current branch. Messages/cards keep their original objects; phase and
 /// background rows are composed from the existing SessionTask and BackgroundTask authorities. The list
 /// does not create a second message database and does not invent activity that has no source.
+/// Adjacent observations of one real activity and earlier finished phases are folded into single lines
+/// that expand in place; the folded rows are the same objects the unfolded list shows.
 /// </summary>
 public partial class ChatListView : UserControl, INotifyPropertyChanged
 {
     public static readonly DependencyProperty GroupProperty = DependencyProperty.Register(
         nameof(Group), typeof(GroupViewModel), typeof(ChatListView), new PropertyMetadata(null, OnGroupChanged));
 
+    private readonly Dictionary<string, ChatListActivityGroupViewModel> activityGroups = [];
+    private readonly HashSet<Guid> expandedPhases = [];
+    private readonly HashSet<Guid> autoOpenedCards = [];
     private ChatListFilterViewModel? filter;
     private GroupViewModel? observedGroup;
     private ConversationBranchesViewModel? observedBranches;
@@ -59,6 +64,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>A list row asks to be shown in bubble mode; the shell decides how to switch and scroll.</summary>
+    public event Action<object>? LocateInChatRequested;
 
     public ObservableCollection<object> VisibleRows { get; } = [];
 
@@ -115,6 +123,39 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         TryScrollToEnd();
     }
 
+    /// <summary>
+    /// Cross-tab locating: unfold whatever hides the row, then scroll it into view. Returns false when the
+    /// row is not part of this branch's list at all.
+    /// </summary>
+    public bool RevealRow(object? row)
+    {
+        if (row is null || filter is null) return false;
+        if (Unfold(row))
+        {
+            dirty = true;
+            RebuildVisibleRows();
+        }
+        // 行可能在聚合行里：这时滚动到承载它的那一行。
+        var target = VisibleRows.Contains(row)
+            ? row
+            : VisibleRows.OfType<ChatListActivityGroupViewModel>().FirstOrDefault(group => group.Items.Contains(row));
+        if (target is null) return false;
+        if (row is ChatItemViewModel item && !item.IsListExpanded) item.IsListExpanded = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (!IsVisible) return;
+            if (VisibleRows.Contains(target)) Rows.ScrollIntoView(target);
+        });
+        return true;
+    }
+
+    /// <summary>Reveal a stored message by its service id; the id is the stable identity shared with bubble mode.</summary>
+    public bool RevealMessage(Guid messageId) =>
+        RevealRow(observedGroup?.TimelineItems.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == messageId));
+
+    /// <summary>Ask the shell to show this row in bubble mode.</summary>
+    public void RequestLocateInChat(object row) => LocateInChatRequested?.Invoke(row);
+
     private static void OnGroupChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) =>
         ((ChatListView)owner).BindGroup((GroupViewModel?)args.NewValue);
 
@@ -132,6 +173,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         observedGroup?.Work.SetWatched(this, false);
         activityFeed?.Dispose();
         activityFeed = null;
+        activityGroups.Clear();
+        expandedPhases.Clear();
+        autoOpenedCards.Clear();
 
         observedGroup = group;
         if (observedGroup is not null)
@@ -191,6 +235,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         // A branch switch replaces the group's timeline and its authoritative tasks/background rows.
         activityFeed?.Reset();
+        activityGroups.Clear();
+        expandedPhases.Clear();
+        autoOpenedCards.Clear();
         scrollPending = true;
         dirty = true;
         if (IsVisible) RebuildVisibleRows();
@@ -200,6 +247,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         // Hard reset: drop the DTO rows and both cursors, discard any in-flight page, then read the new first page.
         activityFeed?.Reset();
+        activityGroups.Clear();
+        expandedPhases.Clear();
+        autoOpenedCards.Clear();
         scrollPending = true;
         dirty = true;
         if (IsVisible) RebuildVisibleRows();
@@ -281,6 +331,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         Filter?.Dispose();
         Filter = null;
         observedGroup = null;
+        activityGroups.Clear();
+        expandedPhases.Clear();
+        autoOpenedCards.Clear();
     }
 
     private void RebuildVisibleRows()
@@ -300,11 +353,13 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         var timeline = filter.View.Cast<object>().ToList();
         var activities = CollectActivities(group);
         var merged = Merge(timeline, activities);
-        var prepend = prependPending || (!atEnd && !ReferenceEquals(merged.FirstOrDefault(), VisibleRows.FirstOrDefault()));
+        var composed = Compose(merged);
+        AutoOpenPendingCards(composed);
+        var prepend = prependPending || (!atEnd && !ReferenceEquals(composed.FirstOrDefault(), VisibleRows.FirstOrDefault()));
         prependPending = false;
 
-        SyncVisibleRows(merged);
-        IsEmpty = !merged.Any(row => row is not DayDividerViewModel and not HistoryEdgeViewModel);
+        SyncVisibleRows(composed);
+        IsEmpty = !composed.Any(row => row is not DayDividerViewModel and not HistoryEdgeViewModel);
         dirty = false;
 
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
@@ -326,6 +381,165 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             var delta = prepend ? Math.Max(0, current.ExtentHeight - extent) : 0;
             current.ScrollToVerticalOffset(offset + delta);
         });
+    }
+
+    /// <summary>
+    /// Fold the merged timeline: adjacent observations of one activity become one expandable line, and
+    /// earlier finished phases become one summary line. Both keep their real rows and expand in place.
+    /// </summary>
+    private List<object> Compose(List<object> merged)
+    {
+        var aggregated = filter!.Granularity == ChatListGranularity.Aggregated;
+        var used = new HashSet<string>();
+        var grouped = GroupAdjacentActivities(merged, aggregated, used);
+        var composed = CollapsePhases(grouped, aggregated);
+        // 只在缓存明显膨胀时清理：一次轮询带来的短暂缺口不应让读者已展开的聚合行丢失展开状态。
+        if (activityGroups.Count > 200)
+            foreach (var key in activityGroups.Keys.ToList())
+                if (!used.Contains(key)) activityGroups.Remove(key);
+        return composed;
+    }
+
+    private List<object> GroupAdjacentActivities(List<object> rows, bool aggregated, HashSet<string> used)
+    {
+        var result = new List<object>(rows.Count);
+        var index = 0;
+        while (index < rows.Count)
+        {
+            if (rows[index] is not ChatListActivityRowViewModel first || first.IsPlan)
+            {
+                result.Add(rows[index++]);
+                continue;
+            }
+
+            var run = new List<ChatListActivityRowViewModel> { first };
+            var next = index + 1;
+            while (next < rows.Count
+                && rows[next] is ChatListActivityRowViewModel candidate
+                && !candidate.IsPlan
+                && string.Equals(candidate.GroupKey, first.GroupKey, StringComparison.Ordinal))
+            {
+                run.Add(candidate);
+                next++;
+            }
+
+            if (run.Count < 2)
+            {
+                result.Add(first);
+                index = next;
+                continue;
+            }
+
+            result.Add(GetActivityGroup(run, aggregated, used));
+            index = next;
+        }
+        return result;
+    }
+
+    private ChatListActivityGroupViewModel GetActivityGroup(List<ChatListActivityRowViewModel> run, bool aggregated, HashSet<string> used)
+    {
+        var key = string.Join("|", run.Select(item => item.View.ActivityId));
+        used.Add(key);
+        if (!activityGroups.TryGetValue(key, out var group))
+        {
+            group = new ChatListActivityGroupViewModel(key, run);
+            activityGroups[key] = group;
+        }
+        // 全部展开时不再折叠；适度聚合时保留读者自己展开的那几组。
+        if (!aggregated) group.IsExpanded = true;
+        return group;
+    }
+
+    private List<object> CollapsePhases(List<object> rows, bool aggregated)
+    {
+        var phaseIndexes = rows
+            .Select((row, index) => (row, index))
+            .Where(entry => entry.row is ChatListPhaseRowViewModel)
+            .Select(entry => entry.index)
+            .ToList();
+        if (phaseIndexes.Count == 0) return rows;
+
+        var result = new List<object>(rows.Count);
+        for (var index = 0; index < rows.Count; index++)
+        {
+            if (rows[index] is not ChatListPhaseRowViewModel phase)
+            {
+                result.Add(rows[index]);
+                continue;
+            }
+
+            var position = phaseIndexes.IndexOf(index);
+            var end = position + 1 < phaseIndexes.Count ? phaseIndexes[position + 1] : rows.Count;
+            var children = rows.GetRange(index + 1, end - index - 1);
+            var isLast = position == phaseIndexes.Count - 1;
+            // 等待用户处理的卡片不参与折叠：折叠不能让待处理入口消失。
+            var hidesPending = children.Any(IsPendingRow);
+            var folded = aggregated && !isLast && !phase.IsActive && children.Count > 0 && !hidesPending
+                && !expandedPhases.Contains(phase.TaskId);
+            if (folded)
+            {
+                result.Add(new ChatListCollapsedPhaseViewModel(phase, children));
+            }
+            else
+            {
+                result.Add(phase);
+                result.AddRange(children);
+            }
+            index = end - 1;
+        }
+        return result;
+    }
+
+    private static bool IsPendingRow(object row) => row switch
+    {
+        InteractionCardViewModel card => card.IsPending,
+        ApprovalRunViewModel run => run.IsPending,
+        DecisionCardViewModel decision => decision.IsPending,
+        _ => false
+    };
+
+    /// <summary>
+    /// A card that is waiting on the user opens itself the first time the list shows it, so the real
+    /// approval controls are reachable without an extra click. It is opened once: a later manual
+    /// collapse stays collapsed.
+    /// </summary>
+    private void AutoOpenPendingCards(IReadOnlyList<object> rows)
+    {
+        foreach (var row in rows)
+        {
+            var id = row switch
+            {
+                InteractionCardViewModel card when card.IsPending => card.InteractionId,
+                ApprovalRunViewModel run when run.IsPending && run.Cards.Count > 0 => run.Cards[0].InteractionId,
+                _ => Guid.Empty
+            };
+            if (id == Guid.Empty || !autoOpenedCards.Add(id)) continue;
+            if (row is ChatItemViewModel item && !item.IsListExpanded) item.IsListExpanded = true;
+        }
+    }
+
+    /// <summary>Unfold whatever currently hides the row; returns true when a rebuild is required.</summary>
+    private bool Unfold(object row)
+    {
+        var rebuild = false;
+        foreach (var visible in VisibleRows)
+        {
+            switch (visible)
+            {
+                case ChatListCollapsedPhaseViewModel collapsed when collapsed.Rows.Contains(row):
+                    expandedPhases.Add(collapsed.Phase.TaskId);
+                    rebuild = true;
+                    break;
+                case ChatListCollapsedPhaseViewModel collapsed when collapsed.Rows.OfType<ChatListActivityGroupViewModel>().Any(group => group.Items.Contains(row)):
+                    expandedPhases.Add(collapsed.Phase.TaskId);
+                    rebuild = true;
+                    break;
+                case ChatListActivityGroupViewModel group when group.Items.Contains(row):
+                    group.IsExpanded = true;
+                    break;
+            }
+        }
+        return rebuild;
     }
 
     /// <summary>Diff by reference: no full clear while scrolling, so the attached chat scroll state is not reset.</summary>
@@ -354,9 +568,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private List<ChatListBackgroundRowViewModel> CollectBackground(GroupViewModel group)
     {
-        if (!filter!.ShowBackground || filter.MentionsMe || filter.PendingOnly) return [];
+        if (filter!.MentionsMe || filter.PendingOnly) return [];
         return group.Background.Items
-            .Where(item => filter.ShowSubagents || !item.IsSubagent)
+            .Where(item => item.IsSubagent ? filter.ShowSubagents : filter.ShowBackgroundTasks)
             .OrderBy(item => item.Row.Source.Task.StartedAt)
             .Select(item => new ChatListBackgroundRowViewModel(item))
             .ToList();
@@ -444,7 +658,37 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             case ChatListBackgroundRowViewModel background:
                 background.Item.IsExpanded = !background.Item.IsExpanded;
                 break;
+            case ChatListActivityGroupViewModel group:
+                group.IsExpanded = !group.IsExpanded;
+                break;
+            case ChatListCollapsedPhaseViewModel collapsed:
+                expandedPhases.Add(collapsed.Phase.TaskId);
+                dirty = true;
+                RebuildVisibleRows();
+                break;
         }
+    }
+
+    /// <summary>Phase header: an earlier finished phase can be folded back into its summary line.</summary>
+    private void OnPhaseRowClick(object sender, RoutedEventArgs args)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not ChatListPhaseRowViewModel phase || phase.IsActive) return;
+        if (!expandedPhases.Remove(phase.TaskId)) expandedPhases.Add(phase.TaskId);
+        dirty = true;
+        RebuildVisibleRows();
+    }
+
+    /// <summary>回复数量胶囊：直接展开该行的真实回复，并把它带回视野。</summary>
+    private void OnReplyCapsuleClick(object sender, RoutedEventArgs args)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not MessageItemViewModel message) return;
+        message.IsListExpanded = true;
+        RevealRow(message);
+    }
+
+    private void OnLocateInChatClick(object sender, RoutedEventArgs args)
+    {
+        if ((sender as FrameworkElement)?.DataContext is { } row) RequestLocateInChat(row);
     }
 
     private void OnClearFilters(object sender, RoutedEventArgs args) => Filter?.Clear();

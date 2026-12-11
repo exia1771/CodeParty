@@ -9,6 +9,37 @@
              x:Name="Root">
     <UserControl.Resources>
         <chatViews:MentionsSelfVisibilityConverter x:Key="MentionsSelfVisibility" />
+        <chatViews:InvolvesSelfVisibilityConverter x:Key="InvolvesSelfVisibility" />
+        <chatViews:TrueToVisibilityConverter x:Key="VisibleWhenTrue" />
+
+        <!-- 胶囊按钮：回复数量、定位这类行内次要操作，沿用凹陷面与既有圆角。 -->
+        <Style x:Key="CapsuleButton" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="8,2" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" CornerRadius="8" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
         <!-- 整行就是点击目标：悬停 / 按下只在行内铺底色，不再画显式展开箭头。 -->
         <Style x:Key="ListRowButton" TargetType="Button">
@@ -207,9 +238,9 @@
                                     <TextBlock Text="{Binding AuthorName}" Style="{StaticResource RowName}" />
                                     <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="5" Background="{DynamicResource Brush.AccentSoft}">
                                         <Border.Visibility>
-                                            <MultiBinding Converter="{StaticResource MentionsSelfVisibility}">
-                                                <Binding Path="Body" />
-                                                <Binding Path="Group.UserCallName" RelativeSource="{RelativeSource AncestorType=chatViews:ChatListView}" />
+                                            <MultiBinding Converter="{StaticResource InvolvesSelfVisibility}">
+                                                <Binding />
+                                                <Binding Path="Filter" RelativeSource="{RelativeSource AncestorType=chatViews:ChatListView}" />
                                             </MultiBinding>
                                         </Border.Visibility>
                                         <TextBlock Text="{loc:T Chat.List.MentionsMe}" FontSize="10.5" FontWeight="SemiBold"
@@ -230,16 +261,27 @@
                                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                                 </DockPanel>
                             </Grid>
-                            <TextBlock Grid.Column="3" Text="{Binding ListAttachmentText}" Style="{StaticResource RowMeta}" Margin="0,0,2,0"
-                                       Visibility="{Binding ListAttachmentText, Converter={StaticResource VisibleWhen}}" />
+                            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding ListAttachmentText}" Style="{StaticResource RowMeta}" Margin="0,0,6,0"
+                                           Visibility="{Binding ListAttachmentText, Converter={StaticResource VisibleWhen}}" />
+                                <!-- 回复数量胶囊：真实计数（精确或本会话新增），点击直接展开该行回复。 -->
+                                <Button Style="{StaticResource CapsuleButton}" Click="OnReplyCapsuleClick" Margin="0,0,4,0"
+                                        Content="{Binding ThreadSummary}"
+                                        Visibility="{Binding HasThread, Converter={StaticResource VisibleWhen}}"
+                                        AutomationProperties.Name="{Binding ThreadSummary}" />
+                                <Button Style="{StaticResource IconButton}" Width="26" Height="26" Click="OnLocateInChatClick"
+                                        ToolTip="{loc:T Chat.List.LocateInChat}" AutomationProperties.Name="{loc:T Chat.List.LocateInChat}">
+                                    <controls:HubIcon Kind="Chat" Width="14" Height="14" />
+                                </Button>
+                            </StackPanel>
                         </Grid>
                     </Button>
                     <Border x:Name="MentionBar" Width="3" HorizontalAlignment="Left" Margin="0,8,0,8" CornerRadius="1.5"
                             Background="{DynamicResource Brush.Accent}" IsHitTestVisible="False">
                         <Border.Visibility>
-                            <MultiBinding Converter="{StaticResource MentionsSelfVisibility}">
-                                <Binding Path="Body" />
-                                <Binding Path="Group.UserCallName" RelativeSource="{RelativeSource AncestorType=chatViews:ChatListView}" />
+                            <MultiBinding Converter="{StaticResource InvolvesSelfVisibility}">
+                                <Binding />
+                                <Binding Path="Filter" RelativeSource="{RelativeSource AncestorType=chatViews:ChatListView}" />
                             </MultiBinding>
                         </Border.Visibility>
                     </Border>
@@ -403,35 +445,97 @@
         </DataTemplate>
 
         <DataTemplate x:Key="PhaseRow">
-            <Grid Margin="2,18,4,4">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="30" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource Brush.AccentSoft}" VerticalAlignment="Top"
-                        Margin="0,1,0,0">
-                    <controls:HubIcon Kind="{Binding IconKind}" Width="12" Height="12" Foreground="{DynamicResource Brush.AccentStrong}"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Border>
-                <StackPanel Grid.Column="1" Margin="8,0,8,0">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+            <Button Style="{StaticResource ListRowButton}" Click="OnPhaseRowClick" Margin="2,18,4,4"
+                    behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="30" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource Brush.AccentSoft}" VerticalAlignment="Top"
+                            Margin="0,1,0,0">
+                        <controls:HubIcon Kind="{Binding IconKind}" Width="12" Height="12" Foreground="{DynamicResource Brush.AccentStrong}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="8,0,8,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                            <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="5" Background="{DynamicResource Brush.Surface.Sunken}"
+                                    Visibility="{Binding IsInferred, Converter={StaticResource VisibleWhenTrue}}">
+                                <TextBlock Text="{Binding OriginText}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}" />
+                            </Border>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowMeta}" />
+                            <TextBlock Text="{Binding StepsText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
+                                       Visibility="{Binding HasSteps, Converter={StaticResource VisibleWhenTrue}}" />
+                            <TextBlock Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
+                                       Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhenTrue}}" />
+                        </StackPanel>
+                    </StackPanel>
+                    <!-- 分段进度：来自 SessionTask 自己的步骤计数，没有计划就不画。 -->
+                    <ItemsControl Grid.Column="2" ItemsSource="{Binding Segments}" VerticalAlignment="Center" Focusable="False">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Width="16" Height="4" CornerRadius="2" Margin="0,0,3,0">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="{DynamicResource Brush.Meter.Track}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsDone}" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource Brush.Accent}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource Brush.Presence.Working}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Grid>
+            </Button>
+        </DataTemplate>
+
+        <!-- 较早完成阶段的折叠摘要：计数来自它实际代表的行，展开后原样恢复。 -->
+        <DataTemplate x:Key="CollapsedPhaseRow">
+            <Button Style="{StaticResource ListRowButton}" Click="OnRowClick" Background="{DynamicResource Brush.Surface.Sunken}"
+                    behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="44" />
+                        <ColumnDefinition Width="30" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                    <Border Grid.Column="1" Style="{StaticResource RowGlyph}">
+                        <controls:HubIcon Kind="Check" Width="14" Height="14" Foreground="{DynamicResource Brush.TextMuted}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="10,0,8,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.TextMuted}"
                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                        <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="5" Background="{DynamicResource Brush.Surface.Sunken}"
-                                Visibility="{Binding IsInferred, Converter={StaticResource VisibleWhen}}">
-                            <TextBlock Text="{Binding OriginText}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}" />
-                        </Border>
+                        <TextBlock Text="{Binding SummaryText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0" />
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
-                        <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowMeta}" />
-                        <TextBlock Text="{Binding StepsText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
-                                   Visibility="{Binding HasSteps, Converter={StaticResource VisibleWhen}}" />
-                        <TextBlock Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
-                                   Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhen}}" />
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="0,0,8,0"
+                                   Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhenTrue}}" />
+                        <TextBlock Text="{loc:T Chat.List.Expand}" Style="{StaticResource RowMeta}" />
+                        <controls:HubIcon Kind="ChevronDown" Width="13" Height="13" Margin="4,0,0,0"
+                                          Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
                     </StackPanel>
-                </StackPanel>
-            </Grid>
+                </Grid>
+            </Button>
         </DataTemplate>
 
         <DataTemplate x:Key="BackgroundRow">
@@ -488,17 +592,90 @@
                         <controls:HubIcon Kind="{Binding IconKind}" Width="14" Height="14" Foreground="{DynamicResource Brush.AccentStrong}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
-                    <StackPanel Grid.Column="2" Margin="10,0,8,0">
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
-                            <TextBlock Text="{Binding Title}" Style="{StaticResource RowName}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                            <TextBlock Text="{Binding KindLabel}" Style="{StaticResource RowMeta}" Margin="6,0,0,0" />
-                        </StackPanel>
-
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="10,0,8,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding KindLabel}" Style="{StaticResource RowName}" />
+                        <TextBlock Text="{Binding Title}" Margin="8,0,0,0" FontSize="13" Foreground="{DynamicResource Brush.Text}"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                     </StackPanel>
-                    <TextBlock Grid.Column="3" Text="{Binding MetaText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
-                               Visibility="{Binding MetaText, Converter={StaticResource VisibleWhen}}" />
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding StepsText}" Style="{StaticResource RowMeta}" Margin="0,0,8,0"
+                                   Visibility="{Binding HasSteps, Converter={StaticResource VisibleWhenTrue}}" />
+                        <TextBlock Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="0,0,8,0"
+                                   Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhenTrue}}" />
+                        <TextBlock Text="{loc:T Chat.List.ObservedTime}" Style="{StaticResource RowMeta}" Margin="0,0,8,0"
+                                   Visibility="{Binding IsObservedTime, Converter={StaticResource VisibleWhenTrue}}" />
+                        <controls:HubIcon Kind="{Binding StatusIconKind}" Width="14" Height="14" Foreground="{DynamicResource Brush.Accent}"
+                                          VerticalAlignment="Center" />
+                    </StackPanel>
                 </Grid>
             </Border>
+        </DataTemplate>
+
+        <!-- 相邻同一活动（同一 agent + session + turn）的工具/Skill 观测聚成一行，原位展开各自真实条目。 -->
+        <DataTemplate x:Key="ActivityGroupRow">
+            <StackPanel>
+                <Button x:Name="RowButton" Style="{StaticResource ListRowButton}" Click="OnRowClick"
+                        behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="44" />
+                            <ColumnDefinition Width="30" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                        <Border Grid.Column="1" Style="{StaticResource RowGlyph}">
+                            <controls:HubIcon Kind="{Binding IconKind}" Width="14" Height="14" Foreground="{DynamicResource Brush.AccentStrong}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="10,0,8,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Title}" Style="{StaticResource RowName}" />
+                            <TextBlock Text="{loc:T Chat.List.PartialDuration}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
+                                       Visibility="{Binding HasPartialDuration, Converter={StaticResource VisibleWhenTrue}}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="0,0,8,0"
+                                       Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhenTrue}}" />
+                            <controls:HubIcon Kind="{Binding StatusIconKind}" Width="14" Height="14" Margin="0,0,6,0"
+                                              Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" />
+                            <controls:HubIcon x:Name="Chevron" Kind="ChevronDown" Width="13" Height="13"
+                                              Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+                </Button>
+                <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhenTrue}}">
+                    <ItemsControl ItemsSource="{Binding Items}" Focusable="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Style="{StaticResource Chip}" Margin="0,0,8,0">
+                                        <TextBlock Text="{Binding KindLabel}" />
+                                    </Border>
+                                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="12.5"
+                                               Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
+                                               TextWrapping="NoWrap" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="0,0,6,0"
+                                                   Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhenTrue}}" />
+                                        <controls:HubIcon Kind="{Binding StatusIconKind}" Width="13" Height="13"
+                                                          Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Border>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                    <Setter TargetName="Chevron" Property="Kind" Value="ChevronUp" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
         <DataTemplate x:Key="SystemRow">
@@ -537,8 +714,10 @@
                                                TaskTemplate="{StaticResource TaskRow}"
                                                DecisionTemplate="{StaticResource DecisionRow}"
                                                PhaseTemplate="{StaticResource PhaseRow}"
+                                               CollapsedPhaseTemplate="{StaticResource CollapsedPhaseRow}"
                                                BackgroundTemplate="{StaticResource BackgroundRow}"
                                                ActivityTemplate="{StaticResource ActivityRow}"
+                                               ActivityGroupTemplate="{StaticResource ActivityGroupRow}"
                                                SystemTemplate="{StaticResource SystemRow}"
                                                DayTemplate="{StaticResource DayRow}"
                                                HistoryEdgeTemplate="{StaticResource HistoryEdgeRow}" />
