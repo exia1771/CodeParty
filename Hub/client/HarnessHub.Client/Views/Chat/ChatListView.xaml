@@ -284,12 +284,13 @@
         <DataTemplate x:Key="InteractionRow">
             <StackPanel>
                 <!-- 简单确认卡：一条横向紧凑提示行，直接给真实操作；复杂卡才展开原卡。 -->
-                <Border CornerRadius="12" Padding="16,12,14,12" Margin="0,4"
+                <Border x:Name="CompactConfirmRow" CornerRadius="12" Padding="16,12,14,12" Margin="0,4"
                         Background="{DynamicResource Brush.WarningSoft}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
                     <Border.Visibility>
                         <MultiBinding Converter="{StaticResource SimpleConfirmVisibility}">
                             <Binding Path="IsPending" />
                             <Binding Path="IsConfirm" />
+                            <Binding Path="IsMarkdownBody" />
                         </MultiBinding>
                     </Border.Visibility>
                     <Grid>
@@ -307,6 +308,10 @@
                                        TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                             <TextBlock Text="{Binding RequesterName}" Style="{StaticResource RowMeta}" Margin="0,2,0,0"
                                        TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                            <!-- 卡片自带的说明不删：纯文本说明原样显示在这里，Markdown 说明仍交给原卡渲染。 -->
+                            <TextBlock Text="{Binding PlainBody}" Style="{StaticResource RowMeta}" Margin="0,3,0,0" MaxWidth="560"
+                                       TextWrapping="Wrap"
+                                       Visibility="{Binding PlainBody, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button Style="{StaticResource CardPrimaryButton}" MinHeight="30" Padding="14,0" Margin="0,0,8,0"
@@ -318,11 +323,12 @@
                         </StackPanel>
                     </Grid>
                 </Border>
-                <StackPanel>
+                <StackPanel x:Name="FullCardHost">
                     <StackPanel.Visibility>
                         <MultiBinding Converter="{StaticResource SimpleConfirmVisibility}" ConverterParameter="invert">
                             <Binding Path="IsPending" />
                             <Binding Path="IsConfirm" />
+                            <Binding Path="IsMarkdownBody" />
                         </MultiBinding>
                     </StackPanel.Visibility>
                 <Button x:Name="RowButton" Style="{StaticResource ListRowButton}" Click="OnRowClick"

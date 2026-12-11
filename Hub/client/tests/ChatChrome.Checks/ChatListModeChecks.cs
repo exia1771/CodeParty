@@ -7,6 +7,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Data.Connection;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Interactions;
@@ -18,6 +19,7 @@ using HarnessHub.Contracts.Sessions;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.Views.Chat;
 
 /// <summary>
@@ -230,6 +232,61 @@ internal static class ChatListModeChecks
             Assert(phase.HasProgress && phase.Segments.Count == 5 && phase.Segments.Count(segment => segment.IsDone) == 3,
                 "phase progress segments do not match the task's own step counts");
             Assert(pendingCard.IsListExpanded, "the pending card row was not opened with its real controls");
+
+            // 简单审批：一条紧凑行直接给原卡自己的批准/拒绝操作，卡片自带的纯文本说明不删；
+            // 说明是 Markdown 时不降级成纯文本，仍交给原卡渲染。
+            const string plainExplanation = "运行隔离回归：只读临时目录，不触及生产数据";
+            list.ScrollIntoView(pendingCard);
+            list.UpdateLayout();
+            Pause(200);
+            pendingCard.Apply(new InteractionView
+            {
+                InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
+                RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Body = plainExplanation,
+                Options = [], AllowText = false, State = InteractionStates.Pending, Version = 2,
+                CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
+            });
+            Pause(250);
+            var cardContainer = list.ItemContainerGenerator.ContainerFromItem(pendingCard) as DependencyObject
+                ?? throw new InvalidOperationException("pending card row was not realized");
+            var compact = Descendants<Border>(cardContainer).FirstOrDefault(border => border.Name == "CompactConfirmRow");
+            var fullCard = Descendants<StackPanel>(cardContainer).FirstOrDefault(panel => panel.Name == "FullCardHost");
+            Assert(compact is not null && fullCard is not null, "the pending confirm row lost its compact or full part");
+            Assert(compact!.IsVisible && !fullCard!.IsVisible,
+                "a pending confirm card with a plain explanation was not shown as one compact row");
+            Assert(Descendants<TextBlock>(compact).Any(text => text.Text == plainExplanation && text.IsVisible),
+                "the card's own plain explanation was dropped from the compact row");
+            Assert(Descendants<Button>(compact).Any(button => ReferenceEquals(button.Command, pendingCard.ConfirmCommand) && button.IsVisible)
+                && Descendants<Button>(compact).Any(button => ReferenceEquals(button.Command, pendingCard.DeclineCommand) && button.IsVisible),
+                "the compact row did not carry the card's own approve and decline commands");
+
+            pendingCard.Apply(new InteractionView
+            {
+                InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
+                RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Body = "**运行**隔离回归：只读临时目录",
+                BodyFormat = "markdown", Options = [], AllowText = false, State = InteractionStates.Pending, Version = 3,
+                CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
+            });
+            Pause(250);
+            cardContainer = list.ItemContainerGenerator.ContainerFromItem(pendingCard) as DependencyObject
+                ?? throw new InvalidOperationException("pending card row was not realized after the body format changed");
+            compact = Descendants<Border>(cardContainer).FirstOrDefault(border => border.Name == "CompactConfirmRow");
+            fullCard = Descendants<StackPanel>(cardContainer).FirstOrDefault(panel => panel.Name == "FullCardHost");
+            Assert(compact is not null && fullCard is not null && !compact.IsVisible && fullCard.IsVisible,
+                "a Markdown explanation was flattened into the compact row instead of keeping the original card");
+
+            // 还原成纯文本说明，后续截图与断言看到的仍是常见形态。
+            pendingCard.Apply(new InteractionView
+            {
+                InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
+                RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Body = plainExplanation,
+                Options = [], AllowText = false, State = InteractionStates.Pending, Version = 4,
+                CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
+            });
+            Pause(200);
             var background = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().SingleOrDefault()
                 ?? throw new InvalidOperationException("authoritative BackgroundTask did not produce a compact row");
             Assert(background.IsSubagent && background.StatusText.Length > 0, "background row lost its real kind/status");
@@ -856,6 +913,75 @@ internal static class ChatListModeChecks
                 && reask.Calls[1].Query.ActivityIds.Count == 1,
                 "a row whose real version changed was never asked again, or unchanged rows were asked again");
 
+            // 分批读完全部已加载引用：超过每种集合上限的行在同一趟里问完，不靠下一次重建补，也不会饿死后面的窗口。
+            var bulkFeed = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
+            surface.UseActivityFeed(bulkFeed);
+            Pause(200);
+            var bulkItems = new List<TimelineActivityView>();
+            for (var index = 0; index < 250; index++)
+            {
+                bulkItems.Add(new TimelineActivityView
+                {
+                    Sequence = 100 + index, ActivityId = $"synth-bulk-{index}", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "read",
+                    Summary = $"批量读取 {index}", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now.AddMinutes(-1), ObservedAt = now, TimeSource = "receiver_observed"
+                });
+            }
+
+            bulkFeed.ApplyPage(new TimelineActivityPage(projectId, branchId, bulkItems, false, 349, null, "partial"));
+            var bulk = new SyntheticAttributionSource(new ActivityAttributionPage(projectId, branchId, [], [], [], []));
+            surface.UseAttributionSource(bulk, projectId, branchId);
+            Pause(800);
+            var askedAll = bulk.Calls.SelectMany(call => call.Query.ActivityIds).ToHashSet(StringComparer.Ordinal);
+            Assert(bulk.Calls.Count >= 2
+                && bulk.Calls.All(call => call.Query.ActivityIds.Count <= ActivityAttributionQuery.MaxReferencesPerKind)
+                && bulkItems.All(item => askedAll.Contains(item.ActivityId)),
+                "the pass did not read every loaded reference in batches within the contract's per-kind cap");
+
+            // 旧 Hub → 新 Hub：能力缺失标记必须按**服务代际**重置，切到支持查询的一代后恢复读取，
+            // 而不是被旧 Hub 置过的标记永久挡住。
+            var commands = SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
+            var events = SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name));
+            ServiceSet? serviceSet = new ServiceSet(0, null, null, never, commands, admin, events, null);
+            var switchGateway = new ServiceGateway(() => serviceSet, null);
+            group.SetBranches(new ConversationBranchesViewModel(switchGateway, projectId, group, branchId));
+            // 合成分组没有 ProjectId，绑定分支后列表不会自建 feed；这里按同一网关重新给出观测来源。
+            surface.UseActivityFeed(new TimelineActivitiesViewModel(switchGateway, projectId, () => branchId));
+            Pause(300);
+            var switchable = new SwitchableAttributionSource();
+            surface.UseAttributionSource(switchable, projectId, branchId);
+            Pause(600);
+            Assert(switchable.Calls.Count == 1, "the old-Hub attribution query did not happen once");
+            surface.Activities!.ApplyPage(new TimelineActivityPage(projectId, branchId,
+            [
+                new TimelineActivityView
+                {
+                    Sequence = 400, ActivityId = "synth-generation", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "read",
+                    Summary = "代际内的新观测", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now, ObservedAt = now, TimeSource = "receiver_observed"
+                }
+            ], false, 400, null, "partial"));
+            Pause(500);
+            Assert(switchable.Calls.Count == 1, "an unsupported query was retried within the same service generation");
+
+            serviceSet = new ServiceSet(1, null, null, never, commands, admin, events, null);
+            switchable.Page = new ActivityAttributionPage(projectId, branchId, [], [], [], []);
+            surface.Activities!.ApplyPage(new TimelineActivityPage(projectId, branchId,
+            [
+                new TimelineActivityView
+                {
+                    Sequence = 401, ActivityId = "synth-generation-2", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "read",
+                    Summary = "新一代的观测", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now, ObservedAt = now, TimeSource = "receiver_observed"
+                }
+            ], false, 401, null, "partial"));
+            Pause(600);
+            Assert(switchable.Calls.Count == 2,
+                "switching to a Hub that supports the query did not resume reading after an old Hub");
+
             Console.WriteLine("PASS: chat list mode swaps real timeline rows, filters @me, expands through the existing message detail, restores bubbles, and keeps narrow/light/dark/high-contrast layout.");
         }
         finally
@@ -967,6 +1093,26 @@ internal static class ChatListModeChecks
             return page is null
                 ? throw new NotSupportedException("Activity attribution is not supported by this server.")
                 : Task.FromResult(page);
+        }
+    }
+
+    /// <summary>
+    /// 可切换的合成来源：Page 为 null 时按旧 Hub 抛 NotSupportedException，之后可以换成真实页面，
+    /// 用来验证「能力缺失标记按服务代际重置、切到支持的 Hub 后恢复读取」。
+    /// </summary>
+    private sealed class SwitchableAttributionSource : IChatListAttributionSource
+    {
+        public ActivityAttributionPage? Page { get; set; }
+
+        public List<(Guid ProjectId, Guid BranchId, ActivityAttributionQuery Query)> Calls { get; } = [];
+
+        public Task<ActivityAttributionPage> GetAsync(Guid projectId, Guid branchId, ActivityAttributionQuery query,
+            CancellationToken cancellationToken)
+        {
+            Calls.Add((projectId, branchId, query));
+            return Page is null
+                ? throw new NotSupportedException("Activity attribution is not supported by this server.")
+                : Task.FromResult(Page);
         }
     }
 

@@ -86,12 +86,17 @@ public sealed class TrueToVisibilityConverter : IValueConverter
 /// <summary>
 /// A pending confirm card is shown as one compact horizontal row with its real approve/decline actions.
 /// Anything else (choices, text, tool approvals, multi-step) keeps the full card and expands on demand.
+/// A Markdown explanation is not flattened into the compact row: that card keeps its original rendering.
 /// </summary>
 public sealed class SimpleConfirmVisibilityConverter : IMultiValueConverter
 {
     public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
     {
-        var compact = values.Length >= 2 && values[0] is true && values[1] is true;
+        var pending = values.Length >= 1 && values[0] is true;
+        var confirm = values.Length >= 2 && values[1] is true;
+        // 第三路是可选的：正文是 Markdown 时不走紧凑行，说明不被降级成纯文本。
+        var markdown = values.Length >= 3 && values[2] is true;
+        var compact = pending && confirm && !markdown;
         var invert = string.Equals(parameter as string, "invert", StringComparison.OrdinalIgnoreCase);
         return compact ^ invert ? Visibility.Visible : Visibility.Collapsed;
     }

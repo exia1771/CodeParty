@@ -785,30 +785,36 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     /// <summary>
     /// Ask for the mappings this branch is still missing, using only the real ids that are already loaded and
-    /// the shared contract's own query shape. Nothing is asked twice for the same real row version; a failed
-    /// read goes back into the pending set. A row whose real version changed, or a reconnect, may be asked
-    /// again — evidence can arrive late, so an unknown mapping is never locked forever. Nothing is polled:
-    /// a query only happens on a rebuild caused by real data. Rows past the contract's per-kind cap stay
-    /// unattributed until they are asked for.
+    /// the shared contract's own query shape. Every loaded reference is asked for in this pass: the pending
+    /// set is de-duplicated first and then read in batches of at most the contract's per-kind cap, so nothing
+    /// starves behind the first window and no rebuild is needed to catch up. Nothing is asked twice for the
+    /// same real row version; a failed or cancelled read keeps the confirmed mappings, leaves the rest unknown
+    /// and puts the failed and not yet sent batches back into the pending set. A row whose real version
+    /// changed, or a reconnect, may be asked again — evidence can arrive late. Nothing is polled: a query
+    /// only happens on a rebuild caused by real data.
     /// </summary>
     private void EnsureAttributions(GroupViewModel group)
     {
-        if (attributionSource is null || attributionUnsupported) return;
+        if (attributionSource is null) return;
         var gateway = group.Branches?.Gateway;
-        if (gateway is not null && !gateway.SupportsActivityAttributions)
-        {
-            // 旧 Hub 没有这个查询：不发调用，按未归属展示；连接代际变化后才会再试一次。
-            attributionUnsupported = true;
-            return;
-        }
 
-        // 重连（服务集代际变化）后允许把仍然未知的行再问一次；已确认的映射不动，迟到的旧结果按代际丢弃。
+        // 先按实际服务代际重置：旧 Hub 置过的「能力缺失」不能挡住切到新 Hub 之后的重查，
+        // 已确认的映射不动，迟到的旧代结果按代际丢弃。
         var connectionGeneration = gateway?.Generation;
         if (connectionGeneration != attributionConnectionGeneration)
         {
             attributionConnectionGeneration = connectionGeneration;
+            attributionUnsupported = false;
             attributionRequested.Clear();
             attributionGeneration++;
+        }
+
+        if (attributionUnsupported) return;
+        if (gateway is not null && !gateway.SupportsActivityAttributions)
+        {
+            // 这一代 Hub 没有这个查询：不发调用，按未归属展示；服务代际变化后重新判断。
+            attributionUnsupported = true;
+            return;
         }
 
         var scope = attributionScope
@@ -822,7 +828,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             .Select(row => (Id: row.View.ActivityId, Version: row.View.Sequence))
             .Distinct()
             .Where(entry => !attributionRequested.Contains(ActivityKey(entry.Id, entry.Version)))
-            .Take(ActivityAttributionQuery.MaxReferencesPerKind)
             .ToList() ?? [];
         var background = group.Background.Items
             .Select(item => (
@@ -830,45 +835,62 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                 Version: item.Row.Source.Task.UpdatedAt.UtcTicks))
             .Distinct()
             .Where(entry => !attributionRequested.Contains(BackgroundKey(entry.Reference, entry.Version)))
-            .Take(ActivityAttributionQuery.MaxReferencesPerKind)
             .ToList();
         if (activities.Count == 0 && background.Count == 0) return;
 
-        var activityKeys = activities.Select(entry => ActivityKey(entry.Id, entry.Version)).ToList();
-        var backgroundKeys = background.Select(entry => BackgroundKey(entry.Reference, entry.Version)).ToList();
-        foreach (var key in activityKeys) attributionRequested.Add(key);
-        foreach (var key in backgroundKeys) attributionRequested.Add(key);
+        // 先登记再发：重建期间不会把同一批再问一遍；失败时按批放回。
+        foreach (var entry in activities) attributionRequested.Add(ActivityKey(entry.Id, entry.Version));
+        foreach (var entry in background) attributionRequested.Add(BackgroundKey(entry.Reference, entry.Version));
 
-        var query = new ActivityAttributionQuery
-        {
-            ActivityIds = activities.Select(entry => entry.Id).Distinct(StringComparer.Ordinal).ToList(),
-            BackgroundTasks = background.Select(entry => entry.Reference).Distinct().ToList()
-        };
-        _ = LoadAttributionsAsync(projectId, branchId, query, attributionGeneration, activityKeys, backgroundKeys);
+        _ = LoadAttributionBatchesAsync(projectId, branchId, activities, background, attributionGeneration);
     }
 
-    private async Task LoadAttributionsAsync(Guid projectId, Guid branchId, ActivityAttributionQuery query, int version,
-        IReadOnlyList<string> activityKeys, IReadOnlyList<string> backgroundKeys)
+    /// <summary>
+    /// Reads every pending reference in batches of at most <see cref="ActivityAttributionQuery.MaxReferencesPerKind"/>
+    /// per kind. A page from another scope is still dropped whole, a late page of a previous generation is
+    /// discarded, and a failure stops the pass without losing what is already confirmed.
+    /// </summary>
+    private async Task LoadAttributionBatchesAsync(Guid projectId, Guid branchId,
+        IReadOnlyList<(string Id, long Version)> activities,
+        IReadOnlyList<(ActivityBackgroundRef Reference, long Version)> background, int version)
     {
-        try
+        var activityIndex = 0;
+        var backgroundIndex = 0;
+        while (activityIndex < activities.Count || backgroundIndex < background.Count)
         {
-            var page = await attributionSource!.GetAsync(projectId, branchId, query, CancellationToken.None);
-            // 分支切换、历史清空或重连之后迟到的结果直接丢弃：已确认的旧轮归属不会被新轮覆盖。
-            if (version != attributionGeneration) return;
-            attributions.ApplyScoped(page, projectId, branchId);
-        }
-        catch (NotSupportedException)
-        {
-            // 旧 Hub 没有这个查询（共享接口的默认实现即抛此异常）：按未归属展示，不再重试。
-            if (version == attributionGeneration) attributionUnsupported = true;
-            return;
-        }
-        catch (Exception)
-        {
-            // 读取失败保留已有归属；这一批放回待问集合，下次重建重试。
-            foreach (var key in activityKeys) attributionRequested.Remove(key);
-            foreach (var key in backgroundKeys) attributionRequested.Remove(key);
-            return;
+            var activityBatch = activities.Skip(activityIndex).Take(ActivityAttributionQuery.MaxReferencesPerKind).ToList();
+            activityIndex += activityBatch.Count;
+            var backgroundBatch = background.Skip(backgroundIndex).Take(ActivityAttributionQuery.MaxReferencesPerKind).ToList();
+            backgroundIndex += backgroundBatch.Count;
+            var query = new ActivityAttributionQuery
+            {
+                ActivityIds = activityBatch.Select(entry => entry.Id).Distinct(StringComparer.Ordinal).ToList(),
+                BackgroundTasks = backgroundBatch.Select(entry => entry.Reference).Distinct().ToList()
+            };
+
+            try
+            {
+                var page = await attributionSource!.GetAsync(projectId, branchId, query, CancellationToken.None);
+                // 分支切换、历史清空或重连之后迟到的结果直接丢弃：已确认的旧轮归属不会被新轮覆盖。
+                if (version != attributionGeneration) return;
+                attributions.ApplyScoped(page, projectId, branchId);
+            }
+            catch (NotSupportedException)
+            {
+                // 旧 Hub 没有这个查询（共享接口的默认实现即抛此异常）：按未归属展示，不再重试。
+                if (version == attributionGeneration) attributionUnsupported = true;
+                break;
+            }
+            catch (Exception)
+            {
+                // 读取失败或被取消：已确认的映射保持，未查到的保持未知。
+                // 失败的这批和还没发的批次放回待问集合，下次重建重试。
+                foreach (var entry in activities.Skip(activityIndex - activityBatch.Count))
+                    attributionRequested.Remove(ActivityKey(entry.Id, entry.Version));
+                foreach (var entry in background.Skip(backgroundIndex - backgroundBatch.Count))
+                    attributionRequested.Remove(BackgroundKey(entry.Reference, entry.Version));
+                break;
+            }
         }
 
         dirty = true;
