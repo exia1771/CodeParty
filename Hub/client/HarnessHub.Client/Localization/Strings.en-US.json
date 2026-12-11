@@ -4712,5 +4712,8 @@
   "Chat.List.Expand": "Expand",
   "Chat.List.PartialDuration": "partial duration",
   "Chat.List.LocateInChat": "Show in chat",
-  "Chat.List.DayDividers": "Day separators"
+  "Chat.List.DayDividers": "Day separators",
+  "Chat.List.QuoteUnknown": "Reply: author unknown",
+  "Chat.List.PendingPartial": "partial",
+  "Chat.List.PendingUnknown": "unknown"
 }

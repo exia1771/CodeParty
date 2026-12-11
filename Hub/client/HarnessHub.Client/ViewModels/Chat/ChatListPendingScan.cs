@@ -20,6 +20,9 @@ public sealed class ChatListPendingScan(ServiceGateway gateway, Guid projectId, 
 
     public bool IsRunning { get; private set; }
 
+    /// <summary>The branch this run actually scanned; null when there was no branch to scan.</summary>
+    public Guid? ScannedBranchId { get; private set; }
+
     /// <summary>True only after the cursor chain ended and every card's branch was verified.</summary>
     public bool IsComplete { get; private set; }
 
@@ -45,6 +48,7 @@ public sealed class ChatListPendingScan(ServiceGateway gateway, Guid projectId, 
         ConfirmedCount = 0;
         UnverifiedCount = 0;
         PagesRead = 0;
+        ScannedBranchId = null;
         seen.Clear();
         confirmed.Clear();
 
@@ -52,10 +56,12 @@ public sealed class ChatListPendingScan(ServiceGateway gateway, Guid projectId, 
         {
             if (branchId() is not { } branch)
             {
+                ScannedBranchId = null;
                 IncompleteReason = "no-branch";
                 return;
             }
 
+            ScannedBranchId = branch;
             string? cursor = null;
             while (true)
             {

@@ -4712,5 +4712,8 @@
   "Chat.List.Expand": "展开",
   "Chat.List.PartialDuration": "部分耗时",
   "Chat.List.LocateInChat": "在聊天中查看",
-  "Chat.List.DayDividers": "日期分隔"
+  "Chat.List.DayDividers": "日期分隔",
+  "Chat.List.QuoteUnknown": "回复：作者未知",
+  "Chat.List.PendingPartial": "部分",
+  "Chat.List.PendingUnknown": "未知"
 }

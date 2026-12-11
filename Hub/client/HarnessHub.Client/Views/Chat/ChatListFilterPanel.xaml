@@ -95,8 +95,8 @@
             <StackPanel Orientation="Horizontal">
                 <TextBlock Text="{loc:T Chat.List.OnlyPending}" />
                 <Border Style="{StaticResource Chip}" Margin="8,0,0,0" Background="{DynamicResource Brush.WarningSoft}"
-                        Visibility="{Binding HasPending, Converter={StaticResource VisibleWhen}}">
-                    <TextBlock Text="{Binding PendingCount}" Foreground="{DynamicResource Brush.Warning}" />
+                        Visibility="{Binding HasPendingChip, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="{Binding PendingChipText}" Foreground="{DynamicResource Brush.Warning}" />
                 </Border>
             </StackPanel>
         </CheckBox>

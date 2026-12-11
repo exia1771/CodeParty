@@ -12,6 +12,7 @@
         <chatViews:InvolvesSelfVisibilityConverter x:Key="InvolvesSelfVisibility" />
         <chatViews:TrueToVisibilityConverter x:Key="VisibleWhenTrue" />
         <chatViews:SimpleConfirmVisibilityConverter x:Key="SimpleConfirmVisibility" />
+        <chatViews:NarrowRowConverter x:Key="NarrowRow" />
 
         <!-- 胶囊按钮：回复数量、定位这类行内次要操作，沿用凹陷面与既有圆角。 -->
         <Style x:Key="CapsuleButton" TargetType="Button">
@@ -299,13 +300,34 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.Surface.Card}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Border Grid.Column="0" Grid.Row="0" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.Surface.Card}">
                             <controls:HubIcon Kind="Shield" Width="14" Height="14" Foreground="{DynamicResource Brush.Warning}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
-                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                        <StackPanel Grid.Column="1" Grid.Row="0" Margin="14,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="TextWrapping" Value="NoWrap" />
+                                        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                                        <Style.Triggers>
+                                            <!-- 窄窗：操作换到文案下方，标题整行显示，不再被两个按钮挤成「确认…」。 -->
+                                            <DataTrigger Value="True">
+                                                <DataTrigger.Binding>
+                                                    <Binding RelativeSource="{RelativeSource AncestorType=Border}" Path="ActualWidth"
+                                                             Converter="{StaticResource NarrowRow}" ConverterParameter="560" />
+                                                </DataTrigger.Binding>
+                                                <Setter Property="TextWrapping" Value="Wrap" />
+                                                <Setter Property="TextTrimming" Value="None" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
                             <TextBlock Text="{Binding RequesterName}" Style="{StaticResource RowMeta}" Margin="0,2,0,0"
                                        TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                             <!-- 卡片自带的说明不删：纯文本说明原样显示在这里，Markdown 说明仍交给原卡渲染。 -->
@@ -313,7 +335,28 @@
                                        TextWrapping="Wrap"
                                        Visibility="{Binding PlainBody, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel x:Name="CompactActions">
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Setter Property="Grid.Column" Value="2" />
+                                    <Setter Property="Grid.Row" Value="0" />
+                                    <Setter Property="Orientation" Value="Horizontal" />
+                                    <Setter Property="VerticalAlignment" Value="Center" />
+                                    <Style.Triggers>
+                                        <!-- 窄窗：两个原操作排到说明下方，标题和说明保留整行宽度。 -->
+                                        <DataTrigger Value="True">
+                                            <DataTrigger.Binding>
+                                                <Binding RelativeSource="{RelativeSource AncestorType=Border}" Path="ActualWidth"
+                                                         Converter="{StaticResource NarrowRow}" ConverterParameter="560" />
+                                            </DataTrigger.Binding>
+                                            <Setter Property="Grid.Column" Value="1" />
+                                            <Setter Property="Grid.Row" Value="1" />
+                                            <Setter Property="Margin" Value="14,10,0,0" />
+                                            <Setter Property="HorizontalAlignment" Value="Left" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
                             <Button Style="{StaticResource CardPrimaryButton}" MinHeight="30" Padding="14,0" Margin="0,0,8,0"
                                     Command="{Binding ConfirmCommand}" Content="{loc:T Chat.0286}"
                                     AutomationProperties.Name="{loc:T Chat.0286}" />

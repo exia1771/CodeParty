@@ -57,6 +57,10 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     private int mentionCount;
     private int visibleContentCount;
     private bool inCollectionChange;
+    private Func<Guid, bool?>? replyTargetIsMine;
+    private bool scanPendingKnown;
+    private bool scanPendingComplete;
+    private int scanPendingCount;
 
     public ChatListFilterViewModel(GroupViewModel group)
     {
@@ -248,6 +252,69 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
 
     public bool HasPending => pendingCount > 0;
 
+    /// <summary>
+    /// The panel's pending number. With a scan result it is the verified count for the whole branch; a scan
+    /// that did not finish, or cards whose branch could not be verified, are marked partial or unknown
+    /// instead of being shown as a total. Without a scan it falls back to the loaded rows.
+    /// </summary>
+    public string PendingChipText => scanPendingKnown
+        ? scanPendingComplete
+            ? scanPendingCount.ToString()
+            : scanPendingCount > 0
+                ? $"{scanPendingCount} · {Loc.T("Chat.List.PendingPartial")}"
+                : Loc.T("Chat.List.PendingUnknown")
+        : pendingCount.ToString();
+
+    public bool HasPendingChip => scanPendingKnown
+        ? !scanPendingComplete || scanPendingCount > 0
+        : pendingCount > 0;
+
+    public bool HasPendingScan => scanPendingKnown;
+
+    public bool IsPendingScanComplete => scanPendingComplete;
+
+    public int PendingScanCount => scanPendingCount;
+
+    /// <summary>Publishes the full-scan result; an incomplete scan is never shown as a total.</summary>
+    public void SetPendingScanResult(int confirmed, int unverified, bool complete)
+    {
+        scanPendingKnown = true;
+        scanPendingComplete = complete;
+        scanPendingCount = confirmed;
+        RaisePendingScanChanged();
+    }
+
+    /// <summary>Drops the scan number so a value from another branch or an earlier state is never reused.</summary>
+    public void ClearPendingScanResult()
+    {
+        if (!scanPendingKnown && !scanPendingComplete && scanPendingCount == 0) return;
+        scanPendingKnown = false;
+        scanPendingComplete = false;
+        scanPendingCount = 0;
+        RaisePendingScanChanged();
+    }
+
+    private void RaisePendingScanChanged()
+    {
+        OnPropertyChanged(nameof(PendingChipText));
+        OnPropertyChanged(nameof(HasPendingChip));
+        OnPropertyChanged(nameof(HasPendingScan));
+        OnPropertyChanged(nameof(IsPendingScanComplete));
+        OnPropertyChanged(nameof(PendingScanCount));
+    }
+
+    /// <summary>Out-of-page reply targets count as "mine" only when their author was really verified.</summary>
+    public void UseReplyTargetLookup(Func<Guid, bool?>? lookup)
+    {
+        replyTargetIsMine = lookup;
+        myMessageIds = null;
+        View.Refresh();
+        RefreshCounts();
+    }
+
+    /// <summary>A card's pending state changed; the list re-reads the whole pending set.</summary>
+    public event Action? PendingStateChanged;
+
     public int PendingCount
     {
         get => pendingCount;
@@ -367,7 +434,8 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// "涉及我": the body @mentions me, the message answers one of my messages, or the card is waiting on me.
-    /// Only what is actually loaded can be judged; an unloaded reply target is never assumed.
+    /// A reply target that is not loaded counts only when its author was really verified for this branch;
+    /// an unverified target is never assumed to be mine.
     /// A loaded reply is its own row, so a root no longer stands in for the replies under it.
     /// </summary>
     public bool Involves(object item) => IsMention(item) || IsReplyToMe(item) || IsPending(item);
@@ -381,7 +449,10 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     {
         if (item is not MessageItemViewModel message) return false;
         // 只有 ReplyToMessageId 是实际直接回复目标；ParentMessageId 只是扁平 thread root，不能当作回复主楼作者。
-        return !message.IsMine && message.ReplyToMessageId is { } replyTo && MyMessageIds().Contains(replyTo);
+        if (message.IsMine || message.ReplyToMessageId is not { } replyTo) return false;
+        if (MyMessageIds().Contains(replyTo)) return true;
+        // 页外目标：只有核实过作者是我的才算；未知一律不算。
+        return replyTargetIsMine?.Invoke(replyTo) == true;
     }
 
     /// <summary>
@@ -545,6 +616,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
             myMessageIds = null;
             if (pendingOnly || mentionsMe) View.Refresh();
             RefreshCounts();
+            PendingStateChanged?.Invoke();
         }
     }
 

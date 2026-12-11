@@ -84,6 +84,21 @@ public sealed class TrueToVisibilityConverter : IValueConverter
 }
 
 /// <summary>
+/// True when the row is narrower than the converter parameter (DIP). The compact confirm row uses it to move
+/// its real actions below the text instead of squeezing the title and the explanation into a thin column.
+/// </summary>
+public sealed class NarrowRowConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is double width && width > 0
+        && double.TryParse(parameter as string, NumberStyles.Float, CultureInfo.InvariantCulture, out var threshold)
+        && width < threshold;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>
 /// A pending confirm card is shown as one compact horizontal row with its real approve/decline actions.
 /// Anything else (choices, text, tool approvals, multi-step) keeps the full card and expands on demand.
 /// A Markdown explanation is not flattened into the compact row: that card keeps its original rendering.

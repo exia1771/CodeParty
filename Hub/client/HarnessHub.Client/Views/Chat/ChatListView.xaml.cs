@@ -6,10 +6,12 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Client.Views.Chat;
@@ -35,7 +37,14 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private readonly HashSet<string> attributionRequested = [];
     private IChatListAttributionSource? attributionSource;
     private (Guid ProjectId, Guid BranchId)? attributionScope;
+    private readonly ChatListQuoteTargetStore quoteTargets = new();
+    private readonly HashSet<Guid> quoteRequested = [];
+    private IChatListQuoteTargetSource? quoteSource;
+    private (Guid ProjectId, Guid BranchId)? quoteScope;
+    private int quoteGeneration;
     private ChatListPendingScan? pendingScan;
+    private bool pendingRescanWanted;
+    private int pendingGeneration;
     private int attributionGeneration;
     private bool attributionUnsupported;
     private long? attributionConnectionGeneration;
@@ -94,9 +103,21 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         private set
         {
             if (ReferenceEquals(filter, value)) return;
-            if (filter is not null) filter.Changed -= OnFilterChanged;
+            if (filter is not null)
+            {
+                filter.Changed -= OnFilterChanged;
+                filter.PendingStateChanged -= OnPendingStateChanged;
+            }
+
             filter = value;
-            if (filter is not null) filter.Changed += OnFilterChanged;
+            if (filter is not null)
+            {
+                filter.Changed += OnFilterChanged;
+                filter.PendingStateChanged += OnPendingStateChanged;
+                // 「涉及我」只认真实核实过的页外回复目标；未知的目标不算。
+                filter.UseReplyTargetLookup(quoteTargets.IsMine);
+            }
+
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Filter)));
         }
     }
@@ -110,6 +131,30 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     /// <summary>Full pending scan for this branch; null when there is no project/branch context yet.</summary>
     internal ChatListPendingScan? Pending => pendingScan;
 
+    /// <summary>已核实的页外回复目标；读不到的目标记为未知，列表不猜作者。</summary>
+    internal ChatListQuoteTargetStore QuoteTargets => quoteTargets;
+
+    /// <summary>
+    /// Inject a read-only source over the shared message queries (synthetic checks use their own
+    /// implementation of the same contract; production binds the gateway source in <see cref="BindGroup"/>).
+    /// Null means there is no source: every out-of-page reply target stays unverified.
+    /// </summary>
+    internal void UseQuoteTargetSource(IChatListQuoteTargetSource? source, Guid? projectId = null, Guid? branchId = null)
+    {
+        quoteSource = source;
+        quoteScope = projectId is { } project && branchId is { } branch ? (project, branch) : null;
+        ResetQuoteTargets();
+        dirty = true;
+        if (IsVisible) RebuildVisibleRows();
+    }
+
+    private void ResetQuoteTargets()
+    {
+        quoteTargets.Reset();
+        quoteRequested.Clear();
+        quoteGeneration++;
+    }
+
     /// <summary>Synthetic checks inject their own scan; production builds it from the group's gateway.</summary>
     internal void UsePendingScan(ChatListPendingScan scan) => pendingScan = scan;
 
@@ -120,12 +165,51 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         pendingScan = new ChatListPendingScan(branches.Gateway, projectId, () => group.Branches?.ViewedBranchId);
     }
 
-    /// <summary>Re-read the pending set; independent of the reader's filter and of how much history is loaded.</summary>
+    /// <summary>
+    /// Re-read the pending set; independent of the reader's filter and of how much history is loaded.
+    /// The panel's number is dropped first, so a number from another branch or from before a card was
+    /// handled is never left on screen.
+    /// </summary>
     private void RefreshPendingScan()
     {
-        if (pendingScan is null || !IsVisible) return;
-        _ = pendingScan.RunAsync();
+        if (pendingScan is null || !IsVisible)
+        {
+            filter?.ClearPendingScanResult();
+            return;
+        }
+
+        pendingGeneration++;
+        _ = RunPendingScanAsync();
     }
+
+    /// <summary>
+    /// Runs the full pending scan and hands its confirmed count and completeness to the filter panel.
+    /// A request that arrives while a scan is running, or a scan that started before the branch or a card
+    /// changed, is re-run against the latest scope instead of publishing a stale number.
+    /// </summary>
+    private async Task RunPendingScanAsync(int depth = 0)
+    {
+        if (pendingScan is null || depth > 3) return;
+        if (pendingScan.IsRunning)
+        {
+            pendingRescanWanted = true;
+            return;
+        }
+
+        pendingRescanWanted = false;
+        filter?.ClearPendingScanResult();
+        var generation = pendingGeneration;
+        await pendingScan.RunAsync();
+        if (pendingRescanWanted || generation != pendingGeneration)
+        {
+            await RunPendingScanAsync(depth + 1);
+            return;
+        }
+
+        filter?.SetPendingScanResult(pendingScan.ConfirmedCount, pendingScan.UnverifiedCount, pendingScan.IsComplete);
+    }
+
+    private void OnPendingStateChanged() => RefreshPendingScan();
 
     /// <summary>
     /// Inject a read-only attribution source over the shared contract (synthetic checks use their own
@@ -319,6 +403,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetAttributions();
+        ResetQuoteTargets();
         ResetThreadObservation();
 
         observedGroup = group;
@@ -333,6 +418,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             AttachActivityFeed(observedGroup);
             AttachPendingScan(observedGroup);
             AttachAttributionSource(observedGroup);
+            AttachQuoteTargetSource(observedGroup);
             if (IsVisible) observedGroup.Work.SetWatched(this, true);
         }
 
@@ -358,6 +444,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                 AttachActivityFeed(observedGroup);
                 AttachPendingScan(observedGroup);
                 AttachAttributionSource(observedGroup);
+                AttachQuoteTargetSource(observedGroup);
             }
             dirty = true;
             if (IsVisible) RebuildVisibleRows();
@@ -372,6 +459,16 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         if (attributionSource is not null || group.Branches is not { } branches) return;
         attributionSource = new ChatListGatewayAttributionSource(branches.Gateway);
+    }
+
+    /// <summary>
+    /// 生产来源：桌面网关上的真实只读消息查询。合成检查用 <see cref="UseQuoteTargetSource"/> 覆盖它；
+    /// 没有分支/网关时保持无来源，页外回复目标一律未核实。
+    /// </summary>
+    private void AttachQuoteTargetSource(GroupViewModel group)
+    {
+        if (quoteSource is not null || group.Branches is not { } branches) return;
+        quoteSource = new ChatListGatewayQuoteTargetSource(branches.Gateway);
     }
 
     private void AttachBranches(ConversationBranchesViewModel? branches)
@@ -400,6 +497,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetAttributions();
+        ResetQuoteTargets();
         ResetThreadObservation();
         RefreshPendingScan();
         scrollPending = true;
@@ -415,6 +513,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetAttributions();
+        ResetQuoteTargets();
         ResetThreadObservation();
         scrollPending = true;
         dirty = true;
@@ -499,6 +598,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         observedGroup = null;
         attributionSource = null;
         attributionScope = null;
+        quoteSource = null;
+        quoteScope = null;
+        ResetQuoteTargets();
         activityGroups.Clear();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
@@ -534,6 +636,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         IsEmpty = !composed.Any(row => row is not DayDividerViewModel and not HistoryEdgeViewModel);
         dirty = false;
         EnsureAttributions(group);
+        EnsureQuoteTargets(group);
         rebuilding = false;
 
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
@@ -897,8 +1000,108 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         if (IsVisible) RebuildVisibleRows();
     }
 
-    private static string ActivityKey(string activityId, long version) => $"a:{activityId}|{version}";
+    /// <summary>
+    /// Verify the authors of out-of-page reply targets: only real <c>ReplyToMessageId</c> values whose target
+    /// is not loaded are asked for, once each. The result is checked against the current project, branch and
+    /// what is actually visible; anything else stays unknown and is never guessed.
+    /// </summary>
+    private void EnsureQuoteTargets(GroupViewModel group)
+    {
+        if (quoteSource is null) return;
+        var scope = quoteScope
+            ?? (group.ProjectId is { } groupProject && group.Branches?.ViewedBranchId is { } groupBranch
+                ? (groupProject, groupBranch)
+                : ((Guid, Guid)?)null);
+        if (scope is not { } resolved) return;
+        var (projectId, branchId) = resolved;
 
+        var loaded = LoadedMessageIds();
+        var pending = group.TimelineItems.OfType<MessageItemViewModel>()
+            .Concat(filter?.LoadedReplies() ?? [])
+            .Where(message => message.ReplyToMessageId is not null)
+            .Select(message => message.ReplyToMessageId!.Value)
+            .Distinct()
+            .Where(id => !loaded.Contains(id) && !quoteRequested.Contains(id))
+            .ToList();
+        if (pending.Count == 0) return;
+
+        // 先登记再发：重建期间不会把同一个目标再问一遍；失败时按批放回。
+        foreach (var id in pending) quoteRequested.Add(id);
+        _ = LoadQuoteTargetsAsync(projectId, branchId, pending, quoteGeneration);
+    }
+
+    private async Task LoadQuoteTargetsAsync(Guid projectId, Guid branchId, IReadOnlyList<Guid> ids, int version)
+    {
+        IReadOnlyList<MessageView> page;
+        try
+        {
+            page = await quoteSource!.GetAsync(projectId, ids, CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // 读取失败：这一批放回待问集合，下次重建重试；已确认的结果不动。
+            foreach (var id in ids) quoteRequested.Remove(id);
+            return;
+        }
+
+        // 分支切换、历史清空或换组之后迟到的结果直接丢弃：旧范围的作者不会写进新范围。
+        if (version != quoteGeneration) return;
+
+        var returned = new HashSet<Guid>();
+        foreach (var message in page)
+        {
+            returned.Add(message.MessageId);
+            var inScope = message.ProjectId == projectId && message.BranchId == branchId;
+            quoteTargets.Confirm(inScope
+                ? new ChatListQuoteTarget(message.MessageId, true, message.AuthorAgentId is null, AuthorNameOf(message), message.Body)
+                : new ChatListQuoteTarget(message.MessageId, false, false, null, null));
+        }
+
+        // 问过但没回来的目标（不可见或已不存在）：未知，不猜作者。
+        foreach (var id in ids.Where(id => !returned.Contains(id)))
+            quoteTargets.Confirm(new ChatListQuoteTarget(id, false, false, null, null));
+
+        ApplyQuoteTexts();
+        // 「涉及我」与胶囊都只认真实核实过的作者：刷新筛选，让新结果生效。
+        filter?.Refresh();
+    }
+
+    /// <summary>Writes the verified author into the quote capsule of an out-of-page target; unknown says so.</summary>
+    private void ApplyQuoteTexts()
+    {
+        if (observedGroup is null) return;
+        var loaded = LoadedMessageIds();
+        foreach (var message in observedGroup.TimelineItems.OfType<MessageItemViewModel>()
+                     .Concat(filter?.LoadedReplies() ?? []))
+        {
+            if (message.ReplyToMessageId is not { } targetId || loaded.Contains(targetId)) continue;
+            if (quoteTargets.For(targetId) is not { } target) continue;
+            var text = target.IsKnown
+                ? Loc.F("Shell.0045", target.AuthorName ?? Loc.T("Shell.0003"), Shorten(target.Body))
+                : Loc.T("Chat.List.QuoteUnknown");
+            if (!string.Equals(message.ReplyToText, text, StringComparison.Ordinal)) message.ReplyToText = text;
+        }
+    }
+
+    private HashSet<Guid> LoadedMessageIds()
+    {
+        var ids = new HashSet<Guid>();
+        if (observedGroup is null) return ids;
+        foreach (var message in observedGroup.TimelineItems.OfType<MessageItemViewModel>())
+            if (message.MessageId is { } id) ids.Add(id);
+        foreach (var reply in filter?.LoadedReplies() ?? [])
+            if (reply.MessageId is { } id) ids.Add(id);
+        return ids;
+    }
+
+    private static string AuthorNameOf(MessageView message) =>
+        !string.IsNullOrWhiteSpace(message.AuthorName)
+            ? message.AuthorName!
+            : message.AuthorAgentId is null ? Loc.T("Shell.0003") : Loc.T("Ui.0045");
+
+    private static string Shorten(string? body) => body is { Length: > 40 } text ? text[..40] + "…" : body ?? string.Empty;
+
+    private static string ActivityKey(string activityId, long version) => $"a:{activityId}|{version}";
     private static string BackgroundKey(ActivityBackgroundRef reference, long version) =>
         $"b:{reference.MembershipId:N}|{reference.SessionKey}|{reference.TaskId}|{version}";
 

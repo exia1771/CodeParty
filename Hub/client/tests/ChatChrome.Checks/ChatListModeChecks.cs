@@ -8,6 +8,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Connection;
+using HarnessHub.Client.Localization;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Interactions;
@@ -645,6 +646,23 @@ internal static class ChatListModeChecks
 
             window.Width = 440;
             Pause(350);
+            // 窄窗：两个原操作排到说明下方，标题和说明保留整行宽度，不再被挤成细列。
+            list.ScrollIntoView(pendingCard);
+            list.UpdateLayout();
+            Pause(250);
+            var narrowContainer = list.ItemContainerGenerator.ContainerFromItem(pendingCard) as DependencyObject
+                ?? throw new InvalidOperationException("pending card row was not realized in the narrow window");
+            var narrowActions = Descendants<StackPanel>(narrowContainer).FirstOrDefault(panel => panel.Name == "CompactActions");
+            Assert(narrowActions is not null && Grid.GetRow(narrowActions) == 1 && Grid.GetColumn(narrowActions) == 1,
+                "the compact row kept its actions beside the text in the narrow window");
+            Assert(Descendants<Button>(narrowActions!).Count(button => button.IsVisible) == 2,
+                "the narrow row lost one of the card's real actions");
+            var narrowTitle = Descendants<TextBlock>(narrowContainer).First(text => text.Text == "确认运行测试命令");
+            Assert(narrowTitle.TextWrapping == TextWrapping.Wrap,
+                "the title was still trimmed instead of wrapping in the narrow window");
+            var titleBottom = narrowTitle.TransformToAncestor((Visual)narrowContainer).Transform(new Point(0, narrowTitle.ActualHeight)).Y;
+            var actionsTop = narrowActions!.TransformToAncestor((Visual)narrowContainer).Transform(new Point(0, 0)).Y;
+            Assert(actionsTop >= titleBottom - 0.5, "the actions were not placed below the title in the narrow window");
             Save(window, output, "list-mode-narrow.png");
             surface.Activities!.Stop();
             surface.Activities.Reset();
@@ -761,10 +779,12 @@ internal static class ChatListModeChecks
                 _ => BranchMessage(messageId, projectId, null)
             };
 
+            // 页面来源可替换：处理卡片后的重新扫描要读到新的待确认集合。
+            Func<string?, PageResult<InteractionView>> pages = PendingPage;
             var pendingQuery = SearchChecksProxy.Make<IQueryService>((method, args) =>
             {
                 if (method.Name == nameof(IQueryService.GetInteractionsAsync))
-                    return (object)Task.FromResult(PendingPage((string?)args![2]));
+                    return (object)Task.FromResult(pages((string?)args![2]));
                 if (method.Name == nameof(IQueryService.GetMessageAsync))
                     return (object)Task.FromResult(PendingMessage((Guid)args![1]!));
                 throw new NotSupportedException(method.Name);
@@ -786,10 +806,124 @@ internal static class ChatListModeChecks
                 "the scan did not dedupe by interaction id or filter by the card message's real branch");
             Assert(!scan.IsComplete && scan.IncompleteReason == "unverified",
                 "a count with unverified cards must not be reported as a complete total");
+            Assert(scan.ScannedBranchId == branchId, "the scan did not record the branch it actually read");
             Assert(scan.ConfirmedInteractionIds.Contains(interactionId),
                 "a pending card hidden by the filter was not found by the scan");
             surface.Filter.ShowCards = true;
             Pause(150);
+
+            // 面板数字：全量扫描的确认数与完整度如实显示；未核实或未读完的卡片标部分，不当作总数。
+            surface.UsePendingScan(scan);
+            surface.Activate();
+            Pause(600);
+            Assert(surface.Filter.HasPendingScan && !surface.Filter.IsPendingScanComplete && surface.Filter.PendingScanCount == 2,
+                "the panel did not show the scan's confirmed count and its incomplete state");
+            Assert(surface.Filter.PendingChipText.Contains("2", StringComparison.Ordinal)
+                && surface.Filter.PendingChipText.Contains(Loc.T("Chat.List.PendingPartial"), StringComparison.Ordinal),
+                "an unfinished scan was shown as a total instead of partial");
+
+            // 处理卡片后重新扫描：面板数字跟着更新，不沿用旧值。
+            pages = _ => new PageResult<InteractionView>
+            {
+                Items = [PendingCard(interactionId, interactionMessageId, projectId)],
+                NextCursor = null
+            };
+            pendingCard.Apply(new InteractionView
+            {
+                InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
+                RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Options = [], AllowText = false,
+                State = InteractionStates.Answered, Version = 5,
+                CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
+            });
+            Pause(600);
+            Assert(surface.Filter.IsPendingScanComplete && surface.Filter.PendingScanCount == 1
+                && surface.Filter.PendingChipText == "1",
+                "the panel kept the old number after a card was handled");
+
+            // 换分支或重扫期间：旧数字先作废，不留在面板上。
+            var gate = new TaskCompletionSource<PageResult<InteractionView>>();
+            var slowQuery = SearchChecksProxy.Make<IQueryService>((method, _) =>
+                method.Name == nameof(IQueryService.GetInteractionsAsync)
+                    ? (object)gate.Task
+                    : throw new NotSupportedException(method.Name));
+            var slowGateway = new ServiceGateway(slowQuery,
+                SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+                admin,
+                SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+                entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, TimelineActivities = true });
+            surface.UsePendingScan(new ChatListPendingScan(slowGateway, projectId, () => branchId));
+            pendingCard.Apply(new InteractionView
+            {
+                InteractionId = interactionId, ProjectId = projectId, MessageId = interactionMessageId,
+                RequesterAgentId = Guid.NewGuid(), RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm, Title = "确认运行测试命令", Options = [], AllowText = false,
+                State = InteractionStates.Pending, Version = 6,
+                CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
+            });
+            Pause(400);
+            Assert(!surface.Filter.HasPendingScan, "the panel kept a number while the new scan had not finished");
+            gate.TrySetResult(new PageResult<InteractionView> { Items = [], NextCursor = null });
+            Pause(400);
+
+            // 页外回复目标：按真实 ReplyToMessageId 批量核实作者；核实过才用于引用胶囊和「涉及我」，读不到只说未知。
+            var outOfPageTargetId = Guid.NewGuid();
+            var invisibleTargetId = Guid.NewGuid();
+            var outOfPageReply = new MessageItemViewModel(friend, "页外回复：目标不在已加载范围。", now.AddMinutes(9))
+            {
+                MessageId = Guid.NewGuid(),
+                ReplyToMessageId = outOfPageTargetId
+            };
+            var invisibleReply = new MessageItemViewModel(friend, "不可见回复：目标读不到。", now.AddMinutes(9).AddSeconds(10))
+            {
+                MessageId = Guid.NewGuid(),
+                ReplyToMessageId = invisibleTargetId
+            };
+            group.AppendTimeline(outOfPageReply, now.AddMinutes(9));
+            group.AppendTimeline(invisibleReply, now.AddMinutes(9).AddSeconds(10));
+            Pause(300);
+
+            var quoteSource = new SyntheticQuoteTargetSource([
+                QuoteMessage(outOfPageTargetId, projectId, branchId, null, "Exia", "我的页外消息")
+            ]);
+            surface.UseQuoteTargetSource(quoteSource, projectId, branchId);
+            Pause(500);
+            var askedTargets = quoteSource.Calls.SelectMany(call => call.Ids).ToHashSet();
+            Assert(askedTargets.Contains(outOfPageTargetId) && askedTargets.Contains(invisibleTargetId),
+                "the query did not use the rows' real ReplyToMessageId values");
+            Assert(outOfPageReply.ReplyToText is not null && outOfPageReply.ReplyToText!.Contains("Exia", StringComparison.Ordinal),
+                "the verified author was not used for the quote capsule");
+            Assert(surface.Filter.Involves(outOfPageReply),
+                "a reply to my verified out-of-page message was not counted as involving me");
+            Assert(invisibleReply.ReplyToText == Loc.T("Chat.List.QuoteUnknown"),
+                "an unreadable reply target did not show as unknown");
+            Assert(!surface.Filter.Involves(invisibleReply),
+                "an unverified reply target was counted as involving me");
+
+            // 切分支迟到的结果不写进新范围：整体重置后，旧范围在途的页直接丢弃。
+            var lateTargetId = Guid.NewGuid();
+            var lateReply = new MessageItemViewModel(friend, "迟到的页外回复。", now.AddMinutes(10))
+            {
+                MessageId = Guid.NewGuid(),
+                ReplyToMessageId = lateTargetId
+            };
+            group.AppendTimeline(lateReply, now.AddMinutes(10));
+            Pause(300);
+            var late = new ControllableQuoteTargetSource();
+            surface.UseQuoteTargetSource(late, projectId, branchId);
+            Pause(300);
+            Assert(late.Calls.Count >= 1, "the out-of-page query did not start");
+            surface.UseQuoteTargetSource(late, projectId, branchId);
+            Pause(300);
+            Assert(late.Calls.Count >= 2, "the scope reset did not ask again");
+            late.Complete(0, [QuoteMessage(lateTargetId, projectId, branchId, null, "Exia", "旧范围的页外消息")]);
+            Pause(300);
+            Assert(surface.QuoteTargets.For(lateTargetId) is null,
+                "a late page from the previous scope was applied to the new scope");
+            late.Complete(1, [QuoteMessage(lateTargetId, projectId, branchId, null, "Exia", "新范围的页外消息")]);
+            Pause(300);
+            Assert(surface.QuoteTargets.For(lateTargetId) is { IsKnown: true },
+                "the page of the current scope was not applied");
 
             // 归属接缝：显式合成 fixture 只按真实输入 ID 返回映射；列表不自行推导，未映射即未归属。
             surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
@@ -1131,6 +1265,46 @@ internal static class ChatListModeChecks
         AuthorPrincipalId = "synthetic-friend", Kind = "interaction", Body = "合成卡片消息",
         Mentions = [], CreatedAt = DateTimeOffset.UtcNow
     };
+
+    private static MessageView QuoteMessage(Guid messageId, Guid projectId, Guid? branchId, Guid? authorAgentId,
+        string? authorName, string body) => new()
+    {
+        MessageId = messageId, ProjectId = projectId, ThreadId = messageId, BranchId = branchId,
+        AuthorPrincipalId = "synthetic", AuthorAgentId = authorAgentId, AuthorName = authorName,
+        Kind = "text", Body = body, Mentions = [], CreatedAt = DateTimeOffset.UtcNow
+    };
+
+    /// <summary>只按真实 ID 返回页外目标的合成来源；读不到的目标不返回，列表必须按未知处理。</summary>
+    private sealed class SyntheticQuoteTargetSource(IReadOnlyList<MessageView> page) : IChatListQuoteTargetSource
+    {
+        public List<(Guid ProjectId, IReadOnlyList<Guid> Ids)> Calls { get; } = [];
+
+        public Task<IReadOnlyList<MessageView>> GetAsync(Guid projectId, IReadOnlyList<Guid> messageIds,
+            CancellationToken cancellationToken)
+        {
+            Calls.Add((projectId, messageIds));
+            return Task.FromResult(page);
+        }
+    }
+
+    /// <summary>可手动完成的合成来源：用来验证切分支后迟到的旧范围结果被丢弃。</summary>
+    private sealed class ControllableQuoteTargetSource : IChatListQuoteTargetSource
+    {
+        private readonly List<TaskCompletionSource<IReadOnlyList<MessageView>>> pending = [];
+
+        public List<(Guid ProjectId, IReadOnlyList<Guid> Ids)> Calls { get; } = [];
+
+        public Task<IReadOnlyList<MessageView>> GetAsync(Guid projectId, IReadOnlyList<Guid> messageIds,
+            CancellationToken cancellationToken)
+        {
+            Calls.Add((projectId, messageIds));
+            var completion = new TaskCompletionSource<IReadOnlyList<MessageView>>();
+            pending.Add(completion);
+            return completion.Task;
+        }
+
+        public void Complete(int index, IReadOnlyList<MessageView> page) => pending[index].TrySetResult(page);
+    }
 
     private sealed class Channel : IMessageChannel
     {
