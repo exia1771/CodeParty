@@ -10,6 +10,7 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -36,6 +37,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private (Guid ProjectId, Guid BranchId)? attributionScope;
     private ChatListPendingScan? pendingScan;
     private int attributionGeneration;
+    private bool attributionUnsupported;
+    private long? attributionConnectionGeneration;
     private ChatListFilterViewModel? filter;
     private GroupViewModel? observedGroup;
     private ConversationBranchesViewModel? observedBranches;
@@ -125,8 +128,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Inject the desktop read-only attribution source (synthetic checks today, the real adapter at
-    /// integration). Null means there is no source: every row stays unattributed at its own time position.
+    /// Inject a read-only attribution source over the shared contract (synthetic checks use their own
+    /// implementation of the same contract; production binds the gateway source in <see cref="BindGroup"/>).
+    /// Null means there is no source: every row stays unattributed at its own time position.
     /// The optional scope is only for a synthetic window that has no live group; production reads the
     /// group's own project and viewed branch.
     /// </summary>
@@ -143,6 +147,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         attributions.Reset();
         attributionRequested.Clear();
+        attributionUnsupported = false;
+        attributionConnectionGeneration = null;
         attributionGeneration++;
     }
 
@@ -326,6 +332,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             AttachBranches(observedGroup.Branches);
             AttachActivityFeed(observedGroup);
             AttachPendingScan(observedGroup);
+            AttachAttributionSource(observedGroup);
             if (IsVisible) observedGroup.Work.SetWatched(this, true);
         }
 
@@ -350,10 +357,21 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             {
                 AttachActivityFeed(observedGroup);
                 AttachPendingScan(observedGroup);
+                AttachAttributionSource(observedGroup);
             }
             dirty = true;
             if (IsVisible) RebuildVisibleRows();
         }
+    }
+
+    /// <summary>
+    /// 生产来源：桌面网关上的真实只读归属查询。合成检查用 <see cref="UseAttributionSource"/> 覆盖它；
+    /// 没有分支/网关时保持无来源，所有行按未归属展示。
+    /// </summary>
+    private void AttachAttributionSource(GroupViewModel group)
+    {
+        if (attributionSource is not null || group.Branches is not { } branches) return;
+        attributionSource = new ChatListGatewayAttributionSource(branches.Gateway);
     }
 
     private void AttachBranches(ConversationBranchesViewModel? branches)
@@ -479,6 +497,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         Filter?.Dispose();
         Filter = null;
         observedGroup = null;
+        attributionSource = null;
+        attributionScope = null;
         activityGroups.Clear();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
@@ -764,13 +784,33 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Ask for the mappings this branch is still missing, using only the real ids that are already loaded.
-    /// Nothing is asked twice; a failed read goes back into the pending set and is retried on the next
-    /// rebuild, never guessed around. Rows past the per-query cap stay unattributed until they are asked for.
+    /// Ask for the mappings this branch is still missing, using only the real ids that are already loaded and
+    /// the shared contract's own query shape. Nothing is asked twice for the same real row version; a failed
+    /// read goes back into the pending set. A row whose real version changed, or a reconnect, may be asked
+    /// again — evidence can arrive late, so an unknown mapping is never locked forever. Nothing is polled:
+    /// a query only happens on a rebuild caused by real data. Rows past the contract's per-kind cap stay
+    /// unattributed until they are asked for.
     /// </summary>
     private void EnsureAttributions(GroupViewModel group)
     {
-        if (attributionSource is null) return;
+        if (attributionSource is null || attributionUnsupported) return;
+        var gateway = group.Branches?.Gateway;
+        if (gateway is not null && !gateway.SupportsActivityAttributions)
+        {
+            // 旧 Hub 没有这个查询：不发调用，按未归属展示；连接代际变化后才会再试一次。
+            attributionUnsupported = true;
+            return;
+        }
+
+        // 重连（服务集代际变化）后允许把仍然未知的行再问一次；已确认的映射不动，迟到的旧结果按代际丢弃。
+        var connectionGeneration = gateway?.Generation;
+        if (connectionGeneration != attributionConnectionGeneration)
+        {
+            attributionConnectionGeneration = connectionGeneration;
+            attributionRequested.Clear();
+            attributionGeneration++;
+        }
+
         var scope = attributionScope
             ?? (group.ProjectId is { } groupProject && group.Branches?.ViewedBranchId is { } groupBranch
                 ? (groupProject, groupBranch)
@@ -778,47 +818,56 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         if (scope is not { } resolved) return;
         var (projectId, branchId) = resolved;
 
-        var activityIds = activityFeed?.Items
-            .Select(row => row.View.ActivityId)
-            .Distinct(StringComparer.Ordinal)
-            .Where(id => !attributionRequested.Contains(ActivityKey(id)))
-            .ToList() ?? [];
-        var backgroundRefs = group.Background.Items
-            .Select(item => new ChatListBackgroundRef(item.Row.Source.MembershipId, item.Row.Source.SessionKey, item.Row.Source.Task.Id))
+        var activities = activityFeed?.Items
+            .Select(row => (Id: row.View.ActivityId, Version: row.View.Sequence))
             .Distinct()
-            .Where(reference => !attributionRequested.Contains(BackgroundKey(reference)))
+            .Where(entry => !attributionRequested.Contains(ActivityKey(entry.Id, entry.Version)))
+            .Take(ActivityAttributionQuery.MaxReferencesPerKind)
+            .ToList() ?? [];
+        var background = group.Background.Items
+            .Select(item => (
+                Reference: new ActivityBackgroundRef(item.Row.Source.MembershipId, item.Row.Source.SessionKey, item.Row.Source.Task.Id),
+                Version: item.Row.Source.Task.UpdatedAt.UtcTicks))
+            .Distinct()
+            .Where(entry => !attributionRequested.Contains(BackgroundKey(entry.Reference, entry.Version)))
+            .Take(ActivityAttributionQuery.MaxReferencesPerKind)
             .ToList();
-        if (activityIds.Count == 0 && backgroundRefs.Count == 0) return;
+        if (activities.Count == 0 && background.Count == 0) return;
 
-        // 每种集合各自的上限（与共享契约一致）；超出的部分保持未归属，下一次重建继续问。
-        var askedActivities = activityIds.Take(MaxAttributionsPerCollection).ToList();
-        var askedBackground = backgroundRefs.Take(MaxAttributionsPerCollection).ToList();
-        foreach (var id in askedActivities) attributionRequested.Add(ActivityKey(id));
-        foreach (var reference in askedBackground) attributionRequested.Add(BackgroundKey(reference));
+        var activityKeys = activities.Select(entry => ActivityKey(entry.Id, entry.Version)).ToList();
+        var backgroundKeys = background.Select(entry => BackgroundKey(entry.Reference, entry.Version)).ToList();
+        foreach (var key in activityKeys) attributionRequested.Add(key);
+        foreach (var key in backgroundKeys) attributionRequested.Add(key);
 
-        var query = new ChatListAttributionQuery { ActivityIds = askedActivities, BackgroundTasks = askedBackground };
-        _ = LoadAttributionsAsync(projectId, branchId, query, attributionGeneration);
+        var query = new ActivityAttributionQuery
+        {
+            ActivityIds = activities.Select(entry => entry.Id).Distinct(StringComparer.Ordinal).ToList(),
+            BackgroundTasks = background.Select(entry => entry.Reference).Distinct().ToList()
+        };
+        _ = LoadAttributionsAsync(projectId, branchId, query, attributionGeneration, activityKeys, backgroundKeys);
     }
 
-    private async Task LoadAttributionsAsync(Guid projectId, Guid branchId, ChatListAttributionQuery query, int version)
+    private async Task LoadAttributionsAsync(Guid projectId, Guid branchId, ActivityAttributionQuery query, int version,
+        IReadOnlyList<string> activityKeys, IReadOnlyList<string> backgroundKeys)
     {
         try
         {
             var page = await attributionSource!.GetAsync(projectId, branchId, query, CancellationToken.None);
-            // 分支切换或历史清空之后迟到的结果直接丢弃：已确认的旧轮归属不会被新轮覆盖。
+            // 分支切换、历史清空或重连之后迟到的结果直接丢弃：已确认的旧轮归属不会被新轮覆盖。
             if (version != attributionGeneration) return;
             attributions.ApplyScoped(page, projectId, branchId);
         }
         catch (NotSupportedException)
         {
             // 旧 Hub 没有这个查询（共享接口的默认实现即抛此异常）：按未归属展示，不再重试。
-            if (version == attributionGeneration) attributions.ApplyScoped(null, projectId, branchId);
+            if (version == attributionGeneration) attributionUnsupported = true;
+            return;
         }
         catch (Exception)
         {
             // 读取失败保留已有归属；这一批放回待问集合，下次重建重试。
-            foreach (var id in query.ActivityIds) attributionRequested.Remove(ActivityKey(id));
-            foreach (var reference in query.BackgroundTasks) attributionRequested.Remove(BackgroundKey(reference));
+            foreach (var key in activityKeys) attributionRequested.Remove(key);
+            foreach (var key in backgroundKeys) attributionRequested.Remove(key);
             return;
         }
 
@@ -826,13 +875,10 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         if (IsVisible) RebuildVisibleRows();
     }
 
-    /// <summary>Per-collection cap of one attribution query, matching the shared contract.</summary>
-    private const int MaxAttributionsPerCollection = 200;
+    private static string ActivityKey(string activityId, long version) => $"a:{activityId}|{version}";
 
-    private static string ActivityKey(string activityId) => "a:" + activityId;
-
-    private static string BackgroundKey(ChatListBackgroundRef reference) =>
-        $"b:{reference.MembershipId:N}|{reference.SessionKey}|{reference.TaskId}";
+    private static string BackgroundKey(ActivityBackgroundRef reference, long version) =>
+        $"b:{reference.MembershipId:N}|{reference.SessionKey}|{reference.TaskId}|{version}";
 
     private List<object> CollectActivities(GroupViewModel group)
     {

@@ -748,30 +748,16 @@ internal static class ChatListModeChecks
             var sourceEventId = Guid.NewGuid();
             var anchorId = first.MessageId!.Value;
             var sourceId = mention.MessageId!.Value;
-            var attributed = new SyntheticAttributionSource(new ChatListAttributionPage
-            {
-                ProjectId = projectId,
-                BranchId = branchId,
-                Activities = new Dictionary<string, ChatListTurnAttribution>
-                {
-                    ["synth-tool"] = new ChatListTurnAttribution
-                    {
-                        MembershipId = membershipId, AgentId = agentId, ActionId = actionId,
-                        SourceEventId = sourceEventId, SourceMessageId = sourceId, AnchorMessageId = anchorId
-                    },
-                    ["synth-skill"] = new ChatListTurnAttribution
-                    {
-                        MembershipId = membershipId, AgentId = agentId, ActionId = actionId,
-                        SourceEventId = sourceEventId, SourceMessageId = sourceId
-                    },
-                    // 同一个 action 的另一个 native turn：归属相同也不能并进同一组。
-                    ["synth-tool-other-turn"] = new ChatListTurnAttribution
-                    {
-                        MembershipId = membershipId, AgentId = agentId, ActionId = actionId,
-                        SourceEventId = sourceEventId, SourceMessageId = sourceId
-                    }
-                }
-            });
+            var attributed = new SyntheticAttributionSource(new ActivityAttributionPage(projectId, branchId, [], [],
+            [
+                new ActivityItemAttribution("synth-tool",
+                    new ActivityTurnAttribution(membershipId, agentId, actionId, sourceEventId, sourceId, anchorId)),
+                new ActivityItemAttribution("synth-skill",
+                    new ActivityTurnAttribution(membershipId, agentId, actionId, sourceEventId, sourceId, null)),
+                // 同一个 action 的另一个 native turn：归属相同也不能并进同一组。
+                new ActivityItemAttribution("synth-tool-other-turn",
+                    new ActivityTurnAttribution(membershipId, agentId, actionId, sourceEventId, sourceId, null))
+            ], []));
             surface.UseAttributionSource(attributed, projectId, branchId);
             Pause(400);
             Assert(attributed.Calls.Count == 1
@@ -781,6 +767,8 @@ internal static class ChatListModeChecks
             Assert(asked.Contains("synth-tool") && asked.Contains("synth-skill")
                 && asked.All(id => surface.Activities.Items.Any(row => row.View.ActivityId == id)),
                 "the attribution query did not use only the real loaded activity ids");
+            Assert(asked.Count <= ActivityAttributionQuery.MaxReferencesPerKind,
+                "the query exceeded the shared contract's per-kind cap");
             Assert(!toolRow.IsUnattributed && toolRow.Attribution!.ActionId == actionId
                 && toolRow.UserAnchorMessageId == anchorId,
                 "a confirmed mapping was not applied to its row");
@@ -794,38 +782,33 @@ internal static class ChatListModeChecks
                 && actionGroups.All(group => !group.Items.Contains(otherTurnRow)),
                 "a confirmed action was used to fold observations of different native turns together");
 
+            // Turns 按 (MembershipId, ActionId) 查：同一次广播里两位好友的同一 action 各是各的一轮。
+            surface.Attributions.Apply(new ActivityAttributionPage(projectId, branchId,
+            [
+                new ActivityTurnAttribution(membershipId, agentId, actionId, sourceEventId, sourceId, anchorId),
+                new ActivityTurnAttribution(otherMembershipId, otherAgentId, actionId, Guid.NewGuid(), null, null)
+            ], [], [], []));
+            Assert(surface.Attributions.ForTurn(new ActivityTurnRef(membershipId, actionId)) is not null
+                && surface.Attributions.ForTurn(new ActivityTurnRef(otherMembershipId, actionId)) is not null
+                && surface.Attributions.ForTurn(new ActivityTurnRef(Guid.NewGuid(), actionId)) is null,
+                "turns of different members that share an action id were not kept apart");
+
             // 迟到的冲突结果不覆盖已确认的旧轮归属。
-            surface.Attributions.Apply(new ChatListAttributionPage
-            {
-                ProjectId = projectId,
-                BranchId = branchId,
-                Activities = new Dictionary<string, ChatListTurnAttribution>
-                {
-                    ["synth-tool"] = new ChatListTurnAttribution
-                    {
-                        MembershipId = membershipId, AgentId = agentId, ActionId = "synthetic-action-2",
-                        SourceEventId = Guid.NewGuid(), SourceMessageId = sourceId
-                    }
-                }
-            });
+            surface.Attributions.Apply(new ActivityAttributionPage(projectId, branchId, [], [],
+            [
+                new ActivityItemAttribution("synth-tool",
+                    new ActivityTurnAttribution(membershipId, agentId, "synthetic-action-2", Guid.NewGuid(), sourceId, null))
+            ], []));
             Assert(surface.Attributions.ForActivity("synth-tool")!.ActionId == actionId
                 && surface.Attributions.Conflicts == 1,
                 "a later result overwrote an already confirmed attribution");
 
             // 范围不符的整页直接丢弃：别的分支的映射不会混进当前分支。
-            var foreignPage = new ChatListAttributionPage
-            {
-                ProjectId = projectId,
-                BranchId = Guid.NewGuid(),
-                Activities = new Dictionary<string, ChatListTurnAttribution>
-                {
-                    ["synth-plan"] = new ChatListTurnAttribution
-                    {
-                        MembershipId = membershipId, AgentId = agentId, ActionId = "synthetic-action-foreign",
-                        SourceEventId = Guid.NewGuid()
-                    }
-                }
-            };
+            var foreignPage = new ActivityAttributionPage(projectId, Guid.NewGuid(), [], [],
+            [
+                new ActivityItemAttribution("synth-plan",
+                    new ActivityTurnAttribution(membershipId, agentId, "synthetic-action-foreign", Guid.NewGuid(), null, null))
+            ], []);
             Assert(!surface.Attributions.ApplyScoped(foreignPage, projectId, branchId)
                 && surface.Attributions.RejectedPages == 1
                 && surface.Attributions.ForActivity("synth-plan") is null,
@@ -844,11 +827,34 @@ internal static class ChatListModeChecks
             surface.RequestLocateInChat(skillRow);
             Assert(located is null, "a row with only a delivered source message was anchored as if it were the user root");
 
-            // 旧 Hub 不支持：整页为 null，列表按未归属展示，不抛错、不猜。
-            surface.UseAttributionSource(new SyntheticAttributionSource(null), projectId, branchId);
+            // 旧 Hub 不支持：共享接口的默认实现抛 NotSupportedException；列表按未归属展示，且不再重试。
+            var unsupported = new SyntheticAttributionSource(null);
+            surface.UseAttributionSource(unsupported, projectId, branchId);
             Pause(400);
-            Assert(toolRow.IsUnattributed && !surface.Attributions.IsSupported,
-                "the old-Hub fallback still showed an attribution");
+            Assert(toolRow.IsUnattributed, "the old-Hub fallback still showed an attribution");
+            Assert(unsupported.Calls.Count == 1, "an unsupported attribution query was retried");
+
+            // 行版本更新后允许必要重查：同一个 ActivityId 换了新的真实 Sequence 就再问一次，不永久锁死未知；
+            // 没变的行不再重复问，也不轮询。
+            var reask = new SyntheticAttributionSource(new ActivityAttributionPage(projectId, branchId, [], [], [], []));
+            surface.UseAttributionSource(reask, projectId, branchId);
+            Pause(400);
+            Assert(reask.Calls.Count == 1, "the first attribution query did not happen");
+            surface.Activities!.ApplyPage(new TimelineActivityPage(projectId, branchId,
+            [
+                new TimelineActivityView
+                {
+                    Sequence = 9, ActivityId = "synth-plan", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "plan", Subtype = "adjustment",
+                    Summary = "更新为 5 步", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now, ObservedAt = now, TimeSource = "hub_observed",
+                    StepsTotal = 5, StepsCompleted = 3, StepsInProgress = 1
+                }
+            ], false, 9, null, "partial"));
+            Pause(400);
+            Assert(reask.Calls.Count == 2 && reask.Calls[1].Query.ActivityIds.Contains("synth-plan")
+                && reask.Calls[1].Query.ActivityIds.Count == 1,
+                "a row whose real version changed was never asked again, or unchanged rows were asked again");
 
             Console.WriteLine("PASS: chat list mode swaps real timeline rows, filters @me, expands through the existing message detail, restores bubbles, and keeps narrow/light/dark/high-contrast layout.");
         }
@@ -947,18 +953,20 @@ internal static class ChatListModeChecks
     }
 
     /// <summary>
-    /// 显式合成归属 fixture：只按真实输入 ID 返回映射，并记录每次查询的租户/分支范围。
-    /// null 页面表示旧 Hub 不支持该查询。
+    /// 显式合成归属 fixture：实现的是**共享契约本身**（真实 DTO），只按真实输入 ID 返回映射，
+    /// 并记录每次查询的项目/分支范围。null 表示旧 Hub：共享接口的默认实现就是抛 NotSupportedException。
     /// </summary>
-    private sealed class SyntheticAttributionSource(ChatListAttributionPage? page) : IChatListAttributionSource
+    private sealed class SyntheticAttributionSource(ActivityAttributionPage? page) : IChatListAttributionSource
     {
-        public List<(Guid ProjectId, Guid BranchId, ChatListAttributionQuery Query)> Calls { get; } = [];
+        public List<(Guid ProjectId, Guid BranchId, ActivityAttributionQuery Query)> Calls { get; } = [];
 
-        public Task<ChatListAttributionPage?> GetAsync(Guid projectId, Guid branchId, ChatListAttributionQuery query,
+        public Task<ActivityAttributionPage> GetAsync(Guid projectId, Guid branchId, ActivityAttributionQuery query,
             CancellationToken cancellationToken)
         {
             Calls.Add((projectId, branchId, query));
-            return Task.FromResult(page);
+            return page is null
+                ? throw new NotSupportedException("Activity attribution is not supported by this server.")
+                : Task.FromResult(page);
         }
     }
 

@@ -110,20 +110,20 @@ public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel i
     public string AccessibleText => Item.AccessibleName;
 
     /// <summary>The real reference this row can be queried by: member, session and task id.</summary>
-    public ChatListBackgroundRef Reference =>
+    public ActivityBackgroundRef Reference =>
         new(Item.Row.Source.MembershipId, Item.Row.Source.SessionKey, Item.Row.Source.Task.Id);
 
-    private ChatListTurnAttribution? attribution;
+    private ActivityTurnAttribution? attribution;
 
     /// <summary>The mapping the attribution query confirmed for this row; the list never derives it itself.</summary>
-    public ChatListTurnAttribution? Attribution => attribution;
+    public ActivityTurnAttribution? Attribution => attribution;
 
     public bool IsUnattributed => attribution is null;
 
     /// <summary>Proven user anchor for cross-tab locating. The delivered source message is never used as a user root.</summary>
     public Guid? UserAnchorMessageId => attribution?.AnchorMessageId;
 
-    public void AttachAttribution(ChatListTurnAttribution? value) => attribution = value;
+    public void AttachAttribution(ActivityTurnAttribution? value) => attribution = value;
 }
 
 /// <summary>
@@ -156,10 +156,10 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
         ? null
         : $"{View.BranchId:N}|{View.MembershipId:N}|{View.SessionKey}|{View.TurnKey}";
 
-    private ChatListTurnAttribution? attribution;
+    private ActivityTurnAttribution? attribution;
 
     /// <summary>The mapping the attribution query confirmed for this observation; the list never derives it.</summary>
-    public ChatListTurnAttribution? Attribution => attribution;
+    public ActivityTurnAttribution? Attribution => attribution;
 
     /// <summary>True when no confirmed mapping exists; the row stays at its own time position.</summary>
     public bool IsUnattributed => attribution is null;
@@ -167,7 +167,7 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
     /// <summary>Real chat anchor: the proven user-triggered root, otherwise the delivered source message.</summary>
     public Guid? UserAnchorMessageId => attribution?.AnchorMessageId;
 
-    public void AttachAttribution(ChatListTurnAttribution? value) => attribution = value;
+    public void AttachAttribution(ActivityTurnAttribution? value) => attribution = value;
 
     public string IconKind => IsPlan ? "Decision"
         : IsSkill ? "Sparkle"
