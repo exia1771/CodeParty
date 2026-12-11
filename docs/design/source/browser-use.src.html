@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Browser Use</title>
+<style>/*CSS*/
+html,body{width:1100px;height:800px}
+.tbar .pill{margin-left:2px}
+.bar2{display:flex;align-items:center;gap:6px;padding:8px 16px;border-top:1px solid var(--hair);border-bottom:1px solid var(--hair);flex:none}
+.bar2 .sel{min-width:220px;background:var(--sunken);color:var(--faint)}
+.bar2 .sp{flex:1}
+.chip.t{color:var(--muted)}
+.chip.t svg{width:15px;height:15px}
+.stage{flex:1;margin:14px 16px 16px;border-radius:12px;background:var(--sunken);border:1px solid #E3E8E0;display:grid;place-items:center;position:relative;overflow:hidden}
+.stage:before{content:"";position:absolute;inset:0;background-image:radial-gradient(#DCE2D9 1px,transparent 1px);background-size:20px 20px;opacity:.55}
+.empty{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center}
+.tile{width:56px;height:56px;border-radius:16px;background:#fff;border:1px solid var(--stroke);display:grid;place-items:center;color:var(--accent-strong);box-shadow:0 4px 14px rgba(30,58,47,.07)}
+.tile svg{width:24px;height:24px;stroke-width:1.6}
+.empty b{font-size:15px;font-weight:600;margin-top:16px}
+.empty p{font-size:12.5px;color:var(--subtle);margin-top:6px;line-height:1.6}
+.listen{display:inline-flex;align-items:center;gap:7px;margin-top:16px;height:28px;padding:0 12px;border-radius:14px;background:#fff;border:1px solid var(--stroke);font-size:12px;color:var(--muted)}
+.listen i{width:7px;height:7px;border-radius:50%;background:var(--working);box-shadow:0 0 0 3px rgba(38,174,156,.18)}
+</style></head>
+<body><!--ICONS-->
+<div class="win">
+  <div class="tbar"><span class="ti"><svg class="i"><use href="#i-globe"/></svg></span><b>Browser Use</b><span class="pill live"><i></i>实时只读</span><span class="sub">· Memory 任务信息开关</span><span class="sp"></span>
+    <div class="wc"><span><svg class="i"><use href="#i-min"/></svg></span><span><svg class="i"><use href="#i-max"/></svg></span><span><svg class="i"><use href="#i-x"/></svg></span></div></div>
+  <div class="bar2">
+    <div class="sel">暂无浏览器会话<svg class="i"><use href="#i-down"/></svg></div>
+    <span class="sp"></span>
+    <div class="seg"><span class="on">适应窗口</span><span>1:1</span></div>
+    <div class="ib dis"><svg class="i"><use href="#i-pause"/></svg></div>
+    <span class="sep"></span>
+    <div class="chip t"><svg class="i"><use href="#i-key"/></svg>网站账号</div>
+    <div class="chip t"><svg class="i"><use href="#i-shield"/></svg>授权站点</div>
+    <div class="ib"><svg class="i"><use href="#i-gear"/></svg></div>
+    <div class="ib"><svg class="i"><use href="#i-refresh"/></svg></div>
+    <span class="sep"></span>
+    <div class="btn dis"><svg class="i"><use href="#i-monitor"/></svg>接管控制</div>
+  </div>
+  <div class="stage">
+    <div class="empty">
+      <div class="tile"><svg class="i"><use href="#i-globe"/></svg></div>
+      <b>暂无运行中的浏览器会话</b>
+      <p>好友通过接收端 Browser Use 打开网页后，实时画面会在这里只读显示。</p>
+      <span class="listen"><i></i>正在监听此会话分支</span>
+    </div>
+  </div>
+</div>
+</body></html>
