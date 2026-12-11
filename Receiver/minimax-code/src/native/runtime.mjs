@@ -590,7 +590,7 @@ export class NativeRuntime extends EventEmitter {
     }));
   }
 
-  #resolveModelRaw(requestedModel, requestedProvider = null, configOptions = null) {
+  #resolveModelRaw(requestedModel, requestedProvider, configOptions, requestedEffort) {
     if (!requestedModel) return null;
     if (configOptions) this.#refreshCatalog(configOptions);
     const exactRaw = this.#modelEntries.find(item => item.raw === requestedModel);
@@ -604,6 +604,11 @@ export class NativeRuntime extends EventEmitter {
       return false;
     });
     if (matches.length === 1) return matches[0].raw;
+    // An unqualified managed model is not a request for the empty (non-thinking)
+    // variant. mcode 0.8.2 advertises it first even when first-turn validation rejects it.
+    const thinking = matches.find(item => item.provider === 'minimax' && item.variant === 'thinking'
+      && (requestedModel === item.modelId || requestedModel === `${item.provider}/${item.modelId}`));
+    if (thinking && requestedEffort !== 'off') return thinking.raw;
     const minimaxHit = matches.find(item => item.provider === 'minimax');
     if (minimaxHit) return minimaxHit.raw;
     if (matches.length > 0) return matches[0].raw;
@@ -801,11 +806,11 @@ export class NativeRuntime extends EventEmitter {
   async #applyThreadSettings(thread, settings) {
     if (!settings) return;
     const requestedModel = settings.model ?? this.model ?? null;
-    const requestedProvider = settings.provider ?? null;
+    const requestedProvider = settings.provider ?? settings.modelProvider ?? null;
     const requestedEffort = settings.reasoning_effort ?? settings.reasoningEffort ?? this.reasoningEffort ?? null;
 
     if (requestedModel) {
-      const rawValue = this.#resolveModelRaw(requestedModel, requestedProvider, thread.configOptions);
+      const rawValue = this.#resolveModelRaw(requestedModel, requestedProvider, thread.configOptions, requestedEffort);
       if (!rawValue) {
         throw coded('ACP_REQUEST_FAILED', `Unsupported model ${requestedModel}.`, {
           nativeStage: 'model_apply', nativeMethod: 'session/set_config_option', nativeCode: -32602,
@@ -952,7 +957,10 @@ export class NativeRuntime extends EventEmitter {
       this.#finishActiveTurnStreams(threadId, turn, status);
 
       const metaTurn = response?._meta?.['minimax-code/turn'];
-      if (typeof metaTurn?.model === 'string' && metaTurn.model && metaTurn.model !== this.getMetadata(threadId).model) {
+      const modelOption = findConfigOption(thread.configOptions, ['model']);
+      const nativeModel = parseMcodeModelValue(modelOption?.currentValue ?? this.#defaultModelRaw).modelId;
+      if (typeof metaTurn?.model === 'string' && metaTurn.model && metaTurn.model !== nativeModel
+        && metaTurn.model !== this.getMetadata(threadId).model) {
         this.emit('model-rerouted', { threadId, turnId, model: metaTurn.model });
       }
       if (response?.usage) {
@@ -977,6 +985,10 @@ export class NativeRuntime extends EventEmitter {
       }
       throw coded('ACP_REQUEST_FAILED', this.redactor(error.message ?? 'Prompt failed'), {
         rpcCode: error.rpcCode,
+        nativeCode: error.rpcCode,
+        nativeStage: 'native_prompt',
+        ...([error.message, error.rpcData?.details].includes('Invalid model reasoning')
+          ? { nativeReason: 'invalid_model_reasoning' } : {}),
       });
     } finally {
       timing?.close();
