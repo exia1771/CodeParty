@@ -4,6 +4,7 @@ using System.Text.Json;
 using HarnessHub.Application.Abstractions;
 using HarnessHub.Application.Errors;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Serialization;
 using HarnessHub.Domain;
 
 namespace HarnessHub.Application.Services;
@@ -171,6 +172,7 @@ internal static class TimelineActivities
         {
             var subtype = plan.Count == 0 ? "cleared" : previousPlan.Count == 0 ? "initial" : "adjustment";
             var updated = observedPlanTime;
+            var planSource = Source(command.TimelinePlanSourceEventId);
             // Plan IDs may just be indexes reused by later plans. Each observed change
             // has a distinct identity from its accepted stream/revision, not its text.
             var id = ActivityId(member, branchId, connectorId, command.SessionKey, "plan",
@@ -181,7 +183,8 @@ internal static class TimelineActivities
                 BranchId = branchId, ConnectorId = connectorId, SessionKey = command.SessionKey, ActivityId = id,
                 Kind = "plan", Subtype = subtype, Status = "observed", StartedAt = updated ?? now, ObservedAt = now,
                 TimeSource = updated is null ? "hub_observed" : "receiver_observed", SessionTaskId = plan.Count == 0 ? null : task?.TaskId,
-                TurnKey = command.TimelinePlanTurnKey, SourceEventId = Source(command.TimelinePlanSourceEventId), PlanUpdatedAt = updated, StepsTotal = plan.Count,
+                TurnKey = command.TimelinePlanTurnKey, SourceEventId = planSource, PlanUpdatedAt = updated, StepsTotal = plan.Count,
+                PlanEntriesJson = planSource is not null ? JsonSerializer.Serialize(plan, HarnessJson.Options) : null,
                 StepsCompleted = plan.Count(entry => entry.Status == ReceiverWorkPlanStatuses.Completed),
                 StepsInProgress = plan.Count(entry => entry.Status == ReceiverWorkPlanStatuses.InProgress), FirstObservedEventSeq = FirstAnchor(null, updated)
             });

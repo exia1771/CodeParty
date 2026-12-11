@@ -226,6 +226,9 @@ public interface IAdminService
     /// <summary>Latest receivers.work snapshot of every friend in this conversation (receiver-work.md); desktop only.</summary>
     Task<ReceiverWorkListView> GetReceiverWorkAsync(Guid projectId, CancellationToken cancellationToken = default);
 
+    Task<ChatActivitySnapshotPage> GetChatActivitySnapshotsAsync(Guid projectId, Guid branchId, ChatActivitySnapshotQuery query, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Historical chat activity snapshots are not supported by this server.");
+
     Task<ActivityAttributionPage> GetActivityAttributionsAsync(Guid projectId, Guid branchId, ActivityAttributionQuery query, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("Activity attribution is not supported by this server.");
 
