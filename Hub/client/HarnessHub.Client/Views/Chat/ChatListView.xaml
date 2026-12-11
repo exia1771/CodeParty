@@ -11,6 +11,7 @@
         <chatViews:MentionsSelfVisibilityConverter x:Key="MentionsSelfVisibility" />
         <chatViews:InvolvesSelfVisibilityConverter x:Key="InvolvesSelfVisibility" />
         <chatViews:TrueToVisibilityConverter x:Key="VisibleWhenTrue" />
+        <chatViews:SimpleConfirmVisibilityConverter x:Key="SimpleConfirmVisibility" />
 
         <!-- 胶囊按钮：回复数量、定位这类行内次要操作，沿用凹陷面与既有圆角。 -->
         <Style x:Key="CapsuleButton" TargetType="Button">
@@ -46,14 +47,14 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="MinHeight" Value="44" />
+            <Setter Property="MinHeight" Value="40" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Face" CornerRadius="10" Background="{TemplateBinding Background}"
-                                BorderBrush="Transparent" BorderThickness="1" Padding="10,6,8,6" SnapsToDevicePixels="True">
+                                BorderBrush="Transparent" BorderThickness="1" Padding="6,10,6,4" SnapsToDevicePixels="True">
                             <ContentPresenter />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -214,7 +215,7 @@
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="44" />
-                                <ColumnDefinition Width="30" />
+                                <ColumnDefinition Width="28" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
@@ -229,14 +230,12 @@
                                                Foreground="{DynamicResource Brush.AccentStrong}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                             </Grid>
-                            <Grid Grid.Column="2" Margin="10,0,8,0">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                            <Grid Grid.Column="2" Margin="12,0,8,0" VerticalAlignment="Center">
+                                <!-- 单行基线排版：作者 → 回复目标 → 正文，弱信息只在右列。 -->
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="{Binding AuthorName}" Style="{StaticResource RowName}" />
-                                    <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="5" Background="{DynamicResource Brush.AccentSoft}">
+                                    <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="5" Background="{DynamicResource Brush.AccentSoft}"
+                                            VerticalAlignment="Center">
                                         <Border.Visibility>
                                             <MultiBinding Converter="{StaticResource InvolvesSelfVisibility}">
                                                 <Binding />
@@ -246,22 +245,18 @@
                                         <TextBlock Text="{loc:T Chat.List.MentionsMe}" FontSize="10.5" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
                                     </Border>
-                                    <TextBlock Text="{Binding ThreadSummary}" Margin="6,0,0,0" Style="{StaticResource RowMeta}"
-                                               Visibility="{Binding ThreadSummary, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBlock Text="{Binding StatusText}" Margin="6,0,0,0" Style="{StaticResource RowMeta}"
-                                               Foreground="{DynamicResource Brush.Warning}"
-                                               Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}" />
-                                </StackPanel>
-                                <DockPanel Grid.Row="1">
-                                    <TextBlock DockPanel.Dock="Left" Text="{Binding ReplyToText}" MaxWidth="240" Margin="0,0,6,0"
+                                    <TextBlock Text="{Binding ReplyToText}" MaxWidth="200" Margin="8,0,0,0"
                                                FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
                                                TextWrapping="NoWrap" VerticalAlignment="Center"
                                                Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBlock Text="{Binding BodyLine}" FontSize="13" Foreground="{DynamicResource Brush.Text}"
+                                    <TextBlock Text="{Binding BodyLine}" Margin="8,0,0,0" FontSize="13" Foreground="{DynamicResource Brush.Text}"
                                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
-                                </DockPanel>
+                                </StackPanel>
                             </Grid>
                             <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding StatusText}" Style="{StaticResource RowMeta}" Margin="0,0,8,0"
+                                           Foreground="{DynamicResource Brush.Warning}"
+                                           Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}" />
                                 <TextBlock Text="{Binding ListAttachmentText}" Style="{StaticResource RowMeta}" Margin="0,0,6,0"
                                            Visibility="{Binding ListAttachmentText, Converter={StaticResource VisibleWhen}}" />
                                 <!-- 回复数量胶囊：真实计数（精确或本会话新增），点击直接展开该行回复。 -->
@@ -299,12 +294,54 @@
 
         <DataTemplate x:Key="InteractionRow">
             <StackPanel>
+                <!-- 简单确认卡：一条横向紧凑提示行，直接给真实操作；复杂卡才展开原卡。 -->
+                <Border CornerRadius="12" Padding="16,12,14,12" Margin="0,4"
+                        Background="{DynamicResource Brush.WarningSoft}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                    <Border.Visibility>
+                        <MultiBinding Converter="{StaticResource SimpleConfirmVisibility}">
+                            <Binding Path="IsPending" />
+                            <Binding Path="IsConfirm" />
+                        </MultiBinding>
+                    </Border.Visibility>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.Surface.Card}">
+                            <controls:HubIcon Kind="Shield" Width="14" Height="14" Foreground="{DynamicResource Brush.Warning}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                            <TextBlock Text="{Binding RequesterName}" Style="{StaticResource RowMeta}" Margin="0,2,0,0"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource CardPrimaryButton}" MinHeight="30" Padding="14,0" Margin="0,0,8,0"
+                                    Command="{Binding ConfirmCommand}" Content="{loc:T Chat.0286}"
+                                    AutomationProperties.Name="{loc:T Chat.0286}" />
+                            <Button Style="{StaticResource CardSecondaryButton}" MinHeight="30" Padding="14,0"
+                                    Command="{Binding DeclineCommand}" Content="{loc:T Chat.0609}"
+                                    AutomationProperties.Name="{loc:T Chat.0609}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <StackPanel>
+                    <StackPanel.Visibility>
+                        <MultiBinding Converter="{StaticResource SimpleConfirmVisibility}" ConverterParameter="invert">
+                            <Binding Path="IsPending" />
+                            <Binding Path="IsConfirm" />
+                        </MultiBinding>
+                    </StackPanel.Visibility>
                 <Button x:Name="RowButton" Style="{StaticResource ListRowButton}" Click="OnRowClick"
                         behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="30" />
+                            <ColumnDefinition Width="28" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
@@ -312,7 +349,7 @@
                             <controls:HubIcon Kind="Shield" Width="14" Height="14" Foreground="{DynamicResource Brush.Warning}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <Grid Grid.Column="2" Margin="10,0,8,0">
+                        <Grid Grid.Column="2" Margin="12,0,8,0">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
@@ -334,6 +371,7 @@
                 <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
                     <ContentControl Content="{Binding}" />
                 </Border>
+                </StackPanel>
             </StackPanel>
         </DataTemplate>
 
@@ -344,7 +382,7 @@
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="30" />
+                            <ColumnDefinition Width="28" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
@@ -352,7 +390,7 @@
                             <controls:HubIcon Kind="Shield" Width="14" Height="14" Foreground="{DynamicResource Brush.Warning}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <Grid Grid.Column="2" Margin="10,0,8,0">
+                        <Grid Grid.Column="2" Margin="12,0,8,0">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
@@ -383,7 +421,7 @@
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="30" />
+                            <ColumnDefinition Width="28" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
@@ -391,7 +429,7 @@
                             <controls:HubIcon Kind="Tasks" Width="14" Height="14" Foreground="{DynamicResource Brush.TextMuted}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <Grid Grid.Column="2" Margin="10,0,8,0">
+                        <Grid Grid.Column="2" Margin="12,0,8,0">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
@@ -417,7 +455,7 @@
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="30" />
+                            <ColumnDefinition Width="28" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
@@ -425,7 +463,7 @@
                             <controls:HubIcon Kind="Decision" Width="14" Height="14" Foreground="{DynamicResource Brush.AccentStrong}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <Grid Grid.Column="2" Margin="10,0,8,0">
+                        <Grid Grid.Column="2" Margin="12,0,8,0">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
@@ -445,38 +483,37 @@
         </DataTemplate>
 
         <DataTemplate x:Key="PhaseRow">
-            <Button Style="{StaticResource ListRowButton}" Click="OnPhaseRowClick" Margin="2,18,4,4"
+            <Button Style="{StaticResource ListRowButton}" Click="OnPhaseRowClick" Margin="2,14,4,2"
                     behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="30" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource Brush.AccentSoft}" VerticalAlignment="Top"
-                            Margin="0,1,0,0">
+                    <Border Grid.Column="0" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Brush.AccentSoft}" VerticalAlignment="Center">
                         <controls:HubIcon Kind="{Binding IconKind}" Width="12" Height="12" Foreground="{DynamicResource Brush.AccentStrong}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
-                    <StackPanel Grid.Column="1" Margin="8,0,8,0">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
-                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                            <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="5" Background="{DynamicResource Brush.Surface.Sunken}"
-                                    Visibility="{Binding IsInferred, Converter={StaticResource VisibleWhenTrue}}">
-                                <TextBlock Text="{Binding OriginText}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}" />
-                            </Border>
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
-                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowMeta}" />
-                            <TextBlock Text="{Binding StepsText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
-                                       Visibility="{Binding HasSteps, Converter={StaticResource VisibleWhenTrue}}" />
-                            <TextBlock Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
-                                       Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhenTrue}}" />
-                        </StackPanel>
+                    <TextBlock Grid.Column="1" Text="{Binding Title}" Margin="10,0,0,0" FontSize="13" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                               VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="10,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowMeta}" />
+                        <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="5" Background="{DynamicResource Brush.Surface.Sunken}"
+                                Visibility="{Binding IsInferred, Converter={StaticResource VisibleWhenTrue}}">
+                            <TextBlock Text="{Binding OriginText}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}" />
+                        </Border>
+                        <TextBlock Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
+                                   Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhenTrue}}" />
                     </StackPanel>
+                    <!-- 标题与进度在同一行：细线把标题区与进度区连起来。 -->
+                    <Rectangle Grid.Column="3" Height="1" Margin="12,0" VerticalAlignment="Center" Fill="{DynamicResource Brush.Border}" />
                     <!-- 分段进度：来自 SessionTask 自己的步骤计数，没有计划就不画。 -->
-                    <ItemsControl Grid.Column="2" ItemsSource="{Binding Segments}" VerticalAlignment="Center" Focusable="False">
+                    <ItemsControl Grid.Column="4" ItemsSource="{Binding Segments}" VerticalAlignment="Center" Focusable="False">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <StackPanel Orientation="Horizontal" />
@@ -502,6 +539,8 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    <TextBlock Grid.Column="5" Text="{Binding StepsText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
+                               VerticalAlignment="Center" Visibility="{Binding HasSteps, Converter={StaticResource VisibleWhenTrue}}" />
                 </Grid>
             </Button>
         </DataTemplate>
@@ -512,17 +551,15 @@
                     behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="44" />
-                        <ColumnDefinition Width="30" />
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
-                    <Border Grid.Column="1" Style="{StaticResource RowGlyph}">
-                        <controls:HubIcon Kind="Check" Width="14" Height="14" Foreground="{DynamicResource Brush.TextMuted}"
+                    <Border Grid.Column="0" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Brush.Surface.Card}" VerticalAlignment="Center">
+                        <controls:HubIcon Kind="Check" Width="12" Height="12" Foreground="{DynamicResource Brush.TextMuted}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="10,0,8,0" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="10,0,8,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.TextMuted}"
                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                         <TextBlock Text="{Binding SummaryText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0" />
@@ -545,7 +582,7 @@
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="30" />
+                            <ColumnDefinition Width="28" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
@@ -554,7 +591,7 @@
                             <controls:HubIcon Kind="{Binding IconKind}" Width="14" Height="14" Foreground="{DynamicResource Brush.Warning}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <StackPanel Grid.Column="2" Margin="10,0,8,0">
+                        <StackPanel Grid.Column="2" Margin="12,0,8,0">
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
                                 <TextBlock Text="{Binding Title}" Style="{StaticResource RowName}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                                 <TextBlock Text="{Binding KindLabel}" Style="{StaticResource RowMeta}" Margin="6,0,0,0" />
@@ -583,7 +620,7 @@
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="44" />
-                        <ColumnDefinition Width="30" />
+                        <ColumnDefinition Width="28" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
@@ -592,7 +629,7 @@
                         <controls:HubIcon Kind="{Binding IconKind}" Width="14" Height="14" Foreground="{DynamicResource Brush.AccentStrong}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="10,0,8,0" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="12,0,8,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding KindLabel}" Style="{StaticResource RowName}" />
                         <TextBlock Text="{Binding Title}" Margin="8,0,0,0" FontSize="13" Foreground="{DynamicResource Brush.Text}"
                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
@@ -619,7 +656,7 @@
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="30" />
+                            <ColumnDefinition Width="28" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
@@ -628,7 +665,7 @@
                             <controls:HubIcon Kind="{Binding IconKind}" Width="14" Height="14" Foreground="{DynamicResource Brush.AccentStrong}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="10,0,8,0" VerticalAlignment="Center">
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="12,0,8,0" VerticalAlignment="Center">
                             <TextBlock Text="{Binding Title}" Style="{StaticResource RowName}" />
                             <TextBlock Text="{loc:T Chat.List.PartialDuration}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
                                        Visibility="{Binding HasPartialDuration, Converter={StaticResource VisibleWhenTrue}}" />
@@ -682,13 +719,13 @@
             <Grid Margin="4,1" Height="32">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="44" />
-                    <ColumnDefinition Width="30" />
+                    <ColumnDefinition Width="28" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
                 <TextBlock Grid.Column="1" Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" HorizontalAlignment="Center"
                            Foreground="{DynamicResource Brush.TextSubtle}" />
-                <TextBlock Grid.Column="2" Text="{Binding Text}" Margin="10,0,8,0" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
+                <TextBlock Grid.Column="2" Text="{Binding Text}" Margin="12,0,8,0" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
             </Grid>
         </DataTemplate>

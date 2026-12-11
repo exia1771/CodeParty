@@ -82,3 +82,20 @@ public sealed class TrueToVisibilityConverter : IValueConverter
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         throw new NotSupportedException();
 }
+
+/// <summary>
+/// A pending confirm card is shown as one compact horizontal row with its real approve/decline actions.
+/// Anything else (choices, text, tool approvals, multi-step) keeps the full card and expands on demand.
+/// </summary>
+public sealed class SimpleConfirmVisibilityConverter : IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
+    {
+        var compact = values.Length >= 2 && values[0] is true && values[1] is true;
+        var invert = string.Equals(parameter as string, "invert", StringComparison.OrdinalIgnoreCase);
+        return compact ^ invert ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
