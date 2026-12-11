@@ -342,7 +342,17 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         ServiceGateway gateway,
         Func<Guid?>? activeTeamHint = null,
         IExchangeRateProvider? exchangeRateProvider = null)
+        : this(gateway, activeTeamHint, exchangeRateProvider, RequestUsageEnabledByDefault)
     {
+    }
+
+    internal UsageDashboardViewModel(
+        ServiceGateway gateway,
+        Func<Guid?>? activeTeamHint,
+        IExchangeRateProvider? exchangeRateProvider,
+        bool requestUsageEnabled)
+    {
+        IsRequestUsageEnabled = requestUsageEnabled;
         this.gateway = gateway;
         this.activeTeamHint = activeTeamHint;
         this.exchangeRateProvider = exchangeRateProvider ?? EcbExchangeRateProvider.Shared;
@@ -417,6 +427,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         get => activeTab;
         set
         {
+            if (value == UsageDashboardViewTab.Requests && !IsRequestUsageEnabled)
+                value = UsageDashboardViewTab.Overview;
             if (SetProperty(ref activeTab, value))
             {
                 OnPropertyChanged(nameof(IsOverviewTab));

@@ -481,6 +481,7 @@
                                                  AutomationProperties.Name="{loc:T Usage.0275}" />
                                     <RadioButton x:Name="RequestsTabButton" GroupName="DashboardMainTab" Style="{StaticResource NavSegmentItem}"
                                                  Content="{loc:T Usage.Requests.Tab}" IsChecked="{Binding IsRequestsTab, Mode=TwoWay}"
+                                                 Visibility="{Binding IsRequestUsageEnabled, Converter={StaticResource VisibleWhen}}"
                                                  AutomationProperties.Name="{loc:T Usage.Requests.TabName}" />
                                 </StackPanel>
                             </Border>

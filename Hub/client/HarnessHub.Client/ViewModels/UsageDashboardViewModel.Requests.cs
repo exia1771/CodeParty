@@ -74,6 +74,9 @@ public sealed record UsageRequestAggregateRow(
 
 public sealed partial class UsageDashboardViewModel
 {
+    // Keep request-ledger collection and the view available for future reliable coverage.
+    // This internal switch controls both the dashboard entry and all request-page queries.
+    internal const bool RequestUsageEnabledByDefault = false;
     private const int DefaultRequestPageSize = 50;
 
     private RequestUsageView? currentRequestView;
@@ -123,6 +126,8 @@ public sealed partial class UsageDashboardViewModel
         get => ActiveTab == UsageDashboardViewTab.Requests;
         set { if (value) ActiveTab = UsageDashboardViewTab.Requests; }
     }
+
+    public bool IsRequestUsageEnabled { get; }
 
     public bool ShowsScrollDashboard => IsOverviewTab || IsTrendsTab;
 
@@ -401,6 +406,7 @@ public sealed partial class UsageDashboardViewModel
 
     private async Task LoadRequestsCoreAsync()
     {
+        if (!IsRequestUsageEnabled) return;
         if (SelectedTeam is not { } team)
         {
             await LoadInitialAsync();
