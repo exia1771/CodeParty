@@ -27,6 +27,7 @@ export interface SettingsForm {
   model: string;
   effortMode: 'inherit' | 'default' | 'custom';
   effort: string;
+  contextWindowTokens?: number | null;
   models: ModelRow[];
   prices: PriceRow[];
   serviceTier?: string | null;
@@ -39,6 +40,7 @@ export interface SettingsForm {
 
 export interface SettingsPayload {
   model: string | null; reasoning_effort: string | null; models: ModelEntry[]; prices: PriceEntry[];
+  context_window_tokens?: number | null;
   service_tier?: string | null; model_speeds?: ModelSpeed[]; default_speed?: string | null;
 }
 
@@ -87,6 +89,8 @@ export function settingsToForm(settings: Settings | null): SettingsForm {
     model: settings?.model ?? '',
     effortMode: effort === '' ? 'default' : effort === null ? 'inherit' : 'custom',
     effort: effort ?? '',
+    contextWindowTokens: settings?.section === 'minimax' && settings.context_window_tokens === undefined
+      ? 1_000_000 : settings?.context_window_tokens,
     serviceTier: settings?.service_tier,
     defaultSpeed: settings?.default_speed,
     modelSpeeds: settings?.model_speeds,
@@ -151,6 +155,7 @@ export function formToSettings(form: SettingsForm): SettingsPayload {
   return {
     model: form.model.trim() || null,
     reasoning_effort: form.effortMode === 'inherit' ? null : form.effortMode === 'default' ? '' : form.effort.trim(),
+    ...(form.contextWindowTokens !== undefined ? { context_window_tokens: form.contextWindowTokens } : {}),
     models,
     ...(tier !== undefined ? { service_tier: tier } : {}),
     ...(form.defaultSpeed !== undefined ? { default_speed: form.defaultSpeed } : {}),
@@ -176,10 +181,15 @@ export function jsonToSettingsForm(text: string, section: Settings['section'], l
   const raw = value as Record<string, unknown>;
   const allowed = ['model', 'reasoning_effort', 'models', 'prices'];
   if (section === 'codex') allowed.push('service_tier', 'model_speeds', 'default_speed');
+  if (section === 'minimax') allowed.push('context_window_tokens');
   const unknown = Object.keys(raw).filter(key => !allowed.includes(key));
   if (unknown.length) return { error: langMsg(`不认识的字段：${unknown.join('、')}`, `Unknown fields: ${unknown.join(', ')}`, lang) };
   if (raw.model !== undefined && raw.model !== null && typeof raw.model !== 'string') return { error: langMsg('model 应是文本或 null', 'model must be a string or null', lang) };
   if (raw.reasoning_effort !== undefined && raw.reasoning_effort !== null && typeof raw.reasoning_effort !== 'string') return { error: langMsg('reasoning_effort 应是文本或 null', 'reasoning_effort must be a string or null', lang) };
+  const contextWindow = raw.context_window_tokens;
+  if (contextWindow != null && (typeof contextWindow !== 'number' || !Number.isSafeInteger(contextWindow) || contextWindow <= 0)) {
+    return { error: langMsg('context_window_tokens 应是正整数或 null', 'context_window_tokens must be a positive integer or null', lang) };
+  }
   const models = raw.models ?? [];
   const prices = raw.prices ?? [];
   if (!Array.isArray(models) || !models.every(item => item && typeof item.model_id === 'string' && (item.provider == null || typeof item.provider === 'string') && Array.isArray(item.reasoning_efforts) && item.reasoning_efforts.every((e: unknown) => typeof e === 'string'))) {
@@ -204,6 +214,7 @@ export function jsonToSettingsForm(text: string, section: Settings['section'], l
     section, version: null,
     model: (raw.model as string | null | undefined) ?? null,
     reasoning_effort: (raw.reasoning_effort as string | null | undefined) ?? null,
+    context_window_tokens: contextWindow as number | null | undefined,
     models: models as ModelEntry[],
     service_tier: raw.service_tier as string | null | undefined,
     default_speed: raw.default_speed as string | null | undefined,

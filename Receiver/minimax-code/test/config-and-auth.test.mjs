@@ -62,6 +62,7 @@ test('loadConfig validates isolated home and keeps secrets out of summary', asyn
   assert.equal(cfg.hub.mode, 'token');
   assert.equal(cfg.minimax.home, dedicatedHome);
   assert.equal(cfg.minimax.apiKeyEnv, 'MINIMAX_API_KEY');
+  assert.equal(cfg.minimax.contextWindowTokens, 1_000_000);
 
   const prev = process.env.MINIMAX_API_KEY;
   process.env.MINIMAX_API_KEY = 'sk-minimax-secret';

@@ -383,6 +383,19 @@ test('model settings go through the installed instance CLI without starting or r
   await assert.rejects(() => actions.settings({ target: 'codex-app-server@win', settings, expectedVersion: 'invalid' }), { status: 400 });
 });
 
+test('MiniMax model settings expose the default context window and round-trip the native choice', () => {
+  const settings = settingsOf({ minimax: {} }, 'minimax');
+  const form = settingsUi.settingsToForm(settings);
+  assert.equal(form.contextWindowTokens, 1_000_000);
+  for (const value of [400_000, null]) {
+    const json = settingsUi.settingsToJson({ ...form, contextWindowTokens: value });
+    const parsed = settingsUi.jsonToSettingsForm(json, 'minimax');
+    const payload = validateSettings(settingsUi.formToSettings(parsed.form), 'minimax');
+    const saved = settingsOf({ minimax: payload }, 'minimax');
+    assert.equal(settingsUi.settingsToForm(saved).contextWindowTokens, value);
+  }
+});
+
 test('a legal full Unicode model directory crosses the authenticated HTTP body boundary', async t => {
   const probe = await listen();
   const port = probe.port;

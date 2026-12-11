@@ -16,7 +16,7 @@ import { acpPromptProgressKind, startPromptTiming } from '../../../common/prompt
 import { collectSecretValues, secretRedactor } from '../../../common/secret-redaction.mjs';
 import { confirmNativeCompletion } from '../../../common/turn-controls.mjs';
 import { countLineDiff, countTextLines } from '../../../common/work-log.mjs';
-import { normalizeRegion } from '../config.mjs';
+import { DEFAULT_CONTEXT_WINDOW_TOKENS, normalizeRegion } from '../config.mjs';
 import { readContextSnapshot } from '../context.mjs';
 import { fetchMiniMaxBalance, fetchMiniMaxCodingPlan, resolvePaygRegion } from '../quotas.mjs';
 import { buildMcodeEnv, ensureIsolatedHome } from './environment.mjs';
@@ -51,13 +51,18 @@ function cleanSingleLine(value, max = 300) {
   return value.replace(CONTROL_CHARS, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
-/** Parses `m:<provider>:<modelId>:v:<variant>` or `m:<provider>:<modelId>:u` encoded values from mcode 0.8.2+. */
+/** Parses legacy mcode IDs and the `provider/model#variant` IDs from 0.8.5. */
 export function parseMcodeModelValue(raw) {
   if (typeof raw !== 'string' || !raw) return { raw: '', provider: null, modelId: '', variant: '' };
   const variantMatch = /^m:([^:]+):([^:]+):v:(.*)$/.exec(raw);
   if (variantMatch) return { raw, provider: variantMatch[1], modelId: variantMatch[2], variant: variantMatch[3] };
   const unvariantMatch = /^m:([^:]+):([^:]+):u$/.exec(raw);
   if (unvariantMatch) return { raw, provider: unvariantMatch[1], modelId: unvariantMatch[2], variant: '' };
+  const catalogMatch = /^([^/#]+)\/([^#]+)(?:#(.+))?$/.exec(raw);
+  if (catalogMatch) {
+    const [, provider, modelId, variant = ''] = catalogMatch;
+    return { raw, provider, modelId, variant: variant === 'none-thinking' ? '' : variant };
+  }
   return { raw, provider: null, modelId: raw, variant: '' };
 }
 
@@ -292,6 +297,7 @@ export class NativeRuntime extends EventEmitter {
       : [];
     this.model = options.model ?? null;
     this.reasoningEffort = options.reasoningEffort ?? null;
+    this.contextWindowTokens = options.contextWindowTokens === undefined ? DEFAULT_CONTEXT_WINDOW_TOKENS : options.contextWindowTokens;
     this.extensions = Array.isArray(options.extensions) ? options.extensions : [];
     this.attachmentReadRoots = Array.isArray(options.attachmentReadRoots) ? options.attachmentReadRoots : [];
     this.hubUrl = options.hubUrl ?? null;
@@ -774,6 +780,7 @@ export class NativeRuntime extends EventEmitter {
 
     this.#refreshCatalog(thread.configOptions, opened.models);
     await this.#applyThreadSettings(thread, settings);
+    await this.#applyContextWindow(thread);
     this.emit('metadata', { threadId: sessionId, ...this.getMetadata(sessionId) });
     return sessionId;
   }
@@ -864,6 +871,23 @@ export class NativeRuntime extends EventEmitter {
     }
   }
 
+  async #applyContextWindow(thread) {
+    if (this.contextWindowTokens === null) return;
+    const option = findConfigOption(thread.configOptions, ['contextWindow']);
+    const value = String(this.contextWindowTokens);
+    if (!option || option.currentValue === value || !optionList(option).some(item => item.value === value)) return;
+    try {
+      const updated = await this.#peer.request('session/set_config_option', {
+        sessionId: thread.sessionId,
+        configId: option.id,
+        value,
+      }, { timeoutMs: 20_000 });
+      if (Array.isArray(updated?.configOptions)) thread.configOptions = updated.configOptions;
+    } catch (error) {
+      this.log?.warn?.('minimax-context-window-update-failed', { code: error.rpcCode ?? error.code ?? 'ACP_REQUEST_FAILED' });
+    }
+  }
+
   async reconfigure(threadId, settings = null, cwd = null, permissionMode = undefined) {
     const thread = this.#threads.get(threadId);
     if (!thread || thread.closed) throw coded('ACP_REQUEST_FAILED', 'Session not found.');
@@ -872,6 +896,7 @@ export class NativeRuntime extends EventEmitter {
       await this.setPermissionMode(threadId, permissionMode);
     }
     await this.#applyThreadSettings(thread, settings);
+    await this.#applyContextWindow(thread);
     this.emit('metadata', { threadId, ...this.getMetadata(threadId) });
     return threadId;
   }

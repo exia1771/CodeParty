@@ -10,8 +10,8 @@ import { validServiceTier, validServiceTiers } from './native-harness.mjs';
 
 function invalid() {
   throw Object.assign(new Error(msg(
-    '模型或费用设置无效，请检查模型 ID、思考级别、速度档位、币种、单价及重复项。',
-    'Invalid model or pricing settings; check model IDs, reasoning efforts, speeds, currency, prices, and duplicates.',
+    '模型或费用设置无效，请检查模型 ID、思考级别、上下文窗口、速度档位、币种、单价及重复项。',
+    'Invalid model or pricing settings. Check model IDs, reasoning efforts, context window, speeds, currency, prices, and duplicates.',
   )), { status: 400 });
 }
 
@@ -111,6 +111,7 @@ function savedCodexSpeeds(values) {
 export function validateSettings(value, section) {
   const allowed = ['model', 'reasoning_effort', 'models', 'prices'];
   if (section === 'codex') allowed.push('service_tier', 'model_speeds', 'default_speed');
+  if (section === 'minimax') allowed.push('context_window_tokens');
   if (!['codex', 'dsh', 'claude', 'antigravity', 'minimax'].includes(section) || !value || typeof value !== 'object' || Array.isArray(value)
       || Object.keys(value).some(key => !allowed.includes(key))
       || !Object.hasOwn(value, 'model') || !Object.hasOwn(value, 'reasoning_effort')) invalid();
@@ -138,6 +139,11 @@ export function validateSettings(value, section) {
     if (value.default_speed !== null && !validServiceTier(value.default_speed)) invalid();
     result.default_speed = value.default_speed;
   }
+  if (value.context_window_tokens !== undefined) {
+    const window = value.context_window_tokens;
+    if (window !== null && (!Number.isSafeInteger(window) || window <= 0)) invalid();
+    result.context_window_tokens = window;
+  }
   return result;
 }
 
@@ -146,6 +152,7 @@ export function configuredSettings(config, section) {
   const values = config[section];
   return validateSettings({ model: values?.model ?? null, reasoning_effort: values?.reasoning_effort ?? null,
     ...(section === 'codex' ? savedCodexSpeeds(values) : {}),
+    ...(section === 'minimax' ? { context_window_tokens: values?.context_window_tokens } : {}),
     ...(config.models !== undefined ? { models: config.models } : {}),
     ...(config.prices !== undefined ? { prices: config.prices } : {}) }, section);
 }
@@ -156,7 +163,8 @@ export function configuredSettings(config, section) {
 export function settingsVersion(config, section) {
   const value = { model: config?.[section]?.model ?? null, reasoning_effort: config?.[section]?.reasoning_effort ?? null,
     models: config?.models ?? [], prices: config?.prices ?? [],
-    ...(section === 'codex' ? savedCodexSpeeds(config?.codex) : {}) };
+    ...(section === 'codex' ? savedCodexSpeeds(config?.codex) : {}),
+    ...(section === 'minimax' ? { context_window_tokens: config?.minimax?.context_window_tokens } : {}) };
   try { value.models = normalizeModels(value.models); } catch { /* hash the invalid stored value */ }
   try { value.prices = normalizePrices(value.prices); } catch { /* hash the invalid stored value */ }
   if (value.model_speeds !== undefined) {

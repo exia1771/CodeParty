@@ -60,6 +60,24 @@ test('saved settings preserve null inheritance and DSH explicit provider default
   assert.throws(() => validateSettings({ model: null, reasoning_effort: null }, 'other'), { status: 400 });
 });
 
+test('MiniMax context window is an instance setting protected by the model settings version', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'runtime-context-window-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'config.json');
+  const original = { minimax: { executable: 'mcode' } };
+  await writeFile(file, JSON.stringify(original));
+  const defaults = { model: null, reasoning_effort: null };
+  const version = settingsVersion(original, 'minimax');
+  await saveSettings(file, 'minimax', { ...defaults, context_window_tokens: 400_000 }, version);
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(configuredSettings(saved, 'minimax').context_window_tokens, 400_000);
+  await assert.rejects(saveSettings(file, 'minimax', { ...defaults, context_window_tokens: null }, version), { status: 409 });
+  await saveSettings(file, 'minimax', { ...defaults, context_window_tokens: null });
+  assert.equal(configuredSettings(JSON.parse(await readFile(file, 'utf8')), 'minimax').context_window_tokens, null);
+  assert.throws(() => validateSettings({ ...defaults, context_window_tokens: 1_000_000 }, 'codex'), { status: 400 });
+  assert.throws(() => validateSettings({ ...defaults, context_window_tokens: 0 }, 'minimax'), { status: 400 });
+});
+
 test('atomic save modifies only settings, limits permissions, and invalid input leaves the original intact', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'runtime-settings-'));
   const file = path.join(directory, 'config.json');

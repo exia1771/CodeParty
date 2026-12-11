@@ -188,6 +188,53 @@ test('a bare managed model keeps thinking enabled when the native catalog advert
   });
 });
 
+test('runtime applies the advertised MiniMax context window after model and effort', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-window-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const enabled = 'minimax/MiniMax-M4#thinking';
+  const disabled = 'minimax/MiniMax-M4#none-thinking';
+  const peer = new FakeMinimaxPeer({
+    configOptionsFactory() {
+      const options = defaultMcodeConfigOptions(disabled, 'default');
+      options[0].options = [{ value: disabled, name: 'MiniMax-M4' }, { value: enabled, name: 'MiniMax-M4 · thinking' }];
+      return [...options, { type: 'select', id: 'contextWindow', currentValue: '400000', options: [
+        { value: '400000', name: '400K' }, { value: '1000000', name: '1M' },
+      ] }];
+    },
+  });
+  const runtime = new NativeRuntime({ home: path.join(dir, 'home'), workspace: dir, peer });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  const settings = { model: 'MiniMax-M4@thinking', modelProvider: 'minimax', reasoningEffort: 'high' };
+  const id = await runtime.open({ settings });
+  await runtime.reconfigure(id, settings);
+  assert.deepEqual(peer.requests.filter(r => r.method === 'session/set_config_option')
+    .map(({ params }) => [params.configId, params.value]), [
+    ['model', enabled], ['thinkingEffort', 'high'], ['contextWindow', '1000000'],
+  ]);
+  assert.deepEqual(runtime.getMetadata(id), {
+    model: 'MiniMax-M4@thinking', modelProvider: 'minimax', reasoningEffort: 'high', contextWindow: 1_000_000,
+  });
+});
+
+test('context window preferences apply to unmanaged sessions and respect native options', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-native-window-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const [preference, expected, sendsChange] of [[400_000, 400_000, true], [null, 1_000_000, false], [200_000, 1_000_000, false]]) {
+    const peer = new FakeMinimaxPeer({ configOptionsFactory: () => [...defaultMcodeConfigOptions(), {
+      type: 'select', id: 'contextWindow', currentValue: '1000000', options: [{ value: '400000' }, { value: '1000000' }],
+    }] });
+    const runtime = new NativeRuntime({ home: path.join(dir, `home-${preference}`), workspace: dir, peer, contextWindowTokens: preference });
+    try {
+      await runtime.start();
+      assert.equal(runtime.getMetadata(await runtime.open()).contextWindow, expected);
+      assert.equal(peer.requests.some(r => r.method === 'session/set_config_option'), sendsChange);
+    } finally {
+      await runtime.stop();
+    }
+  }
+});
+
 test('permissions fail honestly for unconfirmed native modes, fence stale cards, and only auto-allow channel MCP inside active turns', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-perm-'));
   const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'mcode-out-'));

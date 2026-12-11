@@ -208,6 +208,8 @@ function attachmentRoots(value) {
   return result;
 }
 
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = 1_000_000;
+
 export function minimaxSection(raw, environment = process.env) {
   const section = raw.minimax;
   if (!section || typeof section !== 'object' || Array.isArray(section)) throw fail('minimax section is required.');
@@ -221,6 +223,10 @@ export function minimaxSection(raw, environment = process.env) {
   const apiKeyEnv = envRef(section.api_key_env === undefined ? 'MINIMAX_API_KEY' : section.api_key_env, 'minimax.api_key_env');
   const model = nativeSetting(section.model, 'minimax.model', 512);
   const reasoningEffort = nativeSetting(section.reasoning_effort, 'minimax.reasoning_effort', 64, false);
+  const { context_window_tokens: contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS } = section;
+  if (contextWindowTokens !== null && (!Number.isSafeInteger(contextWindowTokens) || contextWindowTokens <= 0)) {
+    throw fail('minimax.context_window_tokens must be a positive integer or null.');
+  }
   const stateDir = raw.state_dir ? resolveUserPath(raw.state_dir, environment) : path.join(home, 'connector-state');
   const attachmentReadRoots = attachmentRoots(raw.attachment_read_roots);
   return {
@@ -233,6 +239,7 @@ export function minimaxSection(raw, environment = process.env) {
       apiKeyEnv,
       model,
       reasoningEffort,
+      contextWindowTokens,
       attachmentReadRoots,
     },
   };

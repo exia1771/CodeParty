@@ -100,6 +100,7 @@ node .\scripts\windows-service.mjs minimax-code status
 | `region` | `cn`、`en` / `global` 或 `null`；登录后由管理流程持久化，未指定时不覆盖 |
 | `api_key_env` | 引用 Key 的环境变量名，默认 `MINIMAX_API_KEY` |
 | `model` / `reasoning_effort` | 初始模型与思考档位；`null` 表示由模型目录/Hub 选择 |
+| `context_window_tokens` | 默认上下文窗口，默认 `1000000`。在管理页「模型与费用 → 本机初始配置」修改，重启接收端后应用。MiniMax Code 0.8.5 起可按会话设置，仅应用当前模型提供的档位。设为 `null` 沿用原生会话配置。 |
 | `models` / `prices` | 可选模型目录与费用单价，供 Hub 同步和成本估算 |
 | `state_dir` | 连接器状态目录，默认在实例数据目录下 |
 

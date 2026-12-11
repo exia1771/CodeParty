@@ -211,6 +211,7 @@ export function Models({ integration, target }: { integration: Integration; targ
   const problems = useMemo(() => settingsProblems(form, lang), [form, lang]);
   const dsh = integration.name === 'dsh-acp';
   const codex = integration.name === 'codex-app-server';
+  const minimax = integration.name === 'minimax-code';
   const speedOptions = codex ? codexSpeedOptions(form) : [];
   const selectedSpeed = form.defaultSpeed === 'priority' ? 'fast' : form.defaultSpeed ?? '';
   const canImport = integration.native?.includes('models') ?? false;
@@ -293,8 +294,8 @@ export function Models({ integration, target }: { integration: Integration; targ
             <Prices form={form} update={update} />
           </Section>
 
-          <details class="section section-details" open={codex || undefined}>
-            <summary><Icon name="chevron" size={16} class="summary-chevron" />{t('本机初始配置', 'Local Initial Defaults')}<span class="muted">{codex ? t(`默认速度 ${speedLabel(form.defaultSpeed ?? null, lang)}`, `Default speed: ${speedLabel(form.defaultSpeed ?? null, lang)}`) : t('Hub 还没为这位好友选择时使用', 'Used before Hub selects one for this friend')}</span></summary>
+          <details class="section section-details" open={codex || minimax || undefined}>
+            <summary><Icon name="chevron" size={16} class="summary-chevron" />{t('本机初始配置', 'Local Initial Defaults')}{!minimax && <span class="muted">{codex ? t(`默认速度 ${speedLabel(form.defaultSpeed ?? null, lang)}`, `Default speed: ${speedLabel(form.defaultSpeed ?? null, lang)}`) : t('Hub 还没为这位好友选择时使用', 'Used before Hub selects one for this friend')}</span>}</summary>
             <div class="form-grid">
               <Field label={t('模型', 'Model')} hint={t('留空沿用原生配置', 'Leave blank to use native default')}>
                 <input class="input mono" value={form.model} maxLength={dsh ? 512 : 128} spellcheck={false}
@@ -314,6 +315,16 @@ export function Models({ integration, target }: { integration: Integration; targ
                   )}
                 </div>
               </Field>
+              {minimax && <Field label={t('默认上下文窗口', 'Default context window')} hint={t('重启接收端后生效。当前模型须支持所选档位。', 'Applies after receiver restart if the current model offers the selected window.')}>
+                <select class="input" value={form.contextWindowTokens ?? ''} aria-label={t('默认上下文窗口', 'Default context window')}
+                  onChange={event => update({ ...form, contextWindowTokens: event.currentTarget.value ? Number(event.currentTarget.value) : null })}>
+                  <option value="1000000">1M tokens</option>
+                  <option value="400000">400K tokens</option>
+                  <option value="">{t('沿用原生配置', 'Use native setting')}</option>
+                  {form.contextWindowTokens != null && ![1_000_000, 400_000].includes(form.contextWindowTokens) &&
+                    <option value={form.contextWindowTokens}>{form.contextWindowTokens.toLocaleString(lang)} tokens</option>}
+                </select>
+              </Field>}
               {codex && <Field label={t('默认速度', 'Default speed')} hint={t('保存并空闲重启后用于该实例的新回合。加速可能消耗更多额度或费用。', 'Used on new turns after saving and an idle restart. Faster tiers may consume more quota/cost.')}>
                 <select class="input" aria-label={t('Codex 默认速度', 'Codex default speed')} value={selectedSpeed}
                   onChange={event => update({ ...form, defaultSpeed: event.currentTarget.value || null })}>
