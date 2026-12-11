@@ -47,9 +47,14 @@ public sealed record ChatListTurnAttribution
 
 /// <summary>
 /// 查询结果：四种映射各自按对应的真实输入 ID 索引。缺项就是缺项——列表不补齐、不猜。
+/// 页面带回它自己的项目与分支，范围不符的整页会被丢弃。
 /// </summary>
 public sealed record ChatListAttributionPage
 {
+    public required Guid ProjectId { get; init; }
+
+    public required Guid BranchId { get; init; }
+
     public IReadOnlyDictionary<string, ChatListTurnAttribution> Turns { get; init; } =
         new Dictionary<string, ChatListTurnAttribution>();
 
@@ -90,6 +95,9 @@ public sealed class ChatListAttributionStore
     /// <summary>后来结果与已确认归属不一致的次数；值保持先确认的那一条。</summary>
     public int Conflicts { get; private set; }
 
+    /// <summary>因项目/分支范围不符而被整页丢弃的次数。</summary>
+    public int RejectedPages { get; private set; }
+
     public void Reset()
     {
         turns.Clear();
@@ -98,6 +106,29 @@ public sealed class ChatListAttributionStore
         background.Clear();
         IsSupported = true;
         Conflicts = 0;
+        RejectedPages = 0;
+    }
+
+    /// <summary>
+    /// Applies one page that claims its own scope. A null page means the Hub does not support the query;
+    /// a page from another project or branch is dropped whole, so nothing outside the current scope is shown.
+    /// </summary>
+    public bool ApplyScoped(ChatListAttributionPage? page, Guid projectId, Guid branchId)
+    {
+        if (page is null)
+        {
+            IsSupported = false;
+            return false;
+        }
+
+        if (page.ProjectId != projectId || page.BranchId != branchId)
+        {
+            RejectedPages++;
+            return false;
+        }
+
+        Apply(page);
+        return true;
     }
 
     /// <summary>Applies one page; a null page means the Hub does not support the query at all.</summary>

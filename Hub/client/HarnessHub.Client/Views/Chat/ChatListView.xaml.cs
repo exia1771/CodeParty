@@ -10,7 +10,6 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Overview.Work;
-using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Client.Views.Chat;
 
@@ -729,10 +728,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             .ToList();
         if (activityIds.Count == 0 && backgroundRefs.Count == 0) return;
 
-        var askedActivities = activityIds.Take(TimelineActivityLimits.MaxAttributions).ToList();
-        var askedBackground = backgroundRefs
-            .Take(Math.Max(0, TimelineActivityLimits.MaxAttributions - askedActivities.Count))
-            .ToList();
+        // 每种集合各自的上限（与共享契约一致）；超出的部分保持未归属，下一次重建继续问。
+        var askedActivities = activityIds.Take(MaxAttributionsPerCollection).ToList();
+        var askedBackground = backgroundRefs.Take(MaxAttributionsPerCollection).ToList();
         foreach (var id in askedActivities) attributionRequested.Add(ActivityKey(id));
         foreach (var reference in askedBackground) attributionRequested.Add(BackgroundKey(reference));
 
@@ -747,7 +745,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             var page = await attributionSource!.GetAsync(projectId, branchId, query, CancellationToken.None);
             // 分支切换或历史清空之后迟到的结果直接丢弃：已确认的旧轮归属不会被新轮覆盖。
             if (version != attributionGeneration) return;
-            attributions.Apply(page);
+            attributions.ApplyScoped(page, projectId, branchId);
         }
         catch (Exception)
         {
@@ -760,6 +758,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         dirty = true;
         if (IsVisible) RebuildVisibleRows();
     }
+
+    /// <summary>Per-collection cap of one attribution query, matching the shared contract.</summary>
+    private const int MaxAttributionsPerCollection = 200;
 
     private static string ActivityKey(string activityId) => "a:" + activityId;
 

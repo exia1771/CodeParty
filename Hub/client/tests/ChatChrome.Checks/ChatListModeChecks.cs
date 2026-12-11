@@ -510,6 +510,8 @@ internal static class ChatListModeChecks
             var sourceId = mention.MessageId!.Value;
             var attributed = new SyntheticAttributionSource(new ChatListAttributionPage
             {
+                ProjectId = projectId,
+                BranchId = branchId,
                 Activities = new Dictionary<string, ChatListTurnAttribution>
                 {
                     ["synth-tool"] = new ChatListTurnAttribution
@@ -545,6 +547,8 @@ internal static class ChatListModeChecks
             // 迟到的冲突结果不覆盖已确认的旧轮归属。
             surface.Attributions.Apply(new ChatListAttributionPage
             {
+                ProjectId = projectId,
+                BranchId = branchId,
                 Activities = new Dictionary<string, ChatListTurnAttribution>
                 {
                     ["synth-tool"] = new ChatListTurnAttribution
@@ -557,6 +561,25 @@ internal static class ChatListModeChecks
             Assert(surface.Attributions.ForActivity("synth-tool")!.ActionId == actionId
                 && surface.Attributions.Conflicts == 1,
                 "a later result overwrote an already confirmed attribution");
+
+            // 范围不符的整页直接丢弃：别的分支的映射不会混进当前分支。
+            var foreignPage = new ChatListAttributionPage
+            {
+                ProjectId = projectId,
+                BranchId = Guid.NewGuid(),
+                Activities = new Dictionary<string, ChatListTurnAttribution>
+                {
+                    ["synth-plan"] = new ChatListTurnAttribution
+                    {
+                        MembershipId = membershipId, AgentId = agentId, ActionId = "synthetic-action-foreign",
+                        SourceEventId = "synthetic-event-foreign"
+                    }
+                }
+            };
+            Assert(!surface.Attributions.ApplyScoped(foreignPage, projectId, branchId)
+                && surface.Attributions.RejectedPages == 1
+                && surface.Attributions.ForActivity("synth-plan") is null,
+                "a page from another branch was applied to this branch");
 
             // 没有真实聊天锚点就不发起聊天定位：宁可什么都不做，也不挂到错误主楼。
             located = null;
