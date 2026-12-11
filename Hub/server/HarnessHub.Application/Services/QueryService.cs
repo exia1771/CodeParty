@@ -360,7 +360,8 @@ public sealed partial class QueryService : IQueryService
         var names = AuthorNames.Load(session, rows);
         var replyStats = LoadReplyStats(session, rows);
         var attachments = LoadAttachments(session, rows);
-        var cards = threadId is null ? LoadHistoryCards(session, projectId, rows) : null;
+        var cardRows = rows.Where(message => message.ParentMessageId is null).ToArray();
+        var cards = LoadHistoryCards(session, projectId, cardRows);
         var eventCursor = ProjectEventCursor(session, projectId);
 
         return new PageResult<MessageView>
@@ -373,7 +374,7 @@ public sealed partial class QueryService : IQueryService
                     names.Of(m),
                     replyCount,
                     lastReplyAt,
-                    AttachmentsOf(attachments, m)) with { DesktopInteraction = cards?.GetValueOrDefault(m.Id) };
+                    AttachmentsOf(attachments, m)) with { DesktopInteraction = cards.GetValueOrDefault(m.Id) };
             }).ToArray(),
             NextCursor = hasMore && rows.Count > 0 ? CursorCodec.Encode(rows[0].CreatedAt, rows[0].Id, branchId) : null,
             EventCursor = eventCursor
