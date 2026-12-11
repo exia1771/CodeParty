@@ -79,7 +79,7 @@
         </DockPanel>
 
         <!-- 涉及我：@ 我、回复我的消息、需要我处理的卡片；数量按已加载数据如实统计。 -->
-        <CheckBox Style="{StaticResource ToggleSwitch}" Margin="0,8,0,0" IsChecked="{Binding InvolvesMe}"
+        <CheckBox Style="{StaticResource ToggleSwitch}" Margin="0,10,0,0" IsChecked="{Binding InvolvesMe}"
                   AutomationProperties.Name="{loc:T Chat.List.OnlyInvolvesMe}">
             <StackPanel Orientation="Horizontal">
                 <TextBlock Text="{loc:T Chat.List.OnlyInvolvesMe}" />
@@ -90,7 +90,7 @@
             </StackPanel>
         </CheckBox>
 
-        <CheckBox Style="{StaticResource ToggleSwitch}" IsChecked="{Binding PendingOnly}"
+        <CheckBox Style="{StaticResource ToggleSwitch}" Margin="0,6,0,0" IsChecked="{Binding PendingOnly}"
                   AutomationProperties.Name="{loc:T Chat.List.OnlyPending}">
             <StackPanel Orientation="Horizontal">
                 <TextBlock Text="{loc:T Chat.List.OnlyPending}" />
@@ -101,9 +101,9 @@
             </StackPanel>
         </CheckBox>
 
-        <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,8,0,10" />
+        <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,12,0,12" />
 
-        <TextBlock Text="{loc:T Chat.List.ContentTypes}" Style="{StaticResource Text.Section}" Margin="0,0,0,4" />
+        <TextBlock Text="{loc:T Chat.List.ContentTypes}" Style="{StaticResource Text.Section}" Margin="0,0,0,6" />
 
         <Grid>
             <CheckBox Style="{StaticResource FilterTypeCheck}" IsChecked="{Binding ShowConversation}"
@@ -136,7 +136,7 @@
             <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Center" Fill="{DynamicResource Brush.Warning}" />
         </Grid>
 
-        <TextBlock Text="{loc:T Chat.List.MoreTypes}" Style="{StaticResource Text.Section}" Margin="0,10,0,6" />
+        <TextBlock Text="{loc:T Chat.List.MoreTypes}" Style="{StaticResource Text.Section}" Margin="0,12,0,8" />
         <WrapPanel>
             <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowPhases}" Content="{loc:T Chat.List.Phases}" />
             <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowTasks}" Content="{loc:T Chat.List.Tasks}" />
@@ -145,9 +145,9 @@
             <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowDayDividers}" Content="{loc:T Chat.List.DayDividers}" />
         </WrapPanel>
 
-        <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,6,0,10" />
+        <Rectangle Height="1" Fill="{DynamicResource Brush.Border}" Margin="0,12,0,12" />
 
-        <TextBlock Text="{loc:T Chat.List.Granularity}" Style="{StaticResource Text.Section}" Margin="0,0,0,7" />
+        <TextBlock Text="{loc:T Chat.List.Granularity}" Style="{StaticResource Text.Section}" Margin="0,0,0,8" />
         <Border Style="{StaticResource SettingsSegmentGroup}">
             <UniformGrid Rows="1" Columns="2">
                 <RadioButton Style="{StaticResource Segment}" GroupName="ListGranularity" Content="{loc:T Chat.List.Granularity.Aggregated}"
@@ -157,7 +157,7 @@
             </UniformGrid>
         </Border>
 
-        <TextBlock Text="{Binding Summary}" Style="{StaticResource Text.Caption}" FontSize="11.5" Margin="0,8,0,0"
+        <TextBlock Text="{Binding Summary}" Style="{StaticResource Text.Caption}" FontSize="11.5" Margin="0,10,0,0"
                    TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextSubtle}" />
     </StackPanel>
 </UserControl>
