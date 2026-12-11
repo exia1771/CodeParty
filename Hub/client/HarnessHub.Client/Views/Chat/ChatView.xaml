@@ -1980,7 +1980,7 @@
             <!-- 输入区（聊天与列表共用，切换 Tab 不丢草稿、附件、回复或焦点） -->
             <StackPanel Grid.Row="4" Margin="0,8,0,14" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                 <!-- 私聊接入：好友还收不到时如实说明，只在用户点选后授权那一个接入端 -->
-                <Border Style="{StaticResource SubCard}" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,10" behaviors:Motion.RevealOffsetY="6"
+                <Border Style="{StaticResource SubCard}" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="700" HorizontalAlignment="Center" Margin="0,0,0,10" behaviors:Motion.RevealOffsetY="6"
                         Visibility="{Binding ShowsDirectSetup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                     <StackPanel>
                         <DockPanel>
@@ -2024,14 +2024,14 @@
                            IsHitTestVisible="False" Focusable="False" />
                 <!-- 只读原因（归档、没有权限…） -->
                 <TextBlock x:Name="ReadOnlyBanner" Text="{Binding SelectedGroup.ReadOnlyReason}" TextWrapping="Wrap"
-                           Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,10" Foreground="{DynamicResource Brush.Warning}"
+                           Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="700" HorizontalAlignment="Center" Margin="0,0,0,10" Foreground="{DynamicResource Brush.Warning}"
                            behaviors:LiveRegion.IsLive="True" Visibility="{Binding SelectedGroup.ReadOnlyReason, Converter={StaticResource VisibleWhen}}" />
                 <!-- 发送即启动（2026-11-05，branch-sessions §11）：浏览卡片作废，输入框在任何分支都能发送。会话还没开启、或有好友的接收端
                      不支持同时开启多个会话时的说明，2026-11-07 起作为输入框的占位文字（用户：“会话开启这个提示，作为输入框 PlaceHolder”），
                      不再单独占一行；不阻止发送。 -->
                 <!-- 输入区 -->
                 <StackPanel x:Name="ComposerArea">
-                <Expander Header="{loc:T Chat.0663}" IsExpanded="True" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,8"
+                <Expander Header="{loc:T Chat.0663}" IsExpanded="True" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="700" HorizontalAlignment="Center" Margin="0,0,0,8"
                           AutomationProperties.Name="{loc:T Chat.0664}"
                           Visibility="{Binding SelectedGroup.ReceiverFailures.HasItems, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                     <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -2059,7 +2059,7 @@
                     </ScrollViewer>
                 </Expander>
                 <!-- 会话通知、模型切换提示与工作区故障恢复条（已移除底部独立好友活动栏，好友状态迁入消息锚定活动气泡） -->
-                <StackPanel x:Name="BarSessionNotice" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" HorizontalAlignment="Center" Margin="0,0,0,6">
+                <StackPanel x:Name="BarSessionNotice" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="700" HorizontalAlignment="Center" Margin="0,0,0,6">
                     <StackPanel.Style>
                         <Style TargetType="StackPanel">
                             <Setter Property="Visibility" Value="Visible" />
@@ -2118,7 +2118,7 @@
                      保留会话权限、模型胶囊、广播、发送（图标与命中区约 +20%）；宽列紧凑单行、窄列“文字 + 工具栏”两行。 -->
                 <!-- 2026-11-17 feedback supersedes the shared-line layout: the draft spans the full card,
                      and all tools occupy a separate bottom row at every width. -->
-                <Grid Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" HorizontalAlignment="Center">
+                <Grid x:Name="ComposerCardHost" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="700" HorizontalAlignment="Center">
                     <!-- 输入框是一张浮起的卡片：阴影在同级层，输入文字保持 ClearType -->
                     <!-- 透视玻璃时：阴影层变薄（Brush.Card.Underlay），卡片换成磨砂白（Brush.Composer.Fill），顶部叠一层柔光 -->
                     <Border CornerRadius="14" Margin="0" Background="{DynamicResource Brush.Card.Underlay}"

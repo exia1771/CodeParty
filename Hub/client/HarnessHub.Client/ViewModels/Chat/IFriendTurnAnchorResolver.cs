@@ -192,6 +192,10 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         return backgroundAttributions.TryGetValue((branchId, membershipId, session, task), out attribution!);
     }
 
+    /// <summary>Returns all confirmed turn attributions cached for the given branch (deduplicated by logical key).</summary>
+    public IReadOnlyList<ActivityTurnAttribution> GetConfirmedTurns(Guid branchId) =>
+        turnAttributions.Where(entry => entry.Key.BranchId == branchId).Select(entry => entry.Value).ToArray();
+
     /// <summary>Registers a confirmed turn attribution for the exact <c>(branchId, membershipId, actionId)</c> key.</summary>
     public void SetTurnAttribution(
         Guid? branchId,
@@ -534,7 +538,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
                 IsConfirmed: true);
         }
 
-        var loadedRoot = TraceToExistingTopLevelRoot(stored.AnchorMessageId, byId, group);
+        var loadedRoot = ResolveVisibleAnchor(stored.AnchorMessageId, byId, group);
         return new FriendTurnAttribution(
             AnchorRootMessageId: loadedRoot,
             SourceMessageId: stored.SourceMessageId,
@@ -546,6 +550,43 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
             IsConfirmed: true);
     }
 
+    /// <summary>
+    /// Resolves an authoritative <c>AnchorMessageId</c> to the exact visible user message/reply row when it is
+    /// currently visible in the chat stream (so replying inside an expanded thread anchors the new round right
+    /// below that reply), falling back to its loaded top-level root when the reply is folded.
+    /// </summary>
+    private static Guid? ResolveVisibleAnchor(
+        Guid? anchorMessageId,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> byId,
+        GroupViewModel group)
+    {
+        if (anchorMessageId is not { } id || id == Guid.Empty) return null;
+        if (HasTopLevelAnchor(group, id)) return id;
+        foreach (var thread in EnumerateThreads(group))
+        {
+            if (thread.Root.IsThreadExpanded
+                && thread.Replies.OfType<MessageItemViewModel>().Any(reply => reply.MessageId == id))
+            {
+                return id;
+            }
+        }
+        return TraceToExistingTopLevelRoot(id, byId, group);
+    }
+
+    internal static IEnumerable<ThreadViewModel> EnumerateThreads(GroupViewModel group)
+    {
+        var seen = new HashSet<ThreadViewModel>(ReferenceEqualityComparer.Instance);
+        foreach (var thread in group.InlineThreads)
+        {
+            if (seen.Add(thread)) yield return thread;
+        }
+        foreach (var msg in group.Items.OfType<MessageItemViewModel>())
+        {
+            if (msg.InlineThread is { } thread && seen.Add(thread))
+                yield return thread;
+        }
+    }
+
     private static Dictionary<Guid, MessageItemViewModel> BuildMessageIndex(GroupViewModel group)
     {
         var index = new Dictionary<Guid, MessageItemViewModel>();
@@ -554,7 +595,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
             if (item is MessageItemViewModel { MessageId: { } id } msg)
                 index[id] = msg;
         }
-        foreach (var thread in group.InlineThreads)
+        foreach (var thread in EnumerateThreads(group))
         {
             if (thread.Root.MessageId is { } rootId)
                 index.TryAdd(rootId, thread.Root);
@@ -598,7 +639,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
     private static Guid? FindThreadRootContainingMessage(GroupViewModel group, Guid messageId)
     {
         if (messageId == Guid.Empty) return null;
-        foreach (var thread in group.InlineThreads)
+        foreach (var thread in EnumerateThreads(group))
         {
             if (thread.Replies.OfType<MessageItemViewModel>().Any(reply => reply.MessageId == messageId)
                 && HasTopLevelAnchor(group, thread.RootId))

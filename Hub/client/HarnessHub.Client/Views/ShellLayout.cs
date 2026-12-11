@@ -24,6 +24,7 @@ public static class ShellLayout
     public const double ChatMinWidth = 420;
     public const double ChatColumnMinWidth = 320;
     public const double ChatColumnMaxWidth = 860;
+    public const double ComposerMaxWidth = 700;
     public const double ChatColumnGutter = 24;
     public const double ChatColumnRatio = 0.50;
     public const double ActivityBandRatio = 0.55;

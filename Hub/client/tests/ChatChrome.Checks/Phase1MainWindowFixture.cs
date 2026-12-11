@@ -24,6 +24,7 @@ using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Sessions;
+using HarnessHub.Contracts.Telemetry;
 
 /// <summary>
 /// Shared Phase 1 production <see cref="MainWindow"/> synthetic fixture for both Chat Mode and List Mode.
@@ -125,12 +126,18 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         var daveId = Guid.NewGuid();
         var daveMem = Guid.NewGuid();
 
-        var aliceActionEventId = Guid.NewGuid();
+        var aliceR1EventId = Guid.NewGuid();
+        var aliceR2EventId = Guid.NewGuid();
         var bobActionEventId = Guid.NewGuid();
         var daveActionEventId = Guid.NewGuid();
-        var aliceActionId = ReceiverKeys.ActionId(aliceActionEventId);
+        var aliceR1ActionId = ReceiverKeys.ActionId(aliceR1EventId);
+        var aliceR2ActionId = ReceiverKeys.ActionId(aliceR2EventId);
         var bobActionId = ReceiverKeys.ActionId(bobActionEventId);
         var daveActionId = ReceiverKeys.ActionId(daveActionEventId);
+        var aliceExecId = Guid.NewGuid();
+        var bobExecId = Guid.NewGuid();
+        var aliceInstanceId = Guid.NewGuid();
+        var bobInstanceId = Guid.NewGuid();
 
         var alice = new MemberViewModel("前端 · 灵雀", "frontend", Color.FromRgb(0xC0, 0x73, 0x8A), Color.FromRgb(0xA6, 0x5B, 0x72), Presence.Working, "", [])
         {
@@ -149,64 +156,161 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             AgentId = daveId, MembershipId = daveMem
         };
 
-        alice.UpdateConnection(1, DateTimeOffset.UtcNow, false);
-        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        var aliceActiveTurn = new ReceiverActiveTurn
+        {
+            ExecutionId = aliceExecId,
+            ActionId = aliceR2ActionId,
+            StartedAt = now.AddMinutes(5),
+            NativeProgressAt = now.AddMinutes(7)
+        };
+        var bobActiveTurn = new ReceiverActiveTurn
+        {
+            ExecutionId = bobExecId,
+            ActionId = bobActionId,
+            StartedAt = now.AddMinutes(1),
+            NativeProgressAt = now.AddMinutes(6)
+        };
+
+        var aliceStatusView = new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = now.AddMinutes(5),
+            ReceiverInstanceId = aliceInstanceId,
+            Receiver = new ReceiverIdentity
+            {
+                Implementation = "codex-app-server",
+                ImplementationVersion = "1.0",
+                ProfileId = "codex-app-server",
+                ProfileVersion = "1",
+                Transport = "http"
+            },
+            ActiveTurn = aliceActiveTurn,
+            ReportedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            Capabilities = new Dictionary<string, ReceiverCapability>
+            {
+                [ReceiverCapabilityKeys.TurnControls] = new() { State = ReceiverCapabilityStates.Supported }
+            },
+            Runtime = new ReceiverRuntime
+            {
+                ObservedAt = DateTimeOffset.UtcNow,
+                Model = new RuntimeModel { Id = "gpt-5.4", Basis = ModelBasis.Effective },
+                Context = new ReceiverRuntimeContext
+                {
+                    UsedTokens = new CounterValue { Value = 64_000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    WindowTokens = new WindowValue { Value = 100_000, Quality = MetricQuality.Reported },
+                    Basis = ContextBasis.ExactWindow
+                },
+                OutputThroughput = new ReceiverOutputThroughput
+                {
+                    SampleId = "syn-alice-r2",
+                    TimingBasis = ReceiverTimingBases.TurnElapsed,
+                    Scope = ReceiverThroughputScopes.Turn,
+                    TokenBasis = ReceiverTokenBases.VisibleOutput,
+                    OutputTokens = new CounterValue { Value = 860, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    ElapsedMs = new CounterValue { Value = 10_000, Quality = MetricQuality.Reported, Source = "synthetic" }
+                }
+            }
+        };
+        var bobStatusView = new ReceiverStatusView
         {
             Status = ReceiverStatuses.Live,
             Session = ReceiverSessionStates.Ready,
             Activity = ReceiverActivities.Responding,
             ActivitySince = now.AddMinutes(1),
-            ActiveTurn = new ReceiverActiveTurn
-            {
-                ExecutionId = Guid.NewGuid(),
-                ActionId = aliceActionId,
-                StartedAt = now.AddMinutes(1),
-                NativeProgressAt = now.AddMinutes(4)
-            },
+            ReceiverInstanceId = bobInstanceId,
+            ActiveTurn = bobActiveTurn,
             ReportedAt = DateTimeOffset.UtcNow,
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
-        }, true, DateTimeOffset.UtcNow));
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            Capabilities = new Dictionary<string, ReceiverCapability>
+            {
+                [ReceiverCapabilityKeys.TurnControls] = new() { State = ReceiverCapabilityStates.Supported }
+            },
+            Runtime = new ReceiverRuntime
+            {
+                ObservedAt = DateTimeOffset.UtcNow,
+                Model = new RuntimeModel { Id = "claude-sonnet-4.6", Basis = ModelBasis.Effective },
+                Context = new ReceiverRuntimeContext
+                {
+                    UsedTokens = new CounterValue { Value = 42_000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    WindowTokens = new WindowValue { Value = 100_000, Quality = MetricQuality.Reported },
+                    Basis = ContextBasis.ExactWindow
+                },
+                OutputThroughput = new ReceiverOutputThroughput
+                {
+                    SampleId = "syn-bob-r1",
+                    TimingBasis = ReceiverTimingBases.TurnElapsed,
+                    Scope = ReceiverThroughputScopes.Turn,
+                    TokenBasis = ReceiverTokenBases.VisibleOutput,
+                    OutputTokens = new CounterValue { Value = 680, Quality = MetricQuality.Estimated, Source = "synthetic" },
+                    ElapsedMs = new CounterValue { Value = 10_000, Quality = MetricQuality.Estimated, Source = "synthetic" }
+                }
+            }
+        };
+
+        alice.UpdateConnection(1, DateTimeOffset.UtcNow, false);
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(aliceStatusView, true, DateTimeOffset.UtcNow));
 
         bob.UpdateConnection(1, DateTimeOffset.UtcNow, false);
-        bob.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
-        {
-            Status = ReceiverStatuses.Live,
-            Session = ReceiverSessionStates.Ready,
-            Activity = ReceiverActivities.Responding,
-            ActivitySince = now.AddMinutes(6),
-            ActiveTurn = new ReceiverActiveTurn
-            {
-                ExecutionId = Guid.NewGuid(),
-                ActionId = bobActionId,
-                StartedAt = now.AddMinutes(6),
-                NativeProgressAt = now.AddMinutes(7)
-            },
-            ReportedAt = DateTimeOffset.UtcNow,
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
-        }, true, DateTimeOffset.UtcNow));
+        bob.UpdateReceiver(ReceiverStatusViewModel.From(bobStatusView, true, DateTimeOffset.UtcNow));
 
         var root1Id = Guid.NewGuid();
-        var root1 = new MessageItemViewModel(null, "@前端 · 灵雀 排查登录重连竞态，并对齐第一阶段消息锚定与中性阅读底色。", now)
+        var root1 = new MessageItemViewModel(null, "@前端 · 灵雀 @后端 · 石磐 分别排查登录重连竞态与分支缓存失效，完成后汇报。", now)
         { MessageId = root1Id };
 
-        var aliceM1Id = Guid.NewGuid();
-        var aliceM1 = new MessageItemViewModel(alice, "已完成共用调色板中性化（移除极光渐变）、统一页头 Tab 与平铺引用条。", now.AddMinutes(3))
-        { MessageId = aliceM1Id, AuthorConnectorName = "Codex · synthetic" };
-        var aliceM2Id = Guid.NewGuid();
-        var aliceM2 = new MessageItemViewModel(alice, "@Exia 已接通真实 `GetActivityAttributionsAsync` 归属查询，正在运行全套桌面验证并检查深浅主题。", now.AddMinutes(4))
-        { MessageId = aliceM2Id, AuthorConnectorName = "Codex · synthetic" };
-
-        var root2Id = Guid.NewGuid();
-        var root2 = new MessageItemViewModel(null, "@后端 · 石磐 核查分支切换缓存失效，顺便确认测试审批。", now.AddMinutes(5))
-        { MessageId = root2Id };
+        // Round 1 (Alice historical snapshot under Root 1 + Bob still live in place under Root 1).
+        var aliceR1M1Id = Guid.NewGuid();
+        var aliceR1M1 = new MessageItemViewModel(alice, "已定位令牌并发刷新竞态，先隔离旧轮重连退避逻辑。", now.AddMinutes(2))
+        { MessageId = aliceR1M1Id, ReplyToMessageId = root1Id, AuthorConnectorName = "Codex · synthetic" };
+        var aliceR1M2Id = Guid.NewGuid();
+        var aliceR1M2 = new MessageItemViewModel(alice, "@Exia 第一轮补丁与中性阅读底色已就绪，后台压测仍在跑。", now.AddMinutes(3))
+        { MessageId = aliceR1M2Id, AuthorConnectorName = "Codex · synthetic" };
 
         var bobM1Id = Guid.NewGuid();
-        var bobM1 = new MessageItemViewModel(bob, "已复现旧分支缓存未按 `branch_id` 清理的问题，补丁和回归用例已就绪。", now.AddMinutes(6))
+        var bobM1 = new MessageItemViewModel(bob, "已复现旧分支缓存未按 branch_id 清理，正在补全隔离回归断言。", now.AddMinutes(4))
         { MessageId = bobM1Id, AuthorConnectorName = "Claude · synthetic" };
+
+        // Exia follows up with Alice -> Alice Round 2 live bubble anchors under Root 2 while Round 1 snapshot stays under Root 1 and Bob stays in place!
+        var root2Id = Guid.NewGuid();
+        var root2 = new MessageItemViewModel(null, "@前端 · 灵雀 重连方案按此推进，接着把气泡内导航和收窄输入卡补齐；@安全 · 墨松 确认测试审批。", now.AddMinutes(5))
+        { MessageId = root2Id };
+
+        var aliceR2M1Id = Guid.NewGuid();
+        var aliceR2M1 = new MessageItemViewModel(alice, "已把左右切换与编号位置标记移入气泡本体，并支持任意条目跳转。", now.AddMinutes(6))
+        { MessageId = aliceR2M1Id, ReplyToMessageId = root2Id, AuthorConnectorName = "Codex · synthetic" };
+
+        var aliceR2SettledCardId = Guid.NewGuid();
+        var aliceR2SettledCardMsgId = Guid.NewGuid();
+        var aliceR2SettledCard = new InteractionCardViewModel(aliceR2SettledCardId, aliceR2SettledCardMsgId, alice, "确认迁移活动指标与收窄输入卡", now.AddMinutes(6).AddSeconds(20), (_, _) => Task.CompletedTask);
+        aliceR2SettledCard.Apply(new InteractionView
+        {
+            InteractionId = aliceR2SettledCardId,
+            ProjectId = projectId,
+            MessageId = aliceR2SettledCardMsgId,
+            RequesterAgentId = aliceId,
+            RequesterConnectorId = aliceConn,
+            Kind = InteractionKinds.Confirm,
+            Title = "确认迁移活动指标与收窄输入卡",
+            Body = "宽窗输入卡居中收窄至 700 DIP，历史快照不借用实时指标。",
+            Options = [],
+            AllowText = false,
+            State = InteractionStates.Answered,
+            DeliveryState = InteractionDeliveryStates.Applied,
+            Response = new InteractionResponseView { Decision = InteractionDecisions.Confirm, OptionIds = [], AnsweredBy = "local_user", AnsweredAt = now.AddMinutes(6).AddSeconds(30) },
+            Version = 2,
+            CreatedAt = now.AddMinutes(6).AddSeconds(20),
+            ExpiresAt = now.AddHours(1)
+        });
+
+        var aliceR2M2Id = Guid.NewGuid();
+        var aliceR2M2 = new MessageItemViewModel(alice, "@Exia 已接通上下文环、速率口径与实时停止按钮，正在跑全套整窗回归。", now.AddMinutes(7))
+        { MessageId = aliceR2M2Id, AuthorConnectorName = "Codex · synthetic" };
 
         var davePendingId = Guid.NewGuid();
         var davePendingMsgId = Guid.NewGuid();
-        var davePending = new InteractionCardViewModel(davePendingId, davePendingMsgId, dave, "等你确认：运行隔离分支归属测试", now.AddMinutes(6).AddSeconds(10), (_, _) => Task.CompletedTask);
+        var davePending = new InteractionCardViewModel(davePendingId, davePendingMsgId, dave, "等你确认：运行隔离分支归属测试", now.AddMinutes(7).AddSeconds(10), (_, _) => Task.CompletedTask);
         davePending.Apply(new InteractionView
         {
             InteractionId = davePendingId,
@@ -221,12 +325,13 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             AllowText = false,
             State = InteractionStates.Pending,
             Version = 1,
-            CreatedAt = now.AddMinutes(6).AddSeconds(10),
+            CreatedAt = now.AddMinutes(7).AddSeconds(10),
             ExpiresAt = now.AddHours(1)
         });
 
-        var aliceAttr = new ActivityTurnAttribution(aliceMem, aliceId, aliceActionId, aliceActionEventId, root1Id, root1Id);
-        var bobAttr = new ActivityTurnAttribution(bobMem, bobId, bobActionId, bobActionEventId, root2Id, root2Id);
+        var aliceR1Attr = new ActivityTurnAttribution(aliceMem, aliceId, aliceR1ActionId, aliceR1EventId, root1Id, root1Id);
+        var aliceR2Attr = new ActivityTurnAttribution(aliceMem, aliceId, aliceR2ActionId, aliceR2EventId, root2Id, root2Id);
+        var bobAttr = new ActivityTurnAttribution(bobMem, bobId, bobActionId, bobActionEventId, root1Id, root1Id);
         var daveAttr = new ActivityTurnAttribution(daveMem, daveId, daveActionId, daveActionEventId, root2Id, root2Id);
 
         var branchView = new ConversationBranchView
@@ -259,15 +364,24 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             Version = "cat-phase1",
             Models =
             [
-                new ReceiverModelOption { Provider = "openai", ModelId = "gpt-5.4", ReasoningEfforts = ["low", "medium", "high"] },
-                new ReceiverModelOption { Provider = "anthropic", ModelId = "claude-sonnet-4.6", ReasoningEfforts = ["low", "medium", "high"] }
+                new ReceiverModelOption
+                {
+                    Provider = "openai", ModelId = "gpt-5.4",
+                    ReasoningEfforts = ["low", "medium", "high"],
+                    ServiceTiers = [ModelServiceTiers.Fast], DefaultServiceTier = ModelServiceTiers.Standard
+                },
+                new ReceiverModelOption
+                {
+                    Provider = "anthropic", ModelId = "claude-sonnet-4.6",
+                    ReasoningEfforts = ["low", "medium", "high"]
+                }
             ]
         };
 
         var routeStates = new Dictionary<Guid, RouteModelSettingsView>
         {
-            [aliceMem] = MakeRouteModelState(projectId, aliceMem, branchId, aliceId, aliceConn, modelCatalog, "openai", "gpt-5.4", "high"),
-            [bobMem] = MakeRouteModelState(projectId, bobMem, branchId, bobId, bobConn, modelCatalog, "anthropic", "claude-sonnet-4.6", "medium")
+            [aliceMem] = MakeRouteModelState(projectId, aliceMem, branchId, aliceId, aliceConn, modelCatalog, "openai", "gpt-5.4", "high", ModelServiceTiers.Fast),
+            [bobMem] = MakeRouteModelState(projectId, bobMem, branchId, bobId, bobConn, modelCatalog, "anthropic", "claude-sonnet-4.6", "medium", ModelServiceTiers.Standard)
         };
 
         var sessionTaskId = Guid.NewGuid();
@@ -309,20 +423,25 @@ internal sealed class Phase1MainWindowFixture : IDisposable
 
         var attributionByTurn = new Dictionary<(Guid MembershipId, string ActionId), ActivityTurnAttribution>
         {
-            [(aliceMem, aliceActionId)] = aliceAttr,
+            [(aliceMem, aliceR1ActionId)] = aliceR1Attr,
+            [(aliceMem, aliceR2ActionId)] = aliceR2Attr,
             [(bobMem, bobActionId)] = bobAttr,
             [(daveMem, daveActionId)] = daveAttr
         };
         var attributionByMessage = new Dictionary<Guid, ActivityTurnAttribution>
         {
-            [aliceM1Id] = aliceAttr,
-            [aliceM2Id] = aliceAttr,
+            [aliceR1M1Id] = aliceR1Attr,
+            [aliceR1M2Id] = aliceR1Attr,
             [bobM1Id] = bobAttr,
+            [aliceR2M1Id] = aliceR2Attr,
+            [aliceR2SettledCardMsgId] = aliceR2Attr,
+            [aliceR2M2Id] = aliceR2Attr,
             [davePendingMsgId] = daveAttr
         };
         var attributionByBg = new Dictionary<(Guid MembershipId, string SessionKey, string TaskId), ActivityTurnAttribution>
         {
-            [(aliceMem, "sess-alice-1", "bg-alice-sub1")] = aliceAttr
+            [(aliceMem, "sess-alice-1", "bg-alice-r1")] = aliceR1Attr,
+            [(aliceMem, "sess-alice-1", "bg-alice-sub1")] = aliceR2Attr
         };
 
         var queryProxy = ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
@@ -390,27 +509,51 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             : null;
         group.NotifyRouteModelPickersChanged();
 
-        // Build chronological timeline: Root 1 + compact collapsed 3-reply thread + Alice M1/M2 + Root 2 + Bob M1 + Dave pending.
+        // Build chronological timeline: Root 1 + Alice R1 snapshot + Bob live + Root 2 + Alice R2 live (with settled card) + Dave pending.
         group.AppendTimeline(root1, root1.CreatedAt);
-        var thread = new ThreadViewModel(root1, group.Name, new SyntheticChannel(), _ => []) { IsLoading = false };
-        var tr1 = new MessageItemViewModel(bob, "已核实归属契约：逻辑轮次按 branch + membership + action 唯一标识。", now.AddMinutes(1))
-        { MessageId = Guid.NewGuid(), ParentMessageId = root1Id, ReplyToMessageId = root1Id, SupportsReply = false };
-        var tr2 = new MessageItemViewModel(charlie, "历史分页与未归属旧消息已补齐隔离用例。", now.AddMinutes(1).AddSeconds(30))
-        { MessageId = Guid.NewGuid(), ParentMessageId = root1Id, ReplyToMessageId = tr1.MessageId, SupportsReply = false };
-        var tr3 = new MessageItemViewModel(null, "好，按这个口径收敛，审批行保持横向紧凑。", now.AddMinutes(2))
-        { MessageId = Guid.NewGuid(), ParentMessageId = root1Id, ReplyToMessageId = tr2.MessageId, SupportsReply = false };
-        foreach (var reply in new[] { tr1, tr2, tr3 }) thread.Append(reply);
-        root1.ReplyCount = 3;
-        root1.InlineThread = thread;
-        root1.IsThreadFolded = true;
-
-        group.AppendTimeline(aliceM1, aliceM1.CreatedAt);
-        group.AppendTimeline(aliceM2, aliceM2.CreatedAt);
-        group.AppendTimeline(root2, root2.CreatedAt);
+        group.AppendTimeline(aliceR1M1, aliceR1M1.CreatedAt);
+        group.AppendTimeline(aliceR1M2, aliceR1M2.CreatedAt);
         group.AppendTimeline(bobM1, bobM1.CreatedAt);
+        group.AppendTimeline(root2, root2.CreatedAt);
+        group.AppendTimeline(aliceR2M1, aliceR2M1.CreatedAt);
+        group.InsertTimelineChronologically(aliceR2SettledCard, aliceR2SettledCard.CreatedAt);
+        group.AppendTimeline(aliceR2M2, aliceR2M2.CreatedAt);
         group.InsertTimelineChronologically(davePending, davePending.CreatedAt);
 
-        // Real plan + tool operations + subagent for Alice.
+        // Real turn controls -> enables live Stop buttons inside Alice R2 & Bob live footers (never on Alice R1 historical snapshot!).
+        var turnControls = new ReceiverTurnControlsViewModel(gateway, projectId);
+        group.SetTurnControls(turnControls);
+        turnControls.ApplySnapshot(
+            [
+                new ReceiverTurnTargetView
+                {
+                    ProjectId = projectId, ProjectName = group.Name, AgentId = aliceId, AgentName = alice.Name,
+                    MembershipId = aliceMem, ConnectorId = aliceConn, ReceiverInstanceId = aliceInstanceId,
+                    Generation = 1, ActiveTurn = aliceActiveTurn, CanStop = true
+                },
+                new ReceiverTurnTargetView
+                {
+                    ProjectId = projectId, ProjectName = group.Name, AgentId = bobId, AgentName = bob.Name,
+                    MembershipId = bobMem, ConnectorId = bobConn, ReceiverInstanceId = bobInstanceId,
+                    Generation = 1, ActiveTurn = bobActiveTurn, CanStop = true
+                }
+            ],
+            [
+                new MemberView
+                {
+                    AgentId = aliceId, MembershipId = aliceMem, ParticipationConnectorId = aliceConn,
+                    Name = alice.Name, Role = "frontend", Responsibilities = "", Permissions = [],
+                    Archived = false, Version = 1, ActiveRunCount = 0, Receiver = aliceStatusView
+                },
+                new MemberView
+                {
+                    AgentId = bobId, MembershipId = bobMem, ParticipationConnectorId = bobConn,
+                    Name = bob.Name, Role = "backend", Responsibilities = "", Permissions = [],
+                    Archived = false, Version = 1, ActiveRunCount = 0, Receiver = bobStatusView
+                }
+            ]);
+
+        // Real plan + tool operations + old-round & current-round background tasks for Alice.
         var aliceOwner = new WorkOwner(aliceId, alice.Name, alice.Initial, alice.StartColor, alice.EndColor, alice.AvatarImage, true);
         group.Work.Apply(
             new ReceiverWorkListView
@@ -421,15 +564,15 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                     new ReceiverWorkView
                     {
                         AgentId = aliceId, AgentName = alice.Name, MembershipId = aliceMem, BranchId = branchId,
-                        SessionKey = "sess-alice-1", Revision = 2, ReceivedAt = now.AddMinutes(4), Current = true,
+                        SessionKey = "sess-alice-1", Revision = 2, ReceivedAt = now.AddMinutes(7), Current = true,
                         Snapshot = new ReceiverWorkSnapshot
                         {
-                            UpdatedAt = now.AddMinutes(4), Files = [],
+                            UpdatedAt = now.AddMinutes(7), Files = [],
                             Plan =
                             [
-                                new ReceiverWorkPlanEntry { Id = "p1", Text = "对齐共享中性调色板与页头 Tab", Status = ReceiverWorkPlanStatuses.Completed },
-                                new ReceiverWorkPlanEntry { Id = "p2", Text = "接通真实 GetActivityAttributionsAsync 归属", Status = ReceiverWorkPlanStatuses.Completed },
-                                new ReceiverWorkPlanEntry { Id = "p3", Text = "修复无证据锚定与 ReplyToMessageId 保留", Status = ReceiverWorkPlanStatuses.Completed },
+                                new ReceiverWorkPlanEntry { Id = "p1", Text = "对齐活动快照边界与历史保留", Status = ReceiverWorkPlanStatuses.Completed },
+                                new ReceiverWorkPlanEntry { Id = "p2", Text = "气泡内历史导航与任意条目跳转", Status = ReceiverWorkPlanStatuses.Completed },
+                                new ReceiverWorkPlanEntry { Id = "p3", Text = "迁移上下文环、速率与居中收窄输入卡", Status = ReceiverWorkPlanStatuses.Completed },
                                 new ReceiverWorkPlanEntry { Id = "p4", Text = "运行真实 WPF 校验与全套整窗截图", Status = ReceiverWorkPlanStatuses.InProgress }
                             ],
                             Steps =
@@ -439,8 +582,8 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                                     PlanEntryId = "p2",
                                     Items =
                                     [
-                                        new ReceiverWorkItem { Id = "i1", Kind = ReceiverWorkItemKinds.Edit, Title = "编写 ActivityAttributionLoader.cs", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddMinutes(2), EndedAt = now.AddMinutes(3) },
-                                        new ReceiverWorkItem { Id = "i2", Kind = ReceiverWorkItemKinds.Command, Title = "dotnet build Hub/HarnessHub.slnx -c Release", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddMinutes(3), EndedAt = now.AddMinutes(3).AddSeconds(12) }
+                                        new ReceiverWorkItem { Id = "i1", Kind = ReceiverWorkItemKinds.Edit, Title = "更新 FriendActivityBubbleView.xaml", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddMinutes(5), EndedAt = now.AddMinutes(6) },
+                                        new ReceiverWorkItem { Id = "i2", Kind = ReceiverWorkItemKinds.Command, Title = "dotnet build Hub/HarnessHub.slnx -c Release", Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddMinutes(6), EndedAt = now.AddMinutes(6).AddSeconds(12) }
                                     ]
                                 }
                             ]
@@ -458,24 +601,37 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                     new SessionTaskView
                     {
                         AgentId = aliceId, AgentName = alice.Name, MembershipId = aliceMem, BranchId = branchId, TaskId = sessionTaskId,
-                        Title = "第一阶段聊天与列表联调", Origin = SessionTaskOrigins.Declared, Status = SessionTaskStatuses.Active,
-                        StartedAt = now, UpdatedAt = now.AddMinutes(4), StepsTotal = 4, StepsCompleted = 3, PreviousSession = false
+                        Title = "第一阶段聊天快照与指标迁移", Origin = SessionTaskOrigins.Declared, Status = SessionTaskStatuses.Active,
+                        StartedAt = now, UpdatedAt = now.AddMinutes(7), StepsTotal = 4, StepsCompleted = 3, PreviousSession = false
                     }
                 ]
             });
 
+        var oldRoundBg = new BackgroundTaskView
+        {
+            AgentId = aliceId, AgentName = alice.Name, MembershipId = aliceMem, BranchId = branchId,
+            SessionKey = "sess-alice-1", ReceivedAt = now.AddMinutes(3), Live = true,
+            Task = new ReceiverBackgroundTask
+            {
+                Id = "bg-alice-r1", Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "旧轮并发压测帮手",
+                Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddMinutes(2), UpdatedAt = now.AddMinutes(7)
+            }
+        };
         var subBg = new BackgroundTaskView
         {
             AgentId = aliceId, AgentName = alice.Name, MembershipId = aliceMem, BranchId = branchId,
-            SessionKey = "sess-alice-1", ReceivedAt = now.AddMinutes(4), Live = true,
+            SessionKey = "sess-alice-1", ReceivedAt = now.AddMinutes(7), Live = true,
             Task = new ReceiverBackgroundTask
             {
                 Id = "bg-alice-sub1", Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "视觉回归比对帮手",
-                Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddMinutes(2), UpdatedAt = now.AddMinutes(4)
+                Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddMinutes(6), UpdatedAt = now.AddMinutes(7)
             }
         };
-        group.Background.Apply([subBg], [BackgroundTaskRow.Create(subBg, aliceOwner, now.AddMinutes(4))]);
+        group.Background.Apply(
+            [oldRoundBg, subBg],
+            [BackgroundTaskRow.Create(oldRoundBg, aliceOwner, now.AddMinutes(7)), BackgroundTaskRow.Create(subBg, aliceOwner, now.AddMinutes(7))]);
         group.Thinking.Update([alice, bob]);
+        group.NotifyRouteModelPickersChanged();
 
         // Load real attributions through ActivityAttributionLoader -> IAdminService.GetActivityAttributionsAsync!
         var attributionLoader = new ActivityAttributionLoader(gateway, projectId, group, Dispatcher.CurrentDispatcher)
@@ -520,6 +676,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         fixture.disposables.Add(branches);
         fixture.disposables.Add(alicePicker);
         fixture.disposables.Add(bobPicker);
+        fixture.disposables.Add(turnControls);
         fixture.disposables.Add(attributionLoader);
         fixture.disposables.Add(timelineActivities);
         return fixture;
@@ -594,9 +751,11 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             if (popup.IsOpen && popup.Child is FrameworkElement child && popup.PlacementTarget is FrameworkElement target)
             {
                 child.UpdateLayout();
-                var targetOrigin = target.TranslatePoint(new Point(0, target.ActualHeight), Window);
-                var popLeft = Math.Max(8, Math.Min(width - child.ActualWidth - 8, targetOrigin.X + popup.HorizontalOffset));
-                var popTop = Math.Max(8, targetOrigin.Y + popup.VerticalOffset + 2);
+                var targetTopLeft = target.TranslatePoint(new Point(0, 0), Window);
+                var popLeft = Math.Max(8, Math.Min(width - child.ActualWidth - 8, targetTopLeft.X + popup.HorizontalOffset));
+                var popTop = popup.Placement == PlacementMode.Top
+                    ? Math.Max(8, targetTopLeft.Y - child.ActualHeight + popup.VerticalOffset)
+                    : Math.Max(8, targetTopLeft.Y + target.ActualHeight + popup.VerticalOffset + 2);
                 var popBrush = new VisualBrush(child) { Stretch = Stretch.None };
                 dc.DrawRectangle(popBrush, null, new Rect(popLeft, popTop, child.ActualWidth, child.ActualHeight));
             }
@@ -674,7 +833,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
 
     private static RouteModelSettingsView MakeRouteModelState(
         Guid projectId, Guid membershipId, Guid branchId, Guid agentId, Guid connectorId,
-        ReceiverModelCatalog catalog, string provider, string modelId, string effort)
+        ReceiverModelCatalog catalog, string provider, string modelId, string effort, string serviceTier)
     {
         var receipt = new RouteModelReceipt
         {
@@ -686,7 +845,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             Provider = provider,
             ModelId = modelId,
             ReasoningEffort = effort,
-            ServiceTier = ModelServiceTiers.Standard
+            ServiceTier = serviceTier
         };
         return new RouteModelSettingsView
         {
@@ -706,7 +865,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                 Provider = provider,
                 ModelId = modelId,
                 ReasoningEffort = effort,
-                ServiceTier = ModelServiceTiers.Standard
+                ServiceTier = serviceTier
             },
             Receipt = receipt,
             AppliedReceipt = receipt

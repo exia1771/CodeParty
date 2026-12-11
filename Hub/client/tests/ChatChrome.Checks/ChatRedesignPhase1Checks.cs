@@ -25,6 +25,7 @@ using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Sessions;
+using HarnessHub.Contracts.Telemetry;
 
 /// <summary>
 /// Phase 1 Chat & Shared Shell redesign checks using synthetic, sanitized data.
@@ -52,10 +53,10 @@ internal static class ChatRedesignPhase1Checks
     {
         CheckRealAttributionLoaderAndNoFalseFallbacks();
         CheckAnchoringMigrationRelayAndOldRoundTasks(output);
-        CheckHistoryPagingNewArrivalsAndPriorityPending();
+        CheckHistoryPagingNewArrivalsAndPriorityPending(output);
         CheckFlatThreadsQuotesAndTabPreservation();
         CheckUnifiedShellFolderAndThemes(output);
-        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution loader & batching, strict unmapped/unattributed/background isolation, anchoring/relay/migration, history paging, priority approvals, truthful ReplyToMessageId/quotes, unified MainWindow chat+list+composer controls, light/dark & narrow).");
+        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution loader & batching, persistent activity snapshots & reopen recovery, in-bubble arbitrary-index navigation & jump-list markers, migrated live ContextRing/throughput/speed/Stop & MemberMenu, centered 700 DIP composer, unified MainWindow chat+list light/dark & narrow).");
     }
 
     private static void CheckRealAttributionLoaderAndNoFalseFallbacks()
@@ -224,9 +225,11 @@ internal static class ChatRedesignPhase1Checks
         Assert(itemsR1.Contains(aliceUnattributed),
             "unattributed message was wrongly suppressed by Alice's anchored bubble!");
 
-        // 3. CRITICAL REVIEW FIX: Alice starts NEW ActiveTurn r2Action that has NO attribution mapping yet!
-        //    Must NOT fall back to Round 1 (root1), must NOT show aliceM2 as Round 2 output,
-        //    must keep aliceM1/aliceM2 at their real positions, AND must keep history (< >) accessible!
+        // 3. CRITICAL REVIEW FIX + SNAPSHOT BASELINE: Alice starts NEW ActiveTurn r2Action that has NO attribution mapping yet!
+        //    - Round 1 MUST persist under root1 as a historical snapshot (holding aliceM1, aliceM2, and its own running bg task),
+        //      with NO live ContextRing/throughput/Stop button!
+        //    - Unmapped Round 2 MUST NOT fall back to Round 1 (root1) or steal Round 1's messages/background task!
+        //    - Unattributed aliceUnattributed MUST remain a plain chronological message (never swallowed by R1 or R2)!
         alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
         {
             Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
@@ -237,30 +240,45 @@ internal static class ChatRedesignPhase1Checks
         group.RefreshChatStream();
 
         var itemsUnmapped = group.ChatItems.ToList();
-        var aliceUnmapped = itemsUnmapped.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId);
-        Assert(aliceUnmapped.AnchorRootMessageId is null && aliceUnmapped.ActionId == r2Action,
+        var aliceBubblesUnmapped = itemsUnmapped.OfType<FriendActivityBubbleViewModel>().Where(b => b.AgentId == aliceId).ToList();
+        var aliceR1Snap = aliceBubblesUnmapped.Single(b => b.ActionId == r1Action);
+        var aliceUnmapped = aliceBubblesUnmapped.Single(b => b.ActionId == r2Action);
+
+        Assert(aliceR1Snap.IsHistoricalSnapshot && aliceR1Snap.AnchorRootMessageId == root1Id
+            && aliceR1Snap.TotalMessageCount == 2 && ReferenceEquals(aliceR1Snap.CurrentMessage, aliceM2),
+            "Round 1 did not persist as an anchored historical snapshot under root1 when Round 2 started");
+        Assert(!aliceR1Snap.HasTurn && !aliceR1Snap.HasLiveContext && !aliceR1Snap.HasLiveThroughput && !aliceR1Snap.ShowsContextRing
+            && aliceR1Snap.AvatarConnection is null,
+            "Round 1 historical snapshot leaked live turn/runtime controls");
+        Assert(aliceUnmapped.AnchorRootMessageId is null && !aliceUnmapped.IsHistoricalSnapshot && aliceUnmapped.ActionId == r2Action,
             $"unmapped ActiveTurn wrongly fell back to old root {aliceUnmapped.AnchorRootMessageId}");
-        Assert(aliceUnmapped.CurrentMessage is null && aliceUnmapped.ShowsHistoryNavigation && aliceUnmapped.CanGoPrevious,
-            "unmapped new round should not display old round's message as current, while keeping history (<) accessible");
-        Assert(itemsUnmapped.Contains(aliceM1) && itemsUnmapped.Contains(aliceM2) && itemsUnmapped.Contains(aliceUnattributed),
-            "unmapped new active turn wrongly suppressed or replaced prior chronological messages");
+        Assert(aliceUnmapped.CurrentMessage is null,
+            "unmapped new round must not claim Round 1's message as Round 2 output");
+        Assert(!itemsUnmapped.Contains(aliceM1) && !itemsUnmapped.Contains(aliceM2) && itemsUnmapped.Contains(aliceUnattributed),
+            "Round 1 messages duplicated outside snapshot or unattributed legacy message was suppressed");
         Assert(aliceUnmapped.BackgroundTasks.All(t => t.Row.Source.Task.Id != "shared-task-id"),
             "confirmed Round 1 background task bled into unmapped Round 2 bubble");
 
-        // 4. Verify exact (branch, membership, session, task) isolation for OldRoundActivityViewModel:
-        //    Alice's shared-task-id stays attached to root1, while Bob's unattributed shared-task-id is NEVER attached to root1!
-        var oldRoundRows = itemsUnmapped.OfType<OldRoundActivityViewModel>().Where(o => o.AnchorRootMessageId == root1Id).ToList();
-        Assert(oldRoundRows.Count == 1 && oldRoundRows[0].RunningTasks.Count == 1
-            && oldRoundRows[0].RunningTasks[0].Owner.AgentId == aliceId,
-            "bare TaskId collision or missing exact old-round background task isolation");
+        // 4. Verify exact (branch, membership, session, task) isolation:
+        //    Alice's shared-task-id stays updating inside Alice's Round 1 historical snapshot under root1,
+        //    while Bob's unattributed shared-task-id is NEVER attached to root1 or Alice's snapshot!
+        Assert(aliceR1Snap.BackgroundTasks.Count == 1 && aliceR1Snap.IsHistoricalBackgroundRunning
+            && aliceR1Snap.BackgroundTasks[0].Owner.AgentId == aliceId
+            && aliceR1Snap.BackgroundTasks[0].Row.Source.Task.Id == "shared-task-id",
+            "Alice Round 1 historical snapshot lost its exact (membership, session, task) old-round background task");
+        Assert(itemsUnmapped.OfType<FriendActivityBubbleViewModel>().Where(b => b.AnchorRootMessageId == root1Id)
+            .SelectMany(b => b.BackgroundTasks).All(t => t.Owner.AgentId != bobId),
+            "Bob's unattributed bare TaskId wrongly collided with Alice's Round 1 snapshot");
 
-        // 5. Reconnect delivers late-arriving r2Action attribution -> Alice snaps cleanly to root2!
+        // 5. Reconnect delivers late-arriving r2Action attribution -> Alice Round 2 snaps cleanly to root2 while Round 1 stays at root1!
         exposeR2Turn = true;
         loader.OnReconnect();
         Phase1MainWindowFixture.PumpTask(loader.FlushAsync());
-        var aliceAttributedR2 = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId);
-        Assert(aliceAttributedR2.AnchorRootMessageId == root2Id,
-            "late-arriving r2Action attribution did not snap Alice bubble to root2 after reconnect");
+        var aliceAttributedR2 = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId && b.ActionId == r2Action);
+        var aliceStillR1 = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId && b.ActionId == r1Action);
+        Assert(aliceAttributedR2.AnchorRootMessageId == root2Id && !aliceAttributedR2.IsHistoricalSnapshot
+            && aliceStillR1.AnchorRootMessageId == root1Id && aliceStillR1.IsHistoricalSnapshot,
+            "late-arriving r2Action attribution did not snap Alice Round 2 to root2 while keeping Round 1 snapshot under root1");
 
         // 6. History clear discards pre-clear cached attributions for that branch!
         loader.ResetForHistoryClear(branchId);
@@ -482,6 +500,41 @@ internal static class ChatRedesignPhase1Checks
         };
         group.Background.Apply([bgView], [BackgroundTaskRow.Create(bgView, aliceOwner, now.AddMinutes(2))]);
 
+        // Live runtime for Alice during Round 1 (must NEVER leak onto Round 1 once Round 1 becomes a historical snapshot!).
+        var aliceRuntime = new ReceiverRuntime
+        {
+            ObservedAt = DateTimeOffset.UtcNow,
+            Model = new RuntimeModel { Id = "gpt-5.4", Basis = ModelBasis.Effective },
+            Context = new ReceiverRuntimeContext
+            {
+                UsedTokens = new CounterValue { Value = 52_000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                WindowTokens = new WindowValue { Value = 100_000, Quality = MetricQuality.Reported },
+                Basis = ContextBasis.ExactWindow
+            },
+            OutputThroughput = new ReceiverOutputThroughput
+            {
+                SampleId = "syn-snap-r1",
+                TimingBasis = ReceiverTimingBases.TurnElapsed,
+                Scope = ReceiverThroughputScopes.Turn,
+                TokenBasis = ReceiverTokenBases.VisibleOutput,
+                OutputTokens = new CounterValue { Value = 740, Quality = MetricQuality.Estimated, Source = "synthetic" },
+                ElapsedMs = new CounterValue { Value = 10_000, Quality = MetricQuality.Estimated, Source = "synthetic" }
+            }
+        };
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actR1Alice, StartedAt = now },
+            Runtime = aliceRuntime, ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+        bob.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actR2Bob, StartedAt = now.AddMinutes(5) },
+            ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+        group.Thinking.Update([alice, bob]);
+
         group.RefreshChatStream();
         var items = group.ChatItems.ToList();
 
@@ -495,11 +548,13 @@ internal static class ChatRedesignPhase1Checks
         var bobBubble = items.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == bobId);
         var r2Idx = items.IndexOf(root2);
 
-        Assert(aliceBubble.AnchorRootMessageId == root1Id, "Alice bubble not anchored to Root 1");
-        Assert(charlieBubble.AnchorRootMessageId == root1Id && charlieBubble.TriggerMessageId == aliceM1Id,
-            "Charlie @-relay bubble not traced to Root 1 via Alice's message");
+        Assert(aliceBubble.AnchorRootMessageId == root1Id && !aliceBubble.IsHistoricalSnapshot
+            && aliceBubble.ShowsContextRing && aliceBubble.HasLiveContext && aliceBubble.HasLiveThroughput,
+            "Alice Round 1 live bubble missing anchor or live runtime metrics");
+        Assert(charlieBubble.AnchorRootMessageId == root1Id && charlieBubble.TriggerMessageId == aliceM1Id && charlieBubble.IsHistoricalSnapshot,
+            "Charlie finished @-relay bubble not preserved as historical snapshot under Root 1");
         Assert(danaBubble.AnchorRootMessageId is null, "unattributed legacy message must never be guessed onto a root");
-        Assert(bobBubble.AnchorRootMessageId == root2Id, "Bob bubble not anchored to Root 2");
+        Assert(bobBubble.AnchorRootMessageId == root2Id && !bobBubble.IsHistoricalSnapshot, "Bob live bubble not anchored to Root 2");
         Assert(r1Idx >= 0 && items.IndexOf(aliceBubble) > r1Idx && items.IndexOf(charlieBubble) > r1Idx
             && items.IndexOf(danaBubble) > items.IndexOf(charlieBubble) && items.IndexOf(danaBubble) < r2Idx
             && items.IndexOf(bobBubble) > r2Idx,
@@ -514,54 +569,100 @@ internal static class ChatRedesignPhase1Checks
         Assert(aliceBubble.HasPlanProgress && aliceBubble.PlanFractionText == "3/5" && aliceBubble.RealToolCount == 3 && aliceBubble.RealSubagentCount == 1,
             $"Alice real process metrics mismatch: plan={aliceBubble.PlanFractionText}, tools={aliceBubble.RealToolCount}, subagents={aliceBubble.RealSubagentCount}");
 
-        // Round migration: User sends Root 3 -> Alice starts real ActiveTurn actR3Alice under Root 3!
-        // Round 1 messages & approval stay in Round 1 history; bg-alice-r1 stays under Root 1; Round 3 bubble does not pull Round 1 message as current!
-        var root3Id = Guid.NewGuid();
-        var root3 = new MessageItemViewModel(null, "@前端 · 灵雀 顺便把深色模式对比度也核一下。", now.AddMinutes(8))
-        { MessageId = root3Id };
-        group.AppendTimeline(root3, now.AddMinutes(8));
+        // Exia replies directly to Alice inside Root 1's expanded thread -> visible boundary!
+        // Alice Round 1 MUST remain as a browsable historical snapshot ABOVE Exia's reply (with frozen 3/5 plan & running bg-alice-r1,
+        // NO live ContextRing/throughput/Stop); Alice Round 2 MUST appear live BELOW Exia's reply; unrelated Bob MUST stay untouched at Root 2!
+        var replyBoundaryId = Guid.NewGuid();
+        var replyBoundary = new MessageItemViewModel(null, "@前端 · 灵雀 收到，重连方案通过，请继续核查深色模式对比度。", now.AddMinutes(8))
+        { MessageId = replyBoundaryId, ParentMessageId = root1Id, ReplyToMessageId = aliceM2Id, SupportsReply = false };
+        var r1Thread = new ThreadViewModel(root1, group.Name, new Channel(), _ => []) { IsLoading = false };
+        r1Thread.Append(replyBoundary);
+        root1.InlineThread = r1Thread;
+        root1.ReplyCount = 1;
+        root1.IsThreadFolded = false;
+
+        // Settle approvalCard so Round 1's settled card remains browsable inside Round 1 snapshot without duplicate rendering.
+        approvalCard.Apply(new InteractionView
+        {
+            InteractionId = approvalId, ProjectId = projectId, MessageId = approvalMsgId,
+            RequesterAgentId = aliceId, RequesterConnectorId = Guid.NewGuid(),
+            Kind = InteractionKinds.Confirm, Title = "允许运行重连回归测试",
+            Body = "将在隔离测试目录中执行 12 组令牌并发刷新测试，不会触及生产配置。",
+            Options = [], AllowText = false, State = InteractionStates.Answered,
+            DeliveryState = InteractionDeliveryStates.Applied,
+            Response = new InteractionResponseView { Decision = InteractionDecisions.Confirm, OptionIds = [], AnsweredBy = "local_user", AnsweredAt = now.AddMinutes(7) },
+            Version = 2, CreatedAt = now.AddMinutes(2).AddSeconds(10), ExpiresAt = now.AddHours(1)
+        });
 
         alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
         {
             Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
             ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actR3Alice, StartedAt = now.AddMinutes(8) },
-            ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            Runtime = aliceRuntime, ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
         }, true, DateTimeOffset.UtcNow));
 
-        var r3AliceAttr = new ActivityTurnAttribution(aliceMem, aliceId, actR3Alice, actR3AliceEvent, root3Id, root3Id);
+        var r3AliceAttr = new ActivityTurnAttribution(aliceMem, aliceId, actR3Alice, actR3AliceEvent, replyBoundaryId, replyBoundaryId);
         group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, [r3AliceAttr], [], [], []));
         group.RefreshChatStream();
 
         var migratedItems = group.ChatItems.ToList();
-        var migratedAlice = migratedItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId);
-        var oldRoundRow = migratedItems.OfType<OldRoundActivityViewModel>().SingleOrDefault(o => o.AnchorRootMessageId == root1Id);
+        var aliceR1Snapshot = migratedItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId && b.ActionId == actR1Alice);
+        var aliceR2Live = migratedItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId && b.ActionId == actR3Alice);
+        var bobStillInPlace = migratedItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == bobId);
 
-        Assert(migratedAlice.AnchorRootMessageId == root3Id && migratedItems.IndexOf(migratedAlice) > migratedItems.IndexOf(root3),
-            "Alice bubble did not migrate to Root 3");
-        Assert(migratedAlice.CurrentMessage is null && migratedAlice.ShowsHistoryNavigation && migratedAlice.CanGoPrevious,
-            "Round 3 bubble must not claim Round 1's message as Round 3 output before Round 3 replies, while keeping history (<) accessible");
-        Assert(migratedItems.Contains(aliceM1) && migratedItems.Contains(aliceM2) && migratedItems.Contains(approvalCard),
-            "Round migration lost Alice's earlier Round 1 messages or old-round pending approval in history");
-        Assert(oldRoundRow is not null && oldRoundRow.RunningTasks.Any(t => t.Row.Source.Task.Id == "bg-alice-r1"),
-            "Earlier-round running background task did not stay attached under Root 1");
-        Assert(migratedAlice.BackgroundTasks.All(t => t.Row.Source.Task.Id != "bg-alice-r1"),
-            "Earlier-round background task bled into new Round 3 bubble");
+        Assert(aliceR1Snapshot.IsHistoricalSnapshot && aliceR1Snapshot.AnchorRootMessageId == root1Id
+            && migratedItems.IndexOf(aliceR1Snapshot) > migratedItems.IndexOf(root1)
+            && migratedItems.IndexOf(aliceR1Snapshot) < migratedItems.IndexOf(replyBoundary),
+            "Alice Round 1 snapshot did not stay above Exia's follow-up reply");
+        Assert(aliceR1Snapshot.HasPlanProgress && aliceR1Snapshot.PlanFractionText == "3/5"
+            && aliceR1Snapshot.BackgroundTasks.Any(t => t.Row.Source.Task.Id == "bg-alice-r1")
+            && aliceR1Snapshot.IsHistoricalBackgroundRunning
+            && !aliceR1Snapshot.HasLiveContext && !aliceR1Snapshot.HasLiveThroughput && !aliceR1Snapshot.ShowsContextRing && !aliceR1Snapshot.HasTurn,
+            "Alice Round 1 snapshot lost frozen plan/running bg task or leaked live metrics/Stop");
+        Assert(aliceR1Snapshot.HistoryEntries.Count == 3 && aliceR1Snapshot.HistoryEntries.Any(e => e.IsCard && e.MarkerKind == "card"),
+            $"Round 1 snapshot should keep 2 messages + 1 settled attributed card browsable inside bubble, got {aliceR1Snapshot.HistoryEntries.Count}");
 
-        // Browse back to Round 1 history via <, then Round 3's new message arrives while browsing -> must stay pinned with banner!
+        Assert(!aliceR2Live.IsHistoricalSnapshot && aliceR2Live.AnchorRootMessageId == replyBoundaryId
+            && migratedItems.IndexOf(aliceR2Live) > migratedItems.IndexOf(replyBoundary),
+            "Alice Round 2 live bubble did not anchor directly below Exia's reply");
+        Assert(aliceR2Live.CurrentMessage is null && aliceR2Live.ShowsContextRing && aliceR2Live.HasLiveContext && aliceR2Live.HasLiveThroughput,
+            "Alice Round 2 live bubble did not start clean with live metrics");
+        Assert(aliceR2Live.BackgroundTasks.All(t => t.Row.Source.Task.Id != "bg-alice-r1"),
+            "Earlier-round background task bled into new Round 2 bubble");
+        Assert(!migratedItems.Contains(aliceM1) && !migratedItems.Contains(aliceM2) && !migratedItems.Contains(approvalCard),
+            "Round 1 messages/settled card were duplicated outside Round 1 snapshot");
+        Assert(bobStillInPlace.AnchorRootMessageId == root2Id && !bobStillInPlace.IsHistoricalSnapshot,
+            "Unrelated friend Bob migrated or lost live state when Exia replied to Alice!");
+
+        // Alice posts two Round 2 messages so we can verify in-bubble browsing + new arrival + details drawer screenshot!
+        var aliceM3 = new MessageItemViewModel(alice, "正在核查深色主题阅读底色与活动气泡分隔线对比度。", now.AddMinutes(9))
+        { MessageId = Guid.NewGuid(), AuthorConnectorName = "Codex · synthetic" };
+        var aliceM4 = new MessageItemViewModel(alice, "@Exia 已确认深色与浅色主题全部文字对比度均高于 7:1。", now.AddMinutes(9).AddSeconds(30))
+        { MessageId = Guid.NewGuid(), AuthorConnectorName = "Codex · synthetic" };
+        group.AppendTimeline(aliceM3, aliceM3.CreatedAt);
+        group.AppendTimeline(aliceM4, aliceM4.CreatedAt);
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, [], [
+            new(aliceM3.MessageId.Value, r3AliceAttr),
+            new(aliceM4.MessageId.Value, r3AliceAttr)
+        ], [], []));
+        group.RefreshChatStream();
+
+        // Browse back to aliceM3, then arrive aliceM5 while browsing -> stays pinned on aliceM3 with "有 1 条新消息 · 返回最新"!
+        aliceR2Live.PreviousMessageCommand.Execute(null);
+        Assert(ReferenceEquals(aliceR2Live.CurrentMessage, aliceM3) && aliceR2Live.IsBrowsingHistory,
+            "PreviousMessageCommand did not step to aliceM3");
+        aliceR2Live.IsDetailsExpanded = true;
+        var aliceM5 = new MessageItemViewModel(alice, "补充了窄窗 560 DIP 居中与满宽切换检查。", now.AddMinutes(10))
+        { MessageId = Guid.NewGuid(), AuthorConnectorName = "Codex · synthetic" };
+        group.AppendTimeline(aliceM5, aliceM5.CreatedAt);
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, [], [new(aliceM5.MessageId.Value, r3AliceAttr)], [], []));
+        group.RefreshChatStream();
+        Assert(ReferenceEquals(aliceR2Live.CurrentMessage, aliceM3) && aliceR2Live.HasNewMessagesWhileBrowsing
+            && aliceR2Live.NewMessagesBannerText == "有 1 条新消息 · 返回最新",
+            $"new Round 2 reply did not preserve reader position: '{aliceR2Live.NewMessagesBannerText}'");
+
         if (output is not null)
         {
-            migratedAlice.PreviousMessageCommand.Execute(null);
-            Assert(ReferenceEquals(migratedAlice.CurrentMessage, aliceM2) && migratedAlice.IsBrowsingHistory,
-                "PreviousMessageCommand from empty Round 3 did not step into Round 1's aliceM2");
-            migratedAlice.IsDetailsExpanded = true;
-            var aliceM3 = new MessageItemViewModel(alice, "已检查深色主题全部气泡边框与文字对比度，均高于 7:1。", now.AddMinutes(9))
-            { MessageId = Guid.NewGuid(), AuthorConnectorName = "Codex · synthetic" };
-            group.AppendTimeline(aliceM3, now.AddMinutes(9));
-            group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, [], [new(aliceM3.MessageId.Value, r3AliceAttr)], [], []));
-            group.RefreshChatStream();
-            Assert(ReferenceEquals(migratedAlice.CurrentMessage, aliceM2) && migratedAlice.HasNewMessagesWhileBrowsing,
-                "new Round 3 reply forcibly jumped user away from browsed Round 1 message");
-
             var historyTempDir = Path.Combine(Path.GetTempPath(), $"phase1-hist-{Guid.NewGuid():N}");
             Directory.CreateDirectory(historyTempDir);
             try
@@ -588,34 +689,155 @@ internal static class ChatRedesignPhase1Checks
             }
             finally { try { Directory.Delete(historyTempDir, recursive: true); } catch { } }
         }
+
+        // Alice FINISHES Round 2 cleanly (idle, no active turn) -> Round 2 MUST persist as historical snapshot (never fold back to plain messages!).
+        alice.Update(Presence.Idle, "", []);
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle,
+            ActiveTurn = null,
+            LastOutcome = new ReceiverOutcome { EventId = actR3AliceEvent, ActionId = actR3Alice, Outcome = ReceiverOutcomes.Replied, At = now.AddMinutes(11) },
+            Runtime = aliceRuntime, ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+        group.Thinking.Update([bob]);
+        group.RefreshChatStream();
+
+        var afterFinishItems = group.ChatItems.ToList();
+        var aliceR2FinishedSnap = afterFinishItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId && b.ActionId == actR3Alice);
+        Assert(aliceR2FinishedSnap.IsHistoricalSnapshot && aliceR2FinishedSnap.AnchorRootMessageId == replyBoundaryId
+            && aliceR2FinishedSnap.TotalMessageCount == 3
+            && !aliceR2FinishedSnap.ShowsContextRing && !aliceR2FinishedSnap.HasLiveContext && !aliceR2FinishedSnap.HasLiveThroughput && !aliceR2FinishedSnap.HasTurn,
+            "finished Round 2 did not persist cleanly as a historical snapshot without live metrics");
+        Assert(!afterFinishItems.Contains(aliceM3) && !afterFinishItems.Contains(aliceM4) && !afterFinishItems.Contains(aliceM5),
+            "finished Round 2 collapsed or duplicated messages outside its snapshot");
+
+        // CLOSE & REOPEN / FRESH PROJECTION RECOVERY:
+        // Reconstruct a brand-new GroupViewModel + ChatStreamProjection from the exact same messages & real GetActivityAttributionsAsync!
+        var reopenedAlice = new MemberViewModel(alice.Name, alice.Role, alice.StartColor, alice.EndColor, Presence.Idle, "", []) { AgentId = aliceId, MembershipId = aliceMem };
+        var reopenedBob = new MemberViewModel(bob.Name, bob.Role, bob.StartColor, bob.EndColor, Presence.Working, "", []) { AgentId = bobId, MembershipId = bobMem };
+        var reopenedGroup = new GroupViewModel("重开恢复验证", "合成数据", [Colors.SeaGreen], [reopenedAlice, reopenedBob], new Channel()) { ProjectId = projectId };
+        reopenedGroup.SetUserCallName("Exia");
+
+        var rRoot1 = new MessageItemViewModel(null, root1.Body, root1.CreatedAt) { MessageId = root1Id };
+        var rAliceM1 = new MessageItemViewModel(reopenedAlice, aliceM1.Body, aliceM1.CreatedAt) { MessageId = aliceM1Id };
+        var rAliceM2 = new MessageItemViewModel(reopenedAlice, aliceM2.Body, aliceM2.CreatedAt) { MessageId = aliceM2Id };
+        var rReplyBoundary = new MessageItemViewModel(null, replyBoundary.Body, replyBoundary.CreatedAt) { MessageId = replyBoundaryId, ParentMessageId = root1Id, ReplyToMessageId = aliceM2Id };
+        var rThread = new ThreadViewModel(rRoot1, reopenedGroup.Name, new Channel(), _ => []) { IsLoading = false };
+        rThread.Append(rReplyBoundary);
+        rRoot1.InlineThread = rThread;
+        rRoot1.ReplyCount = 1;
+        rRoot1.IsThreadFolded = false;
+        var rAliceM3 = new MessageItemViewModel(reopenedAlice, aliceM3.Body, aliceM3.CreatedAt) { MessageId = aliceM3.MessageId };
+        var rAliceM4 = new MessageItemViewModel(reopenedAlice, aliceM4.Body, aliceM4.CreatedAt) { MessageId = aliceM4.MessageId };
+        var rRoot2 = new MessageItemViewModel(null, root2.Body, root2.CreatedAt) { MessageId = root2Id };
+        var rBobM1 = new MessageItemViewModel(reopenedBob, bobM1.Body, bobM1.CreatedAt) { MessageId = bobM1Id };
+
+        foreach (var m in new[] { rRoot1, rAliceM1, rAliceM2, rAliceM3, rAliceM4, rRoot2, rBobM1 })
+            reopenedGroup.AppendTimeline(m, m.CreatedAt);
+        reopenedBob.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actR2Bob, StartedAt = now.AddMinutes(5) },
+            ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+
+        var reopenBranchId = Guid.NewGuid();
+        var reopenAdmin = ContextMenuServiceProxy.Make<IAdminService>((method, args) =>
+        {
+            if (method.Name != nameof(IAdminService.GetActivityAttributionsAsync)) throw new NotSupportedException(method.Name);
+            var q = (ActivityAttributionQuery)args![2]!;
+            var msgMap = new Dictionary<Guid, ActivityTurnAttribution>
+            {
+                [aliceM1Id] = r1AliceAttr,
+                [aliceM2Id] = r1AliceAttr,
+                [aliceM3.MessageId!.Value] = r3AliceAttr,
+                [aliceM4.MessageId!.Value] = r3AliceAttr,
+                [bobM1Id] = r2BobAttr
+            };
+            var matchedMsgs = q.MessageIds.Where(msgMap.ContainsKey).Select(id => new ActivityMessageAttribution(id, msgMap[id])).ToList();
+            var matchedTurns = q.Turns.Where(t => t.MembershipId == bobMem && t.ActionId == actR2Bob).Select(_ => r2BobAttr).ToList();
+            return Task.FromResult(new ActivityAttributionPage(projectId, reopenBranchId, matchedTurns, matchedMsgs, [], []));
+        });
+        var reopenGateway = new ServiceGateway(
+            ContextMenuServiceProxy.Make<IQueryService>((m, _) => m.Name == nameof(IQueryService.GetConversationBranchesAsync)
+                ? Task.FromResult(new ConversationBranchesView
+                {
+                    ProjectId = projectId, ActiveBranchId = reopenBranchId, BranchRevision = 1,
+                    Branches = [new ConversationBranchView { BranchId = reopenBranchId, ProjectId = projectId, Ordinal = 1, Title = "主线", IsActive = true, MessageCount = 7, CreatedAt = now, LastActiveAt = now, Version = 1 }]
+                })
+                : throw new NotSupportedException(m.Name)),
+            ContextMenuServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+            reopenAdmin,
+            ContextMenuServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ActivityAttributions = true, ConversationBranches = true });
+        using var reopenBranches = new ConversationBranchesViewModel(reopenGateway, projectId, reopenedGroup, reopenBranchId);
+        reopenBranches.ApplyProject(reopenBranchId, 1);
+        Phase1MainWindowFixture.PumpTask(reopenBranches.EnsureListAsync());
+        reopenedGroup.SetBranches(reopenBranches);
+
+        using var reopenLoader = new ActivityAttributionLoader(reopenGateway, projectId, reopenedGroup, Dispatcher.CurrentDispatcher)
+        { ShownBranch = () => reopenBranchId };
+        reopenLoader.SetPaused(false);
+        Phase1MainWindowFixture.PumpTask(reopenLoader.FlushAsync());
+        reopenedGroup.RefreshChatStream();
+
+        var reopenedItems = reopenedGroup.ChatItems.ToList();
+        var reopenedAliceR1 = reopenedItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId && b.ActionId == actR1Alice);
+        var reopenedAliceR2 = reopenedItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId && b.ActionId == actR3Alice);
+        var reopenedBobLive = reopenedItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == bobId && b.ActionId == actR2Bob);
+        Assert(reopenedAliceR1.IsHistoricalSnapshot && reopenedAliceR1.AnchorRootMessageId == root1Id && reopenedAliceR1.TotalMessageCount == 2
+            && reopenedAliceR2.IsHistoricalSnapshot && reopenedAliceR2.AnchorRootMessageId == replyBoundaryId && reopenedAliceR2.TotalMessageCount == 2
+            && !reopenedBobLive.IsHistoricalSnapshot && reopenedBobLive.AnchorRootMessageId == root2Id,
+            "fresh projection reopen did not faithfully reconstruct Round 1 snapshot, Round 2 snapshot, and live Bob");
+        Assert(!reopenedItems.Contains(rAliceM1) && !reopenedItems.Contains(rAliceM2)
+            && !reopenedItems.Contains(rAliceM3) && !reopenedItems.Contains(rAliceM4) && !reopenedItems.Contains(rBobM1),
+            "fresh projection reopen duplicated messages outside reconstructed snapshots");
     }
 
-    private static void CheckHistoryPagingNewArrivalsAndPriorityPending()
+    private static void CheckHistoryPagingNewArrivalsAndPriorityPending(string? output)
     {
         var projectId = Guid.NewGuid();
-        var now = DateTimeOffset.Now.AddMinutes(-10);
+        var now = DateTimeOffset.Now.AddMinutes(-15);
         var friendId = Guid.NewGuid();
         var friendMem = Guid.NewGuid();
         var p1Event = Guid.NewGuid();
         var p1Action = ReceiverKeys.ActionId(p1Event);
         var friend = new MemberViewModel("架构 · 青鸾", "architect", Color.FromRgb(0x2E, 0x7D, 0x5B), Color.FromRgb(0x1F, 0x62, 0x45), Presence.Working, "", [])
         { AgentId = friendId, MembershipId = friendMem };
-        var group = new GroupViewModel("历史翻页与优先审批验证", "合成数据", [Colors.SeaGreen], [friend], new Channel());
+        var group = new GroupViewModel("气泡内历史导航与优先审批验证", "合成数据", [Colors.SeaGreen], [friend], new Channel());
+        group.SetUserCallName("Exia");
 
         var rootId = Guid.NewGuid();
-        var root = new MessageItemViewModel(null, "请分三步汇报重构方案并确认高风险步骤。", now) { MessageId = rootId };
+        var root = new MessageItemViewModel(null, "请分步汇报重构方案并确认高风险步骤。", now) { MessageId = rootId };
         group.AppendTimeline(root, now);
 
         var p1Attr = new ActivityTurnAttribution(friendMem, friendId, p1Action, p1Event, rootId, rootId);
-        var m1 = new MessageItemViewModel(friend, "第 1 条：已完成现状审计。", now.AddMinutes(1)) { MessageId = Guid.NewGuid() };
-        var m2 = new MessageItemViewModel(friend, "第 2 条：已整理接口兼容边界。", now.AddMinutes(2)) { MessageId = Guid.NewGuid() };
-        var m3 = new MessageItemViewModel(friend, "第 3 条：等待你确认两项操作后继续。", now.AddMinutes(3)) { MessageId = Guid.NewGuid() };
+        // Distinct marker categories: #1 replies-to-me ("reply"), #2 normal, #3 settled attributed card ("card"), #4 @Exia ("mention").
+        var m1 = new MessageItemViewModel(friend, "第 1 条：直接回复你的架构边界确认。", now.AddMinutes(1)) { MessageId = Guid.NewGuid(), ReplyToMessageId = rootId };
+        var m2 = new MessageItemViewModel(friend, "第 2 条：已整理接口兼容清单。", now.AddMinutes(2)) { MessageId = Guid.NewGuid() };
+        var settledCardId = Guid.NewGuid();
+        var settledCardMsgId = Guid.NewGuid();
+        var settledCard = new InteractionCardViewModel(settledCardId, settledCardMsgId, friend, "已确认：保留旧版 wire 兼容开关", now.AddMinutes(2).AddSeconds(30), (_, _) => Task.CompletedTask);
+        settledCard.Apply(new InteractionView
+        {
+            InteractionId = settledCardId, ProjectId = projectId, MessageId = settledCardMsgId,
+            RequesterAgentId = friendId, RequesterConnectorId = Guid.NewGuid(),
+            Kind = InteractionKinds.Confirm, Title = "已确认：保留旧版 wire 兼容开关",
+            Body = "不改变既有业务 JSON，新字段按 opt-in 暴露。", Options = [], AllowText = false,
+            State = InteractionStates.Answered, DeliveryState = InteractionDeliveryStates.Applied,
+            Response = new InteractionResponseView { Decision = InteractionDecisions.Confirm, OptionIds = [], AnsweredBy = "local_user", AnsweredAt = now.AddMinutes(2).AddSeconds(40) },
+            Version = 2, CreatedAt = now.AddMinutes(2).AddSeconds(30), ExpiresAt = now.AddHours(1)
+        });
+        var m3 = new MessageItemViewModel(friend, "@Exia 第 3 条：等待你确认两项操作后继续。", now.AddMinutes(3)) { MessageId = Guid.NewGuid() };
+
         var msgAttrs = new List<ActivityMessageAttribution>();
         foreach (var m in new[] { m1, m2, m3 })
         {
             group.AppendTimeline(m, m.CreatedAt);
             msgAttrs.Add(new(m.MessageId!.Value, p1Attr));
         }
+        group.InsertTimelineChronologically(settledCard, settledCard.CreatedAt);
+        msgAttrs.Add(new(settledCardMsgId, p1Attr));
         group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, [p1Attr], msgAttrs, [], []));
 
         var submitCount = 0;
@@ -657,16 +879,27 @@ internal static class ChatRedesignPhase1Checks
         group.RefreshChatStream();
 
         var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single();
-        Assert(bubble.TotalMessageCount == 3 && ReferenceEquals(bubble.CurrentMessage, m3) && bubble.IsViewingLatest,
-            "bubble did not start on latest message 3/3");
+        Assert(bubble.TotalEntryCount == 4 && bubble.UsesInlineMarkers && !bubble.UsesJumpList
+            && ReferenceEquals(bubble.CurrentMessage, m3) && bubble.IsViewingLatest,
+            $"bubble did not start on latest entry 4/4 in inline marker mode (count={bubble.TotalEntryCount})");
+        Assert(bubble.HistoryEntries[0].MarkerKind == "reply"
+            && bubble.HistoryEntries[1].MarkerKind == "normal"
+            && bubble.HistoryEntries[2].MarkerKind == "card"
+            && bubble.HistoryEntries[3].MarkerKind == "mention",
+            $"in-bubble marker categories mismatch: [{string.Join(",", bubble.HistoryEntries.Select(e => e.MarkerKind))}]");
         Assert(bubble.PendingCount == 2 && bubble.HasMultiplePending && ReferenceEquals(bubble.ActivePendingInteraction, card1),
             "multi-pending state not initialized correctly");
 
-        bubble.PreviousMessageCommand.Execute(null);
-        Assert(ReferenceEquals(bubble.CurrentMessage, m2) && bubble.IsBrowsingHistory && bubble.HistoryPositionText == "2 / 3",
-            "PreviousMessageCommand did not step to 2/3");
+        // Arbitrary-index jump directly to #1 (reply-to-me) and #3 (settled card) without stepping one by one!
+        bubble.HistoryEntries[0].SelectCommand.Execute(null);
+        Assert(ReferenceEquals(bubble.CurrentMessage, m1) && bubble.CurrentRepliesToMe && bubble.IsBrowsingHistory && bubble.HistoryPositionText == "1 / 4",
+            "arbitrary jump to #1 (reply-to-me) failed");
         Assert(bubble.HasPendingInteractions && ReferenceEquals(bubble.ActivePendingInteraction, card1),
             "browsing history swallowed pending approval card");
+
+        bubble.HistoryEntries[2].SelectCommand.Execute(null);
+        Assert(bubble.HasCurrentHistoryCard && ReferenceEquals(bubble.CurrentHistoryCard, settledCard) && !bubble.HasCurrentMessage,
+            "arbitrary jump to #3 (settled attributed card) did not render card entry");
 
         bubble.NextPendingCommand.Execute(null);
         Assert(ReferenceEquals(bubble.ActivePendingInteraction, card2) && bubble.PendingCounterText == "待确认 2 / 2",
@@ -674,6 +907,8 @@ internal static class ChatRedesignPhase1Checks
         bubble.PreviousPendingCommand.Execute(null);
         Assert(ReferenceEquals(bubble.ActivePendingInteraction, card1), "PreviousPendingCommand did not switch back to card 1/2");
 
+        // Jump to #2, then arrive m4 -> stays pinned on #2 with "有 1 条新消息 · 返回最新"!
+        bubble.HistoryEntries[1].SelectCommand.Execute(null);
         var m4 = new MessageItemViewModel(friend, "第 4 条：补充了回滚脚本说明。", now.AddMinutes(4)) { MessageId = Guid.NewGuid() };
         group.AppendTimeline(m4, m4.CreatedAt);
         group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, [], [new(m4.MessageId!.Value, p1Attr)], [], []));
@@ -694,7 +929,95 @@ internal static class ChatRedesignPhase1Checks
         Assert(submitCount == 1 && !card1.IsPending && bubble.PendingCount == 1 && ReferenceEquals(bubble.ActivePendingInteraction, card2),
             "settling card 1 did not submit once and transition cleanly");
         Assert(group.ChatItems.Contains(card1) && !group.ChatItems.Contains(card2),
-            "settled card 1 must move into history while pending card 2 stays in bubble");
+            "settled unattributed card 1 must move into chronological timeline while pending card 2 stays in bubble");
+
+        // Scale past InlineMarkerLimit (6) -> 8 entries total triggers compact counter + jump-list mode!
+        var extraAttrs = new List<ActivityMessageAttribution>();
+        for (var i = 5; i <= 7; i++)
+        {
+            var body = i == 6
+                ? $"@Exia 第 {i} 条：性能基线已复核，准备进入打包验证。"
+                : $"第 {i} 条：归档阶段校验日志与产物清单。";
+            var extra = new MessageItemViewModel(friend, body, now.AddMinutes(i)) { MessageId = Guid.NewGuid() };
+            group.AppendTimeline(extra, extra.CreatedAt);
+            extraAttrs.Add(new(extra.MessageId!.Value, p1Attr));
+        }
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, [], extraAttrs, [], []));
+        group.RefreshChatStream();
+
+        Assert(bubble.TotalEntryCount == 8 && !bubble.UsesInlineMarkers && bubble.UsesJumpList,
+            $"8 history items should switch to jump-list mode (count={bubble.TotalEntryCount}, usesJump={bubble.UsesJumpList})");
+
+        if (output is not null)
+        {
+            var jumpDir = Path.Combine(Path.GetTempPath(), $"phase1-jump-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(jumpDir);
+            try
+            {
+                var jumpModel = CreateShellModel(jumpDir);
+                jumpModel.Groups.Add(group);
+                jumpModel.SelectedGroup = group;
+                jumpModel.Settings.IsMaterialEnabled = false;
+                jumpModel.Settings.IsReducedMotion = true;
+                jumpModel.Settings.Theme = ThemeChoice.Light;
+                jumpModel.IsRailExpanded = true;
+
+                var window = new MainWindow(jumpModel) { ShowActivated = false, ShowInTaskbar = false, Width = 1400, Height = 920 };
+                window.Show();
+                try
+                {
+                    Drain();
+                    var chat = (ChatView)window.FindName("ChatView");
+                    ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+                    Drain();
+
+                    var jumpBtn = Descendants<Button>(chat).FirstOrDefault(b => b.Name == "HistoryJumpButton" && b.IsVisible);
+                    var jumpPopup = Descendants<Popup>(chat).FirstOrDefault(p => p.Name == "HistoryJumpPopup");
+                    Assert(jumpBtn is not null && jumpPopup is not null, "HistoryJumpButton or HistoryJumpPopup missing for >6 items");
+                    bubble.IsJumpListOpen = true;
+                    Drain();
+                    Assert(jumpPopup!.IsOpen, "HistoryJumpPopup did not open");
+
+                    // Composite open jump-list popup onto real MainWindow screenshot!
+                    window.UpdateLayout();
+                    Drain();
+                    var width = Math.Max(1, (int)Math.Ceiling(window.ActualWidth));
+                    var height = Math.Max(1, (int)Math.Ceiling(window.ActualHeight));
+                    var dv = new DrawingVisual();
+                    using (var dc = dv.RenderOpen())
+                    {
+                        dc.DrawRectangle(new VisualBrush(window) { Stretch = Stretch.None }, null, new Rect(0, 0, width, height));
+                        if (jumpPopup.Child is FrameworkElement child && jumpPopup.PlacementTarget is FrameworkElement target)
+                        {
+                            child.UpdateLayout();
+                            var topLeft = target.TranslatePoint(new Point(0, 0), window);
+                            var left = Math.Max(8, Math.Min(width - child.ActualWidth - 8, topLeft.X));
+                            var top = Math.Max(8, topLeft.Y - child.ActualHeight - 6);
+                            dc.DrawRectangle(new VisualBrush(child) { Stretch = Stretch.None }, null, new Rect(left, top, child.ActualWidth, child.ActualHeight));
+                        }
+                    }
+                    var bmp = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                    bmp.Render(dv);
+                    var enc = new PngBitmapEncoder();
+                    enc.Frames.Add(BitmapFrame.Create(bmp));
+                    using (var fs = File.Create(Path.Combine(output, "phase1-chat-jump-list.png"))) enc.Save(fs);
+
+                    // Arbitrary jump from jump-list closes popup and jumps directly to #2!
+                    bubble.HistoryEntries[1].SelectCommand.Execute(null);
+                    Drain();
+                    Assert(!bubble.IsJumpListOpen && ReferenceEquals(bubble.CurrentMessage, m2) && bubble.HistoryPositionText == "2 / 8",
+                        "selecting #2 in jump list did not close popup and jump directly to #2");
+                }
+                finally { window.Close(); Drain(); }
+            }
+            finally { try { Directory.Delete(jumpDir, recursive: true); } catch { } }
+        }
+        else
+        {
+            bubble.HistoryEntries[1].SelectCommand.Execute(null);
+            Assert(ReferenceEquals(bubble.CurrentMessage, m2) && bubble.HistoryPositionText == "2 / 8",
+                "arbitrary jump to #2 in >6 items mode failed");
+        }
     }
 
     private static void CheckFlatThreadsQuotesAndTabPreservation()
@@ -842,17 +1165,29 @@ internal static class ChatRedesignPhase1Checks
         var chat = fixture.ChatView;
         var group = fixture.Group;
 
-        // 1. Real attribution RPC ran and anchored Alice under Root 1 AND Bob + Dave under Root 2!
+        // 1. Real attribution RPC ran: Alice R1 historical snapshot + Bob live under Root 1, Alice R2 live + Dave compact confirm under Root 2!
         Assert(fixture.AttributionLoader.Reads >= 1, "unified MainWindow fixture did not query IAdminService.GetActivityAttributionsAsync");
-        var aliceBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == fixture.Alice.AgentId);
+        var aliceBubbles = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Where(b => b.AgentId == fixture.Alice.AgentId).ToList();
+        var aliceR1Snap = aliceBubbles.Single(b => b.IsHistoricalSnapshot);
+        var aliceR2Live = aliceBubbles.Single(b => !b.IsHistoricalSnapshot);
         var bobBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == fixture.Bob.AgentId);
         var daveBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == fixture.Dave.AgentId);
-        Assert(aliceBubble.AnchorRootMessageId == fixture.Root1.MessageId, "Alice not anchored under Root 1 via real attribution");
-        Assert(bobBubble.AnchorRootMessageId == fixture.Root2.MessageId, "Bob not anchored under Root 2 via real attribution");
+
+        Assert(aliceR1Snap.AnchorRootMessageId == fixture.Root1.MessageId && aliceR1Snap.IsHistoricalBackgroundRunning
+            && !aliceR1Snap.ShowsContextRing && !aliceR1Snap.HasLiveContext && !aliceR1Snap.HasLiveThroughput && !aliceR1Snap.HasTurn
+            && !aliceR1Snap.HasModelSpeed && aliceR1Snap.AvatarConnection is null,
+            "Alice Round 1 historical snapshot under Root 1 failed isolation or leaked live metrics");
+        Assert(bobBubble.AnchorRootMessageId == fixture.Root1.MessageId && !bobBubble.IsHistoricalSnapshot
+            && bobBubble.ShowsContextRing && bobBubble.HasLiveContext && bobBubble.HasLiveThroughput && bobBubble.HasTurn,
+            "Bob live bubble under Root 1 missing anchor or migrated live metrics");
+        Assert(aliceR2Live.AnchorRootMessageId == fixture.Root2.MessageId && !aliceR2Live.IsHistoricalSnapshot
+            && aliceR2Live.ShowsContextRing && aliceR2Live.HasLiveContext && aliceR2Live.HasLiveThroughput
+            && aliceR2Live.HasModelSpeed && aliceR2Live.HasTurn && aliceR2Live.TotalEntryCount == 3 && aliceR2Live.UsesInlineMarkers,
+            $"Alice Round 2 live bubble under Root 2 missing migrated controls: anchor={aliceR2Live.AnchorRootMessageId == fixture.Root2.MessageId}, hist={aliceR2Live.IsHistoricalSnapshot}, ring={aliceR2Live.ShowsContextRing}, ctx={aliceR2Live.HasLiveContext}, tps={aliceR2Live.HasLiveThroughput}, speed={aliceR2Live.HasModelSpeed}, turn={aliceR2Live.HasTurn}, entries={aliceR2Live.TotalEntryCount}, inline={aliceR2Live.UsesInlineMarkers}");
         Assert(daveBubble.AnchorRootMessageId == fixture.Root2.MessageId && daveBubble.ShowsCompactPendingActions && !daveBubble.ShowsPendingExpandedArea && !daveBubble.HasBubbleSurface,
             "Dave pending-only approval did not anchor under Root 2 as a compact horizontal row without empty white bubble");
 
-        // 2. Verify BOTH user roots AND BOTH anchored friends are visible simultaneously in the 1400x920 viewport!
+        // 2. Verify BOTH user roots AND new/old snapshots + live controls are realized cleanly in the 1400x920 viewport!
         window.UpdateLayout();
         Drain();
         var readingArea = (FrameworkElement)chat.FindName("ReadingArea");
@@ -864,13 +1199,55 @@ internal static class ChatRedesignPhase1Checks
         var root1Container = listBox.ItemContainerGenerator.ContainerFromItem(fixture.Root1) as FrameworkElement;
         var root2Container = listBox.ItemContainerGenerator.ContainerFromItem(fixture.Root2) as FrameworkElement;
         Assert(root1Container is not null && root2Container is not null,
-            $"both user roots must be realized in viewport (count={listBox.Items.Count}, r1InItems={listBox.Items.Contains(fixture.Root1)}, r2InItems={listBox.Items.Contains(fixture.Root2)}, r1Gen={root1Container is not null}, r2Gen={root2Container is not null}, readingH={readingHeight:F1}, listH={listBox.ActualHeight:F1})");
+            $"both user roots must be realized in viewport (count={listBox.Items.Count}, r1Gen={root1Container is not null}, r2Gen={root2Container is not null}, readingH={readingHeight:F1})");
         var root1Top = root1Container!.TranslatePoint(new Point(0, 0), readingArea).Y;
         var root2Bottom = root2Container!.TranslatePoint(new Point(0, root2Container.ActualHeight), readingArea).Y;
         Assert(root1Top >= -2 && root2Bottom <= readingHeight + 2,
-            $"dual-anchor scene cropped out of viewport: root1Top={root1Top:F1}, root2Bottom={root2Bottom:F1}, viewportH={readingHeight:F1}");
+            $"dual-anchor snapshot scene cropped out of viewport: root1Top={root1Top:F1}, root2Bottom={root2Bottom:F1}, viewportH={readingHeight:F1}");
 
-        // 3. Verify ALL retained composer controls are visible (model/reasoning, permissions, broadcast, attachments, send)!
+        // 2b. Verify live Stop button & ContextRing on live Alice R2 bubble view, absent on historical Alice R1 bubble view,
+        //     AND verify MemberMenu.Build opens on avatar & name + message menu opens on BubbleSurface!
+        var bubbleViews = Descendants<FriendActivityBubbleView>(chat).ToList();
+        var r2View = bubbleViews.Single(v => ReferenceEquals(v.DataContext, aliceR2Live));
+        var r1View = bubbleViews.Single(v => ReferenceEquals(v.DataContext, aliceR1Snap));
+        Assert(((FrameworkElement)r2View.FindName("BubbleContextRing")).IsVisible
+            && ((FrameworkElement)r2View.FindName("TurnActionButton")).IsVisible
+            && ((FrameworkElement)r2View.FindName("InBubbleHistoryBar")).IsVisible
+            && ((FrameworkElement)r2View.FindName("LiveContextMetric")).IsVisible
+            && ((FrameworkElement)r2View.FindName("LiveThroughputMetric")).IsVisible,
+            "live Alice R2 view missing visible ContextRing, TurnActionButton, InBubbleHistoryBar, or runtime metrics");
+        Assert(!((FrameworkElement)r1View.FindName("BubbleContextRing")).IsVisible
+            && !((FrameworkElement)r1View.FindName("TurnActionButton")).IsVisible
+            && !((FrameworkElement)r1View.FindName("LiveContextMetric")).IsVisible
+            && !((FrameworkElement)r1View.FindName("LiveThroughputMetric")).IsVisible
+            && ((FrameworkElement)r1View.FindName("SnapshotBadge")).IsVisible,
+            "historical Alice R1 snapshot view leaked live ring/stop/metrics or hid SnapshotBadge");
+
+        var avatarBtn = (Button)r2View.FindName("FriendAvatarButton");
+        var authorText = (TextBlock)r2View.FindName("AuthorNameText");
+        var bubbleSurface = (Border)r2View.FindName("BubbleSurface");
+        Assert(avatarBtn.ContextMenu is not null && authorText.ContextMenu is not null && bubbleSurface.ContextMenu is not null,
+            "MemberMenu or message context menu missing on activity bubble");
+        avatarBtn.ContextMenu!.PlacementTarget = avatarBtn;
+        avatarBtn.ContextMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+        Assert(avatarBtn.ContextMenu.Items.Count > 0, "MemberMenu.Build produced empty avatar context menu");
+        authorText.ContextMenu!.PlacementTarget = authorText;
+        authorText.ContextMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+        Assert(authorText.ContextMenu.Items.Count > 0, "MemberMenu.Build produced empty author-name context menu");
+        bubbleSurface.ContextMenu!.PlacementTarget = bubbleSurface;
+        bubbleSurface.ContextMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+        Assert(bubbleSurface.ContextMenu.Items.Count >= 2, "BubbleSurface message context menu missing Reply/Quote/Copy");
+
+        // 3. Verify centered narrower composer (680-720 DIP on wide window, centered horizontally) + ALL 5 retained composer controls!
+        var inputField = (FrameworkElement)chat.FindName("InputField");
+        var composerHost = (FrameworkElement)chat.FindName("ComposerCardHost");
+        var composerLeft = composerHost.TranslatePoint(new Point(0, 0), chat).X;
+        var composerRight = chat.ActualWidth - (composerLeft + composerHost.ActualWidth);
+        Assert(composerHost.ActualWidth is >= 680 and <= 720.5 && inputField.ActualWidth is >= 680 and <= 720.5
+            && composerHost.ActualWidth < chat.ChatColumnWidth - 50
+            && Math.Abs(composerLeft - composerRight) <= 4,
+            $"wide composer not narrowed & centered to 680-720 DIP: hostW={composerHost.ActualWidth:F1}, inputW={inputField.ActualWidth:F1}, colW={chat.ChatColumnWidth:F1}, left={composerLeft:F1}, right={composerRight:F1}");
+
         var modelBtn = (FrameworkElement)chat.FindName("ModelButton");
         var permBtn = (FrameworkElement)chat.FindName("SessionPermissionsButton");
         var attachBtn = (FrameworkElement)chat.FindName("AttachFileButton");
@@ -928,12 +1305,15 @@ internal static class ChatRedesignPhase1Checks
         fixture.SetTheme(ThemeChoice.Dark);
         fixture.CaptureWindow(output, "phase1-list-dark-normal.png");
 
-        // 9. Narrow Window (560x820) Light & Dark Chat screenshots!
+        // 9. Narrow Window (560x820) Light & Dark Chat screenshots + full-width composer verification!
         fixture.SwitchToChatTab();
         fixture.SetTheme(ThemeChoice.Light);
         fixture.SetViewport(560, 820, railExpanded: false);
         Assert(chat.ChatColumnWidth >= 320 && chat.ChatColumnWidth <= chat.ActualWidth - 40,
             $"narrow chat column width out of bounds: {chat.ChatColumnWidth:F1} in {chat.ActualWidth:F1}");
+        Assert(Math.Abs(composerHost.ActualWidth - chat.ChatColumnWidth) <= 2
+            && modelBtn.IsVisible && permBtn.IsVisible && attachBtn.IsVisible && broadcastBtn.IsVisible && sendBtn.IsVisible,
+            $"narrow composer did not use full available column width or hid controls: hostW={composerHost.ActualWidth:F1}, colW={chat.ChatColumnWidth:F1}");
         fixture.CaptureWindow(output, "phase1-chat-light-narrow.png");
 
         fixture.SetTheme(ThemeChoice.Dark);
