@@ -47,7 +47,9 @@ public sealed record ChatListTurnAttribution
 }
 
 /// <summary>
-/// 查询结果：四种映射各自按对应的真实输入 ID 索引。缺项就是缺项——列表不补齐、不猜。
+/// 查询结果：四种映射各自按对应的真实输入 ID 索引——`Turns` 按 `(MembershipId, ActionId)`，
+/// 绝不只按 ActionId；`Messages` 按 MessageId；`Activities` 按 ActivityId；`BackgroundTasks` 按引用。
+/// 未证实的映射**省略条目**；已返回值里的源消息/锚点可以是 null。查不到就是未知。
 /// 页面带回它自己的项目与分支，范围不符的整页会被丢弃。
 /// </summary>
 public sealed record ChatListAttributionPage
@@ -56,8 +58,8 @@ public sealed record ChatListAttributionPage
 
     public required Guid BranchId { get; init; }
 
-    public IReadOnlyDictionary<string, ChatListTurnAttribution> Turns { get; init; } =
-        new Dictionary<string, ChatListTurnAttribution>();
+    public IReadOnlyDictionary<ChatListTurnRef, ChatListTurnAttribution> Turns { get; init; } =
+        new Dictionary<ChatListTurnRef, ChatListTurnAttribution>();
 
     public IReadOnlyDictionary<Guid, ChatListTurnAttribution> Messages { get; init; } =
         new Dictionary<Guid, ChatListTurnAttribution>();
@@ -70,7 +72,9 @@ public sealed record ChatListAttributionPage
 }
 
 /// <summary>
-/// 桌面只读归属来源。旧 Hub 不支持时返回 null：列表按未归属展示，不抛错、不回退到近似推导。
+/// 桌面只读归属来源。**null 只表示能力缺失**（旧 Hub 没有这个查询）：此时列表按未归属展示，
+/// 不抛错、不回退到近似推导。请求真正失败或被取消必须抛异常——调用方会保留已确认的映射并按代际处理，
+/// 绝不把失败当成「空页/无归属」。实现侧在能力位为 false 时不应发起调用。
 /// </summary>
 public interface IChatListAttributionSource
 {
@@ -85,7 +89,7 @@ public interface IChatListAttributionSource
 /// </summary>
 public sealed class ChatListAttributionStore
 {
-    private readonly Dictionary<string, ChatListTurnAttribution> turns = [];
+    private readonly Dictionary<ChatListTurnRef, ChatListTurnAttribution> turns = [];
     private readonly Dictionary<Guid, ChatListTurnAttribution> messages = [];
     private readonly Dictionary<string, ChatListTurnAttribution> activities = [];
     private readonly Dictionary<ChatListBackgroundRef, ChatListTurnAttribution> background = [];
@@ -148,7 +152,8 @@ public sealed class ChatListAttributionStore
         Merge(background, page.BackgroundTasks);
     }
 
-    public ChatListTurnAttribution? ForTurn(string actionId) => turns.TryGetValue(actionId, out var value) ? value : null;
+    public ChatListTurnAttribution? ForTurn(ChatListTurnRef reference) =>
+        turns.TryGetValue(reference, out var value) ? value : null;
 
     public ChatListTurnAttribution? ForMessage(Guid messageId) => messages.TryGetValue(messageId, out var value) ? value : null;
 
