@@ -396,6 +396,22 @@ test('MiniMax model settings expose the default context window and round-trip th
   }
 });
 
+test('Codex context limits validate and round-trip through the model settings form', () => {
+  const defaults = settingsOf({ codex: {} }, 'codex');
+  const form = settingsUi.settingsToForm(defaults);
+  assert.equal(form.contextWindowTokens, undefined);
+  assert.equal(form.autoCompactTokenLimit, undefined);
+  const edited = { ...form, contextWindowTokens: 872_000, autoCompactTokenLimit: 750_000 };
+  const parsed = settingsUi.jsonToSettingsForm(settingsUi.settingsToJson(edited), 'codex');
+  const payload = validateSettings(settingsUi.formToSettings(parsed.form), 'codex');
+  assert.equal(payload.context_window_tokens, 872_000);
+  assert.equal(payload.auto_compact_token_limit, 750_000);
+  assert.equal(settingsUi.settingsToForm(settingsOf({ codex: payload })).autoCompactTokenLimit, 750_000);
+  assert.equal(settingsUi.formToSettings({ ...edited, autoCompactTokenLimit: null }).auto_compact_token_limit, null);
+  assert.equal(settingsUi.settingsProblems({ ...edited, autoCompactTokenLimit: 1.5 }).length, 1);
+  assert.ok(settingsUi.jsonToSettingsForm('{"auto_compact_token_limit":0}', 'codex').error);
+});
+
 test('a legal full Unicode model directory crosses the authenticated HTTP body boundary', async t => {
   const probe = await listen();
   const port = probe.port;

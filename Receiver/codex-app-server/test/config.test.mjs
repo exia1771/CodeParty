@@ -103,6 +103,25 @@ test('Codex activates only an explicit default speed and retains import-only com
   await assert.rejects(loadConfig(malformed.file, TOKEN), { code: 'CONFIG_INVALID' });
 });
 
+test('Codex loads explicit context limits and accepts null for native defaults', async t => {
+  const { file, raw } = await fixture(t, value => {
+    value.codex.context_window_tokens = 872_000;
+    value.codex.auto_compact_token_limit = 750_000;
+  });
+  const configured = await loadConfig(file, TOKEN);
+  assert.equal(configured.codex.contextWindowTokens, 872_000);
+  assert.equal(configured.codex.autoCompactTokenLimit, 750_000);
+  raw.codex.context_window_tokens = null;
+  raw.codex.auto_compact_token_limit = null;
+  await writeFile(file, JSON.stringify(raw));
+  const inherited = await loadConfig(file, TOKEN);
+  assert.equal(inherited.codex.contextWindowTokens, undefined);
+  assert.equal(inherited.codex.autoCompactTokenLimit, undefined);
+  raw.codex.auto_compact_token_limit = '750000';
+  await writeFile(file, JSON.stringify(raw));
+  await assert.rejects(loadConfig(file, TOKEN), { code: 'CONFIG_INVALID' });
+});
+
 test('token wins over discovery credential', async t => {
   const { file } = await fixture(t);
   const config = await loadConfig(file, { ...TOKEN, HARNESSHUB_RECEIVER_CREDENTIAL: 'synthetic-credential' });

@@ -28,6 +28,7 @@ export interface SettingsForm {
   effortMode: 'inherit' | 'default' | 'custom';
   effort: string;
   contextWindowTokens?: number | null;
+  autoCompactTokenLimit?: number | null;
   models: ModelRow[];
   prices: PriceRow[];
   serviceTier?: string | null;
@@ -41,6 +42,7 @@ export interface SettingsForm {
 export interface SettingsPayload {
   model: string | null; reasoning_effort: string | null; models: ModelEntry[]; prices: PriceEntry[];
   context_window_tokens?: number | null;
+  auto_compact_token_limit?: number | null;
   service_tier?: string | null; model_speeds?: ModelSpeed[]; default_speed?: string | null;
 }
 
@@ -91,6 +93,7 @@ export function settingsToForm(settings: Settings | null): SettingsForm {
     effort: effort ?? '',
     contextWindowTokens: settings?.section === 'minimax' && settings.context_window_tokens === undefined
       ? 1_000_000 : settings?.context_window_tokens,
+    autoCompactTokenLimit: settings?.auto_compact_token_limit,
     serviceTier: settings?.service_tier,
     defaultSpeed: settings?.default_speed,
     modelSpeeds: settings?.model_speeds,
@@ -109,6 +112,10 @@ export const settingsKind: DraftKind<Settings | null, SettingsForm> = {
 };
 
 export interface Problem { where: string; message: string }
+
+function validTokenLimit(value: unknown): value is number | null | undefined {
+  return value == null || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
+}
 
 /** Problems a person can fix before saving; the server validates again either way. */
 export function settingsProblems(form: SettingsForm, lang: Lang = 'zh-CN'): Problem[] {
@@ -145,6 +152,9 @@ export function settingsProblems(form: SettingsForm, lang: Lang = 'zh-CN'): Prob
   });
   if (form.prices.length > MAX_PRICES) problems.push({ where: langMsg('价格', 'Pricing', lang), message: langMsg(`最多 ${MAX_PRICES} 组价格`, `At most ${MAX_PRICES} price entries`, lang) });
   if (form.effortMode === 'custom' && !form.effort.trim()) problems.push({ where: langMsg('本机初始配置', 'Local defaults', lang), message: langMsg('请填写思考级别，或改为沿用原生配置', 'Enter a reasoning effort or switch to inherit native default', lang) });
+  const tokenLimitMessage = langMsg('请输入正整数或留空', 'Enter a positive integer or leave blank', lang);
+  if (!validTokenLimit(form.contextWindowTokens)) problems.push({ where: langMsg('上下文窗口', 'Context window', lang), message: tokenLimitMessage });
+  if (!validTokenLimit(form.autoCompactTokenLimit)) problems.push({ where: langMsg('自动压缩阈值', 'Auto-compaction threshold', lang), message: tokenLimitMessage });
   return problems;
 }
 
@@ -156,6 +166,7 @@ export function formToSettings(form: SettingsForm): SettingsPayload {
     model: form.model.trim() || null,
     reasoning_effort: form.effortMode === 'inherit' ? null : form.effortMode === 'default' ? '' : form.effort.trim(),
     ...(form.contextWindowTokens !== undefined ? { context_window_tokens: form.contextWindowTokens } : {}),
+    ...(form.autoCompactTokenLimit !== undefined ? { auto_compact_token_limit: form.autoCompactTokenLimit } : {}),
     models,
     ...(tier !== undefined ? { service_tier: tier } : {}),
     ...(form.defaultSpeed !== undefined ? { default_speed: form.defaultSpeed } : {}),
@@ -180,15 +191,19 @@ export function jsonToSettingsForm(text: string, section: Settings['section'], l
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: langMsg('顶层应是对象：{ "model", "reasoning_effort", "models", "prices" }', 'Top-level value must be an object: { "model", "reasoning_effort", "models", "prices" }', lang) };
   const raw = value as Record<string, unknown>;
   const allowed = ['model', 'reasoning_effort', 'models', 'prices'];
-  if (section === 'codex') allowed.push('service_tier', 'model_speeds', 'default_speed');
-  if (section === 'minimax') allowed.push('context_window_tokens');
+  if (section === 'codex') allowed.push('service_tier', 'model_speeds', 'default_speed', 'auto_compact_token_limit');
+  if (section === 'codex' || section === 'minimax') allowed.push('context_window_tokens');
   const unknown = Object.keys(raw).filter(key => !allowed.includes(key));
   if (unknown.length) return { error: langMsg(`不认识的字段：${unknown.join('、')}`, `Unknown fields: ${unknown.join(', ')}`, lang) };
   if (raw.model !== undefined && raw.model !== null && typeof raw.model !== 'string') return { error: langMsg('model 应是文本或 null', 'model must be a string or null', lang) };
   if (raw.reasoning_effort !== undefined && raw.reasoning_effort !== null && typeof raw.reasoning_effort !== 'string') return { error: langMsg('reasoning_effort 应是文本或 null', 'reasoning_effort must be a string or null', lang) };
   const contextWindow = raw.context_window_tokens;
-  if (contextWindow != null && (typeof contextWindow !== 'number' || !Number.isSafeInteger(contextWindow) || contextWindow <= 0)) {
+  if (!validTokenLimit(contextWindow)) {
     return { error: langMsg('context_window_tokens 应是正整数或 null', 'context_window_tokens must be a positive integer or null', lang) };
+  }
+  const autoCompactLimit = raw.auto_compact_token_limit;
+  if (!validTokenLimit(autoCompactLimit)) {
+    return { error: langMsg('auto_compact_token_limit 应是正整数或 null', 'auto_compact_token_limit must be a positive integer or null', lang) };
   }
   const models = raw.models ?? [];
   const prices = raw.prices ?? [];
@@ -214,7 +229,8 @@ export function jsonToSettingsForm(text: string, section: Settings['section'], l
     section, version: null,
     model: (raw.model as string | null | undefined) ?? null,
     reasoning_effort: (raw.reasoning_effort as string | null | undefined) ?? null,
-    context_window_tokens: contextWindow as number | null | undefined,
+    context_window_tokens: contextWindow,
+    auto_compact_token_limit: autoCompactLimit,
     models: models as ModelEntry[],
     service_tier: raw.service_tier as string | null | undefined,
     default_speed: raw.default_speed as string | null | undefined,

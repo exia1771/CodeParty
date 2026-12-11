@@ -74,8 +74,28 @@ test('MiniMax context window is an instance setting protected by the model setti
   await assert.rejects(saveSettings(file, 'minimax', { ...defaults, context_window_tokens: null }, version), { status: 409 });
   await saveSettings(file, 'minimax', { ...defaults, context_window_tokens: null });
   assert.equal(configuredSettings(JSON.parse(await readFile(file, 'utf8')), 'minimax').context_window_tokens, null);
-  assert.throws(() => validateSettings({ ...defaults, context_window_tokens: 1_000_000 }, 'codex'), { status: 400 });
+  assert.throws(() => validateSettings({ ...defaults, context_window_tokens: 1_000_000 }, 'antigravity'), { status: 400 });
+  assert.throws(() => validateSettings({ ...defaults, auto_compact_token_limit: 300_000 }, 'minimax'), { status: 400 });
   assert.throws(() => validateSettings({ ...defaults, context_window_tokens: 0 }, 'minimax'), { status: 400 });
+});
+
+test('Codex context window and compaction threshold are saved and versioned independently', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'runtime-codex-context-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'config.json');
+  const codex = { model: null, reasoning_effort: null, context_window_tokens: 872_000, auto_compact_token_limit: 750_000 };
+  await writeFile(file, JSON.stringify({ codex: {} }));
+  await saveSettings(file, 'codex', codex, settingsVersion({ codex: {} }, 'codex'));
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  assert.deepEqual(configuredSettings(saved, 'codex'), codex);
+  const version = settingsVersion(saved, 'codex');
+  for (const key of ['context_window_tokens', 'auto_compact_token_limit']) {
+    assert.notEqual(settingsVersion({ codex: { ...codex, [key]: null } }, 'codex'), version);
+    assert.throws(() => validateSettings({ ...codex, [key]: 1.5 }, 'codex'), { status: 400 });
+  }
+  const inherited = { ...codex, context_window_tokens: null, auto_compact_token_limit: null };
+  await saveSettings(file, 'codex', inherited, version);
+  assert.deepEqual(configuredSettings(JSON.parse(await readFile(file, 'utf8')), 'codex'), inherited);
 });
 
 test('atomic save modifies only settings, limits permissions, and invalid input leaves the original intact', async () => {

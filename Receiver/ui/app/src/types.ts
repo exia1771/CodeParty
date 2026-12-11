@@ -14,6 +14,7 @@ export interface Settings {
   section: 'codex' | 'dsh' | 'claude' | 'antigravity' | 'minimax';
   model: string | null; reasoning_effort: string | null;
   context_window_tokens?: number | null;
+  auto_compact_token_limit?: number | null;
   models?: ModelEntry[]; prices?: PriceEntry[];
   service_tier?: string | null; model_speeds?: ModelSpeed[]; default_speed?: string | null;
   version: string | null; invalid?: boolean;

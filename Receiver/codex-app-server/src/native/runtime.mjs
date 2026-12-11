@@ -392,6 +392,7 @@ export function upstreamTurnFailure(info) {
 /** Codex app-server's JSONL transport (deliberately not ACP JSON-RPC). */
 export class NativeRuntime extends EventEmitter {
   constructor({ executable, home, workspace, model = null, reasoningEffort = null, defaultSpeed = null, token, hubUrl,
+    contextWindowTokens = null, autoCompactTokenLimit = null,
     sandbox = 'read-only', approvalPolicy = 'on-request', log, args = [], windows = null, extensions = [], multiAgent = false,
     stateDir = null, cacheDir = null, attachmentReadRoots = [], harnessAttachmentRoots = [], followNative = false, customEnvNames = [] }) {
     super();
@@ -407,7 +408,7 @@ export class NativeRuntime extends EventEmitter {
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
       throw nativeError('CODEX_UNSUPPORTED', 'Invalid Codex Hub URL');
     }
-    this.options = { executable, home, workspace, model, reasoningEffort, defaultSpeed, token,
+    this.options = { executable, home, workspace, model, reasoningEffort, defaultSpeed, contextWindowTokens, autoCompactTokenLimit, token,
       hubUrl: hubUrl.replace(/\/$/, ''), sandbox, approvalPolicy, args, windows, multiAgent: multiAgent === true,
       stateDir, cacheDir, attachmentReadRoots, harnessAttachmentRoots, followNative, customEnvNames };
     // Codex app-server's turn/start accepts image inputs as data URLs; the model's own vision
@@ -489,7 +490,10 @@ export class NativeRuntime extends EventEmitter {
     if (!o.followNative) await mkdir(o.home, { recursive: true });
     await mkdir(o.workspace, { recursive: true });
     this.exited = deferred();
-    const command = nativeCommand(o.executable, [...o.args, 'app-server', '--listen', 'stdio://']);
+    const args = [...o.args];
+    if (o.contextWindowTokens !== null) args.push('-c', `model_context_window=${o.contextWindowTokens}`);
+    if (o.autoCompactTokenLimit !== null) args.push('-c', `model_auto_compact_token_limit=${o.autoCompactTokenLimit}`);
+    const command = nativeCommand(o.executable, [...args, 'app-server', '--listen', 'stdio://']);
     this.child = spawn(command.file, command.args, {
       cwd: o.workspace,
       env: childEnv(o),

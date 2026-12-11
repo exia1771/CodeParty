@@ -325,6 +325,18 @@ export function Models({ integration, target }: { integration: Integration; targ
                     <option value={form.contextWindowTokens}>{form.contextWindowTokens.toLocaleString(lang)} tokens</option>}
                 </select>
               </Field>}
+              {codex && <>
+                <Field label={t('上下文窗口（Token）', 'Context window (tokens)')} hint={t('Codex 会按当前模型的上限调整。', 'Codex applies the active model’s limit.')}>
+                  <input class="input mono" type="number" min={1} step={1} value={form.contextWindowTokens ?? ''}
+                    aria-label={t('上下文窗口（Token）', 'Context window (tokens)')} placeholder={t('沿用原生配置', 'Use native setting')}
+                    onInput={event => update({ ...form, contextWindowTokens: event.currentTarget.value ? event.currentTarget.valueAsNumber : null })} />
+                </Field>
+                <Field label={t('自动压缩阈值（Token）', 'Auto-compaction threshold (tokens)')} hint={t('到达阈值时，Codex 会自动压缩会话历史。', 'Codex compacts conversation history when the threshold is reached.')}>
+                  <input class="input mono" type="number" min={1} step={1} value={form.autoCompactTokenLimit ?? ''}
+                    aria-label={t('自动压缩阈值（Token）', 'Auto-compaction threshold (tokens)')} placeholder={t('沿用原生配置', 'Use native setting')}
+                    onInput={event => update({ ...form, autoCompactTokenLimit: event.currentTarget.value ? event.currentTarget.valueAsNumber : null })} />
+                </Field>
+              </>}
               {codex && <Field label={t('默认速度', 'Default speed')} hint={t('保存并空闲重启后用于该实例的新回合。加速可能消耗更多额度或费用。', 'Used on new turns after saving and an idle restart. Faster tiers may consume more quota/cost.')}>
                 <select class="input" aria-label={t('Codex 默认速度', 'Codex default speed')} value={selectedSpeed}
                   onChange={event => update({ ...form, defaultSpeed: event.currentTarget.value || null })}>

@@ -52,6 +52,17 @@ for (const mode of ['native-default-config', 'native-default-catalog']) {
   });
 }
 
+test('context limits are sent as native app-server overrides only when configured', async t => {
+  const configured = await setup(t, 'context-limits', { contextWindowTokens: 872_000, autoCompactTokenLimit: 750_000 });
+  await configured.runtime.start();
+  assert.deepEqual((await configured.events())[1].contextOverrides, [
+    'model_context_window=872000', 'model_auto_compact_token_limit=750000',
+  ]);
+  const inherited = await setup(t, 'context-limits');
+  await inherited.runtime.start();
+  assert.deepEqual((await inherited.events())[1].contextOverrides, []);
+});
+
 test('a slow prompt logs each waiting stage accurately and ignores non-progress notifications', async t => {
   const { runtime } = await setup(t, 'hold');
   await runtime.start();

@@ -27,6 +27,11 @@ const complete = (status, error) => {
 record({ argvSafe: !process.argv.some(value => value.includes('synthetic-secret')),
   homeDedicated: process.env.CODEX_HOME?.endsWith('home'),
   tokenPresent: process.env.HARNESSHUB_CODEX_TOKEN === 'synthetic-secret' });
+if (mode === 'context-limits') {
+  const args = process.argv.slice(4, process.argv.indexOf('app-server'));
+  record({ contextOverrides: args.filter((value, index) => args[index - 1] === '-c'
+    && /^model_(context_window|auto_compact_token_limit)=\d+$/.test(value)) });
+}
 const input = createInterface({ input: process.stdin });
 input.on('line', line => {
   const request = JSON.parse(line);
