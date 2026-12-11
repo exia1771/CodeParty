@@ -380,23 +380,23 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     {
         if (item is not MessageItemViewModel message) return false;
         var mine = MyMessageIds();
-        if (!message.IsMine)
-        {
-            if (message.ReplyToMessageId is { } replyTo && mine.Contains(replyTo)) return true;
-            if (message.ParentMessageId is { } parent && mine.Contains(parent)) return true;
-        }
+        // 只有 ReplyToMessageId 是实际直接回复目标；ParentMessageId 只是扁平 thread root，不能当作回复主楼作者。
+        if (!message.IsMine && message.ReplyToMessageId is { } replyTo && mine.Contains(replyTo)) return true;
         // 回复显示在主楼的展开详情里：主楼行代表它已加载的回复，主楼是我自己的也一样。
         if (message.InlineThread?.Replies is not { } replies) return false;
         foreach (var reply in replies.OfType<MessageItemViewModel>())
         {
             if (reply.IsMine) continue;
             if (reply.ReplyToMessageId is { } target && mine.Contains(target)) return true;
-            if (reply.ParentMessageId is { } root && mine.Contains(root)) return true;
             if (MentionText.MentionsSelf(reply.Body, group.UserCallName)) return true;
         }
         return false;
     }
 
+    /// <summary>
+    /// Ids of the loaded messages that are really mine. A reply target that is not loaded cannot be verified
+    /// (its author kind and agent live on the target itself), so it counts as unknown and is never assumed.
+    /// </summary>
     private HashSet<Guid> MyMessageIds()
     {
         if (myMessageIds is not null) return myMessageIds;

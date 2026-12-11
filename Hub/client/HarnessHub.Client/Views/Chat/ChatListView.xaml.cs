@@ -519,7 +519,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         var index = 0;
         while (index < rows.Count)
         {
-            if (rows[index] is not ChatListActivityRowViewModel first || first.IsPlan)
+            if (rows[index] is not ChatListActivityRowViewModel first || first.IsPlan || first.GroupKey is not { } key)
             {
                 result.Add(rows[index++]);
                 continue;
@@ -530,7 +530,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             while (next < rows.Count
                 && rows[next] is ChatListActivityRowViewModel candidate
                 && !candidate.IsPlan
-                && string.Equals(candidate.GroupKey, first.GroupKey, StringComparison.Ordinal))
+                && string.Equals(candidate.GroupKey, key, StringComparison.Ordinal))
             {
                 run.Add(candidate);
                 next++;
@@ -565,45 +565,66 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         return group;
     }
 
+    /// <summary>
+    /// Fold the earlier finished phases. Only rows that are really bound to a phase (a non-null SessionTaskId
+    /// on the observation) are summarised under that phase's line; an observation without a reliable phase
+    /// binding keeps its own place, and so does every row of another friend. Nothing is moved: the rows that
+    /// are not folded stay in the global time order they already had.
+    /// </summary>
     private List<object> CollapsePhases(List<object> rows, bool aggregated)
     {
-        var phaseIndexes = rows
-            .Select((row, index) => (row, index))
-            .Where(entry => entry.row is ChatListPhaseRowViewModel)
-            .Select(entry => entry.index)
+        if (!aggregated) return rows;
+        var phases = rows.OfType<ChatListPhaseRowViewModel>().ToList();
+        if (phases.Count < 2) return rows;
+
+        var latest = phases[^1];
+        var foldable = phases
+            .Where(phase => !phase.IsActive && phase.TaskId != latest.TaskId && !expandedPhases.Contains(phase.TaskId))
             .ToList();
-        if (phaseIndexes.Count == 0) return rows;
+        if (foldable.Count == 0) return rows;
+
+        var bound = new Dictionary<Guid, List<object>>();
+        foreach (var row in rows)
+        {
+            if (BoundPhaseTaskId(row) is not { } taskId) continue;
+            if (IsPendingRow(row) || !foldable.Any(phase => phase.TaskId == taskId)) continue;
+            if (!bound.TryGetValue(taskId, out var list)) bound[taskId] = list = [];
+            list.Add(row);
+        }
+
+        if (bound.Count == 0) return rows;
 
         var result = new List<object>(rows.Count);
-        for (var index = 0; index < rows.Count; index++)
+        foreach (var row in rows)
         {
-            if (rows[index] is not ChatListPhaseRowViewModel phase)
+            switch (row)
             {
-                result.Add(rows[index]);
-                continue;
+                case ChatListPhaseRowViewModel phase when bound.TryGetValue(phase.TaskId, out var foldedRows):
+                    result.Add(new ChatListCollapsedPhaseViewModel(phase, foldedRows));
+                    break;
+                case ChatListPhaseRowViewModel:
+                    result.Add(row);
+                    break;
+                default:
+                    // 已折进阶段摘要的行不再单独出现；其余行原位保留。
+                    if (BoundPhaseTaskId(row) is { } taskId && bound.ContainsKey(taskId) && !IsPendingRow(row)) break;
+                    result.Add(row);
+                    break;
             }
-
-            var position = phaseIndexes.IndexOf(index);
-            var end = position + 1 < phaseIndexes.Count ? phaseIndexes[position + 1] : rows.Count;
-            var children = rows.GetRange(index + 1, end - index - 1);
-            var isLast = position == phaseIndexes.Count - 1;
-            // 等待用户处理的卡片不参与折叠：折叠不能让待处理入口消失。
-            var hidesPending = children.Any(IsPendingRow);
-            var folded = aggregated && !isLast && !phase.IsActive && children.Count > 0 && !hidesPending
-                && !expandedPhases.Contains(phase.TaskId);
-            if (folded)
-            {
-                result.Add(new ChatListCollapsedPhaseViewModel(phase, children));
-            }
-            else
-            {
-                result.Add(phase);
-                result.AddRange(children);
-            }
-            index = end - 1;
         }
+
         return result;
     }
+
+    /// <summary>The phase an observation is really bound to; null means there is no reliable phase attribution.</summary>
+    private static Guid? BoundPhaseTaskId(object row) => row switch
+    {
+        ChatListActivityRowViewModel activity => activity.View.SessionTaskId,
+        ChatListActivityGroupViewModel group when group.Items.Count > 0
+            && group.Items.All(item => item.View.SessionTaskId == group.Items[0].View.SessionTaskId)
+            => group.Items[0].View.SessionTaskId,
+        _ => null
+    };
 
     private static bool IsPendingRow(object row) => row switch
     {

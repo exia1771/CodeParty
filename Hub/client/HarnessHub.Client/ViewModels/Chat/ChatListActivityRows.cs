@@ -145,16 +145,16 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
     public bool IsTool => !IsPlan && !IsSkill;
 
     /// <summary>
-    /// Real attribution of one activity: the agent, its session and the turn it belongs to. Adjacent rows
-    /// that share this key are the same activity, so grouping never has to guess by time proximity.
-    /// The turn part is only a grouping discriminator: it is never treated as a message id, an execution
-    /// id or a link to a user message.
-    /// When the attribution query confirmed a real action, that action is the discriminator; the native
-    /// turn key stays a fallback helper for rows the query has not mapped.
+    /// Strict native-turn discriminator for folding adjacent observations: branch, membership, session and
+    /// the receiver's own turn key. It is null when no turn was reported, and a null key never folds — an
+    /// empty turn key means the turn is unknown (old receiver, restored or trimmed history, or a protocol
+    /// that did not report one), not that nearby rows belong together. A confirmed action from the
+    /// attribution query is deliberately not used here: one action can span several native turns.
+    /// The key is never treated as a message id, an execution id or a link to a user message.
     /// </summary>
-    public string GroupKey => attribution is { } turn
-        ? $"action|{turn.MembershipId:N}|{turn.ActionId}"
-        : $"{View.AgentId:N}|{View.SessionKey}|{View.TurnKey ?? string.Empty}";
+    public string? GroupKey => string.IsNullOrEmpty(View.TurnKey)
+        ? null
+        : $"{View.BranchId:N}|{View.MembershipId:N}|{View.SessionKey}|{View.TurnKey}";
 
     private ChatListTurnAttribution? attribution;
 

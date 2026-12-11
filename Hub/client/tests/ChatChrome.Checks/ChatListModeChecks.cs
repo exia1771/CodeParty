@@ -73,6 +73,22 @@ internal static class ChatListModeChecks
         myMessage.ReplyCount = 1;
         myMessage.InlineThread = myThread;
 
+        // 只有 thread root 关系的回复不算直接回复我：ParentMessageId 是扁平主楼，不是回复目标。
+        var myOther = new MessageItemViewModel(null, "我的另一条消息：同主楼的回复不等于直接回复我。", now.AddMinutes(7))
+        {
+            MessageId = Guid.NewGuid()
+        };
+        group.AppendTimeline(myOther, now.AddMinutes(7));
+        var rootOnly = new MessageItemViewModel(friend, "同主楼的回复：没有 ReplyToMessageId。", now.AddMinutes(7))
+        {
+            MessageId = Guid.NewGuid(),
+            ParentMessageId = myOther.MessageId
+        };
+        var rootOnlyThread = new ThreadViewModel(myOther, group.HeaderTitle, new Channel(), _ => []);
+        rootOnlyThread.Replies.Add(rootOnly);
+        myOther.ReplyCount = 1;
+        myOther.InlineThread = rootOnlyThread;
+
         var view = new ChatView { DataContext = new ChatFixture(group) };
         var window = Show(view, 820, 900);
         try
@@ -110,6 +126,8 @@ internal static class ChatListModeChecks
                     Snapshot = snapshot, BranchId = branchId
                 }]
             };
+            var activeTaskId = Guid.NewGuid();
+            var completedTaskId = Guid.NewGuid();
             var tasks = new SessionTaskListView
             {
                 ProjectId = projectId,
@@ -119,14 +137,14 @@ internal static class ChatListModeChecks
                     new SessionTaskView
                     {
                         AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId, BranchId = branchId,
-                        TaskId = Guid.NewGuid(), Title = "需求确认", Origin = SessionTaskOrigins.Declared,
+                        TaskId = activeTaskId, Title = "需求确认", Origin = SessionTaskOrigins.Declared,
                         Status = SessionTaskStatuses.Active, StartedAt = now.AddMinutes(-4), UpdatedAt = now,
                         StepsTotal = 5, StepsCompleted = 3, PreviousSession = false
                     },
                     new SessionTaskView
                     {
                         AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId, BranchId = branchId,
-                        TaskId = Guid.NewGuid(), Title = "方案确认", Origin = SessionTaskOrigins.Declared,
+                        TaskId = completedTaskId, Title = "方案确认", Origin = SessionTaskOrigins.Declared,
                         Status = SessionTaskStatuses.Completed, StartedAt = now.AddMinutes(-12), EndedAt = now.AddMinutes(-8),
                         UpdatedAt = now.AddMinutes(-8), StepsTotal = 3, StepsCompleted = 3, PreviousSession = false
                     }
@@ -161,11 +179,10 @@ internal static class ChatListModeChecks
             Pause(350);
             var phases = surface.VisibleRows.OfType<ChatListPhaseRowViewModel>().ToArray();
             var folded = surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().ToArray();
-            Assert(phases.Length == 1 && phases[0].IsActive,
-                "the active phase must stay expanded as its own header");
-            Assert(folded.Length == 1 && folded[0].Phase.IsCompleted && folded[0].Rows.Count > 0 && folded[0].HasDuration,
-                "the earlier finished phase was not folded into one summary line carrying its real rows");
-            var phase = phases[0];
+            // 没有真实阶段绑定的行时，阶段不折叠：阶段身份不能拿来收纳没被绑定的行。
+            Assert(phases.Length == 2 && phases.Any(row => row.IsActive) && folded.Length == 0,
+                "a phase with no really bound row must not fold other rows into its summary");
+            var phase = phases.First(row => row.IsActive);
             Assert(phase.HasSteps && phase.StepsText is not null, "phase row lost the real step counts");
             Assert(phase.HasProgress && phase.Segments.Count == 5 && phase.Segments.Count(segment => segment.IsDone) == 3,
                 "phase progress segments do not match the task's own step counts");
@@ -190,7 +207,7 @@ internal static class ChatListModeChecks
                     BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "read",
                     Summary = "读取 2 个文件", Status = ReceiverWorkItemStatuses.Completed,
                     StartedAt = now.AddMinutes(-1), EndedAt = now, ObservedAt = now, DurationMs = 420,
-                    TimeSource = "receiver_observed"
+                    TimeSource = "receiver_observed", TurnKey = "synthetic-turn-1"
                 },
                 new TimelineActivityView
                 {
@@ -198,17 +215,45 @@ internal static class ChatListModeChecks
                     BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "skill",
                     Summary = "加载 wpf-timeline-patterns", Status = ReceiverWorkItemStatuses.Completed,
                     StartedAt = now.AddMinutes(-1), EndedAt = now, ObservedAt = now, DurationMs = 800,
+                    TimeSource = "receiver_observed", TurnKey = "synthetic-turn-1"
+                },
+                // 同一 action 的另一个 native turn：相邻也不能并进上一组。
+                new TimelineActivityView
+                {
+                    Sequence = 3, ActivityId = "synth-tool-other-turn", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "search",
+                    Summary = "搜索时间线样本", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now.AddMinutes(-1), EndedAt = now, ObservedAt = now, DurationMs = 300,
+                    TimeSource = "receiver_observed", TurnKey = "synthetic-turn-2"
+                },
+                // 没有 TurnKey：轮次未知，邻近也不聚合。
+                new TimelineActivityView
+                {
+                    Sequence = 4, ActivityId = "synth-unturned", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "fetch",
+                    Summary = "读取远端说明", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now.AddMinutes(-1), EndedAt = now, ObservedAt = now, DurationMs = 150,
                     TimeSource = "receiver_observed"
                 },
                 new TimelineActivityView
                 {
-                    Sequence = 3, ActivityId = "synth-plan", AgentId = agentId, MembershipId = membershipId,
+                    Sequence = 5, ActivityId = "synth-plan", AgentId = agentId, MembershipId = membershipId,
                     BranchId = branchId, SessionKey = "synthetic-session", Kind = "plan", Subtype = "adjustment",
                     Summary = "更新为 5 步", Status = ReceiverWorkItemStatuses.Completed,
                     StartedAt = now, ObservedAt = now, TimeSource = "hub_observed",
                     StepsTotal = 5, StepsCompleted = 3, StepsInProgress = 1
+                },
+                // 真正绑定了已完成阶段的观测：只有它可以被折进该阶段的摘要。
+                new TimelineActivityView
+                {
+                    Sequence = 6, ActivityId = "synth-phase-bound", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "command",
+                    Summary = "运行方案校验", Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now.AddMinutes(-9), EndedAt = now.AddMinutes(-9), ObservedAt = now.AddMinutes(-9),
+                    DurationMs = 900, TimeSource = "receiver_observed", TurnKey = "synthetic-turn-0",
+                    SessionTaskId = completedTaskId
                 }
-            ], true, 3, 1, "partial");
+            ], true, 6, 1, "partial");
             var olderPage = new TimelineActivityPage(projectId, branchId,
             [
                 new TimelineActivityView
@@ -218,7 +263,7 @@ internal static class ChatListModeChecks
                     Summary = "运行验证命令", Status = ReceiverWorkItemStatuses.Completed,
                     StartedAt = now.AddMinutes(-3), ObservedAt = now.AddMinutes(-3), TimeSource = "receiver_observed"
                 }
-            ], false, 3, null, "partial");
+            ], false, 6, null, "partial");
             var never = SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name));
             var admin = SearchChecksProxy.Make<IAdminService>((method, args) =>
             {
@@ -237,8 +282,23 @@ internal static class ChatListModeChecks
             var groups = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().ToArray();
             Assert(groups.Length == 1 && groups[0].Items.Count == 2
                 && groups[0].Items.Any(row => row.IsSkill) && groups[0].Items.Any(row => row.IsTool),
-                "adjacent observations of one real activity were not folded into a single group row");
-            Assert(observed.Length == 1 && observed[0].IsPlan, "the plan observation must stay its own row");
+                "adjacent observations of one real native turn were not folded into a single group row");
+            // 另一个 native turn 的行、以及没有 TurnKey 的行，都不并入上一组。
+            Assert(groups.All(group => group.Items.All(row => row.View.ActivityId is "synth-tool" or "synth-skill")),
+                "rows of another turn, or rows without a turn key, were folded together");
+            Assert(observed.Any(row => row.View.ActivityId == "synth-tool-other-turn")
+                && observed.Any(row => row.View.ActivityId == "synth-unturned")
+                && observed.Any(row => row.IsPlan),
+                "another turn's row, an unturned row and the plan observation must stay their own rows");
+            // 只有真正绑定阶段的观测被折进阶段摘要；其余行留在原来的时间位置。
+            folded = surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().ToArray();
+            Assert(folded.Length == 1 && folded[0].Phase.TaskId == completedTaskId && folded[0].HasDuration
+                && folded[0].Rows.Count == 1
+                && folded[0].Rows[0] is ChatListActivityRowViewModel boundRow
+                && boundRow.View.ActivityId == "synth-phase-bound",
+                "only the observation really bound to the phase may be folded into its summary");
+            Assert(!surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Any(row => row.View.ActivityId == "synth-phase-bound"),
+                "a folded row was also shown on its own");
             Assert(surface.Activities!.Coverage == "partial", "activity coverage was lost");
 
             // 展示粒度：全部展开恢复折叠的阶段与聚合行，适度聚合再折回去。
@@ -298,13 +358,13 @@ internal static class ChatListModeChecks
             var beforeOffset = pagingScroll.VerticalOffset;
             Pump(surface.Activities.LoadOlderAsync());
             Pause(250);
-            Assert(surface.Activities.Items.Count == 4 && surface.Activities.Items.Any(row => row.View.ActivityId == "synth-older"),
+            Assert(surface.Activities.Items.Count == 7 && surface.Activities.Items.Any(row => row.View.ActivityId == "synth-older"),
                 "NextSequence history page did not prepend the older observation");
             Assert(pagingScroll.ScrollableHeight <= 1 || pagingScroll.VerticalOffset > beforeOffset + 1,
                 "older page did not keep the reader's viewport anchored");
             surface.Activities.Reset();
             Pause(500);
-            Assert(surface.Activities.Items.Count == 3 && surface.Activities.Items.All(row => row.View.ActivityId != "synth-older"),
+            Assert(surface.Activities.Items.Count == 6 && surface.Activities.Items.All(row => row.View.ActivityId != "synth-older"),
                 "history reset kept a row from the previous generation");
 
             var popup = (Popup)view.FindName("ListFilterPopup");
@@ -354,6 +414,8 @@ internal static class ChatListModeChecks
             var mentioned = list.Items.OfType<MessageItemViewModel>().ToArray();
             Assert(mentioned.Length == 2 && mentioned.Contains(mention) && mentioned.Contains(myMessage),
                 $"涉及我 returned {mentioned.Length} messages instead of the @Exia message and the thread that answers me");
+            Assert(!mentioned.Contains(myOther),
+                "a reply that only shares my thread root was counted as a direct reply to me");
             Assert(list.Items.OfType<InteractionCardViewModel>().Any(card => card.IsPending),
                 "涉及我 dropped the card that is waiting on me");
             Assert(surface.Filter.PendingCount == 1 && surface.Filter.MentionCount == 2,
@@ -502,6 +564,7 @@ internal static class ChatListModeChecks
             var toolRow = surface.Activities!.Items.First(row => row.View.ActivityId == "synth-tool");
             var skillRow = surface.Activities.Items.First(row => row.View.ActivityId == "synth-skill");
             var planRow = surface.Activities.Items.First(row => row.View.ActivityId == "synth-plan");
+            var otherTurnRow = surface.Activities.Items.First(row => row.View.ActivityId == "synth-tool-other-turn");
             Assert(toolRow.IsUnattributed && planRow.IsUnattributed,
                 "rows were attributed before any attribution source existed");
 
@@ -523,6 +586,12 @@ internal static class ChatListModeChecks
                     {
                         MembershipId = membershipId, AgentId = agentId, ActionId = actionId,
                         SourceEventId = "synthetic-event", SourceMessageId = sourceId
+                    },
+                    // 同一个 action 的另一个 native turn：归属相同也不能并进同一组。
+                    ["synth-tool-other-turn"] = new ChatListTurnAttribution
+                    {
+                        MembershipId = membershipId, AgentId = agentId, ActionId = actionId,
+                        SourceEventId = "synthetic-event", SourceMessageId = sourceId
                     }
                 }
             });
@@ -540,9 +609,13 @@ internal static class ChatListModeChecks
                 "a confirmed mapping was not applied to its row");
             Assert(planRow.IsUnattributed,
                 "an unmapped activity must stay unattributed instead of being derived by the list");
-            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
-                    .Any(group => group.Items.Contains(toolRow) && group.Items.Contains(skillRow)),
-                "adjacent observations of one confirmed action were not folded together");
+            Assert(!otherTurnRow.IsUnattributed && otherTurnRow.Attribution!.ActionId == actionId,
+                "the other native turn of the same action was not attributed");
+            // 聚合仍只看 native turn：同一 action 的另一个 turn 不并入同一组。
+            var actionGroups = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().ToArray();
+            Assert(actionGroups.Any(group => group.Items.Contains(toolRow) && group.Items.Contains(skillRow))
+                && actionGroups.All(group => !group.Items.Contains(otherTurnRow)),
+                "a confirmed action was used to fold observations of different native turns together");
 
             // 迟到的冲突结果不覆盖已确认的旧轮归属。
             surface.Attributions.Apply(new ChatListAttributionPage
