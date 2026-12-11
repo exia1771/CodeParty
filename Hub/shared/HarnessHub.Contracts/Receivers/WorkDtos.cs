@@ -273,6 +273,15 @@ public sealed record ReceiverWorkSyncCommand
     [JsonPropertyName("snapshot")]
     public required ReceiverWorkSnapshot Snapshot { get; init; }
 
+    /// <summary>Only sent after timeline_activities opt-in. Omitted means no observed attribution.</summary>
+    [JsonPropertyName("timeline_attribution")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TimelineActivityAttribution>? TimelineAttribution { get; init; }
+
+    [JsonPropertyName("timeline_plan_turn_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TimelinePlanTurnKey { get; init; }
+
     /// <summary>branch-sessions.md §8: the branch session the snapshot belongs to; omitted = the route's base session.</summary>
     [JsonPropertyName("branch_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

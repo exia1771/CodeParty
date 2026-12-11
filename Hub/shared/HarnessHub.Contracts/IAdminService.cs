@@ -226,6 +226,9 @@ public interface IAdminService
     /// <summary>Latest receivers.work snapshot of every friend in this conversation (receiver-work.md); desktop only.</summary>
     Task<ReceiverWorkListView> GetReceiverWorkAsync(Guid projectId, CancellationToken cancellationToken = default);
 
+    Task<TimelineActivityPage> GetTimelineActivitiesAsync(Guid projectId, Guid branchId, TimelineActivityQuery query, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Conversation timeline activity is not supported by this server.");
+
     /// <summary>receivers.work snapshots of one (non-deleted) branch, e.g. the branch the desktop is browsing; desktop only.</summary>
     Task<ReceiverWorkListView> GetBranchReceiverWorkAsync(Guid projectId, Guid branchId, CancellationToken cancellationToken = default);
 

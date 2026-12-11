@@ -78,6 +78,7 @@ public sealed class HarnessHubDbContext : DbContext
     public DbSet<ReceiverEventFailure> ReceiverEventFailures => Set<ReceiverEventFailure>();
 
     public DbSet<ReceiverWorkState> ReceiverWork => Set<ReceiverWorkState>();
+    public DbSet<TimelineActivityRecord> TimelineActivities => Set<TimelineActivityRecord>();
 
     public DbSet<ReceiverBackgroundTaskRecord> ReceiverBackgroundTasks => Set<ReceiverBackgroundTaskRecord>();
 

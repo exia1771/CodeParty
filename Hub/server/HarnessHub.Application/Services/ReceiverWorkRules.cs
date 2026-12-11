@@ -46,6 +46,7 @@ internal static class ReceiverWorkRules
         Single(command.SessionKey, "session_key", 1, ReceiverWorkLimits.MaxSessionKeyLength);
         if (command.Revision < 1) throw Fail.Validation("revision must be at least 1.", "revision");
         ValidateSnapshot(command.Snapshot);
+        TimelineActivities.ValidateAttribution(command);
     }
 
     public static void ValidateSnapshot(ReceiverWorkSnapshot? snapshot)

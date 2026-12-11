@@ -4740,6 +4740,144 @@ namespace HarnessHub.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("HarnessHub.Domain.TimelineActivityRecord", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("id");
+
+                    b.Property<string>("ActivityId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("activity_id");
+
+                    b.Property<string>("AgentId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("agent_id");
+
+                    b.Property<string>("BranchId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("branch_id");
+
+                    b.Property<string>("ConnectorId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("connector_id");
+
+                    b.Property<long?>("DurationMs")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("duration_ms");
+
+                    b.Property<string>("EndedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ended_at");
+
+                    b.Property<long>("FirstObservedEventSeq")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("first_observed_event_seq");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("MembershipId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("membership_id");
+
+                    b.Property<string>("ObservedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("observed_at");
+
+                    b.Property<string>("PlanEntryId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("plan_entry_id");
+
+                    b.Property<string>("PlanUpdatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("plan_updated_at");
+
+                    b.Property<string>("ProjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("SessionKey")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("session_key");
+
+                    b.Property<string>("SessionTaskId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("session_task_id");
+
+                    b.Property<string>("StartedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("started_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("status");
+
+                    b.Property<int?>("StepsCompleted")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("steps_completed");
+
+                    b.Property<int?>("StepsInProgress")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("steps_in_progress");
+
+                    b.Property<int?>("StepsTotal")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("steps_total");
+
+                    b.Property<string>("Subtype")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("subtype");
+
+                    b.Property<string>("Summary")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("summary");
+
+                    b.Property<string>("TimeSource")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("time_source");
+
+                    b.Property<string>("TurnKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("turn_key");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProjectId", "AgentId");
+
+                    b.HasIndex("ProjectId", "BranchId", "Id");
+
+                    b.HasIndex("ProjectId", "MembershipId", "BranchId", "Id");
+
+                    b.HasIndex("ProjectId", "MembershipId", "BranchId", "ActivityId", "Id");
+
+                    b.ToTable("timeline_activities", (string)null);
+                });
+
             modelBuilder.Entity("HarnessHub.Domain.UsageGroup", b =>
                 {
                     b.Property<string>("ProjectId")
@@ -5552,6 +5690,15 @@ namespace HarnessHub.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("SpanId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.TimelineActivityRecord", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.ProjectMember", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectId", "AgentId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

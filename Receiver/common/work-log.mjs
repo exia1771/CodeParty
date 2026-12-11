@@ -58,6 +58,9 @@ const BUDGETS = [
 ];
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 const ANY_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+const TIMELINE_ATTRIBUTION_LIMIT = 256;
+const TIMELINE_TURN_KEY = /^[a-f0-9]{64}$/;
+const validTimelineTurnKey = value => typeof value === 'string' && TIMELINE_TURN_KEY.test(value);
 
 /**
  * Opaque, stable key for one native session of one route: (route, native session id), never
@@ -65,6 +68,13 @@ const ANY_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
  */
 export function workSessionKey(...parts) {
   return `w1-${createHash('sha256').update(parts.map(String).join('\u0000')).digest('hex').slice(0, 40)}`;
+}
+
+/** One observed execution in the given work session. Native turn identifiers never leave this reducer. */
+export function timelineTurnKey(sessionKey, turnId) {
+  if (typeof sessionKey !== 'string' || !sessionKey || sessionKey.length > WORK_LIMITS.sessionKey
+    || typeof turnId !== 'string' || !turnId || turnId.length > 256 || ANY_CONTROL.test(turnId) || !turnId.isWellFormed()) return null;
+  return createHash('sha256').update(JSON.stringify(['harnesshub.timeline.turn.v1', sessionKey, turnId])).digest('hex');
 }
 
 /** Contract-safe text: no control characters except \t \n \r, no lone surrogates. */
@@ -294,6 +304,8 @@ export class WorkLog {
   #unplanned = { items: [], truncated: false };
   #unplannedActivity = false;
   #items = new Map();
+  #timelineActivities = false;
+  #timelinePlanTurnKey = null;
   #unattributed = new Set();
   #thought = null;
   #sequence = 0;
@@ -311,7 +323,7 @@ export class WorkLog {
    */
   constructor({ now = () => Date.now(), redact = text => text, root = null, showThoughts = false,
     backgroundTasks = false, backgroundTaskHistory = false, backgroundTaskDetails = false, backgroundTaskTargets = false,
-    unplannedActivity = false, fileWorktrees = false, displayMetadata = false } = {}) {
+    unplannedActivity = false, fileWorktrees = false, displayMetadata = false, timelineActivities = false } = {}) {
     this.#now = now;
     this.redact = redact;
     this.root = root;
@@ -323,6 +335,7 @@ export class WorkLog {
     this.#unplannedActivity = unplannedActivity === true;
     this.#fileWorktrees = fileWorktrees === true;
     this.#displayMetadata = displayMetadata === true;
+    this.#timelineActivities = timelineActivities === true;
     this.sessionKey = null;
     this.nativeSessionId = null;
     this.revision = 0;
@@ -351,6 +364,22 @@ export class WorkLog {
   }
 
   get showThoughts() { return this.#showThoughts; }
+
+  get timelineActivities() { return this.#timelineActivities; }
+  set timelineActivities(value) {
+    const next = value === true;
+    if (next === this.#timelineActivities) return;
+    this.#timelineActivities = next;
+    if (next) return;
+    // No backfill when the capability returns. Only observations made while it is enabled
+    // carry proof; this metadata is deliberately absent from WorkStore's persisted schema.
+    let changed = this.#timelinePlanTurnKey !== null;
+    this.#timelinePlanTurnKey = null;
+    for (const item of this.#items.values()) {
+      if (item.timelineAttribution) { delete item.timelineAttribution; changed = true; }
+    }
+    if (changed) this.#metadataChanged();
+  }
 
   /** Turning show_thoughts off forgets every collected thought text (memory and, via onChange, disk). */
   set showThoughts(value) {
@@ -444,6 +473,7 @@ export class WorkLog {
     this.#filesTruncated = false;
     this.#plan = [];
     this.#planUpdatedAt = null;
+    this.#timelinePlanTurnKey = null;
     this.#steps.clear();
     this.#unplanned = { items: [], truncated: false };
     this.#items.clear();
@@ -502,7 +532,7 @@ export class WorkLog {
   }
 
   /** Replace the plan with the harness's latest one. Returns true when anything changed. */
-  setPlan(entries, at = this.#now()) {
+  setPlan(entries, at = this.#now(), turnKey = null) {
     if (!this.sessionKey || !Array.isArray(entries)) return false;
     this.#planObservations++;
     const next = entries.slice(0, WORK_LIMITS.planEntries).map((entry, index) => ({
@@ -538,6 +568,7 @@ export class WorkLog {
     this.#steps = steps;
     if (changed) {
       this.#planUpdatedAt = at;
+      this.#timelinePlanTurnKey = this.#timelineActivities && validTimelineTurnKey(turnKey) ? turnKey : null;
       this.#touch(at);
     }
     return changed;
@@ -598,7 +629,7 @@ export class WorkLog {
    * Create or refine one native activity by its native id. Fields left undefined keep
    * their value. Activity first seen without a plan stays separate from later plans.
    */
-  item(nativeId, patch = {}, at = this.#now()) {
+  item(nativeId, patch = {}, at = this.#now(), timeline = undefined) {
     if (!this.sessionKey) return false;
     if (patch.kind !== 'thought') this.closeThought(at);
     const id = safeItemId(nativeId);
@@ -610,6 +641,18 @@ export class WorkLog {
       if (!item) return false;
     } else if (ITEM_KINDS.has(patch.kind)) {
       item.kind = patch.kind;
+    }
+    if (this.#timelineActivities && timeline !== undefined) {
+      const turnKey = validTimelineTurnKey(timeline?.turnKey) ? timeline.turnKey : null;
+      const skill = timeline?.skill === true && item.kind === 'tool';
+      // The first canonical observation owns the ID. A later event with a different or
+      // missing turn cannot repurpose that same WorkLog item; omit its ambiguous proof.
+      // An already restored or unclassified item is never retroactively attributed.
+      if (first && item.kind !== 'thought' && (turnKey || skill))
+        item.timelineAttribution = { turnKey, skill };
+      else if (item.timelineAttribution && (item.timelineAttribution.turnKey !== turnKey
+        || item.timelineAttribution.skill !== skill))
+        delete item.timelineAttribution;
     }
     if (patch.title !== undefined) item.title = typeof patch.title === 'string' ? patch.title : null;
     if (patch.systemLabel !== undefined) {
@@ -1114,6 +1157,35 @@ export class WorkLog {
     return Buffer.byteLength(JSON.stringify(clipped)) <= BODY_BUDGET ? clipped : base;
   }
 
+  /** Optional sync-envelope metadata restricted to the exact outgoing, possibly clipped snapshot. */
+  timelinePayload(snapshot) {
+    if (!this.#timelineActivities) return {};
+    const budget = Math.max(0, BODY_BUDGET - Buffer.byteLength(JSON.stringify(snapshot)));
+    const result = this.#timelinePlanTurnKey && snapshot.plan_updated_at != null
+      ? { timeline_plan_turn_key: this.#timelinePlanTurnKey } : {};
+    if (Buffer.byteLength(JSON.stringify(result)) > budget) return {};
+    const items = [...snapshot.steps.flatMap(step => step.items), ...(snapshot.unplanned_activity?.items ?? [])]
+      .sort((left, right) => String(right.started_at).localeCompare(String(left.started_at)));
+    const attribution = [];
+    let remaining = budget - Buffer.byteLength(JSON.stringify({ ...result, timeline_attribution: [] }));
+    for (const item of items) {
+      const original = this.#items.get(item.id), proof = original?.timelineAttribution;
+      // Live generation/structured system labels are not executed work, even where the
+      // legacy WorkSnapshot represents those transient activities as kind=tool.
+      if (!proof || item.kind === 'thought' || original.systemLabel) continue;
+      const row = { item_id: item.id, ...(proof.turnKey ? { turn_key: proof.turnKey } : {}),
+        ...(proof.skill && item.kind === 'tool' ? { skill: true } : {}) };
+      if (!row.turn_key && !row.skill) continue;
+      const bytes = Buffer.byteLength(JSON.stringify(row)) + (attribution.length ? 1 : 0);
+      if (bytes > remaining) continue;
+      remaining -= bytes;
+      attribution.push(row);
+      if (attribution.length >= TIMELINE_ATTRIBUTION_LIMIT) break;
+    }
+    if (attribution.length) result.timeline_attribution = attribution;
+    return result;
+  }
+
   #persistItem(item, budget) {
     const systemDetail = this.#itemSystemDetail(item);
     const value = {
@@ -1209,6 +1281,7 @@ export class WorkLog {
     this.#filesTruncated = parsed.filesTruncated;
     this.#plan = parsed.plan;
     this.#planUpdatedAt = parsed.planUpdatedAt;
+    this.#timelinePlanTurnKey = null;
     this.#steps = new Map();
     this.#unplanned = { items: [], truncated: false };
     this.#items = new Map();
@@ -1697,9 +1770,10 @@ export class WorkSync {
     if (!identity) return;
     const { work } = state;
     const sessionKey = work.sessionKey, revision = work.revision;
+    const snapshot = work.snapshot();
     const body = { membership_id: identity.membershipId, receiver_instance_id: this.instanceId,
       generation: identity.generation, ...(identity.branchId ? { branch_id: identity.branchId } : {}),
-      session_key: sessionKey, revision, snapshot: work.snapshot() };
+      session_key: sessionKey, revision, snapshot, ...work.timelinePayload(snapshot) };
     state.nextAt = this.now() + this.intervalMs;
     const run = (async () => {
       try {

@@ -49,7 +49,8 @@ public sealed class ReceiverWorkService(IDataSessionFactory sessions, IPrincipal
         snapshot = snapshot with { BackgroundTasks = null };
         ReceiverWorkRules.StoreBackgroundTasks(session, member, branchId, connectorId, command, context.Now);
         // session-tasks.md §4: infer task boundaries from plan changes (declared tasks only collect the plan).
-        await SessionTasks.ObserveAsync(session, member, branchId, command.SessionKey, command.Snapshot, context.Now, cancellationToken);
+        var task = await SessionTasks.ObserveAsync(session, member, branchId, command.SessionKey, command.Snapshot, context.Now, cancellationToken);
+        TimelineActivities.Observe(session, member, branchId, connectorId, command, row, task, context.Now);
         if (row is null)
         {
             row = ReceiverWorkState.Create(projectId, member.AgentId, member.MembershipId, branchId);

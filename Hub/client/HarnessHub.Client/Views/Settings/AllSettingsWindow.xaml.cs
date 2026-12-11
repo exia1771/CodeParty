@@ -23,7 +23,6 @@ public partial class AllSettingsWindow : Window
     private readonly Dictionary<RoleEditorViewModel, RoleEditWindow> roleWindows = [];
     private readonly Dictionary<DecisionProviderEditorViewModel, DecisionProviderEditWindow> decisionProviderWindows = [];
     private readonly Dictionary<DecisionRuleSetEditorViewModel, DecisionRuleSetEditWindow> decisionPresetWindows = [];
-    private readonly Dictionary<ReceiverMemoryViewerViewModel, ReceiverMemoryContentWindow> memoryViewerWindows = [];
 
     internal static void SetPendingReturnFocusWindow(Window? target)
     {
@@ -174,10 +173,6 @@ public partial class AllSettingsWindow : Window
             viewModel.AllSettings.DecisionProviders?.Close();
             viewModel.AllSettings.DecisionPresets?.Close();
             viewModel.AllSettings.ServerProxy?.Close();
-            foreach (var win in memoryViewerWindows.Values.ToArray())
-            {
-                win.Close();
-            }
             if (viewModel.AllSettings.KeyVault is { } closingKeyVault)
             {
                 closingKeyVault.ClearSensitiveDraft();
@@ -221,11 +216,6 @@ public partial class AllSettingsWindow : Window
         {
             decisionPresets.EditorRequested += ShowDecisionPresetEditor;
             Closed += (_, _) => decisionPresets.EditorRequested -= ShowDecisionPresetEditor;
-        }
-        if (viewModel.AllSettings.Memory is { } memory)
-        {
-            memory.ViewRequested += ShowMemoryViewer;
-            Closed += (_, _) => memory.ViewRequested -= ShowMemoryViewer;
         }
     }
 
@@ -334,22 +324,6 @@ public partial class AllSettingsWindow : Window
             roleWindows.Remove(editor);
         };
         roleWindows[editor] = window;
-        window.Show();
-    }
-
-    private void ShowMemoryViewer(ReceiverMemoryViewerViewModel viewer)
-    {
-        if (memoryViewerWindows.TryGetValue(viewer, out var existing))
-        {
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
-            return;
-        }
-
-        var window = new ReceiverMemoryContentWindow(viewer) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar(window);
-        window.Closed += (_, _) => memoryViewerWindows.Remove(viewer);
-        memoryViewerWindows[viewer] = window;
         window.Show();
     }
 

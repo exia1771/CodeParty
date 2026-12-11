@@ -297,9 +297,13 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverRequestUsage { get; init; }
 
-    [JsonPropertyName("receiver_memory_management")]
+    [JsonPropertyName("timeline_activities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool ReceiverMemoryManagement { get; init; }
+    public bool TimelineActivities { get; init; }
+
+    [JsonPropertyName("receiver_memory_settings")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReceiverMemorySettings { get; init; }
 
     [JsonPropertyName("receiver_endpoint_profiles")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

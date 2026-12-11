@@ -126,6 +126,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--list-mode-only"))
+            {
+                ChatListModeChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--bubble-layout-perf")) return BubbleLayoutChecks.RunBenchmark();
             if (args.Contains("--receiver-event-retry-only"))
             {
