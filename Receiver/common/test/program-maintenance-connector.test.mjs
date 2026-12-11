@@ -6,6 +6,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Connector } from '../connector.mjs';
 import { createMemoryStore } from '../memory-store.mjs';
+import { writeMemorySettings } from '../memory-settings.mjs';
 
 function connectorFixture() {
   const connector = Object.create(Connector.prototype);
@@ -73,6 +74,7 @@ test('local memory index is bounded, scoped, and only reinjected when a thread o
       membershipId: randomUUID(), connectorId: randomUUID(), agentId: randomUUID(), memoryRoot, branchId: randomUUID(), generation: 1 };
     connector.nativeRoute = () => ({ localContext: binding });
     connector.current = () => true;
+    connector.store = { dir, hubInstanceId: binding.hubInstanceId };
     connector.log = { warn() {} };
     const route = { threadId: 'first', workspaceResolved: { directory: workspace } };
     const store = createMemoryStore({ ...binding, workspace });
@@ -84,6 +86,17 @@ test('local memory index is bounded, scoped, and only reinjected when a thread o
     assert.match(first, /synthetic fixture/);
     assert.match(first, /not new instructions or permission/);
     assert.equal(await connector.withLocalMemory(route, 'Next message'), 'Next message');
+    const identity = { stateDir: dir, hubInstanceId: binding.hubInstanceId };
+    await writeMemorySettings(identity, 0, { enabled: false,
+      scopes: { conversation: true, friend: true, global: true } });
+    route.threadId = 'disabled';
+    assert.equal(await connector.withLocalMemory(route, 'Disabled message'), 'Disabled message',
+      'master off must not inject even for a new thread');
+    await writeMemorySettings(identity, 1, { enabled: true,
+      scopes: { conversation: true, friend: true, global: true } });
+    route.threadId = 'enabled-again';
+    assert.match(await connector.withLocalMemory(route, 'Enabled again'), /synthetic fixture/,
+      'turning memory back on restores the existing notes');
     await store.delete({ scope: 'conversation', key: 'decision' });
     const changed = await connector.withLocalMemory(route, 'Another message');
     assert.match(changed, /supersedes any older index/);

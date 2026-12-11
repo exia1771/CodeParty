@@ -197,6 +197,7 @@ export class HubClient {
         'X-HarnessHub-Receiver-Display-Metadata': '1',
         'X-HarnessHub-Model-Mcp': '1',
         'X-HarnessHub-Builtin-Extensions': '1',
+        'X-HarnessHub-Memory-Settings': '1',
         'X-HarnessHub-Receiver-Turn-Progress': '1',
       },
     }, { signal });

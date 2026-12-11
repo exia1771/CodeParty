@@ -10,6 +10,7 @@ import test from 'node:test';
 import { callTool, createAttachmentBridge, startMcpServer } from '../attachments-bridge.mjs';
 import { BROWSER_PREVIEW_TOOLS, WEB_DRAFT_TOOLS, closeBrowserPreviews } from '../browser-preview.mjs';
 import { MEMORY_TOOLS, WEB_ARTIFACT_TOOLS, memoryToolsFor, normalizeMemoryRoot, readLocalContext, resolveMemoryRoot } from '../local-collaboration-tools.mjs';
+import { defaultMemorySettings, writeMemorySettings } from '../memory-settings.mjs';
 import { claudeAttachmentServer, codexAttachmentServer, dshAttachmentServer, writeAntigravityAttachmentBinding } from '../local-attachments.mjs';
 import { validateWebArtifact } from '../web-artifacts.mjs';
 import { Connector } from '../connector.mjs';
@@ -26,6 +27,7 @@ const BROWSER_NAMES = BROWSER_PREVIEW_TOOLS.map(tool => tool.name).sort();
 const DRAFT_NAMES = WEB_DRAFT_TOOLS.map(tool => tool.name).sort();
 const BASIC_NAMES = ['attachments_cache', 'attachments_send', ...WEB_ARTIFACT_TOOLS.map(tool => tool.name)].sort();
 const ALL_NAMES = [...BASIC_NAMES, ...MEMORY_NAMES, ...BROWSER_NAMES, ...DRAFT_NAMES].sort();
+const NON_MEMORY_NAMES = [...BASIC_NAMES, ...BROWSER_NAMES, ...DRAFT_NAMES].sort();
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const legacyRouteContext = { kind: 'codex-app-server', projectId: PROJECT, membershipId: MEMBER, installationId: INSTALLATION,
   hubInstanceId: HUB, connectorId: CONNECTOR, branchId: BRANCH, generation: 4, receiverInstanceId: RECEIVER, requestId: REQUEST };
@@ -220,6 +222,45 @@ test('real stdio tools/list is lazy, exposes three-scope or legacy schemas by bi
   assert.equal(f.requests.length, 0);
 });
 
+test('receiver switches withdraw memory tools and reject scopes at call time', async t => {
+  const f = await fixture(t, { offline: true });
+  const identity = { stateDir: f.state, hubInstanceId: HUB };
+  await writeMemorySettings(identity, 0, { enabled: false,
+    scopes: { conversation: true, friend: true, global: true } });
+  const off = await f.mcp();
+  assert.deepEqual(await off.list(), NON_MEMORY_NAMES);
+  const denied = await off.call('memory_save', note);
+  assert.equal(denied.error, true);
+  assert.equal(denied.payload.code, 'MEMORY_DISABLED');
+
+  await writeMemorySettings(identity, 1, { enabled: true,
+    scopes: { conversation: true, friend: false, global: false } });
+  const conversationOnly = await f.mcp();
+  const tools = await conversationOnly.listTools();
+  const memory = tools.filter(tool => MEMORY_NAMES.includes(tool.name));
+  assert.equal(memory.length, MEMORY_NAMES.length);
+  for (const tool of memory) assert.deepEqual(tool.inputSchema.properties.scope.enum, ['conversation']);
+  const wrongScope = await conversationOnly.call('memory_save',
+    { scope: 'friend', key: 'blocked', content: 'must not be written' });
+  assert.equal(wrongScope.error, true);
+  assert.equal(wrongScope.payload.code, 'MEMORY_DISABLED');
+  const saved = await conversationOnly.call('memory_save', note);
+  assert.equal(saved.error, false);
+
+  // A harness may cache an old tools/list. The call itself must still observe a later switch off.
+  await writeMemorySettings(identity, 2, { enabled: false,
+    scopes: { conversation: true, friend: false, global: false } });
+  const late = await conversationOnly.call('memory_save', { ...note, key: 'late' });
+  assert.equal(late.error, true);
+  assert.equal(late.payload.code, 'MEMORY_DISABLED');
+
+  await writeMemorySettings(identity, 3, { enabled: true,
+    scopes: { conversation: false, friend: false, global: false } });
+  const none = await f.mcp();
+  assert.deepEqual(await none.list(), NON_MEMORY_NAMES);
+  assert.equal(f.requests.length, 0);
+});
+
 test('real bound MCP memory save/list/search/read/delete work across conversation, friend and global offline, reject retired session, and isolate routes', async t => {
   const f = await fixture(t, { offline: true }), mcp = await f.mcp();
   assert.deepEqual(await mcp.call('memory_list'), { error: false, payload: { entries: [], next_cursor: null } });
@@ -368,9 +409,10 @@ test('memoryRoot WSL/Windows path conversion aligns Connector and local MCP whil
     HARNESSHUB_MEMORY_STATE_DIR: 'D:\\HarnessHub\\memory' }, PROJECT, MEMBER, { platform: 'linux', wsl: true }), null);
   assert.equal(readLocalContext({ HARNESSHUB_LOCAL_CONTEXT: JSON.stringify(legacyRouteContext),
     HARNESSHUB_MEMORY_STATE_DIR: 'D:\\HarnessHub\\memory' }, PROJECT, MEMBER, { platform: 'linux', wsl: true }).memoryRoot, undefined);
-  assert.deepEqual(memoryToolsFor(legacyRouteContext)[0].inputSchema.properties.scope.enum, ['conversation']);
-  assert.deepEqual(memoryToolsFor({ ...legacyRouteContext, agentId: AGENT }), []);
-  assert.deepEqual(memoryToolsFor({ ...legacyRouteContext, agentId: AGENT, memoryRoot: 'D:\\HarnessHub\\memory' })[0].inputSchema.properties.scope.enum,
+  const defaults = defaultMemorySettings();
+  assert.deepEqual(memoryToolsFor(legacyRouteContext, defaults)[0].inputSchema.properties.scope.enum, ['conversation']);
+  assert.deepEqual(memoryToolsFor({ ...legacyRouteContext, agentId: AGENT }, defaults), []);
+  assert.deepEqual(memoryToolsFor({ ...legacyRouteContext, agentId: AGENT, memoryRoot: 'D:\\HarnessHub\\memory' }, defaults)[0].inputSchema.properties.scope.enum,
     ['conversation', 'friend', 'global']);
 });
 
@@ -430,7 +472,7 @@ test('shared Connector binds agentId/memoryRoot, injects three-scope index acros
   let current = true;
   const instance = Object.assign(Object.create(Connector.prototype), {
     config: { memoryRoot: f.memoryRoot },
-    store: { installationId: INSTALLATION, hubInstanceId: HUB }, harness: { kind: f.routeContext.kind, routeContext: true },
+    store: { installationId: INSTALLATION, hubInstanceId: HUB, dir: f.state }, harness: { kind: f.routeContext.kind, routeContext: true },
     instanceId: RECEIVER, branchId: target => target.binding.workspace.branch_id,
     current: target => current && target === route, log: { warn() {} },
   });

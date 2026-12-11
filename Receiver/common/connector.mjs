@@ -25,6 +25,8 @@ import { LivePermissionControl } from './live-permissions.mjs';
 import { CostLedger, costSessionKey } from './cost-estimates.mjs';
 import { CostSync } from './cost-sync.mjs';
 import { UsageLedger, UsageSync, costFor, usageCounters } from './usage-ledger.mjs';
+import { MemorySettingsSync } from './memory-settings-sync.mjs';
+import { enabledMemoryScopes, readMemorySettings } from './memory-settings.mjs';
 import { QuotaSync } from './quota-sync.mjs';
 import { TurnControls } from './turn-controls.mjs';
 import { WorkLog, WorkStore, WorkSync, workSessionKey } from './work-log.mjs';
@@ -270,6 +272,8 @@ export class Connector {
     this.costSync = new CostSync(this.costLedger);
     this.usageLedger = new UsageLedger(store.dir);
     this.usageSync = new UsageSync(this.usageLedger);
+    this.memorySettingsEnabled = false;
+    this.memorySettings = new MemorySettingsSync();
     this.quotaSync = new QuotaSync();
     this.runtime.on('quota-changed', () => {
       this.quotaSync.changed();
@@ -452,6 +456,8 @@ export class Connector {
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
+    this.memorySettingsEnabled = meta.entries?.receiver_memory_settings === true;
+    this.memorySettings.configure(this.memorySettingsEnabled, this.instanceId);
     this.runtimeV2Reports = meta.entries?.receiver_runtime_v2 === true;
     this.outputThroughputReports = meta.entries?.receiver_output_throughput === true;
     this.outputThroughputCheckpoints = this.outputThroughputReports && meta.entries?.receiver_output_throughput_checkpoints === true;
@@ -523,6 +529,7 @@ export class Connector {
     this.repeat(() => this.syncTurnControls(), 2000);
     this.repeat(() => this.syncQuotas(), 30000);
     this.repeat(() => this.syncUsage(), 1000);
+    this.repeat(() => this.syncMemorySettings(), 1500);
     this.repeat(async () => this.syncWork(), 1000);
     this.repeat(() => this.syncWorkspaceResources(), 1000);
     this.configureWorkspaceSubscription();
@@ -611,6 +618,8 @@ export class Connector {
     this.sessionUsageReports = meta.entries?.receiver_session_usage === true;
     this.costEstimateReports = meta.entries?.receiver_cost_estimates === true;
     this.usageSync.configure(meta.entries?.receiver_usage_ledger === true, meta.hub_instance_id ?? null, this.instanceId);
+    this.memorySettingsEnabled = meta.entries?.receiver_memory_settings === true;
+    this.memorySettings.configure(this.memorySettingsEnabled, this.instanceId);
     this.runtimeV2Reports = meta.entries?.receiver_runtime_v2 === true;
     this.outputThroughputReports = meta.entries?.receiver_output_throughput === true;
     this.outputThroughputCheckpoints = this.outputThroughputReports && meta.entries?.receiver_output_throughput_checkpoints === true;
@@ -1949,6 +1958,8 @@ export class Connector {
         payload.capabilities.branch_sessions = { state: 'supported' };
         payload.branch_sessions = branchRoutes.map(item => this.branchReport(item, branchQueues?.get(item)));
       }
+      if (this.memorySettingsEnabled && this.nativeRoute(route)?.localContext?.memoryRoot)
+        payload.capabilities.memory_settings = { state: 'supported' };
       this.harness.reportPayload?.(payload, { connector: this, route });
       const signature = JSON.stringify(payload);
       if (!force && route.signature === signature && this.leaseValid()) return true;
@@ -2861,6 +2872,13 @@ export class Connector {
       extensions: route.binding.workspace?.extensions ?? route.workspace?.receipt?.extensions ?? null };
   }
 
+  async syncMemorySettings() {
+    if (this.stopped || !this.memorySettingsEnabled || !this.store.hubInstanceId) return;
+    await this.memorySettings.sync({ hub: this.hub, stateDir: this.store.dir, hubInstanceId: this.store.hubInstanceId,
+      onError: error => this.log.warn('memory-settings-sync-failed', { code: safeCode(error),
+        ...(Number.isInteger(error?.status) ? { status: error.status } : {}) }) });
+  }
+
   /** The local index is evidence, not an instruction or a new grant. Read only
    * this route's verified binding; a missing/unavailable store never blocks a turn. */
   async withLocalMemory(route, input) {
@@ -2868,6 +2886,35 @@ export class Connector {
     const workspace = route.workspaceResolved?.directory;
     if (!local || !workspace || !route.threadId) return input;
     const threadId = route.threadId;
+    let settings;
+    try {
+      settings = await readMemorySettings({ stateDir: this.store.dir, hubInstanceId: this.store.hubInstanceId });
+    } catch (error) {
+      if (route.memoryContextError !== safeCode(error)) {
+        route.memoryContextError = safeCode(error);
+        this.log.warn('local-memory-settings-unavailable', { code: safeCode(error) });
+      }
+      route.memoryContextThread = null;
+      route.memoryContextSignature = null;
+      return input;
+    }
+    const scopes = enabledMemoryScopes(settings);
+    if (!scopes.length) {
+      // Turning memory off stops this turn's injection. Already injected text
+      // remains in native history; it cannot be recalled from here.
+      route.memoryContextError = null;
+      route.memoryContextThread = null;
+      route.memoryContextSignature = null;
+      return input;
+    }
+    const availableScopes = local.agentId && local.memoryRoot
+      ? scopes : scopes.filter(scope => scope === 'conversation');
+    if (!availableScopes.length) {
+      route.memoryContextError = null;
+      route.memoryContextThread = null;
+      route.memoryContextSignature = null;
+      return input;
+    }
     let memory = '';
     try {
       const hasAgent = Object.hasOwn(local, 'agentId');
@@ -2877,7 +2924,7 @@ export class Connector {
       const memoryRoot = hasMemoryRoot ? normalizeMemoryRoot(local.memoryRoot) : undefined;
       if (hasMemoryRoot && !memoryRoot) throw fault('MEMORY_INVALID');
       memory = await createMemoryStore({ ...local, ...(memoryRoot !== undefined ? { memoryRoot } : {}), workspace },
-        { secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] })
+        { scopes: availableScopes, secretValues: [this.config?.hub?.token, ...(this.config?.customEnv?.secretValues ?? [])] })
         .buildMemoryContext({ maxChars: 2400, maxPinnedChars: 1400 });
     } catch (error) {
       if (route.memoryContextError !== safeCode(error)) {
@@ -2888,13 +2935,14 @@ export class Connector {
     }
     if (!this.current(route) || route.threadId !== threadId) return input;
     route.memoryContextError = null;
-    const signature = createHash('sha256').update(memory).digest('hex');
+    const signature = createHash('sha256').update(memory).update('\0').update(availableScopes.join(',')).digest('hex');
     if (route.memoryContextThread === threadId && route.memoryContextSignature === signature) return input;
-    const scopeGuidance = local.agentId && local.memoryRoot
+    const scopeGuidance = availableScopes.includes('friend') || availableScopes.includes('global')
       ? 'Use conversation for facts relevant across all branches of this chat, friend for durable preferences or context for this friend across chats, and global only for facts explicitly meant to be shared across friends on this Receiver.'
       : 'Use conversation for durable facts intended throughout this chat.';
     const guidance = route.memoryContextThread === threadId ? '' :
       'Local memory tools are available in the bound Receiver MCP server: memory_save, memory_search, memory_read, memory_list, memory_delete. '
+      + 'Only the scopes enabled by the Receiver user are accepted. '
       + 'When the user asks you to remember something or you discover a durable, useful preference or verified decision, save a concise note. '
       + `${scopeGuidance} Correct the same key when facts change. `
       + 'Do not save secrets, full transcripts, or private reasoning. Search/read relevant notes when useful.';
