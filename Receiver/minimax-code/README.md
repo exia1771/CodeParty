@@ -5,7 +5,7 @@
 通过 [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) 的 Agent Client Protocol（`mcode acp`）把本机 MiniMax Code 作为好友接入 Hub。接收端负责会话、工作区、MCP、权限审批与用量上报；模型调用仍由本机 `mcode` 和用户自己的 MiniMax 账号或 API Key 完成。
 
 > [!WARNING]
-> 本接收端依赖实验性 ACP 接口与固定实测版本 `@minimax-ai/code@0.8.2`。安装时需传入 `--accept-experimental`，或在管理页勾选实验性确认。当前只完成协议、隔离配置、模型目录与假 peer 测试；真实账号 LLM 回合、`session/resume` 二轮、`session/cancel` 真机中断、权限卡真机交互、多模态图片、OAuth 登录和 Windows 宿主均未实机验证。
+> 本接收端依赖实验性 ACP 接口。安装时需传入 `--accept-experimental`，或在管理页勾选实验性确认。已在 Windows 使用 `mcode` 0.8.2 和 0.8.8 搭配本地模拟模型验证工作区写入、权限切换和会话恢复。真实账号及桌面权限卡交互仍待验证。
 
 ## 环境要求与平台支持
 
@@ -13,7 +13,7 @@
 - **实测版本**：`@minimax-ai/code@0.8.2`（`mcode 0.8.2`）。其他版本可能改变 ACP 握手、配置项或权限行为，未验证前按实验性处理。
 - **平台**：
   - **Linux / WSL2**：已完成 ACP 协议握手、`session/new` / `close`、MCP 配置校验、模型目录读取与假 peer 测试；真实账号回合未验证。
-  - **原生 Windows**：已按官方 `mcode.cmd` / `.exe` 接线，并加入 Windows fixture/兼容测试，但尚未在真实 Windows 宿主运行；安装、登录、启动、清理与文件权限均未实机验证。
+  - **原生 Windows**：使用 npm 包的 JS 入口完成上述验证。官方启动器、安装、登录、清理与文件权限仍待实测。
 - **文件系统**：`minimax.home`（即实例的 `MINIMAX_DATA_DIR`）必须位于支持硬链接的文件系统。WSL 下请使用 Linux 根文件系统目录，不要指向 `/mnt/c` 等可能不支持硬链接的位置；启动前会做硬链接探测，失败时报 `HOME_HARDLINK_UNSUPPORTED`。
 
 ## 安装与登录
@@ -74,12 +74,12 @@ node .\scripts\windows-service.mjs minimax-code status
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
 | ACP 握手 / `session/new` / `close` | 已验证（假 peer） | `protocolVersion: 1`；不匹配时报 `PROTOCOL_MISMATCH` |
-| `session/resume` 二轮恢复 | 未实机验证 | 协议声明 `resume`；不存在时会回退新会话，未跑真实账号二轮 |
+| `session/resume` 二轮恢复 | 本地模拟模型已验证 | 恢复原会话后可继续写入工作区。会话不存在时回退新会话 |
 | `session/cancel` | 未实机验证 | 停止会发送 `session/cancel`；真机中断未验证 |
 | Hub HTTP MCP + 本机 stdio MCP | 已验证（假 peer） | HTTP `headers` 为 `{name,value}[]`，stdio `env` 为数组；`harnesshub_local_<22位>` 映射到 `mcp__<server>__<tool>` |
 | 模型目录与思考档位 | 已验证（真实 CLI 目录） | `native-cli.mjs models` 读取 `model` 与 `thinkingEffort`；支持 `session/set_config_option` 切换 |
 | 用量与成本估算 | 部分验证 | 读取 `session/prompt` 的 disjoint `usage` 与 `_meta["minimax-code/turn"]`；真实账单未验证，费用来自本地 `prices` 配置 |
-| 权限模式 / 审批 | 受限，未宣称原生会话权限 | 原生 `permissionMode` 是 process 作用域，`sessionPermissionModes = false`；启动时只接受并校验原生 `default`，不宣称 `session_permission_modes` / `live_permission_modes` supported，也不把审批卡等同于完整工作区沙箱。通道 MCP 工具自动放行；其余实际触发权限请求的工具走接受/拒绝（accept → `allow_once`，decline → 优先 `reject_once`），绝不提供 `allow_always`。原生策略可能在没有回调时自动放行部分工具，Receiver 只约束实际触发审批的调用 |
+| 权限模式 / 审批 | 0.8.2、0.8.8 + 本地模拟模型已验证 | 每个打开的会话独占一个 `mcode acp` 进程。工作区可写对应原生 `default`，完全权限对应 `bypassPermissions`。通过 `session/set_config_option` 设置并回读 `permissionMode`，切换时保留会话。缺少权限配置的旧版不声明支持。原生策略决定哪些操作需要审批，不提供操作系统级沙箱。除通道 MCP 外，原生审批请求仍交给用户，部分文件决定可能被原生会话按目录记住。 |
 | 任务清单 / 计划 | 假 peer 已验证 | 解析 `todowrite` 与 ACP `plan` 到工作面板 |
 | 本地记忆 | 0.8.2 + 本地模拟模型已验证 | 会话绑定有效且记忆域启用时，`harnesshub_local` 提供保存、列出、搜索、读取、删除五项工具。实测首个模型请求已包含五项，`tool_search("memory")` 仍返回零命中。可直接调用 `mcp__harnesshub_local__memory_list` 核对。 |
 | 后台命令 / 子代理 | 0.8.2 + 本地模拟模型已验证 | Hub 的「后台任务」面板按当前会话和分支显示后台 `bash` 命令及 `task` 子代理。可查看命令退出码、结果、子代理操作和文件目标。MiniMax 仍可用 `task_query` 查询、`task_output` 读取结果。 |
@@ -125,12 +125,11 @@ npm --prefix minimax-code test
 仍未实机验证：
 
 - 真实 MiniMax 账号的 LLM 回复、Token/费用账单；
-- `session/resume` 二轮恢复与 `session/cancel` 真机中断；
+- 真实账号的 `session/resume` 二轮恢复与 `session/cancel` 真机中断；
 - 权限卡在真实模型回合中的接受/拒绝；
-- 原生 `session_permission_modes` / `live_permission_modes`：未宣称支持，审批卡不等于完整工作区沙箱，真机权限行为未验证；
 - 多模态图片输入；
 - `cn` / `global` OAuth 浏览器登录与真实 `MINIMAX_API_KEY` 回合；
-- Windows 上的安装、启动、登录、清理与文件权限；
+- Windows 上的安装、官方启动器、登录、清理与文件权限；
 - 最终合并树的管理页真实 provider 显示、添加/安装、凭据、模型导入与共享 MCP 交互（固定树冒烟不替代最终验收）。
 
 未验证能力不会在管理页或文档中声称为 `supported`。若遇到 ACP 协议变化，先以固定版本复测并更新本页。

@@ -96,14 +96,21 @@ function findConfigOption(configOptions, candidateIds) {
   return null;
 }
 
+function processPermissionOption(configOptions) {
+  const option = findConfigOption(configOptions, ['permissionMode']);
+  return option?._meta?.['minimax-code/scope'] === 'process'
+    && optionList(option).some(item => item.value === 'default') ? option : null;
+}
+
 function resolveRealAncestor(targetPath) {
   const parts = [];
   let cursor = path.resolve(targetPath);
   while (true) {
     try {
-      const real = realpathSync(cursor);
+      const real = realpathSync.native(cursor);
       return parts.length ? path.join(real, ...parts.reverse()) : real;
-    } catch {
+    } catch (error) {
+      if (error.code !== 'ENOENT') return null;
       const parent = path.dirname(cursor);
       if (parent === cursor) return path.resolve(targetPath);
       parts.push(path.basename(cursor));
@@ -152,8 +159,8 @@ export function isSafeWorkspaceEdit(toolCall, cwd) {
   const paths = extractToolPaths(toolCall);
   if (paths.length === 0) return false;
   let rootReal;
-  try { rootReal = realpathSync(path.resolve(cwd)); }
-  catch { rootReal = path.resolve(cwd); }
+  try { rootReal = realpathSync.native(path.resolve(cwd)); }
+  catch { return false; }
 
   for (const candidate of paths) {
     if (/[\u0000-\u001f\u007f]/.test(candidate)) return false;
@@ -161,6 +168,7 @@ export function isSafeWorkspaceEdit(toolCall, cwd) {
     const relLexical = path.relative(path.resolve(cwd), resolved);
     if (relLexical.startsWith('..') || path.isAbsolute(relLexical) || isProtectedRepoPath(relLexical)) return false;
     const realCandidate = resolveRealAncestor(resolved);
+    if (!realCandidate) return false;
     const relReal = path.relative(rootReal, realCandidate);
     if (relReal.startsWith('..') || path.isAbsolute(relReal) || isProtectedRepoPath(relReal)) return false;
     try {
@@ -256,12 +264,12 @@ export class NativeRuntime extends EventEmitter {
   acceptsSteeringImages = false;
   inputSubmissionNotifications = true;
   promptTiming = true;
-  // @minimax-ai/code@0.8.2 scopes permissionMode to the whole process (`permissionModeScope: 'process'`),
-  // auto-allows fast/read/unregistered tools without ACP callbacks, and runs bash without an OS sandbox
-  // by default. Never claim native session_permission_modes or live_permission_modes until verified.
+  // permissionMode is process-scoped. Each open session owns one ACP process.
   sessionPermissionModes = false;
 
-  #peer = null;
+  #idlePeer = null;
+  #peers = new Set();
+  #peerOptions = null;
   #injectedPeer = null;
   #store = null;
   #started = false;
@@ -279,7 +287,6 @@ export class NativeRuntime extends EventEmitter {
   #effortValues = [];
   #defaultModelRaw = null;
   #defaultEffort = null;
-  #processModePinned = false;
   #probeProviders;
   #quotaCredential = null;
   #lastQuotaFailure = null;
@@ -364,6 +371,7 @@ export class NativeRuntime extends EventEmitter {
 
   async start() {
     if (this.#started) return { name: this.agentInfo?.title ?? this.agentInfo?.name ?? 'MiniMax Code', version: this.agentInfo?.version ?? null };
+    this.#shuttingDown = false;
 
     const mergedEnv = { ...process.env, ...this.customEnvValues };
     let resolvedHome = this.home;
@@ -407,41 +415,15 @@ export class NativeRuntime extends EventEmitter {
     const spawnCwd = path.resolve(this.workspace || resolvedHome || process.cwd());
     if (!this.#injectedPeer) await mkdir(spawnCwd, { recursive: true, mode: 0o700 });
 
-    const peer = this.#injectedPeer ?? new AcpPeer({
+    this.#peerOptions = {
       executable: this.executable,
       args: ['acp', ...(this.#instructionsFile ? ['--append-system-prompt-file', this.#instructionsFile] : [])],
-      cwd: spawnCwd,
-      env,
-      log: this.log,
-      redactor: this.redactor,
-    });
-    peer.onRequest = (method, params) => this.#handlePeerRequest(method, params);
-    peer.on('notification', evt => this.#handleNotification(evt));
-    peer.on('protocol-noise', info => {
-      this.emit('protocol-noise', info);
-      this.log?.warn?.('acp-protocol-noise', info);
-    });
-    peer.on('error', error => {
-      this.log?.warn?.('acp-peer-error', { code: error?.code ?? 'ACP_PEER_ERROR' });
-    });
-    peer.on('exit', info => this.#handlePeerExit(info));
-    if (typeof peer.start === 'function') peer.start();
-    this.#peer = peer;
+      cwd: spawnCwd, env, log: this.log, redactor: this.redactor,
+    };
 
     try {
-      const init = await peer.request('initialize', {
-        protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: 'harnesshub-minimax-code', version: '0.1.0' },
-      }, { timeoutMs: INIT_TIMEOUT_MS });
-
-      if (init?.protocolVersion !== 1) {
-        throw coded('PROTOCOL_MISMATCH', `Unsupported ACP protocolVersion: ${init?.protocolVersion}`);
-      }
-      if (init?.agentCapabilities?.mcpCapabilities?.http !== true) {
-        throw coded('MCP_HTTP_UNSUPPORTED', 'MiniMax Code did not advertise mcpCapabilities.http = true.');
-      }
-
+      const { peer, init } = await this.#startPeer(this.#injectedPeer);
+      this.#idlePeer = peer;
       this.protocolVersion = init.protocolVersion;
       this.agentInfo = init.agentInfo ?? { name: 'minimax-code', title: 'MiniMax Code', version: null };
       this.capabilities = init.agentCapabilities;
@@ -463,21 +445,18 @@ export class NativeRuntime extends EventEmitter {
         }
       }
 
-      const probeCwd = path.resolve(this.workspace || resolvedHome || process.cwd());
-      if (!this.#injectedPeer) await mkdir(probeCwd, { recursive: true, mode: 0o700 });
       let probe;
       try {
-        probe = await peer.request('session/new', { cwd: probeCwd, mcpServers: [] }, { timeoutMs: SESSION_TIMEOUT_MS });
+        probe = await peer.request('session/new', { cwd: spawnCwd, mcpServers: [] }, { timeoutMs: SESSION_TIMEOUT_MS });
       } catch (error) {
         if (isAuthRpcError(error)) throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
         throw error;
       }
 
-      this.#refreshCatalog(probe?.configOptions, probe?.models);
-      await this.#ensureProcessDefaultPermissionMode(probe?.sessionId, probe?.modes);
-      if (probe?.sessionId) {
-        await peer.request('session/close', { sessionId: probe.sessionId }, { timeoutMs: 10_000 }).catch(() => {});
-      }
+      if (!probe?.sessionId) throw coded('ACP_REQUEST_FAILED', 'ACP probe returned no sessionId.');
+      this.#refreshCatalog(probe.configOptions, probe.models);
+      this.sessionPermissionModes = await this.#setNativePermissions(peer, probe.sessionId, probe, null);
+      await peer.request('session/close', { sessionId: probe.sessionId }, { timeoutMs: 10_000 }).catch(() => {});
 
       this.#started = true;
       return {
@@ -490,9 +469,52 @@ export class NativeRuntime extends EventEmitter {
     }
   }
 
+  async #startPeer(injected = null) {
+    const peer = injected ?? this.options.peerFactory?.() ?? new AcpPeer(this.#peerOptions);
+    this.#peers.add(peer);
+    peer.onRequest = (method, params) => this.#handlePeerRequest(peer, method, params);
+    peer.on('notification', evt => {
+      if (this.#threads.get(evt.params?.sessionId)?.peer === peer) this.#handleNotification(evt);
+    });
+    peer.on('protocol-noise', info => {
+      this.emit('protocol-noise', info);
+      this.log?.warn?.('acp-protocol-noise', info);
+    });
+    peer.on('error', error => {
+      this.log?.warn?.('acp-peer-error', { code: error?.code ?? 'ACP_PEER_ERROR' });
+    });
+    peer.on('exit', info => this.#handlePeerExit(peer, info));
+    try {
+      peer.start?.();
+      const init = await peer.request('initialize', {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: 'harnesshub-minimax-code', version: '0.1.0' },
+      }, { timeoutMs: INIT_TIMEOUT_MS });
+
+      if (init?.protocolVersion !== 1) {
+        throw coded('PROTOCOL_MISMATCH', `Unsupported ACP protocolVersion: ${init?.protocolVersion}`);
+      }
+      if (init?.agentCapabilities?.mcpCapabilities?.http !== true) {
+        throw coded('MCP_HTTP_UNSUPPORTED', 'MiniMax Code did not advertise mcpCapabilities.http = true.');
+      }
+
+      return { peer, init };
+    } catch (error) {
+      await this.#releasePeer(peer);
+      throw error;
+    }
+  }
+
+  async #releasePeer(peer) {
+    if (!this.#peers.delete(peer)) return;
+    if (!peer.closed) await peer.shutdown();
+  }
+
   async stop() {
     this.beginShutdown();
     this.#started = false;
+    this.sessionPermissionModes = false;
     this.#quotaCredential = null;
     this.#lastQuotaFailure = null;
     const threads = [...this.#threads.values()];
@@ -501,13 +523,9 @@ export class NativeRuntime extends EventEmitter {
       if (thread.attachmentPermissionState) await unlink(thread.attachmentPermissionState).catch(() => {});
       if (thread.attachmentBindingFile) await unlink(thread.attachmentBindingFile).catch(() => {});
     }
-    const peer = this.#peer;
-    this.#peer = null;
-    if (peer && !peer.closed && typeof peer.shutdown === 'function') {
-      await peer.shutdown();
-    } else if (peer && typeof peer.close === 'function') {
-      await peer.close();
-    }
+    this.#idlePeer = null;
+    this.#peerOptions = null;
+    await Promise.all([...this.#peers].map(peer => this.#releasePeer(peer)));
     if (this.#instructionsFile) {
       await unlink(this.#instructionsFile).catch(() => {});
       this.#instructionsFile = null;
@@ -646,28 +664,33 @@ export class NativeRuntime extends EventEmitter {
     return null;
   }
 
-  async #ensureProcessDefaultPermissionMode(sessionId, modes) {
-    if (!sessionId || !this.#peer) return;
-    const available = Array.isArray(modes?.availableModes) ? modes.availableModes : [];
-    const hasDefault = available.some(mode => mode?.id === 'default');
-    if (!hasDefault) {
-      this.#processModePinned = false;
-      throw coded('ACP_UNSUPPORTED', 'MiniMax Code did not advertise required native "default" permission mode.');
-    }
-    const current = modes?.currentModeId;
-    if (current !== 'default' || !this.#processModePinned) {
-      this.#processModePinned = false;
-      const res = await this.#peer.request('session/set_mode', { sessionId, modeId: 'default' }, { timeoutMs: 10_000 });
-      const transition = res?._meta?.['minimax-code/transition'];
-      const reportedMode = res?.modes?.currentModeId;
-      if (transition === 'next_prompt' || (reportedMode && reportedMode !== 'default')) {
-        throw coded('WORKSPACE_UNSUPPORTED', 'MiniMax Code did not confirm native "default" permission mode transition.');
+  async #setNativePermissions(peer, sessionId, session, permissionMode) {
+    // session/set_mode controls Plan. Only permissionMode changes the native tool policy.
+    const option = processPermissionOption(session.configOptions);
+    if (!option) {
+      if (permissionMode != null || this.sessionPermissionModes) {
+        throw coded('WORKSPACE_UNSUPPORTED', 'MiniMax Code did not confirm permissionMode.');
       }
-      this.#processModePinned = true;
+      if (findConfigOption(session.configOptions, ['permissionMode']) || session.modes?.currentModeId !== 'default')
+        throw coded('ACP_UNSUPPORTED', 'Unsupported MiniMax Code permission configuration.');
+      return false;
     }
+    const value = permissionMode === 'full_access' ? 'bypassPermissions' : 'default';
+    const supportsFull = optionList(option).some(item => item.value === 'bypassPermissions');
+    if (permissionMode && !supportsFull) throw coded('WORKSPACE_UNSUPPORTED', 'Missing MiniMax Code permission mode.');
+    const result = await peer.request('session/set_config_option', {
+      sessionId, configId: 'permissionMode', value,
+    }, { timeoutMs: 10_000 });
+    const confirmed = processPermissionOption(result?.configOptions);
+    if (confirmed?.currentValue !== value
+        || result?._meta?.['minimax-code/transition'] === 'next_prompt') {
+      throw coded('WORKSPACE_UNSUPPORTED', 'MiniMax Code did not confirm the requested permission policy.');
+    }
+    session.configOptions = result.configOptions;
+    return supportsFull && optionList(confirmed).some(item => item.value === 'bypassPermissions');
   }
 
-  async #buildMcpServers({ cwd, attachment, route = null, extensions, permissionMode, existingThread = null }) {
+  async #buildMcpServers({ cwd, attachment, route = null, extensions }) {
     if (!this.writeMcpConfig) {
       return { mcpServers: [], mcpNames: new Set(), attachmentPermissionState: null, attachmentBindingFile: null, attachmentBindingId: null };
     }
@@ -686,17 +709,13 @@ export class NativeRuntime extends EventEmitter {
       mcpNames.add('harnesshub');
     }
 
-    let attachmentPermissionState = existingThread?.attachmentPermissionState ?? null;
-    let attachmentBindingFile = existingThread?.attachmentBindingFile ?? null;
-    const attachmentBindingId = existingThread?.attachmentBindingId ?? randomUUID();
+    let attachmentPermissionState = null;
+    let attachmentBindingFile = null;
+    const attachmentBindingId = randomUUID();
 
     if (this.stateDir && attachment?.projectId && attachment?.membershipId) {
-      const effectiveMode = permissionMode === 'full_access' ? 'full_access' : 'workspace_write';
-      if (!attachmentPermissionState) {
-        attachmentPermissionState = await createAttachmentPermissionState(this.stateDir, effectiveMode);
-      } else {
-        await setAttachmentPermissionMode(attachmentPermissionState, effectiveMode);
-      }
+      // Grant broader attachment access only after the native session confirms it.
+      attachmentPermissionState = await createAttachmentPermissionState(this.stateDir, 'workspace_write');
       attachmentBindingFile = path.join(this.stateDir, 'attachment-bindings', `${attachmentBindingId}.json`);
       const localServer = await writeAntigravityAttachmentBinding(attachmentBindingFile, {
         baseUrl: this.hubUrl ?? '',
@@ -706,7 +725,7 @@ export class NativeRuntime extends EventEmitter {
         workspace: cwd,
         stateDir: this.stateDir,
         cacheDir: this.cacheDir ?? path.join(this.stateDir, 'attachment-cache'),
-        permissionMode: effectiveMode,
+        permissionMode: 'workspace_write',
         permissionStatePath: attachmentPermissionState,
         readRoots: this.attachmentReadRoots,
         harnessRoots: [this.home].filter(Boolean),
@@ -729,16 +748,29 @@ export class NativeRuntime extends EventEmitter {
   }
 
   async open({ savedThreadId = null, cwd = null, settings = null, permissionMode = null, extensions = [], attachment = null, route = null } = {}) {
-    if (!this.#peer) throw coded('ACP_REQUEST_FAILED', 'Runtime has not been started.');
-    if (permissionMode != null && !this.sessionPermissionModes) {
+    if (!this.#started || this.#shuttingDown) throw coded('ACP_REQUEST_FAILED', 'Runtime has not been started.');
+    if (permissionMode != null && (!this.sessionPermissionModes || !PERMISSION_MODES.has(permissionMode))) {
       throw coded('WORKSPACE_UNSUPPORTED', `MiniMax Code does not expose verified per-session permission modes (${permissionMode}).`);
     }
     const targetCwd = path.resolve(cwd || this.workspace || this.home || process.cwd());
     if (!this.#injectedPeer) await mkdir(targetCwd, { recursive: true, mode: 0o700 });
 
-    const modeNormalized = this.sessionPermissionModes && PERMISSION_MODES.has(permissionMode) ? permissionMode : null;
-    const mcp = await this.#buildMcpServers({ cwd: targetCwd, attachment, route, extensions, permissionMode: modeNormalized });
+    const mcp = await this.#buildMcpServers({ cwd: targetCwd, attachment, route, extensions });
+    let peer = this.#idlePeer;
+    this.#idlePeer = null;
+    try {
+      if (this.#shuttingDown) throw coded('ACP_REQUEST_FAILED', 'Runtime is stopping.');
+      peer ??= (await this.#startPeer()).peer;
+      return await this.#openSession(peer, { mcp, targetCwd, permissionMode, savedThreadId, settings });
+    } catch (error) {
+      await this.#releasePeer(peer);
+      if (mcp.attachmentPermissionState) await unlink(mcp.attachmentPermissionState).catch(() => {});
+      if (mcp.attachmentBindingFile) await unlink(mcp.attachmentBindingFile).catch(() => {});
+      throw error;
+    }
+  }
 
+  async #openSession(peer, { mcp, targetCwd, permissionMode, savedThreadId, settings }) {
     let sessionId = null;
     let resumed = false;
     let resumeError = null;
@@ -746,7 +778,7 @@ export class NativeRuntime extends EventEmitter {
 
     if (savedThreadId) {
       try {
-        opened = await this.#peer.request('session/resume', {
+        opened = await peer.request('session/resume', {
           sessionId: savedThreadId,
           cwd: targetCwd,
           mcpServers: mcp.mcpServers,
@@ -761,7 +793,7 @@ export class NativeRuntime extends EventEmitter {
 
     if (!opened) {
       try {
-        opened = await this.#peer.request('session/new', {
+        opened = await peer.request('session/new', {
           cwd: targetCwd,
           mcpServers: mcp.mcpServers,
         }, { timeoutMs: SESSION_TIMEOUT_MS });
@@ -776,13 +808,15 @@ export class NativeRuntime extends EventEmitter {
 
     if (!sessionId) throw coded('ACP_REQUEST_FAILED', 'ACP session creation returned no sessionId.');
 
-    await this.#ensureProcessDefaultPermissionMode(sessionId, opened.modes);
+    await this.#setNativePermissions(peer, sessionId, opened, permissionMode);
+    if (permissionMode === 'full_access') await setAttachmentPermissionMode(mcp.attachmentPermissionState, permissionMode);
     const localServerName = [...mcp.mcpNames].find(n => n !== 'harnesshub') ?? null;
 
     const thread = {
-      sessionId,
+      peer, sessionId,
       cwd: targetCwd,
-      permissionMode: modeNormalized,
+      permissionMode,
+      permissionConfirmed: true,
       attachmentPermissionState: mcp.attachmentPermissionState,
       attachmentBindingFile: mcp.attachmentBindingFile,
       attachmentBindingId: mcp.attachmentBindingId,
@@ -799,9 +833,6 @@ export class NativeRuntime extends EventEmitter {
       pendingApprovals: new Set(),
       closedCleanup: false,
     };
-    this.#threads.get(sessionId)?.background?.close();
-    this.#threads.set(sessionId, thread);
-    this.#configureBackground(thread);
     if (resumeError) this.#resumeErrors.set(sessionId, resumeError);
     if (resumed) this.#threadHistory.add(sessionId);
 
@@ -809,6 +840,9 @@ export class NativeRuntime extends EventEmitter {
     // When Hub has no selection, apply the local initial model before choosing its window.
     await this.#applyThreadSettings(thread, settings ?? (!resumed && this.model ? { model: this.model } : null));
     await this.#applyContextWindow(thread);
+    if (this.#threads.has(sessionId)) await this.close(sessionId, { keepNative: true });
+    this.#threads.set(sessionId, thread);
+    this.#configureBackground(thread);
     this.emit('metadata', { threadId: sessionId, ...this.getMetadata(sessionId) });
     return sessionId;
   }
@@ -816,7 +850,10 @@ export class NativeRuntime extends EventEmitter {
   wasResumed(threadId) { return this.#threads.get(threadId)?.resumed === true; }
   resumeErrorFor(threadId) { return this.#resumeErrors.get(threadId) ?? null; }
   hasThreadHistory(threadId) { return this.#threadHistory.has(threadId); }
-  getPermissionMode(threadId) { return this.#threads.get(threadId)?.permissionMode ?? null; }
+  getPermissionMode(threadId) {
+    const thread = this.#threads.get(threadId);
+    return thread?.permissionConfirmed ? thread.permissionMode : null;
+  }
 
   getMetadata(threadId) {
     const thread = this.#threads.get(threadId);
@@ -854,7 +891,7 @@ export class NativeRuntime extends EventEmitter {
       const modelOpt = findConfigOption(thread.configOptions, ['model']);
       if (modelOpt && modelOpt.currentValue !== rawValue) {
         try {
-          const updated = await this.#peer.request('session/set_config_option', {
+          const updated = await thread.peer.request('session/set_config_option', {
             sessionId: thread.sessionId,
             configId: modelOpt.id,
             value: rawValue,
@@ -881,7 +918,7 @@ export class NativeRuntime extends EventEmitter {
       }
       if (effortOpt.currentValue !== requestedEffort) {
         try {
-          const updated = await this.#peer.request('session/set_config_option', {
+          const updated = await thread.peer.request('session/set_config_option', {
             sessionId: thread.sessionId,
             configId: effortOpt.id,
             value: requestedEffort,
@@ -913,7 +950,7 @@ export class NativeRuntime extends EventEmitter {
     const value = String(limit);
     if (option.currentValue === value || !optionList(option).some(item => item.value === value)) return;
     try {
-      const updated = await this.#peer.request('session/set_config_option', {
+      const updated = await thread.peer.request('session/set_config_option', {
         sessionId: thread.sessionId,
         configId: option.id,
         value,
@@ -941,23 +978,38 @@ export class NativeRuntime extends EventEmitter {
     const thread = this.#threads.get(threadId);
     if (!thread || thread.closed) throw coded('ACP_REQUEST_FAILED', 'Session not found.');
     if (!this.sessionPermissionModes || !PERMISSION_MODES.has(permissionMode)) {
-      throw coded('WORKSPACE_UNSUPPORTED', `Session permission mode cannot be confirmed natively: ${permissionMode}`, {
+      throw coded('WORKSPACE_UNSUPPORTED', 'Unsupported MiniMax Code permission mode.', {
         actualPermissionMode: thread.permissionMode,
       });
     }
-    thread.permissionMode = permissionMode;
-    if (thread.attachmentPermissionState) {
-      await setAttachmentPermissionMode(thread.attachmentPermissionState, permissionMode);
+    thread.permissionConfirmed = false;
+    for (const cancel of thread.pendingApprovals) cancel('permission_mode_changed');
+    const current = () => !this.#shuttingDown && !thread.closed && this.#threads.get(threadId) === thread;
+    try {
+      await setAttachmentPermissionMode(thread.attachmentPermissionState, 'workspace_write');
+      await this.#setNativePermissions(thread.peer, threadId, thread, permissionMode);
+      if (!current()) throw coded('WORKSPACE_UNSUPPORTED', 'Session no longer active.');
+      if (permissionMode === 'full_access') await setAttachmentPermissionMode(thread.attachmentPermissionState, permissionMode);
+      if (!current()) {
+        if (thread.attachmentPermissionState) await unlink(thread.attachmentPermissionState).catch(() => {});
+        throw coded('WORKSPACE_UNSUPPORTED', 'Session no longer active.');
+      }
+    } catch (error) {
+      throw coded('PERMISSION_MODE_UNCONFIRMED', 'MiniMax Code permission change was not confirmed.', {
+        actualPermissionMode: null, cause: error,
+      });
     }
-    this.emit('permission-mode-applied', { threadId, permissionMode });
+    thread.permissionConfirmed = true;
+    thread.permissionMode = permissionMode;
     return { state: 'applied', permissionMode };
   }
 
   async prompt(threadId, promptText, { onInputSubmitted = null, onTiming = null, beforeInput = null, images = [] } = {}) {
     const thread = this.#threads.get(threadId);
     if (!thread || thread.closed) throw coded('ACP_REQUEST_FAILED', 'Session not available.');
+    if (!thread.permissionConfirmed) throw coded('PERMISSION_MODE_UNCONFIRMED', 'MiniMax Code permission change was not confirmed.');
     if (thread.activeTurn) throw coded('ACP_REQUEST_FAILED', 'Session already has an active turn.');
-    if (!this.#peer) throw coded('ACP_REQUEST_FAILED', 'ACP peer is closed.');
+    if (thread.peer.closed) throw coded('ACP_REQUEST_FAILED', 'ACP peer is closed.');
 
     const blocks = [{ type: 'text', text: String(promptText ?? '') }];
     for (const img of Array.isArray(images) ? images : []) {
@@ -1008,7 +1060,7 @@ export class NativeRuntime extends EventEmitter {
       this.#emitLive(threadId, turn, { type: 'start', activity_id: 'waiting-main', kind: 'waiting' });
       // The agent can admit a supplement while the first model response is still in flight.
       turn.steerable = true;
-      const response = await this.#peer.request('session/prompt', {
+      const response = await thread.peer.request('session/prompt', {
         sessionId: threadId,
         prompt: blocks,
       }, { timeoutMs: 0 });
@@ -1069,17 +1121,17 @@ export class NativeRuntime extends EventEmitter {
   steerTarget(threadId) {
     const thread = this.#threads.get(threadId);
     const turn = thread?.activeTurn;
-    if (!this.#started || this.#shuttingDown || !this.#peer || this.#peer.closed || this.steeringUnsupported
+    if (!this.#started || this.#shuttingDown || !thread?.permissionConfirmed || thread.peer.closed || this.steeringUnsupported
       || thread?.closed || !turn?.steerable || turn.stopping || turn.steering || thread.pendingApprovals.size) return null;
     return turn.turnId;
   }
 
   async steer(threadId, turnId, text, { eventId } = {}) {
     if (!turnId || this.steerTarget(threadId) !== turnId || typeof text !== 'string' || !text.trim()) return false;
-    const turn = this.#threads.get(threadId).activeTurn;
+    const { peer, activeTurn: turn } = this.#threads.get(threadId);
     turn.steering = true;
     try {
-      const receipt = await this.#peer.request(STEER_METHOD, {
+      const receipt = await peer.request(STEER_METHOD, {
         sessionId: threadId, text, ...(eventId ? { clientRequestId: eventId } : {}),
       }, { timeoutMs: 10_000 });
       if (receipt?.mode === 'steered' && typeof receipt.turnId === 'string' && receipt.turnId) return true;
@@ -1101,7 +1153,7 @@ export class NativeRuntime extends EventEmitter {
     const turn = thread.activeTurn;
     turn.stopping = true;
     for (const cancelPending of thread.pendingApprovals) cancelPending('user_stop');
-    this.#peer?.notify('session/cancel', { sessionId: threadId });
+    thread.peer.notify('session/cancel', { sessionId: threadId });
     try {
       const outcome = await confirmNativeCompletion(turn.done, 30_000);
       return outcome === 'interrupted' || outcome === 'completed' ? 'interrupted' : 'failed';
@@ -1116,10 +1168,11 @@ export class NativeRuntime extends EventEmitter {
     thread.closed = true;
     thread.background?.close();
     for (const cancelPending of thread.pendingApprovals) cancelPending('session_closed');
-    if (this.#peer && !this.#peer.closed && !keepNative) {
-      await this.#peer.request('session/close', { sessionId: threadId }, { timeoutMs: 10_000 }).catch(() => {});
+    if (!thread.peer.closed && !keepNative) {
+      await thread.peer.request('session/close', { sessionId: threadId }, { timeoutMs: 10_000 }).catch(() => {});
     }
     this.#threads.delete(threadId);
+    await this.#releasePeer(thread.peer);
     if (thread.attachmentPermissionState) await unlink(thread.attachmentPermissionState).catch(() => {});
     if (thread.attachmentBindingFile) await unlink(thread.attachmentBindingFile).catch(() => {});
   }
@@ -1373,12 +1426,12 @@ export class NativeRuntime extends EventEmitter {
     });
   }
 
-  async #handlePeerRequest(method, params) {
-    if (method === 'session/request_permission') return this._handlePermissionRequest(params);
+  async #handlePeerRequest(originPeer, method, params) {
+    if (method === 'session/request_permission') return this.#handlePermissionRequest(originPeer, params);
     throw Object.assign(new Error(`Unsupported client RPC: ${method}`), { rpcCode: -32601 });
   }
 
-  async _handlePermissionRequest(params = {}) {
+  async #handlePermissionRequest(originPeer, params = {}) {
     const options = Array.isArray(params.options) ? params.options : [];
     const allowOnceId = options.find(opt => opt?.kind === 'allow_once')?.optionId ?? null;
     const rejectOnceId = options.find(opt => opt?.kind === 'reject_once')?.optionId
@@ -1388,25 +1441,22 @@ export class NativeRuntime extends EventEmitter {
     const rejectOutcome = rejectOnceId ? { outcome: { outcome: 'selected', optionId: rejectOnceId } } : cancelOutcome;
 
     if (!allowOnceId || this.#shuttingDown) return cancelOutcome;
-    const originPeer = this.#peer;
     const thread = this.#threads.get(params.sessionId);
-    if (!originPeer || !thread || thread.closed) return rejectOutcome;
+    if (thread?.peer !== originPeer || thread.closed || !thread.permissionConfirmed) return rejectOutcome;
 
     const toolCall = params.toolCall ?? {};
     // Require an active owned turn before deciding or forwarding any permission request.
     const activeTurn = thread.activeTurn;
-    if (!activeTurn) return rejectOutcome;
+    if (!activeTurn || activeTurn.stopping) return rejectOutcome;
+
+    // MiniMax also sends questionnaires via request_permission with one allow_once per answer.
+    if (options.filter(option => option?.kind === 'allow_once').length !== 1) return cancelOutcome;
 
     if (isChannelToolCall(toolCall, thread.mcpNames)) {
       return { outcome: { outcome: 'selected', optionId: allowOnceId } };
     }
-    if (this.sessionPermissionModes && thread.permissionMode === 'full_access') {
-      return { outcome: { outcome: 'selected', optionId: allowOnceId } };
-    }
-    if (this.sessionPermissionModes && thread.permissionMode === 'workspace_write' && isSafeWorkspaceEdit(toolCall, thread.cwd)) {
-      return { outcome: { outcome: 'selected', optionId: allowOnceId } };
-    }
-
+    // Native policy already permits workspace edits. Do not synthesize approvals for
+    // additional requests: mcode may cache an allow_once decision for the directory.
     // Wait for Hub approval card with strict one-time decision (`allow_once` / `reject_once` only).
     const kind = String(toolCall.kind ?? '').toLowerCase();
     const receiverKind = SAFE_WORKSPACE_EDIT_KINDS.has(kind) ? 'file_change' : 'command';
@@ -1424,9 +1474,10 @@ export class NativeRuntime extends EventEmitter {
 
     if (this.listenerCount('approval') === 0) return rejectOutcome;
 
+    let settled = false;
     const isCurrent = () => (
-      !this.#shuttingDown
-      && this.#peer === originPeer
+      !settled && !this.#shuttingDown
+      && !originPeer.closed
       && !thread.closed
       && this.#threads.get(thread.sessionId) === thread
       && thread.activeTurn?.turnId === turnId
@@ -1434,7 +1485,6 @@ export class NativeRuntime extends EventEmitter {
     if (!isCurrent()) return cancelOutcome;
 
     return new Promise(resolve => {
-      let settled = false;
       const finish = (decision, _details) => {
         if (settled) return false;
         if (decision === 'accept' && !isCurrent()) {
@@ -1480,13 +1530,17 @@ export class NativeRuntime extends EventEmitter {
     });
   }
 
-  #handlePeerExit(info) {
-    for (const thread of this.#threads.values()) {
-      thread.background?.close();
-      for (const cancelPending of thread.pendingApprovals) cancelPending('peer_exited');
-    }
-    if (!this.#shuttingDown) {
+  #handlePeerExit(peer, info) {
+    if (!this.#peers.delete(peer) || this.#shuttingDown) return;
+    if (this.#idlePeer === peer) {
+      this.#idlePeer = null;
       this.emit('closed', info);
+      return;
+    }
+    for (const [threadId, thread] of this.#threads) {
+      if (thread.peer !== peer || thread.closed) continue;
+      void this.close(threadId, { keepNative: true });
+      this.emit('session-lost', { threadId });
     }
   }
 }

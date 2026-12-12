@@ -1,5 +1,6 @@
 // Mock ACP peer modeling pinned @minimax-ai/code@0.8.2 (`mcode acp`) behavior.
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 
 const clone = value => JSON.parse(JSON.stringify(value));
 
@@ -44,13 +45,12 @@ export function defaultMcodeConfigOptions(model = 'm:minimax:MiniMax-M2.7:v:', e
   ];
 }
 
-export function defaultModes(currentModeId = 'default') {
+export function defaultModes() {
   return {
-    currentModeId,
+    currentModeId: 'default',
     availableModes: [
-      { id: 'default', name: 'Ask' },
-      { id: 'auto', name: 'Auto (LLM)' },
-      { id: 'bypassPermissions', name: 'Bypass' },
+      { id: 'default', name: 'Default' },
+      { id: 'plan', name: 'Plan' },
     ],
   };
 }
@@ -70,14 +70,18 @@ export class FakeMinimaxPeer extends EventEmitter {
     };
     this.initialMode = options.initialMode ?? 'default';
     this.processMode = this.initialMode;
-    this.configOptionsFactory = options.configOptionsFactory ?? defaultMcodeConfigOptions;
+    this.configOptionsFactory = options.configOptionsFactory ?? (() => [...defaultMcodeConfigOptions(), {
+      id: 'permissionMode', type: 'select', category: '_permission', currentValue: this.processMode,
+      options: ['default', 'auto', 'bypassPermissions'].map(value => ({ value })),
+      _meta: { 'minimax-code/scope': 'process' },
+    }]);
     this.onNew = options.onNew ?? null;
     this.onResume = options.onResume ?? null;
     this.onPrompt = options.onPrompt ?? null;
     this.onSteer = options.onSteer ?? null;
     this.requests = [];
     this.notifications = [];
-    this.sessions = new Map();
+    this.sessions = options.sessions ?? new Map();
     this.activePrompts = new Map();
     this.closed = false;
     this.seq = 0;
@@ -119,7 +123,7 @@ export class FakeMinimaxPeer extends EventEmitter {
         const custom = await this.onNew(this, params);
         if (custom) return custom;
       }
-      const sessionId = `mcode-sess-${++this.seq}`;
+      const sessionId = `mcode-sess-${randomUUID()}`;
       const configOptions = this.configOptionsFactory();
       this.sessions.set(sessionId, {
         sessionId,
@@ -130,7 +134,7 @@ export class FakeMinimaxPeer extends EventEmitter {
       return {
         sessionId,
         configOptions: clone(configOptions),
-        modes: defaultModes(this.processMode),
+        modes: defaultModes(),
       };
     }
 
@@ -145,13 +149,8 @@ export class FakeMinimaxPeer extends EventEmitter {
       return {
         sessionId: existing.sessionId,
         configOptions: clone(existing.configOptions),
-        modes: defaultModes(this.processMode),
+        modes: defaultModes(),
       };
-    }
-
-    if (method === 'session/set_mode') {
-      this.processMode = params.modeId;
-      return { modes: defaultModes(this.processMode) };
     }
 
     if (method === 'session/set_config_option') {
@@ -163,6 +162,7 @@ export class FakeMinimaxPeer extends EventEmitter {
         throw Object.assign(new Error(`Unsupported value ${params.value}`), { rpcCode: -32602 });
       }
       opt.currentValue = params.value;
+      if (params.configId === 'permissionMode') this.processMode = params.value;
       return { configOptions: clone(session.configOptions) };
     }
 

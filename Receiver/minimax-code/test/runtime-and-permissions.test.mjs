@@ -52,7 +52,8 @@ test('runtime classifies session/new authentication as MiniMax auth and pins nat
   t.after(() => runtime.stop());
   await runtime.start();
   assert.equal(bypassPeer.processMode, 'default');
-  assert.equal(runtime.sessionPermissionModes, false);
+  assert.equal(runtime.sessionPermissionModes, true);
+  assert.equal(bypassPeer.requests.some(r => r.method === 'session/set_mode'), false);
   assert.ok(bypassPeer.requests.some(r => r.method === 'session/close'));
 });
 
@@ -60,6 +61,7 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-mcp-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const peer = new FakeMinimaxPeer();
+  const workers = [];
   const stateDir = path.join(dir, 'state');
   const runtime = new NativeRuntime({
     home: path.join(dir, 'home'),
@@ -68,6 +70,11 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
     hubUrl: 'https://127.0.0.1:7443',
     token: 'hub-secret-token',
     peer,
+    peerFactory() {
+      const worker = new FakeMinimaxPeer({ sessions: peer.sessions });
+      workers.push(worker);
+      return worker;
+    },
   });
   t.after(() => runtime.stop());
   await runtime.start();
@@ -115,7 +122,7 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
   // Concurrent Branch B gets its own native session, cwd, and isolated attachment binding file.
   const sBranchB = await runtime.open({ cwd: path.join(dir, 'ws-b'), attachment: attachmentB, route: attachmentB });
   assert.notEqual(sBranchB, s1);
-  const openReqB = peer.requests.findLast(r => r.method === 'session/new');
+  const openReqB = workers[0].requests.findLast(r => r.method === 'session/new');
   const stdioServerB = openReqB.params.mcpServers.find(s => !s.type);
   const bindingFileB = stdioServerB.args[stdioServerB.args.indexOf('--config') + 1];
   assert.notEqual(bindingFileB, stdioServerA.args[cfgIdxA + 1]);
@@ -126,6 +133,7 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
   const sResumed = await runtime.open({ savedThreadId: s1, cwd: path.join(dir, 'ws-a'), attachment: attachmentA, route: attachmentA });
   assert.equal(sResumed, s1);
   assert.equal(runtime.wasResumed(sResumed), true);
+  assert.equal(peer.closed, true);
 
   const sFallback = await runtime.open({ savedThreadId: 'missing-session-id', cwd: dir });
   assert.notEqual(sFallback, 'missing-session-id');
@@ -133,8 +141,80 @@ test('open wires HTTP Hub MCP headers array + local stdio binding file cleanly, 
   assert.ok(runtime.resumeErrorFor(sFallback));
 
   await runtime.close(s1);
+  assert.equal(workers[1].closed, true);
+  assert.equal(workers[0].closed, false);
   assert.equal(peer.sessions.has(s1), false);
   assert.equal(peer.sessions.has(sBranchB), true);
+});
+
+test('MiniMax isolates native permissions by session and revokes stale approvals and attachment access', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-modes-'));
+  const first = new FakeMinimaxPeer({ initialMode: 'auto' });
+  const second = new FakeMinimaxPeer({ initialMode: 'bypassPermissions' });
+  const runtime = new NativeRuntime({
+    home: path.join(dir, 'home'), workspace: dir, stateDir: path.join(dir, 'state'),
+    hubUrl: 'https://127.0.0.1:7443', token: 'fixture',
+    peer: first, peerFactory: () => second,
+  });
+  t.after(async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); });
+  await runtime.start();
+  const a = await runtime.open({ permissionMode: 'full_access', attachment: {
+    projectId: '11111111-1111-4111-8111-111111111111', membershipId: '22222222-2222-4222-8222-222222222222',
+  } });
+  const b = await runtime.open({ permissionMode: 'workspace_write' });
+  assert.equal(first.processMode, 'bypassPermissions');
+  assert.equal(second.processMode, 'default');
+  const local = first.sessions.get(a).mcpServers.find(item => !item.type);
+  const binding = JSON.parse(await readFile(local.args[local.args.indexOf('--config') + 1], 'utf8'));
+  const attachmentMode = async () => JSON.parse(await readFile(binding.HARNESSHUB_PERMISSION_STATE_PATH, 'utf8')).permission_mode;
+  assert.equal(await attachmentMode(), 'full_access');
+  await runtime.setPermissionMode(a, 'workspace_write');
+  assert.equal(first.processMode, 'default');
+  assert.equal(await attachmentMode(), 'workspace_write');
+
+  const pending = Promise.withResolvers();
+  runtime.once('approval', pending.resolve);
+  const request = { sessionId: a, options: PERM_OPTIONS,
+    toolCall: { toolCallId: 'outside', name: 'write', kind: 'edit', rawInput: { path: '../outside' } } };
+  first.onPrompt = async p => {
+    assert.equal((await p.requestPermission(request)).outcome.outcome, 'cancelled');
+    return { stopReason: 'end_turn' };
+  };
+  const turn = runtime.prompt(a, 'test');
+  const card = await pending.promise;
+  assert.equal((await second.requestPermission(request)).outcome.optionId, 'opt-reject-once');
+  assert.deepEqual(await runtime.setPermissionMode(a, 'full_access'), { state: 'applied', permissionMode: 'full_access' });
+  assert.equal(card.respond('accept'), false);
+  await turn;
+  assert.equal(first.processMode, 'bypassPermissions');
+  assert.equal(runtime.getPermissionMode(b), 'workspace_write');
+  assert.equal(second.processMode, 'default');
+  assert.equal(first.requests.filter(r => r.method === 'session/new').length, 2); // probe and session
+  const lost = [];
+  runtime.on('session-lost', ({ threadId }) => lost.push(threadId));
+  await first.shutdown();
+  assert.deepEqual(lost, [a]);
+  assert.equal((await runtime.prompt(b, 'test')).status, 'completed');
+});
+
+test('unconfirmed live permission never reports applied, and explicit retry keeps the session', async t => {
+  const peer = new FakeMinimaxPeer();
+  const runtime = new NativeRuntime({ peer });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  const id = await runtime.open({ permissionMode: 'workspace_write' });
+  const request = peer.request.bind(peer);
+  peer.request = async (method, params) => method === 'session/set_config_option'
+    ? { configOptions: peer.configOptionsFactory() } : request(method, params);
+  await assert.rejects(runtime.setPermissionMode(id, 'full_access'), {
+    code: 'PERMISSION_MODE_UNCONFIRMED', actualPermissionMode: null,
+  });
+  assert.equal(runtime.getPermissionMode(id), null);
+  await assert.rejects(runtime.prompt(id, 'blocked'), { code: 'PERMISSION_MODE_UNCONFIRMED' });
+  peer.request = request;
+  await runtime.setPermissionMode(id, 'workspace_write');
+  assert.equal(runtime.getPermissionMode(id), 'workspace_write');
+  assert.equal(peer.sessions.has(id), true);
 });
 
 test('model catalog normalizes custom providers and applies model/thinkingEffort via session/set_config_option', async t => {
@@ -295,7 +375,7 @@ test('context window preferences apply to unmanaged sessions and respect native 
   }
 });
 
-test('permissions fail honestly for unconfirmed native modes, fence stale cards, and only auto-allow channel MCP inside active turns', async t => {
+test('legacy peers without permissionMode reject explicit modes and preserve one-time approvals', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-perm-'));
   const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'mcode-out-'));
   t.after(() => Promise.all([rm(dir, { recursive: true, force: true }), rm(outsideDir, { recursive: true, force: true })]));
@@ -317,6 +397,7 @@ test('permissions fail honestly for unconfirmed native modes, fence stale cards,
   const cards = [];
   let heldApprovalReq = null;
   const peer = new FakeMinimaxPeer({
+    configOptionsFactory: defaultMcodeConfigOptions,
     onPrompt: async (p, { sessionId }) => {
       if (p.scenario === 'channel-and-cards') {
         const resMcp = await p.requestPermission({
@@ -559,7 +640,7 @@ test('runtime rejects missing or unconfirmed native default permission mode with
   const noDefaultPeer = new FakeMinimaxPeer({
     onNew: async p => ({
       sessionId: `no-def-${++p.seq}`,
-      configOptions: p.configOptionsFactory(),
+      configOptions: defaultMcodeConfigOptions(),
       modes: { currentModeId: 'auto', availableModes: [{ id: 'auto', name: 'Auto' }] },
     }),
   });
@@ -567,12 +648,12 @@ test('runtime rejects missing or unconfirmed native default permission mode with
   t.after(() => rtNoDefault.stop());
   await assert.rejects(() => rtNoDefault.start(), err => err.code === 'ACP_UNSUPPORTED');
 
-  // If `session/set_mode` reports deferred (`next_prompt`) instead of settled `default`, fail loudly.
+  // Plan mode is default, but the actual process permission change is unconfirmed.
   const deferredPeer = new FakeMinimaxPeer({ initialMode: 'auto' });
   const origReq = deferredPeer.request.bind(deferredPeer);
   deferredPeer.request = async (method, params) => {
-    if (method === 'session/set_mode') {
-      return { _meta: { 'minimax-code/transition': 'next_prompt' } };
+    if (method === 'session/set_config_option') {
+      return { configOptions: deferredPeer.configOptionsFactory() };
     }
     return origReq(method, params);
   };

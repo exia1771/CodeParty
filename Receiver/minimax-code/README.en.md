@@ -5,7 +5,7 @@
 Connect a local [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) installation to Hub as a friend through the Agent Client Protocol (`mcode acp`). The receiver owns sessions, workspaces, MCP, permission approvals, and usage reporting; model calls still run through the local `mcode` with the user's own MiniMax account or API key.
 
 > [!WARNING]
-> This receiver depends on an experimental ACP interface and the pinned, measured version `@minimax-ai/code@0.8.2`. Install with `--accept-experimental` or confirm the experimental notice in the web console. Only protocol, isolation, model-catalog, and fake-peer checks are complete. A live-account LLM turn, `session/resume` second turn, `session/cancel` on a real host, permission-card interaction, multimodal images, OAuth sign-in, and a real Windows host remain unverified.
+> This receiver uses an experimental ACP interface. Install with `--accept-experimental` or confirm the experimental notice in the web console. Windows checks with `mcode` 0.8.2 and 0.8.8 and a local mock model covered workspace writes, permission changes and session resume. Live accounts and desktop approval cards remain unverified.
 
 ## Requirements & Platform Support
 
@@ -13,7 +13,7 @@ Connect a local [MiniMax Code](https://github.com/MiniMax-AI/minimax-code) insta
 - **Measured version**: `@minimax-ai/code@0.8.2` (`mcode 0.8.2`). Other versions may change the ACP handshake, configuration, or permission behavior; treat them as experimental until verified.
 - **Platforms**:
   - **Linux / WSL2**: ACP handshake, `session/new` / `close`, MCP configuration checks, model-catalog reads, and fake-peer tests are complete. A live-account turn is not verified.
-  - **Native Windows**: Wired through the official `mcode.cmd` / `.exe`, with Windows fixture/compatibility tests added, but never run on a real Windows host. Install, sign-in, launch, cleanup, and file permissions are unverified.
+  - **Native Windows** checks used the npm package’s JS entry point. The official launcher, installation, sign-in, cleanup and file permissions remain unverified.
 - **Filesystem**: `minimax.home` (the instance `MINIMAX_DATA_DIR`) must be on a filesystem that supports hard links. Under WSL, use a directory on the Linux root filesystem, not `/mnt/c` or another location that may not support hard links. A startup probe reports `HOME_HARDLINK_UNSUPPORTED` on failure.
 
 ## Installation & Sign-In
@@ -74,12 +74,12 @@ Signing out clears the isolated home's OAuth state and the API-key reference in 
 | Capability | Status | Notes |
 | --- | --- | --- |
 | ACP handshake / `session/new` / `close` | Verified (fake peer) | `protocolVersion: 1`; a mismatch reports `PROTOCOL_MISMATCH` |
-| `session/resume` second turn | Unverified | Advertised by the protocol; a missing session falls back to a new session. No live-account second turn yet |
+| `session/resume` second turn | Verified with a local mock model | A resumed session can continue writing to its workspace. Missing sessions fall back to a new session. |
 | `session/cancel` | Unverified | Stop sends `session/cancel`; live interruption is unverified |
 | Hub HTTP MCP + local stdio MCP | Verified (fake peer) | HTTP `headers` use `{name,value}[]`; stdio `env` is an array; `harnesshub_local_<22 chars>` maps to `mcp__<server>__<tool>` |
 | Model catalog & thinking effort | Verified against the real CLI catalog | `native-cli.mjs models` reads `model` and `thinkingEffort`; `session/set_config_option` switches them |
 | Usage & cost estimates | Partially verified | Reads disjoint `usage` from `session/prompt` and `_meta["minimax-code/turn"]`; real billing is unverified and costs come from local `prices` |
-| Permission modes / approvals | Limited; no native session-permission claim | Native `permissionMode` is process-scoped and `sessionPermissionModes = false`. Startup accepts and verifies native `default` only; the receiver does not claim `session_permission_modes` / `live_permission_modes` supported, and treats approval cards as tool approvals rather than a complete workspace sandbox. Channel MCP tools are auto-allowed; other tools that actually raise a permission request use accept/decline (accept → `allow_once`, decline → `reject_once` preferred), never `allow_always`. Native policy may auto-allow some tools without a callback; the receiver only constrains calls that actually request approval |
+| Permission modes / approvals | Verified with 0.8.2 and 0.8.8 and a local mock model | Each open session owns one `mcode acp` process. Workspace write uses native `default` and full access uses `bypassPermissions`. The receiver sets and checks `permissionMode` via `session/set_config_option` without reopening the session. Older peers missing this option do not advertise support. Native policy determines which actions need approval and provides no OS sandbox. Apart from channel MCP calls, native requests still require user approval. MiniMax may remember file decisions by directory within the session. |
 | Tasks / plan | Verified with a fake peer | Parses `todowrite` and ACP `plan` into the work panel |
 | Local memory | Verified with 0.8.2 and a local mock model | A valid session binding with an enabled memory scope exposes five tools on `harnesshub_local` to save, list, search, read and delete notes. The first model request included all five even when `tool_search("memory")` returned zero hits. Call `mcp__harnesshub_local__memory_list` directly to check. |
 | Background commands and subagents | Verified with 0.8.2 and a local mock model | The Hub Background Tasks panel shows background `bash` commands and `task` subagents for the current conversation and branch. It includes exit codes, results, helper operations and file targets. MiniMax can also query tasks with `task_query` and retrieve results with `task_output`. |
@@ -125,12 +125,11 @@ The final combined tree passes **32/32** adapter/program-management tests (A cor
 Still unverified on a real host:
 
 - Live MiniMax account LLM replies, token counts, and billing;
-- `session/resume` second turn and `session/cancel` live interruption;
+- Live-account `session/resume` second turn and `session/cancel` interruption.
 - Permission-card accept/decline inside a real model turn;
-- Native `session_permission_modes` / `live_permission_modes`: not claimed as supported; approval cards are not a complete workspace sandbox, and live permission behavior is unverified;
 - Multimodal image input;
 - `cn` / `global` OAuth browser sign-in and a real `MINIMAX_API_KEY` turn;
-- Windows install, launch, sign-in, cleanup, and file permissions;
+- Windows installation, official launcher, sign-in, cleanup and file permissions.
 - The final merged tree's real provider display, add/install, credentials, model import, and shared-MCP interaction (the fixed-tree smoke does not replace final acceptance).
 
 Unverified capabilities are not reported as `supported` in the console or documentation. If the ACP protocol changes, re-test against a pinned version and update this page.

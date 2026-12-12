@@ -8,7 +8,7 @@ import { createConnector } from '../../common/connector.mjs';
 import { Store } from '../../common/store.mjs';
 import { MINIMAX_HARNESS } from '../src/harness.mjs';
 import { NativeRuntime } from '../src/native/runtime.mjs';
-import { FakeMinimaxPeer } from './fake-peer.mjs';
+import { defaultMcodeConfigOptions, FakeMinimaxPeer } from './fake-peer.mjs';
 
 const ids = Array.from({ length: 16 }, (_, i) => `10000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
 const [projectId, membershipId, agentId, connectorId, eventId, messageId, cardId, branchId] = ids;
@@ -308,7 +308,7 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
   assert.equal(initialReport.receiver.agent_name, 'minimax-code');
   assert.equal(initialReport.receiver.agent_version, '0.8.2');
   assert.equal(initialReport.capabilities.structured_question.state, 'unsupported');
-  assert.deepEqual(initialReport.capabilities.session_permission_modes, { state: 'unsupported', reason: 'not_declared' });
+  assert.deepEqual(initialReport.capabilities.session_permission_modes, { state: 'supported' });
   assert.equal(initialReport.capabilities.live_permission_modes, undefined);
 
   hub.pushMessage('Please inspect directory', 1);
@@ -447,7 +447,7 @@ test('MiniMax syncs native commands and helpers to the Hub panel and observes co
   assert.equal(tasks().find(task => task.kind === 'subagent').activity_count, 1);
 });
 
-test('Connector enforces approval card decline and cancels active turn on stop request', async t => {
+test('Connector confirms live MiniMax permissions in place, enforces decline and cancels on stop', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-stop-'));
   let connector;
   t.after(async () => { await connector?.stop(); await rm(dir, { recursive: true, force: true }); });
@@ -461,6 +461,7 @@ test('Connector enforces approval card decline and cancels active turn on stop r
       request_id: ids[11],
       requested_path: wsDir,
       permission_mode: 'workspace_write',
+      permission_mode_explicit: true,
       permission_revision: 1,
       history_after_event_seq: 0,
       state: 'pending',
@@ -534,7 +535,22 @@ test('Connector enforces approval card decline and cancels active turn on stop r
 
   await until(() => hub.reports.some(r => r.workspace?.state === 'ready'));
   const wsReady = hub.reports.findLast(r => r.workspace?.state === 'ready');
-  assert.equal(wsReady.workspace.permission_mode, undefined);
+  assert.equal(wsReady.workspace.permission_mode, 'workspace_write');
+  assert.deepEqual(wsReady.capabilities.session_permission_modes, { state: 'supported' });
+  assert.deepEqual(wsReady.capabilities.live_permission_modes, { state: 'supported' });
+  await until(() => hub.reports.some(r => r.workspace?.permission_change?.state === 'applied'
+    && r.workspace.permission_change.permission_mode === 'workspace_write' && r.workspace.permission_change.revision === 1));
+  const route = connector.routes.get(projectId);
+  const originalId = route.threadId;
+  for (const [revision, mode, native] of [[2, 'full_access', 'bypassPermissions'], [3, 'workspace_write', 'default']]) {
+    route.binding.workspace = { ...route.binding.workspace, permission_mode: mode, permission_revision: revision };
+    await connector.ensureLivePermissions(route);
+    await until(() => hub.reports.some(r => r.workspace?.permission_change?.revision === revision
+      && r.workspace.permission_change.state === 'applied' && r.workspace.permission_change.permission_mode === mode
+      && r.workspace.permission_mode === mode && r.workspace.request_id === ids[11]));
+    assert.equal(peer.processMode, native);
+    assert.equal(route.threadId, originalId);
+  }
 
   hub.pushMessage('Try risky command then wait', 1);
   await until(() => hub.commands.some(c => c.operation === 'interactions.create'));
@@ -564,7 +580,7 @@ test('Connector rejects explicit permission_mode_explicit with unsupported inste
       applied: null,
     },
   });
-  const peer = new FakeMinimaxPeer();
+  const peer = new FakeMinimaxPeer({ configOptionsFactory: defaultMcodeConfigOptions });
   const runtime = new NativeRuntime({
     home: path.join(dir, 'home'),
     workspace: wsDir,
