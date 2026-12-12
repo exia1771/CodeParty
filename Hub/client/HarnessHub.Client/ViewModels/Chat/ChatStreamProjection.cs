@@ -468,7 +468,7 @@ public sealed class ChatStreamProjection : IDisposable
             var unattributedMsgs = new List<MessageItemViewModel>();
             foreach (var msg in msgs)
             {
-                var ma = resolver.ResolveMessageAttribution(group, msg);
+                var ma = resolver.ResolveMessageAttribution(group, msg, messageIndex);
                 if (ma is { AnchorRootMessageId: { } rootId })
                 {
                     var key = !string.IsNullOrEmpty(ma.ActionId)
@@ -491,7 +491,7 @@ public sealed class ChatStreamProjection : IDisposable
             var unattributedPending = new List<InteractionCardViewModel>();
             foreach (var card in memberCards)
             {
-                var ca = resolver.ResolveMessageAttribution(group, card.MessageId);
+                var ca = resolver.ResolveMessageAttribution(group, card.MessageId, messageIndex);
                 if (ca is { AnchorRootMessageId: { } cardRoot })
                 {
                     var key = !string.IsNullOrEmpty(ca.ActionId)
