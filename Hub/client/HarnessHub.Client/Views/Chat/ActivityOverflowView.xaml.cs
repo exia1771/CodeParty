@@ -212,6 +212,8 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     {
         KeyboardNavigation.SetTabNavigation(OverflowRoot, KeyboardNavigationMode.Continue);
         KeyboardNavigation.SetDirectionalNavigation(OverflowRoot, KeyboardNavigationMode.Continue);
+        OverflowMinimize.Visibility = Visibility.Collapsed;
+        BackgroundTasksView.ShowsMinimize = false;
         OverflowClose.ToolTip = Loc.T("Chat.0527");
         System.Windows.Automation.AutomationProperties.SetName(OverflowClose, Loc.T("Chat.0527"));
     }
@@ -1018,10 +1020,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             return;
         }
 
-        if (KeepOpenOnNavigation)
-        {
-            return;
-        }
+        if (KeepOpenOnNavigation && EnsureHostVisible is null) return;
 
         CancelPendingProfile();
         CloseRequested?.Invoke();

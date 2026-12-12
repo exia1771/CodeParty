@@ -33,6 +33,7 @@ public partial class ChatWindow : Window
         // 2026-11-24: focus inside hidden floating tiles goes back to the chat composer.
         OverviewPane.FocusStranded += (_, _) => Chat.FocusComposer();
         OverviewPane.TileLayoutStore = viewModel.TileLayoutStore;
+        OverviewPane.AttachMemberPanel(Chat);
         OverviewPane.HostWindow = this;
         OverviewPane.EnsureHostVisible = () =>
         {
@@ -137,7 +138,6 @@ public partial class ChatWindow : Window
 
     private void ApplyLayout()
     {
-        OverviewPane.Visibility = Visibility.Collapsed;
         OverviewSplitter.Visibility = Visibility.Collapsed;
         OverviewColumn.MinWidth = 0;
         OverviewColumn.MaxWidth = 0;

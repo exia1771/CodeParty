@@ -344,7 +344,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             parameter => !EditFriend.IsBusy && !FriendReceivers.IsSubmitting && ResolveContextFriend(parameter) is not null);
         CloseEditFriendCommand = new RelayCommand(() => IsEditFriendOpen = false,
             () => !EditFriend.IsBusy && !EditFriend.IsImporting && !FriendReceivers.IsSubmitting && !FriendModelSettings.IsSubmitting);
-        OpenInviteCommand = new RelayCommand(() => _ = OpenInviteAsync(), () => SelectedGroup is { ProjectId: not null, IsDirect: false });
+        OpenInviteCommand = new RelayCommand(
+            parameter => _ = OpenInviteAsync(parameter as GroupViewModel ?? SelectedGroup, parameter is GroupViewModel ? null : this),
+            parameter => (parameter as GroupViewModel ?? SelectedGroup) is { ProjectId: not null, IsDirect: false } target
+                && (inviteScope is null || ReferenceEquals(inviteScope.Group, target)));
         OpenDecisionRulesCommand = new RelayCommand(
             parameter => OpenDecisionRules(parameter as GroupViewModel ?? SelectedGroup),
             parameter => CanOpenDecisionRules(parameter as GroupViewModel ?? SelectedGroup));
@@ -486,6 +489,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         {
             if (ReferenceEquals(selectedGroup, value)) return;
             NoteMainChatOpened();
+            HideMembersTile();
             Search.SetConversation(value);
             ConversationChanging?.Invoke(value);
             if (!SetProperty(ref selectedGroup, value))
@@ -859,18 +863,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     internal OverviewTileLayoutStore TileLayoutStore => tileLayoutStore;
 
-    /// <summary>Phase 1 redesign retired floating overview tiles; member & folder actions live in the chat header and anchored bubbles.</summary>
     public bool ShowsTilesToggle => false;
-
-    /// <summary>Floating overview tiles are retired in Phase 1.</summary>
-    public bool IsTilesVisible => false;
     public bool IsWorkspaceTileVisible => false;
-    public bool IsMembersTileVisible => false;
+    public bool IsTilesVisible => IsMembersTileVisible;
+    private bool isMembersTileVisible;
+    public bool IsMembersTileVisible
+    {
+        get => isMembersTileVisible;
+        private set
+        {
+            if (SetProperty(ref isMembersTileVisible, value)) OnPropertyChanged(nameof(IsTilesVisible));
+        }
+    }
 
     public void ToggleTiles() { }
     public void HideWorkspaceTile() { }
-    public void HideMembersTile() { }
-    public void ShowMembersTile() { }
+    public void HideMembersTile() => IsMembersTileVisible = false;
+    public void ShowMembersTile() => IsMembersTileVisible = true;
 
     /// <summary>Retired floating tile preference (kept always false for Phase 1 shell).</summary>
     public bool IsRightPanelPreferred
@@ -906,6 +915,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
                 if (IsFriendsSection)
                 {
+                    HideMembersTile();
                     SelectedFriend ??= Friends.FirstOrDefault();
                 }
             }
@@ -2357,18 +2367,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         }
     }
 
-    private async Task OpenInviteAsync()
+    // A null host denotes the group editor. Capture the opener before loading choices asynchronously.
+    internal event Action<IChatHost?>? InviteRequested;
+
+    internal async Task OpenInviteAsync(GroupViewModel? target, IChatHost? host)
     {
         if (IsInviteOpen)
         {
+            if (!ReferenceEquals(inviteScope?.Group, target)) return;
+            InviteRequested?.Invoke(host);
             OnPropertyChanged(nameof(IsInviteOpen));
             return;
         }
-        if (SelectedGroup is not { ProjectId: not null, TeamId: { } } group || InviteFriends.IsBusy || inviteScope is not null)
+        if (target is not { ProjectId: not null, TeamId: { } } group || InviteFriends.IsBusy || inviteScope is not null)
         {
             return;
         }
 
+        InviteRequested?.Invoke(host);
         var scope = inviteScope = CaptureDialogScope(group);
         InviteFriends.Reset();
         await LoadInviteChoicesAsync(scope, preserveSelection: false);

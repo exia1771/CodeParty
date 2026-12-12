@@ -297,12 +297,12 @@ internal static class FlatShellChecks
         Save(window, screenshots, "popout-conversation.png");
         var members = (Button)chat.FindName("MembersAndTasksButton");
         Invoke(members);
-        var panel = window.OwnedWindows.OfType<ActivityOverflowWindow>().Single();
+        var panel = chat.MemberPanel!;
         Invoke(members);
-        Assert(window.OwnedWindows.OfType<ActivityOverflowWindow>().Single() == panel
-            && panel.Layout == chat.ActivityLayout && panel.Group == window.ViewModel.SelectedGroup,
-            "members/tasks did not reuse the pop-out’s own group and activity layout");
-        panel.Close();
+        Assert(!window.OwnedWindows.OfType<ActivityOverflowWindow>().Any() && panel.IsVisible
+            && panel.Layout == chat.ActivityLayout && panel.EffectiveGroup == window.ViewModel.SelectedGroup,
+            "member panel did not reuse the pop-out's own group and activity layout");
+        Invoke((Button)panel.FindName("OverflowClose"));
         Drain();
         Click((ToggleButton)chat.FindName("FolderInfoButton"));
         var folder = (Popup)chat.FindName("FolderInfoPopup");
@@ -498,7 +498,7 @@ internal static class FlatShellChecks
         Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
         Dispatcher.PushFrame(frame);
     }
-    private static void Save(Window window, string? folder, string name)
+    internal static void Save(Window window, string? folder, string name)
     {
         if (folder is null) return;
         window.UpdateLayout();

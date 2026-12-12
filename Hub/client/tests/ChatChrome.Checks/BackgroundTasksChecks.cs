@@ -1357,7 +1357,7 @@ internal static class BackgroundTasksChecks
             Assert(groupA.Background.ShowsAll && mainFriends.FindName("HiddenBackgroundPopup") is null,
                 "hidden-tiles reveal did not show the member tile and switch in-card to background tasks");
             mainFriends.ShowMembers(restoreFocus: false, animate: false);
-            model.ToggleTiles();
+            Invoke((Button)mainFriends.FindName("OverflowClose"));
             Pause(80);
             Drain();
             Assert(!mainOverview.IsVisible, "could not hide tiles again before conversation switch");
@@ -1376,6 +1376,8 @@ internal static class BackgroundTasksChecks
             // 3. Switch back to groupA (tiles visible) -> in-card 「全部成员 ↔ 后台任务」 switch (reduced motion + animated slide) + standalone window boundaries.
             model.SelectedGroup = groupA;
             Pause(100);
+            Drain();
+            Invoke((Button)mainChat.FindName("MembersAndTasksButton"));
             Drain();
             var mainBadge = (Border)mainFriends.FindName("BackgroundTasksBadge");
             var badgeText = Descendants<TextBlock>(mainBadge).SingleOrDefault()?.Text;
@@ -1493,6 +1495,8 @@ internal static class BackgroundTasksChecks
             model.SelectedGroup = groupA;
             Pause(80);
             Drain();
+            Invoke((Button)mainChat.FindName("MembersAndTasksButton"));
+            Drain();
             var callsBeforeQuiet = tileHistoryCalls;
             var itemsAUpdated2 = itemsAUpdated1.Select(item => item.Task.Id == "h1"
                 ? item with { Task = item.Task with { ActivityCount = 14, LatestActivity = "无窗口静默更新", UpdatedAt = Now.AddSeconds(4) } }
@@ -1544,6 +1548,8 @@ internal static class BackgroundTasksChecks
             var popChat = (ChatView)pop.FindName("Chat");
             var popOverview = (HarnessHub.Client.Views.Overview.OverviewPanel)pop.FindName("OverviewPane");
             var popFriends = (ActivityOverflowView)popOverview.FindName("FriendsList");
+            Invoke((Button)popChat.FindName("MembersAndTasksButton"));
+            Drain();
             var popBgOpen = (Button)popFriends.FindName("BackgroundTasksOpenButton");
             Assert(popChat.FindName("BackgroundTasksSlot") is null && popBgOpen.IsVisible && popFriends.IsShown,
                 "pop-out ChatWindow did not host in-card background entry in its 「全部成员」 tile");
@@ -1559,7 +1565,7 @@ internal static class BackgroundTasksChecks
             Drain();
 
             // 4b. Pop-out with tiles HIDDEN -> shows pop-out member tile first, then switches in-card to 「后台任务」.
-            pop.ViewModel.ToggleTiles();
+            Invoke((Button)popFriends.FindName("OverflowClose"));
             Pause(100);
             Drain();
             Assert(!popOverview.IsVisible && !popFriends.IsVisible && popFriends.CanReveal,

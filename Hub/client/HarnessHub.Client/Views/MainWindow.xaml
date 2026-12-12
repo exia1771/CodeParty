@@ -117,7 +117,7 @@
                 <GridSplitter x:Name="OverviewSplitter" Panel.ZIndex="2" Grid.Column="4" Style="{StaticResource PaneSplitter}"
                               Visibility="Collapsed" IsEnabled="False" AutomationProperties.Name="{loc:T Shell.0108}" />
                 <overview:OverviewPanel x:Name="OverviewPane" Grid.Column="3" Grid.ColumnSpan="3" Panel.ZIndex="3"
-                                        Visibility="Collapsed" IsHitTestVisible="False"
+                                        Visibility="{Binding IsMembersTileVisible, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                         Background="{x:Null}" WindowChrome.IsHitTestVisibleInChrome="True" />
                 <!-- 窄窗里手动展开的会话列表浮在聊天上；点这层或按 Esc 收起 -->
                 <Border x:Name="RailScrim" Grid.Column="1" Grid.ColumnSpan="5" Panel.ZIndex="4" Background="{DynamicResource Brush.Scrim}"

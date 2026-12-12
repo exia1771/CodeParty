@@ -8,9 +8,11 @@ using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Shell;
+using HarnessHub.Client.Views.Overview;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Events;
@@ -18,13 +20,121 @@ using HarnessHub.Contracts.Queries;
 
 internal static class ChatWindowEditChecks
 {
-    public static void Run()
+    public static void Run(string? output)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckMemberPanel(output);
         CheckPopOutChatWindowEditDoesNotMinimizeOrActivateMain();
         CheckBranchChatWindowEditOwnedByBranchAndPreservesMainFlow();
         CheckDialogHostIgnoresMinimizedOwner();
         Console.WriteLine("PASS: pop-out & branch ChatWindow EditGroupButton keeps source ChatWindow visible/unminimized, sets Owner to invoking ChatWindow without activating MainWindow, preserves non-modal/modal & focus return");
+    }
+
+    private static T Child<T>(DependencyObject parent) where T : DependencyObject =>
+        Descendants<T>(parent).First();
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
+    private static void VerifyInvite(MainWindow main, Window owner, Button source, GroupViewModel target, string? output, string name)
+    {
+        owner.Activate();
+        source.Focus();
+        InvokeButton(source);
+        WaitUntil(() => main.FindOpenDialogWindow("invite") is not null);
+        var dialog = main.FindOpenDialogWindow("invite")!;
+        var model = (MainWindowViewModel)main.DataContext;
+        Assert(dialog.Owner == owner && model.InviteTargetName == target.Name, "invite must use the invoking window and group");
+        var view = Child<InviteDialog>(dialog);
+        Assert(((System.Windows.Documents.Run)view.FindName("InviteTarget")).Text == target.Name,
+            "invite heading names a different conversation");
+        var choice = Child<CheckBox>(view);
+        ((IToggleProvider)new CheckBoxAutomationPeer(choice).GetPattern(PatternInterface.Toggle)).Toggle();
+        Drain();
+        Assert(model.InviteFriends.SelectedIds.Count == 1, "invite selection did not update");
+        FlatShellChecks.Save(dialog, output, name + "-invite.png");
+        InvokeButton((Button)view.FindName("CancelButton"));
+        WaitUntil(() => !model.IsInviteOpen && !dialog.IsVisible);
+        Assert(owner.IsVisible && owner.WindowState != WindowState.Minimized && owner.IsActive, "cancel did not return to source");
+    }
+
+    private static void CheckMemberPanel(string? output)
+    {
+        var directory = TempDir();
+        try
+        {
+            Rect expected = Rect.Empty;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var (main, model, a, b) = CreateMainWithTwoGroups(directory);
+                try
+                {
+                    model.SelectedGroup = a;
+                    main.Width = 1280;
+                    main.Height = 780;
+                    main.Activate();
+                    Drain();
+                    var pane = (OverviewPanel)main.FindName("OverviewPane");
+                    var layout = (OverviewTileLayout)pane.FindName("Tiles");
+                    var panel = (ActivityOverflowView)pane.FindName("FriendsList");
+                    var chat = (ChatView)main.FindName("ChatView");
+                    var open = (Button)chat.FindName("MembersAndTasksButton");
+                    InvokeButton(open);
+                    WaitUntil(() => panel.IsShown);
+                    const OverviewTileRole role = OverviewTileRole.Friends;
+                    Assert(panel.EffectiveGroup == a && panel.Layout == chat.ActivityLayout
+                        && !((FrameworkElement)pane.FindName("WorkspaceFilesTile")).IsVisible, "member overlay is not scoped to chat");
+                    if (pass > 0)
+                    {
+                        Assert(layout.GetTileRect(role) == expected, "recreating the desktop did not restore member placement");
+                        break;
+                    }
+                    layout.PreviewDrag(role, layout.BeginInteraction(role), -180, 70);
+                    layout.CommitInteractionAsync(role).GetAwaiter().GetResult();
+                    Drain();
+                    layout.PreviewResize(role, layout.BeginInteraction(role), TileResizeEdge.BottomLeft, -44, -160);
+                    layout.CommitInteractionAsync(role).GetAwaiter().GetResult();
+                    Drain();
+                    expected = layout.GetTileRect(role);
+                    FlatShellChecks.Save(main, output, "main-members.png");
+                    VerifyInvite(main, main, (Button)panel.FindName("InviteButton"), a, output, "main");
+                    InvokeButton((Button)panel.FindName("OverflowClose"));
+                    WaitUntil(() => !panel.IsVisible);
+                    InvokeButton(open);
+                    WaitUntil(() => panel.IsVisible);
+                    Assert(layout.GetTileRect(role) == expected, "reopening lost placement");
+                    model.PopOutCommand.Execute(b);
+                    WaitUntil(() => main.FindOpenChatWindow(b) is not null);
+                    var pop = main.FindOpenChatWindow(b)!;
+                    pop.Width = pop.MinWidth;
+                    pop.Height = 560;
+                    main.WindowState = WindowState.Minimized;
+                    Drain();
+                    var popChat = (ChatView)pop.FindName("Chat");
+                    InvokeButton((Button)popChat.FindName("MembersAndTasksButton"));
+                    var narrow = (OverviewPanel)pop.FindName("OverviewPane");
+                    var narrowPanel = (ActivityOverflowView)narrow.FindName("FriendsList");
+                    WaitUntil(() => narrowPanel.IsShown);
+                    var bounds = ((OverviewTileLayout)narrow.FindName("Tiles")).GetTileRect(role);
+                    Assert(new Rect(narrow.RenderSize).Contains(bounds) && narrowPanel.EffectiveGroup == b, "members escaped narrow chat");
+                    FlatShellChecks.Save(pop, output, "pop-members.png");
+                    VerifyInvite(main, pop, (Button)narrowPanel.FindName("InviteButton"), b, output, "pop");
+                    Assert(main.WindowState == WindowState.Minimized && model.SelectedGroup == a, "invite activated main or switched group");
+                    pop.Close();
+                    Drain();
+                }
+                finally { main.Close(); Drain(); }
+            }
+            Console.WriteLine($"PASS: member panel bounds, persisted {expected}, selection, cancellation and return focus");
+        }
+        finally { CleanupDir(directory); }
     }
 
     private static void CheckPopOutChatWindowEditDoesNotMinimizeOrActivateMain()
@@ -240,6 +350,8 @@ internal static class ChatWindowEditChecks
     private static (MainWindow Window, MainWindowViewModel ViewModel, GroupViewModel GroupA, GroupViewModel GroupB) CreateMainWithTwoGroups(string dataDir)
     {
         var teamId = Guid.NewGuid();
+        var candidate = Guid.NewGuid();
+        var connector = Guid.NewGuid();
         var projectA = Guid.NewGuid();
         var projectB = Guid.NewGuid();
         var admin = SearchChecksProxy.Make<IAdminService>((method, _) =>
@@ -247,9 +359,18 @@ internal static class ChatWindowEditChecks
             if (method.Name == nameof(IAdminService.GetTeamsAsync))
                 return Task.FromResult(new TeamsResult { Teams = [new TeamView { TeamId = teamId, Name = "合成团队", CreatedAt = DateTimeOffset.UtcNow }] });
             if (method.Name == nameof(IAdminService.GetTeamAgentsAsync))
-                return Task.FromResult(new AgentsResult { Agents = [] });
+                return Task.FromResult(new AgentsResult { Agents = [new AgentAdminView
+                {
+                    AgentId = candidate, TeamId = teamId, Name = "合成好友", Role = "developer", Responsibilities = "",
+                    Permissions = [], Archived = false, DefaultConnectorId = connector, Version = 1
+                }] });
             if (method.Name == nameof(IAdminService.GetTeamConnectorsAsync))
-                return Task.FromResult(new ConnectorsResult { Connectors = [] });
+                return Task.FromResult(new ConnectorsResult { Connectors = [new ConnectorView
+                {
+                    ConnectorId = connector, AgentId = candidate, EntryType = "receiver", HarnessName = "Mock",
+                    DisplayName = "合成接收端", IsReceiverOnline = true, CanInvite = true, ProjectAllowlist = [],
+                    Capabilities = ["http"], ActiveTokenCount = 1
+                }] });
             if (method.Name == nameof(IAdminService.GetTeamRolesAsync))
                 return Task.FromResult(new TeamRolesResult { Roles = [] });
             throw new NotSupportedException(method.Name);
@@ -275,7 +396,9 @@ internal static class ChatWindowEditChecks
 
     private static GroupViewModel CreateGroup(Guid teamId, Guid projectId, string name)
     {
-        var group = new GroupViewModel(name, "合成会话", [Colors.CadetBlue, Colors.SteelBlue], [], new NullChannel())
+        var group = new GroupViewModel(name, "合成会话", [Colors.CadetBlue, Colors.SteelBlue],
+            [new MemberViewModel("项目助手", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+                { AgentId = Guid.NewGuid(), Version = 1 }], new NullChannel())
         {
             TeamId = teamId,
             ProjectId = projectId

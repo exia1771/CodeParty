@@ -60,6 +60,7 @@ public partial class MainWindow : Window
         // 2026-11-24: focus inside hidden floating tiles goes back to the chat composer.
         OverviewPane.FocusStranded += (_, _) => ChatView.FocusComposer();
         OverviewPane.TileLayoutStore = viewModel.TileLayoutStore;
+        OverviewPane.AttachMemberPanel(ChatView);
         OverviewPane.HostWindow = this;
         OverviewPane.EnsureHostVisible = () =>
         {
@@ -67,6 +68,7 @@ public partial class MainWindow : Window
         };
         OverviewPane.NavigateToMessage = (group, messageId, token) => ChatView.JumpToMessageAsync(group, messageId, token);
         this.viewModel = viewModel;
+        viewModel.InviteRequested += OnInviteRequested;
         viewModel.PromptDirectWorkspaceDirectoryAsync = (connector, initialPath) =>
             Task.FromResult(Members.ConversationReceiverWindow.PickConnectorDirectory(
                 this, viewModel.Gateway, connector, viewModel.SelectedGroup?.Name ?? connector.Label, initialPath));
@@ -90,6 +92,7 @@ public partial class MainWindow : Window
         {
             isClosed = true;
             AppLocalization.Current.LanguageChanged -= OnLanguageChanged;
+            viewModel.InviteRequested -= OnInviteRequested;
             OverviewPane.TileLayoutStore = null;
             StopRailTransition();
             if (frameSource is { IsDisposed: false } source) source.RemoveHook(OnWindowFrameMessage);
@@ -698,6 +701,16 @@ public partial class MainWindow : Window
         });
     }
 
+    private void OnInviteRequested(IChatHost? host)
+    {
+        preferredDialogOwners["invite"] = host switch
+        {
+            ChatWindowViewModel chat when chatWindows.TryGetValue(chat.SelectedGroup, out var popOut) => popOut,
+            null when dialogWindows.TryGetValue("group-settings", out var editor) => editor,
+            _ => this
+        };
+    }
+
     private void SyncDialogWindow(
         string key,
         Func<bool> getIsOpen,
@@ -807,6 +820,8 @@ public partial class MainWindow : Window
             if (dialogWindows.TryGetValue(key, out var current) && ReferenceEquals(current, window))
             {
                 dialogWindows.Remove(key);
+                // Closing an owner also closes its owned windows, bypassing their Closing event.
+                if (key == "invite" && viewModel.IsInviteOpen) viewModel.IsInviteOpen = false;
             }
 
         };
@@ -934,7 +949,6 @@ public partial class MainWindow : Window
         OverviewGap.Width = new GridLength(0);
         OverviewSplitter.Visibility = Visibility.Collapsed;
         OverviewFrame.Visibility = Visibility.Collapsed;
-        OverviewPane.Visibility = Visibility.Collapsed;
         // The header spans the whole row, so the chat header always reaches the caption buttons.
         ApplyCaptionInset(chatReachesCorner: true);
         UpdateChatInset();

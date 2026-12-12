@@ -144,12 +144,14 @@ public partial class ChatView : UserControl
             await workspace.ChangeFolderAsync(picker.FolderName);
     }
 
+    internal ActivityOverflowView? MemberPanel { get; set; }
+
     private void OnMembersAndTasksClick(object sender, RoutedEventArgs args)
     {
-        if (ObservedGroup is not { } group || DataContext is not IChatHost host || Window.GetWindow(this) is not { } owner) return;
-        EnsureActivityLayout();
-        if (ActivityLayout is { } layout)
-            ActivityOverflowWindow.Open(owner, host, group, layout, MembersAndTasksButton);
+        if (ObservedGroup is null || DataContext is not IChatHost host || MemberPanel is not { } panel) return;
+        host.ShowMembersTile();
+        panel.ShowMembers(restoreFocus: false, animate: false);
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, panel.FocusFirst);
     }
 
     private void OnAttachFileClick(object sender, RoutedEventArgs args)
@@ -1979,12 +1981,11 @@ public partial class ChatView : UserControl
 
     private void OpenBackgroundTasksPanelEntry(FrameworkElement? anchor, ViewModels.Background.BackgroundTaskItemViewModel? focusTask)
     {
-        if (ObservedGroup is not { } group || DataContext is not IChatHost host || Window.GetWindow(this) is not { } owner) return;
+        if (ObservedGroup is null || DataContext is not IChatHost host || MemberPanel is not { } panel) return;
         CloseActivityFlyout(restoreFocus: false);
-        EnsureActivityLayout();
-        if (ActivityLayout is not { } layout) return;
-        var window = ActivityOverflowWindow.Open(owner, host, group, layout, anchor);
-        window.ShowBackgroundTasks(focusTask, (targetGroup, messageId, token) => JumpToMessageAsync(targetGroup, messageId, token));
+        host.ShowMembersTile();
+        panel.ShowBackgroundTasks(focusFirst: focusTask is null);
+        if (focusTask is not null) panel.FocusTask(focusTask);
     }
 
     /// <summary>Compat no-op: the bottom +N button is retired in Phase 1.</summary>

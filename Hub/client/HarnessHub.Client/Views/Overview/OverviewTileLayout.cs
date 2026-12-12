@@ -427,7 +427,9 @@ public sealed class OverviewTileLayout : Panel
 
             var defaultCombinedHeight = HasFiles ? plan.WorkspaceFiles : folderRowHeight;
             var defaultCombinedRect = new Rect(defaultX, marginY, defaultWidth, Math.Max(folderRowHeight, defaultCombinedHeight));
-            var defaultFriendsRect = new Rect(defaultX, Math.Max(marginY, availableSize.Height - marginY - plan.Friends), defaultWidth, Math.Max(0, plan.Friends));
+            var defaultFriendsRect = combined is null
+                ? new Rect(defaultX, marginY, defaultWidth, Math.Min(usableHeight, 540))
+                : new Rect(defaultX, Math.Max(marginY, availableSize.Height - marginY - plan.Friends), defaultWidth, Math.Max(0, plan.Friends));
 
             if (combined is not null)
             {

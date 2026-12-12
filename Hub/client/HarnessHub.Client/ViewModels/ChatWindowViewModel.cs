@@ -59,9 +59,10 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
             DetailMember = null;
             InMain(main.RemoveFromGroupCommand, member);
         }, value => CanRemove(value as Members.MemberViewModel));
-        OpenInviteCommand = new RelayCommand(() => InMain(main.OpenInviteCommand, null), () => ShowsGroupTools);
+        OpenInviteCommand = new RelayCommand(() => _ = main.OpenInviteAsync(Listed, this),
+            () => ShowsGroupTools && main.OpenInviteCommand.CanExecute(Listed));
         OpenDecisionRulesCommand = new RelayCommand(OpenDecisionRules, () => ShowsDecisionGroupTool);
-        CloseOverviewCommand = new RelayCommand(() => IsTilesVisible = false);
+        CloseOverviewCommand = new RelayCommand(HideMembersTile);
         // The side panel opens on 全景, like the main window (2026-11-07 user: “右侧这个默认显示全景”).
         rightTab = 0;
         main.ConnectionErrorChanged += OnConnectionError;
@@ -111,22 +112,23 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
 
     internal OverviewTileLayoutStore TileLayoutStore => main.TileLayoutStore;
 
-    /// <summary>Phase 1 redesign retired floating overview tiles in pop-out windows too.</summary>
     public bool ShowsTilesToggle => false;
-
-    /// <summary>Floating overview tiles are retired in Phase 1.</summary>
-    public bool IsTilesVisible
-    {
-        get => false;
-        set { }
-    }
     public bool IsWorkspaceTileVisible => false;
-    public bool IsMembersTileVisible => false;
+    public bool IsTilesVisible => IsMembersTileVisible;
+    private bool isMembersTileVisible;
+    public bool IsMembersTileVisible
+    {
+        get => isMembersTileVisible;
+        private set
+        {
+            if (SetProperty(ref isMembersTileVisible, value)) OnPropertyChanged(nameof(IsTilesVisible));
+        }
+    }
 
     public void ToggleTiles() { }
     public void HideWorkspaceTile() { }
-    public void HideMembersTile() { }
-    public void ShowMembersTile() { }
+    public void HideMembersTile() => IsMembersTileVisible = false;
+    public void ShowMembersTile() => IsMembersTileVisible = true;
 
     // ---- Side panel (全景 / 群资源), per window -----------------------------------------------------------
 
