@@ -2861,19 +2861,22 @@ internal static class ChatRedesignPhase1Checks
         Drain();
         Assert(!daveBubble.IsPendingDetailsExpanded, "second click on PendingDetailsButton did not collapse details");
 
-        // 7. Locked Folder Popover check
-        var folderBtn = (ToggleButton)chat.FindName("FolderInfoButton");
-        var folderPopup = (Popup)chat.FindName("FolderInfoPopup");
-        folderBtn.IsChecked = true;
-        folderBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        // 7. The locked folder belongs to group settings.
+        Assert(chat.FindName("FolderInfoButton") is null, "folder button remained in the header");
+        // This offline fixture has no project ID. The real header command is covered by ChatWindowEditChecks.
+        fixture.Shell.GroupSettings.Load(group);
+        fixture.Shell.IsGroupSettingsOpen = true;
         Drain();
-        Assert(folderPopup.IsOpen, "FolderInfoPopup did not open");
-        var pathBox = (TextBox)chat.FindName("FolderReadOnlyPath");
-        var lockText = (TextBlock)chat.FindName("FolderLockReasonText");
+        var settingsWindow = window.FindOpenDialogWindow("group-settings")!;
+        var settings = ((ContentPresenter)settingsWindow.FindName("ContentHost")).Content as HarnessHub.Client.Views.Shell.GroupSettingsDialog;
+        var pathBox = (TextBox)settings!.FindName("FolderReadOnlyPath");
+        var lockText = (TextBlock)settings.FindName("FolderLockReasonText");
         Assert(pathBox.Text == @"D:\Workspace\CodePartyDemo" && !string.IsNullOrWhiteSpace(lockText.Text)
             && group.IsFolderLocked && lockText.Text == group.ViewedFolderLockReason,
-            $"FolderInfoPopup path/lock mismatch: path='{pathBox.Text}', lock='{lockText.Text}', expected='{group.ViewedFolderLockReason}'");
-        folderPopup.IsOpen = false;
+            $"group folder path/lock mismatch: path='{pathBox.Text}', lock='{lockText.Text}', expected='{group.ViewedFolderLockReason}'");
+        Assert(!((Button)settings.FindName("FolderChangeButton")).IsVisible, "locked workspace still allows changes");
+        Phase1MainWindowFixture.SaveElement(settingsWindow, output, "group-folder-locked.png");
+        settingsWindow.Close();
         Drain();
 
         // 8. Chat quote click + cross-tab ViewInListButton -> List mode integration on the SAME MainWindow!

@@ -829,6 +829,8 @@ public sealed class GroupSettingsViewModel : FormViewModel
 
     /// <summary>The group being edited, for the name placeholder and palette behind the preview.</summary>
     public GroupViewModel? Group => loadedGroup;
+    public GroupViewModel? Conversation { get; private set; }
+    public bool HasFolderDraft => Conversation?.ViewedWorkspaceBranch is null && Folder != (Group?.Repository ?? string.Empty);
 
     /// <summary>
     /// The version the draft was opened against. Saving must use this, not the live
@@ -1003,7 +1005,10 @@ public sealed class GroupSettingsViewModel : FormViewModel
     public string Folder
     {
         get => folder;
-        set => SetProperty(ref folder, value);
+        set
+        {
+            if (SetProperty(ref folder, value)) OnPropertyChanged(nameof(HasFolderDraft));
+        }
     }
 
     private string? folderLockReason;
@@ -1043,7 +1048,11 @@ public sealed class GroupSettingsViewModel : FormViewModel
         }
 
         Reset();
+        Conversation = group;
+        group = group.BranchViewSource ?? group;
         loadedGroup = group;
+        OnPropertyChanged(nameof(Conversation));
+        OnPropertyChanged(nameof(HasFolderDraft));
         group.PropertyChanged += OnGroupChanged;
         expectedVersion = group.ProjectVersion;
         originalAvatarRef = group.AvatarRef;

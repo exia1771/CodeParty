@@ -110,6 +110,12 @@ internal static class ChatWindowEditChecks
                     InvokeButton(open);
                     WaitUntil(() => panel.IsVisible);
                     Assert(layout.GetTileRect(role) == expected, "reopening lost placement");
+                    InvokeButton((Button)chat.FindName("EditGroupButton"));
+                    WaitUntil(() => main.FindOpenDialogWindow("group-settings") is not null);
+                    var mainEditor = main.FindOpenDialogWindow("group-settings")!;
+                    VerifyInvite(main, mainEditor, (Button)Child<GroupSettingsDialog>(mainEditor).FindName("InviteButton"), a, output, "main-editor");
+                    mainEditor.Close();
+                    Drain();
                     model.PopOutCommand.Execute(b);
                     WaitUntil(() => main.FindOpenChatWindow(b) is not null);
                     var pop = main.FindOpenChatWindow(b)!;
@@ -126,6 +132,14 @@ internal static class ChatWindowEditChecks
                     Assert(new Rect(narrow.RenderSize).Contains(bounds) && narrowPanel.EffectiveGroup == b, "members escaped narrow chat");
                     FlatShellChecks.Save(pop, output, "pop-members.png");
                     VerifyInvite(main, pop, (Button)narrowPanel.FindName("InviteButton"), b, output, "pop");
+                    InvokeButton(FindEditGroupButton(pop));
+                    WaitUntil(() => main.FindOpenDialogWindow("group-settings") is not null);
+                    var editor = main.FindOpenDialogWindow("group-settings")!;
+                    var settings = Child<GroupSettingsDialog>(editor);
+                    FlatShellChecks.Save(editor, output, "pop-edit.png");
+                    VerifyInvite(main, editor, (Button)settings.FindName("InviteButton"), b, output, "pop-editor");
+                    editor.Close();
+                    Drain();
                     Assert(main.WindowState == WindowState.Minimized && model.SelectedGroup == a, "invite activated main or switched group");
                     pop.Close();
                     Drain();

@@ -49,9 +49,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     public static readonly DependencyProperty EffectiveShowsGroupToolsProperty = DependencyProperty.Register(
         nameof(EffectiveShowsGroupTools), typeof(bool), typeof(ActivityOverflowView), new PropertyMetadata(false));
 
-    public static readonly DependencyProperty EffectiveShowsDecisionToolProperty = DependencyProperty.Register(
-        nameof(EffectiveShowsDecisionTool), typeof(bool), typeof(ActivityOverflowView), new PropertyMetadata(false));
-
     public static readonly DependencyProperty MemberRowsProperty = DependencyProperty.Register(
         nameof(MemberRows), typeof(IEnumerable), typeof(ActivityOverflowView), new PropertyMetadata(null));
 
@@ -164,12 +161,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     {
         get => (bool)GetValue(EffectiveShowsGroupToolsProperty);
         private set => SetValue(EffectiveShowsGroupToolsProperty, value);
-    }
-
-    public bool EffectiveShowsDecisionTool
-    {
-        get => (bool)GetValue(EffectiveShowsDecisionToolProperty);
-        private set => SetValue(EffectiveShowsDecisionToolProperty, value);
     }
 
     public IEnumerable? MemberRows
@@ -694,17 +685,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             EffectiveShowsGroupTools = showsTools;
         }
 
-        var showsDecision = host switch
-        {
-            MainWindowViewModel main => main.ShowsDecisionGroupTool,
-            ChatWindowViewModel chat => chat.ShowsDecisionGroupTool,
-            _ => false
-        };
-        if (EffectiveShowsDecisionTool != showsDecision)
-        {
-            EffectiveShowsDecisionTool = showsDecision;
-        }
-
         var count = rows?.Count ?? group?.Members.Count ?? 0;
         var heading = count > 0 || layout is null ? Loc.F("Chat.0068", count) : layout.OverflowHeading;
         if (HeadingText != heading)
@@ -798,7 +778,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     private void OnHostPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName is null or "" or nameof(IChatHost.SelectedGroup) or nameof(MainWindowViewModel.ShowsGroupTools)
-            or nameof(MainWindowViewModel.ShowsDecisionGroupTool) or nameof(MainWindowViewModel.OpenMemberCommand))
+            or nameof(MainWindowViewModel.OpenMemberCommand))
         {
             SyncContext();
         }
@@ -889,16 +869,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern uint GetDoubleClickTime();
-
-    private void OnDecisionRulesClick(object sender, RoutedEventArgs args)
-    {
-        CancelPendingProfile();
-        if (!KeepOpenOnNavigation && CloseRequested is not null)
-        {
-            // Let Button.Command open the Decision rules window before the popup closes.
-            Dispatcher.BeginInvoke(() => CloseRequested?.Invoke());
-        }
-    }
 
     private void OnInviteClick(object sender, RoutedEventArgs args)
     {

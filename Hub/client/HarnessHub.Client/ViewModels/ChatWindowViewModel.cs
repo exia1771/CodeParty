@@ -39,7 +39,7 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
         {
             if (!ShowsGroupTools || !main.OpenGroupSettingsCommand.CanExecute(Listed)) return;
             GroupSettingsRequested?.Invoke();
-            main.OpenGroupSettingsCommand.Execute(Listed);
+            main.OpenGroupSettingsCommand.Execute(SelectedGroup);
         }, () => ShowsGroupTools && main.OpenGroupSettingsCommand.CanExecute(Listed));
         OpenCreateGroupCommand = new RelayCommand(() => InMain(main.OpenCreateGroupCommand, null));
         OpenInMainCommand = new RelayCommand(() => InMain(null, null));
@@ -61,7 +61,6 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
         }, value => CanRemove(value as Members.MemberViewModel));
         OpenInviteCommand = new RelayCommand(() => _ = main.OpenInviteAsync(Listed, this),
             () => ShowsGroupTools && main.OpenInviteCommand.CanExecute(Listed));
-        OpenDecisionRulesCommand = new RelayCommand(OpenDecisionRules, () => ShowsDecisionGroupTool);
         CloseOverviewCommand = new RelayCommand(HideMembersTile);
         // The side panel opens on 全景, like the main window (2026-11-07 user: “右侧这个默认显示全景”).
         rightTab = 0;
@@ -177,10 +176,6 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
         && SelectedGroup.Members.Contains(member);
 
     public ICommand OpenInviteCommand { get; }
-
-    public ICommand OpenDecisionRulesCommand { get; }
-
-    public event Action<Decisions.DecisionProjectRulesViewModel>? DecisionRulesRequested;
 
     public bool ShowsDecisionGroupTool => ShowsGroupTools && main.SupportsDecisionApi && main.AllSettings.IsDecisionApiEnabled && SelectedGroup is { ProjectId: not null };
 
@@ -301,15 +296,6 @@ public sealed class ChatWindowViewModel : ObservableObject, IChatHost
         SelectedGroup.PropertyChanged -= OnGroupChanged;
         if (observedBranches is not null) observedBranches.PropertyChanged -= OnBranchesChanged;
         observedBranches = null;
-    }
-
-    private void OpenDecisionRules()
-    {
-        if (!ShowsDecisionGroupTool) return;
-        if (main.GetOrCreateDecisionProjectRules(SelectedGroup) is { } model)
-        {
-            DecisionRulesRequested?.Invoke(model);
-        }
     }
 
     private void OnMainPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs eventArgs)

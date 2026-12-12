@@ -24,7 +24,6 @@ public partial class ChatWindow : Window
     private bool frameUpdatePending;
     private bool isClosed;
     private IInputElement? focusBeforeDetail;
-    private Decisions.DecisionProjectRulesWindow? decisionRulesWindow;
 
     public ChatWindow(ChatWindowViewModel viewModel, Action<Window>? applyTitleBar = null)
     {
@@ -74,9 +73,6 @@ public partial class ChatWindow : Window
             OverviewPane.TileLayoutStore = null;
             if (frameSource is { IsDisposed: false } source) source.RemoveHook(OnWindowFrameMessage);
             viewModel.PropertyChanged -= OnViewModelChanged;
-            viewModel.DecisionRulesRequested -= ShowDecisionProjectRules;
-            decisionRulesWindow?.Close();
-            decisionRulesWindow = null;
         };
         Root.SizeChanged += (_, _) => ApplyLayout();
         Root.LayoutUpdated += (_, _) => UpdateChatInset();
@@ -91,26 +87,6 @@ public partial class ChatWindow : Window
         };
         PreviewKeyDown += OnPreviewKeyDown;
         viewModel.PropertyChanged += OnViewModelChanged;
-        viewModel.DecisionRulesRequested += ShowDecisionProjectRules;
-    }
-
-    private void ShowDecisionProjectRules(ViewModels.Decisions.DecisionProjectRulesViewModel model)
-    {
-        if (decisionRulesWindow is not null)
-        {
-            if (decisionRulesWindow.WindowState == WindowState.Minimized) decisionRulesWindow.WindowState = WindowState.Normal;
-            decisionRulesWindow.Activate();
-            return;
-        }
-
-        var window = new Decisions.DecisionProjectRulesWindow(model, w => applyTitleBar?.Invoke(w)) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar?.Invoke(window);
-        window.Closed += (_, _) =>
-        {
-            if (ReferenceEquals(decisionRulesWindow, window)) decisionRulesWindow = null;
-        };
-        decisionRulesWindow = window;
-        window.Show();
     }
 
     public ChatWindowViewModel ViewModel { get; }

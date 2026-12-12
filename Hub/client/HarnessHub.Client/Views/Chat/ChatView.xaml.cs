@@ -101,7 +101,6 @@ public partial class ChatView : UserControl
     private void RecoverWorkspaceFromFailure(WorkspaceFailureRow row)
     {
         if (ObservedGroup is not { } group || !group.WorkspaceFailures.Contains(row)) return;
-        FolderInfoPopup.IsOpen = false;
         row.OpenPrimaryRecovery(Window.GetWindow(this), Members.MemberMenu.CaptureHostScope(this, group));
     }
 
@@ -113,35 +112,6 @@ public partial class ChatView : UserControl
         var origin = anchor.TranslatePoint(default, HeaderBar);
         popup.HorizontalOffset = Math.Max(8 - origin.X, anchor.ActualWidth - width);
         popup.VerticalOffset = HeaderBar.ActualHeight - origin.Y - anchor.ActualHeight;
-    }
-
-    private void OnFolderInfoClick(object sender, RoutedEventArgs args)
-    {
-        PositionHeaderPopup(FolderInfoPopup, FolderInfoButton);
-        FolderInfoPopup.IsOpen = ObservedGroup is not null && FolderInfoButton.IsChecked == true;
-    }
-
-    private void OnFolderInfoPopupClosed(object? sender, EventArgs args) => FolderInfoButton.IsChecked = false;
-
-    private async void OnChooseFolder(object sender, RoutedEventArgs args)
-    {
-        if (DataContext is not IChatHost { SelectedGroup: { WorkspaceSessions: { CanChangeFolder: true } workspace } group })
-            return;
-        FolderInfoPopup.IsOpen = false;
-        var branchId = group.Branches?.ViewedBranchId;
-        var picker = new Microsoft.Win32.OpenFolderDialog
-        {
-            Title = group.ViewedWorkspaceBranch is not null ? Loc.T("Work.0191")
-                : group.IsDirect ? Loc.T("Work.0192") : Loc.T("Work.0193"),
-            Multiselect = false
-        };
-        var initial = group.Resources.IsRemote ? null
-            : group.ResourceFolder ?? (group.ViewedWorkspacePath is null ? group.Repository : null);
-        if (!string.IsNullOrWhiteSpace(initial) && System.IO.Directory.Exists(initial))
-            picker.InitialDirectory = initial;
-        if (picker.ShowDialog(Window.GetWindow(this)) == true && ReferenceEquals((DataContext as IChatHost)?.SelectedGroup, group)
-            && group.Branches?.ViewedBranchId == branchId)
-            await workspace.ChangeFolderAsync(picker.FolderName);
     }
 
     internal ActivityOverflowView? MemberPanel { get; set; }
@@ -588,7 +558,6 @@ public partial class ChatView : UserControl
         BubbleTab.IsChecked = !IsListMode;
         ListTab.IsChecked = IsListMode;
         ListFilterPopup.IsOpen = false;
-        FolderInfoPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
         if (IsListMode)
         {
@@ -675,7 +644,6 @@ public partial class ChatView : UserControl
             ObservedGroup?.Activity.SetShown(this, false);
             ObservedGroup?.Work.SetWatched(this, false);
             ListFilterPopup.IsOpen = false;
-            FolderInfoPopup.IsOpen = false;
             CloseActivityFlyout(restoreFocus: false);
             CloseModelPickerPopup(restoreFocus: false);
             ObserveAttachmentItems(null);
@@ -761,7 +729,7 @@ public partial class ChatView : UserControl
 
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || FolderInfoPopup.IsOpen || ListFilterPopup.IsOpen || ActivityFlyout.IsOpen || ModelPickerWindow?.IsActive == true)
+            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || ListFilterPopup.IsOpen || ActivityFlyout.IsOpen || ModelPickerWindow?.IsActive == true)
             {
                 return;
             }
@@ -816,7 +784,6 @@ public partial class ChatView : UserControl
         SetActivityLayout(next);
         if (BarSessionFeedback is not null) BarSessionFeedback.Visibility = Visibility.Collapsed;
         ListFilterPopup.IsOpen = false;
-        FolderInfoPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
         if (previous is not null)
         {
@@ -1859,7 +1826,6 @@ public partial class ChatView : UserControl
             return current.ViewModel;
         }
         ListFilterPopup.IsOpen = false;
-        FolderInfoPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
         CloseModelPickerPopup(restoreFocus: false);
 
@@ -1912,7 +1878,6 @@ public partial class ChatView : UserControl
 
     private void OpenBubbleActivityFlyout(GroupViewModel group, FriendActivityBubbleViewModel bubble, ActivityFlyoutMode mode, FrameworkElement anchor)
     {
-        FolderInfoPopup.IsOpen = false;
         ListFilterPopup.IsOpen = false;
         if (ActivityFlyout.IsOpen) ActivityFlyout.IsOpen = false;
         flyoutModel?.Dispose();

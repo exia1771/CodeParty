@@ -2544,10 +2544,21 @@ internal static class FriendReceiversChecks
                    && !msgButtons.Any(b => b.Content?.ToString() == "选择目录…"),
                 "Failed message bubble must retain manual Retry and remove duplicate 选择目录… button");
 
-            // Check BarSessionNotice fallback stays hidden while pills show all failed members.
+            // The redesigned chat has no pill bar. Verify a single recovery entry in chat and in group settings.
             var notices = (FrameworkElement)chatView.FindName("BarSessionNotice");
-            Assert(chatView.ActivityLayout is { HasHiddenWorkspaceFailures: false } && !notices.IsVisible,
-                "Fallback notice bar showed a duplicate entry while ActivityBar pills already displayed the failed member");
+            var recovery = (ItemsControl)chatView.FindName("WorkspaceRecoveryFallback");
+            Assert(notices.IsVisible && recovery.Items.Count == 1 && recovery.Items[0] == group.WorkspaceFailures[0],
+                "chat recovery must point to the failed member");
+            shell.GroupSettings.Load(group);
+            var settings = new GroupSettingsDialog { DataContext = shell };
+            var editor = new Window { Content = settings, Owner = window, ShowActivated = false, ShowInTaskbar = false };
+            editor.Show();
+            Drain();
+            Assert(FindVisualChildren<Button>(settings, b => b.DataContext == group.WorkspaceFailures[0]
+                && Equals(b.Content, group.WorkspaceFailures[0].PrimaryActionLabel)).Single().IsEnabled,
+                "group settings dropped recovery for the failed member");
+            editor.Close();
+            Drain();
 
             // Check right-side member list (ActivityOverflowView / FriendsList) renders same single status + unified context menu.
             var overflowRows = FindVisualChildren<Grid>(overflowView, g => ReferenceEquals(g.DataContext, bobRow)).ToArray();
@@ -2555,7 +2566,7 @@ internal static class FriendReceiversChecks
             Assert(overflowRows.Length > 0 && overflowActivity is { IsVisible: true, Text: "需选择目录" },
                 "Right-side member list (ActivityOverflowView) did not reflect the unified workspace warning state");
 
-            var pillMenu = new ContextMenu { PlacementTarget = FindVisualChildren<Button>(chatView, b => b.Name == "ActivityNow" && ReferenceEquals(b.DataContext, bobRow)).First() };
+            var pillMenu = new ContextMenu { PlacementTarget = FindVisualChildren<Button>(overflowView, b => b.Name == "OverflowWho" && ReferenceEquals(b.DataContext, bobRow)).First() };
             MemberMenu.Build(pillMenu, group, bob, group.OpenMemberCommand);
             var menuHeaders = pillMenu.Items.OfType<MenuItem>()
                 .Select(m => m.Header switch { TextBlock tb => tb.Text, string s => s, _ => string.Empty })
@@ -2621,35 +2632,19 @@ internal static class FriendReceiversChecks
             carol.UpdateReceiver(ReceiverStatusViewModel.NoInformation);
             Drain();
 
-            // 3. Narrow window overflow (shrink window so ChatView gets ~340 DIPs -> 1 pill slot -> working Alice keeps pill, failed Bob enters fallback strip).
+            // 3. Recovery remains available on narrow screens and while friend activity is hidden.
             window.Width = 700;
             Drain();
-            var layout = chatView.ActivityLayout!;
-            Assert(layout.Capacity == 1
-                   && layout.Rows.Count == 1
-                   && ReferenceEquals(layout.Rows[0], aliceRow)
-                   && layout.HasHiddenWorkspaceFailures
-                   && layout.HiddenWorkspaceFailures.Any(item => item.MembershipId == mBob)
-                   && notices.IsVisible,
-                $"Narrow window did not surface overflowing workspace failure in compact fallback notice (cap={layout.Capacity}, rows={layout.Rows.Count}, hidden={layout.HiddenWorkspaceFailures.Count}, notices={notices.IsVisible})");
-
-            // Restore wide width and verify ShowFriendActivity=false collapses ActivityBar while keeping compact fallback strip reachable.
+            Assert(notices.IsVisible && recovery.Items.Count == 2
+                && FindVisualChildren<Button>(recovery, b => b.Name == "FallbackRecoverButton" && b.IsVisible).Count() == 2,
+                "narrow chat did not expose both recovery actions");
             window.Width = 1360;
-            Drain();
             shell.Settings.ShowFriendActivity = false;
             Drain();
-            var bar = (FrameworkElement)chatView.FindName("ActivityBar");
-            Assert(!bar.IsVisible
-                   && layout.HasHiddenWorkspaceFailures
-                   && layout.HiddenWorkspaceFailures.Count == 2
-                   && notices.IsVisible,
-                "Hiding ActivityBar (ShowFriendActivity=false) failed to show compact workspace failure fallback");
-
+            Assert(notices.IsVisible && recovery.Items.Count == 2, "hiding activity also hid workspace recovery");
             shell.Settings.ShowFriendActivity = true;
             group.Thinking.Reset();
             Drain();
-            Assert(bar.IsVisible && !layout.HasHiddenWorkspaceFailures && !notices.IsVisible,
-                "Re-enabling ShowFriendActivity at wide width did not collapse fallback notice cleanly");
 
             // 4. Resolution clears warning state across pill & member list while failed message retains manual Retry (no auto-replay).
             wsVm.ApplyMembers([
@@ -2669,7 +2664,7 @@ internal static class FriendReceiversChecks
                    && failedMsg.RetryCommand!.CanExecute(null),
                 $"Resolving workspace failure did not clear pill/member warning or cleared unsent message's manual Retry (failures={group.WorkspaceFailures.Count}, warn={resolvedBobRow.HasWorkspaceWarning}, conn={resolvedBobRow.AvatarConnection}, failed={failedMsg.IsFailed})");
 
-            // 5. Direct chat: single failed friend renders 1 pill and no duplicate fallback.
+            // 5. Direct chat has a single recovery entry.
             shell.SelectedGroup = directGroup;
             directWsVm.ApplyMembers([MakeGroupMember(mDirect, agentBob, directFriend.Name, connBob, MakeFailed(directBranchId, 2, "directory_unavailable", "/home/wsl/direct-missing"))]);
             directGroup.RefreshWorkspaceFailures();
@@ -2678,9 +2673,8 @@ internal static class FriendReceiversChecks
                    && directGroup.Activity.Rows[0].HasWorkspaceWarning
                    && directGroup.Activity.Rows[0].InlineText == "目录不可用"
                    && directGroup.Activity.Rows[0].AvatarConnection == ConnectionState.Blocked
-                   && chatView.ActivityLayout is { HasHiddenWorkspaceFailures: false }
-                   && !notices.IsVisible,
-                "Direct chat did not surface failure inside the single member pill without duplicating fallback banner");
+                   && notices.IsVisible && recovery.Items.Count == 1,
+                "direct chat did not expose a single recovery action");
         }
         finally
         {

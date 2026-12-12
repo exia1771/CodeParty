@@ -76,6 +76,7 @@ internal static class GroupNotificationChecks
     {
         public GroupSettingsViewModel GroupSettings { get; } = new();
         public ICommand CloseGroupSettingsCommand { get; } = new RelayCommand(() => { });
+        public ICommand OpenInviteCommand { get; } = new RelayCommand(() => { });
         public ICommand DeleteGroupCommand { get; } = new RelayCommand(() => { });
     }
 

@@ -35,7 +35,6 @@ public partial class MainWindow : Window
     private bool askingToClose;
     private readonly Dictionary<GroupViewModel, ChatWindow> chatWindows = [];
     private readonly Dictionary<GroupViewModel, Shell.GroupDetailWindow> groupDetailWindows = [];
-    private readonly Dictionary<GroupViewModel, Decisions.DecisionProjectRulesWindow> decisionRulesWindows = [];
     private readonly Dictionary<string, Shell.DialogHostWindow> dialogWindows = [];
     private readonly Dictionary<string, string> dialogTitleKeys = new(StringComparer.Ordinal)
     {
@@ -96,7 +95,6 @@ public partial class MainWindow : Window
             OverviewPane.TileLayoutStore = null;
             StopRailTransition();
             if (frameSource is { IsDisposed: false } source) source.RemoveHook(OnWindowFrameMessage);
-            viewModel.DecisionRulesRequested -= ShowDecisionProjectRules;
             viewModel.ActivateRequested -= BringToFront;
             appearance.Detach();
         };
@@ -129,7 +127,6 @@ public partial class MainWindow : Window
         viewModel.PropertyChanged += OnViewModelChanged;
         viewModel.PopOutRequested += ShowChatWindow;
         viewModel.GroupDetailRequested += ShowGroupDetail;
-        viewModel.DecisionRulesRequested += ShowDecisionProjectRules;
         viewModel.ConversationRemoved += group =>
         {
             if (chatWindows.TryGetValue(group, out var window))
@@ -140,11 +137,6 @@ public partial class MainWindow : Window
             if (groupDetailWindows.TryGetValue(group, out var detail))
             {
                 detail.Close();
-            }
-
-            if (decisionRulesWindows.TryGetValue(group, out var rules))
-            {
-                rules.Close();
             }
         };
         viewModel.ActivateRequested += BringToFront;
@@ -235,11 +227,6 @@ public partial class MainWindow : Window
 
         foreach (var window in dialogWindows.Values)
         {
-            appearance.ApplyTitleBar(window);
-        }
-
-        foreach (var window in decisionRulesWindows.Values)
-        {
             ApplyOwnedTitleBars(window);
         }
 
@@ -263,26 +250,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowDecisionProjectRules(GroupViewModel group, ViewModels.Decisions.DecisionProjectRulesViewModel model)
-    {
-        if (decisionRulesWindows.TryGetValue(group, out var existing))
-        {
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
-            return;
-        }
-
-        var window = new Decisions.DecisionProjectRulesWindow(model, appearance.ApplyTitleBar) { Owner = this };
-        window.SourceInitialized += (_, _) => appearance.ApplyTitleBar(window);
-        window.Closed += (_, _) =>
-        {
-            decisionRulesWindows.Remove(group);
-        };
-        decisionRulesWindows[group] = window;
-        window.Show();
-    }
-
-    /// <summary>One window per conversation; asking again brings it forward. New windows cascade from the main one.</summary>
     /// <summary>One detail window per group (rail context menu "查看详情"); asking again brings it to the front.</summary>
     private void ShowGroupDetail(GroupViewModel group)
     {
@@ -595,10 +562,10 @@ public partial class MainWindow : Window
                 SyncDialogWindow("group-settings", () => viewModel.IsGroupSettingsOpen, Loc.T("Shell.0122"),
                     () =>
                     {
-                        var view = new Shell.GroupSettingsDialog();
+                        var view = new Shell.GroupSettingsDialog { ApplyTitleBar = appearance.ApplyTitleBar };
                         return (view, (Action)view.FocusFirst);
                     },
-                    480, 600, 400, 420,
+                    540, 720, 400, 420,
                     modal: false,
                     canClose: () => viewModel.CloseGroupSettingsCommand.CanExecute(null),
                     onUserClose: () => Execute(viewModel.CloseGroupSettingsCommand));
