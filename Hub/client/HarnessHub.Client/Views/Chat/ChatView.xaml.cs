@@ -704,7 +704,7 @@ public partial class ChatView : UserControl
         AddHandler(FriendActivityBubbleView.OpenBackgroundTasksPanelRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
         {
             args.Handled = true;
-            OpenBackgroundTasksPanelEntry(args.Anchor, args.Task);
+            OpenBackgroundTasksPanelEntry(args.Task, args.AgentId);
         }));
         ListSurface.LocateInChatRequested += OnListLocateInChatRequested;
         ListSurface.OpenOffPagePendingRequested += OnListOpenOffPagePendingRequested;
@@ -1923,7 +1923,7 @@ public partial class ChatView : UserControl
         args.Handled = true;
         if (task.IsSubagent) OpenSubagentEntry(task);
         else if (task.IsCommand) OpenCommandTaskEntry(task);
-        else OpenBackgroundTasksPanelEntry(anchor, task);
+        else OpenBackgroundTasksPanelEntry(task);
     }
 
     private void OpenSubagentEntry(ViewModels.Background.BackgroundTaskItemViewModel task)
@@ -1944,12 +1944,12 @@ public partial class ChatView : UserControl
         CommandActivityWindow.Open(group.Background, task, Window.GetWindow(this));
     }
 
-    private void OpenBackgroundTasksPanelEntry(FrameworkElement? anchor, ViewModels.Background.BackgroundTaskItemViewModel? focusTask)
+    private void OpenBackgroundTasksPanelEntry(ViewModels.Background.BackgroundTaskItemViewModel? focusTask, Guid? agentId = null)
     {
         if (ObservedGroup is null || DataContext is not IChatHost host || MemberPanel is not { } panel) return;
         CloseActivityFlyout(restoreFocus: false);
         host.ShowMembersTile();
-        panel.ShowBackgroundTasks(focusFirst: focusTask is null);
+        panel.ShowBackgroundTasks(focusFirst: focusTask is null, agentId: agentId);
         if (focusTask is not null) panel.FocusTask(focusTask);
     }
 

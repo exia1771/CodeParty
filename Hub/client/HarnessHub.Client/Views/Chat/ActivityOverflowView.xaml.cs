@@ -273,9 +273,10 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     public event Action<BackgroundTaskItemViewModel>? CommandRequested;
 
     /// <summary>Slides this card from 「全部成员」 to 「后台任务」 (instant when reduced motion is active).</summary>
-    public void ShowBackgroundTasks(bool focusFirst = true, bool animate = true)
+    public void ShowBackgroundTasks(bool focusFirst = true, bool animate = true, Guid? agentId = null)
     {
         if (observedBackground is not { IsAvailable: true } background) return;
+        BackgroundTasksView.FilterByFriend(agentId);
         CancelPendingProfile();
         if (isShowingBackgroundTasks)
         {
@@ -306,6 +307,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     {
         if (!isShowingBackgroundTasks) return;
         isShowingBackgroundTasks = false;
+        BackgroundTasksView.FilterByFriend(null);
         TransitionPages(toBackground: false, animate: animate);
         backgroundClock.Stop();
         observedBackground?.SetOpen(this, false);

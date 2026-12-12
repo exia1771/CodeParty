@@ -60,8 +60,10 @@ public sealed class RoundFlyoutRoutedEventArgs(
 public sealed class BackgroundTaskRoutedEventArgs(
     RoutedEvent routedEvent,
     BackgroundTaskItemViewModel? task,
-    FrameworkElement? anchor) : RoutedEventArgs(routedEvent)
+    FrameworkElement? anchor,
+    Guid? agentId = null) : RoutedEventArgs(routedEvent)
 {
+    public Guid? AgentId { get; } = agentId;
     public BackgroundTaskItemViewModel? Task { get; } = task;
     public FrameworkElement? Anchor { get; } = anchor;
 }
@@ -356,6 +358,7 @@ public partial class FriendActivityBubbleView : UserControl
 
     private void OpenTaskPickerMenu(FrameworkElement anchor, IReadOnlyList<BackgroundTaskItemViewModel> tasks)
     {
+        var agentId = tasks[0].Owner.AgentId;
         var menu = new ContextMenu();
         menu.SetResourceReference(Control.BackgroundProperty, "Brush.Surface.Card");
         menu.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
@@ -365,9 +368,11 @@ public partial class FriendActivityBubbleView : UserControl
         {
             var item = new MenuItem
             {
-                Header = $"{task.Title} · {task.StatusText}",
+                Header = task,
+                HeaderTemplate = (DataTemplate)FindResource("TaskMenuHeader"),
                 Icon = new HubIcon { Kind = task.KindIcon, Width = 13, Height = 13 }
             };
+            System.Windows.Automation.AutomationProperties.SetName(item, task.WindowTitle);
             item.Click += (_, _) =>
             {
                 var routed = task.IsSubagent
@@ -387,7 +392,7 @@ public partial class FriendActivityBubbleView : UserControl
             Icon = new HubIcon { Kind = "Tasks", Width = 13, Height = 13 }
         };
         openAll.Click += (_, _) =>
-            RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenBackgroundTasksPanelRequestedEvent, null, anchor));
+            RaiseEvent(new BackgroundTaskRoutedEventArgs(OpenBackgroundTasksPanelRequestedEvent, null, anchor, agentId));
         menu.Items.Add(openAll);
 
         menu.PlacementTarget = anchor;

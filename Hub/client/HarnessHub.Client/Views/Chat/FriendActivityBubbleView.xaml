@@ -8,6 +8,14 @@
              xmlns:chatViews="clr-namespace:HarnessHub.Client.Views.Chat"
              x:Name="BubbleRoot">
     <UserControl.Resources>
+        <DataTemplate x:Key="TaskMenuHeader">
+            <StackPanel Orientation="Horizontal">
+                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource BackgroundTaskStatus}" />
+                <TextBlock Text="{Binding Title}" Margin="7,0,0,0" VerticalAlignment="Center"
+                           MaxWidth="360" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" />
+            </StackPanel>
+        </DataTemplate>
+
         <Style x:Key="CompactGhostBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />

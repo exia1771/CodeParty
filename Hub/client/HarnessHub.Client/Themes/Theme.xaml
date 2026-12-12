@@ -8,5 +8,6 @@
         <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Themes/SecondaryWindows.xaml" />
         <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Themes/Quota.xaml" />
         <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Themes/HoverCards.xaml" />
+        <ResourceDictionary Source="pack://application:,,,/HarnessHub.Client;component/Views/Chat/BackgroundTaskStatus.xaml" />
     </ResourceDictionary.MergedDictionaries>
 </ResourceDictionary>

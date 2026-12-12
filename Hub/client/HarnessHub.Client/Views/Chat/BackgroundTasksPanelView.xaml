@@ -12,14 +12,6 @@
              x:Name="Root"
              Focusable="False">
     <UserControl.Resources>
-        <Style x:Key="TaskPill" TargetType="Border">
-            <Setter Property="CornerRadius" Value="8" />
-            <Setter Property="Padding" Value="6,2,7,2" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="HorizontalAlignment" Value="Right" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
-        </Style>
         <Style x:Key="TinyChip" TargetType="Border">
             <Setter Property="CornerRadius" Value="6" />
             <Setter Property="Padding" Value="6,1" />
@@ -180,18 +172,7 @@
                                        Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" MaxHeight="38"
                                        TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.Text}" />
                             <StackPanel Grid.Row="0" Grid.Column="2" VerticalAlignment="Top" HorizontalAlignment="Right">
-                                <Border x:Name="Pill" Style="{StaticResource TaskPill}" Background="{DynamicResource Brush.WarningSoft}">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Grid x:Name="Breath" Width="10" Height="10" Margin="0,0,4,0" VerticalAlignment="Center" Visibility="Collapsed">
-                                            <Ellipse x:Name="Halo" Fill="{DynamicResource Brush.Work.Halo}" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False" />
-                                            <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Work.Halo}" />
-                                        </Grid>
-                                        <controls:HubIcon x:Name="PillIcon" Kind="{Binding StatusIcon}" Width="11" Height="11" Margin="0,0,4,0"
-                                                          Foreground="{DynamicResource Brush.Warning}" />
-                                        <TextBlock x:Name="PillText" Text="{Binding StatusText}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource Brush.Warning}" />
-                                    </StackPanel>
-                                </Border>
+                                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource BackgroundTaskStatus}" />
                                 <controls:HubIcon x:Name="ActionGlyph" Kind="ChevronDown" Width="12" Height="12" HorizontalAlignment="Right" Margin="0,4,2,0"
                                                   Foreground="{DynamicResource Brush.TextSubtle}" />
                             </StackPanel>
@@ -255,27 +236,7 @@
                     <Setter TargetName="Header" Property="AutomationProperties.HelpText" Value="{loc:T Background.0079}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding StatusKey}" Value="running">
-                    <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                    <Setter TargetName="PillText" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-                    <Setter TargetName="PillIcon" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="Breath" Property="Visibility" Value="Visible" />
-                    <Setter TargetName="Halo" Property="behaviors:WorkMotion.Halo" Value="True" />
                     <Setter TargetName="CardFill" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding StatusKey}" Value="completed">
-                    <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Change.AddedSoft}" />
-                    <Setter TargetName="PillText" Property="Foreground" Value="{DynamicResource Brush.Change.Added}" />
-                    <Setter TargetName="PillIcon" Property="Foreground" Value="{DynamicResource Brush.Change.Added}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding StatusKey}" Value="failed">
-                    <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
-                    <Setter TargetName="PillText" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                    <Setter TargetName="PillIcon" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding StatusKey}" Value="cancelled">
-                    <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Hover}" />
-                    <Setter TargetName="PillText" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                    <Setter TargetName="PillIcon" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsLastKnown}" Value="True">
                     <Setter TargetName="CardFill" Property="Background" Value="{DynamicResource Brush.Surface.Reading}" />
