@@ -38,5 +38,11 @@ public sealed partial class GroupViewModel
         foreach (var cue in ReplyCues.Where(cue => cue.RootId == rootId).ToArray()) ReplyCues.Remove(cue);
     }
 
+    /// <summary>Removes exactly this cue, so a newer reply on the same root keeps its own bubble.</summary>
+    public void DismissReplyCue(FriendReplyCue cue)
+    {
+        if (ReplyCues.Contains(cue)) ReplyCues.Remove(cue);
+    }
+
     public void ClearReplyCues() => ReplyCues.Clear();
 }

@@ -31,6 +31,11 @@ public partial class ChatNavigator : UserControl
     /// <summary>Space kept free above the bottom edge for the “N 条新消息” capsule.</summary>
     private const double CapsuleClearance = 58;
     private static readonly TimeSpan SeenAfter = TimeSpan.FromSeconds(1.6);
+    /// <summary>
+    /// A reply cue waits this long before it appears, so a burst of replies shows one bubble instead of flickering
+    /// (2026-12-13 Exia: the bubble must stay a short delay, but show within 600 ms of the message reaching the client).
+    /// </summary>
+    private static readonly TimeSpan CueDelay = TimeSpan.FromMilliseconds(120);
 
     public static readonly DependencyProperty ListProperty = DependencyProperty.Register(
         nameof(List), typeof(ListBox), typeof(ChatNavigator), new PropertyMetadata(null, (element, args) => ((ChatNavigator)element).OnListChanged(args)));
@@ -40,9 +45,14 @@ public partial class ChatNavigator : UserControl
 
     private readonly Dictionary<Guid, FrameworkElement> cues = [];
     private readonly Dictionary<Guid, (Guid Reply, DateTime Since)> visibleSince = [];
+    /// <summary>The cue instance each bubble currently shows; a newer reply on the same root replaces it.</summary>
+    private readonly Dictionary<Guid, FriendReplyCue> cueInstances = [];
+    /// <summary>Clears or sets a bubble's failure feedback (null = none).</summary>
+    private readonly Dictionary<Guid, Action<string?>> cueFeedback = [];
     private ScrollViewer? scroll;
     private INotifyCollectionChanged? items;
     private DispatcherOperation? pending;
+    private DispatcherTimer? cueTimer;
     private bool markersDirty = true;
 
     public ChatNavigator()
@@ -55,7 +65,11 @@ public partial class ChatNavigator : UserControl
             Schedule();
         };
         Loaded += (_, _) => AttachMarkerGroup();
-        Unloaded += (_, _) => DetachMarkerGroup();
+        Unloaded += (_, _) =>
+        {
+            DetachMarkerGroup();
+            cueTimer?.Stop();
+        };
     }
 
     public ListBox? List
@@ -111,12 +125,18 @@ public partial class ChatNavigator : UserControl
         if (args.NewValue is GroupViewModel group) group.ReplyCues.CollectionChanged += OnCuesChanged;
         DetachMarkerGroup();
         if (IsLoaded) AttachMarkerGroup();
+        // The bubbles on screen belong to the conversation that is going away: drop them now, because the next refresh
+        // cannot run while the incoming list is still preparing and would leave them floating over the new conversation.
+        foreach (var element in cues.Values) Cues.Children.Remove(element);
+        cues.Clear();
         visibleSince.Clear();
+        cueInstances.Clear();
+        cueFeedback.Clear();
         markersDirty = true;
         Schedule();
     }
 
-    private void OnCuesChanged(object? sender, NotifyCollectionChangedEventArgs args) => Schedule();
+    private void OnCuesChanged(object? sender, NotifyCollectionChangedEventArgs args) => ScheduleCues();
 
     private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs args)
     {
@@ -131,6 +151,33 @@ public partial class ChatNavigator : UserControl
     {
         if (pending is { Status: DispatcherOperationStatus.Pending }) return;
         pending = Dispatcher.BeginInvoke(DispatcherPriority.Background, Refresh);
+    }
+
+    /// <summary>
+    /// A new reply cue is shown on its own short timer at a priority that running animations cannot starve.
+    /// The marker pass stays coalesced at Background priority; it was the reason a cue could appear seconds after
+    /// the message had already reached the client (measured 0.7–11 s under a rendering load, 2026-12-13).
+    /// </summary>
+    private void ScheduleCues()
+    {
+        if (cueTimer is null)
+        {
+            cueTimer = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = CueDelay };
+            cueTimer.Tick += (_, _) =>
+            {
+                cueTimer.Stop();
+                RefreshCues();
+            };
+        }
+        if (!cueTimer.IsEnabled) cueTimer.Start();
+    }
+
+    private void RefreshCues()
+    {
+        if (!IsVisible || List is not { } list || scroll is null) return;
+        var count = list.Items.Count;
+        var (first, last) = VisibleRange(list);
+        UpdateCues(list, count, first, last);
     }
 
     private double TrackTop => TrackInset;
@@ -180,6 +227,8 @@ public partial class ChatNavigator : UserControl
             Cues.Children.Remove(cues[gone]);
             cues.Remove(gone);
             visibleSince.Remove(gone);
+            cueInstances.Remove(gone);
+            cueFeedback.Remove(gone);
         }
         int above = 0, below = 0;
         foreach (var cue in live.Reverse())
@@ -198,7 +247,17 @@ public partial class ChatNavigator : UserControl
             {
                 element = CreateCue(cue, list);
                 cues[cue.RootId] = element;
+                cueInstances[cue.RootId] = cue;
                 Cues.Children.Add(element);
+            }
+            else if (!ReferenceEquals(cueInstances.GetValueOrDefault(cue.RootId), cue))
+            {
+                // A newer reply on the same root took this bubble over: nothing of the previous reply may stay on it
+                // (2026-12-13 复现：点旧提醒后新回复到达、旧导航失败，新提醒的徽标和 UIA 状态显示了旧回复的错误).
+                cueInstances[cue.RootId] = cue;
+                if (cueFeedback.TryGetValue(cue.RootId, out var clear)) clear(null);
+                AutomationProperties.SetName(element, cue.AccessibleName);
+                element.ToolTip = Loc.F("Chat.0573", cue.Friend.Name);
             }
             double x, y;
             var arrow = (Path)((Grid)element).Children[0];
@@ -232,6 +291,11 @@ public partial class ChatNavigator : UserControl
             Canvas.SetTop(element, Math.Clamp(y, -4, Math.Max(0, ActualHeight - BigCueSize)));
         }
     }
+
+    /// <summary>The clicked cue still owns its bubble only while the group holds that very instance for its root.</summary>
+    private bool IsStillCurrent(GroupViewModel group, FriendReplyCue clicked) =>
+        ReferenceEquals(Group, group)
+        && ReferenceEquals(group.ReplyCues.FirstOrDefault(cue => cue.RootId == clicked.RootId), clicked);
 
     /// <summary>0, +1, −1, +2, −2 … so several pinned cues fan out from the centre.</summary>
     private static int Spread(int slot) => slot == 0 ? 0 : slot % 2 == 1 ? (slot + 1) / 2 : -(slot / 2);
@@ -297,23 +361,61 @@ public partial class ChatNavigator : UserControl
         bubble.Children.Add(halo);
         bubble.Children.Add(ring);
         bubble.Children.Add(avatar);
+        // Shown when a click could not reach the reply: the cue stays for a retry, and says why it did not go away.
+        var badge = new Border
+        {
+            Width = 16, Height = 16, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, -2, -2, 0),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed,
+            Child = new TextBlock
+            {
+                Text = "!", FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Brushes.White,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        badge.SetResourceReference(Border.BackgroundProperty, "Brush.Warning");
+        bubble.Children.Add(badge);
         root.Children.Add(bubble);
+        void ShowFailure(string? message)
+        {
+            badge.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+            root.ToolTip = message ?? Loc.F("Chat.0573", cue.Friend.Name);
+            AutomationProperties.SetItemStatus(root, message ?? "");
+        }
+        cueFeedback[cue.RootId] = ShowFailure;
         root.MouseLeftButtonUp += async (_, args) =>
         {
+            // The bubble reacts to the left button only; a right-click release must not jump anywhere.
+            if (args.ChangedButton != MouseButton.Left) return;
             args.Handled = true;
             // A cue is keyed by root; a newer reply replaces its target even if its visual is reused.
-            var latest = Group?.ReplyCues.FirstOrDefault(item => item.RootId == cue.RootId);
-            if (latest is null) return;
+            var group = Group;
+            var latest = group?.ReplyCues.FirstOrDefault(item => item.RootId == cue.RootId);
+            if (group is null || latest is null) return;
             StopGlide();
+            ShowFailure(null);
             var view = FindAncestor<ChatView>(this);
-            if (view is null) return;
+            if (view is null)
+            {
+                ShowFailure(Loc.T("Chat.0001"));
+                return;
+            }
             try
             {
                 await view.NavigateReplyCueAsync(latest.ReplyMessageId ?? latest.RootId);
-                if (Group?.ReplyCues.FirstOrDefault(item => item.RootId == latest.RootId) == latest) Group.DismissReplyCue(latest.RootId);
+                // Only the bubble that was clicked goes away, and only in the conversation that owns it: a newer reply
+                // on the same root keeps its own cue, and a conversation switched to meanwhile is never touched.
+                group.DismissReplyCue(latest);
             }
-            catch (OperationCanceledException) { }
-            catch (Exception) { /* A failed navigation leaves the cue available for a retry. */ }
+            catch (OperationCanceledException)
+            {
+                if (IsStillCurrent(group, latest)) ShowFailure(Loc.T("Chat.0001"));
+            }
+            catch (Exception exception)
+            {
+                // A failed jump leaves the cue available for a retry, and says so instead of looking like a dead click —
+                // but only while the clicked cue is still the one this bubble shows.
+                if (IsStillCurrent(group, latest)) ShowFailure(string.IsNullOrWhiteSpace(exception.Message) ? Loc.T("Chat.0001") : exception.Message);
+            }
         };
         if (!Motion.IsReduced) Animate(bubble, halo);
         return root;

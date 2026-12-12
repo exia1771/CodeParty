@@ -7,6 +7,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -15,6 +16,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
@@ -469,7 +471,8 @@ internal static class UiPhase1Checks
             group.Append(new MessageItemViewModel(isMine ? null : friend, $"固定合成消息 {index + 1}：" + string.Concat(Enumerable.Repeat("用来撑开列表高度的文字。", 4)),
                 DateTimeOffset.Now.AddMinutes(-59 + index)) { MessageId = Guid.NewGuid() });
         }
-        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var host = new NavigatorHost(group);
+        var chat = new ChatView { DataContext = host };
         var window = Show(chat, 760, 600, "HarnessHub synthetic chat navigator");
         try
         {
@@ -486,18 +489,30 @@ internal static class UiPhase1Checks
                 $"navigator did not put one named anchor per own message ({markers.Children.Count} of {mine})");
             var tops = markers.Children.OfType<FrameworkElement>().Select(Canvas.GetTop).ToArray();
             Assert(tops.Zip(tops.Skip(1)).All(pair => pair.Second > pair.First), "anchors are not ordered top to bottom");
-            group.NoteFriendReply(root.MessageId!.Value, friend);
-            Pause(500);
+            // 2026-12-13: the reply cue is timed from the moment the reply reaches the client — the same dispatcher hop
+            // the event pump uses — until its bubble is on screen, and it is cleared by a real click on the avatar.
             var cues = (Canvas)navigator.FindName("Cues");
+            var rootId = root.MessageId!.Value;
+            var poolClock = Stopwatch.StartNew();
+            window.Dispatcher.InvokeAsync(() => group.NoteFriendReply(rootId, friend));
+            WaitFor(() => CueShown(cues));
+            var poolCueMs = poolClock.Elapsed.TotalMilliseconds;
             var cue = cues.Children.OfType<Grid>().Single();
             var arrow = (System.Windows.Shapes.Path)cue.Children[0];
             Assert(group.ReplyCues.Count == 1 && Canvas.GetTop(cue) <= 14 && arrow.Visibility == Visibility.Visible
                 && AutomationProperties.GetName(cue) == "合成好友 回复了一条消息，点击跳到那里",
                 $"a reply to an off-screen root was not pinned to the top with an arrow (top {Canvas.GetTop(cue):0.#})");
             Save(chat, screenshots, "chat-navigator.png");
-            group.DismissReplyCue(root.MessageId!.Value);
-            Pause(300);
-            Assert(cues.Children.Count == 0, "dismissing the cue left its bubble");
+            var callsBeforeClick = host.NavigationCalls;
+            ClickCue(window, cue);
+            WaitFor(() => group.ReplyCues.Count == 0 && cues.Children.Count == 0);
+            Assert(host.NavigationCalls == callsBeforeClick + 1 && group.ReplyCues.Count == 0 && cues.Children.Count == 0,
+                $"a real click on the avatar did not clear the reply cue (navigation calls {host.NavigationCalls}, cues {group.ReplyCues.Count}, bubbles {cues.Children.Count})");
+            // The click jumped to the root and left its 3 s location highlight animating; clear it so the marker reads
+            // below are not measured against a rendering load this check has just created.
+            ConversationLocationHighlight.Clear(chat);
+            ChatScroll.ScrollToEnd(list);
+            Pause(400);
 
             // 2026-11-10: an anchor glides to its message instead of jumping (several frames in between, ending with the top near 24 px).
             var target = list.Items.OfType<MessageItemViewModel>().First(message => message.IsMine);
@@ -512,7 +527,6 @@ internal static class UiPhase1Checks
                 $"anchor jump did not glide to the message (start {start:0}, after 60 ms {midway:0}, final top {top:0.#})");
 
             group.SetUserCallName("Synthetic Ming");
-            var rootId = root.MessageId!.Value;
             var involved = new List<MessageMarkerView>
             {
                 new(Guid.NewGuid(), rootId, friend.AgentId, DateTimeOffset.Now, MentionsSelf: true, RepliesToSelf: false),
@@ -570,6 +584,110 @@ internal static class UiPhase1Checks
             Assert(queried.Count == 1 && queried[0].SequenceEqual([rootId])
                 && AutomationProperties.GetName(updated).Contains("3 条"),
                 "a live folded reply did not update its corresponding mark or introduced a duplicate");
+
+            // 回复需要展开：折叠话题里的回复，点击后展开并跳到位，提醒随之清除。
+            var thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false };
+            var reply = new MessageItemViewModel(friend, "固定合成回复：需要展开话题才能看到。", DateTimeOffset.Now.AddMinutes(-58))
+            { MessageId = Guid.NewGuid(), ParentMessageId = rootId, ReplyToMessageId = rootId };
+            thread.Append(reply);
+            root.ReplyCount = 1;
+            root.InlineThread = thread;
+            root.IsThreadFolded = true;
+            group.Thread = thread;
+            host.Navigate = (_, _) => Task.FromResult(new MessageNavigationTarget(group, reply, thread));
+            var unfoldClock = Stopwatch.StartNew();
+            window.Dispatcher.InvokeAsync(() => group.NoteFriendReply(rootId, friend, reply.MessageId));
+            WaitFor(() => CueShown(cues));
+            var unfoldCueMs = unfoldClock.Elapsed.TotalMilliseconds;
+            ClickCue(window, cues.Children.OfType<Grid>().Single());
+            WaitFor(() => group.ReplyCues.Count == 0 && cues.Children.Count == 0);
+            Assert(group.ReplyCues.Count == 0 && cues.Children.Count == 0 && !root.IsThreadFolded,
+                "clicking a cue whose reply needed unfolding did not clear it");
+
+            // 同一话题后续又来新提醒：点击期间到达的新提醒不能被这次点击带走。
+            host.Navigate = (_, _) =>
+            {
+                group.NoteFriendReply(rootId, friend, reply.MessageId);
+                return Task.FromResult(new MessageNavigationTarget(group, reply, thread));
+            };
+            var repeatedClock = Stopwatch.StartNew();
+            window.Dispatcher.InvokeAsync(() => group.NoteFriendReply(rootId, friend, reply.MessageId));
+            WaitFor(() => CueShown(cues));
+            var repeatedCueMs = repeatedClock.Elapsed.TotalMilliseconds;
+            ClickCue(window, cues.Children.OfType<Grid>().Single());
+            WaitFor(() => group.ReplyCues.Count == 1 && cues.Children.Count == 1);
+            Assert(group.ReplyCues.Count == 1 && cues.Children.Count == 1,
+                $"a newer reply on the same root was lost by the click that dismissed the older one ({group.ReplyCues.Count} cues, {cues.Children.Count} bubbles)");
+            group.DismissReplyCue(rootId);
+            WaitFor(() => cues.Children.Count == 0);
+
+            // 点击过程中切换会话：既不能清到新会话，也不能把旧会话的气泡留在屏幕上。
+            var other = new GroupViewModel("合成另一群", "", Palette, [friend], new Channel()) { ProjectId = Guid.NewGuid() };
+            var otherRoot = new MessageItemViewModel(friend, "固定另一群根消息。", DateTimeOffset.Now.AddMinutes(-30)) { MessageId = Guid.NewGuid() };
+            other.Append(otherRoot);
+            other.NoteFriendReply(otherRoot.MessageId!.Value, friend);
+            host.Navigate = (_, _) =>
+            {
+                host.SelectedGroup = other;
+                return Task.FromResult(new MessageNavigationTarget(group, reply, thread));
+            };
+            var switchClock = Stopwatch.StartNew();
+            window.Dispatcher.InvokeAsync(() => group.NoteFriendReply(rootId, friend, reply.MessageId));
+            WaitFor(() => CueShown(cues));
+            var switchCueMs = switchClock.Elapsed.TotalMilliseconds;
+            ClickCue(window, cues.Children.OfType<Grid>().Single());
+            WaitFor(() => ReferenceEquals(host.SelectedGroup, other) && cues.Children.Count == 1);
+            Assert(other.ReplyCues.Count == 1 && group.ReplyCues.Count == 1 && cues.Children.Count == 1,
+                $"a click that switched conversations cleared the wrong one (other {other.ReplyCues.Count}, original {group.ReplyCues.Count}, bubbles {cues.Children.Count})");
+
+            // 回到原来的会话，再验证失败反馈与渲染负载下的出现耗时。
+            host.SelectedGroup = group;
+            WaitFor(() => ReferenceEquals(navigator.Group, group) && CueShown(cues));
+
+            // 加载失败：导航说「无法定位此消息，请重试」时，提醒要留下可重试，并且看得见原因。
+            host.Navigate = (_, _) => Task.FromException<MessageNavigationTarget>(new InvalidOperationException(HarnessHub.Client.Localization.Loc.T("Chat.0001")));
+            window.Dispatcher.InvokeAsync(() => group.NoteFriendReply(rootId, friend, reply.MessageId));
+            WaitFor(() => CueShown(cues));
+            var failedCue = cues.Children.OfType<Grid>().Single();
+            ClickCue(window, failedCue);
+            WaitFor(() => FailureBadge(failedCue) is { Visibility: Visibility.Visible });
+            Assert(group.ReplyCues.Count == 1 && FailureBadge(failedCue) is { Visibility: Visibility.Visible }
+                && AutomationProperties.GetItemStatus(failedCue) == HarnessHub.Client.Localization.Loc.T("Chat.0001")
+                && failedCue.ToolTip as string == HarnessHub.Client.Localization.Loc.T("Chat.0001"),
+                "a click whose jump failed left the cue without any visible reason");
+            Save(chat, screenshots, "chat-navigator-cue-failed.png");
+
+            // 新提醒替换旧实例：旧回复的失败反馈要清掉，不能留给新回复。
+            window.Dispatcher.InvokeAsync(() => group.NoteFriendReply(rootId, friend, reply.MessageId));
+            WaitFor(() => FailureBadge(failedCue) is not { Visibility: Visibility.Visible });
+            Assert(group.ReplyCues.Count == 1 && FailureBadge(failedCue) is not { Visibility: Visibility.Visible }
+                && string.IsNullOrEmpty(AutomationProperties.GetItemStatus(failedCue)),
+                "a newer reply on the same root kept the previous reply's failure feedback");
+
+            // 同话题重叠提醒：点旧提醒后新回复替换了同一个气泡，旧导航失败时不能把旧回复的错误写到新提醒上。
+            var overlapped = false;
+            host.Navigate = async (_, _) =>
+            {
+                // The newer reply arrives first and the bubble already shows it, and only then the older jump fails:
+                // nothing later clears a stale error, so the guard in the failure callback is what has to hold.
+                group.NoteFriendReply(rootId, friend, reply.MessageId);
+                overlapped = true;
+                await Task.Delay(400);
+                throw new InvalidOperationException("固定旧回复定位失败");
+            };
+            var overlapping = cues.Children.OfType<Grid>().Single();
+            ClickCue(window, overlapping);
+            WaitFor(() => overlapped);
+            Pause(900);
+            Assert(group.ReplyCues.Count == 1 && FailureBadge(overlapping) is not { Visibility: Visibility.Visible }
+                && string.IsNullOrEmpty(AutomationProperties.GetItemStatus(overlapping)),
+                "a failed jump for a replaced cue wrote its error onto the newer cue");
+
+            Assert(poolCueMs <= 600 && unfoldCueMs <= 600 && repeatedCueMs <= 600 && switchCueMs <= 600,
+                $"a reply cue took longer than 600 ms to appear (pool {poolCueMs:0}, unfold {unfoldCueMs:0}, same root {repeatedCueMs:0}, switch {switchCueMs:0} ms)");
+            Console.WriteLine($"PASS: reply cue appears {poolCueMs:0} ms (reply already in the pool), {unfoldCueMs:0} ms (reply needs unfolding), " +
+                $"{repeatedCueMs:0} ms (a later reply on the same root), {switchCueMs:0} ms (conversation switched meanwhile) " +
+                "after the reply reaches the client; a real avatar click clears it");
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: chat navigator anchors own messages in order, pins an off-screen reply cue at the top with an arrow, and glides to an anchor");
@@ -627,6 +745,57 @@ internal static class UiPhase1Checks
         }
         finally { shellWindow.Close(); }
         Console.WriteLine("PASS: merged overview groups changed files by worktree (header + friends) with the folder card on top; no panel header (one toggle in the chat header)");
+    }
+
+    private static bool CueShown(Canvas cues) =>
+        cues.Children.OfType<Grid>().Any(cue => cue.IsVisible && cue.ActualWidth > 0);
+
+    /// <summary>The "!" a cue shows when a click could not reach the reply.</summary>
+    private static Border? FailureBadge(Grid cue) =>
+        Descendants<Border>(cue).FirstOrDefault(border => border.Child is TextBlock { Text: "!" });
+
+    /// <summary>
+    /// Presses and releases the left button on whatever really sits under the avatar's centre, inside a dispatcher frame
+    /// so the click handler runs with the synchronization context real input has.
+    /// </summary>
+    private static void ClickCue(Window window, Grid cue)
+    {
+        var center = cue.TranslatePoint(new Point(cue.ActualWidth / 2, cue.ActualHeight / 2), window);
+        var hit = window.InputHitTest(center) as UIElement;
+        Assert(hit is Visual visual && cue.IsAncestorOf(visual),
+            $"the avatar's centre is not the cue itself but {hit?.GetType().Name ?? "nothing"}");
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            try
+            {
+                hit!.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent });
+                hit!.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.MouseUpEvent });
+            }
+            finally { frame.Continue = false; }
+        });
+        Dispatcher.PushFrame(frame);
+    }
+
+    private sealed class NavigatorHost(GroupViewModel group) : ObservableObject, IChatHost
+    {
+        private GroupViewModel selected = group;
+        public GroupViewModel SelectedGroup { get => selected; set => SetProperty(ref selected, value); }
+        public SettingsViewModel Settings { get; } = new();
+        public bool HasGroup => true;
+        public bool ShowFirstRun => false;
+        public bool IsLoading => false;
+        public bool ShowsDirectSetup => false;
+        public string? ServiceErrorText => null;
+        public int NavigationCalls { get; private set; }
+        public Func<Guid, CancellationToken, Task<MessageNavigationTarget>>? Navigate { get; set; }
+
+        public Task<MessageNavigationTarget> NavigateToMessageAsync(Guid messageId, CancellationToken cancellationToken)
+        {
+            NavigationCalls++;
+            return Navigate?.Invoke(messageId, cancellationToken)
+                ?? Task.FromResult(new MessageNavigationTarget(selected, selected.ChatItems.OfType<MessageItemViewModel>().First(), null));
+        }
     }
 
     private static Window Show(FrameworkElement content, double width, double height, string title)
