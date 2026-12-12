@@ -264,8 +264,7 @@ internal static class LongChatBenchmark
         var multiView = await ShowAsync(multiGroup);
         try
         {
-            var selectable = Descendants<SelectableMessage>(multiView).FirstOrDefault();
-            if (selectable is null) throw new InvalidOperationException("multi-block long message has no selectable body");
+            var selectable = await BodyAsync(multiView, multiMessage);
             // RichText.GetText is the input attached property, not evidence that rendering finished.
             await UntilAsync(() => selectable.Document.Blocks.Count >= 6 && RenderedText(selectable).Contains(tail, StringComparison.Ordinal), 15000);
             var rendered = RenderedText(selectable);
@@ -294,15 +293,12 @@ internal static class LongChatBenchmark
         var consecutiveView = await ShowAsync(consecutiveGroup);
         try
         {
-            var list = Descendants<ListBox>(consecutiveView).First();
             foreach (var order in new[] { new[] { 0, 1, 2 }, new[] { 2, 1, 0 } })
             {
                 foreach (var index in order)
                 {
                     var message = consecutive[index];
-                    var container = await EnsureContainerAsync(list, message);
-                    var selectable = Descendants<SelectableMessage>(container).FirstOrDefault()
-                        ?? throw new InvalidOperationException($"consecutive long message {index + 1} has no selectable body");
+                    var selectable = await BodyAsync(consecutiveView, message);
                     var marker = $"【连续末尾-{index + 1}】";
                     await UntilAsync(() => RenderedText(selectable).Contains(marker, StringComparison.Ordinal), 15000);
                 }
@@ -316,17 +312,18 @@ internal static class LongChatBenchmark
         }
     }
 
-    private static async Task<FrameworkElement> EnsureContainerAsync(ListBox list, MessageItemViewModel message)
+    private static async Task<SelectableMessage> BodyAsync(ChatView view, MessageItemViewModel message)
     {
-        for (var attempt = 0; attempt < 4; attempt++)
-        {
-            if (list.ItemContainerGenerator.ContainerFromItem(message) is FrameworkElement found) return found;
-            list.ScrollIntoView(message);
-            await Task.Delay(150);
-        }
-
-        return list.ItemContainerGenerator.ContainerFromItem(message) as FrameworkElement
-            ?? throw new InvalidOperationException("long message was not realized");
+        var list = ((ChatHistoryHost)view.FindName("MessageHistory")).ActiveList!;
+        // The latest friend message can be hosted by an activity bubble. Its hidden interaction
+        // editor also contains a SelectableMessage, so match the visible body by message identity.
+        var row = list.Items.Cast<object>().Single(item => ReferenceEquals(item, message)
+            || item is FriendActivityBubbleViewModel bubble && ReferenceEquals(bubble.CurrentMessage, message));
+        await ChatScroll.ScrollToItemAsync(list, row, CancellationToken.None, () => true);
+        SelectableMessage? FindBody() => Descendants<SelectableMessage>(list).SingleOrDefault(body =>
+            body is { IsVisible: true, Name: "BodyText" } && ReferenceEquals(body.DataContext, message));
+        await UntilAsync(() => FindBody() is not null, 15000);
+        return FindBody()!;
     }
 
     private static string RenderedText(SelectableMessage message)

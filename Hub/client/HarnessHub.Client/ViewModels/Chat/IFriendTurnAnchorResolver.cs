@@ -53,8 +53,21 @@ public interface IFriendTurnAnchorResolver
     /// </summary>
     FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, MessageItemViewModel message);
 
+    /// <summary>
+    /// Same resolution using a caller-owned index of the loaded messages. Projections that already
+    /// built that index for the whole stream must use this overload instead of rebuilding it per message.
+    /// </summary>
+    FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, MessageItemViewModel message,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex) =>
+        ResolveMessageAttribution(group, message);
+
     /// <summary>Returns the confirmed attribution for an arbitrary message/card ID in the viewed branch, or null.</summary>
     FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, Guid messageId);
+
+    /// <summary>Same resolution for an arbitrary ID using a caller-owned loaded-message index.</summary>
+    FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, Guid messageId,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex) =>
+        ResolveMessageAttribution(group, messageId);
 
     /// <summary>Returns the confirmed loaded top-level anchor for a single message (or null when unattributed/unloaded).</summary>
     Guid? ResolveMessageAnchor(GroupViewModel group, MessageItemViewModel message);
@@ -480,22 +493,25 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         return new FriendTurnAttribution(null, MembershipId: membershipId == Guid.Empty ? null : membershipId, AgentId: member.AgentId);
     }
 
-    public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, MessageItemViewModel message)
+    public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, MessageItemViewModel message) =>
+        ResolveMessageAttribution(group, message, BuildMessageIndex(group));
+
+    public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, MessageItemViewModel message,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex)
     {
         var branchKey = BranchKeyOf(group);
-        var byId = BuildMessageIndex(group);
 
         if (message.MessageId is { } msgId && messageAttributions.TryGetValue((branchKey, msgId), out var stored))
-            return ProjectStored(stored, byId, group);
+            return ProjectStored(stored, messageIndex, group);
 
         if (message.ReplyToMessageId is { } replyToId
-            && ResolveLoadedAnchor(replyToId, group) is { } exactReplyAnchor)
+            && ResolveLoadedAnchor(replyToId, group, messageIndex) is { } exactReplyAnchor)
         {
             return new FriendTurnAttribution(exactReplyAnchor, replyToId, AgentId: message.Author?.AgentId, MembershipId: message.Author?.MembershipId, IsConfirmed: true);
         }
 
         if (message.ParentMessageId is { } parentId
-            && ResolveLoadedAnchor(parentId, group) is { } exactParentAnchor)
+            && ResolveLoadedAnchor(parentId, group, messageIndex) is { } exactParentAnchor)
         {
             return new FriendTurnAttribution(exactParentAnchor, message.ReplyToMessageId ?? parentId, AgentId: message.Author?.AgentId, MembershipId: message.Author?.MembershipId, IsConfirmed: true);
         }
@@ -517,13 +533,17 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
     public FriendTurnAttribution ProjectAttribution(GroupViewModel group, ActivityTurnAttribution stored) =>
         ProjectStored(stored, BuildMessageIndex(group), group);
 
-    public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, Guid messageId)
+    public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, Guid messageId) =>
+        ResolveMessageAttribution(group, messageId, BuildMessageIndex(group));
+
+    public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, Guid messageId,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex)
     {
         if (messageId == Guid.Empty) return null;
         var branchKey = BranchKeyOf(group);
         if (!messageAttributions.TryGetValue((branchKey, messageId), out var stored))
             return null;
-        return ProjectStored(stored, BuildMessageIndex(group), group);
+        return ProjectStored(stored, messageIndex, group);
     }
 
     public Guid? ResolveMessageAnchor(GroupViewModel group, MessageItemViewModel message) =>
@@ -633,7 +653,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
                 IsConfirmed: true);
         }
 
-        var loadedAnchor = ResolveLoadedAnchor(stored.AnchorMessageId, group);
+        var loadedAnchor = ResolveLoadedAnchor(stored.AnchorMessageId, group, byId);
         return new FriendTurnAttribution(
             AnchorRootMessageId: loadedAnchor,
             SourceMessageId: stored.SourceMessageId,
@@ -661,6 +681,18 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
                 return id;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Indexed fast path for a confirmed anchor. The caller's index already covers every loaded
+    /// top-level message and thread reply; only an anchor that is not a message (for example a card)
+    /// falls back to the original top-level/thread scan, preserving that behavior.
+    /// </summary>
+    private static Guid? ResolveLoadedAnchor(Guid? anchorMessageId, GroupViewModel group,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> byId)
+    {
+        if (anchorMessageId is not { } id || id == Guid.Empty) return null;
+        return byId.ContainsKey(id) ? id : ResolveLoadedAnchor(anchorMessageId, group);
     }
 
     internal static IEnumerable<ThreadViewModel> EnumerateThreads(GroupViewModel group)

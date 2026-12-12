@@ -3,9 +3,11 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
@@ -101,6 +103,66 @@ internal static class BubbleLayoutChecks
             Console.WriteLine($"PASS: grouped bubble layout at 760/420, light/dark/high-contrast; class={firstBubble.CornerRadius}, continuation={secondBubble.CornerRadius}, body={longBody.ActualWidth:0}x{longBody.ActualHeight:0}");
         }
         finally { window.Close(); Drain(); }
+        CheckActivityRowReuse();
+    }
+
+    private static void CheckActivityRowReuse()
+    {
+        MemberViewModel Friend(string name) => new(name, "developer", Colors.CadetBlue, Colors.SteelBlue,
+            Presence.Idle, "", []) { AgentId = Guid.NewGuid() };
+        var a = Friend("合成甲");
+        var b = Friend("合成乙");
+        var group = new GroupViewModel("合成回收检查", "固定测试群", [Colors.CadetBlue, Colors.SteelBlue], [a, b], new Channel());
+        var now = DateTimeOffset.Now;
+        for (var i = 0; i < 60; i++)
+            group.Append(new MessageItemViewModel(null, $"合成正文 {i}", now.AddSeconds(i)) { MessageId = Guid.NewGuid() });
+        group.Append(new MessageItemViewModel(a, "第一条", now.AddSeconds(60)) { MessageId = Guid.NewGuid() });
+        group.Append(new MessageItemViewModel(b, "第二条", now.AddSeconds(61)) { MessageId = Guid.NewGuid() });
+
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 760, 800);
+        try
+        {
+            var history = (ChatHistoryHost)view.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            var list = history.ActiveList!;
+            var viewer = Descendants<ScrollViewer>(list).First();
+            var rows = list.Items.OfType<FriendActivityBubbleViewModel>().ToArray();
+            var generator = list.ItemContainerGenerator;
+            Assert(rows.Length == 2 && generator.ContainerFromItem(rows[0]) is not null, "expected both activity rows at the end");
+            var newest = (FrameworkElement)generator.ContainerFromItem(rows[1]);
+            var bubble = Descendants<FriendActivityBubbleView>(newest).Single();
+            viewer.ScrollToTop();
+            list.UpdateLayout();
+            Drain();
+            Assert(viewer.VerticalOffset < 1 && generator.ContainerFromItem(rows[0]) is null
+                && ReferenceEquals(generator.ContainerFromItem(rows[1]), newest)
+                && newest.TranslatePoint(default, viewer).Y >= viewer.ViewportHeight,
+                "scrolling to the top should keep only the newest activity row offscreen");
+
+            Phase1MainWindowFixture.PumpTask(ChatScroll.ScrollToItemAsync(list, rows[1], CancellationToken.None, () => true));
+            var y = newest.TranslatePoint(default, viewer).Y;
+            Assert(y >= 0 && y < viewer.ViewportHeight && ReferenceEquals(bubble, Descendants<FriendActivityBubbleView>(newest).Single())
+                && ReferenceEquals(bubble.DataContext, rows[1]), "reveal lost the retained bubble or missed the viewport");
+            list.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(list)!, Environment.TickCount, Key.Home)
+            {
+                RoutedEvent = Keyboard.PreviewKeyDownEvent
+            });
+            viewer.ScrollToTop();
+            list.UpdateLayout();
+            Drain();
+            group.Append(new MessageItemViewModel(a, "顶部阅读时的新消息", now.AddSeconds(62)) { MessageId = Guid.NewGuid() });
+            list.UpdateLayout();
+            Drain();
+            Assert(viewer.VerticalOffset < 1 && ChatScroll.GetUnseenCount(list) > 0,
+                $"offscreen activity stole the reader anchor or cleared unread messages ({viewer.VerticalOffset}, {ChatScroll.GetUnseenCount(list)})");
+            group.ResetTimeline();
+            ChatSwitchCoverChecks.WaitReady(history);
+            Assert(generator.ContainerFromItem(rows[1]) is null && !list.IsAncestorOf(bubble),
+                "reset kept a stale activity bubble attached");
+            Console.WriteLine("PASS: two activity rows, bounded offscreen reuse, reveal, unread and reset");
+        }
+        finally { window.Close(); Drain(); }
     }
 
     private static Grid RowFor(ListBox list, MessageItemViewModel message)
@@ -153,10 +215,13 @@ internal static class BubbleLayoutChecks
                 scroll.ScrollToTop();
                 list.UpdateLayout();
                 Drain();
+                var top = scroll.VerticalOffset;
                 scroll.ScrollToEnd();
                 list.UpdateLayout();
                 Drain();
                 samples.Add(step.Elapsed.TotalMilliseconds);
+                Assert(top < 1 && scroll.ScrollableHeight > 0 && scroll.ScrollableHeight - scroll.VerticalOffset < 1,
+                    "bubble benchmark did not complete a full top/end round trip");
             }
             samples.Sort();
             var p95 = samples[(int)Math.Ceiling(samples.Count * 0.95) - 1];

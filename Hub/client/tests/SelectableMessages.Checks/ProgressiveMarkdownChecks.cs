@@ -3,16 +3,62 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 
 internal static class ProgressiveMarkdownChecks
 {
-    public static async Task RunAsync()
+    public static async Task RunAsync(string folder)
     {
+        await CheckLongPlainTextAsync(folder);
         await CheckSemanticParagraphAsync();
         await CheckBlocksAndRecycleAsync();
         Console.WriteLine("PASS: progressive native Markdown preserves full paragraph text, graphemes, formatting, links, selection, shared AST reuse and recycled-control cancellation");
+    }
+
+    private static async Task CheckLongPlainTextAsync(string folder)
+    {
+        const string file = "long-plain-fixture.txt";
+        System.IO.File.WriteAllText(System.IO.Path.Combine(folder, file), "synthetic");
+        var source = new string('a', 511) + "e\u0301" + new string('b', 4200)
+            + " **literal** @TestFriend " + new string('c', 6000) + " " + file;
+        var body = new SelectableMessage();
+        RichText.SetIsPlainText(body, true);
+        RichText.SetSelfName(body, "TestFriend");
+        RichText.SetText(body, source);
+        body.Measure(new Size(520, double.PositiveInfinity));
+        var firstLength = Text(body).Length - 2; // TextRange includes the paragraph's final CRLF.
+        Assert(firstLength is >= 4096 and < 4096 + 512 && !RichText.GetIsPreparing(body),
+            $"the initial layout should stop at the first complete slice after 4K (length={firstLength})");
+        var paragraph = (Paragraph)body.Document.Blocks.FirstBlock;
+        Assert(paragraph.Inlines.FirstInline is Run { Text.Length: 511 }, "a chunk split a combining sequence");
+        var first = (Run)paragraph.Inlines.FirstInline;
+        body.Selection.Select(first.ContentStart.GetPositionAtOffset(4)!, first.ContentStart.GetPositionAtOffset(14)!);
+        // Workspace bindings can arrive after the first measure, before queued appends run.
+        RichText.SetFolder(body, folder);
+        var window = Show(body);
+        try
+        {
+            await UntilAsync(() => paragraph.Inlines.OfType<Hyperlink>().Any(), "long literal text lost file discovery");
+            Assert(Text(body) == source + "\r\n" && body.Document.Blocks.Count == 1
+                && body.Selection.Text == new string('a', 10), "literal markup, paragraph or selection changed");
+            Assert(paragraph.Inlines.OfType<Run>().Any(run => run.Text == "@TestFriend" && run.FontWeight == FontWeights.SemiBold),
+                "long literal text lost the mention");
+            var all = new string('z', 14000);
+            RichText.SetText(body, all);
+            body.Measure(new Size(520, double.PositiveInfinity));
+            ApplicationCommands.SelectAll.Execute(null, body);
+            Assert(body.Selection.Text.TrimEnd('\r', '\n') == all, "Ctrl+A selected only the first literal chunk");
+            RichText.SetText(body, new string('d', 16000));
+            body.Measure(new Size(520, double.PositiveInfinity));
+            RichText.SetText(body, "replacement");
+            body.Measure(new Size(520, double.PositiveInfinity));
+            await body.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            Assert(Text(body) == "replacement\r\n", "a queued literal append wrote into a recycled body");
+        }
+        finally { window.Close(); }
+        Console.WriteLine("PASS: progressive plain text, graphemes, literal markup, mentions, file links, selection and recycling");
     }
 
     private static async Task CheckSemanticParagraphAsync()
