@@ -154,6 +154,7 @@ public partial class FriendActivityBubbleView : UserControl
     public FriendActivityBubbleView()
     {
         InitializeComponent();
+        ActivityBodyFold.Attach(BodyText, BodyViewport, BodyToggle);
     }
 
     private FriendActivityBubbleViewModel? Bubble => DataContext as FriendActivityBubbleViewModel;
