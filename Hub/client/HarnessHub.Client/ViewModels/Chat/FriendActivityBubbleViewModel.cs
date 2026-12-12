@@ -226,6 +226,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public MemberViewModel Member { get; }
     public string MemberKey { get; }
     public string BubbleKey { get; }
+    /// <summary>Stable creation order inside the projection; keeps same-anchor bubbles from swapping.</summary>
+    internal long StableOrder { get; set; }
     public Guid? AgentId => Member.AgentId;
     public string AuthorName => Member.Name;
 
@@ -667,6 +669,19 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         UpdatePendingInteractions(nextPending);
         AttachActivityRow(historical ? null : nextActivityRow);
         UpdatePlanActivitiesAndUsage(historical ? frozenHistoricalPlan : nextPlan, nextBackgroundTasks, snapshot, attributedActivities);
+        RaiseAllDisplayProperties();
+    }
+
+    /// <summary>
+    /// Freezes the last visible state when the bubble loses its live round before its durable
+    /// snapshot has been read. Content is kept at the confirmed anchor; the next snapshot page
+    /// updates this same instance through <see cref="UpdateState"/>.
+    /// </summary>
+    internal void RetainAsHistorical()
+    {
+        if (isHistoricalSnapshot) return;
+        IsHistoricalSnapshot = true;
+        AttachActivityRow(null);
         RaiseAllDisplayProperties();
     }
 

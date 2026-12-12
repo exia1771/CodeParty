@@ -205,6 +205,7 @@ public sealed partial class ProjectConnection
         timelineActivities.Reset();
         attributionLoader.ResetForHistoryClear(branchId);
         snapshotLoader.ResetForHistoryClear(branchId);
+        group.ChatStream.ResetForHistoryClear();
         ScheduleBranchReload();
     }
 

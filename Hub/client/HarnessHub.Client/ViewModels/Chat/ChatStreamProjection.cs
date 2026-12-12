@@ -47,6 +47,8 @@ public sealed class ChatStreamProjection : IDisposable
     private readonly GroupViewModel group;
     private readonly ChatItemCollection items = [];
     private readonly Dictionary<string, FriendActivityBubbleViewModel> bubblesByKey = new(StringComparer.Ordinal);
+    private readonly HashSet<string> retainedPendingSnapshot = new(StringComparer.Ordinal);
+    private long nextBubbleOrder;
     private readonly Dictionary<MessageItemViewModel, FlatThreadBarViewModel> threadBarsByRoot = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<InteractionCardViewModel> observedCards = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<MessageItemViewModel> observedRoots = new(ReferenceEqualityComparer.Instance);
@@ -82,6 +84,17 @@ public sealed class ChatStreamProjection : IDisposable
 
     /// <summary>Re-evaluates the projection (e.g. after explicit backend turn attribution updates).</summary>
     public void Refresh() => Rebuild();
+
+    /// <summary>
+    /// Drops retained pre-snapshot bubbles when the shown branch's history is cleared. The normal
+    /// stale-evidence cleanup would otherwise keep the frozen old round because its anchor and
+    /// attribution are cleared outside this projection.
+    /// </summary>
+    public void ResetForHistoryClear()
+    {
+        ResetBranchState();
+        Rebuild();
+    }
 
     /// <summary>
     /// Resolves a message ID to the visible chat-stream item (either directly in the stream or hosted
@@ -154,6 +167,8 @@ public sealed class ChatStreamProjection : IDisposable
     {
         foreach (var bubble in bubblesByKey.Values) bubble.Detach();
         bubblesByKey.Clear();
+        retainedPendingSnapshot.Clear();
+        nextBubbleOrder = 0;
         threadBarsByRoot.Clear();
     }
 
@@ -407,7 +422,13 @@ public sealed class ChatStreamProjection : IDisposable
         var suppressedTopLevel = new HashSet<MessageItemViewModel>(ReferenceEqualityComparer.Instance);
         var suppressedReplies = new HashSet<MessageItemViewModel>(ReferenceEqualityComparer.Instance);
         var hostedCards = new HashSet<InteractionCardViewModel>(ReferenceEqualityComparer.Instance);
-        var tailBubbles = new List<FriendActivityBubbleViewModel>();
+        var tailBubbles = new List<(FriendActivityBubbleViewModel Bubble, DateTimeOffset StartedAt)>();
+        // A confirmed round that was live and has no durable snapshot yet must not vanish when the
+        // next round starts. Keep its last visible state at the confirmed anchor until evidence arrives.
+        var retainedLiveBubbles = bubblesByKey
+            .Where(entry => entry.Value.AnchorRootMessageId is not null
+                && (!entry.Value.IsHistoricalSnapshot || retainedPendingSnapshot.Contains(entry.Key)))
+            .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
 
         foreach (var memberKey in memberOrder)
         {
@@ -621,7 +642,10 @@ public sealed class ChatStreamProjection : IDisposable
 
                 activeBubbleKeys.Add(bKey);
                 if (!bubblesByKey.TryGetValue(bKey, out var bubble))
+                {
                     bubblesByKey[bKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, bKey);
+                    bubble.StableOrder = nextBubbleOrder++;
+                }
 
                 bubble.AnchorRootMessageId = bucket.Attribution.AnchorRootMessageId;
                 bubble.TriggerMessageId = bucket.Attribution.SourceMessageId;
@@ -678,7 +702,7 @@ public sealed class ChatStreamProjection : IDisposable
                 {
                     // Unattributed or unloaded-anchor live turn: never steal prior standalone messages!
                     bubble.ReplacedStandaloneMessage = null;
-                    tailBubbles.Add(bubble);
+                    tailBubbles.Add((bubble, BucketStartedAt(member, bucket, bucketActivityRow, bucketPlan)));
                 }
                 else
                 {
@@ -697,7 +721,7 @@ public sealed class ChatStreamProjection : IDisposable
                     else
                     {
                         bubble.ReplacedStandaloneMessage = null;
-                        tailBubbles.Add(bubble);
+                        tailBubbles.Add((bubble, BucketStartedAt(member, bucket, bucketActivityRow, bucketPlan)));
                     }
                 }
             }
@@ -718,7 +742,10 @@ public sealed class ChatStreamProjection : IDisposable
                 {
                     activeBubbleKeys.Add(unattrKey);
                     if (!bubblesByKey.TryGetValue(unattrKey, out var bubble))
+                    {
                         bubblesByKey[unattrKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, unattrKey);
+                        bubble.StableOrder = nextBubbleOrder++;
+                    }
 
                     bubble.AnchorRootMessageId = null;
                     bubble.TriggerMessageId = null;
@@ -745,7 +772,10 @@ public sealed class ChatStreamProjection : IDisposable
                 {
                     activeBubbleKeys.Add(unattrKey);
                     if (!bubblesByKey.TryGetValue(unattrKey, out var bubble))
+                    {
                         bubblesByKey[unattrKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, unattrKey);
+                        bubble.StableOrder = nextBubbleOrder++;
+                    }
 
                     bubble.AnchorRootMessageId = null;
                     bubble.TriggerMessageId = null;
@@ -764,9 +794,54 @@ public sealed class ChatStreamProjection : IDisposable
                         messageIndex);
 
                     foreach (var card in unattributedPending) hostedCards.Add(card);
-                    tailBubbles.Add(bubble);
+                    tailBubbles.Add((bubble, UnattributedStartedAt(activityRow, rawPlan, unattributedBg)));
                 }
             }
+        }
+
+        // Keep a previously confirmed live round at its anchor until its snapshot (or another
+        // durable observation) arrives. A newly attributed round with the same logical key is
+        // authoritative and takes over immediately, so this never keeps a superseded duplicate.
+        // Scope both sets by member. A broadcast can give A and B the same action and anchor;
+        // B staying on the old round must not hide A's retained old bubble (and vice versa).
+        var activeActions = new HashSet<(string MemberKey, string Action)>();
+        var activeAnchors = new HashSet<(string MemberKey, Guid Anchor)>();
+        foreach (var key in activeBubbleKeys)
+        {
+            if (!bubblesByKey.TryGetValue(key, out var activeBubble)) continue;
+            if (!string.IsNullOrEmpty(activeBubble.ActionId))
+                activeActions.Add((activeBubble.MemberKey, activeBubble.ActionId));
+            if (activeBubble.AnchorRootMessageId is { } activeAnchor)
+                activeAnchors.Add((activeBubble.MemberKey, activeAnchor));
+        }
+
+        foreach (var (key, bubble) in retainedLiveBubbles)
+        {
+            if (activeBubbleKeys.Contains(key))
+            {
+                retainedPendingSnapshot.Remove(key);
+                continue;
+            }
+            if (bubble.AnchorRootMessageId is not { } anchorId) continue;
+            if (!string.IsNullOrEmpty(bubble.ActionId)
+                    ? activeActions.Contains((bubble.MemberKey, bubble.ActionId))
+                    : activeAnchors.Contains((bubble.MemberKey, anchorId)))
+                continue;
+
+            bubble.RetainAsHistorical();
+            retainedPendingSnapshot.Add(key);
+            activeBubbleKeys.Add(key);
+            if (!bubblesByAnchorId.TryGetValue(anchorId, out var retainedAtAnchor))
+                bubblesByAnchorId[anchorId] = retainedAtAnchor = [];
+            retainedAtAnchor.Add(bubble);
+        }
+
+        // Retention appends a frozen bubble after the active list. Restore the stable creation
+        // order so multiple bubbles under one root never swap between rebuilds.
+        foreach (var anchored in bubblesByAnchorId.Values)
+        {
+            if (anchored.Count > 1)
+                anchored.Sort((left, right) => left.StableOrder.CompareTo(right.StableOrder));
         }
 
         // Remove bubbles for snapshots no longer present in this branch.
@@ -774,6 +849,7 @@ public sealed class ChatStreamProjection : IDisposable
         {
             bubblesByKey[staleKey].Detach();
             bubblesByKey.Remove(staleKey);
+            retainedPendingSnapshot.Remove(staleKey);
         }
 
         // 7. Build ordered ChatItems projection from GroupViewModel.TimelineItems + anchored snapshots.
@@ -884,14 +960,63 @@ public sealed class ChatStreamProjection : IDisposable
                 foreach (var bubble in list) next.Add(bubble);
             }
         }
-        foreach (var tail in tailBubbles)
-            next.Add(tail);
+        // Unanchored live bubbles keep their chronological start order, independent of roster order.
+        // Anchored bubbles stay at their confirmed anchor; only the tail is ordered here.
+        foreach (var tail in tailBubbles
+                     .Select((entry, order) => (entry, order))
+                     .OrderBy(item => item.entry.StartedAt)
+                     .ThenBy(item => item.order))
+            next.Add(tail.entry.Bubble);
 
         foreach (var staleRoot in threadBarsByRoot.Keys.Where(r => !usedRoots.Contains(r)).ToArray())
             threadBarsByRoot.Remove(staleRoot);
 
         SyncCollection(next);
     }
+
+    /// <summary>
+    /// Start time used only to order unanchored live activity bubbles at the tail. The newest
+    /// evidence wins only when it is earlier than what is already known, so a late detail update
+    /// cannot move an older live round below a newer one. <see cref="DateTimeOffset.MaxValue"/>
+    /// means no time evidence: callers retain their existing roster order for that tie.
+    /// </summary>
+    private static DateTimeOffset BucketStartedAt(MemberViewModel member, RoundBucket bucket,
+        ActivityRowViewModel? row, WorkPlanViewModel? plan)
+    {
+        var start = DateTimeOffset.MaxValue;
+        if (bucket.IsLive && row is not null) start = Earlier(start, row.StartedAt);
+        if (bucket.IsLive && member.Receiver.ActiveTurn is { } active &&
+            (string.IsNullOrEmpty(bucket.Attribution.ActionId) ||
+             string.Equals(active.ActionId, bucket.Attribution.ActionId, StringComparison.Ordinal)))
+            start = Earlier(start, active.StartedAt);
+        if (bucket.Snapshot is { } snapshot)
+        {
+            start = Earlier(start, snapshot.FirstStartedAt);
+            start = Earlier(start, snapshot.LastExecution?.StartedAt);
+            start = Earlier(start, snapshot.ObservedAt);
+        }
+        foreach (var activity in bucket.TimelineActivities)
+            start = Earlier(start, activity.StartedAt == default ? activity.ObservedAt : activity.StartedAt);
+        foreach (var message in bucket.Messages)
+            start = Earlier(start, message.CreatedAt);
+        if (plan is not null) start = Earlier(start, plan.UpdatedAt);
+        foreach (var task in bucket.BackgroundTasks)
+            start = Earlier(start, task.Row.Source.Task.StartedAt);
+        return start;
+    }
+
+    private static DateTimeOffset UnattributedStartedAt(ActivityRowViewModel? row, WorkPlanViewModel? plan,
+        IReadOnlyList<BackgroundTaskItemViewModel> tasks)
+    {
+        var start = DateTimeOffset.MaxValue;
+        if (row is not null) start = Earlier(start, row.StartedAt);
+        if (plan is not null) start = Earlier(start, plan.UpdatedAt);
+        foreach (var task in tasks) start = Earlier(start, task.Row.Source.Task.StartedAt);
+        return start;
+    }
+
+    private static DateTimeOffset Earlier(DateTimeOffset current, DateTimeOffset? candidate) =>
+        candidate is { } value && value != default && value < current ? value : current;
 
     private static string? DetermineLiveRoundKey(
         string memberKey,

@@ -60,6 +60,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--tail-activity-order-only"))
+            {
+                ChatTailActivityOrderChecks.Run();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--chat-redesign-phase1-only"))
             {
                 ChatRedesignPhase1Checks.Run(output);
