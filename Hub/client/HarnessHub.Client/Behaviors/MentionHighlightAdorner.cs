@@ -33,6 +33,7 @@ internal sealed class MentionHighlightAdorner : Adorner
             return;
         }
 
+        var (first, end) = VisibleRange(textBox);
         var color = TryFindResource("Brush.MentionText") as Brush ?? textBox.Foreground;
         var mask = OpaqueBackground(textBox);
         var typeface = new Typeface(textBox.FontFamily, textBox.FontStyle, textBox.FontWeight, textBox.FontStretch);
@@ -44,6 +45,8 @@ internal sealed class MentionHighlightAdorner : Adorner
         drawingContext.PushClip(new RectangleGeometry(new Rect(textBox.RenderSize)));
         foreach (var (start, length) in MentionText.Find(text, names(), fallback: false))
         {
+            if (start >= end) break;
+            if (start + length <= first) continue;
             // A selected mention keeps the TextBox's own rendering so the selection stays visible.
             if (textBox.SelectionLength > 0 && start < selectionEnd && selectionStart < start + length)
             {
@@ -75,6 +78,21 @@ internal sealed class MentionHighlightAdorner : Adorner
         }
 
         drawingContext.Pop();
+    }
+
+    // Use complete visual lines, including partially visible lines. A clip alone still
+    // makes TextBox format every offscreen line queried by GetRectFromCharacterIndex.
+    internal static (int First, int End) VisibleRange(TextBox box)
+    {
+        if (box.ExtentHeight <= box.ViewportHeight) return (0, box.Text.Length);
+        var first = box.GetFirstVisibleLineIndex();
+        var last = box.GetLastVisibleLineIndex();
+        // During reflow WPF can still report the previous viewport before line metrics exist.
+        var lines = box.LineCount;
+        if (first < 0 || last < first || last >= lines) return (0, 0);
+        var start = box.GetCharacterIndexFromLineIndex(first);
+        var end = last + 1 < lines ? box.GetCharacterIndexFromLineIndex(last + 1) : box.Text.Length;
+        return start >= 0 && start <= end && end <= box.Text.Length ? (start, end) : (0, 0);
     }
 
     /// <summary>The first solid, fully opaque background behind the composer; null when there is none.</summary>
