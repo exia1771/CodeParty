@@ -690,6 +690,9 @@ public sealed class ChatStreamProjection : IDisposable
                     {
                         if (!bucketHasActiveOrPending)
                         {
+                            // The folded thread owns this hidden reply. Retention must not emit it
+                            // again as a standalone bubble under its activity anchor.
+                            retainedLiveBubbles.Remove(bKey);
                             foreach (var card in bucket.HistoryCards) hostedCards.Add(card);
                             continue;
                         }
@@ -939,6 +942,10 @@ public sealed class ChatStreamProjection : IDisposable
                 continue;
             }
             if (bubble.AnchorRootMessageId is not { } anchorId) continue;
+            if (messageIndex.TryGetValue(anchorId, out var anchorMessage)
+                && threadByReply.TryGetValue(anchorMessage, out var anchorThread)
+                && !anchorThread.Root.IsThreadExpanded)
+                continue;
             if (!string.IsNullOrEmpty(bubble.ActionId)
                     ? activeActions.Contains((bubble.MemberKey, bubble.ActionId))
                     : activeAnchors.Contains((bubble.MemberKey, anchorId)))
