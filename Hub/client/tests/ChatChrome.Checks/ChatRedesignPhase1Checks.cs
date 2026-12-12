@@ -4802,6 +4802,184 @@ internal static class ChatRedesignPhase1Checks
                 "locating Alice's bubble-hosted reply from Bob's reply bubble failed");
         }
         finally { window.Close(); Drain(); }
+
+        // 8. Exact repro from 6510e1db: 1 friend reply + 4 user replies with (a) late attribution arrival and (b) working -> idle transition
+        CheckLateAttributionAndWorkingToIdleThreadReplies();
+    }
+
+    private static void CheckLateAttributionAndWorkingToIdleThreadReplies()
+    {
+        var now = DateTimeOffset.Now.AddMinutes(-10);
+        var projectId = Guid.NewGuid();
+        var aliceId = Guid.NewGuid();
+        var aliceMem = Guid.NewGuid();
+        var alice = new MemberViewModel("前端 · 灵雀", "frontend", Color.FromRgb(0xC0, 0x73, 0x8A), Color.FromRgb(0xA6, 0x5B, 0x72), Presence.Idle, "", [])
+        { AgentId = aliceId, MembershipId = aliceMem };
+        var group = new GroupViewModel("归属迟到与状态切换复验", "合成数据", [Colors.SeaGreen], [alice], new Channel());
+        group.SetUserCallName("Exia");
+
+        var rootId = Guid.NewGuid();
+        var root = new MessageItemViewModel(null, "主楼：复验 1 条好友回复 + 4 条本人回复的归属迟到与工作中变空闲。", now) { MessageId = rootId };
+        group.AppendTimeline(root, root.CreatedAt);
+
+        var u1Id = Guid.NewGuid();
+        var rFriendId = Guid.NewGuid();
+        var u2Id = Guid.NewGuid();
+        var u3Id = Guid.NewGuid();
+        var u4Id = Guid.NewGuid();
+        var u1 = new MessageItemViewModel(null, "本人回复 1", now.AddMinutes(1)) { MessageId = u1Id, ParentMessageId = rootId, ReplyToMessageId = rootId, SupportsReply = false };
+        var rFriend = new MessageItemViewModel(alice, "好友回复 1（归属稍后到达）", now.AddMinutes(2)) { MessageId = rFriendId, ParentMessageId = rootId, ReplyToMessageId = u1Id, SupportsReply = false };
+        var u2 = new MessageItemViewModel(null, "本人回复 2", now.AddMinutes(3)) { MessageId = u2Id, ParentMessageId = rootId, ReplyToMessageId = rFriendId, SupportsReply = false };
+        var u3 = new MessageItemViewModel(null, "本人回复 3", now.AddMinutes(4)) { MessageId = u3Id, ParentMessageId = rootId, ReplyToMessageId = u2Id, SupportsReply = false };
+        var u4 = new MessageItemViewModel(null, "本人回复 4", now.AddMinutes(5)) { MessageId = u4Id, ParentMessageId = rootId, ReplyToMessageId = u3Id, SupportsReply = false };
+
+        var thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false };
+        foreach (var item in new[] { u1, rFriend, u2, u3, u4 }) thread.Append(item);
+        group.ThreadOpener = _ => Task.CompletedTask;
+        root.InlineThread = thread;
+        root.ReplyCount = 5;
+        root.IsThreadFolded = false;
+        group.RefreshChatStream();
+
+        static Guid? IdOf(ChatItemViewModel item) => item switch
+        {
+            MessageItemViewModel msg => msg.MessageId,
+            FriendActivityBubbleViewModel bubble => bubble.CurrentMessage?.MessageId,
+            _ => null
+        };
+
+        List<Guid> ProjectedThreadReplyIds(FlatThreadBarViewModel bar) => group.ChatItems
+            .Skip(group.ChatItems.IndexOf(bar) + 1)
+            .Select(IdOf).Where(id => id is not null).Select(id => id!.Value).ToList();
+
+        var bar = group.ChatItems.OfType<FlatThreadBarViewModel>().Single();
+
+        // (a1) Before attribution arrives: friend reply is inside expanded thread once, in exact order
+        Assert(ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id])
+            && group.ChatItems.Count(i => IdOf(i) == rFriendId) == 1
+            && !group.ChatItems.Take(group.ChatItems.IndexOf(bar)).OfType<FriendActivityBubbleViewModel>().Any(),
+            "before late attribution, friend reply was not projected cleanly inside the expanded thread");
+
+        // (a2) Late attribution page arrives -> friend reply becomes hosted by activity bubble IN PLACE inside expanded thread (still once, never moved above bar!)
+        var actLate = ReceiverKeys.ActionId(Guid.NewGuid());
+        var lateAttr = new ActivityTurnAttribution(aliceMem, aliceId, actLate, Guid.NewGuid(), rootId, rootId);
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
+            projectId, Guid.Empty,
+            Turns: [lateAttr],
+            Messages: [new(rFriendId, lateAttr)],
+            Activities: [],
+            BackgroundTasks: []));
+        group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(projectId, Guid.Empty,
+        [
+            new ChatActivitySnapshotView
+            {
+                Attribution = lateAttr, Sequence = 1, FirstStartedAt = now.AddMinutes(2).AddSeconds(-5), ObservedAt = now.AddMinutes(2),
+                LastOutcome = new ReceiverOutcome { ActionId = actLate, EventId = Guid.NewGuid(), Outcome = ReceiverOutcomes.Replied, At = now.AddMinutes(2) }
+            }
+        ], HasMore: false, LatestSequence: 1, NextSequence: null));
+        group.RefreshChatStream();
+
+        Assert(ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id])
+            && group.ChatItems.Count(i => IdOf(i) == rFriendId) == 1
+            && group.ChatItems.OfType<FriendActivityBubbleViewModel>().Count(b => b.CurrentMessage == rFriend) == 1
+            && !group.ChatItems.Take(group.ChatItems.IndexOf(bar)).OfType<FriendActivityBubbleViewModel>().Any(),
+            "late attribution moved friend reply out of the expanded thread or duplicated it");
+
+        // (a3) Collapsing hides ALL 5 replies (neither the 3 recent user replies nor the attributed friend bubble leak out)
+        root.IsThreadFolded = true;
+        group.RefreshChatStream();
+        Assert(!bar.HasPreviewSummary && bar.PreviewCount == 0
+            && group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, bar]),
+            "collapsing 1-friend + 4-user thread leaked recent user replies or friend bubble");
+
+        // (b1) Working -> Idle while expanded: live reply appears once inside thread while working, and stays once in place after becoming idle
+        root.IsThreadFolded = false;
+        var rWorkId = Guid.NewGuid();
+        var actWork = ReceiverKeys.ActionId(Guid.NewGuid());
+        var workEventId = Guid.NewGuid();
+        var rWork = new MessageItemViewModel(alice, "好友工作态回复（稍后变空闲）", now.AddMinutes(6))
+        { MessageId = rWorkId, ParentMessageId = rootId, ReplyToMessageId = u4Id, SupportsReply = false };
+        var workAttr = new ActivityTurnAttribution(aliceMem, aliceId, actWork, workEventId, u4Id, u4Id);
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
+            projectId, Guid.Empty, Turns: [workAttr], Messages: [new(rWorkId, workAttr)], Activities: [], BackgroundTasks: []));
+        thread.Append(rWork);
+        root.ReplyCount = 6;
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actWork, StartedAt = now.AddMinutes(6) },
+            ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+        group.RefreshChatStream();
+
+        var workingBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actWork);
+        Assert(!workingBubble.IsHistoricalSnapshot
+            && ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id, rWorkId])
+            && group.ChatItems.Count(i => IdOf(i) == rWorkId) == 1,
+            "working friend reply did not appear once in place inside expanded thread");
+
+        // Transition Working -> Idle
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle,
+            LastOutcome = new ReceiverOutcome { ActionId = actWork, EventId = workEventId, Outcome = ReceiverOutcomes.Replied, At = now.AddMinutes(6).AddSeconds(5) },
+            ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+        group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(projectId, Guid.Empty,
+        [
+            new ChatActivitySnapshotView
+            {
+                Attribution = workAttr, Sequence = 2, FirstStartedAt = now.AddMinutes(6), ObservedAt = now.AddMinutes(6).AddSeconds(5),
+                LastOutcome = new ReceiverOutcome { ActionId = actWork, EventId = workEventId, Outcome = ReceiverOutcomes.Replied, At = now.AddMinutes(6).AddSeconds(5) }
+            }
+        ], HasMore: false, LatestSequence: 2, NextSequence: null));
+        group.RefreshChatStream();
+
+        var idleBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actWork);
+        Assert(idleBubble.IsHistoricalSnapshot
+            && ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id, rWorkId])
+            && group.ChatItems.Count(i => IdOf(i) == rWorkId) == 1
+            && !group.ChatItems.Take(group.ChatItems.IndexOf(bar)).OfType<FriendActivityBubbleViewModel>().Any(),
+            "working->idle transition moved, hid, or duplicated friend reply in expanded thread");
+
+        // (b2) Working -> Idle while collapsed: live active reply shows under bar while working, then folds cleanly away on idle
+        root.IsThreadFolded = true;
+        var rFoldWorkId = Guid.NewGuid();
+        var actFoldWork = ReceiverKeys.ActionId(Guid.NewGuid());
+        var foldWorkEventId = Guid.NewGuid();
+        var rFoldWork = new MessageItemViewModel(alice, "折叠态活跃回复（结束后应收起）", now.AddMinutes(7))
+        { MessageId = rFoldWorkId, ParentMessageId = rootId, ReplyToMessageId = u4Id, SupportsReply = false };
+        var foldWorkAttr = new ActivityTurnAttribution(aliceMem, aliceId, actFoldWork, foldWorkEventId, u4Id, u4Id);
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
+            projectId, Guid.Empty, Turns: [foldWorkAttr], Messages: [new(rFoldWorkId, foldWorkAttr)], Activities: [], BackgroundTasks: []));
+        thread.Append(rFoldWork);
+        root.ReplyCount = 7;
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actFoldWork, StartedAt = now.AddMinutes(7) },
+            ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+        group.RefreshChatStream();
+
+        var foldedWorkingBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actFoldWork);
+        Assert(group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, bar, foldedWorkingBubble]),
+            "working reply in collapsed thread leaked older replies or failed to surface below bar");
+
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle,
+            LastOutcome = new ReceiverOutcome { ActionId = actFoldWork, EventId = foldWorkEventId, Outcome = ReceiverOutcomes.Replied, At = now.AddMinutes(7).AddSeconds(4) },
+            ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+        group.RefreshChatStream();
+        Assert(group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, bar]),
+            "working->idle in collapsed thread left completed reply bubble outside the collapsed bar");
+
+        root.IsThreadFolded = false;
+        group.RefreshChatStream();
+        Assert(ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id, rWorkId, rFoldWorkId]),
+            "re-expanding after collapsed working->idle lost reply order or count");
     }
 
     private sealed class LocateTestHost(GroupViewModel group, Func<Guid, CancellationToken, Task<MessageNavigationTarget>> navigate) : IChatHost
