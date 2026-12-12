@@ -32,7 +32,9 @@ internal static class ChatListModeChecks
 {
     public static void Run(string? output)
     {
-        CheckConnectedTimeline();
+        // Start the connection inside the WPF synchronization context. Its branch callbacks
+        // must run on the same dispatcher as the rail and connection teardown.
+        Pump(Dispatcher.CurrentDispatcher.InvokeAsync(CheckConnectedTimeline).Task);
         var agentId = Guid.NewGuid();
         var friend = new MemberViewModel("合成好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = agentId };
         var group = new GroupViewModel("列表模式候选", "固定合成数据", [Colors.CadetBlue, Colors.SteelBlue], [friend], new Channel());
@@ -415,8 +417,9 @@ internal static class ChatListModeChecks
             var groups = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().ToArray();
             Assert(groups.Length == 1 && !groups[0].IsExpanded && groups[0].Owner == friend
                 && groups[0].Items.Select(row => row.View.ActivityId).SequenceEqual(
-                    new[] { "synth-skill", "synth-tool", "synth-tool-other-turn", "synth-unturned", "synth-plan" }),
-                "tools, skills and plans across turns did not retain their order in one friend group");
+                    new[] { "synth-skill", "synth-tool", "synth-tool-other-turn", "synth-unturned" })
+                && surface.VisibleRows[surface.VisibleRows.IndexOf(groups[0]) + 1] is ChatListActivityRowViewModel { IsPlan: true },
+                "plan adjustment must divide otherwise consecutive tools without moving them");
             // 只有真正绑定阶段的观测被折进阶段摘要；两位好友重叠的阶段各折各的，其余行留在原时间位置。
             folded = surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().ToArray();
             Assert(folded.Length == 2, "each finished phase must fold exactly its own bound rows");
@@ -483,7 +486,7 @@ internal static class ChatListModeChecks
 
             surface.Filter!.ShowSkills = false;
             Pause(220);
-            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single().Items.Count == 4
+            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single().Items.Count == 3
                 && surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().SelectMany(g => g.Items)
                     .Concat(surface.VisibleRows.OfType<ChatListActivityRowViewModel>()).All(row => !row.IsSkill),
                 "Skill filter did not hide the real Skill row");
@@ -507,12 +510,12 @@ internal static class ChatListModeChecks
             Assert(surface.Activities.Items.Count == 10 && surface.Activities.Items.Any(row => row.View.ActivityId == "synth-older"),
                 "NextSequence history page did not prepend the older observation");
             var extended = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
-            Assert(extended.IsExpanded && extended.Items.Count == 5 && extended.Items[0].View.ActivityId == "synth-head"
+            Assert(extended.IsExpanded && extended.Items.Count == 4 && extended.Items[0].View.ActivityId == "synth-head"
                 && extended.Items[1].View.ActivityId == "synth-tool", "history prepend lost expansion behind a hidden Skill");
             Assert(pagingScroll.VerticalOffset > beforeOffset + 1 && Math.Abs(EarlyTop() - earlyTop) <= 1,
                 $"older page shifted the visible message from {earlyTop} to {EarlyTop()} (offset {beforeOffset} to {pagingScroll.VerticalOffset})");
             surface.Filter.ShowSkills = true;
-            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single() is { IsExpanded: true, Items.Count: 6 },
+            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single() is { IsExpanded: true, Items.Count: 5 },
                 "restoring the hidden Skill collapsed the extended group");
             surface.Activities.Reset();
             Pause(500);
@@ -554,6 +557,14 @@ internal static class ChatListModeChecks
             Append(Live(13) with { Sequence = 16, Status = ReceiverWorkItemStatuses.Completed });
             Assert(feed.Items.Single(item => item.View.ActivityId == "live-13").IsExpanded,
                 "a newer revision of a tool closed its detail");
+            surface.Filter.ShowPlanChanges = true;
+            Append(Live(11, true) with { Sequence = 17, AgentId = agentId, StepsTotal = 4, StepsCompleted = 2 });
+            Assert(surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(row => row.View.ActivityId == "live-11").PlanProgress == .5
+                && surface.VisibleRows[^3] == left && surface.VisibleRows[^1] is ChatListActivityGroupViewModel { Key: "live-12" },
+                "a newer version of the same plan duplicated or lost the divider");
+            surface.Filter.ShowPlanChanges = false;
+            Assert(surface.VisibleRows[^2] == left && surface.VisibleRows[^1] is ChatListActivityGroupViewModel { Key: "live-12" },
+                "filtering out a same-friend plan merged the runs around it");
             surface.Filter.ShowPlanChanges = true;
             feed.Reset();
             Pause(400);
@@ -1181,7 +1192,7 @@ internal static class ChatListModeChecks
                 "the other native turn of the same action was not attributed");
             var actionGroups = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().ToArray();
             Assert(actionGroups.Any(group => group.Items.Contains(toolRow) && group.Items.Contains(skillRow)
-                && group.Items.Contains(otherTurnRow) && group.Items.Contains(planRow)),
+                && group.Items.Contains(otherTurnRow)) && surface.VisibleRows.Contains(planRow),
                 "independent per-item attribution changed consecutive friend grouping");
 
             // Turns 按 (MembershipId, ActionId) 查：同一次广播里两位好友的同一 action 各是各的一轮。
@@ -1448,10 +1459,8 @@ internal static class ChatListModeChecks
             CheckRuns();
             ClickHistory();
             Assert(history.SequenceEqual(new long[] { 5, 3 }) && !edge.HasMore, "live polling rewound the history cursor");
-            var planGroup = list.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Contains(feed.Items[1]));
             Assert(feed.Items[1].IsPlan && feed.Items[1].StatusText == Loc.T("Chat.List.Status.Info")
-                && planGroup.StatusText == feed.Items[1].StatusText && planGroup.StatusIconKind == "Info",
-                "observed plan was labelled unknown in the group or the tool detail");
+                && list.VisibleRows.Contains(feed.Items[1]), "observed plan lost its own divider or status");
             group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(hub.ProjectId, hub.B1,
             [
                 new ChatActivitySnapshotView

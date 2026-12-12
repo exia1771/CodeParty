@@ -81,6 +81,7 @@
     </Style>
     <Style x:Key="SelectableMessage" TargetType="controls:SelectableMessage">
         <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
+        <Setter Property="FontSize" Value="14" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
         <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
     </Style>
@@ -1794,7 +1795,7 @@
             <Button x:Name="Card" Style="{StaticResource ComposerChipButton}" Command="{Binding OpenCommand}" AutomationProperties.Name="{Binding AccessibleName}"
                     behaviors:ComposerAttachmentInput.RemoveKeys="True">
                 <Button.ContextMenu>
-                    <ContextMenu FontFamily="{DynamicResource Font.Ui}" FontSize="13">
+                    <ContextMenu FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}">
                         <MenuItem Header="{loc:T Chat.0058}" Command="{Binding OpenCommand}" />
                         <MenuItem Header="{loc:T Chat.0059}" Command="{Binding RevealCommand}" />
                         <MenuItem Header="{loc:T Ui.0131}" Command="{Binding RemoveCommand}" InputGestureText="Delete" />

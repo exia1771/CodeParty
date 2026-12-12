@@ -1,6 +1,7 @@
 <!-- 第二级列表（方案 A，2026-11-16）：显示当前头像对应的内容。群与私聊共用会话分支列表，无既有私聊时保留开始入口。
      本控件只做内容与命令，不处理宽度、裁切或浮层动画；显隐由 MainWindow 的裁切宿主绑定 IsRailExpanded 控制。 -->
-<UserControl x:Class="HarnessHub.Client.Views.Shell.GroupRailDetails"
+<UserControl FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
+             x:Class="HarnessHub.Client.Views.Shell.GroupRailDetails"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -129,7 +130,7 @@
                             <TextBlock Text="{Binding UnreadCount}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Brush.OnAccent}"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontSize="12.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                        <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    Foreground="{DynamicResource Brush.TextMuted}" />
                     </DockPanel>
                 </Button>
@@ -246,7 +247,7 @@
                             Click="OnCollapseDetails" ToolTip="{loc:T Shell.0184}" AutomationProperties.Name="{loc:T Shell.0185}">
                         <controls:HubIcon Kind="ChevronLeft" Width="12" Height="12" />
                     </Button>
-                    <TextBlock x:Name="DetailsTitle" Text="{Binding SelectedRailEntry.Name}" FontSize="12.5"
+                    <TextBlock x:Name="DetailsTitle" Text="{Binding SelectedRailEntry.Name}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                Foreground="{DynamicResource Brush.TextMuted}" />
                 </DockPanel>
@@ -324,7 +325,7 @@
                                             AutomationProperties.Name="{loc:F Shell.0202, Path=Name}">
                                         <StackPanel Orientation="Horizontal">
                                             <controls:HubIcon Kind="Chat" Width="12" Height="12" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                            <TextBlock Text="{Binding Name}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Name}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </Button>
                                 </DataTemplate>

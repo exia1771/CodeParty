@@ -43,7 +43,8 @@ public static class PermissionMenu
     public static ContextMenu BuildSessionMenu(BranchPermissionSettingsViewModel model, Scope? scope = null, Action? openBrowserSites = null)
     {
         var menu = new ContextMenu();
-        menu.SetResourceReference(Control.FontFamilyProperty, "Font.Ui");
+        menu.SetResourceReference(Control.FontFamilyProperty, "Font.Menu");
+        menu.SetResourceReference(System.Windows.Controls.Control.FontSizeProperty, "Size.Menu");
         AutomationProperties.SetName(menu, Loc.T("Settings.0243"));
         void Populate() => PopulateSession(menu, model, scope, openBrowserSites);
         Observe(menu, model, Populate, () => Fingerprint(model), scope);

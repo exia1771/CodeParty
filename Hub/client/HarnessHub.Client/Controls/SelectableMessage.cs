@@ -109,7 +109,6 @@ public sealed class SelectableMessage : RichTextBox
         BorderThickness = new Thickness(0);
         Padding = new Thickness(0);
         Background = Brushes.Transparent;
-        FontSize = 14;
         VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
         SetResourceReference(StyleProperty, "SelectableMessage");

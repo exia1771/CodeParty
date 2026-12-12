@@ -959,7 +959,7 @@
                                 <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left"
                                                             DataContext="{Binding CurrentMessage}"
                                                             Tag="{Binding DataContext.Group, ElementName=BubbleRoot}"
-                                                            FontSize="14.5" LineHeight="23"
+                                                            FontFamily="{DynamicResource Font.ChatBody}" FontSize="{DynamicResource Size.ChatBody}" LineHeight="{DynamicResource Line.ChatBody}"
                                                             Foreground="{DynamicResource Brush.Text}"
                                                             behaviors:RichText.Text="{Binding Body}"
                                                             behaviors:RichText.Names="{Binding DataContext.Group.MentionMembers, ElementName=BubbleRoot}"

@@ -87,7 +87,8 @@ public partial class RouteModelPicker : UserControl
     private static ContextMenu Build(RouteModelPickerViewModel model, string name, double minWidth, Action<ItemsControl, RouteModelPickerViewModel> populate)
     {
         var menu = new ContextMenu { MinWidth = minWidth };
-        menu.SetResourceReference(FontFamilyProperty, "Font.Ui");
+        menu.SetResourceReference(FontFamilyProperty, "Font.Menu");
+        menu.SetResourceReference(System.Windows.Controls.Control.FontSizeProperty, "Size.Menu");
         AutomationProperties.SetName(menu, name);
         populate(menu, model);
         var fingerprint = Fingerprint(model);

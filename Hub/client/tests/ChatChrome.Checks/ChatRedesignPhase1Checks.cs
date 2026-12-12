@@ -2460,12 +2460,72 @@ internal static class ChatRedesignPhase1Checks
         Assert(next.Plan?.Current?.Id == "rewrite", "confirmed same-round plan replacement stayed blocked");
     }
 
+    private static void CheckFontSettings(Phase1MainWindowFixture fixture, string? output)
+    {
+        var shell = fixture.Shell;
+        var settings = shell.Settings;
+        var body = Descendants<SelectableMessage>(fixture.ChatView).First(item => item.Name == "BodyText" && item.IsVisible);
+        shell.AllSettings.Category = SettingsCategory.Appearance;
+        var window = new HarnessHub.Client.Views.Settings.AllSettingsWindow(shell, _ => { })
+            { ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            Drain();
+            var options = (ItemsControl)window.FindName("FontOptions");
+            var nav = (RadioButton)window.FindName("FirstCategory");
+            var pickers = Descendants<ComboBox>(options).Where(c => c.Name == "FamilyPicker" && c.IsVisible).ToArray();
+            var inputs = Descendants<TextBox>(options).Where(c => c.Name == "FontPixels").ToArray();
+            Assert(pickers.Length == 3 && inputs.Length == 3 && pickers.All(c => c.SelectedIndex == 0),
+                "font settings did not start on the system choice");
+            Phase1MainWindowFixture.SaveElement(window, output, "fonts-default.png");
+            void Input(int index, string text)
+            {
+                inputs[index].SelectAll();
+                inputs[index].SelectedText = text;
+                Drain();
+            }
+            var code = (FontFamily)window.FindResource("Font.Code");
+            Input(0, "15");
+            pickers[0].SelectedItem = "Consolas";
+            Drain();
+            Assert(nav.FontSize == 15 && nav.FontFamily.Source.StartsWith("Consolas,", StringComparison.Ordinal)
+                && body.FontSize == 14.5 && settings.TimelineFont.Size == 13, $"settings={settings.MenuFont.Size}/{settings.MenuFont.Family} menu={nav.FontSize}/{nav.FontFamily.Source} chat={body.FontSize} timeline={settings.TimelineFont.Size}");
+            Input(1, "16");
+            pickers[1].SelectedItem = "Arial";
+            Input(2, "14");
+            pickers[2].SelectedItem = "Consolas";
+            Drain();
+            Assert(body.FontFamily.Source.StartsWith("Arial,", StringComparison.Ordinal) && body.FontSize == 16
+                && body.Document.FontFamily.Source == body.FontFamily.Source && body.LineHeight >= 25
+                && settings.TimelineFont.Size == 14 && nav.FontSize == 15, "font choices were coupled or stale");
+            Assert(Equals(code, window.FindResource("Font.Code")), "a font switch replaced the code font");
+            Phase1MainWindowFixture.SaveElement(window, output, "fonts-independent.png");
+            window.Width = 560;
+            Drain();
+            Assert(pickers.All(picker => picker.ActualWidth >= 70), "font selection collapsed at minimum settings width");
+            Phase1MainWindowFixture.SaveElement(window, output, "fonts-narrow.png");
+            foreach (var font in settings.TextFonts)
+            {
+                var reset = Descendants<Button>(options).Single(b => b.Command == font.ResetSize);
+                InvokeButton(reset);
+                Assert(font.Family.Length > 0, "size reset cleared a font selection");
+                font.Family = string.Empty;
+            }
+            Drain();
+            Assert(body.FontSize == 14.5 && nav.FontSize == 13 && settings.TimelineFont.Size == 13,
+                "the three sizes did not reset independently");
+        }
+        finally { window.Close(); Drain(); }
+    }
+
     private static void CheckUnifiedShellFolderAndThemes(string? output)
     {
         using var fixture = Phase1MainWindowFixture.Open(width: 1400, height: 1150, theme: ThemeChoice.Light, railExpanded: true);
         var window = fixture.Window;
         var chat = fixture.ChatView;
         var group = fixture.Group;
+        CheckFontSettings(fixture, output);
 
         // 1. Real attribution + snapshot + timeline activity RPCs ran!
         Assert(fixture.AttributionLoader.Reads >= 1, "unified MainWindow fixture did not query IAdminService.GetActivityAttributionsAsync");
@@ -2817,12 +2877,15 @@ internal static class ChatRedesignPhase1Checks
         Assert(ReferenceEquals(listFeed, fixture.TimelineActivities), "the list created a second history reader");
         var original = listFeed.Items.Single(row => row.View.ActivityId == "timeline-p4").View;
         var at = fixture.PendingApproval.CreatedAt.AddSeconds(-25);
+        var revision = listFeed.Items.Single(row => row.View.ActivityId == "act-plan-1").View;
         listFeed.ApplyPage(new TimelineActivityPage(fixture.ProjectId, fixture.BranchId,
         [
             original with { Sequence = 7, ActivityId = "list-read", StartedAt = at, ObservedAt = at.AddMilliseconds(420), EndedAt = at.AddMilliseconds(420),
-                DurationMs = 420, Summary = "读取会话与轨迹的布局定义", TurnKey = "list-first" },
+                DurationMs = 420, Summary = "读取会话与轨迹的布局定义", TurnKey = "list-first",
+                SessionTaskId = revision.SessionTaskId, PlanUpdatedAt = revision.PlanUpdatedAt, PlanEntryId = "r1p2" },
             original with { Sequence = 8, ActivityId = "list-edit", StartedAt = at.AddSeconds(1), ObservedAt = at.AddSeconds(2),
-                EndedAt = at.AddSeconds(2), DurationMs = 1000, Subtype = "edit", Summary = "对齐回复引用与正文", TurnKey = "list-second" },
+                EndedAt = at.AddSeconds(2), DurationMs = 1000, Subtype = "edit", Summary = "对齐回复引用与正文", TurnKey = "list-second",
+                SessionTaskId = revision.SessionTaskId, PlanUpdatedAt = revision.PlanUpdatedAt?.AddMinutes(-1), PlanEntryId = "r1p2" },
             original with { Sequence = 9, ActivityId = "list-test", StartedAt = at.AddSeconds(3), ObservedAt = at.AddSeconds(6),
                 EndedAt = at.AddSeconds(6), DurationMs = 3000, Subtype = "command", Summary = "完成窄窗布局检查", TurnKey = null },
             listFeed.Items.Single(row => row.View.ActivityId == "act-cmd-1").View with
@@ -3180,7 +3243,7 @@ internal static class ChatRedesignPhase1Checks
         Assert(Math.Abs(Left(label) - Left(detail)) <= 1, "tool detail did not align under its own body");
         Assert(Descendants<Border>(root).Count(border => border.IsVisible && border.Tag is true && border.BorderThickness.Left > 0) == 1,
             "an expanded tool added a second frame inside the group");
-        Assert(!Descendants<Button>(root).Any(b => b.Name == "ActivityJump" && b.IsVisible),
+        Assert(children.All(button => button.ContextMenu is null),
             "a tool without a confirmed anchor acquired a jump action");
         var background = rows.Items.OfType<ChatListBackgroundRowViewModel>().Single(row => row.Item.Row.Source.Task.Id == "bg-alice-cmd1");
         var command = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(background);
@@ -3194,16 +3257,8 @@ internal static class ChatRedesignPhase1Checks
             && Descendants<HubIcon>(skillRow).Any(icon => icon.Kind == "Sparkle")
             && Descendants<HubIcon>(commandRow).Any(icon => icon.Kind == "Prompt")
             && Math.Abs(MarkerCenter(skillRow) - MarkerCenter(parent)) <= 1, "A/B/A category markers are missing or misaligned");
-        if (!SystemParameters.HighContrast)
-        {
-            static Color Tint(Button button)
-            {
-                var stops = ((LinearGradientBrush)button.Background).GradientStops;
-                Assert(stops[0].Color.A > 0 && stops[^1].Color.A == 0, "identity tint did not fade out");
-                return stops[0].Color;
-            }
-            Assert(Tint(commandRow) == Tint(parent) && Tint(skillRow) != Tint(parent), "A/B/A lost the original friend colors");
-        }
+        Assert(new[] { commandRow, parent, skillRow }.All(button => button.Background is not LinearGradientBrush)
+            && label.FontWeight == FontWeights.Normal, "a friend gradient or bold type label returned");
         var approval = rows.Items.OfType<InteractionCardViewModel>().Single(row => row.IsPending);
         var card = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(approval);
         var cardHeader = Descendants<Button>(card).Single(button => button.Name == "RowButton");
@@ -3219,18 +3274,23 @@ internal static class ChatRedesignPhase1Checks
     private static void CheckPlanHierarchy(ListBox rows, ChatListActivityRowViewModel plan)
     {
         var root = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(plan);
-        var jump = Descendants<Button>(root).Single(button => button.Name == "ActivityJump" && button.IsVisible);
-        var status = Descendants<TextBlock>(root).Single(text => text.Name == "ActivityStatus");
-        double CenterY(FrameworkElement element) => element.TranslatePoint(new Point(0, element.ActualHeight / 2), root).Y;
-        Assert(plan.UserAnchorMessageId is not null && Math.Abs(CenterY(jump) - CenterY(status)) <= 1
-            && root.ActualWidth - jump.TranslatePoint(new Point(jump.ActualWidth, 0), root).X <= 10,
-            "plan jump did not sit at the right end of the metadata row");
+        var header = Descendants<Button>(root).Single(button => button.IsVisible);
+        Assert(plan.UserAnchorMessageId is not null && header.ContextMenu?.Items[0] is MenuItem { Focusable: true }
+            && Descendants<System.Windows.Shapes.Rectangle>(header).Any(line => line.Name == "PlanLine" && line.ActualWidth > 12),
+            "plan boundary or keyboard menu missing");
+        Assert(plan.PlanEntries!.Select(step => step.OperationCount).SequenceEqual(new[] { 0, 1, 0 })
+            && Descendants<TextBlock>(root).Count(text => text.Name == "StepCount" && text.IsVisible) == 1,
+            "plan counts included a different revision, or displayed unverified counts");
+        var helper = rows.Items.OfType<ChatListBackgroundRowViewModel>().Single(row => row.Item.Row.Source.Task.Id == "bg-alice-r1");
+        var helperRow = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(helper);
+        Assert(Descendants<TextBlock>(helperRow).Any(text => text.IsVisible && text.Name == "ActivityCount"
+            && text.Text == Loc.F("Background.0044", 7)), "the subagent count was not taken from ActivityCount");
         var meter = Descendants<ProgressBar>(root).Single(bar => bar.IsVisible);
         Assert(Math.Abs(meter.Value - 1.0 / 3) < .001, "the plan meter did not reflect reported counts");
         var steps = Descendants<HubIcon>(root).Where(icon => icon.Name == "Step").ToArray();
         Assert(steps.Select(icon => icon.Kind).SequenceEqual(new[] { "Check", "Play", "Clock" })
             && Descendants<TextBlock>(root).Single(text => text.Name == "StepText" && text.FontWeight == FontWeights.SemiBold)
-                .DataContext is ReceiverWorkPlanEntry { Status: ReceiverWorkPlanStatuses.InProgress },
+                .DataContext is ChatListPlanStep { Status: ReceiverWorkPlanStatuses.InProgress },
             "the current plan step is not distinct from completed and pending steps");
     }
 
@@ -3341,8 +3401,8 @@ internal static class ChatRedesignPhase1Checks
                         skillButton.SetValue(hover, true);
                         Drain();
                         Assert(face.Background == skillButton.FindResource("Brush.Hover") &&
-                            (SystemParameters.HighContrast || skillButton.Background is LinearGradientBrush),
-                            "hover obscured the friend's tint or lost its feedback");
+                            skillButton.Background is not LinearGradientBrush,
+                            "hover lost feedback or restored the identity tint");
                         Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-hover-{suffix}.png");
                     }
                     finally
@@ -3369,6 +3429,42 @@ internal static class ChatRedesignPhase1Checks
                 Drain();
                 CheckPlanHierarchy(rows, plan);
                 Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-{suffix}.png");
+                if (width == 480 && fixture.Shell.Settings.TimelineFont.Families.Contains("Consolas"))
+                {
+                    var pref = fixture.Shell.Settings.TimelineFont;
+                    var menu = planButton.ContextMenu!;
+                    menu.PlacementTarget = planButton;
+                    menu.IsOpen = true;
+                    Drain();
+                    var jump = (MenuItem)menu.Items[0];
+                    Assert(menu.IsOpen && menu.PlacementTarget == planButton && jump.DataContext == plan
+                        && jump.IsVisible && jump.Focus(), "plan menu lost keyboard access or attribution");
+                    fixture.Shell.Settings.MenuFont.Family = "Consolas";
+                    fixture.Shell.Settings.MenuFont.Size = 15;
+                    Drain();
+                    Assert(jump.FontSize == 15 && jump.FontFamily.Source.StartsWith("Consolas,", StringComparison.Ordinal),
+                        "the open context menu ignored the menu font");
+                    menu.IsOpen = false;
+                    fixture.Shell.Settings.MenuFont.Family = string.Empty;
+                    fixture.Shell.Settings.MenuFont.ResetSize.Execute(null);
+                    pref.Family = "Consolas";
+                    Drain();
+                    var mixed = Descendants<TextBlock>(rows).First(block => block.Name == "Preview" && block.IsVisible
+                        && block.Text.Contains("xaml", StringComparison.Ordinal));
+                    Assert(mixed.FontFamily.Source.StartsWith("Consolas,", StringComparison.Ordinal)
+                        && mixed.FontFamily.Source.Contains("Microsoft YaHei UI", StringComparison.Ordinal)
+                        && mixed.FontSize == 13 && mixed.TextTrimming == TextTrimming.CharacterEllipsis, "mixed timeline font or fallback missing");
+                    Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-consolas-{suffix}.png");
+                    pref.Size = 16;
+                    Drain();
+                    Assert(mixed.FontSize == 16 && mixed.ActualHeight < 32 && planButton.ActualHeight <= 42,
+                        "the narrow font switch wrapped a timeline header");
+                    Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-16px-{suffix}.png");
+                    pref.Size = 13;
+                    pref.Family = string.Empty;
+                    Drain();
+                    planButton.Focus();
+                }
                 InvokeButton(planButton);
                 Drain();
                 Assert(planButton.IsKeyboardFocused && !plan.IsExpanded, "closing the plan moved focus");

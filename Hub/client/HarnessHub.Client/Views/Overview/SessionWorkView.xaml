@@ -594,7 +594,7 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
-        <ContextMenu x:Key="FileContextMenu" FontFamily="{DynamicResource Font.Ui}" Opened="OnFileMenuOpened"
+        <ContextMenu x:Key="FileContextMenu" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Opened="OnFileMenuOpened"
                      DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
             <MenuItem Header="{loc:T Work.0207}" Click="OnRevealFile" />
             <MenuItem Header="{loc:T Chat.0060}" Click="OnCopyPath" />

@@ -183,6 +183,13 @@ public sealed class AppearanceManager
             next = new ResourceDictionary();
             next["Appearance.SeeThroughActive"] = SeeThroughActive;
             next.MergedDictionaries.Add(fluent);
+            foreach (var menuType in new[] { typeof(ContextMenu), typeof(MenuItem), typeof(Menu) })
+            {
+                var style = new Style(menuType, fluent[menuType] as Style);
+                style.Setters.Add(new Setter(Control.FontFamilyProperty, new DynamicResourceExtension("Font.Menu")));
+                style.Setters.Add(new Setter(Control.FontSizeProperty, new DynamicResourceExtension("Size.Menu")));
+                next[menuType] = style;
+            }
             next.MergedDictionaries.Add(palette);
             if (!MaterialActive)
             {

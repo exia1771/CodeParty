@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Behaviors;
@@ -53,6 +54,7 @@ public partial class MainWindow : Window
 
     public MainWindow(MainWindowViewModel viewModel)
     {
+        ApplyFonts(viewModel.Settings);
         InitializeComponent();
         AppLocalization.Current.SyncWindowLanguage(this);
         // 2026-11-24: focus inside hidden floating tiles goes back to the chat composer.
@@ -470,10 +472,33 @@ public partial class MainWindow : Window
             : Loc.T("Shell.0118");
     }
 
+    private static void ApplyFonts(SettingsViewModel settings)
+    {
+        var resources = Application.Current.Resources;
+        var ui = (FontFamily)Application.Current.FindResource("Font.Ui");
+        void Apply(string key, FontPreference preference)
+        {
+            var source = preference.Family.Length == 0 ? ui.Source : $"{preference.Family}, {ui.Source}";
+            if ((resources[$"Font.{key}"] as FontFamily)?.Source != source)
+                resources[$"Font.{key}"] = new FontFamily(source);
+            if (!Equals(resources[$"Size.{key}"], preference.Size))
+            {
+                resources[$"Size.{key}"] = preference.Size;
+                resources[$"Line.{key}"] = Math.Round(preference.Size * 1.6);
+            }
+        }
+        Apply("Menu", settings.MenuFont);
+        Apply("ChatBody", settings.ChatFont);
+        Apply("TimelineBody", settings.TimelineFont);
+    }
+
     private void OnSettingsChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
         switch (eventArgs.PropertyName)
         {
+            case nameof(SettingsViewModel.TextFonts):
+                ApplyFonts(viewModel.Settings);
+                break;
             case nameof(SettingsViewModel.Theme):
             case nameof(SettingsViewModel.IsMaterialEnabled):
             case nameof(SettingsViewModel.IsSeeThroughGlass):

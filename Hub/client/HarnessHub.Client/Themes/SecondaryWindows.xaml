@@ -229,7 +229,8 @@
     <!-- 左侧导航项（全部设置等分栏窗口）：悬停轻底色，选中为强调软底 + 左侧 3px 指示条 + HC 描边 -->
     <Style x:Key="Secondary.NavItem" TargetType="RadioButton">
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
         <Setter Property="Padding" Value="12,8" />
         <Setter Property="Margin" Value="0,0,0,3" />
         <Setter Property="Cursor" Value="Hand" />
@@ -267,7 +268,8 @@
     <!-- 二级导航（2026-11-26 Decision API）：分组标题按钮（点击进入第一个子页，Tag=True 表示当前在组内）与缩进子项 -->
     <Style x:Key="Secondary.NavGroupButton" TargetType="Button">
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
+        <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
         <Setter Property="Padding" Value="12,8" />
         <Setter Property="Margin" Value="0,0,0,3" />
         <Setter Property="Cursor" Value="Hand" />
@@ -296,7 +298,6 @@
     </Style>
 
     <Style x:Key="Secondary.NavSubItem" TargetType="RadioButton" BasedOn="{StaticResource Secondary.NavItem}">
-        <Setter Property="FontSize" Value="12.5" />
         <Setter Property="Padding" Value="36,6,12,6" />
     </Style>
 

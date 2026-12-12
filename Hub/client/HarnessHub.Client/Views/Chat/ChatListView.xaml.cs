@@ -727,6 +727,15 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         {
             if (row is ChatListActivityRowViewModel activity)
             {
+                // A plan change is its own chronological divider, even when filtered out.
+                if (activity.IsPlan)
+                {
+                    start = null;
+                    activity.RunStart = activity.View.ActivityId;
+                    if (activity.IsExpanded) RefreshPlanSteps(activity);
+                    if (MatchesActivity(activity)) visible.Add(activity);
+                    continue;
+                }
                 if (start is null || !start.SameFriend(activity)) start = activity;
                 // Transfer the cache entry at the original boundary, even if that row is filtered out.
                 else if (activityGroups.Remove(activity.View.ActivityId, out var previous))
@@ -1320,11 +1329,17 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private void SetActivityExpanded(ChatListActivityRowViewModel row, bool expanded)
     {
-        if (row.IsPlan && expanded && Group is { } group)
-            row.PlanEntries = group.TurnAnchorResolver.GetSnapshots(group).FirstOrDefault(snapshot =>
-                snapshot.Attribution.MembershipId == row.View.MembershipId
-                && snapshot.Plan?.ActivityId == row.View.ActivityId)?.Plan?.Entries;
+        if (row.IsPlan && expanded) RefreshPlanSteps(row);
         row.IsExpanded = expanded;
+    }
+
+    private void RefreshPlanSteps(ChatListActivityRowViewModel row)
+    {
+        if (Group is not { } group || Activities is not { } feed) return;
+        var plan = group.TurnAnchorResolver.GetSnapshots(group).FirstOrDefault(snapshot =>
+            snapshot.Attribution.MembershipId == row.View.MembershipId
+            && snapshot.Plan?.ActivityId == row.View.ActivityId)?.Plan;
+        if (plan?.Entries is { } entries) row.RefreshPlanSteps(entries, feed.Items);
     }
 
     private void OnRowClick(object sender, RoutedEventArgs args)

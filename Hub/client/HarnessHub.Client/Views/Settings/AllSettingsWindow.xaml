@@ -1043,6 +1043,47 @@
                                                behaviors:LiveRegion.IsLive="True" />
                                 </StackPanel>
                             </Border>
+                            <Border Style="{StaticResource Group}">
+                                <ItemsControl x:Name="FontOptions" ItemsSource="{Binding Settings.TextFonts}" Focusable="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,3">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="104" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="64" />
+                                                    <ColumnDefinition Width="24" />
+                                                    <ColumnDefinition Width="32" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Label}" Style="{StaticResource Text.Body}" VerticalAlignment="Center" />
+                                                <ComboBox x:Name="FamilyPicker" Grid.Column="1" Style="{StaticResource Secondary.ComboBox}"
+                                                          ItemsSource="{Binding Families}" SelectedItem="{Binding Family, Mode=TwoWay}"
+                                                          AutomationProperties.Name="{Binding Label}" MaxDropDownHeight="320">
+                                                    <ComboBox.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <TextBlock x:Name="FamilyName" Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                                                            <DataTemplate.Triggers>
+                                                                <DataTrigger Binding="{Binding}" Value="">
+                                                                    <Setter TargetName="FamilyName" Property="Text" Value="{loc:T Language.FollowSystem}" />
+                                                                </DataTrigger>
+                                                            </DataTemplate.Triggers>
+                                                        </DataTemplate>
+                                                    </ComboBox.ItemTemplate>
+                                                </ComboBox>
+                                                <TextBox x:Name="FontPixels" Grid.Column="2" Margin="8,0,0,0" Padding="4,0" VerticalContentAlignment="Center"
+                                                         TextAlignment="Center" Style="{StaticResource FormTextBox}" ToolTip="{Binding SizeLabel}"
+                                                         Text="{Binding Size, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                         LostKeyboardFocus="OnFontSizeLostFocus" AutomationProperties.Name="{Binding SizeLabel}" />
+                                                <TextBlock Grid.Column="3" Text="px" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                                <Button Grid.Column="4" Style="{StaticResource IconButton}" Width="30" Height="30"
+                                                        Command="{Binding ResetSize}" AutomationProperties.Name="{Binding ResetLabel}" ToolTip="{Binding ResetLabel}">
+                                                    <controls:HubIcon Kind="Refresh" Width="16" Height="16" />
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
                             <Border Style="{StaticResource Group}" BorderThickness="0">
                                 <StackPanel DataContext="{Binding Settings}">
                                     <CheckBox Style="{StaticResource ToggleSwitch}" Content="{loc:T Settings.0423}" IsChecked="{Binding IsMaterialEnabled}"

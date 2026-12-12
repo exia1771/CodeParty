@@ -16,6 +16,12 @@ namespace HarnessHub.Client.Views.Settings;
 /// </summary>
 public partial class AllSettingsWindow : Window
 {
+    private void OnFontSizeLostFocus(object sender, KeyboardFocusChangedEventArgs args)
+    {
+        var input = (System.Windows.Controls.TextBox)sender;
+        input.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)?.UpdateTarget();
+    }
+
     private static WeakReference<Window>? pendingReturnFocus;
     private readonly Action<Window> applyTitleBar;
     private readonly MainWindowViewModel viewModel;

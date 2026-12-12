@@ -1,7 +1,8 @@
 <!-- 左侧常驻头像轨道（方案 A，2026-11-16）。这里只放身份：群与好友各一个头像，私聊挂在好友下面，不再
      出现“会话 / 群聊 / 好友”三个 Tab。第二级列表由 GroupRailDetails 承载，显隐仍由 MainWindowViewModel.IsRailExpanded
      控制；本控件不处理宽度、裁切或浮层动画，这些由主窗口的裁切宿主统一负责。 -->
-<UserControl x:Class="HarnessHub.Client.Views.Shell.GroupRail"
+<UserControl FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
+             x:Class="HarnessHub.Client.Views.Shell.GroupRail"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:loc="clr-namespace:HarnessHub.Client.Localization"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -60,7 +61,7 @@
                         <TextBlock Text="{Binding UnreadCount}" FontSize="10" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
-                    <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontSize="12.5" TextTrimming="CharacterEllipsis"
+                    <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" TextTrimming="CharacterEllipsis"
                                VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
                 </DockPanel>
             </Button>
@@ -319,7 +320,7 @@
                      AutomationProperties.Name="{loc:T Shell.0187}">
                 <ListBox.ItemTemplate>
                     <DataTemplate>
-                        <Grid x:Name="EntryRoot" Width="64" Height="82" AutomationProperties.Name="{Binding AccessibleName}">
+                        <Grid x:Name="EntryRoot" Width="64" MinHeight="82" AutomationProperties.Name="{Binding AccessibleName}">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="48" />
                                 <RowDefinition Height="*" />
@@ -342,8 +343,8 @@
                                                Foreground="{DynamicResource Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                             </Grid>
-                            <TextBlock Grid.Row="1" Text="{Binding Name}" FontSize="12.5" LineHeight="15" Margin="1,2,1,0" TextAlignment="Center"
-                                       TextWrapping="Wrap" LineStackingStrategy="BlockLineHeight" MaxHeight="30"
+                            <TextBlock Grid.Row="1" Text="{Binding Name}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Margin="1,2,1,0" TextAlignment="Center"
+                                       TextWrapping="Wrap" MaxHeight="{Binding FontSize, RelativeSource={RelativeSource Self}, Converter={StaticResource Scale}, ConverterParameter=2.6}"
                                        TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}" />
                         </Grid>
                         <DataTemplate.Triggers>

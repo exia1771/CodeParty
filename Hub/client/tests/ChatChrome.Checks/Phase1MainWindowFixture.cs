@@ -527,7 +527,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                 Sequence = 3, ActivityId = "act-plan-1", AgentId = aliceId, MembershipId = aliceMem,
                 BranchId = branchId, SessionKey = "sess-alice-1", Kind = "plan", Subtype = "adjustment",
                 Status = "observed", StartedAt = now.AddMinutes(3), ObservedAt = now.AddMinutes(3),
-                TimeSource = "receiver_observed", SessionTaskId = sessionTaskId, StepsTotal = 3, StepsCompleted = 1, StepsInProgress = 1
+                TimeSource = "receiver_observed", SessionTaskId = sessionTaskId, StepsTotal = 3, StepsCompleted = 1, StepsInProgress = 1, PlanUpdatedAt = now.AddMinutes(3)
             },
             new TimelineActivityView
             {
@@ -930,7 +930,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             SessionKey = "sess-alice-1", ReceivedAt = now.AddMinutes(3), Live = true,
             Task = new ReceiverBackgroundTask
             {
-                Id = "bg-alice-r1", Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "旧轮并发压测帮手",
+                Id = "bg-alice-r1", ActivityCount = 7, Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "旧轮并发压测帮手",
                 Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddMinutes(2), UpdatedAt = now.AddMinutes(7)
             }
         };
@@ -940,7 +940,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             SessionKey = "sess-alice-1", ReceivedAt = now.AddMinutes(7), Live = true,
             Task = new ReceiverBackgroundTask
             {
-                Id = "bg-alice-sub1", Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "视觉回归比对帮手",
+                Id = "bg-alice-sub1", ActivityCount = 12, Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "视觉回归比对帮手",
                 Status = ReceiverWorkItemStatuses.Running, StartedAt = now.AddMinutes(6), UpdatedAt = now.AddMinutes(7)
             }
         };

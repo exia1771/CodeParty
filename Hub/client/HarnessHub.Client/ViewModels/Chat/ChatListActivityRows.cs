@@ -127,6 +127,11 @@ public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel i
     public void AttachAttribution(ActivityTurnAttribution? value) => attribution = value;
 }
 
+public sealed record ChatListPlanStep(string Text, string Status, int OperationCount)
+{
+    public string? CountText => OperationCount > 0 ? Loc.F("Background.0044", OperationCount) : null;
+}
+
 /// <summary>
 /// A tool observation or an observed plan change from the bounded timeline contract. Summary is the
 /// only display text; when it is absent the fixed subtype label is used, never a raw command or prompt.
@@ -148,11 +153,26 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
     // The newest version supplies status. Equal timestamps retain the first observation's order.
     internal long FirstSequence { get; set; } = view.Sequence;
 
-    private IReadOnlyList<ReceiverWorkPlanEntry>? planEntries;
-    public IReadOnlyList<ReceiverWorkPlanEntry>? PlanEntries
+    private IReadOnlyList<ChatListPlanStep>? planEntries;
+    public IReadOnlyList<ChatListPlanStep>? PlanEntries
     {
         get => planEntries;
         internal set => SetProperty(ref planEntries, value);
+    }
+
+    internal void RefreshPlanSteps(IReadOnlyList<ReceiverWorkPlanEntry> entries, IEnumerable<ChatListActivityRowViewModel> loaded)
+    {
+        // Step ids can be reused across plans. Count only loaded, de-duplicated tool observations
+        // bound by the receiver to this exact task and revision, independently of list filters.
+        var counts = loaded.Select(row => row.View)
+            .Where(item => item.Kind == "tool" && item.PlanEntryId is not null
+                && item.BranchId == View.BranchId && item.MembershipId == View.MembershipId
+                && item.SessionKey == View.SessionKey && item.AgentId == View.AgentId
+                && item.SessionTaskId is not null && item.SessionTaskId == View.SessionTaskId
+                && item.PlanUpdatedAt is not null && item.PlanUpdatedAt == View.PlanUpdatedAt)
+            .CountBy(item => item.PlanEntryId!).ToDictionary();
+        var steps = entries.Select(entry => new ChatListPlanStep(entry.Text, entry.Status, counts.GetValueOrDefault(entry.Id))).ToArray();
+        if (PlanEntries is null || !PlanEntries.SequenceEqual(steps)) PlanEntries = steps;
     }
 
     internal string RunStart { get; set; } = view.ActivityId;
