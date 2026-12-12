@@ -20,6 +20,18 @@ public partial class OverviewPanel : UserControl
     public static readonly DependencyProperty IsFloatingProperty = DependencyProperty.Register(
         nameof(IsFloating), typeof(bool), typeof(OverviewPanel), new PropertyMetadata(false));
 
+    private bool membersOnly;
+
+    internal void AttachMemberPanel(ChatView chat)
+    {
+        membersOnly = true;
+        Tiles.DefaultTileWidth = 420;
+        chat.MemberPanel = FriendsList;
+        FriendsList.SetBinding(ActivityOverflowView.LayoutProperty,
+            new System.Windows.Data.Binding(nameof(ChatView.ActivityLayout)) { Source = chat });
+        SyncTileVisibility();
+    }
+
     private bool storeAssignedExplicitly;
     private ConversationWorkViewModel? watchedWork;
     private INotifyPropertyChanged? observedTileHost;
@@ -130,6 +142,11 @@ public partial class OverviewPanel : UserControl
 
     private void SyncTileVisibility()
     {
+        if (membersOnly)
+        {
+            WorkspaceFilesTile.Visibility = Visibility.Collapsed;
+            return;
+        }
         if (DataContext is IChatHost { ShowsTilesToggle: true } host)
         {
             var stranded = !host.IsWorkspaceTileVisible && WorkspaceFilesTile.IsKeyboardFocusWithin

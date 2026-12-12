@@ -522,7 +522,7 @@ internal static class Program
             }
             if (args.Contains("--chat-window-edit-only"))
             {
-                ChatWindowEditChecks.Run();
+                ChatWindowEditChecks.Run(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
@@ -561,7 +561,7 @@ internal static class Program
             CheckActivityOnlyThoughts(output);
             FlatShellChecks.Run(output);
             MentionAttentionChecks.Run();
-            ChatWindowEditChecks.Run();
+            ChatWindowEditChecks.Run(output);
             WindowComposerChecks.Run(output);
             StagedAttachmentSendChecks.Run();
             ComposerReviewChecks.Run();

@@ -8,9 +8,36 @@ namespace HarnessHub.Client.Views.Shell;
 
 public partial class GroupSettingsDialog : UserControl
 {
+    private MainWindowViewModel? shell;
+
     public GroupSettingsDialog()
     {
         InitializeComponent();
+        Loaded += (_, _) =>
+        {
+            if (DataContext is not MainWindowViewModel main) return;
+            shell = main;
+            main.AllSettings.DecisionApiEnabledChanged += UpdateRules;
+            UpdateRules();
+        };
+        Unloaded += (_, _) =>
+        {
+            if (shell is not null) shell.AllSettings.DecisionApiEnabledChanged -= UpdateRules;
+            shell = null;
+            RulesHost.Content = null;
+        };
+    }
+
+    internal Action<Window>? ApplyTitleBar { get; init; }
+
+    private void UpdateRules()
+    {
+        if (DataContext is MainWindowViewModel { GroupSettings.Conversation: { } group } main)
+        {
+            RulesHost.Content = main.CreateDecisionProjectRules(group) is { } rules
+                ? new Decisions.DecisionProjectRulesPanel(rules, ApplyTitleBar)
+                : null;
+        }
     }
 
     public void FocusFirst()
@@ -42,22 +69,32 @@ public partial class GroupSettingsDialog : UserControl
         PickAvatarButton.Focus();
     }
 
-    private void OnBrowseFolder(object sender, RoutedEventArgs eventArgs)
+    private void OnRecover(object sender, RoutedEventArgs args)
     {
-        if (DataContext is not MainWindowViewModel { GroupSettings: { CanEditFolder: true } form })
+        if (sender is FrameworkElement { DataContext: WorkspaceFailureRow row } &&
+            DataContext is MainWindowViewModel { GroupSettings.Conversation: { } group } main)
         {
-            return;
+            row.OpenPrimaryRecovery(Window.GetWindow(this), () => IsLoaded && main.GroupSettings.Conversation == group
+                && group.WorkspaceFailures.Contains(row));
         }
+    }
 
-        var dialog = new OpenFolderDialog { Title = Loc.T("Settings.0537"), Multiselect = false };
-        if (!string.IsNullOrWhiteSpace(form.Folder) && System.IO.Directory.Exists(form.Folder))
+    private async void OnChooseFolder(object sender, RoutedEventArgs args)
+    {
+        if (DataContext is not MainWindowViewModel { GroupSettings: { Conversation: { ViewedFolderLockReason: null } group } form }) return;
+        var branch = group.ViewedWorkspaceBranch;
+        var picker = new OpenFolderDialog
         {
-            dialog.InitialDirectory = form.Folder;
-        }
-
-        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
-        {
-            form.Folder = dialog.FolderName;
-        }
+            Title = Loc.T(branch is null ? "Work.0193" : "Work.0191"),
+            Multiselect = false
+        };
+        var initial = group.Resources.IsRemote ? null : branch is null ? form.Folder : group.ResourceFolder;
+        if (System.IO.Directory.Exists(initial)) picker.InitialDirectory = initial;
+        if (picker.ShowDialog(Window.GetWindow(this)) != true || !IsLoaded || form.Conversation != group
+            || branch != group.ViewedWorkspaceBranch || group.ViewedFolderLockReason is not null) return;
+        if (branch is null)
+            form.Folder = picker.FolderName;
+        else if (group.WorkspaceSessions is { CanChangeFolder: true } workspace)
+            await workspace.ChangeFolderAsync(picker.FolderName);
     }
 }

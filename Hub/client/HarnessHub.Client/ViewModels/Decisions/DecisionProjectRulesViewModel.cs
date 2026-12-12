@@ -9,7 +9,7 @@ using HarnessHub.Client.Localization;
 namespace HarnessHub.Client.ViewModels.Decisions;
 
 /// <summary>
-/// The group's own Decision rules (opened from 「全部成员」). Rules are saved per group; eligibility is projected for the
+/// The group's own Decision rules (shown in group settings). Rules are saved per group; eligibility is projected for the
 /// branch being viewed, so a temporary friend of another branch shows "不在当前分支" instead of being rebound. The list
 /// is read-only; editing opens the rule-set window and importing opens the preset import window.
 /// </summary>

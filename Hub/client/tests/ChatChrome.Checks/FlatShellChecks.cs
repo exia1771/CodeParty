@@ -197,15 +197,11 @@ internal static class FlatShellChecks
             Assert(chat.FindName("BackgroundTasksSlot") is null,
                 "chat header still contains the moved BackgroundTasksSlot button");
             Assert(chat.FindName("PanelToggleButton") is null && chat.FindName("ConversationMoreButton") is null
-                && chat.FindName("FolderInfoButton") is ToggleButton && chat.FindName("MembersAndTasksButton") is Button { IsVisible: true }
+                && chat.FindName("FolderInfoButton") is null && chat.FindName("MembersAndTasksButton") is Button { IsVisible: true }
                 && chat.FindName("SearchButton") is Button { IsVisible: false },
-                "the project-free group must expose members and folder directly without unavailable search or legacy menu");
-            var invite = (Button)chat.FindName("InviteButton");
-            var decision = (Button)chat.FindName("DecisionRulesButton");
-            Assert(invite.Command == model.OpenInviteCommand && decision.Command == model.OpenDecisionRulesCommand
-                && !invite.IsVisible && !decision.IsVisible, "unavailable actions must stay hidden");
-            Assert(AutomationProperties.GetName(invite) == "邀请好友" && AutomationProperties.GetName(decision) == "Decision 调度规则",
-                "invite or decision button has the wrong accessible label");
+                "the project-free group must expose members directly without unavailable search or legacy menu");
+            Assert(chat.FindName("InviteButton") is null && chat.FindName("DecisionRulesButton") is null,
+                "group editor actions still appear in the header");
             Assert(extensionsButton.ContextMenu is null && AutomationProperties.GetName(extensionsButton) == "会话扩展"
                 && extensionsButton.Content is HubIcon { Kind: "Extensions" }, "extensions must have their own named button");
             Assert(!extensionsButton.IsVisible, "a fixture without a workspace should not expose workspace actions");
@@ -297,17 +293,12 @@ internal static class FlatShellChecks
         Save(window, screenshots, "popout-conversation.png");
         var members = (Button)chat.FindName("MembersAndTasksButton");
         Invoke(members);
-        var panel = window.OwnedWindows.OfType<ActivityOverflowWindow>().Single();
+        var panel = chat.MemberPanel!;
         Invoke(members);
-        Assert(window.OwnedWindows.OfType<ActivityOverflowWindow>().Single() == panel
-            && panel.Layout == chat.ActivityLayout && panel.Group == window.ViewModel.SelectedGroup,
-            "members/tasks did not reuse the pop-out’s own group and activity layout");
-        panel.Close();
-        Drain();
-        Click((ToggleButton)chat.FindName("FolderInfoButton"));
-        var folder = (Popup)chat.FindName("FolderInfoPopup");
-        Assert(folder.IsOpen, "folder button did not open its popup");
-        folder.IsOpen = false;
+        Assert(!window.OwnedWindows.OfType<ActivityOverflowWindow>().Any() && panel.IsVisible
+            && panel.Layout == chat.ActivityLayout && panel.EffectiveGroup == window.ViewModel.SelectedGroup,
+            "member panel did not reuse the pop-out's own group and activity layout");
+        Invoke((Button)panel.FindName("OverflowClose"));
         Drain();
         Click(timeline);
         Click(timeline);
@@ -498,7 +489,7 @@ internal static class FlatShellChecks
         Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
         Dispatcher.PushFrame(frame);
     }
-    private static void Save(Window window, string? folder, string name)
+    internal static void Save(Window window, string? folder, string name)
     {
         if (folder is null) return;
         window.UpdateLayout();

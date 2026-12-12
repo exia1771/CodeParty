@@ -18,7 +18,7 @@
                     </Button>
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Style="{StaticResource Secondary.PageLead}">
-                            <Run Text="{loc:T Shell.0207}" /><Run Text="{Binding DataContext.SelectedGroup.Name, ElementName=Root, Mode=OneWay}" /><Run Text="」" />
+                            <Run Text="{loc:T Shell.0207}" /><Run x:Name="InviteTarget" Text="{Binding DataContext.InviteTargetName, ElementName=Root, Mode=OneWay}" /><Run Text="」" />
                         </TextBlock>
                     </StackPanel>
                 </DockPanel>

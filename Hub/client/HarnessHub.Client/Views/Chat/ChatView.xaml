@@ -16,15 +16,6 @@
     <UserControl.Resources>
         <views:HalfCornerRadiusConverter x:Key="HalfCornerRadius" />
 
-        <Style x:Key="HeaderCommand" TargetType="Button" BasedOn="{StaticResource IconButton}">
-            <Setter Property="Width" Value="34" />
-            <Setter Property="Height" Value="34" />
-            <Style.Triggers>
-                <Trigger Property="IsEnabled" Value="False"><Setter Property="Visibility" Value="Collapsed" /></Trigger>
-                <Trigger Property="Command" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></Trigger>
-            </Style.Triggers>
-        </Style>
-
         <!-- 会话和轨迹共用下划线页签 -->
         <Style x:Key="PresentationTab" TargetType="ToggleButton">
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
@@ -1629,26 +1620,6 @@
                                     AutomationProperties.Name="{loc:T Chat.Header.MembersAndTasks}">
                                 <controls:HubIcon Kind="People" Width="16" Height="16" />
                             </Button>
-                            <Button x:Name="InviteButton" Style="{StaticResource HeaderCommand}" Command="{Binding OpenInviteCommand}"
-                                    IsEnabled="{Binding ShowsGroupTools, FallbackValue=False}"
-                                    ToolTip="{loc:T Chat.0526}" AutomationProperties.Name="{loc:T Chat.0526}">
-                                <controls:HubIcon Kind="Add" Width="16" Height="16" />
-                            </Button>
-                            <Button x:Name="DecisionRulesButton" Style="{StaticResource HeaderCommand}" Command="{Binding OpenDecisionRulesCommand}"
-                                    IsEnabled="{Binding ShowsDecisionGroupTool, FallbackValue=False}"
-                                    ToolTip="{loc:T Chat.0524}" AutomationProperties.Name="{loc:T Chat.0524}" AutomationProperties.HelpText="{loc:T Chat.0525}">
-                                <controls:HubIcon Kind="Decision" Width="16" Height="16" />
-                            </Button>
-                            <!-- 工作目录只读信息 / 打开 / 未锁定时设置 / 故障恢复（移除旧文件夹活动面板） -->
-                            <ToggleButton x:Name="FolderInfoButton" Style="{StaticResource IconToggleButton}" Width="34" Height="34"
-                                          Click="OnFolderInfoClick" ToolTip="{loc:T Chat.Header.Folder}" AutomationProperties.Name="{loc:T Chat.Header.Folder}">
-                                <Grid>
-                                    <controls:HubIcon Kind="Folder" Width="16" Height="16" />
-                                    <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-1,-1,0"
-                                             Fill="{DynamicResource Brush.Warning}"
-                                             Visibility="{Binding SelectedGroup.HasWorkspaceFailures, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                                </Grid>
-                            </ToggleButton>
                             <Button x:Name="EditGroupButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     ToolTip="{loc:T Shell.0122}" AutomationProperties.Name="{loc:T Shell.0122}" Command="{Binding OpenGroupSettingsCommand}"
                                     Visibility="{Binding ShowsGroupTools, Converter={StaticResource VisibleWhen}}">
@@ -1709,87 +1680,6 @@
                             </ToggleButton>
                         </WrapPanel>
                     </chatViews:ChatHeaderPanel>
-                    <!-- 目录只读信息浮层：保留路径、锁定状态、打开目录、未锁定分支初始设置与故障恢复 -->
-                    <Popup x:Name="FolderInfoPopup" PlacementTarget="{Binding ElementName=FolderInfoButton}" Placement="Bottom"
-                           StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
-                           Closed="OnFolderInfoPopupClosed">
-                        <controls:GlassCard HasShadow="True" Width="344" Padding="14,12">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
-                                    <controls:HubIcon Kind="Folder" Width="14" Height="14" Margin="0,0,6,0"
-                                                      Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
-                                    <TextBlock Text="{loc:T Chat.Header.Folder}" FontSize="13" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
-                                </StackPanel>
-
-                                <Border CornerRadius="8" Padding="9,6" Background="{DynamicResource Brush.Surface.Sunken}"
-                                        BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1">
-                                    <TextBox x:Name="FolderReadOnlyPath" Style="{StaticResource SelectableText}" FontFamily="{StaticResource Font.Code}" FontSize="12"
-                                             AutomationProperties.Name="{loc:T Chat.Header.Folder}">
-                                        <TextBox.Text>
-                                            <PriorityBinding>
-                                                <Binding Path="SelectedGroup.FolderDisplayPath" Mode="OneWay" />
-                                                <Binding Path="SelectedGroup.FolderDisplayName" Mode="OneWay" />
-                                            </PriorityBinding>
-                                        </TextBox.Text>
-                                    </TextBox>
-                                </Border>
-
-                                <TextBlock x:Name="FolderLockReasonText" FontSize="11.5" Margin="2,6,0,0" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource Brush.TextMuted}">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="Text" Value="{loc:T Chat.Header.FolderUnlockedHint}" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding SelectedGroup.ViewedFolderLockReason, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Visible">
-                                                    <Setter Property="Text" Value="{Binding SelectedGroup.ViewedFolderLockReason}" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-
-                                <TextBlock Text="{Binding SelectedGroup.WorkspaceSessions.FolderWorkspaceStatusText}" FontSize="11.5"
-                                           Margin="2,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextSubtle}"
-                                           Visibility="{Binding SelectedGroup.WorkspaceSessions.FolderWorkspaceStatusText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-
-                                <TextBlock Text="{Binding SelectedGroup.Resources.TreeError}" FontSize="11.5" Margin="2,6,0,0"
-                                           TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning}"
-                                           Visibility="{Binding SelectedGroup.Resources.TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-
-                                <!-- 存在工作区故障时直接提供真实恢复操作 -->
-                                <ItemsControl ItemsSource="{Binding SelectedGroup.WorkspaceFailures}" Margin="0,8,0,0" Focusable="False"
-                                              Visibility="{Binding SelectedGroup.HasWorkspaceFailures, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Border Style="{StaticResource Secondary.CalloutWarning}" Padding="8,6" Margin="0,0,0,4">
-                                                <DockPanel>
-                                                    <Button DockPanel.Dock="Right" Style="{StaticResource CardSecondaryButton}" MinHeight="24" Padding="9,2"
-                                                            Margin="8,0,0,0" VerticalAlignment="Center" Content="{Binding PrimaryActionLabel}"
-                                                            Click="OnFallbackRecoverClick" IsEnabled="{Binding IsBusy, Converter={StaticResource Not}}" />
-                                                    <StackPanel>
-                                                        <TextBlock Text="{Binding Title}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" />
-                                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
-                                                    </StackPanel>
-                                                </DockPanel>
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-
-                                <WrapPanel Margin="0,10,0,0">
-                                    <Button x:Name="FolderOpenButton" Style="{StaticResource CardSecondaryButton}" MinHeight="28" Padding="11,4" Margin="0,0,8,0"
-                                            Content="{loc:T Chat.Header.FolderOpen}" Command="{Binding SelectedGroup.Resources.OpenFolderCommand}" />
-                                    <Button x:Name="FolderChangeButton" Style="{StaticResource CardSecondaryButton}" MinHeight="28" Padding="11,4" Margin="0,0,8,0"
-                                            Content="{loc:T Chat.Header.FolderChange}" Click="OnChooseFolder"
-                                            Visibility="{Binding SelectedGroup.WorkspaceSessions.CanChangeFolder, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                                    <Button Style="{StaticResource GhostButton}" MinHeight="28" Padding="10,4"
-                                            Content="{loc:T Chat.Header.FolderRetryTree}" Command="{Binding SelectedGroup.Resources.RefreshTreeCommand}"
-                                            Visibility="{Binding SelectedGroup.Resources.TreeError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                                </WrapPanel>
-                            </StackPanel>
-                        </controls:GlassCard>
-                    </Popup>
                     <!-- 列表筛选弹窗：唯一入口，内部直接托管列表组合筛选面板 ChatListFilterPanel -->
                     <Popup x:Name="ListFilterPopup" PlacementTarget="{Binding ElementName=ListFilterButton}" Placement="Bottom"
                            StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"

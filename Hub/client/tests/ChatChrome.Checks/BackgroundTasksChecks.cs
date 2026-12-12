@@ -37,6 +37,7 @@ internal static class BackgroundTasksChecks
         CheckModel();
         CheckCommandTextScrollbars(screenshots);
         CheckPoller();
+        CheckFriendMenus(screenshots);
         CheckInCardPanel(screenshots);
         CheckEmptyAndStates(screenshots);
         CheckSubagentHistory(screenshots);
@@ -44,6 +45,91 @@ internal static class BackgroundTasksChecks
         CheckFriendsTileEntryAndSearchReveal();
         CheckLongListVirtualizationAndTimings();
         Console.WriteLine("PASS: background tasks text, counts / filter / in-place refresh, branch-following poller, subagent operation history (5-tuple lazy load, optional Summary/Status/DurationMs/ExitCode + legacy category fallback, standalone multi-window SubagentActivityWindow, live watched updates, null/[]/404/failure+stale+retry, old Hub unsupported, branch-switch close, command standalone detail window), in-card 「全部成员 ↔ 后台任务」 slide-in/slide-back & reduced motion, member theme, filters, search reveal (MainWindow & pop-out ChatWindow, tiles visible/hidden), and long-list virtualization & timings");
+    }
+
+    internal static void CheckFriendMenus(string? screenshots)
+    {
+        using var fixture = Phase1MainWindowFixture.Open(1400, 1150, HarnessHub.Client.Appearance.ThemeChoice.Light, true);
+        var group = fixture.Group;
+        var tasks = group.Background;
+        var alice = fixture.Alice.AgentId!.Value;
+        var bob = fixture.Bob.AgentId!.Value;
+        var views = tasks.Items.Select(item => item.Row.Source).ToList();
+        var helper = views.Single(view => view.Task.Id == "bg-alice-sub1");
+        var command = views.Single(view => view.Task.Id == "bg-alice-cmd1");
+        views.Add(helper with { Task = helper.Task with { Id = "helper-2", Title = "布局检查", Status = "completed" } });
+        views.Add(command with { Task = command.Task with { Id = "command-2", Title = "构建检查", Status = "completed" } });
+        // Same task id on another friend's receiver.
+        views.Add(command with { AgentId = bob, AgentName = fixture.Bob.Name, MembershipId = Guid.NewGuid(),
+            SessionKey = "bob", Task = command.Task with { Title = "另一位好友的命令" } });
+        void Apply() => tasks.Apply(views.ToArray(), views.Select(view => BackgroundTaskRow.Create(view, null, Now)).ToArray());
+        Apply();
+        group.RefreshChatStream();
+        Drain();
+        var chat = fixture.ChatView;
+        var memberPanel = chat.MemberPanel!;
+        var panel = (BackgroundTasksPanelView)memberPanel.FindName("BackgroundTasksView");
+        var list = (ListBox)panel.FindName("TaskList");
+        var bubble = Descendants<FriendActivityBubbleView>(chat)
+            .Single(view => view.DataContext is FriendActivityBubbleViewModel { IsHistoricalSnapshot: false } model && model.AgentId == alice);
+
+        foreach (var buttonName in new[] { "SubagentsCountButton", "BackgroundTasksCountButton" })
+        {
+            var button = (Button)bubble.FindName(buttonName);
+            Invoke(button);
+            Drain();
+            var menu = PresentationSource.CurrentSources.OfType<PresentationSource>()
+                .Where(source => source.RootVisual is not null)
+                .SelectMany(source => Descendants<ContextMenu>(source.RootVisual!))
+                .Single(m => m.IsOpen && m.PlacementTarget == button);
+            var entries = menu.Items.OfType<MenuItem>().ToArray();
+            Assert(entries.Length == 3 && entries.Take(2).All(entry => entry.Header is BackgroundTaskItemViewModel),
+                "expected two tasks followed by the all-tasks entry");
+            foreach (var entry in entries.Take(2))
+            {
+                var task = (BackgroundTaskItemViewModel)entry.Header;
+                var labels = Descendants<TextBlock>(entry).Where(label => label.IsVisible).ToList();
+                var status = labels.Single(label => label.Name == "PillText");
+                var title = labels.Single(label => label.Text == task.Title);
+                Assert(status.Text == task.StatusText && status.TranslatePoint(default, entry).X < title.TranslatePoint(default, entry).X,
+                    "status badge must precede the task name");
+            }
+            if (screenshots is not null) Pause(250);
+            Phase1MainWindowFixture.SaveElement(menu, screenshots, buttonName + ".png");
+            entries.Last().RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menu.IsOpen = false;
+            WaitFor(() => memberPanel.IsShowingBackgroundTasks && panel.IsVisible);
+            Assert(list.Items.Count == 5 && list.Items.Cast<BackgroundTaskItemViewModel>().All(item => item.Owner.AgentId == alice)
+                && tasks.Items.Count == 6 && tasks.Visible.Count == 6, "friend scope leaked or filtered the conversation");
+            Assert(((RadioButton)panel.FindName("FilterAll")).Content.ToString()!.Contains('5'), "wrong scoped total");
+            Phase1MainWindowFixture.SaveElement(memberPanel, screenshots, "tasks-one-friend.png");
+            ((RadioButton)panel.FindName("FilterFinished")).IsChecked = true;
+            Drain();
+            Assert(list.Items.Count == 2 && tasks.ShowsAll, "scoped status segment leaked into other windows");
+            Invoke((Button)panel.FindName("BackButton"));
+            Drain();
+            Invoke((Button)memberPanel.FindName("BackgroundTasksOpenButton"));
+            Drain();
+            Assert(list.Items.Count == 6 && list.Items.Cast<BackgroundTaskItemViewModel>().Any(item => item.Owner.AgentId == bob),
+                "members entry did not restore all friends");
+            list.ScrollIntoView(list.Items[list.Items.Count - 1]);
+            Drain();
+            Phase1MainWindowFixture.SaveElement(memberPanel, screenshots, "tasks-all-friends.png");
+            Invoke((Button)panel.FindName("CloseButton"));
+            Drain();
+        }
+        Invoke((Button)chat.FindName("MembersAndTasksButton"));
+        Drain();
+        memberPanel.ShowBackgroundTasks(agentId: alice);
+        views.RemoveAll(view => view.AgentId == alice);
+        Apply();
+        Drain();
+        Assert(list.Items.Count == 0 && ((FrameworkElement)panel.FindName("EmptyState")).Visibility == Visibility.Visible,
+            "friend list retained removed tasks");
+        tasks.Reveal(tasks.Items.Single().Key);
+        Drain();
+        Assert(list.Items.Count == 1 && list.Items[0] == tasks.Items.Single(), "search reveal retained the previous friend scope");
+        Console.WriteLine("PASS: both activity menus, status before name, two friends, local counts, live removal and search reveal");
     }
 
     private static void CheckCommandTextScrollbars(string? screenshots)
@@ -1357,7 +1443,7 @@ internal static class BackgroundTasksChecks
             Assert(groupA.Background.ShowsAll && mainFriends.FindName("HiddenBackgroundPopup") is null,
                 "hidden-tiles reveal did not show the member tile and switch in-card to background tasks");
             mainFriends.ShowMembers(restoreFocus: false, animate: false);
-            model.ToggleTiles();
+            Invoke((Button)mainFriends.FindName("OverflowClose"));
             Pause(80);
             Drain();
             Assert(!mainOverview.IsVisible, "could not hide tiles again before conversation switch");
@@ -1376,6 +1462,8 @@ internal static class BackgroundTasksChecks
             // 3. Switch back to groupA (tiles visible) -> in-card 「全部成员 ↔ 后台任务」 switch (reduced motion + animated slide) + standalone window boundaries.
             model.SelectedGroup = groupA;
             Pause(100);
+            Drain();
+            Invoke((Button)mainChat.FindName("MembersAndTasksButton"));
             Drain();
             var mainBadge = (Border)mainFriends.FindName("BackgroundTasksBadge");
             var badgeText = Descendants<TextBlock>(mainBadge).SingleOrDefault()?.Text;
@@ -1493,6 +1581,8 @@ internal static class BackgroundTasksChecks
             model.SelectedGroup = groupA;
             Pause(80);
             Drain();
+            Invoke((Button)mainChat.FindName("MembersAndTasksButton"));
+            Drain();
             var callsBeforeQuiet = tileHistoryCalls;
             var itemsAUpdated2 = itemsAUpdated1.Select(item => item.Task.Id == "h1"
                 ? item with { Task = item.Task with { ActivityCount = 14, LatestActivity = "无窗口静默更新", UpdatedAt = Now.AddSeconds(4) } }
@@ -1544,6 +1634,8 @@ internal static class BackgroundTasksChecks
             var popChat = (ChatView)pop.FindName("Chat");
             var popOverview = (HarnessHub.Client.Views.Overview.OverviewPanel)pop.FindName("OverviewPane");
             var popFriends = (ActivityOverflowView)popOverview.FindName("FriendsList");
+            Invoke((Button)popChat.FindName("MembersAndTasksButton"));
+            Drain();
             var popBgOpen = (Button)popFriends.FindName("BackgroundTasksOpenButton");
             Assert(popChat.FindName("BackgroundTasksSlot") is null && popBgOpen.IsVisible && popFriends.IsShown,
                 "pop-out ChatWindow did not host in-card background entry in its 「全部成员」 tile");
@@ -1559,7 +1651,7 @@ internal static class BackgroundTasksChecks
             Drain();
 
             // 4b. Pop-out with tiles HIDDEN -> shows pop-out member tile first, then switches in-card to 「后台任务」.
-            pop.ViewModel.ToggleTiles();
+            Invoke((Button)popFriends.FindName("OverflowClose"));
             Pause(100);
             Drain();
             Assert(!popOverview.IsVisible && !popFriends.IsVisible && popFriends.CanReveal,

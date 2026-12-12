@@ -19,6 +19,7 @@ using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Decisions;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
+using HarnessHub.Client.Views.Shell;
 using HarnessHub.Client.Views.Decisions;
 using HarnessHub.Client.Views.Preview;
 using HarnessHub.Client.Views.Settings;
@@ -73,8 +74,8 @@ internal static class DecisionChecks
         var overflow = new ActivityOverflowView { Host = f.Main, Group = group };
         overflow.Measure(new Size(380, 480));
         overflow.Arrange(new Rect(0, 0, 380, 480));
-        var button = (Button)overflow.FindName("DecisionRulesButton");
-        Assert(button.Visibility == Visibility.Collapsed, "DecisionRulesButton is collapsed on old Hub");
+        Assert(overflow.FindName("DecisionRulesButton") is null && f.Main.CreateDecisionProjectRules(group) is null,
+            "an old service must not expose group Decision rules");
     }
 
     private static void CheckLabPersistence()
@@ -135,15 +136,14 @@ internal static class DecisionChecks
             Drain();
             var chat = (ChatView)window.FindName("Chat");
             var tools = (WrapPanel)chat.FindName("HeaderTools");
-            var decision = (Button)chat.FindName("DecisionRulesButton");
             var browser = (Button)chat.FindName("BrowserPreviewButton");
-            var invite = (Button)chat.FindName("InviteButton");
-            Assert(!decision.IsVisible && !browser.IsVisible && invite.IsVisible, "default header capability gates");
+            Assert(chat.FindName("DecisionRulesButton") is null && chat.FindName("InviteButton") is null
+                && chat.FindName("FolderInfoButton") is null && !browser.IsVisible, "group editor actions leaked to header");
             main.AllSettings.IsBrowserUseEnabled = true;
             main.AllSettings.IsDecisionApiEnabled = true;
             chat.SetListMode(true);
             Drain();
-            Assert(decision.IsVisible && browser.IsVisible && !((Button)chat.FindName("BranchPopOutButton")).IsVisible,
+            Assert(browser.IsVisible && !((Button)chat.FindName("BranchPopOutButton")).IsVisible,
                 "pinned group should offer enabled labs but no duplicate pop-out");
             FlatShellChecks.AssertHeaderHitTargets(window, chat);
             Save(window, screenshots, "popout-actions.png");
@@ -161,22 +161,14 @@ internal static class DecisionChecks
             Save(window, screenshots, "popout-long-title.png");
             group.ApplyDetails(shortTitle, null, null, 2);
             Drain();
-            Invoke(decision);
-            var rules = window.OwnedWindows.OfType<DecisionProjectRulesWindow>().Single();
-            Assert(rules.IsVisible, "decision rules did not open in the pop-out");
-            rules.Close();
             Invoke(browser);
             var preview = window.OwnedWindows.OfType<BrowserPreviewWindow>().Single();
             Assert(preview.IsVisible, "browser preview did not open in the pop-out");
             preview.Close();
-            Invoke(invite);
-            Until(() => main.IsInviteOpen);
-            Assert(main.SelectedGroup == group, "pop-out invite targeted another group");
-            main.CloseInviteCommand.Execute(null);
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
-            Assert(tools.ActualHeight == invite.ActualHeight && tools.Children.OfType<ButtonBase>().Count(b => b.IsVisible) == 9,
-                $"English minimum width should place all nine actions on their own row, got {tools.RenderSize}");
+            Assert(tools.ActualHeight == browser.ActualHeight && tools.Children.OfType<ButtonBase>().Count(b => b.IsVisible) == 6,
+                $"English minimum width should place all six actions on their own row, got {tools.RenderSize}");
             FlatShellChecks.AssertHeaderHitTargets(window, chat);
             Save(window, screenshots, "popout-actions-en.png");
             var filter = (ToggleButton)chat.FindName("ListFilterButton");
@@ -188,9 +180,10 @@ internal static class DecisionChecks
                 && filter.TranslatePoint(default, chat.Header).X + popup.HorizontalOffset >= 0,
                 "wrapped filter fell outside the pop-out");
             popup.IsOpen = false;
+            FlatShellChecks.AssertCenteredTabs(chat, stacked: true);
             window.Width = 700;
             Drain();
-            FlatShellChecks.AssertCenteredTabs(chat, stacked: true);
+            FlatShellChecks.AssertCenteredTabs(chat, stacked: false);
             window.Width = 906;
             Drain();
             FlatShellChecks.AssertCenteredTabs(chat, stacked: false);
@@ -814,23 +807,28 @@ internal static class DecisionChecks
         var overflow = new ActivityOverflowView { Host = f.Main, Group = group };
         overflow.Measure(new Size(380, 480));
         overflow.Arrange(new Rect(0, 0, 380, 480));
-        var button = (Button)overflow.FindName("DecisionRulesButton");
-        Assert(button.Visibility == Visibility.Visible, "DecisionRulesButton is visible in group chat");
-
-        // Pop-out ChatWindowViewModel exposes the same Decision tool for group chats.
+        Assert(overflow.FindName("DecisionRulesButton") is null, "member list still contains Decision rules");
         var popOutVm = new ChatWindowViewModel(f.Main, group);
-        DecisionProjectRulesViewModel? popOutRules = null;
-        popOutVm.DecisionRulesRequested += model => popOutRules = model;
-        Assert(popOutVm.ShowsDecisionGroupTool, "pop-out group chat window shows Decision tool");
-        popOutVm.OpenDecisionRulesCommand.Execute(null);
-        Assert(popOutRules is not null, "pop-out OpenDecisionRulesCommand creates group rules VM");
-
-        var rulesWindow = new DecisionProjectRulesWindow(popOutRules!, _ => { }) { ShowActivated = false, ShowInTaskbar = false };
+        popOutVm.OpenGroupSettingsCommand.Execute(null);
+        var settings = new GroupSettingsDialog();
+        var rulesWindow = new DialogHostWindow(null, "编辑群信息", settings, f.Main, 540, 790, 400, 420)
+        {
+            ShowActivated = false, ShowInTaskbar = false
+        };
         rulesWindow.Show();
-        Until(() => f.ProjectRulesReads >= 1 && !popOutRules!.IsLoading);
-        Assert(popOutRules!.Rules.Count == 1, "group rules load initial rows");
-        SecondaryWindowsChecks.AssertCaption(rulesWindow, popOutRules.Title, "Decision");
+        Drain();
+        var host = (ContentControl)settings.FindName("RulesHost");
+        var rules = (DecisionProjectRulesPanel)host.Content;
+        var popOutRules = (DecisionProjectRulesViewModel)rules.DataContext;
+        Until(() => f.ProjectRulesReads >= 1 && !popOutRules.IsLoading);
+        Assert(popOutRules.Rules.Count == 1 && Window.GetWindow(rules) == rulesWindow, "group rules did not load inline");
+        rules.BringIntoView();
         Save(rulesWindow, screenshots, "decision-project-rules.png");
+        Invoke((Button)rules.FindName("EditRulesButton"));
+        var editor = rulesWindow.OwnedWindows.OfType<DecisionRuleSetEditWindow>().Single();
+        Assert(editor.IsVisible, "rule editor did not open from group settings");
+        editor.Close();
+        Drain();
 
         // SSE version bump triggers refresh.
         var readsBeforeSse = f.ProjectRulesReads;
@@ -838,7 +836,7 @@ internal static class DecisionChecks
         Until(() => f.ProjectRulesReads > readsBeforeSse);
 
         // Import window: previews unavailable group member + enforces replace confirmation.
-        popOutRules.ImportCommand.Execute(null);
+        Invoke((Button)rules.FindName("ImportPresetButton"));
         var importWindow = rulesWindow.OwnedWindows.OfType<DecisionImportWindow>().Single();
         var importVm = (DecisionImportViewModel)importWindow.DataContext;
         Until(() => !importVm.IsLoading && importVm.PreviewRules.Count == 2);
@@ -859,12 +857,12 @@ internal static class DecisionChecks
         Assert(importVm.Result?.Contains("已导入 1 条，跳过 1 条", StringComparison.Ordinal) == true, "import reports imported and skipped counts");
 
         importWindow.Close();
-        rulesWindow.Close();
         f.Main.AllSettings.IsDecisionApiEnabled = false;
         Drain();
         Assert(!f.Main.ShowsDecisionGroupTool && !popOutVm.ShowsDecisionGroupTool
-            && button.Visibility == Visibility.Collapsed,
+            && host.Content is null,
             "disabling Lab did not immediately hide main and pop-out group entry points");
+        rulesWindow.Close();
         popOutVm.Detach();
     }
 

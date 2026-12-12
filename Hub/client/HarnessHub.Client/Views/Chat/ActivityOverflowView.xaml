@@ -266,14 +266,6 @@
                                                HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Brush.OnAccent}" Margin="0,-1,0,0" />
                                 </Border>
                             </Grid>
-                            <!-- 2026-11-26 Decision API：仅群聊且服务支持 decision-api/1 时显示，单聊与旧服务隐藏 -->
-                            <Button x:Name="DecisionRulesButton" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,4,0" VerticalAlignment="Center"
-                                    Command="{Binding EffectiveHost.OpenDecisionRulesCommand, ElementName=Root}"
-                                    Click="OnDecisionRulesClick" ToolTip="{loc:T Chat.0524}" AutomationProperties.Name="{loc:T Chat.0524}"
-                                    AutomationProperties.HelpText="{loc:T Chat.0525}"
-                                    Visibility="{Binding EffectiveShowsDecisionTool, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                <controls:HubIcon Kind="Decision" Width="14" Height="14" />
-                            </Button>
                             <Button x:Name="InviteButton" Style="{StaticResource IconButton}" Width="28" Height="28" Margin="0,0,4,0" VerticalAlignment="Center"
                                     Command="{Binding EffectiveHost.OpenInviteCommand, ElementName=Root}"
                                     Click="OnInviteClick" ToolTip="{loc:T Chat.0526}" AutomationProperties.Name="{loc:T Chat.0526}"

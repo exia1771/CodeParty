@@ -37,6 +37,40 @@ public partial class BackgroundTasksPanelView : UserControl
     public BackgroundTasksPanelView()
     {
         InitializeComponent();
+        DataContextChanged += (_, _) => ClearFriendFilter();
+        Unloaded += (_, _) => ClearFriendFilter();
+    }
+
+    private BackgroundTasksViewModel? conversation;
+    private Guid friendId;
+
+    internal void FilterByFriend(Guid? agentId)
+    {
+        ClearFriendFilter();
+        if (agentId is not { } id || DataContext is not BackgroundTasksViewModel model) return;
+        conversation = model;
+        friendId = id;
+        var list = new BackgroundTasksViewModel();
+        list.UpdateFriendList(model, id);
+        PanelRoot.DataContext = list;
+        model.PropertyChanged += OnConversationChanged;
+        model.ScopeReset += ClearFriendFilter;
+    }
+
+    private void OnConversationChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(BackgroundTasksViewModel.Items) or nameof(BackgroundTasksViewModel.BranchTitle)
+            && conversation is not null && PanelRoot.DataContext is BackgroundTasksViewModel list)
+            list.UpdateFriendList(conversation, friendId);
+    }
+
+    private void ClearFriendFilter()
+    {
+        if (conversation is null) return;
+        conversation.PropertyChanged -= OnConversationChanged;
+        conversation.ScopeReset -= ClearFriendFilter;
+        conversation = null;
+        PanelRoot.ClearValue(DataContextProperty);
     }
 
     public bool ShowsBack

@@ -24,7 +24,6 @@ public partial class ChatWindow : Window
     private bool frameUpdatePending;
     private bool isClosed;
     private IInputElement? focusBeforeDetail;
-    private Decisions.DecisionProjectRulesWindow? decisionRulesWindow;
 
     public ChatWindow(ChatWindowViewModel viewModel, Action<Window>? applyTitleBar = null)
     {
@@ -33,6 +32,7 @@ public partial class ChatWindow : Window
         // 2026-11-24: focus inside hidden floating tiles goes back to the chat composer.
         OverviewPane.FocusStranded += (_, _) => Chat.FocusComposer();
         OverviewPane.TileLayoutStore = viewModel.TileLayoutStore;
+        OverviewPane.AttachMemberPanel(Chat);
         OverviewPane.HostWindow = this;
         OverviewPane.EnsureHostVisible = () =>
         {
@@ -73,9 +73,6 @@ public partial class ChatWindow : Window
             OverviewPane.TileLayoutStore = null;
             if (frameSource is { IsDisposed: false } source) source.RemoveHook(OnWindowFrameMessage);
             viewModel.PropertyChanged -= OnViewModelChanged;
-            viewModel.DecisionRulesRequested -= ShowDecisionProjectRules;
-            decisionRulesWindow?.Close();
-            decisionRulesWindow = null;
         };
         Root.SizeChanged += (_, _) => ApplyLayout();
         Root.LayoutUpdated += (_, _) => UpdateChatInset();
@@ -90,26 +87,6 @@ public partial class ChatWindow : Window
         };
         PreviewKeyDown += OnPreviewKeyDown;
         viewModel.PropertyChanged += OnViewModelChanged;
-        viewModel.DecisionRulesRequested += ShowDecisionProjectRules;
-    }
-
-    private void ShowDecisionProjectRules(ViewModels.Decisions.DecisionProjectRulesViewModel model)
-    {
-        if (decisionRulesWindow is not null)
-        {
-            if (decisionRulesWindow.WindowState == WindowState.Minimized) decisionRulesWindow.WindowState = WindowState.Normal;
-            decisionRulesWindow.Activate();
-            return;
-        }
-
-        var window = new Decisions.DecisionProjectRulesWindow(model, w => applyTitleBar?.Invoke(w)) { Owner = this };
-        window.SourceInitialized += (_, _) => applyTitleBar?.Invoke(window);
-        window.Closed += (_, _) =>
-        {
-            if (ReferenceEquals(decisionRulesWindow, window)) decisionRulesWindow = null;
-        };
-        decisionRulesWindow = window;
-        window.Show();
     }
 
     public ChatWindowViewModel ViewModel { get; }
@@ -137,7 +114,6 @@ public partial class ChatWindow : Window
 
     private void ApplyLayout()
     {
-        OverviewPane.Visibility = Visibility.Collapsed;
         OverviewSplitter.Visibility = Visibility.Collapsed;
         OverviewColumn.MinWidth = 0;
         OverviewColumn.MaxWidth = 0;

@@ -344,10 +344,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             parameter => !EditFriend.IsBusy && !FriendReceivers.IsSubmitting && ResolveContextFriend(parameter) is not null);
         CloseEditFriendCommand = new RelayCommand(() => IsEditFriendOpen = false,
             () => !EditFriend.IsBusy && !EditFriend.IsImporting && !FriendReceivers.IsSubmitting && !FriendModelSettings.IsSubmitting);
-        OpenInviteCommand = new RelayCommand(() => _ = OpenInviteAsync(), () => SelectedGroup is { ProjectId: not null, IsDirect: false });
-        OpenDecisionRulesCommand = new RelayCommand(
-            parameter => OpenDecisionRules(parameter as GroupViewModel ?? SelectedGroup),
-            parameter => CanOpenDecisionRules(parameter as GroupViewModel ?? SelectedGroup));
+        OpenInviteCommand = new RelayCommand(
+            parameter => _ = OpenInviteAsync(parameter as GroupViewModel ?? SelectedGroup, parameter is GroupViewModel ? null : this),
+            parameter => (parameter as GroupViewModel ?? SelectedGroup) is { ProjectId: not null, IsDirect: false } target
+                && (inviteScope is null || ReferenceEquals(inviteScope.Group, target)));
         RefreshInviteCommand = new RelayCommand(() => _ = RefreshInviteAsync(), () => IsInviteOpen && !InviteFriends.IsBusy);
         PopOutCommand = new RelayCommand(parameter => _ = PopOutAsync(parameter), parameter => parameter switch
         {
@@ -393,7 +393,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             }
             if (!GroupSettings.IsBusy && (parameter as GroupViewModel ?? SelectedGroup) is { } target)
             {
-                groupSettingsScope = CaptureDialogScope(target);
+                groupSettingsScope = CaptureDialogScope(target.BranchViewSource ?? target);
                 GroupSettings.Load(target);
                 IsGroupSettingsOpen = true;
             }
@@ -486,6 +486,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         {
             if (ReferenceEquals(selectedGroup, value)) return;
             NoteMainChatOpened();
+            HideMembersTile();
             Search.SetConversation(value);
             ConversationChanging?.Invoke(value);
             if (!SetProperty(ref selectedGroup, value))
@@ -859,18 +860,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     internal OverviewTileLayoutStore TileLayoutStore => tileLayoutStore;
 
-    /// <summary>Phase 1 redesign retired floating overview tiles; member & folder actions live in the chat header and anchored bubbles.</summary>
     public bool ShowsTilesToggle => false;
-
-    /// <summary>Floating overview tiles are retired in Phase 1.</summary>
-    public bool IsTilesVisible => false;
     public bool IsWorkspaceTileVisible => false;
-    public bool IsMembersTileVisible => false;
+    public bool IsTilesVisible => IsMembersTileVisible;
+    private bool isMembersTileVisible;
+    public bool IsMembersTileVisible
+    {
+        get => isMembersTileVisible;
+        private set
+        {
+            if (SetProperty(ref isMembersTileVisible, value)) OnPropertyChanged(nameof(IsTilesVisible));
+        }
+    }
 
     public void ToggleTiles() { }
     public void HideWorkspaceTile() { }
-    public void HideMembersTile() { }
-    public void ShowMembersTile() { }
+    public void HideMembersTile() => IsMembersTileVisible = false;
+    public void ShowMembersTile() => IsMembersTileVisible = true;
 
     /// <summary>Retired floating tile preference (kept always false for Phase 1 shell).</summary>
     public bool IsRightPanelPreferred
@@ -906,6 +912,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
                 if (IsFriendsSection)
                 {
+                    HideMembersTile();
                     SelectedFriend ??= Friends.FirstOrDefault();
                 }
             }
@@ -1048,43 +1055,25 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
 
     public ICommand OpenInviteCommand { get; }
 
-    public ICommand OpenDecisionRulesCommand { get; }
-
-    /// <summary>A group's Decision routing rules window should open (handled by the main window, one per group view).</summary>
-    public event Action<GroupViewModel, Decisions.DecisionProjectRulesViewModel>? DecisionRulesRequested;
-
     public bool SupportsDecisionApi => gateway.SupportsDecisionApi;
 
     public bool IsBrowserUseEnabled => AllSettings.IsBrowserUseEnabled && gateway.SupportsBrowserPreviews;
 
     public bool ShowsDecisionGroupTool => ShowsGroupTools && gateway.SupportsDecisionApi && AllSettings.IsDecisionApiEnabled && SelectedGroup is { ProjectId: not null };
 
-    private readonly Dictionary<GroupViewModel, Decisions.DecisionProjectRulesViewModel> decisionProjectRules = [];
-
     private bool CanOpenDecisionRules(GroupViewModel? group) =>
         gateway.SupportsDecisionApi && AllSettings.IsDecisionApiEnabled && group is { ProjectId: not null, IsDirect: false, IsTaskConversation: false };
 
-    private void OpenDecisionRules(GroupViewModel? group)
-    {
-        if (group is null || !CanOpenDecisionRules(group)) return;
-        if (GetOrCreateDecisionProjectRules(group) is { } model)
-        {
-            DecisionRulesRequested?.Invoke(group, model);
-        }
-    }
-
-    internal Decisions.DecisionProjectRulesViewModel? GetOrCreateDecisionProjectRules(GroupViewModel group)
+    internal Decisions.DecisionProjectRulesViewModel? CreateDecisionProjectRules(GroupViewModel group)
     {
         if (!CanOpenDecisionRules(group) || group.ProjectId is not { } projectId) return null;
-        if (decisionProjectRules.TryGetValue(group, out var existing)) return existing;
-
         var model = new Decisions.DecisionProjectRulesViewModel(
             gateway,
             projectId,
             group.TeamId,
             group.Name,
-            () => group.PinnedBranchId ?? (group.Branches is { IsSupported: true } b ? b.ViewedBranchId : null),
-            isInGroup: agentId => group.Members.Any(member => member.AgentId == agentId));
+            () => group.PinnedBranchId ?? group.Branches?.ViewedBranchId ?? group.RailBranches.FirstOrDefault(row => row.IsActive)?.BranchId,
+            isInGroup: agentId => group.AvatarMembers.Any(member => member.AgentId == agentId));
         void OnRulesChanged(int version) => model.OnRulesChanged(version);
         void OnBranchChanged() => _ = model.RefreshAsync();
         group.DecisionRulesChanged += OnRulesChanged;
@@ -1093,9 +1082,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         {
             group.DecisionRulesChanged -= OnRulesChanged;
             group.ViewedBranchChanged -= OnBranchChanged;
-            decisionProjectRules.Remove(group);
         };
-        decisionProjectRules[group] = model;
         return model;
     }
 
@@ -2357,18 +2344,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         }
     }
 
-    private async Task OpenInviteAsync()
+    // A null host denotes the group editor. Capture the opener before loading choices asynchronously.
+    internal event Action<IChatHost?>? InviteRequested;
+
+    internal async Task OpenInviteAsync(GroupViewModel? target, IChatHost? host)
     {
         if (IsInviteOpen)
         {
+            if (!ReferenceEquals(inviteScope?.Group, target)) return;
+            InviteRequested?.Invoke(host);
             OnPropertyChanged(nameof(IsInviteOpen));
             return;
         }
-        if (SelectedGroup is not { ProjectId: not null, TeamId: { } } group || InviteFriends.IsBusy || inviteScope is not null)
+        if (target is not { ProjectId: not null, TeamId: { } } group || InviteFriends.IsBusy || inviteScope is not null)
         {
             return;
         }
 
+        InviteRequested?.Invoke(host);
         var scope = inviteScope = CaptureDialogScope(group);
         InviteFriends.Reset();
         await LoadInviteChoicesAsync(scope, preserveSelection: false);
@@ -2393,7 +2386,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             var friends = await GetDialogFriendsAsync(scope, teamId, connectors.Connectors);
             if (!IsDialogScopeCurrent(scope) || key != InviteFriends.Key || preserveSelection && (!IsInviteOpen || !allowWhileBusy && InviteFriends.IsBusy))
                 return;
-            var inGroup = group.Members.Select(member => member.AgentId).ToHashSet();
+            var inGroup = group.AvatarMembers.Select(member => member.AgentId).ToHashSet();
             InviteFriends.Offer(friends.Where(friend => !inGroup.Contains(friend.AgentId)), connectors.Connectors,
                 group.Repository, preserveSelection: preserveSelection,
                 supportsAbsoluteDirectoryBrowse: gateway.SupportsAbsoluteDirectoryBrowse);
@@ -3911,7 +3904,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 await LoadProjectsAsync(select: SelectedGroup?.ProjectId ?? projectId);
                 if (IsDialogScopeCurrent(scope) && ReferenceEquals(scope.Group, group))
                 {
-                    form.Load(group);
+                    form.Load(form.Conversation ?? group);
                 }
             }
 

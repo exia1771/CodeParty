@@ -320,6 +320,21 @@ public sealed class BackgroundTasksViewModel : ObservableObject
     /// <summary>True when <paramref name="items"/> equals what is shown (by value): nothing to rebuild.</summary>
     public bool IsUnchanged(IReadOnlyList<BackgroundTaskView> items) => hasData && items.SequenceEqual(source);
 
+    // The panel shares live task objects with the conversation, but owns its filter, totals and visible rows.
+    internal void UpdateFriendList(BackgroundTasksViewModel conversation, Guid agentId)
+    {
+        ordered = conversation.Items.Where(item => item.Owner.AgentId == agentId).ToList();
+        hasData = conversation.HasData;
+        isLoading = conversation.IsLoading;
+        isStale = conversation.IsStale;
+        loadFailed = conversation.LoadFailed;
+        var friend = ordered.FirstOrDefault()?.Owner.Name;
+        if (friend is not null) SetTitle($"{friend} · {conversation.BranchTitle}");
+        SetCounts(ordered.Count(item => item.IsLiveRunning), ordered.Count > 0);
+        SyncVisible();
+        RaiseState();
+    }
+
     public void NoteFresh()
     {
         if (!isStale) return;
