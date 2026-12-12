@@ -121,6 +121,7 @@ export interface ProgramDownload {
 
 export interface ManagedProgram {
   path: string; version: string; candidate_version?: string | null;
+  installed_candidate_version?: string | null;
 }
 
 export interface ProgramProvider {
@@ -136,6 +137,7 @@ export interface ProgramTransferProgress {
 
 export interface ProgramDownloadReceipt {
   request_id: string; integration: string; source_id: string; state: 'downloading' | 'succeeded' | 'failed';
+  from_version?: string;
   phase?: string; updated_at?: string; progress?: ProgramTransferProgress | null; last_transfer?: ProgramTransferProgress;
   kind?: string; url?: string; file_path?: string; version?: string; size_bytes?: number;
   error?: { code?: string; message?: string | null } | null;

@@ -108,7 +108,8 @@ function rememberDownload(record: ProgramDownloadReceipt) {
 function downloadsForRow(row: ProgramRow) {
   const source = row.source ?? installSource(row.provider);
   return allDownloads().filter(record => record.integration === row.provider.integration
-    && record.source_id === source?.id);
+    && record.source_id === source?.id
+    && (!record.from_version || record.from_version === row.managed?.version));
 }
 
 function activeDownloadForRow(row: ProgramRow) {
@@ -445,6 +446,11 @@ async function withOperation(row: ProgramRow, kind: 'update' | 'download', batch
 
 async function updateRow(row: ProgramRow, control: OperationControl, lang: Lang): Promise<MaintenanceResult> {
   const card = row.card;
+  if (row.upgrade) {
+    const result = await transferProgram(row, control, lang);
+    await refresh();
+    return result;
+  }
   if (!card?.install.candidate_version) return { state: 'blocked', message: langMsg('没有可确认的候选版本。', 'No confirmed candidate version.', lang) };
   const log = reporter(row.key);
   log(langMsg('开始更新 ', 'Starting update for ', lang) + row.name + langMsg('：', ': ', lang) + (row.version ?? langMsg('未知版本', 'unknown', lang)) + ' → ' + card.install.candidate_version);
@@ -461,13 +467,17 @@ async function updateRow(row: ProgramRow, control: OperationControl, lang: Lang)
 }
 
 async function updateOne(row: ProgramRow) {
-  if (locked() || row.action !== 'update' || !row.card?.install.candidate_version) return;
+  const toVersion = row.upgrade?.toVersion ?? row.card?.install.candidate_version;
+  if (locked() || row.action !== 'update' || !toVersion) return;
   const lang = resolvedLang.value;
   const answer = await ask({
     title: langMsg('更新 ', 'Update ', lang) + row.name,
-    body: lang === 'zh-CN'
-      ? <p>更新到 <code>{row.card.install.candidate_version}</code>。可能短暂停止并恢复相关接收端。</p>
-      : <p>Update to <code>{row.card.install.candidate_version}</code>. Related receivers may restart briefly.</p>,
+    body: row.upgrade
+      ? <p>{langMsg(`切换到 ${toVersion}，运行中的接收端将在空闲后重启。`, `Switch to ${toVersion}. Running receivers will restart when idle.`, lang)}<br />
+        <code>{row.upgrade.targets.map(item => item.target).join(', ')}</code></p>
+      : lang === 'zh-CN'
+        ? <p>更新到 <code>{toVersion}</code>。可能短暂停止并恢复相关接收端。</p>
+        : <p>Update to <code>{toVersion}</code>. Related receivers may restart briefly.</p>,
     confirm: langMsg('确认更新', 'Confirm Update', lang),
   });
   if (!answer.ok) return;
@@ -503,71 +513,82 @@ async function updateAll(rows: ProgramRow[]) {
 }
 
 async function downloadProgram(row: ProgramRow) {
+  const lang = resolvedLang.value;
+  await withOperation(row, 'download', false, async control => {
+    const result = await transferProgram(row, control, lang);
+    notify(result.state === 'succeeded', row.name, result.message);
+  });
+}
+
+async function transferProgram(row: ProgramRow, control: OperationControl, lang: Lang): Promise<MaintenanceResult> {
   const source = row.source ?? installSource(row.provider);
   const optional = row.optional === true;
-  const lang = resolvedLang.value;
-  if (!source) return notify(false, row.name, langMsg('没有可安装的下载源。', 'No installable download source available.', lang));
-  await withOperation(row, 'download', false, async control => {
-    const log = reporter(row.key);
-    control.releaseSiteBusy();
-    const requestId = crypto.randomUUID();
-    let observing = true;
-    const observe = async (): Promise<ProgramDownloadReceipt | null> => {
-      try {
-        const result = await api<{ ok: boolean; download?: ProgramDownloadReceipt }>(
-          '/api/harness-program-download-progress?requestId=' + encodeURIComponent(requestId), undefined, 8_000);
-        const record = result.download;
-        if (!result.ok || !record || record.request_id !== requestId
-          || record.integration !== row.provider.integration || record.source_id !== source.id) return null;
-        rememberDownload(record);
-        return record;
-      } catch {
-        return null; // Missing observation is not proof of a stopped download.
-      }
-    };
-    const poll = async () => {
-      while (observing) {
-        const record = await observe();
-        if (!observing || (record && record.state !== 'downloading')) return;
-        await sleep(1500);
-      }
-    };
-    const pending = api<{ ok: boolean; download?: ProgramDownloadReceipt; kind?: string; output?: string }>(
-      '/api/harness-program-download', { integration: row.provider.integration, sourceId: source.id,
-        requestId, execute: true, autoInstall: !optional }, 3_600_000);
-    void poll();
+  if (!source) return { state: 'blocked', message: langMsg('没有可安装的下载源。', 'No installable download source available.', lang) };
+  const expectedKind = row.upgrade ? 'switched' : optional ? 'npm-package' : 'installed';
+  const completed = row.upgrade
+    ? langMsg(`已切换到 ${row.upgrade.toVersion}。`, `Switched to ${row.upgrade.toVersion}.`, lang)
+    : langMsg('已安装，可在「添加接收端」中选择。', 'Installed; available under Add Receiver.', lang);
+  const log = reporter(row.key);
+  control.releaseSiteBusy();
+  const requestId = crypto.randomUUID();
+  let observing = true;
+  const observe = async (): Promise<ProgramDownloadReceipt | null> => {
     try {
-      const response = await pending;
-      if (response.download) rememberDownload(response.download);
-      const expectedKind = optional ? 'npm-package' : 'installed';
-      if (!response.ok || response.kind !== expectedKind)
-        throw new Error(response.output || (optional
-          ? langMsg('尚未确认下载完成。', 'Download completion unconfirmed.', lang)
-          : langMsg('尚未确认安装完成。', 'Installation completion unconfirmed.', lang)));
-      if (optional) {
-        const file = response.download?.file_path;
-        const message = langMsg('已下载可选依赖；不会自动安装或参与主程序更新。', 'Optional dependency downloaded; it is not installed automatically and does not participate in main-program updates.', lang)
-          + (file ? langMsg(' 文件：', ' File: ', lang) + file : '');
-        log(message, 'ok');
-        notify(true, row.name, message);
-      } else {
-        log(response.output || langMsg('已安装', 'Installed', lang), 'ok');
-        notify(true, row.name, langMsg('已安装，可在「添加接收端」中选择。', 'Installed; available under Add Receiver.', lang));
-      }
-    } catch (error) {
-      const receipt = await observe();
-      const installed = !optional && receipt?.state === 'succeeded' && receipt.kind === 'installed';
-      const downloaded = optional && receipt?.state === 'succeeded' && receipt.kind === 'npm-package';
-      const message = installed ? langMsg('已安装，可在「添加接收端」中选择。', 'Installed; available under Add Receiver.', lang)
-        : downloaded ? langMsg('已下载可选依赖，但未自动安装。', 'Optional dependency downloaded but not installed.', lang)
-        : receipt?.error?.message
-        || (receipt?.state === 'downloading' ? langMsg('后台仍在处理，请查看日志。', 'Still processing in background; check logs.', lang) : error instanceof Error ? error.message : String(error));
-      log(message, installed || downloaded ? 'ok' : 'error');
-      notify(installed || downloaded, row.name, message);
-    } finally {
-      observing = false;
+      const result = await api<{ ok: boolean; download?: ProgramDownloadReceipt }>(
+        '/api/harness-program-download-progress?requestId=' + encodeURIComponent(requestId), undefined, 8_000);
+      const record = result.download;
+      if (!result.ok || !record || record.request_id !== requestId
+        || record.integration !== row.provider.integration || record.source_id !== source.id) return null;
+      rememberDownload(record);
+      return record;
+    } catch {
+      return null; // Missing observation is not proof of a stopped download.
     }
-  });
+  };
+  const poll = async () => {
+    while (observing) {
+      const record = await observe();
+      if (!observing || (record && record.state !== 'downloading')) return;
+      await sleep(1500);
+    }
+  };
+  const pending = api<{ ok: boolean; download?: ProgramDownloadReceipt; kind?: string; output?: string }>(
+    '/api/harness-program-download', { integration: row.provider.integration, sourceId: source.id,
+      requestId, execute: true, autoInstall: !optional, upgrade: row.upgrade }, 3_600_000);
+  void poll();
+  try {
+    const response = await pending;
+    if (response.download) rememberDownload(response.download);
+    if (row.upgrade && response.kind === 'installed') {
+      throw new Error(langMsg('新版已安装，尚未确认实例切换。', 'Installed, but receiver switch not confirmed.', lang));
+    }
+    if (!response.ok || response.kind !== expectedKind)
+      throw new Error(response.output || (optional
+        ? langMsg('尚未确认下载完成。', 'Download completion unconfirmed.', lang)
+        : langMsg('尚未确认安装完成。', 'Installation completion unconfirmed.', lang)));
+    if (optional) {
+      const file = response.download?.file_path;
+      const message = langMsg('已下载可选依赖；不会自动安装或参与主程序更新。', 'Optional dependency downloaded; it is not installed automatically and does not participate in main-program updates.', lang)
+        + (file ? langMsg(' 文件：', ' File: ', lang) + file : '');
+      log(message, 'ok');
+      return { state: 'succeeded', message };
+    } else {
+      log(response.output || completed, 'ok');
+      return { state: 'succeeded', message: response.output || completed };
+    }
+  } catch (error) {
+    const receipt = await observe();
+    const installed = !optional && receipt?.state === 'succeeded' && receipt.kind === expectedKind;
+    const downloaded = optional && receipt?.state === 'succeeded' && receipt.kind === 'npm-package';
+    const message = installed ? completed
+      : downloaded ? langMsg('已下载可选依赖，但未自动安装。', 'Optional dependency downloaded but not installed.', lang)
+      : receipt?.error?.message
+      || (receipt?.state === 'downloading' ? langMsg('后台仍在处理，请查看日志。', 'Still processing in background; check logs.', lang) : error instanceof Error ? error.message : String(error));
+    log(message, installed || downloaded ? 'ok' : 'error');
+    return { state: installed || downloaded ? 'succeeded' : receipt?.state === 'downloading' || (!receipt && error instanceof Offline) ? 'unknown' : 'failed', message };
+  } finally {
+    observing = false;
+  }
 }
 
 function ProgramProxyDialog({ onClose }: { onClose: () => void }) {
@@ -676,7 +697,8 @@ function downloadEntries(row: ProgramRow, lang: Lang): ProgramLogEntry[] {
   const comma = langMsg('，', ', ', lang);
   return downloadsForRow(row).map(record => {
     const source = row.provider.downloads.find(item => item.id === record.source_id);
-    const message = langMsg('下载 ', 'Download ', lang) + (source?.label ?? record.source_id) + colon
+    const message = (record.from_version ? langMsg('更新 ', 'Update ', lang) + record.from_version
+      : langMsg('下载 ', 'Download ', lang) + (source?.label ?? record.source_id)) + colon
       + (record.state === 'succeeded' ? langMsg('已完成', 'Completed', lang) : record.state === 'failed' ? langMsg('失败', 'Failed', lang) : langMsg('进行中', 'In progress', lang))
       + (record.file_path ? comma + record.file_path : '')
       + (record.version ? ` (${record.version})` : '')
@@ -689,6 +711,7 @@ function downloadEntries(row: ProgramRow, lang: Lang): ProgramLogEntry[] {
 }
 
 function progressForRow(row: ProgramRow, download = activeDownloadForRow(row)) {
+  if (download?.phase === 'draining' || download?.phase === 'switching') return { active: false };
   if (download || (operation.value?.key === row.key && operation.value.kind === 'download'))
     return { active: true, progress: download?.progress };
   const job = row.activeJob;
@@ -767,6 +790,10 @@ function sourceOwnsDownload(row: ProgramRow): boolean {
 }
 
 function updateFailure(row: ProgramRow, lang: Lang): ProgramFailure | null {
+  const upgrade = row.managed && downloadsForRow(row).find(record => record.from_version);
+  if (upgrade?.state === 'failed') {
+    return { key: 'switch:' + upgrade.request_id, kind: 'update', message: downloadFailureMessage(upgrade, lang) };
+  }
   const job = row.latestJob;
   if (!job) return null;
   const failed = ['failed', 'blocked', 'cancelled'].includes(job.state)
@@ -798,6 +825,8 @@ function rowFailure(row: ProgramRow, lang: Lang): ProgramFailure | null {
 
 function rowStatus(row: ProgramRow, lang: Lang, download = activeDownloadForRow(row)): string | null {
   const colon = langMsg('：', ': ', lang);
+  if (download?.phase === 'draining') return langMsg('等待空闲', 'Waiting for idle', lang);
+  if (download?.phase === 'switching') return langMsg('切换中', 'Switching', lang);
   if (download) return download.phase === 'installing' ? langMsg('安装中', 'Installing', lang) : langMsg('下载中', 'Downloading', lang);
   if (row.optional) {
     const previous = downloadsForRow(row)[0];
@@ -817,8 +846,12 @@ function rowStatus(row: ProgramRow, lang: Lang, download = activeDownloadForRow(
   const failure = rowIssue?.kind === 'update'
     ? langMsg('上次更新未完成', 'Last update failed', lang) + (row.latestJob?.error?.code ? colon + row.latestJob.error.code : '')
     : rowIssue?.kind === 'download' ? langMsg('来源下载失败', 'Source download failed', lang) : '';
+  if (row.upgrade && row.action) return langMsg('可更新到 ', 'Update to ', lang) + row.upgrade.toVersion;
   if (row.managed && row.action !== 'update') {
-    return [row.managed.candidate_version ? langMsg('可安装 ', 'Installable ', lang) + row.managed.candidate_version : langMsg('已安装', 'Installed', lang), failure].filter(Boolean).join(' · ');
+    const label = row.card ? langMsg(`已关联 ${row.card.targets.length} 个实例`, `Receivers: ${row.card.targets.length}`, lang)
+      : row.action === 'install-newer' ? langMsg('可安装 ', 'Installable ', lang) + row.managed.candidate_version
+        : langMsg('已安装', 'Installed', lang);
+    return [label, failure].filter(Boolean).join(' · ');
   }
   if (!install) return [row.path ? langMsg('版本未知', 'Version unknown', lang) : langMsg('未配置', 'Not configured', lang), failure].filter(Boolean).join(' · ');
   const status = installStatus(install, lang);
@@ -844,7 +877,7 @@ export function GlobalUpdates() {
     return failure?.kind === 'update' ? [[failure.key, { row, failure }] as const] : [];
   })).values()];
   const downloadFailures = latestDownloadBySource(allDownloads())
-    .filter(download => download.state === 'failed')
+    .filter(download => !download.from_version && download.state === 'failed')
     .map(download => {
       const row = rows.find(item => item.provider.integration === download.integration
         && (item.source?.id ?? installSource(item.provider)?.id) === download.source_id)
@@ -893,7 +926,7 @@ export function GlobalUpdates() {
           const failure = rowFailure(row, lang);
           const running = operation.value?.key === row.key || Boolean(row.activeJob) || Boolean(download);
           const progress = progressForRow(row, download);
-          const downloading = Boolean(download) || (operation.value?.key === row.key && operation.value.kind === 'download');
+          const downloading = Boolean(download && !download.from_version) || (operation.value?.key === row.key && operation.value.kind === 'download');
           const source = row.managed ? t('管理页安装', 'Console-installed')
             : row.optional ? row.source?.label ?? null : install?.source ? sourceLabel(install.source, lang) : null;
           return (

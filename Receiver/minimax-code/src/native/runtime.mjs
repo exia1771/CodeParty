@@ -582,6 +582,7 @@ export class NativeRuntime extends EventEmitter {
         provider: info.provider,
         modelId: info.modelId,
         variant: info.variant,
+        forcedThinking: opt._meta?.['minimax-code/model']?.thinking?.mode === 'forced_on',
         baseId,
       };
     });
@@ -634,6 +635,14 @@ export class NativeRuntime extends EventEmitter {
     const minimaxHit = matches.find(item => item.provider === 'minimax');
     if (minimaxHit) return minimaxHit.raw;
     if (matches.length > 0) return matches[0].raw;
+    // 0.8.8 collapses forced-thinking variants into a single bare model. Keep
+    // existing Hub selections and per-model windows without inventing a variant
+    // on providers that do not explicitly guarantee thinking.
+    if ((!requestedProvider || requestedProvider === 'minimax') && requestedModel.endsWith('@thinking')) {
+      const legacy = requestedModel.replace(/^minimax\//, '').slice(0, -'@thinking'.length);
+      return this.#modelEntries.find(item => item.provider === 'minimax' && item.forcedThinking
+        && !item.variant && item.modelId === legacy)?.raw ?? null;
+    }
     return null;
   }
 

@@ -30,6 +30,10 @@ npm 更新先在独立 prefix 和 cache 中准备确切目标版本，核实 man
 
 ## 3. 下载
 
+管理页为已关联实例的受管程序提供「更新」和「全部更新」。`managed_installs[].installed_candidate_version` 表示本机已有的更高版本，优先使用检查更新找到的更高候选。确认后向 `/api/harness-program-download` 的主程序安装请求附加 `upgrade: { fromVersion, toVersion, targets: [{ target, connectionVersion }] }`。服务端按接入和版本从管理目录解析入口，复用已安装版本或完成下载安装，核实新版的实际版本。缺少 `upgrade` 的下载和首次安装沿用原行为。
+
+切换由管理服务完成，进度阶段包括 `draining` 和 `switching`。服务端标记旧安装维护，等待关联实例空闲，核对连接设置版本和旧路径，再逐个保存并重启原先运行的实例。已停用的实例保持停止。重启失败时尝试为该实例恢复旧入口并重启，先前成功的实例保留新版。仅完整切换返回 `kind: switched`，失败需查看对应实例的回执。其他安装来源仍按原有更新权限处理。
+
 全局 UI 通过 `updates.programs` 获得当前 manager 的来源。Linux / WSL 与 Windows 的「下载」按固定主程序来源提交 `execute: true`、`autoInstall: true` 和请求 ID；Windows 只显示 `platforms` 声明支持的接入，Claude 仍不在 Windows 列出。npm 包按注册版本校验完整性后安装到管理目录，Antigravity 校验官方 Windows / Linux 清单与二进制。只有安装完成才返回 `kind: installed`。可选组件只下载官方程序包，返回 `kind: npm-package`，不自动安装或获得更新权限。命令行及未请求自动安装的 API 调用沿用以下获取方式。
 
 - `npm-package`：通过所选真实 npm 入口获取固定官方包的确切候选或声明版本，以 `npm pack --ignore-scripts` 下载到 Receiver `<updateStateDir>/downloads/<uuid>/`。这是官方 npm tarball，不是含平台可选依赖的完整离线安装器。下载不启动程序、不变更 npm 全局安装、不停止正在运行的接收端。反馈核实的实际文件路径和版本，失败报告真实原因。

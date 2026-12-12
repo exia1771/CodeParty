@@ -8,7 +8,7 @@
 // and API calls carrying the per-run token embedded in the page (no cross-site requests).
 // Secrets reach service.sh on stdin and are never logged, stored here or sent back.
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { access, readFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -25,6 +25,7 @@ import { configuredBrowseRootsState, inspectBrowseRoots, normalizeConfiguredBrow
 import { normalizeHubUrl } from '../common/hub-auth-scope.mjs';
 import { HarnessUpdateManager } from '../common/harness-updates.mjs';
 import { installedPrograms } from '../common/program-install.mjs';
+import { prepareUpgrade, switchUpgrade } from './managed-upgrade.mjs';
 import { SudoPrompts, withPageAuthorization } from './sudo-prompts.mjs';
 import { readProgramProxy, setProgramProxy } from '../common/program-transfer.mjs';
 import { listProgramProviders, normalizeProgramDownloads, programPathMismatch, programProviderForIntegration, resolveProgramExecutable } from '../common/program-providers.mjs';
@@ -1585,6 +1586,10 @@ export function createActions(options = {}) {
       }
       const manager = updateManager(env, platform);
       const nativeCli = integration === 'antigravity' && sourceId === 'cli';
+      const upgrade = body.upgrade ?? null;
+      if (upgrade !== null && (!autoInstall || typeof upgrade !== 'object'))
+        throw badRequest(msg('切换版本需要确认安装主程序。', 'Version switching requires confirmed program installation.'));
+      const upgradeKey = upgrade && createHash('sha256').update(JSON.stringify(upgrade)).digest('hex');
       if (autoInstall && (!body.requestId || !(nativeCli || (match.source.kind === 'npm-package' && match.source.component_id === 'program'))))
         throw badRequest(msg('自动安装需要下载请求 ID 和当前接入的 CLI 来源。', 'Auto-install requires a request ID and the integration CLI source.', activeLang));
       // Old callers can still use the simple request/response contract. The current
@@ -1594,7 +1599,8 @@ export function createActions(options = {}) {
       if (!/^[a-zA-Z0-9_-]{1,100}$/.test(requestId)) throw badRequest(msg('下载请求 ID 无效。', 'Invalid download request ID.', activeLang));
       const previous = programDownloads.get(requestId);
       if (previous) {
-        if (previous.integration !== integration || previous.source_id !== sourceId || previous.autoInstall !== autoInstall)
+        if (previous.integration !== integration || previous.source_id !== sourceId || previous.autoInstall !== autoInstall
+          || previous.upgradeKey !== upgradeKey)
           return { ok: false, code: 'REQUEST_ID_CONFLICT', output: msg('下载请求 ID 与原操作不一致。', 'Download request ID does not match the original operation.', activeLang) };
         if (previous.state === 'downloading') return { ok: false, code: 'DOWNLOAD_IN_PROGRESS', output: msg('这次下载仍在进行，请查看进度。', 'Download still in progress; check progress.', activeLang) };
         return previous.result ?? { ok: false, output: msg('这次下载没有完成。', 'This download did not finish.', activeLang) };
@@ -1603,6 +1609,7 @@ export function createActions(options = {}) {
         return { ok: false, code: 'DOWNLOAD_IN_PROGRESS', output: msg('已有同一来源的下载正在进行，请查看进度。', 'A download for this source is already in progress; check progress.', activeLang) };
       const now = () => new Date().toISOString();
       const entry = { request_id: requestId, integration, source_id: sourceId, autoInstall, state: 'downloading', updated_at: now(), progress: null };
+      Object.defineProperty(entry, 'upgradeKey', { value: upgradeKey });
       programDownloads.set(requestId, entry);
       const reportProgress = progress => {
         entry.progress = progress;
@@ -1613,19 +1620,35 @@ export function createActions(options = {}) {
       const finished = [...programDownloads.values()].filter(item => item.state !== 'downloading');
       for (const old of finished.slice(0, Math.max(0, finished.length - 40))) programDownloads.delete(old.request_id);
       try {
-        let result = autoInstall && nativeCli ? { ok: true } : await programDownloader(manager, { integration, sourceId, execute: true,
+        const plan = upgrade ? await prepareUpgrade(manager, described.integrations.find(item => item.name === integration), upgrade) : null;
+        if (plan) entry.from_version = plan.from.version;
+        let result = autoInstall && (nativeCli || plan?.installed) ? { ok: true } : await programDownloader(manager, { integration, sourceId, execute: true,
           onProgress: reportProgress });
         if (autoInstall && result?.ok) {
           let archive;
-          if (!nativeCli) {
+          if (!nativeCli && !plan?.installed) {
             if (result.kind !== 'npm-package' || !result.file_path || !result.version) throw badRequest(msg('下载回执缺少程序包位置或版本。', 'Download receipt missing package path or version.', activeLang));
+            if (plan && result.version !== plan.toVersion) throw badRequest(msg('候选版本已变化，请重新检查更新。', 'Candidate changed. Check for updates again.'));
             archive = { id: path.basename(path.dirname(result.file_path)), version: result.version };
             entry.file_path = result.file_path;
             entry.phase = 'installing';
           }
           entry.updated_at = now();
-          const version = await manager.installProgram({ integration, ...archive, onProgress: reportProgress });
-          result = { ok: true, kind: 'installed', version, output: msg(`${match.provider.display_name} ${version} 已安装，可在「添加接收端」中选择。`, `${match.provider.display_name} ${version} installed; selectable under Add Receiver.`, activeLang) };
+          const version = plan?.installed?.version ?? await manager.installProgram({ integration, ...archive, onProgress: reportProgress });
+          if (plan) {
+            if (version !== plan.toVersion) throw badRequest(msg('安装版本与确认版本不同，未切换。', 'Installed version differs from confirmation. No switch made.'));
+            entry.version = version;
+            await switchUpgrade(plan, {
+              manager, requestId, exec, serial, nodeSupervisor: described.manager === 'node',
+              status: instance => managerStatus(instance, described.manager, env, exec),
+              phase: phase => { entry.phase = phase; entry.progress = null; entry.updated_at = now(); },
+            });
+            result = { ok: true, kind: 'switched', version, output: msg(
+              `已将 ${plan.receivers.length} 个接收端切换到 ${version}。`,
+              `Switched ${plan.receivers.length} receiver(s) to ${version}.`, activeLang) };
+          } else {
+            result = { ok: true, kind: 'installed', version, output: msg(`${match.provider.display_name} ${version} 已安装，可在「添加接收端」中选择。`, `${match.provider.display_name} ${version} installed; selectable under Add Receiver.`, activeLang) };
+          }
         }
         entry.result = result;
         entry.state = result?.ok === true ? 'succeeded' : 'failed';
@@ -1638,7 +1661,10 @@ export function createActions(options = {}) {
       } catch (error) {
         entry.state = 'failed';
         entry.updated_at = now();
-        entry.error = { code: error?.code ?? 'DOWNLOAD_FAILED', message: error.status ? error.message : msg('下载或安装未完成。', 'Download or installation did not finish.', activeLang) };
+        if (entry.version) forgetUpdateInspect();
+        entry.error = { code: error?.code ?? 'DOWNLOAD_FAILED', message: error.status ? error.message
+          : upgrade ? msg('更新或切换未完成，请检查实例状态。', 'Update or switch incomplete. Check receiver status.', activeLang)
+            : msg('下载或安装未完成。', 'Download or installation did not finish.', activeLang) };
         throw error;
       }
     },

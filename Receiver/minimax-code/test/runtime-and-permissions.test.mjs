@@ -200,6 +200,30 @@ test('a bare managed model keeps thinking enabled when the native catalog advert
   });
 });
 
+test('0.8.8 keeps old @thinking selections and windows only for forced-thinking managed models', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-forced-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const peer = new FakeMinimaxPeer({
+    configOptionsFactory() {
+      const options = defaultMcodeConfigOptions('minimax/MiniMax-M3', 'default');
+      options[0].options = [
+        { value: 'minimax/MiniMax-M3' },
+        { value: 'minimax/MiniMax-M4', _meta: { 'minimax-code/model': { thinking: { mode: 'forced_on' } } } },
+      ];
+      return [...options, { id: 'contextWindow', currentValue: '1000000', options: [{ value: '400000' }, { value: '1000000' }] }];
+    },
+  });
+  const runtime = new NativeRuntime({ home: path.join(dir, 'home'), workspace: dir, peer,
+    models: [{ provider: 'minimax', model_id: 'MiniMax-M4@thinking', context_window_tokens: 400000 }] });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  const id = await runtime.open({ settings: { model: 'MiniMax-M4@thinking', modelProvider: 'minimax', reasoningEffort: 'high' } });
+  assert.deepEqual(runtime.getMetadata(id), { model: 'MiniMax-M4', modelProvider: 'minimax', reasoningEffort: 'high', contextWindow: 400000 });
+  await runtime.reconfigure(id, { model: 'minimax/MiniMax-M4@thinking' });
+  await assert.rejects(runtime.reconfigure(id, { model: 'MiniMax-M3@thinking' }), { nativeStage: 'model_apply' });
+  await assert.rejects(runtime.reconfigure(id, { model: 'MiniMax-M4@thinking', modelProvider: 'custom' }), { nativeStage: 'model_apply' });
+});
+
 test('runtime applies the advertised MiniMax context window after model and effort', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-window-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

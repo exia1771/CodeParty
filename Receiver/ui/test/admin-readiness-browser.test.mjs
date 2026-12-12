@@ -157,6 +157,62 @@ async function openUpdate(page, base) {
   return { dialog, update };
 }
 
+for (const batch of [false, true]) {
+  test('managed upgrade confirms and switches the selected receiver ' + (batch ? 'via Update All' : 'from its row'), options, async t => {
+    const f = fixture();
+    f.target.connectionVersion = 'd'.repeat(64);
+    f.install.candidate_version = null;
+    f.install.update = { supported: false, available: false, state: 'unsupported', adapter: 'none' };
+    const provider = f.state.updates.programs[0];
+    provider.downloads = [{ id: 'npm', kind: 'npm-package', label: 'npm' }];
+    const old = { version: oldVersion, path: f.target.executable, installed_candidate_version: newVersion };
+    const next = { version: newVersion, path: '/synthetic/new/codex' };
+    provider.managed_installs = [old, next];
+    if (batch) {
+      const path = '/synthetic/first/mcode';
+      f.state.updates.programs.push({ ...provider, integration: 'minimax-code', harness: 'mcode', display_name: 'MiniMax Code',
+        managed_installs: [{ version: oldVersion, path, candidate_version: newVersion }] });
+      f.state.integrations.push({ ...f.state.integrations[0], name: 'minimax-code', targets: [{
+        ...f.target, target: 'minimax-code', executable: path, connectionVersion: 'e'.repeat(64),
+        updates: { ...f.install, install_id: 'hi_minimax', harness: 'mcode', entry_point: path },
+      }] });
+    }
+    f.actions.harnessProgramDownload = async body => {
+      f.calls.push(body);
+      if (body.integration === 'minimax-code') {
+        f.state.program_downloads = [{ request_id: body.requestId, integration: body.integration, source_id: body.sourceId,
+          state: 'failed', from_version: oldVersion, error: { message: 'minimax-code restart failed' } }];
+        return { ok: false, output: 'minimax-code restart failed' };
+      }
+      f.target.executable = f.install.entry_point = next.path;
+      f.install.installed_version = newVersion;
+      return { ok: true, kind: 'switched', version: newVersion };
+    };
+    f.actions.programDownloadProgress = () => ({ ok: false });
+    await withPage(t, f, async (page, base) => {
+      if (batch) {
+        await page.goto(base);
+        await page.getByRole('button', { name: /Program Updates/ }).click();
+        await page.getByRole('button', { name: 'Update All (2)', exact: true }).click();
+      } else {
+        const { dialog } = await openUpdate(page, base);
+        assert.ok((await dialog.innerText()).includes(targetId));
+      }
+      assert.deepEqual(f.calls, []);
+      await page.getByRole('dialog').getByRole('button', { name: batch ? 'Confirm Update All' : 'Confirm Update', exact: true }).click();
+      await page.getByRole('button', { name: 'Update Codex', exact: true }).waitFor({ state: 'hidden' });
+      if (batch) {
+        await page.getByText('1 program update(s) did not finish', { exact: true }).waitFor();
+        await page.locator('[data-program="minimax-code"]').getByText(/minimax-code restart failed/).waitFor();
+        assert.equal(f.calls[1].upgrade.targets[0].target, 'minimax-code');
+      }
+      assert.equal(f.calls.length, batch ? 2 : 1);
+      assert.deepEqual(f.calls[0].upgrade, { fromVersion: oldVersion, toVersion: newVersion,
+        targets: [{ target: targetId, connectionVersion: f.target.connectionVersion }] });
+    });
+  });
+}
+
 test('narrow Program Updates: Escape cancels without mutation; confirmed rejection restores original service', options, async t => {
   const f = fixture();
   await withPage(t, f, async (page, base) => {

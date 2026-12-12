@@ -417,10 +417,14 @@ export class HarnessUpdateManager {
       if (!isProgramDownloadVersion(latest)) throw fault('CANDIDATE_UNAVAILABLE', msg('无法核实官方程序的最新版本。', 'Could not verify the latest official program version.', lang, this.#options.env));
       this.#managedCandidates.set(integration, latest);
     }
+    // A previous download (or interrupted switch) may already have installed the
+    // new version. Keep it selectable for instances still using an older copy.
+    const newest = installed.map(item => item.version).sort(compareVersions).at(-1);
     const latest = this.#managedCandidates.get(integration);
-    const available = latest && !installed.some(program => program.version === latest);
+    const available = latest && newest && compareVersions(latest, newest) > 0;
     return installed.map(program => ({ ...program,
-      candidate_version: available && compareVersions(latest, program.version) > 0 ? latest : null }));
+      candidate_version: available ? latest : null,
+      installed_candidate_version: compareVersions(newest, program.version) > 0 ? newest : null }));
   }
 
   async #localNpmEntry() {
@@ -1425,10 +1429,13 @@ export class HarnessUpdateManager {
     return state.installs?.[installId] ?? { active: false, reason: null };
   }
 
-  async maintenance({ installId, active, reason = null, receiverInstanceId = null } = {}) {
+  async maintenance({ installId, active, reason = null, receiverInstanceId = null, expectedReason } = {}) {
     if (typeof installId !== 'string' || !installId) throw fault('INVALID_ARGUMENT', msg('installId 不能为空。', 'installId is required.'), { field: 'installId' }, 400);
     if (typeof active !== 'boolean') throw fault('INVALID_ARGUMENT', msg('active 必须是布尔值。', 'active must be a boolean.'), { field: 'active' }, 400);
     return this.#mutateMaintenance(state => {
+      if (expectedReason !== undefined && (state.installs[installId]?.reason ?? null) !== expectedReason) {
+        throw fault('INSTALL_BUSY', msg('程序维护状态已变化。', 'Program maintenance changed.'));
+      }
       if (active) {
         state.installs[installId] = {
           active: true,

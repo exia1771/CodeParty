@@ -107,7 +107,9 @@ For source development, run `npm --prefix ui/app ci` and `npm --prefix ui/app ru
 - **One-Click Console Download (Linux / WSL2, plus Codex, Antigravity, and DSH on Windows)**: Open **Program Updates** (**「程序更新」**) in the bottom-left corner of the web console and click **Download** (**「下载」**) next to the harness you want. The console downloads and verifies the adapter's fixed official source, then installs it under its own managed `programs/<integration>/<version>/` directory without altering the system `PATH`. Once marked **Installed**, select it directly in **Add Receiver**, or check for and install newer versions later. Claude Code remains Linux/WSL2-only and is not offered as a Windows download.
 - **Use a Local Program**: Install the CLI following its upstream instructions, then pick the detected executable path (or enter a full path) in **Add Receiver**.
 
-The proxy configured inside **Program Updates** is used only for downloading and updating CLI packages and persists `no_proxy=127.0.0.1,localhost,::1` by default; sign-in and model requests use each instance's own proxy under **Credentials & Proxy → Proxy**. Optional dependencies such as the Claude Agent SDK and playwright-core are shown as separate rows and do not participate in main-program updates.
+For console installations with attached receivers, **Update** and **Update All** install and verify the new version, then switch the instances using the selected copy. Running instances restart when idle. Stopped instances use the new version on their next start. Receiver reuses an already installed version and leaves other paths and versions alone. The previous version remains available under **Overview**.
+
+The proxy configured inside **Program Updates** is used only for downloading and updating CLI packages and persists `no_proxy=127.0.0.1,localhost,::1`. Sign-in and model requests use each instance's own proxy under **Credentials & Proxy → Proxy**. Optional dependencies such as the Claude Agent SDK and playwright-core are shown as separate rows and do not participate in main-program updates.
 
 ### Add a Receiver & Add as Friend in Hub
 

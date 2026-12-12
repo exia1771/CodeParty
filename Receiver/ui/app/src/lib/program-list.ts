@@ -10,6 +10,7 @@ export interface ProgramRow {
   version: string | null;
   action: 'download' | 'update' | 'install-newer' | null;
   managed?: ManagedProgram;
+  upgrade?: { fromVersion: string; toVersion: string; targets: { target: string; connectionVersion: string }[] };
   activeJob: HarnessActiveJob | null;
   latestJob: HarnessUpdateJob | null;
   /** A separately downloaded component such as the Claude Agent SDK. */
@@ -64,6 +65,12 @@ export function programRows(providers: ProgramProvider[], integrations: Integrat
       const copy = managed.find(program => [path, install.entry_point, ...card.targets.map(target => target.executable)]
         .some(entry => entry && sameEntry(entry, program.path)));
       if (copy) attached.add(copy.path);
+      const toVersion = copy?.candidate_version ?? copy?.installed_candidate_version;
+      const upgrade = copy && toVersion && install.install_id && card.targets.every(target =>
+        target.connectionVersion && target.executable && sameEntry(target.executable, copy.path)) ? {
+        fromVersion: copy.version, toVersion,
+        targets: card.targets.map(target => ({ target: target.target, connectionVersion: target.connectionVersion! })),
+      } : undefined;
       if (!install.install_id) {
         const unknown = path ?? 'unconfigured';
         if (seenUnknown.has(unknown)) continue;
@@ -71,9 +78,9 @@ export function programRows(providers: ProgramProvider[], integrations: Integrat
       }
       rows.push(observeJobs({
         key: `${provider.integration}:${card.key}`, provider, card, name: provider.display_name,
-        path, version: install.installed_version ?? copy?.version ?? null, managed: copy,
-        action: canRequestMaintenance(install) && install.candidate_version ? 'update'
-          : copy?.candidate_version ? 'install-newer' : !copy && !install.installed_version && provider.downloads.length ? 'download' : null,
+        path, version: install.installed_version ?? copy?.version ?? null, managed: copy, upgrade,
+        action: upgrade || (canRequestMaintenance(install) && install.candidate_version) ? 'update'
+          : !copy && !install.installed_version && provider.downloads.length ? 'download' : null,
         activeJob: null, latestJob: null,
       }, jobs));
     }
@@ -81,7 +88,8 @@ export function programRows(providers: ProgramProvider[], integrations: Integrat
       if (attached.has(copy.path)) continue;
       rows.push(observeJobs({
         key: provider.integration + ':' + copy.path, provider, card: null, managed: copy, name: provider.display_name,
-        path: copy.path, version: copy.version, action: copy.candidate_version ? 'install-newer' : null,
+        path: copy.path, version: copy.version,
+        action: !attached.size && !copy.installed_candidate_version && copy.candidate_version ? 'install-newer' : null,
         activeJob: null, latestJob: null,
       }, jobs));
     }
