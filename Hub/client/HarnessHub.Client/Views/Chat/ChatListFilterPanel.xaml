@@ -140,6 +140,7 @@
 
         <TextBlock Text="{loc:T Chat.List.MoreTypes}" Style="{StaticResource Text.Section}" Margin="0,12,0,8" />
         <WrapPanel>
+            <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowThoughts}" Content="{loc:T Work.0168}" />
             <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowPhases}" Content="{loc:T Chat.List.Phases}" />
             <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowTasks}" Content="{loc:T Chat.List.Tasks}" />
             <CheckBox Style="{StaticResource FilterMoreChip}" IsChecked="{Binding ShowDecisions}" Content="{loc:T Chat.List.Decisions}" />

@@ -451,7 +451,8 @@
                     <Setter TargetName="DetailHost" Property="BorderThickness" Value="0" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsMine}" Value="True">
-                    <Setter TargetName="RowButton" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                    <Setter TargetName="TypeMark" Property="CornerRadius" Value="0" />
+                    <Setter TargetName="TypeMark" Property="Clip" Value="M4,0 L8,4 4,8 0,4 Z" />
                 </DataTrigger>
                 <MultiDataTrigger>
                     <MultiDataTrigger.Conditions>
@@ -856,7 +857,7 @@
                     <Grid>
                         <Rectangle x:Name="PlanLine" Visibility="Collapsed" Height="1" Fill="{DynamicResource Brush.BorderStrong}"
                                VerticalAlignment="Center" Margin="12,0,0,0" />
-                        <TextBlock x:Name="Preview" Text="{Binding Preview}" ToolTip="{Binding Preview}" Margin="8,0,0,0"
+                        <TextBlock x:Name="Preview" Text="{Binding Preview}" ToolTip="{Binding PreviewTip}" AutomationProperties.Name="{Binding KindLabel}" Margin="8,0,0,0"
                                FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                         <ContentPresenter x:Name="TagHost" ContentTemplate="{StaticResource GroupTags}" Visibility="Collapsed" />
                     </Grid>
@@ -920,6 +921,28 @@
                 <DataTrigger Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
                     <Setter TargetName="OperationGlyph" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
                     <Setter TargetName="OperationGlyph" Property="BorderThickness" Value="2" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate x:Key="ThoughtRow">
+            <Border Style="{StaticResource Record}" Tag="{Binding IsExpanded}">
+                <StackPanel>
+                    <Button x:Name="RowButton" Style="{StaticResource ActivityHeading}" Tag="{Binding IsExpanded}" Click="OnRowClick"
+                            Content="{Binding}" ContentTemplate="{StaticResource ActivityHeader}" />
+                    <Border x:Name="ThoughtDetail" Style="{StaticResource RowDetailHost}" Padding="108,5,12,9"
+                            IsVisibleChanged="OnActivityDetailVisibilityChanged"
+                            Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
+                        <TextBlock x:Name="ThoughtText" Text="{Binding Detail}" TextWrapping="Wrap"
+                                   FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}"
+                                   Foreground="{DynamicResource Brush.TextSubtle}" AutomationProperties.Name="{loc:T Work.0168}" />
+                    </Border>
+                </StackPanel>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
+                    <Setter TargetName="ThoughtDetail" Property="BorderThickness" Value="0" />
+                    <Setter TargetName="ThoughtDetail" Property="Padding" Value="108,0,12,7" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -1036,7 +1059,7 @@
                                 </Style>
                             </ItemsControl.Style>
                             <ItemsControl.ItemTemplateSelector>
-                                <chatViews:ChatListRowTemplateSelector ActivityTemplate="{StaticResource ActivityRow}"
+                                <chatViews:ChatListRowTemplateSelector ActivityTemplate="{StaticResource ActivityRow}" ThoughtTemplate="{StaticResource ThoughtRow}"
                                     BackgroundTemplate="{StaticResource BackgroundRow}" MessageTemplate="{StaticResource MessageRow}" />
                             </ItemsControl.ItemTemplateSelector>
                         </ItemsControl>
@@ -1089,7 +1112,7 @@
                                                PhaseTemplate="{StaticResource PhaseRow}"
                                                CollapsedPhaseTemplate="{StaticResource CollapsedPhaseRow}"
                                                BackgroundTemplate="{StaticResource BackgroundRow}"
-                                               ActivityTemplate="{StaticResource ActivityRow}"
+                                               ActivityTemplate="{StaticResource ActivityRow}" ThoughtTemplate="{StaticResource ThoughtRow}"
                                                ActivityGroupTemplate="{StaticResource ActivityGroupRow}"
                                                SystemTemplate="{StaticResource SystemRow}"
                                                DayTemplate="{StaticResource DayRow}"

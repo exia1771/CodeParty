@@ -48,6 +48,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     private bool showBackgroundTasks = true;
     private bool showTools = true;
     private bool showSkills = true;
+    private bool showThoughts = true;
     private bool showPlanChanges = true;
     private bool showSubagents = true;
     private ChatListAggregation aggregation = ChatListAggregation.Phase;
@@ -152,6 +153,12 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         set => SetFilter(ref showTools, value);
     }
 
+    public bool ShowThoughts
+    {
+        get => showThoughts;
+        set => SetFilter(ref showThoughts, value);
+    }
+
     public bool ShowSkills
     {
         get => showSkills;
@@ -246,7 +253,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     }
 
     public bool HasFilters => mentionsMe || pendingOnly || !showMessages || !showCards || !showTasks || !showDecisions || !showSystem
-        || !showPhases || !showBackgroundTasks || !showTools || !showSkills || !showSubagents || !showPlanChanges
+        || !showPhases || !showBackgroundTasks || !showTools || !showSkills || !showThoughts || !showSubagents || !showPlanChanges
         || aggregation != ChatListAggregation.Phase || granularity != ChatListGranularity.Aggregated;
 
     /// <summary>
@@ -365,6 +372,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
             if (!showPhases) parts.Add($"−{Loc.T("Chat.List.Phases")}");
             if (!showBackgroundTasks) parts.Add($"−{Loc.T("Chat.List.Background")}");
             if (!showTools) parts.Add($"−{Loc.T("Chat.List.Tools")}");
+            if (!showThoughts) parts.Add($"−{Loc.T("Work.0168")}");
             if (!showSkills) parts.Add($"−{Loc.T("Chat.List.Skills")}");
             if (!showSubagents) parts.Add($"−{Loc.T("Chat.List.Subagents")}");
             if (!showPlanChanges) parts.Add($"−{Loc.T("Chat.List.Plans")}");
@@ -387,6 +395,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         showBackgroundTasks = true;
         showTools = true;
         showSkills = true;
+        showThoughts = true;
         showPlanChanges = true;
         showSubagents = true;
         aggregation = ChatListAggregation.Phase;

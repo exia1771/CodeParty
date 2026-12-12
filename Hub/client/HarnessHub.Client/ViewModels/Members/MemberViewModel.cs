@@ -494,12 +494,23 @@ public sealed class MemberViewModel : ObservableObject
         init => showThoughts = value;
     }
 
+    private bool hidingThoughts;
+    public bool CanDisplayThoughts => ShowThoughts && !hidingThoughts;
+
+    internal void ApplyThoughtPreference(bool? confirmed, bool hiding)
+    {
+        hidingThoughts = hiding;
+        if (confirmed is bool value && ShowThoughts != value) SetShowThoughts(value);
+        else OnPropertyChanged(nameof(CanDisplayThoughts));
+    }
+
     public void SetShowThoughts(bool value)
     {
         if (showThoughts != value)
         {
             showThoughts = value;
             OnPropertyChanged(nameof(ShowThoughts));
+            OnPropertyChanged(nameof(CanDisplayThoughts));
         }
     }
 

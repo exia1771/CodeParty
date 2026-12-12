@@ -269,6 +269,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 }
             },
             agentId => connection?.ForgetThoughts(agentId));
+        FriendThoughts.DisplayPreferenceChanged += (agentId, confirmed, hiding) =>
+        {
+            foreach (var member in AllTrackedGroups().SelectMany(group => group.Members).Distinct())
+                if (member.AgentId == agentId) member.ApplyThoughtPreference(confirmed, hiding);
+        };
 
         // Open forms follow a fresh role list in place (a selection survives; a deleted role is unselected).
         friendsRoles.Changed += AddFriend.Roles.Sync;

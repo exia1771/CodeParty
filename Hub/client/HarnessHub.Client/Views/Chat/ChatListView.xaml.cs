@@ -35,6 +35,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     // BackgroundTasksViewModel retains the item by BackgroundTaskKey, replacing only its Row on progress.
     private readonly ConditionalWeakTable<BackgroundTaskItemViewModel, ChatListBackgroundRowViewModel> backgroundRows = new();
     private readonly Dictionary<string, ChatListActivityGroupViewModel> activityGroups = [];
+    private readonly Dictionary<string, ChatListThoughtRowViewModel> thoughtRows = [];
+    private IReadOnlyList<MemberViewModel> watchedMembers = [];
     private readonly HashSet<Guid> expandedPhases = [];
     private readonly HashSet<Guid> autoOpenedCards = [];
     private readonly HashSet<MessageItemViewModel> observedRoots = [];
@@ -504,6 +506,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         Filter = null;
         LocateFailure.Visibility = Visibility.Collapsed;
         activityGroups.Clear();
+        ClearThoughtRows();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetAttributions();
@@ -511,6 +514,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         ResetThreadObservation();
 
         observedGroup = group;
+        WatchThoughtPreferences(group?.Members ?? []);
         if (observedGroup is not null)
         {
             observedGroup.PropertyChanged += OnGroupPropertyChanged;
@@ -538,6 +542,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         {
             filter?.Refresh();
             return;
+        }
+        if (args.PropertyName == nameof(GroupViewModel.Members))
+        {
+            WatchThoughtPreferences(observedGroup?.Members ?? []);
+            OnThoughtPreferenceChanged(sender, args);
         }
         if (args.PropertyName == nameof(GroupViewModel.Branches))
         {
@@ -596,6 +605,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         // A branch switch replaces the group's timeline and its authoritative tasks/background rows.
         LocateFailure.Visibility = Visibility.Collapsed;
         activityGroups.Clear();
+        ClearThoughtRows();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetAttributions();
@@ -612,6 +622,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         // Hard reset: drop the DTO rows and both cursors, discard any in-flight page, then read the new first page.
         LocateFailure.Visibility = Visibility.Collapsed;
         activityGroups.Clear();
+        ClearThoughtRows();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetAttributions();
@@ -624,7 +635,32 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         if (IsVisible) RebuildVisibleRows();
     }
 
-    private void OnWorkChanged(WorkChange change) => OnActivityChanged(null, EventArgs.Empty);
+    private void WatchThoughtPreferences(IReadOnlyList<MemberViewModel> members)
+    {
+        foreach (var member in watchedMembers)
+            PropertyChangedEventManager.RemoveHandler(member, OnThoughtPreferenceChanged, nameof(MemberViewModel.CanDisplayThoughts));
+        watchedMembers = members;
+        foreach (var member in watchedMembers)
+            PropertyChangedEventManager.AddHandler(member, OnThoughtPreferenceChanged, nameof(MemberViewModel.CanDisplayThoughts));
+    }
+
+    private void ClearThoughtRows()
+    {
+        foreach (var row in thoughtRows.Values) row.Update(null);
+        thoughtRows.Clear();
+    }
+
+    private void OnThoughtPreferenceChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (!IsVisible) ClearThoughtRows();
+        OnActivityChanged(sender, args);
+    }
+
+    private void OnWorkChanged(WorkChange change)
+    {
+        if (change.Cleared || !IsVisible) ClearThoughtRows();
+        OnActivityChanged(null, EventArgs.Empty);
+    }
 
     private void OnActivityFeedChanged()
     {
@@ -669,6 +705,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         observedGroup?.Work.SetWatched(this, false);
         Filter?.Dispose();
         Filter = null;
+        WatchThoughtPreferences([]);
         observedGroup = null;
         attributionSource = null;
         attributionScope = null;
@@ -677,6 +714,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         ResetQuoteTargets();
         LocateFailure.Visibility = Visibility.Collapsed;
         activityGroups.Clear();
+        ClearThoughtRows();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
         ResetThreadObservation();
@@ -727,6 +765,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         ChatListActivityRowViewModel { IsPlan: false } tool => tool.View.AgentId != Guid.Empty
             ? (tool.View.AgentId, Guid.Empty) : (Guid.Empty, tool.View.MembershipId),
         ChatListBackgroundRowViewModel background => (background.Item.Row.Source.AgentId, Guid.Empty),
+        ChatListThoughtRowViewModel thought => (thought.Owner.AgentId!.Value, Guid.Empty),
         MessageItemViewModel { Author.AgentId: Guid id } => (id, Guid.Empty),
         _ => default
     };
@@ -734,6 +773,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private static string RunKey(object row) => row switch
     {
         ChatListActivityRowViewModel tool => tool.View.ActivityId,
+        ChatListThoughtRowViewModel thought => thought.Key,
         ChatListBackgroundRowViewModel background => $"background:{background.Item.Key}",
         MessageItemViewModel message => $"message:{message.MessageId ?? message.ClientMessageId}",
         _ => throw new ArgumentException(nameof(row))
@@ -762,6 +802,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             if (row switch
             {
                 ChatListActivityRowViewModel activity => MatchesActivity(activity),
+                ChatListThoughtRowViewModel => filter!.ShowThoughts && !filter.MentionsMe && !filter.PendingOnly,
                 ChatListBackgroundRowViewModel background => !filter!.MentionsMe && !filter.PendingOnly
                     && (background.IsSubagent ? filter.ShowSubagents : filter.ShowBackgroundTasks),
                 ChatListPhaseRowViewModel => true,
@@ -1175,12 +1216,43 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private static string BackgroundKey(ActivityBackgroundRef reference, long version) =>
         $"b:{reference.MembershipId:N}|{reference.SessionKey}|{reference.TaskId}|{version}";
 
+    private IEnumerable<ChatListThoughtRowViewModel> CollectThoughts(GroupViewModel group)
+    {
+        // The activity flyout already projects the current branch's work. Stored timeline
+        // pages deliberately have no thought text and are never used to reconstruct it.
+        var seen = new HashSet<string>();
+        foreach (var plan in group.Work.Plans)
+        {
+            var member = group.Members.FirstOrDefault(m => m.AgentId == plan.Owner.AgentId);
+            if (member is not { CanDisplayThoughts: true }) continue;
+            var entries = plan.UnplannedActivity is { } extra ? plan.Entries.Append(extra) : plan.Entries;
+            foreach (var item in entries.SelectMany(entry => entry.Items))
+            {
+                if (!item.IsThought || string.IsNullOrWhiteSpace(item.Text)) continue;
+                var key = $"thought:{plan.Owner.AgentId:N}:{plan.SessionKey.Length}:{plan.SessionKey}:{item.Id}";
+                if (!seen.Add(key)) continue;
+                if (!thoughtRows.TryGetValue(key, out var row) || row.Owner != member)
+                {
+                    row?.Update(null);
+                    thoughtRows[key] = row = new ChatListThoughtRowViewModel(member, key);
+                }
+                row.Update(item, plan.IsLastKnown);
+            }
+        }
+        foreach (var key in thoughtRows.Keys.Where(key => !seen.Contains(key)).ToArray())
+        {
+            thoughtRows[key].Update(null);
+            thoughtRows.Remove(key);
+        }
+        return thoughtRows.Values;
+    }
+
     private List<object> CollectActivities(GroupViewModel group)
     {
         var phases = CollectPhases(group);
         var background = CollectBackground(group);
         var observed = Activities?.Items.Cast<object>() ?? Enumerable.Empty<object>();
-        return phases.Cast<object>().Concat(background).Concat(observed).OrderBy(ActivityTime).ToList();
+        return phases.Cast<object>().Concat(background).Concat(observed).Concat(CollectThoughts(group)).OrderBy(ActivityTime).ToList();
     }
 
     private bool MatchesActivity(ChatListActivityRowViewModel row) =>
@@ -1191,6 +1263,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         ChatListPhaseRowViewModel phase => phase.StartedAt,
         ChatListBackgroundRowViewModel background => background.StartedAt,
+        ChatListThoughtRowViewModel thought => thought.StartedAt,
         ChatListActivityRowViewModel activity => activity.StartedAt,
         MessageItemViewModel reply => reply.CreatedAt,
         _ => DateTimeOffset.MinValue
@@ -1361,6 +1434,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                 break;
             case ChatListActivityRowViewModel activity:
                 SetActivityExpanded(activity, !activity.IsExpanded);
+                break;
+            case ChatListThoughtRowViewModel thought:
+                thought.IsExpanded = !thought.IsExpanded;
                 break;
             case ChatListBackgroundRowViewModel background:
                 background.Item.IsExpanded = !background.Item.IsExpanded;

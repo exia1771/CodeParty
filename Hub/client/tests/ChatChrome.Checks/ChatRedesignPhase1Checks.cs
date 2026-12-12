@@ -3319,6 +3319,17 @@ internal static class ChatRedesignPhase1Checks
             offsets.Add(delta);
         }
 
+        var mine = marks.Where(b => b.DataContext is MessageItemViewModel { IsMine: true }).ToArray();
+        Assert(mine.Any(b => b.DataContext is MessageItemViewModel { IsReply: true })
+            && mine.Any(b => b.DataContext is MessageItemViewModel { IsReply: false })
+            && mine.All(b => b.Clip is { } shape && shape.FillContains(new Point(4, 4))
+                && !shape.FillContains(new Point(1, 1)) && !shape.FillContains(new Point(7, 7))),
+            "my message or reply lost its diamond");
+        Assert(Descendants<Border>(rows).Any(bar => bar.Name == "MentionBar" && bar.IsVisible
+            && bar.DataContext is MessageItemViewModel { IsMine: false, IsReply: false }
+            && marks.Any(mark => mark.DataContext == bar.DataContext && mark.Clip is null && mark.CornerRadius.TopLeft == 4)),
+            "friend mention lost its dot or involvement bar");
+
         var nested = Descendants<Border>(group).Where(b => b.Name == "TypeMark" && b.IsVisible).ToArray();
         var bars = Descendants<Border>(group).Where(b => b.Name == "MentionBar" && b.IsVisible).ToArray();
         Assert(nested.Length == 5 && nested.Skip(1).All(b => Math.Abs(Left(b) - Left(nested[0]) - indent) <= 0.5)
@@ -3437,13 +3448,42 @@ internal static class ChatRedesignPhase1Checks
             "the current plan step is not distinct from completed and pending steps");
     }
 
+    private static Border Face(Button row) => (Border)row.Template.FindName("Face", row);
+
+    private static void CheckRowHover(Button row, Action? capture = null)
+    {
+        // Exercise the actual WPF template triggers without moving the desktop cursor.
+        var hover = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+        var previous = row.IsMouseOver;
+        try
+        {
+            row.SetValue(hover, true);
+            Drain();
+            Assert(Face(row).Background == row.FindResource("Brush.Hover") && row.Background is not LinearGradientBrush,
+                "hover lost feedback or restored the identity tint");
+            capture?.Invoke();
+            row.SetValue(hover, false);
+            Assert(Face(row).Background is SolidColorBrush { Color.A: 0 }, "row kept a default background after hover");
+        }
+        finally { row.SetValue(hover, previous); }
+    }
+
     private static void CheckTimelinePopout(Phase1MainWindowFixture fixture, string? output)
     {
+        var thread = fixture.Root1.InlineThread!;
+        var myReply = new MessageItemViewModel(null, "请把复测结果附在这条回复下。", fixture.TopicOnlyReply.CreatedAt.AddSeconds(15))
+        {
+            MessageId = Guid.NewGuid(), ParentMessageId = fixture.Root1.MessageId, ReplyToMessageId = fixture.TopicOnlyReply.MessageId
+        };
+        var originalCount = fixture.Root1.ReplyCount;
         var pop = new ChatWindow(new ChatWindowViewModel(fixture.Shell, fixture.Group))
             { Width = 480, Height = 820, ShowActivated = false, ShowInTaskbar = false };
         pop.Show();
         try
         {
+            thread.Append(myReply);
+            fixture.Root1.ReplyCount = thread.Replies.Count;
             var chat = (ChatView)pop.FindName("Chat");
             var surface = (ChatListView)chat.FindName("ListSurface");
             // The fixture uses a synthetic channel without a project ID. Resolve the same
@@ -3553,26 +3593,9 @@ internal static class ChatRedesignPhase1Checks
                 Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-tools-{suffix}.png");
                 if (width == 1100)
                 {
-                    // Exercise WPF's hover trigger without moving the desktop cursor.
                     var skill = surface.Activities.Items.Single(item => item.View.ActivityId == "list-skill");
-                    var skillButton = Header(skill);
-                    var face = (Border)skillButton.Template.FindName("Face", skillButton);
-                    var hover = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
-                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
-                    var previous = skillButton.IsMouseOver;
-                    try
-                    {
-                        skillButton.SetValue(hover, true);
-                        Drain();
-                        Assert(face.Background == skillButton.FindResource("Brush.Hover") &&
-                            skillButton.Background is not LinearGradientBrush,
-                            "hover lost feedback or restored the identity tint");
-                        Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-hover-{suffix}.png");
-                    }
-                    finally
-                    {
-                        skillButton.SetValue(hover, previous);
-                    }
+                    CheckRowHover(Header(skill), () =>
+                        Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-hover-{suffix}.png"));
                 }
                 InvokeButton(tool);
                 Drain();
@@ -3608,6 +3631,15 @@ internal static class ChatRedesignPhase1Checks
                     && labels.Select(tag => tag.Tag).SequenceEqual(summaries.Select(tag => tag.Tag)),
                     "expanded rows lost their summary tag colors or order");
                 Phase1MainWindowFixture.SaveElement(pop, output, $"mixed-open-{suffix}.png");
+                var mine = Descendants<Button>(rows).Single(b => b.Name == "RowButton" && b.DataContext == fixture.Root1);
+                var reply = Descendants<Button>(rows).Single(b => b.Name == "RowButton" && b.DataContext == myReply);
+                Assert(mine.Focus() && Face(mine).BorderBrush == rows.FindResource("Brush.FocusRing"),
+                    "my message lost its keyboard focus ring");
+                Assert(reply.Focus() && Face(reply).BorderBrush == rows.FindResource("Brush.FocusRing")
+                    && Descendants<Button>(reply).Any(b => b.Name == "QuoteCapsule" && b.IsVisible),
+                    "my reply lost its keyboard focus ring or quote");
+                CheckRowHover(mine, () => Phase1MainWindowFixture.SaveElement(pop, output, $"mine-feedback-{suffix}.png"));
+                CheckRowHover(reply);
                 var planButton = Header(plan);
                 Assert(Descendants<Border>(planButton).Any(tag => tag.Name == "OperationTag"
                     && tag.Background == rows.FindResource("Brush.Timeline.PlanSoft"))
@@ -3681,19 +3713,144 @@ internal static class ChatRedesignPhase1Checks
                 Drain();
             }
 
+            CheckTimelineThoughts(fixture, pop, surface, rows, output);
             pop.Width = 480;
             Descendants<ScrollViewer>(rows).First().ScrollToTop();
             Drain();
             var live = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
                 .Single(group => group.Items.Contains(fixture.DirectReplyToRoot1));
             var liveHeader = Header(live);
-            InvokeButton(liveHeader);
+            if (!live.IsExpanded) InvokeButton(liveHeader);
             Drain();
             CheckMixedProgressFocus(fixture, rows, live, liveHeader);
         }
         finally
         {
             pop.Close();
+            thread.Replies.Remove(myReply);
+            fixture.Root1.ReplyCount = originalCount;
+            Drain();
+        }
+    }
+
+    private static void CheckTimelineThoughts(Phase1MainWindowFixture fixture, ChatWindow pop, ChatListView surface, ListBox rows, string? output)
+    {
+        var work = fixture.Group.Work;
+        var previous = work.Build;
+        var alice = fixture.Alice;
+        var source = previous.Friends.Single(friend => friend.Owner.AgentId == alice.AgentId);
+        var started = fixture.Root1.CreatedAt.AddSeconds(90);
+        const string summary = "检查登录重连时的状态同步";
+        const string detail = summary + "\n样例进度：已核对缓存更新，正在复查并发请求。";
+        var item = new ReceiverWorkItem
+        {
+            Id = "sample-thinking", Kind = ReceiverWorkItemKinds.Thought, Status = ReceiverWorkItemStatuses.Running,
+            StartedAt = started, Title = "Model thinking", Text = summary
+        };
+        void Apply(int revision, string? text, bool current = true, bool planned = true)
+        {
+            var next = item with { Text = text };
+            var snapshot = source.Snapshot with
+            {
+                UpdatedAt = started.AddSeconds(revision),
+                Steps = planned ? [new ReceiverWorkStep { PlanEntryId = "p2", Items = [next] }] : [],
+                UnplannedActivity = planned ? null : new ReceiverWorkActivity { Items = [next] }
+            };
+            work.Apply(new ReceiverWorkListView
+            {
+                ProjectId = fixture.ProjectId,
+                Items = [new ReceiverWorkView
+                {
+                    AgentId = alice.AgentId!.Value, AgentName = alice.Name, MembershipId = alice.MembershipId!.Value,
+                    BranchId = fixture.BranchId, SessionKey = source.SessionKey, Revision = revision,
+                    ReceivedAt = snapshot.UpdatedAt, Current = current, Snapshot = snapshot
+                }]
+            }, new Dictionary<Guid, WorkOwner> { [source.Owner.AgentId] = source.Owner });
+            Drain();
+        }
+
+        IEnumerable<ChatListThoughtRowViewModel> Thoughts() => surface.VisibleRows.SelectMany(row =>
+            row is ChatListActivityGroupViewModel run ? run.Items : new[] { row }).OfType<ChatListThoughtRowViewModel>();
+        var preferences = fixture.Shell.FriendThoughts;
+        var friend = preferences.Friend;
+        try
+        {
+            Apply(3, summary);
+            var thought = Thoughts().Single();
+            var mixed = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(run => run.Items.Contains(thought));
+            Assert(mixed.Items[1] == thought && mixed.Items.Contains(fixture.DirectReplyToRoot1)
+                && mixed.Tags.Any(tag => tag.Label == Loc.T("Work.0168")) && thought.Detail is null && thought.Preview == summary
+                && !thought.AccessibleText.Contains(summary) && !mixed.AccessibleText.Contains(summary),
+                "desktop activity lost its chronological position, tag or disclosure boundary");
+            Descendants<ScrollViewer>(rows).First().ScrollToTop();
+            mixed.IsExpanded = true;
+            Drain();
+            Button ThoughtButton() => Descendants<Button>(rows).Single(b => b.Name == "RowButton" && b.DataContext == thought);
+            var button = ThoughtButton();
+            Assert(button.Focus(), "thought row did not receive focus");
+            InvokeButton(button);
+            Apply(4, detail);
+            Assert(Thoughts().Single() == thought && thought.IsExpanded && button.IsKeyboardFocused && thought.Preview is null
+                && Descendants<TextBlock>(rows).Any(text => text.Name == "ThoughtText" && text.IsVisible && text.Text == detail
+                    && text.Foreground == rows.FindResource("Brush.TextSubtle")), "expanded thought lost live content or focus");
+            foreach (var (theme, width) in new[] { (ThemeChoice.Light, 1100), (ThemeChoice.Dark, 480) })
+            {
+                fixture.SetTheme(theme);
+                pop.Width = width;
+                Drain();
+                Assert(ThoughtButton().ActualHeight <= 42, "thought row wrapped");
+                Phase1MainWindowFixture.SaveElement(pop, output, $"thought-{width}.png");
+            }
+            InvokeButton(ThoughtButton());
+            Drain();
+            Assert(!thought.IsExpanded && thought.Detail is null && thought.Preview == summary, "thought failed to fold in place");
+            Phase1MainWindowFixture.SaveElement(pop, output, "thought-folded-480.png");
+            surface.Filter!.ShowThoughts = false;
+            Assert(!Thoughts().Any(), "timeline filter left a thought visible");
+            surface.Filter.Clear();
+            Apply(5, detail, current: false, planned: false);
+            Assert(Thoughts().Single().Timing == Loc.T("Background.0025") && thought.StatusIconKind != "Play",
+                "last-known unplanned thought was marked live");
+            Apply(6, null);
+            Assert(!Thoughts().Any() && thought.Preview is null, "withheld thought produced a row or left stale text");
+            Apply(7, detail);
+            var old = Thoughts().Single();
+            old.IsExpanded = true;
+            // Reproduce the connection's restart order: clear work, reattach, then re-read this branch.
+            work.Clear();
+            surface.SetCurrentValue(ChatListView.GroupProperty, null);
+            surface.SetCurrentValue(ChatListView.GroupProperty, fixture.Group);
+            Drain();
+            Assert(!Thoughts().Any() && old.Detail is null, "detached work survived a branch restart");
+            Apply(7, detail);
+            var active = Thoughts().Single();
+            Assert(active != old && active.Preview == summary && !active.IsExpanded, "branch snapshot was not restored folded");
+            var reopened = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(run => run.Items.Contains(active));
+            reopened.IsExpanded = true;
+            Descendants<ScrollViewer>(rows).First().ScrollToTop();
+            active.IsExpanded = true;
+            Drain();
+            Assert(Descendants<TextBlock>(rows).Any(block => block.IsVisible && block.Name == "ThoughtText" && block.Text == detail),
+                "restored work was not readable before switch-off");
+            preferences.Friend = new MemberViewModel(alice.Name, "frontend", alice.StartColor, alice.EndColor, Presence.Working, "", [])
+                { AgentId = alice.AgentId, Version = 1 };
+            preferences.ShowThoughts = false;
+            Assert(preferences.IsBusy && !Thoughts().Any() && active.Detail is null && active.Preview is null,
+                "switch-off did not immediately suppress a separate conversation member");
+            Apply(8, detail);
+            Assert(!Thoughts().Any() && !Descendants<TextBlock>(rows).Any(block => block.Name == "ThoughtText" && block.IsVisible),
+                "an incoming update redisplayed a thought while saving");
+            Phase1MainWindowFixture.SaveElement(pop, output, "thought-off-480.png");
+            fixture.ConfirmThoughtSwitchOff();
+            Drain();
+            Apply(9, detail);
+            Assert(!alice.ShowThoughts && !Thoughts().Any(), "late snapshot restored a disabled thought");
+        }
+        finally
+        {
+            preferences.Friend = friend;
+            work.ApplyBuilt(previous, WorkProjection.Create(previous, work.Scope, null, DateTimeOffset.UtcNow), work.Scope);
+            alice.SetShowThoughts(true);
             Drain();
         }
     }

@@ -21,6 +21,7 @@ public sealed class ChatListRowTemplateSelector : DataTemplateSelector
     public DataTemplate? PhaseTemplate { get; set; }
     public DataTemplate? CollapsedPhaseTemplate { get; set; }
     public DataTemplate? BackgroundTemplate { get; set; }
+    public DataTemplate? ThoughtTemplate { get; set; }
     public DataTemplate? ActivityTemplate { get; set; }
     public DataTemplate? ActivityGroupTemplate { get; set; }
     public DataTemplate? SystemTemplate { get; set; }
@@ -38,6 +39,7 @@ public sealed class ChatListRowTemplateSelector : DataTemplateSelector
         ChatListCollapsedPhaseViewModel => CollapsedPhaseTemplate,
         ChatListBackgroundRowViewModel => BackgroundTemplate,
         ChatListActivityRowViewModel => ActivityTemplate,
+        ChatListThoughtRowViewModel => ThoughtTemplate,
         ChatListActivityGroupViewModel => ActivityGroupTemplate,
         SystemEventViewModel => SystemTemplate,
         DayDividerViewModel => DayTemplate,

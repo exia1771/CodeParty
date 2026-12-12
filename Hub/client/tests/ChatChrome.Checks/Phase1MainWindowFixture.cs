@@ -111,6 +111,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
     public InteractionCardViewModel PendingApproval { get; }
     public InteractionCardViewModel OffPagePendingApproval { get; }
     public Func<int> GetApprovalConfirmCount { get; }
+    public Action ConfirmThoughtSwitchOff { get; private init; } = null!;
     public Action ConfirmPause { get; private init; } = null!;
     public Func<bool> ResumedSameTurn { get; private init; } = null!;
 
@@ -752,8 +753,10 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             _ => throw new NotSupportedException(method.Name)
         });
         var commandProxy = ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
+        var thoughtSwitch = new TaskCompletionSource<CommandResult<AgentAdminView>>();
         var adminProxy = ContextMenuServiceProxy.Make<IAdminService>((method, args) => method.Name switch
         {
+            nameof(IAdminService.UpdateAgentAsync) when (Guid)args![0]! == aliceId && args[1] is UpdateAgentCommand { ShowThoughts: false } => thoughtSwitch.Task,
             nameof(IAdminService.RequestReceiverTurnStopAsync) => Stop((Guid)args![0]!, (RequestReceiverTurnStopCommand)args[1]!),
             nameof(IAdminService.ResumeReceiverTurnAsync) => Resume((Guid)args![0]!, (ResumeReceiverTurnCommand)args[1]!),
             nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult { Teams = [] }),
@@ -1021,6 +1024,12 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             projectId, branchId, alice, bob, charlie, dave, root1, root2, aliceR1M1, topicOnlyReply, davePending, offPagePending,
             () => approvalConfirmCount)
         {
+            ConfirmThoughtSwitchOff = () => thoughtSwitch.SetResult(new CommandResult<AgentAdminView>
+            {
+                RequestId = "thought-switch", CommandId = Guid.NewGuid(),
+                Data = new AgentAdminView { AgentId = aliceId, TeamId = Guid.NewGuid(), Name = alice.Name, Role = "frontend",
+                    Responsibilities = "", Permissions = [], Archived = false, Version = 2, ShowThoughts = false }
+            }),
             ConfirmPause = () =>
             {
                 var report = aliceStatusView with

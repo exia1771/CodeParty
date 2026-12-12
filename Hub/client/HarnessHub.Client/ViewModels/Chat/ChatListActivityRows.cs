@@ -246,6 +246,7 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
         ? $"{StartedAt.ToLocalTime():HH:mm:ss} – {end.ToLocalTime():HH:mm:ss}"
         : StartedAt.ToLocalTime().ToString("HH:mm:ss");
 
+    public string? PreviewTip => Preview;
     public string? Preview => IsPlan ? StepsText : View.Summary == KindLabel ? null : View.Summary;
 
     public string? Timing => StepsText ?? DurationText;
@@ -299,6 +300,57 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
     public string AccessibleText => $"{Owner?.Name} {KindLabel} {Title} {TimeText} {StatusText} {Timing} {MetaText}";
 }
 
+/// <summary>Desktop-only activity from the displayed work snapshot. Never put its text into navigation or group metadata.</summary>
+public sealed class ChatListThoughtRowViewModel(MemberViewModel owner, string key) : ObservableObject
+{
+    private WorkItemViewModel? item;
+    private bool expanded;
+    private bool lastKnown;
+
+    public MemberViewModel Owner { get; } = owner;
+    public string Key { get; } = key;
+    public string OwnerName => Owner.Name;
+    public DateTimeOffset StartedAt => item?.StartedAt ?? default;
+    public string TimeText => StartedAt.ToLocalTime().ToString("HH:mm");
+    public string KindLabel => Loc.T("Work.0168");
+    public string IconKind => "Sparkle";
+    public string? Preview => IsExpanded ? null : item?.ThoughtPreview;
+    public string? PreviewTip => null;
+    public string? Detail => IsExpanded ? item?.Text : null;
+    public string? Timing => lastKnown ? Loc.T("Background.0025") : item?.IsRunning == true ? item.StatusLabel : item?.DurationText;
+    public string StatusIconKind => item?.Status switch
+    {
+        ReceiverWorkItemStatuses.Running => lastKnown ? "More" : "Play",
+        ReceiverWorkItemStatuses.Completed => "Check",
+        ReceiverWorkItemStatuses.Cancelled => "Stop",
+        ReceiverWorkItemStatuses.Failed => "Warning",
+        _ => "More"
+    };
+    public string? StatusText => lastKnown && item?.Status == ReceiverWorkItemStatuses.Running
+        ? Loc.T("Background.0007") : item?.StatusLabel;
+    public string AccessibleText => $"{OwnerName} {KindLabel} {TimeText} {StatusText}";
+
+    public bool IsExpanded
+    {
+        get => expanded;
+        set
+        {
+            if (!SetProperty(ref expanded, value)) return;
+            OnPropertyChanged(nameof(Preview));
+            OnPropertyChanged(nameof(Detail));
+        }
+    }
+
+    internal void Update(WorkItemViewModel? next, bool isLastKnown = false)
+    {
+        if (ReferenceEquals(next, item) && lastKnown == isLastKnown) return;
+        item = next;
+        lastKnown = isLastKnown;
+        if (next is null) expanded = false;
+        OnPropertyChanged(string.Empty);
+    }
+}
+
 public sealed record ChatListActivityTag(string IconKind, string Label, int Count)
 {
     public string Text => Count > 1 ? $"{Label} ×{Count}" : Label;
@@ -318,11 +370,14 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
         Owner = items.Select(row => row switch
         {
             ChatListActivityRowViewModel tool => tool.Owner,
+            ChatListThoughtRowViewModel thought => thought.Owner,
             MessageItemViewModel message => message.Author,
             _ => null
         }).FirstOrDefault(member => member is not null);
         foreach (var background in items.OfType<ChatListBackgroundRowViewModel>())
-            PropertyChangedEventManager.AddHandler(background.Item, OnBackgroundChanged, nameof(BackgroundTaskItemViewModel.Row));
+            PropertyChangedEventManager.AddHandler(background.Item, OnActivityChanged, nameof(BackgroundTaskItemViewModel.Row));
+        foreach (var thought in items.OfType<ChatListThoughtRowViewModel>())
+            PropertyChangedEventManager.AddHandler(thought, OnActivityChanged, nameof(ChatListThoughtRowViewModel.StatusIconKind));
         var durations = items.OfType<ChatListActivityRowViewModel>().Select(item => item.View.DurationMs).ToList();
         if (durations.Count == items.Count && durations.Any(duration => duration.HasValue))
         {
@@ -339,12 +394,13 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
     public string TimeText => Items[0] switch
     {
         ChatListActivityRowViewModel tool => tool.TimeText,
+        ChatListThoughtRowViewModel thought => thought.TimeText,
         ChatListBackgroundRowViewModel background => background.TimeText,
         MessageItemViewModel message => message.TimeText,
         _ => throw new InvalidOperationException()
     };
 
-    private void OnBackgroundChanged(object? sender, PropertyChangedEventArgs args)
+    private void OnActivityChanged(object? sender, PropertyChangedEventArgs args)
     {
         OnPropertyChanged(nameof(OwnerName));
         OnPropertyChanged(nameof(TimeText));
@@ -376,6 +432,7 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
     public string IconKind => "Layers";
     public string KindLabel => Title;
     public string CompactCount => Loc.F("Chat.List.ActivityCountShort", Items.Count);
+    public string PreviewTip => Preview;
     public string Preview => string.Join(" · ", Tags.Select(tag => tag.Text));
 
     public IReadOnlyList<ChatListActivityTag> Tags { get; private set; }
@@ -384,6 +441,7 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
     private ChatListActivityTag[] BuildTags() => Items.Select(row => row switch
     {
         ChatListActivityRowViewModel tool => (tool.IconKind, tool.KindLabel),
+        ChatListThoughtRowViewModel thought => (thought.IconKind, thought.KindLabel),
         ChatListBackgroundRowViewModel background => (background.TagIcon, background.KindLabel),
         MessageItemViewModel { ReplyToMessageId: not null } => ("Reply", Loc.T("Chat.0063")),
         MessageItemViewModel { IsReply: true } => ("Reply", Loc.T("Chat.0174")),
@@ -405,6 +463,7 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
                 var icon = row switch
                 {
                     ChatListActivityRowViewModel tool => tool.StatusIconKind,
+                    ChatListThoughtRowViewModel thought => thought.StatusIconKind,
                     ChatListBackgroundRowViewModel background => background.Item.StatusKey switch
                     {
                         ReceiverWorkItemStatuses.Failed => "Warning",
