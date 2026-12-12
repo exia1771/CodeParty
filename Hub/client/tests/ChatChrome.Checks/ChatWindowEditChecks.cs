@@ -120,6 +120,13 @@ internal static class ChatWindowEditChecks
                 var branchWindow = mainWindow.FindOpenChatWindow(branchGroup)
                     ?? throw new InvalidOperationException("branch ChatWindow did not open");
                 Assert(branchWindow.IsVisible, "branch ChatWindow did not open");
+                branchWindow.Width = branchWindow.MinWidth;
+                Drain();
+                var branchChat = (ChatView)branchWindow.FindName("Chat");
+                FlatShellChecks.AssertHeaderHitTargets(branchWindow, branchChat);
+                var input = (FrameworkElement)branchChat.FindName("ComposerCardHost");
+                Assert(Math.Abs(input.ActualWidth - branchChat.ChatColumnWidth) <= 1,
+                    "minimum-width branch pop-out lost usable input width");
                 VerifyEditDoesNotOverlapMinimize(branchWindow);
 
                 var editButton = FindEditGroupButton(branchWindow);

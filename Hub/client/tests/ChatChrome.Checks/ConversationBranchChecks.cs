@@ -246,13 +246,13 @@ internal static partial class ConversationBranchChecks
                 "long title header retained the removed unread badge or grid");
             var titlePos = title.TranslatePoint(new Point(0, 0), headerBar);
             var toolsPos = headerTools.TranslatePoint(new Point(0, 0), headerBar);
-            FlatShellChecks.AssertStatusBelowTitle(chat);
+            FlatShellChecks.AssertCompactHeading(chat);
             var fullTitle = new TextBlock { Text = longTitle, FontFamily = title.FontFamily, FontWeight = title.FontWeight, FontSize = title.FontSize };
             fullTitle.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Assert(title.ActualWidth > 0 && title.ActualWidth < fullTitle.DesiredSize.Width
                 && titlePos.X + title.ActualWidth <= headerBar.ActualWidth
                 && titlePos.Y + title.ActualHeight <= toolsPos.Y,
-                $"long title did not leave room for status and tools: title={title.RenderSize}, tools={toolsPos}");
+                $"long title overlapped the header tools: title={title.RenderSize}, tools={toolsPos}");
             Save(window, screenshots, "branch-title-long.png");
             Guid? requested = null;
             branches.OpenWindowRequested += id => requested = id;
@@ -270,7 +270,7 @@ internal static partial class ConversationBranchChecks
             Assert(chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null
                 && Math.Abs(heading.TranslatePoint(new Point(0, heading.ActualHeight / 2.0), headerBar).Y - headerBar.ActualHeight / 2.0) <= 2.5,
                 "switching branches did not keep the heading centered vertically");
-            FlatShellChecks.AssertStatusBelowTitle(chat);
+            FlatShellChecks.AssertCompactHeading(chat);
         }
         finally
         {
@@ -316,7 +316,7 @@ internal static partial class ConversationBranchChecks
             Assert(chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null
                 && heading.IsAncestorOf(title),
                 "header retained the removed branch unread badge/grid or vertical blank space");
-            FlatShellChecks.AssertStatusBelowTitle(chat);
+            FlatShellChecks.AssertCompactHeading(chat);
             var titleCenterNoBadge = heading.TranslatePoint(new Point(0, heading.ActualHeight / 2.0), headerBar).Y;
             Assert(Math.Abs(titleCenterNoBadge - headerBar.ActualHeight / 2.0) <= 2.5,
                 "zero-unread conversation heading is not vertically centered in the header bar");
@@ -693,7 +693,7 @@ internal static partial class ConversationBranchChecks
             Assert(Row(branches, hub.B2).UnreadCount == 0 && branches.OtherUnreadCount == 0
                 && chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null,
                 "viewing a branch did not clear its mark or the removed header badge/grid still occupies space");
-            FlatShellChecks.AssertStatusBelowTitle(chat);
+            FlatShellChecks.AssertCompactHeading(chat);
             Save(window, screenshots, "branch-unread-cleared.png");
             group.Draft = string.Empty;
             var composer = (TextBox)chat.FindName("Composer");

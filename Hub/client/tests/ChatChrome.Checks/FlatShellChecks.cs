@@ -327,20 +327,20 @@ internal static class FlatShellChecks
         Assert(!chat.IsListMode && conversation.IsChecked == true && !filter.IsVisible, "conversation tab retained timeline controls");
     }
 
-    internal static void AssertStatusBelowTitle(ChatView chat)
+    internal static void AssertCompactHeading(ChatView chat)
     {
         var title = (TextBlock)chat.FindName("ConversationTitle");
-        var status = (FrameworkElement)chat.FindName("HeaderLiveStatus");
+        var heading = (FrameworkElement)chat.FindName("ConversationHeading");
         var row = (FrameworkElement)chat.FindName("TitleRow");
-        var offset = status.TranslatePoint(default, title);
-        Assert(status.IsVisible && status.ActualHeight > 0 && Math.Abs(offset.X) <= 1
-            && offset.Y >= title.ActualHeight && status.TranslatePoint(new Point(0, status.ActualHeight), row).Y <= row.ActualHeight + 1,
-            $"status does not fit below the title: offset={offset}, title={title.RenderSize}, row={row.RenderSize}");
+        Assert(chat.FindName("HeaderLiveStatus") is null && title.IsVisible && title.ActualHeight > 0
+            && Math.Abs(heading.ActualHeight - title.ActualHeight) <= 1
+            && row.ActualHeight <= Math.Max(30, title.ActualHeight) + 1,
+            $"header retained the summary or its space: title={title.RenderSize}, heading={heading.RenderSize}, row={row.RenderSize}");
     }
 
     internal static void AssertCenteredTabs(ChatView chat, bool stacked)
     {
-        AssertStatusBelowTitle(chat);
+        AssertCompactHeading(chat);
         var tabs = (FrameworkElement)chat.FindName("PresentationTabs");
         var tools = (FrameworkElement)chat.FindName("HeaderTools");
         var center = tabs.TranslatePoint(new Point(tabs.ActualWidth / 2, 0), chat.Header);

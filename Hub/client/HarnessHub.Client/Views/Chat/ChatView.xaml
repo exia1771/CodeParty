@@ -1580,10 +1580,10 @@
             </Grid.ColumnDefinitions>
 
             <!-- 标题行单独避让窗口按钮，下一行的操作随可用宽度换行。 -->
-            <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="12,10,12,0" Background="{DynamicResource Brush.Chat.Base}"
+            <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="12,6,12,0" Background="{DynamicResource Brush.Chat.Base}"
                     behaviors:WindowDrag.IsEnabled="True" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                 <StackPanel Background="Transparent">
-                    <DockPanel x:Name="TitleRow" Margin="16,0,0,0" MinHeight="40" Background="Transparent">
+                    <DockPanel x:Name="TitleRow" Margin="16,0,0,0" MinHeight="30" Background="Transparent">
                         <FrameworkElement DockPanel.Dock="Right"
                                           Width="{Binding (controls:CaptionArea.Inset), RelativeSource={RelativeSource Self}}"
                                           IsHitTestVisible="False" />
@@ -1595,18 +1595,6 @@
                                        HorizontalAlignment="Left" FontFamily="{StaticResource Font.Display}" FontSize="16" FontWeight="SemiBold"
                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
                                        ToolTip="{Binding SelectedGroup.HeaderTitle}" />
-                            <DockPanel x:Name="HeaderLiveStatus" Margin="0,2,0,0"
-                                       Visibility="{Binding SelectedGroup.HeaderStatusText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                <Grid Width="13" Height="13" Margin="0,1,5,0" VerticalAlignment="Center"
-                                      Visibility="{Binding SelectedGroup.HasHeaderWorkingStatus, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                    <Ellipse Width="13" Height="13" Fill="{DynamicResource Brush.Presence.Working}" Opacity="0.22" />
-                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Presence.Working}"
-                                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Grid>
-                                <TextBlock Text="{Binding SelectedGroup.HeaderStatusText}" FontSize="12" HorizontalAlignment="Left"
-                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedGroup.HeaderStatusText}"
-                                           Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                            </DockPanel>
                             <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="1,3,0,0"
                                        Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
                                        Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
