@@ -16,7 +16,8 @@ internal static class ChatTailActivityOrderChecks
         CheckRosterIndependentTailOrder();
         CheckConfirmedAnchorStaysAboveTail();
         CheckLateAttributionMovesOnlyItsBubble();
-        Console.WriteLine("PASS: tail activity order is chronological across an out-of-order roster, confirmed anchors stay put, and late attribution moves only its own bubble");
+        CheckConfirmedRoundRetainedUntilSnapshot();
+        Console.WriteLine("PASS: tail activity order is chronological across an out-of-order roster, confirmed anchors stay put, late attribution moves only its own bubble, and a confirmed old round is retained until its snapshot");
     }
 
     private static void CheckRosterIndependentTailOrder()
@@ -107,6 +108,76 @@ internal static class ChatTailActivityOrderChecks
         Assert(Bubbles(group) == "B > A",
             $"only B may move after late attribution; got {Bubbles(group)}");
     }
+
+    private static void CheckConfirmedRoundRetainedUntilSnapshot()
+    {
+        var a = Friend("A");
+        var group = Group([a]);
+        var now = DateTimeOffset.UtcNow;
+        var oldRootId = Guid.NewGuid();
+        var newRootId = Guid.NewGuid();
+        var oldRoot = new MessageItemViewModel(null, "Synthetic old root", now) { MessageId = oldRootId };
+        var newRoot = new MessageItemViewModel(null, "Synthetic new root", now.AddSeconds(3)) { MessageId = newRootId };
+        group.Append(oldRoot);
+
+        var oldAction = "act:old";
+        var newAction = "act:new";
+        var oldAttr = new ActivityTurnAttribution(a.MembershipId!.Value, a.AgentId!.Value, oldAction,
+            Guid.NewGuid(), oldRootId, oldRootId);
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(group.ProjectId!.Value, Guid.Empty,
+            [oldAttr], [], [], []));
+        SetTurn(a, now.AddSeconds(1), oldAction);
+        group.RefreshChatStream();
+        var oldBubble = BubblesOf(group).Single(bubble => bubble.ActionId == oldAction);
+        Assert(oldBubble.AnchorRootMessageId == oldRootId && !oldBubble.IsHistoricalSnapshot,
+            "old confirmed round did not start live at its root");
+
+        group.Append(newRoot);
+        SetTurn(a, now.AddSeconds(4), newAction);
+        group.RefreshChatStream();
+
+        var retained = BubblesOf(group).Single(bubble => bubble.ActionId == oldAction);
+        var pendingNew = BubblesOf(group).Single(bubble => bubble.ActionId == newAction);
+        Assert(retained.AnchorRootMessageId == oldRootId && retained.IsHistoricalSnapshot,
+            "old confirmed round vanished when the new round started before its snapshot");
+        Assert(pendingNew.AnchorRootMessageId is null,
+            "new round was attached before its exact attribution arrived");
+        var items = group.ChatItems.ToList();
+        Assert(items.IndexOf(retained) < items.IndexOf(newRoot) && items.IndexOf(newRoot) < items.IndexOf(pendingNew),
+            "retained old bubble or pending new bubble is not at its chronological boundary");
+
+        var snapshot = new ChatActivitySnapshotView
+        {
+            Attribution = oldAttr,
+            Sequence = 1,
+            FirstStartedAt = now.AddSeconds(1),
+            ObservedAt = now.AddSeconds(2),
+            Plan = new ChatActivityPlanSnapshot("old-plan", null, now.AddSeconds(2), 2, 1, 1, null)
+        };
+        group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(
+            group.ProjectId!.Value, Guid.Empty, [snapshot], false, 1));
+        group.RefreshChatStream();
+        retained = BubblesOf(group).Single(bubble => bubble.ActionId == oldAction);
+        Assert(retained.AnchorRootMessageId == oldRootId && retained.IsHistoricalSnapshot
+                && retained.HasPlanProgress && retained.PlanFractionText == "1/2" && retained.HasPlanEntriesNotRecorded,
+            "old round did not update in place when its snapshot arrived");
+        Assert(BubblesOf(group).Count(bubble => bubble.ActionId == oldAction) == 1,
+            "old round was duplicated after its snapshot arrived");
+
+        var newAttr = new ActivityTurnAttribution(a.MembershipId!.Value, a.AgentId!.Value, newAction,
+            Guid.NewGuid(), newRootId, newRootId);
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(group.ProjectId!.Value, Guid.Empty,
+            [newAttr], [], [], []));
+        group.RefreshChatStream();
+        var anchoredNew = BubblesOf(group).Single(bubble => bubble.ActionId == newAction);
+        Assert(anchoredNew.AnchorRootMessageId == newRootId,
+            "new round did not attach to its exact root after attribution arrived");
+        Assert(BubblesOf(group).Single(bubble => bubble.ActionId == oldAction).AnchorRootMessageId == oldRootId,
+            "new attribution moved or removed the retained old round");
+    }
+
+    private static List<FriendActivityBubbleViewModel> BubblesOf(GroupViewModel group) =>
+        group.ChatItems.OfType<FriendActivityBubbleViewModel>().ToList();
 
     private static GroupViewModel Group(IReadOnlyList<MemberViewModel> members) =>
         new("Synthetic tail order", "", [Colors.CadetBlue], members, new Channel())

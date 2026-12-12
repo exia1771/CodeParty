@@ -47,6 +47,7 @@ public sealed class ChatStreamProjection : IDisposable
     private readonly GroupViewModel group;
     private readonly ChatItemCollection items = [];
     private readonly Dictionary<string, FriendActivityBubbleViewModel> bubblesByKey = new(StringComparer.Ordinal);
+    private readonly HashSet<string> retainedPendingSnapshot = new(StringComparer.Ordinal);
     private readonly Dictionary<MessageItemViewModel, FlatThreadBarViewModel> threadBarsByRoot = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<InteractionCardViewModel> observedCards = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<MessageItemViewModel> observedRoots = new(ReferenceEqualityComparer.Instance);
@@ -154,6 +155,7 @@ public sealed class ChatStreamProjection : IDisposable
     {
         foreach (var bubble in bubblesByKey.Values) bubble.Detach();
         bubblesByKey.Clear();
+        retainedPendingSnapshot.Clear();
         threadBarsByRoot.Clear();
     }
 
@@ -408,6 +410,12 @@ public sealed class ChatStreamProjection : IDisposable
         var suppressedReplies = new HashSet<MessageItemViewModel>(ReferenceEqualityComparer.Instance);
         var hostedCards = new HashSet<InteractionCardViewModel>(ReferenceEqualityComparer.Instance);
         var tailBubbles = new List<(FriendActivityBubbleViewModel Bubble, DateTimeOffset StartedAt)>();
+        // A confirmed round that was live and has no durable snapshot yet must not vanish when the
+        // next round starts. Keep its last visible state at the confirmed anchor until evidence arrives.
+        var retainedLiveBubbles = bubblesByKey
+            .Where(entry => entry.Value.AnchorRootMessageId is not null
+                && (!entry.Value.IsHistoricalSnapshot || retainedPendingSnapshot.Contains(entry.Key)))
+            .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
 
         foreach (var memberKey in memberOrder)
         {
@@ -769,11 +777,45 @@ public sealed class ChatStreamProjection : IDisposable
             }
         }
 
+        // Keep a previously confirmed live round at its anchor until its snapshot (or another
+        // durable observation) arrives. A newly attributed round with the same logical key is
+        // authoritative and takes over immediately, so this never keeps a superseded duplicate.
+        var activeActions = new HashSet<string>(StringComparer.Ordinal);
+        var activeAnchors = new HashSet<Guid>();
+        foreach (var key in activeBubbleKeys)
+        {
+            if (!bubblesByKey.TryGetValue(key, out var activeBubble)) continue;
+            if (!string.IsNullOrEmpty(activeBubble.ActionId)) activeActions.Add(activeBubble.ActionId);
+            if (activeBubble.AnchorRootMessageId is { } activeAnchor) activeAnchors.Add(activeAnchor);
+        }
+
+        foreach (var (key, bubble) in retainedLiveBubbles)
+        {
+            if (activeBubbleKeys.Contains(key))
+            {
+                retainedPendingSnapshot.Remove(key);
+                continue;
+            }
+            if (bubble.AnchorRootMessageId is not { } anchorId) continue;
+            if (!string.IsNullOrEmpty(bubble.ActionId)
+                    ? activeActions.Contains(bubble.ActionId)
+                    : activeAnchors.Contains(anchorId))
+                continue;
+
+            bubble.RetainAsHistorical();
+            retainedPendingSnapshot.Add(key);
+            activeBubbleKeys.Add(key);
+            if (!bubblesByAnchorId.TryGetValue(anchorId, out var retainedAtAnchor))
+                bubblesByAnchorId[anchorId] = retainedAtAnchor = [];
+            retainedAtAnchor.Add(bubble);
+        }
+
         // Remove bubbles for snapshots no longer present in this branch.
         foreach (var staleKey in bubblesByKey.Keys.Where(k => !activeBubbleKeys.Contains(k)).ToArray())
         {
             bubblesByKey[staleKey].Detach();
             bubblesByKey.Remove(staleKey);
+            retainedPendingSnapshot.Remove(staleKey);
         }
 
         // 7. Build ordered ChatItems projection from GroupViewModel.TimelineItems + anchored snapshots.

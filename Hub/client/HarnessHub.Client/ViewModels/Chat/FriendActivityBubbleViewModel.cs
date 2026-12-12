@@ -670,6 +670,19 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         RaiseAllDisplayProperties();
     }
 
+    /// <summary>
+    /// Freezes the last visible state when the bubble loses its live round before its durable
+    /// snapshot has been read. Content is kept at the confirmed anchor; the next snapshot page
+    /// updates this same instance through <see cref="UpdateState"/>.
+    /// </summary>
+    internal void RetainAsHistorical()
+    {
+        if (isHistoricalSnapshot) return;
+        IsHistoricalSnapshot = true;
+        AttachActivityRow(null);
+        RaiseAllDisplayProperties();
+    }
+
     internal void Detach()
     {
         PropertyChangedEventManager.RemoveHandler(Member, OnMemberChanged, string.Empty);
