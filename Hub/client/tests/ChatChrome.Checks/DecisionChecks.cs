@@ -147,6 +147,20 @@ internal static class DecisionChecks
                 "pinned group should offer enabled labs but no duplicate pop-out");
             FlatShellChecks.AssertHeaderHitTargets(window, chat);
             Save(window, screenshots, "popout-actions.png");
+            var shortTitle = group.Name;
+            const string longTitle = "第一阶段主线 · 会话与轨迹的窄窗口布局及标题栏对齐验证";
+            group.ApplyDetails(longTitle, null, null, 1);
+            Drain();
+            var title = (TextBlock)chat.FindName("ConversationTitle");
+            var full = new TextBlock { Text = longTitle, FontFamily = title.FontFamily, FontSize = title.FontSize, FontWeight = title.FontWeight };
+            full.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Assert(title.Text == longTitle && Equals(title.ToolTip, longTitle) && title.TextTrimming == TextTrimming.CharacterEllipsis
+                && title.ActualWidth > 0 && title.ActualWidth < full.DesiredSize.Width,
+                "the narrow pop-out must elide a long title and preserve its full tooltip");
+            FlatShellChecks.AssertHeaderHitTargets(window, chat);
+            Save(window, screenshots, "popout-long-title.png");
+            group.ApplyDetails(shortTitle, null, null, 2);
+            Drain();
             Invoke(decision);
             var rules = window.OwnedWindows.OfType<DecisionProjectRulesWindow>().Single();
             Assert(rules.IsVisible, "decision rules did not open in the pop-out");

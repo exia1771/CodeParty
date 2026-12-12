@@ -1580,10 +1580,10 @@
             </Grid.ColumnDefinitions>
 
             <!-- 标题行单独避让窗口按钮，下一行的操作随可用宽度换行。 -->
-            <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="12,6,12,0" Background="{DynamicResource Brush.Chat.Base}"
+            <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="12,0,12,0" Background="{DynamicResource Brush.Chat.Base}"
                     behaviors:WindowDrag.IsEnabled="True" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                 <StackPanel Background="Transparent">
-                    <DockPanel x:Name="TitleRow" Margin="16,0,0,0" MinHeight="30" Background="Transparent">
+                    <DockPanel x:Name="TitleRow" Margin="16,0,0,2" MinHeight="{x:Static controls:CaptionArea.ButtonsHeight}" Background="Transparent">
                         <FrameworkElement DockPanel.Dock="Right"
                                           Width="{Binding (controls:CaptionArea.Inset), RelativeSource={RelativeSource Self}}"
                                           IsHitTestVisible="False" />
@@ -1595,11 +1595,11 @@
                                        HorizontalAlignment="Left" FontFamily="{StaticResource Font.Display}" FontSize="16" FontWeight="SemiBold"
                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
                                        ToolTip="{Binding SelectedGroup.HeaderTitle}" />
-                            <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="1,3,0,0"
-                                       Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
-                                       Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                         </StackPanel>
                     </DockPanel>
+                    <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="17,0,0,4"
+                               Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
+                               Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
 
                     <chatViews:ChatHeaderPanel Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="True">
                         <StackPanel x:Name="PresentationTabs" Orientation="Horizontal" VerticalAlignment="Bottom">

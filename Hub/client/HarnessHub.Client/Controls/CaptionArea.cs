@@ -12,6 +12,9 @@ public static class CaptionArea
     /// <summary>Width of the window's caption buttons, so headers can reserve exactly that much.</summary>
     public const double ButtonsWidth = 138;
 
+    /// <summary>Height shared by the custom window buttons and the conversation title row.</summary>
+    public const double ButtonsHeight = 34;
+
     public static readonly DependencyProperty InsetProperty = DependencyProperty.RegisterAttached(
         "Inset", typeof(double), typeof(CaptionArea),
         new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.Inherits));
