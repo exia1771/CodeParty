@@ -1,4 +1,18 @@
+import { randomUUID } from 'node:crypto';
+
 const FIRST_PROGRESS_WAIT_MS = 15_000;
+
+/** Freeze a turn's cumulative output with the clock at which it was observed. */
+export function turnCheckpoint(startedTick, output, tokenBasis, receivedTick = performance.now()) {
+  const elapsed = Math.round(receivedTick - startedTick);
+  if (!Number.isFinite(startedTick) || !Number.isSafeInteger(output?.value) || output.value < 0 || !Number.isFinite(receivedTick)
+    || receivedTick > performance.now() || !Number.isSafeInteger(elapsed) || elapsed <= 0) return null;
+  return {
+    sample_id: randomUUID(), timing_basis: 'turn_elapsed', scope: 'turn', token_basis: tokenBasis,
+    output_tokens: { ...output },
+    elapsed_ms: { value: elapsed, quality: 'estimated', source: 'receiver.turn_elapsed' },
+  };
+}
 
 /** Milestones for one submitted native prompt. Callers supply fixed classifications only. */
 export function startPromptTiming(notify, { waitsForAck = false } = {}) {

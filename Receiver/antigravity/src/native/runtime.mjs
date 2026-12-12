@@ -902,6 +902,7 @@ export class NativeRuntime extends EventEmitter {
       threadId: thread.id,
       turnId,
       receivedTick: performance.now(),
+      runtimeRefresh: true,
       ...(turn?.usageSnapshot ? { turnUsage: { ...turn.usageSnapshot } } : {}),
       ...(contextBreakdown ? { contextBreakdown } : {}),
       tokenUsage: {

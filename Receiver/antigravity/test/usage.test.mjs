@@ -194,6 +194,37 @@ test('a restored session does not invent historical totals, while current contex
   assert.equal(block.usage.input_tokens.source, 'antigravity.session_prompt.usage');
 });
 
+test('resumed ACP progress refreshes context and turn speed without promoting turn cache hits to session totals', async t => {
+  const options = { sessionUsage: true, outputThroughput: true, outputThroughputCheckpoints: true };
+  let live, duplicate, latest;
+  const f = await setup(t, async (peer, { sessionId }) => {
+    await new Promise(resolve => setTimeout(resolve, 8));
+    const send = outputTokens => peer.sendUpdate(sessionId, { sessionUpdate: 'usage_update', used: 3200, size: 64000,
+      usage: { ...nativeUsage(), outputTokens, totalTokens: 1000 + outputTokens } });
+    send(40);
+    live = f.view(sessionId).block(options);
+    send(40);
+    duplicate = f.view(sessionId).block(options);
+    send(60);
+    latest = f.view(sessionId).block(options);
+    return { stopReason: 'end_turn', usage: nativeUsage() };
+  });
+  await f.runtime.close(f.id, { keepNative: true });
+  const restored = await f.runtime.open({ savedThreadId: f.id });
+  const updates = [];
+  f.runtime.on('usage', e => updates.push(e));
+  await f.run(restored);
+  assert.equal(updates[0].runtimeRefresh, true);
+  assert.equal(live.context.used_tokens.value, 3200);
+  assert.equal(live.session_usage, undefined);
+  assert.equal(live.usage.cached_input_tokens.value, 700);
+  assert.equal(live.output_throughput.timing_basis, 'turn_elapsed');
+  assert.equal(live.output_throughput.output_tokens.value, 40);
+  assert.deepEqual(duplicate.output_throughput, live.output_throughput);
+  assert.equal(latest.output_throughput.output_tokens.value, 60);
+  assert.equal(f.view(restored).block(options).output_throughput.timing_basis, 'turn_wall');
+});
+
 test('different native sessions cannot inherit each other\'s context or cache counters', async t => {
   const f = await setup(t, async (peer, { sessionId }) => {
     context(peer, sessionId, 5000, 20000);

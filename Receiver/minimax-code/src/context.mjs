@@ -125,7 +125,6 @@ export class MiniMaxInsights extends RouteInsights {
   setMetadata(data) {
     super.setMetadata(data);
     if (data) this.#configuredWindow = count(data.contextWindow);
-    if (data?.usageSnapshot) this.setUsage(data.usageSnapshot);
   }
 
   setUsage(data = {}) {

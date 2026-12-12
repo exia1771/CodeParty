@@ -60,6 +60,7 @@ function statsOf(row) {
   return {
     turns: value.turns,
     steps: value.steps,
+    ttftSteps: value.ttftSteps,
     decodeTokens: value.decodeTokens,
     decodeMs: value.decodeMs,
   };
@@ -201,6 +202,9 @@ export function turnCounters(before, after) {
  */
 export function statsDelta(before, after) {
   if (!before?.stats || !after?.stats || before.createdAt !== after.createdAt) return null;
+  // DSH advances ttftSteps with the decode pair on assistant/message.
+  // The separate steps count can still be waiting for step/end.
+  if (after.stats.ttftSteps - before.stats.ttftSteps !== 1) return null;
   if (!Number.isSafeInteger(before.stats.decodeTokens) || !Number.isSafeInteger(after.stats.decodeTokens)) return null;
   if (!Number.isFinite(before.stats.decodeMs) || !Number.isFinite(after.stats.decodeMs)) return null;
   const tokens = after.stats.decodeTokens - before.stats.decodeTokens;

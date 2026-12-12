@@ -87,6 +87,23 @@ test('missing baseline, malformed timestamps and zero elapsed cannot manufacture
   assert.equal(fresh.block(options).output_throughput, undefined);
 });
 
+test('a confirmed empty native thread can estimate its first turn without changing the ledger', t => {
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  const i = new RouteInsights({ freshSession: true });
+  i.startTurn();
+  i.beginNativeTurn({ turnId: 't' });
+  now += 250;
+  usage(i, 25, { fromSessionStart: true });
+  const block = i.block({ ...options, sessionUsage: true });
+  assert.equal(block.output_throughput.output_tokens.value, 25);
+  assert.equal(block.output_throughput.elapsed_ms.value, 250);
+  assert.equal(block.output_throughput.elapsed_ms.quality, 'estimated');
+  assert.equal(block.session_usage.output_tokens.value, 25);
+  assert.equal(block.usage, undefined);
+  assert.equal(i.usageLedgerSample().counters.output, 25);
+});
+
 test('a genuine zero is sampled using the usage arrival time', t => {
   const { insights: i, tick } = setup(t);
   tick(2000);

@@ -1420,6 +1420,7 @@ export class NativeRuntime extends EventEmitter {
       throw error;
     }
     const turn = this._turn();
+    turn.fromSessionStart = thread.hasHistory === false;
     turn.permissionMode = thread.permissionMode;
     turn.permissionConfirmed = thread.permissionConfirmed;
     thread.active = turn;
@@ -2070,6 +2071,7 @@ export class NativeRuntime extends EventEmitter {
       const usage = params.tokenUsage;
       const modelContextWindow = safeCount(usage?.modelContextWindow);
       const event = { threadId: params.threadId, turnId, receivedTick: performance.now(),
+        fromSessionStart: turn.fromSessionStart === true,
         tokenUsage: { last: breakdown(usage?.last), total: breakdown(usage?.total),
           modelContextWindow: modelContextWindow > 0 ? modelContextWindow : null } };
       if (!turn.metricsStarted) {

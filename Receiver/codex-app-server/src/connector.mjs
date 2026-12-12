@@ -54,11 +54,13 @@ export const CODEX_HARNESS = Object.freeze({
 const withCodex = config => ({ ...config, harness: config.harness ?? CODEX_HARNESS });
 
 function reportModelUsage(instance) {
+  if (instance.harness.kind !== 'codex') return;
   // The shared connector records usage but only schedules mid-turn reports for
   // item events. Codex publishes a usage snapshot after each model response.
   // Register after the shared listener so every report sees the new snapshot.
   instance.runtime.on('usage', ({ threadId }) => {
-    if (!instance.runtimeReports || !instance.outputThroughputCheckpoints) return;
+    // Context and cache counters also change on Hubs without speed checkpoints.
+    if (!instance.runtimeReports) return;
     const route = [...instance.routes.values()].find(item => item.threadId === threadId);
     if (route && instance.current(route))
       void instance.report(route).catch(error => instance.handleFailure(error));

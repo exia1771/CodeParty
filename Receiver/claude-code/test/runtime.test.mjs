@@ -384,6 +384,7 @@ test('resume: a missing session is not_found, a stored one resumes with its usag
     { type: 'assistant', parent_tool_use_id: null, uuid: 'a', message: { id: 'm1', usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1 } } },
     { type: 'assistant', parent_tool_use_id: null, uuid: 'b', message: { id: 'm1', usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 4 } } },
     { type: 'assistant', parent_tool_use_id: 'task', uuid: 'c', message: { id: 'sub', usage: { input_tokens: 50, output_tokens: 50 } } },
+    { type: 'assistant', error: 'server_error', message: { id: 'error', usage: { input_tokens: 10, output_tokens: 10 } } },
   ];
   assert.deepEqual(sessionTotals(messages), { inputTokens: 1, outputTokens: 4, cachedInputTokens: 0, cacheWriteInputTokens: 0, reasoningOutputTokens: null, totalTokens: 5 });
   const { runtime, sdk } = await runtimeWith({ sessions: { [stored]: messages }, onInput: async q => {
@@ -395,10 +396,17 @@ test('resume: a missing session is not_found, a stored one resumes with its usag
   const id = await runtime.open({ savedThreadId: stored });
   assert.equal(id, stored);
   assert.equal(sdk.queries.at(-1).options.resume, stored);
+  const insights = CLAUDE_HARNESS.createInsights({ source: 'claude' });
+  insights.setMetadata(runtime.getMetadata(id));
+  const restored = insights.block({ sessionUsage: true });
+  assert.equal(restored.session_usage.output_tokens.value, 4);
+  assert.equal(restored.context.used_tokens.value, 5);
+  assert.equal(restored.usage, undefined);
   assert.equal(runtime.hasThreadHistory(id), true);
   const usage = collect(runtime, 'usage');
   await runtime.prompt(id, 'continue');
   assert.equal(usage[0].tokenUsage.total.totalTokens, 8);
+  assert.equal(usage[0].tokenUsage.total.cachedInputTokens, null);
 
   const forked = await runtime.open({ forkThreadId: stored });
   assert.notEqual(forked, stored);

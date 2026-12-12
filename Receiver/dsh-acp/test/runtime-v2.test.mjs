@@ -64,6 +64,7 @@ const cacheText = spec => {
     turnBoundary: { ver: 2, seq: spec.seq, val: { openTurnStartSeq: null, lastStepStartSeq: spec.seq - 1, lastStepBoundary: { kind: 'end', seq: spec.seq - 1 }, lastTurn: spec.lastTurn } },
     titleInput: { ver: 7, seq: 1, val: CACHE_TITLE },
   };
+  if (spec.stats) rows.sessionStats = { ver: 1, seq: spec.seq, val: spec.stats };
   if (spec.pressure) rows.contextPressure = { ver: 5, seq: spec.seq, val: { surfaceTokens: 100, contextWindow: spec.pressure.window, pressureTokens: spec.pressure.used, sampledSurfaceTokens: 90 } };
   if (spec.breakdown) rows.contextBreakdown = { ver: spec.breakdownVer ?? 6, seq: spec.breakdownSeq ?? spec.seq, val: { breakdown: spec.breakdown } };
   return JSON.stringify({ version: 7, record: { identity: { formatVersion: 4, createdAt, cwd: 'D:/fake/cwd' }, rows } });
@@ -83,7 +84,10 @@ lines.on('line', line => {
     const n = bump(process.env.PROMPT_COUNTER);
     const spec = cachePlan[n] ?? null;
     if (spec) {
-      const write = () => writeCache(f.params.sessionId, spec);
+      const write = () => {
+        writeCache(f.params.sessionId, spec);
+        if (spec.notify) update(f.params.sessionId, { sessionUpdate: 'usage_update', used: 25000, size: 1000000 });
+      };
       if (spec.writeAfterMs > 0) setTimeout(write, spec.writeAfterMs);
       else write();
     }
@@ -115,6 +119,7 @@ function cacheTextFor(spec, createdAt = CREATED) {
     turnBoundary: { ver: 2, seq: spec.seq, val: { openTurnStartSeq: null, lastStepStartSeq: spec.seq - 1, lastStepBoundary: { kind: 'end', seq: spec.seq - 1 }, lastTurn: spec.lastTurn } },
     titleInput: { ver: 7, seq: 1, val: CACHE_TITLE },
   };
+  if (spec.stats) rows.sessionStats = { ver: 1, seq: spec.seq, val: spec.stats };
   if (spec.pressure) rows.contextPressure = { ver: 5, seq: spec.seq, val: { surfaceTokens: 100, contextWindow: spec.pressure.window, pressureTokens: spec.pressure.used, sampledSurfaceTokens: 90 } };
   if (spec.breakdown) rows.contextBreakdown = { ver: spec.breakdownVer ?? 6, seq: spec.breakdownSeq ?? spec.seq, val: { breakdown: spec.breakdown } };
   return JSON.stringify({ version: 7, record: { identity: { formatVersion: 4, createdAt, cwd: 'D:/fake/cwd' }, rows } });
@@ -464,6 +469,42 @@ test('a composition is not taken from a cache that has not advanced yet', async 
   } finally {
     await h.connector.stop();
   }
+});
+
+test('live DSH reports carry call speed, session cache and context, falling back to a checkpoint without stats', async () => {
+  const stats = (steps, decodeTokens, decodeMs) => ({ turns: 1, steps, llmMs: 4000, toolMs: 0, ttftMs: 100,
+    ttftSteps: steps, decodeTokens, decodeMs });
+  const h = await harness({
+    entries: { receiver_runtime: true, receiver_session_usage: true, receiver_output_throughput: true,
+      receiver_output_throughput_call: true, receiver_output_throughput_checkpoints: true },
+    resume: true, delayMs: 750,
+    initial: { seq: 10, lastTurn: 0, totals: T0, stats: stats(1, 200, 2000) },
+    cachePlan: [
+      { seq: 11, lastTurn: 1, totals: T1, stats: stats(2, 260, 2500), notify: true, pressure: { used: 25010, window: 1000000 } },
+      { seq: 12, lastTurn: 2, totals: T2, notify: true },
+    ],
+  });
+  try {
+    h.state.events = 1;
+    assert.ok(await h.until(() => h.state.reports.some(r => r.runtime?.output_throughput?.scope === 'call')));
+    const live = h.state.reports.find(r => r.runtime?.output_throughput?.scope === 'call').runtime;
+    assert.equal(live.turn, null);
+    assert.equal(live.usage, undefined);
+    assert.equal(live.session_usage.cached_input_tokens.value, 5500);
+    assert.equal(live.context.used_tokens.value, 25010);
+    assert.equal(live.output_throughput.timing_basis, 'decode');
+    assert.equal(live.output_throughput.output_tokens.value, 60);
+    assert.equal(live.output_throughput.elapsed_ms.value, 500);
+    assert.ok(await h.until(() => h.lastReport()?.runtime?.output_throughput?.timing_basis === 'turn_wall'));
+    h.state.events = 2;
+    assert.ok(await h.until(() => h.state.reports.some(r => r.runtime?.output_throughput?.timing_basis === 'turn_elapsed')));
+    const next = h.state.reports.find(r => r.runtime?.output_throughput?.timing_basis === 'turn_elapsed').runtime;
+    assert.equal(next.output_throughput.output_tokens.value, 140);
+    assert.equal(next.output_throughput.elapsed_ms.quality, 'estimated');
+    assert.equal(next.context.used_tokens.value, 25000);
+    assert.equal(next.session_usage.cached_input_tokens.value, 6200);
+    assert.ok(await h.until(() => h.store.event(eventIds[1])?.state === 'completed'));
+  } finally { await h.connector.stop(); }
 });
 
 test('output_throughput reaches the report only when receiver_output_throughput is declared', async () => {

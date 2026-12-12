@@ -97,14 +97,15 @@ test('sessionStats parse and delta keep the decode pair within one native genera
     },
   };
   const parsed = parseProjectionCache(JSON.stringify(doc));
-  assert.deepEqual(parsed.stats, { turns: 1, steps: 2, decodeTokens: 120, decodeMs: 500 });
+  assert.deepEqual(parsed.stats, { turns: 1, steps: 2, ttftSteps: 2, decodeTokens: 120, decodeMs: 500 });
 
-  const before = { createdAt: 123, stats: { decodeTokens: 120, decodeMs: 500 } };
-  const after = { createdAt: 123, stats: { decodeTokens: 200, decodeMs: 900 } };
+  const before = { createdAt: 123, stats: { ttftSteps: 2, decodeTokens: 120, decodeMs: 500 } };
+  const after = { createdAt: 123, stats: { ttftSteps: 3, decodeTokens: 200, decodeMs: 900 } };
   assert.deepEqual(statsDelta(before, after), { tokens: 80, ms: 400 });
+  assert.equal(statsDelta(before, { ...after, stats: { ...after.stats, ttftSteps: 4 } }), null, 'two calls are not one decode sample');
   assert.equal(statsDelta(before, { ...after, createdAt: 124 }), null, 'a different session generation was mixed');
-  assert.equal(statsDelta(before, { createdAt: 123, stats: { decodeTokens: 100, decodeMs: 900 } }), null, 'backwards tokens were accepted');
-  assert.equal(statsDelta(before, { createdAt: 123, stats: { decodeTokens: 200, decodeMs: 500 } }), null, 'a zero decode span was accepted');
+  assert.equal(statsDelta(before, { ...after, stats: { ...after.stats, decodeTokens: 100 } }), null, 'backwards tokens were accepted');
+  assert.equal(statsDelta(before, { ...after, stats: { ...after.stats, decodeMs: 500 } }), null, 'a zero decode span was accepted');
 
   const foreign = structuredClone(doc);
   foreign.record.rows.sessionStats.ver = 2;

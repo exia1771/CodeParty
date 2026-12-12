@@ -35,7 +35,7 @@ import { createAttachmentPermissionState, dshAttachmentServer, setAttachmentPerm
 import { acpResumeError } from '../../../common/branch-sessions.mjs';
 import { confirmNativeCompletion } from '../../../common/turn-controls.mjs';
 import { collectSecretValues } from '../../../common/secret-redaction.mjs';
-import { acpPromptProgressKind, startPromptTiming } from '../../../common/prompt-timing.mjs';
+import { acpPromptProgressKind, startPromptTiming, turnCheckpoint } from '../../../common/prompt-timing.mjs';
 
 const CLIENT = { clientName: 'harnesshub-dsh-acp-connector', clientVersion: '0.3.0' };
 const SLEEP = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -82,6 +82,7 @@ export class DshInsights {
   #ledgerUsage = null;
   #nativeTurnId = null;
   #sampleId = null;
+  #checkpoint = null;
   #fresh = false;
 
   constructor(options = {}) {
@@ -91,6 +92,7 @@ export class DshInsights {
 
   setMetadata(data) {
     if (!data || typeof data !== 'object') return;
+    if (data.initialUsage) this.setUsage(data.initialUsage);
     for (const key of ['model', 'modelProvider', 'reasoningEffort']) {
       if (data[key] !== undefined) this.#metadata[key] = data[key];
     }
@@ -101,6 +103,7 @@ export class DshInsights {
   }
 
   startTurn() {
+    this.#checkpoint = null;
     this.#startedAt = new Date();
     this.#startedTick = performance.now();
     this.#outcome = 'unknown';
@@ -114,6 +117,11 @@ export class DshInsights {
   }
 
   setUsage(data = {}) {
+    if (data.callSample !== undefined) this.setCallThroughput(data.callSample);
+    if (data.liveOutput !== undefined) {
+      this.#checkpoint = turnCheckpoint(this.#startedTick, { value: data.liveOutput, quality: 'reported',
+        source: 'dsh.session_projcache.tokenUsage.turn' }, 'main_loop_output', data.receivedTick);
+    }
     if (data.usage !== undefined) this.#runtime.applyUsage(data.usage);
     if (data.sessionUsage !== undefined) this.#runtime.applySessionUsage(data.sessionUsage);
     if (data.turnUsage !== undefined) this.#runtime.applyTurnUsage(data.turnUsage);
@@ -147,11 +155,12 @@ export class DshInsights {
     if (data.status) this.#outcome = data.status === 'interrupted' ? 'cancelled' : data.status;
     this.#tools.finishTurn();
   }
-  invalidateMetrics() { this.#tools = new ToolActivity(); this.#runtime.clearTurnUsage(); }
-  resetSession() { this.#tools.reset(); this.#runtime.resetSession(); this.#costUsage = null; this.#ledgerUsage = null; this.#nativeTurnId = null; this.#sampleId = null; this.#effectiveModel = null; }
+  invalidateMetrics() { this.#tools = new ToolActivity(); this.#runtime.clearTurnUsage(); this.#checkpoint = null; }
+  resetSession() { this.#tools.reset(); this.#runtime.resetSession(); this.#costUsage = null; this.#ledgerUsage = null; this.#nativeTurnId = null; this.#sampleId = null; this.#effectiveModel = null; this.#checkpoint = null; }
   setRoutedModel(data = {}) { if (data.model) this.#effectiveModel = data.model; }
 
   endTurn({ outcome, sampleId } = {}) {
+    this.#checkpoint = null;
     if (outcome) this.#outcome = outcome;
     // The shared connector also closes the turn; keep the opaque id the native turn set first.
     const id = sampleId ?? this.#sampleId ?? this.#runtime.turn?.sampleId ?? null;
@@ -203,9 +212,12 @@ export class DshInsights {
 
   setCallThroughput(sample) { this.#runtime.applyCallThroughput(sample); }
 
-  block({ sessionUsage = false, runtimeV2 = false, costEstimates = false, outputThroughput = false, outputThroughputCall = false } = {}) {
+  block({ sessionUsage = false, runtimeV2 = false, costEstimates = false, outputThroughput = false, outputThroughputCall = false,
+    outputThroughputCheckpoints = false } = {}) {
     const value = runtimeBlock(this.#runtime, { sessionUsage, runtimeV2,
       tools: runtimeV2 ? this.#tools.snapshot() : null, costEstimates, outputThroughput, outputThroughputCall });
+    if (value && outputThroughput && outputThroughputCheckpoints && this.#checkpoint && !value.output_throughput)
+      value.output_throughput = { ...this.#checkpoint };
     if (value && this.#effectiveModel) {
       value.model = { provider: null, id: this.#effectiveModel, display_name: this.#effectiveModel,
         basis: 'effective', source: 'dsh.model_rerouted' };
@@ -890,7 +902,8 @@ export class DshNativeRuntime extends EventEmitter {
     const reasoningEffort = configOptions?.find(option => option?.id === 'reasoning_effort')?.currentValue ?? null;
     if (!resumed) this.insights.set(projectId, new DshInsights({ freshSession: true }));
     this.#runtimeOf(projectId).setMetadata({ configOptions, model, reasoningEffort });
-    if (this.#sessionUsageEnabled() || this.#runtimeV2Enabled() || this.#costEnabled()) await this.#primeUsage(projectId, sessionId);
+    if (this.#sessionUsageEnabled() || this.#runtimeV2Enabled() || this.#costEnabled())
+      session.initialUsage = await this.#primeUsage(projectId, sessionId);
     this.emit('metadata', { threadId: sessionId, configOptions, model, reasoningEffort });
     this.log.info('session-ready', { projectId, resumed, elapsedMs: Math.round(performance.now() - started), ...timings });
     return sessionId;
@@ -899,7 +912,7 @@ export class DshNativeRuntime extends EventEmitter {
   getMetadata(threadId) {
     const session = this.sessions.get(threadId);
     const configOptions = session?.configOptions;
-    return { configOptions,
+    return { configOptions, ...(session?.initialUsage ? { initialUsage: session.initialUsage } : {}),
       model: configOptions?.find(option => option?.id === 'model')?.currentValue ?? null,
       modelProvider: null,
       reasoningEffort: configOptions?.find(option => option?.id === 'reasoning_effort')?.currentValue ?? null };
@@ -1050,6 +1063,9 @@ export class DshNativeRuntime extends EventEmitter {
     try {
       await this.#primeUsage(projectId, threadId).catch(() => {});
       insights.startTurn();
+      session.initialUsage = null;
+      turn.baseline = baseline;
+      turn.lastSnapshot = baseline;
       turn.statsLast = baseline?.stats ? baseline : null;
       const liveEntry = this.work.get(threadId);
       if (this.live?.enabled && liveEntry?.log && this.agentInfo?.name === 'deepseek-harness-acp'
@@ -1199,20 +1215,19 @@ export class DshNativeRuntime extends EventEmitter {
     if (!snapshot || this.sessions.get(threadId) !== session || this.insights.get(projectId) !== insights) return;
     const usage = { sessionUsage: this.#sessionUsageEnabled() ? sessionCounters(snapshot.totals) : undefined,
       pressure: snapshot.pressure, breakdown: this.#runtimeV2Enabled() ? snapshot.breakdown : undefined,
-      costUsage: this.#costEnabled() ? costCounters(snapshot.totals) : undefined,
       sessionCostUsage: this.#costEnabled() ? costCounters(snapshot.totals) : undefined };
     insights.setUsage(usage);
     this.emit('usage', { threadId, ...usage });
+    return usage;
   }
 
   /**
-   * Read DSH's sessionStats row after one assistant/message and publish the decode delta as
-   * a scope=call sample. The profile flushes the projection cache on assistant/message; a
-   * short retry covers the write race. Baseline/last snapshots are per turn so a later turn
-   * can never inherit this one's tokens or time.
+   * The profile flushes on assistant/message. Read live counters on the ACP signal;
+   * only settlement after the prompt may turn them into billable turn counters.
    */
-  async #sampleCallThroughput(projectId, threadId, turn) {
-    if (!this.#outputThroughputCallEnabled() || turn.statsSampling || !turn.active) return;
+  async #sampleProgress(projectId, threadId, turn) {
+    if (!this.#sessionUsageEnabled() || turn.statsSampling || !turn.active) return;
+    const decode = this.#outputThroughputCallEnabled();
     const session = this.sessions.get(threadId);
     if (!session) return;
     turn.statsSampling = true;
@@ -1221,40 +1236,35 @@ export class DshNativeRuntime extends EventEmitter {
       for (let attempt = 0; attempt < 5; attempt += 1) {
         snapshot = await readProjectionCache(session.home, threadId);
         if (this.sessions.get(threadId) !== session || this.turns.get(projectId) !== turn || !turn.active) return;
-        if (snapshot?.stats && (!turn.statsLast || snapshot.stats.decodeTokens > turn.statsLast.stats.decodeTokens)) break;
+        if (snapshot && (snapshot.tokenSeq != null && snapshot.tokenSeq > (turn.lastSnapshot?.tokenSeq ?? -1)
+          || decode && snapshot.stats && (!turn.statsLast || snapshot.stats.ttftSteps > turn.statsLast.stats.ttftSteps))) break;
         if (attempt < 4) await SLEEP(40);
       }
-      if (!snapshot?.stats) return;
-      if (!turn.statsLast) {
-        // First call after the stats unit was enabled: remember the snapshot, but do not
-        // attribute earlier turns' counters to this call.
-        turn.statsLast = snapshot;
-        return;
+      if (!snapshot || turn.lastSnapshot && snapshot.createdAt !== turn.lastSnapshot.createdAt) return;
+      const advanced = snapshot.totals && snapshot.tokenSeq > (turn.lastSnapshot?.tokenSeq ?? -1);
+      const delta = decode && snapshot.stats ? statsDelta(turn.statsLast, snapshot) : null;
+      if (snapshot.stats) turn.statsLast = snapshot;
+      if (!advanced && !delta) return;
+      const elapsed = Math.round(delta?.ms ?? 0);
+      const usage = {
+        callSample: elapsed > 0 ? {
+          sample_id: randomUUID(), timing_basis: 'decode', scope: 'call', token_basis: 'main_loop_output',
+          output_tokens: { value: delta.tokens, quality: 'reported', source: 'dsh.session_stats.decode_tokens' },
+          elapsed_ms: { value: elapsed, quality: 'reported', source: 'dsh.session_stats.decode_ms' },
+        } : null,
+      };
+      if (advanced) {
+        turn.lastSnapshot = snapshot;
+        usage.sessionUsage = sessionCounters(snapshot.totals);
+        usage.sessionCostUsage = this.#costEnabled() ? costCounters(snapshot.totals) : undefined;
+        usage.pressure = snapshot.pressure;
+        usage.breakdown = this.#runtimeV2Enabled() ? snapshot.breakdown : undefined;
+        usage.liveOutput = turnCounters(turn.baseline, snapshot)?.output ?? null;
+        usage.receivedTick = performance.now();
       }
-      const delta = statsDelta(turn.statsLast, snapshot);
-      if (!delta) {
-        // A call with zero/rejected decode time still advances the decode counter; remember it
-        // so the next call cannot merge two calls into one scope=call sample.
-        if (snapshot.createdAt === turn.statsLast.createdAt && snapshot.stats.decodeTokens > turn.statsLast.stats.decodeTokens) {
-          turn.statsLast = snapshot;
-        }
-        return;
-      }
-      const elapsed = Math.round(delta.ms);
-      if (elapsed <= 0) {
-        turn.statsLast = snapshot;
-        return;
-      }
-      turn.statsLast = snapshot;
-      this.#runtimeOf(projectId).setCallThroughput({
-        sample_id: randomUUID(),
-        timing_basis: 'decode',
-        scope: 'call',
-        token_basis: 'main_loop_output',
-        output_tokens: { value: delta.tokens, quality: 'reported', source: 'dsh.session_stats.decode_tokens' },
-        elapsed_ms: { value: elapsed, quality: 'reported', source: 'dsh.session_stats.decode_ms' },
-      });
-      this.emit('usage', { threadId, callThroughput: true });
+      // The connector owns a different DshInsights instance from the native adapter.
+      turn.insights.setUsage(usage);
+      this.emit('usage', { threadId, ...usage, runtimeRefresh: true });
     } finally {
       turn.statsSampling = false;
     }
@@ -1464,8 +1474,8 @@ export class DshNativeRuntime extends EventEmitter {
     }
     if (update.sessionUpdate === 'usage_update') {
       this.#runtimeOf(projectId).setUsage({ usage: update });
-      this.emit('usage', { threadId: sessionId, usage: update });
-      if (turn?.active && turn.sessionId === sessionId) void this.#sampleCallThroughput(projectId, sessionId, turn);
+      this.emit('usage', { threadId: sessionId, usage: update, runtimeRefresh: true });
+      if (turn?.active && turn.sessionId === sessionId) void this.#sampleProgress(projectId, sessionId, turn);
     }
     if (typeof update.toolCallId === 'string' && update.toolCallId.length > 0 && update.toolCallId.length <= 256 && !/[\x00-\x1f\x7f]/.test(update.toolCallId)) {
       if (update.sessionUpdate === 'tool_call') {

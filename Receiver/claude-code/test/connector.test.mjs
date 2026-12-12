@@ -389,6 +389,57 @@ test('Claude background completion resumes the same session with a valid active-
   assert.equal(sdk.queries.filter(query => query.inputs.length).length, 1);
 });
 
+test('Claude publishes deduplicated main-loop speed, context and cache before result and keeps result timing separate', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-claude-speed-'));
+  const store = await Store.open(path.join(dir, 'state'));
+  const finish = Promise.withResolvers();
+  const sdk = fakeSdk({ onInput: async q => {
+    const emit = (id, output, extra = {}) => q.emit({ ...assistant([{ type: 'text', text: 'ok' }], { id,
+      usage: { input_tokens: 20, cache_read_input_tokens: 70, cache_creation_input_tokens: 10, output_tokens: output } }), ...extra });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    q.emit(assistant([], { id: 'm1', usage: { input_tokens: 20, output_tokens: 1 } }));
+    emit('m1', 20);
+    emit('helper', 1000, { parent_tool_use_id: 'helper-call' });
+    emit('m2', 30);
+    emit('m2', 30);
+    await finish.promise;
+    q.emit(result({ usage: { output_tokens: 55 }, modelUsage: { synthetic: { contextWindow: 200000 } }, result: 'done' }));
+  } });
+  const config = { harness: CLAUDE_HARNESS, hub: { baseUrl: 'http://synthetic.invalid', token: 'SYNTHETIC_TOKEN' },
+    claude: { home: path.join(dir, 'home'), workspace: dir, model: null, reasoningEffort: null },
+    stateDir: store.dir, poll: { inboxMs: 15, discoveryMs: 10000, backoffMs: [1], promptTimeoutMs: null, permissionTimeoutMs: 2000 } };
+  const runtime = new NativeRuntime({ ...config.claude, token: config.hub.token, hubUrl: config.hub.baseUrl, sdk, log });
+  const hub = fakeHub();
+  const meta = hub.meta;
+  hub.meta = async () => {
+    const value = await meta();
+    Object.assign(value.entries, { receiver_runtime: true, receiver_session_usage: true,
+      receiver_output_throughput: true, receiver_output_throughput_checkpoints: true });
+    return value;
+  };
+  let instance;
+  t.after(async () => { finish.resolve(); await instance?.stop(); await rm(dir, { recursive: true, force: true }); });
+  instance = await createConnector({ config, hub, runtime, store, log });
+  hub.message();
+  await until(() => hub.reports.some(r => r.runtime?.output_throughput?.output_tokens.value === 50));
+  const live = hub.reports.find(r => r.runtime?.output_throughput?.output_tokens.value === 50).runtime;
+  assert.equal(live.turn, null);
+  assert.equal(live.output_throughput.timing_basis, 'turn_elapsed');
+  assert.equal(live.output_throughput.elapsed_ms.quality, 'estimated');
+  assert.equal(live.context.used_tokens.value, 130);
+  assert.equal(live.session_usage.input_tokens.value, 200);
+  assert.equal(live.session_usage.cached_input_tokens.value, 140);
+  const insights = instance.routes.get(projectId).insights;
+  assert.equal(insights.block({ outputThroughput: true }).output_throughput, undefined);
+  assert.equal(insights.costCounters().output, null);
+  finish.resolve();
+  await until(() => hub.reports.some(r => r.runtime?.output_throughput?.timing_basis === 'turn_wall'));
+  const final = hub.reports.find(r => r.runtime?.output_throughput?.timing_basis === 'turn_wall').runtime;
+  assert.equal(final.output_throughput.output_tokens.value, 55);
+  assert.equal(final.session_usage.output_tokens.value, 50);
+  assert.equal(final.context.window_tokens.value, 200000);
+});
+
 test('a completed Claude turn syncs one request row only after the turn ACK', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'hh-claude-request-'));
   const store = await Store.open(path.join(dir, 'state'));

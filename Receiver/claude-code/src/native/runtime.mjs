@@ -99,7 +99,7 @@ const AUTH = new Set(['authentication_failed', 'oauth_org_not_allowed', 'account
 const TRANSIENT = new Set(['rate_limit', 'overloaded', 'server_error']);
 const TRANSIENT_HTTP = new Set([500, 502, 503, 504, 529]);
 const text = value => (typeof value === 'string' && value.length > 0 ? value : null);
-const count = value => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
+const count = value => (Number.isSafeInteger(value) && value >= 0 ? value : null);
 const nativeError = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 
 /**
@@ -160,9 +160,10 @@ class InputQueue {
 export function usageCounters(usage) {
   if (!usage || typeof usage !== 'object') return null;
   const read = count(usage.cache_read_input_tokens), written = count(usage.cache_creation_input_tokens);
-  const input = count(usage.input_tokens) + read + written, output = count(usage.output_tokens);
+  const uncached = count(usage.input_tokens), output = count(usage.output_tokens);
+  const input = uncached === null ? null : count(uncached + (read ?? 0) + (written ?? 0));
   return { inputTokens: input, outputTokens: output, cachedInputTokens: read, cacheWriteInputTokens: written,
-    reasoningOutputTokens: null, totalTokens: input + output };
+    reasoningOutputTokens: null, totalTokens: input !== null && output !== null ? count(input + output) : null };
 }
 
 /**
@@ -171,11 +172,10 @@ export function usageCounters(usage) {
  * the inclusive input total exists only when all three components are evidenced.
  */
 export function requestUsageCounters(usage) {
-  const n = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
-  const uncached = n(usage?.input_tokens);
-  const cached = n(usage?.cache_read_input_tokens);
-  const written = n(usage?.cache_creation_input_tokens);
-  const output = n(usage?.output_tokens);
+  const uncached = count(usage?.input_tokens);
+  const cached = count(usage?.cache_read_input_tokens);
+  const written = count(usage?.cache_creation_input_tokens);
+  const output = count(usage?.output_tokens);
   return {
     input: uncached !== null && cached !== null && written !== null ? uncached + cached + written : null,
     output,
@@ -185,29 +185,37 @@ export function requestUsageCounters(usage) {
   };
 }
 
-function addCounters(left, right) {
-  if (!left || !right) return left ?? null;
-  const sum = {};
-  for (const key of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'totalTokens']) sum[key] = left[key] + right[key];
-  sum.reasoningOutputTokens = null;
-  return sum;
+// A later copy of an SDK response can fill in a missing counter. Keep the
+// partial sum so that a corrected response can restore the session total.
+function recordUsage(state, id, counters) {
+  const previous = state.byId.get(id);
+  state.byId.set(id, counters);
+  const total = { reasoningOutputTokens: null };
+  for (const key of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'totalTokens']) {
+    state.sum[key] += (counters[key] ?? 0) - (previous?.[key] ?? 0);
+    state.missing[key] += Number(counters[key] === null) - Number(previous?.[key] === null);
+    total[key] = state.missing[key] ? null : count(state.sum[key]);
+  }
+  state.total = total;
+  state.last = counters;
 }
 
 const zeroCounters = () => ({ inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, reasoningOutputTokens: null, totalTokens: 0 });
 
 /** Main-thread assistant usage of a stored session (one entry per API message id, the last copy wins). */
-export function sessionTotals(messages) {
-  const byId = new Map();
+function storedUsage(messages = []) {
+  const state = { byId: new Map(), sum: zeroCounters(), missing: zeroCounters(), total: zeroCounters(), last: null };
   for (const entry of messages ?? []) {
-    if (entry?.type !== 'assistant' || entry.parent_tool_use_id) continue;
+    if (entry?.type !== 'assistant' || entry.parent_tool_use_id || entry.error || entry.aborted === true) continue;
     const message = entry.message;
-    if (!message || typeof message !== 'object' || !message.usage) continue;
-    byId.set(text(message.id) ?? entry.uuid, usageCounters(message.usage));
+    const counters = usageCounters(message?.usage);
+    if (counters) recordUsage(state, text(message.id) ?? entry.uuid, counters);
   }
-  let total = zeroCounters();
-  for (const value of byId.values()) total = addCounters(total, value);
-  return total;
+  if (state.byId.size > 2000) state.byId = new Map([...state.byId].slice(-2000));
+  return state;
 }
+
+export function sessionTotals(messages) { return storedUsage(messages).total; }
 
 /**
  * Work-panel projection of a Claude tool call (receiver-work): commands, titles and paths for the
@@ -334,6 +342,8 @@ export class NativeRuntime extends EventEmitter {
   }
 
   configureBackgroundTaskResults(enabled) { this.backgroundTaskResults = enabled === true; }
+
+  setEntries(entries) { this.runtimeReports = entries?.receiver_runtime === true; }
 
   /** Display-only opt-in (live.work.v1); neither starts nor finishes native work. */
   configureLiveActivity({ enabled = false, showThoughts = () => false } = {}) {
@@ -499,7 +509,7 @@ export class NativeRuntime extends EventEmitter {
     const entry = await stage('model_catalog', async () => this._resolveModel(model, effort));
     const effectiveCwd = cwd ?? o.workspace;
     const sdk = await this._loadSdk();
-    let baseline = zeroCounters();
+    let baseline = storedUsage();
     const source = savedThreadId ?? forkThreadId;
     if (source) {
       // Sessions are stored per project directory: a resume elsewhere would silently start empty.
@@ -509,7 +519,7 @@ export class NativeRuntime extends EventEmitter {
           nativeStage: forkThreadId ? 'thread_fork' : 'thread_resume' });
       }
       // Usage before this process: unknown when the stored session cannot be read (never 0).
-      baseline = await sdk.getSessionMessages(source, { dir: effectiveCwd }).then(sessionTotals, () => null);
+      baseline = await sdk.getSessionMessages(source, { dir: effectiveCwd }).then(storedUsage, () => null);
     }
     const id = savedThreadId ?? randomUUID();
     // Session MCP / Skill selection (receiver-extensions.md): prepared before the process starts, verified after.
@@ -520,7 +530,9 @@ export class NativeRuntime extends EventEmitter {
       adaptiveThinking: entry?.supportsAdaptiveThinking === true,
       extensionManager, extensionState, extensionReceipt: null, init: null,
       hasHistory: Boolean(source), active: null, closing: null, query: null, input: null, pump: null, dead: false,
-      totals: baseline, last: null, window: null, seenMessages: new Map(), requestStops: new Map(), requestStopEmitted: new Set(), requestLatest: new Map(), streamResponseId: null, tasks: new Map(), taskTools: new Map(), foreground: new Map(),
+      totals: baseline?.total ?? null, last: baseline?.last ?? null, window: null,
+      sessionUsage: baseline,
+      requestStops: new Map(), requestStopEmitted: new Set(), requestLatest: new Map(), streamResponseId: null, tasks: new Map(), taskTools: new Map(), foreground: new Map(),
       helperApprovalReasons: new Map(),
       plan: new ClaudePlan(),
       lifecycle: false, acks: new Map(),
@@ -714,7 +726,11 @@ export class NativeRuntime extends EventEmitter {
 
   getMetadata(threadId) {
     const metadata = this.metadata.get(threadId);
-    return metadata ? { ...metadata, ...(this.threads.get(threadId)?.permissionMode === 'workspace_write'
+    const thread = this.threads.get(threadId);
+    return metadata ? { ...metadata,
+      ...(thread?.last && !thread.active ? { usageSnapshot: { turnId: 'history',
+        tokenUsage: { last: thread.last, total: thread.totals, modelContextWindow: thread.window } } } : {}),
+      ...(thread?.permissionMode === 'workspace_write'
       ? { nativePermission: this.getNativePermissionStatus(threadId) } : {}) } : null;
   }
 
@@ -1267,28 +1283,42 @@ export class NativeRuntime extends EventEmitter {
     if (!body || typeof body !== 'object') return;
     if (message.parent_tool_use_id) { this._helperActivity(thread, message.parent_tool_use_id, body); return; }
     // Usage of every main-thread API message, background turns included (it is real usage).
-    if (body.usage) {
+    if (body.usage && typeof body.usage === 'object' && !message.error && message.aborted !== true) {
       const key = text(body.id) ?? message.uuid;
       const counters = usageCounters(body.usage);
-      if (thread.totals) {
-        const previous = thread.seenMessages.get(key);
-        thread.totals = addCounters(thread.totals, previous ? {
-          inputTokens: counters.inputTokens - previous.inputTokens, outputTokens: counters.outputTokens - previous.outputTokens,
-          cachedInputTokens: counters.cachedInputTokens - previous.cachedInputTokens,
-          cacheWriteInputTokens: counters.cacheWriteInputTokens - previous.cacheWriteInputTokens,
-          totalTokens: counters.totalTokens - previous.totalTokens } : counters);
+      if (thread.sessionUsage) {
+        recordUsage(thread.sessionUsage, key, counters);
+        thread.totals = thread.sessionUsage.total;
+        const seen = thread.sessionUsage.byId;
+        if (seen.size > 2000) seen.delete(seen.keys().next().value);
       }
-      thread.seenMessages.set(key, counters);
-      if (thread.seenMessages.size > 2000) thread.seenMessages.delete(thread.seenMessages.keys().next().value);
       thread.last = counters;
       // One main-thread API response, keyed by its native message id. Several streamed
       // frames share that id; the connector keeps the latest usage snapshot and only
       // links it to the turn once the turn ledger stores an entry.
       // SDK error frames can carry a synthetic body.id/usage; they are not a verified
       // provider response, so they never become a request row. Same for aborted streams.
-      if (turn?.id && text(body.id) && !message.error && message.aborted !== true) {
+      if (turn?.id && text(body.id)) {
         const model = text(body.model) ? { model_id: body.model } : null;
         const counters = requestUsageCounters(body.usage);
+        // Several assistant blocks can share an API response id. Keep one
+        // main-loop count per response, independent of session/background usage.
+        if (this.runtimeReports && !turn.terminal) {
+          const previous = turn.usage.get(body.id);
+          if (!previous || previous.output !== counters.output || previous.input !== counters.input
+            || previous.cached !== counters.cached || previous.written !== counters.written) {
+            turn.usage.set(body.id, counters);
+            let output = 0;
+            for (const sample of turn.usage.values()) {
+              if (sample.output === null) { output = null; break; }
+              output += sample.output;
+            }
+            this.emit('usage', { threadId: thread.id, turnId: turn.id, runtimeRefresh: true,
+              receivedTick: performance.now(),
+              preview: { output: { value: output, quality: 'reported', source: 'claude.sdk.assistant_message.usage.output_tokens' } },
+              tokenUsage: { last: thread.last, total: thread.totals, modelContextWindow: thread.window } });
+          }
+        }
         thread.requestLatest.set(body.id, { turnId: turn.id, model, counters });
         if (thread.requestLatest.size > 2000) thread.requestLatest.delete(thread.requestLatest.keys().next().value);
         this.emit('request-usage', { threadId: thread.id, turnId: turn.id, nativeRequestId: body.id,

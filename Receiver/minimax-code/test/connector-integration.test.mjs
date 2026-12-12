@@ -48,6 +48,7 @@ function createFakeHub({ autoApprove = true, workspace = null, steering = false,
           receiver_session_usage: true,
           receiver_output_throughput: true,
           receiver_output_throughput_call: true,
+          receiver_output_throughput_checkpoints: true,
           receiver_runtime_v2: true,
           action_outputs: true,
           message_lookup: true,
@@ -421,6 +422,10 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
     const insights = connector.routes.values().next().value.insights;
     assert.equal(insights.block({ outputThroughput: true }).output_throughput, undefined);
     assert.equal(insights.block({ outputThroughputCall: true }).output_throughput, undefined);
+    const fallback = insights.block({ outputThroughput: true, outputThroughputCheckpoints: true }).output_throughput;
+    assert.equal(fallback.timing_basis, 'turn_elapsed');
+    assert.equal(fallback.elapsed_ms.quality, 'estimated');
+    assert.equal(fallback.output_tokens.value, 7);
     assert.equal(insights.block({ outputThroughput: true, outputThroughputCall: true }).output_throughput.sample_id, speed.sample_id);
   } finally { finish.resolve(); }
   await until(() => hub.reports.some(r => r.runtime?.usage?.input_tokens?.value === 100));

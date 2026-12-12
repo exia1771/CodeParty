@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { turnCheckpoint } from '../../common/prompt-timing.mjs';
 
 // Per-route Codex facts for Hub acp-participation §15.1. Nothing here stores
 // prompts, response text, reasoning text, credentials, or native protocol frames.
@@ -83,6 +84,7 @@ export class RouteInsights {
   #throughputTurnTokens = 'usage_delta';
   #turnOutputTokens = null;
   #checkpoint = null;
+  #preview = null;
 
   /** `source`: the native's prefix for the `codex.*` source labels (another Harness reusing this connector). */
   /** `throughputTurnTokens`: the turn_wall numerator — 'usage_delta' (this turn's share of the
@@ -105,6 +107,7 @@ export class RouteInsights {
 
   setMetadata(data) {
     if (!data || typeof data !== 'object') return;
+    if (data.usageSnapshot && !this.#active) this.setUsage(data.usageSnapshot);
     let changed = false;
     // runtime-report's provider limit predates the model catalog's 128-character
     // identity. Preserve the native identity for switching, but omit it here if >100.
@@ -142,16 +145,33 @@ export class RouteInsights {
     this.#resultOutputTokens = null;
     this.#turnOutputTokens = null;
     this.#checkpoint = null;
+    this.#preview = null;
     this.#touch();
   }
 
-  setUsage({ turnId, tokenUsage, turnUsage, contextBreakdown, durationApiMs, resultOutputTokens, turnOutputTokens, receivedTick } = {}) {
+  setUsage({ turnId, tokenUsage, turnUsage, contextBreakdown, durationApiMs, resultOutputTokens, turnOutputTokens,
+    receivedTick, fromSessionStart = false, preview } = {}) {
     if (!text(turnId, 200) || !tokenUsage || typeof tokenUsage !== 'object') return;
     // Ownership first: a late or foreign usage event must never touch this turn's sample.
     // The SDK result pair is accepted atomically, and only while the turn is still active,
     // so a completed sample keeps the exact id, tokens and duration it was published with.
     if (this.#active && this.#nativeTurnId && turnId !== this.#nativeTurnId) return;
     const ownsTurn = this.#active && this.#nativeTurnId === turnId;
+    const total = tokenUsage.total;
+    const next = total && typeof total === 'object'
+      ? Object.fromEntries(Object.values(COUNTERS).map(key => [key, count(total[key])]))
+      : null;
+    const nextContextUsed = count(tokenUsage.last?.totalTokens);
+    // Main-loop progress can precede the authoritative result. Keep it out of
+    // the completed-turn ledger and the baseline used for billing.
+    if (preview) {
+      if (!ownsTurn) return;
+      this.#preview = { total: next, used: nextContextUsed };
+      this.#checkpoint = turnCheckpoint(this.#startedTick, preview.output, this.#throughputTokenBasis, receivedTick);
+      this.#touch();
+      return;
+    }
+    this.#preview = null;
     if (ownsTurn
       && Number.isSafeInteger(durationApiMs) && durationApiMs > 0
       && Number.isSafeInteger(resultOutputTokens) && resultOutputTokens >= 0) {
@@ -163,11 +183,6 @@ export class RouteInsights {
     if (ownsTurn && turnOutputTokens !== undefined) {
       this.#turnOutputTokens = Number.isSafeInteger(turnOutputTokens) && turnOutputTokens >= 0 ? turnOutputTokens : null;
     }
-    const total = tokenUsage.total;
-    const next = total && typeof total === 'object'
-      ? Object.fromEntries(Object.values(COUNTERS).map(key => [key, count(total[key])]))
-      : null;
-    const nextContextUsed = count(tokenUsage.last?.totalTokens);
     const nextWindow = count(tokenUsage.modelContextWindow, 1);
     let changed = false;
     const totalsChanged = JSON.stringify(next) !== JSON.stringify(this.#latest);
@@ -197,6 +212,7 @@ export class RouteInsights {
       }));
       // A native can report this prompt's counters even when restored session
       // history is unknown. Never promote these counters to session totals.
+      const previousDirect = this.#directUsage;
       if (ownsTurn && turnUsage !== undefined) {
         this.#directUsage = Object.fromEntries(Object.values(COUNTERS).map(key => [key, count(turnUsage?.[key])]));
       }
@@ -206,20 +222,12 @@ export class RouteInsights {
       const direct = this.#directUsage !== undefined;
       const usage = usageBlock(direct ? this.#directUsage : delta, this.#src(direct ? 'codex.session_prompt.usage' : USAGE_SOURCE), true);
       if (JSON.stringify(this.#usage) !== JSON.stringify(usage)) { this.#usage = usage; changed = true; }
-      // Codex emits this usage snapshot after a model response. Publish a new
-      // turn-elapsed sample now, instead of waiting for an unrelated tool item.
-      // The checkpoint pairs the totals delta with its arrival clock; a 'result' numerator has none.
-      if (ownsTurn && totalsChanged && this.#throughputTurnTokens === 'usage_delta') {
-        const now = performance.now();
-        const tick = receivedTick === undefined ? now : receivedTick;
-        const elapsed = Math.round(tick - this.#startedTick);
-        if (usage?.output_tokens?.value != null && Number.isFinite(tick)
-          && tick >= this.#startedTick && tick <= now && Number.isSafeInteger(elapsed) && elapsed > 0) {
-          this.#checkpoint = { sample_id: randomUUID(), timing_basis: 'turn_elapsed', scope: 'turn',
-            token_basis: this.#throughputTokenBasis,
-            output_tokens: { ...usage.output_tokens },
-            elapsed_ms: { value: elapsed, quality: 'estimated', source: 'receiver.turn_elapsed' } };
-        }
+      // A resumed session can have an explicit turn count but no session baseline.
+      const directChanged = direct && JSON.stringify(previousDirect) !== JSON.stringify(this.#directUsage);
+      if (ownsTurn && (directChanged || totalsChanged) && this.#throughputTurnTokens === 'usage_delta') {
+        const output = usage?.output_tokens ?? (fromSessionStart && !direct && next?.outputTokens != null
+          ? reportedCounter(next.outputTokens, this.#src(SESSION_SOURCE)) : null);
+        this.#checkpoint = turnCheckpoint(this.#startedTick, output, this.#throughputTokenBasis, receivedTick);
       }
     }
     if (changed) this.#touch();
@@ -364,6 +372,7 @@ export class RouteInsights {
 
   endTurn({ endedAt, endedTick, outcome } = {}) {
     if (!this.#active) return;
+    this.#preview = null;
     const now = new Date();
     const nowTick = performance.now();
     const captured = endedAt instanceof Date && Number.isFinite(endedAt.getTime()) && endedAt <= now ? endedAt : now;
@@ -443,6 +452,7 @@ export class RouteInsights {
     outputThroughputCheckpoints = false } = {}) {
     if (!this.#observedAt) return null;
     const { model, modelProvider, reasoningEffort } = this.#metadata;
+    const used = this.#preview ? this.#preview.used : this.#contextUsed;
     const block = {
       model: this.#effectiveModel ? { provider: null, id: this.#effectiveModel, display_name: this.#effectiveModel, basis: 'effective', source: this.#src('codex.model_rerouted') }
         : model ? { provider: modelProvider, id: model, display_name: model, basis: 'configured', source: this.#src(CONFIG_SOURCE) }
@@ -452,11 +462,11 @@ export class RouteInsights {
       context: {
         // Codex's status line uses last.totalTokens as active context. The
         // notification does not distinguish provider usage from a local estimate.
-        used_tokens: this.#contextUsed === null ? unknownCounter()
-          : { value: this.#contextUsed, quality: 'estimated', source: this.#src(CONTEXT_SOURCE) },
+        used_tokens: used === null ? unknownCounter()
+          : { value: used, quality: 'estimated', source: this.#src(CONTEXT_SOURCE) },
         window_tokens: this.#window === null ? unknownCounter()
           : { value: this.#window, quality: 'reported', source: this.#src(WINDOW_SOURCE) },
-        basis: this.#contextUsed !== null && this.#window !== null ? 'estimated_window' : 'unknown',
+        basis: used !== null && this.#window !== null ? 'estimated_window' : 'unknown',
         compaction_count: this.#compactions?.size ?? null, public_summary: null,
         ...(runtimeV2 && this.#contextBreakdown ? { breakdown: structuredClone(this.#contextBreakdown) } : {}),
       },
@@ -465,7 +475,7 @@ export class RouteInsights {
       turn: this.#turn && { ...this.#turn, ...(runtimeV2 ? { outcome: this.#outcome } : {}) },
       observed_at: this.#observedAt,
     };
-    const session = sessionUsage ? usageBlock(this.#latest, this.#src(SESSION_SOURCE), costEstimates) : null;
+    const session = sessionUsage ? usageBlock(this.#preview ? this.#preview.total : this.#latest, this.#src(SESSION_SOURCE), costEstimates) : null;
     if (session) block.session_usage = session;
     const tools = runtimeV2 ? this.#toolsBlock() : null;
     if (tools) block.tools = tools;

@@ -1498,6 +1498,9 @@ test('runtime metadata and usage expose only safe strings and non-negative safe 
   assert.deepEqual(runtime.getMetadata(id), { model: null, modelProvider: null, reasoningEffort: null });
   await runtime.prompt(id, 'synthetic usage collection');
   assert.equal(seen.length, 1);
+  assert.equal(seen[0].fromSessionStart, true);
+  await runtime.prompt(id, 'second usage collection');
+  assert.equal(seen[1].fromSessionStart, false);
   assert.deepEqual(seen[0].tokenUsage.last, { inputTokens: 120, outputTokens: 12, cachedInputTokens: 20,
     cacheWriteInputTokens: null, reasoningOutputTokens: 3, totalTokens: 132 });
   assert.equal(seen[0].tokenUsage.total.reasoningOutputTokens, null);

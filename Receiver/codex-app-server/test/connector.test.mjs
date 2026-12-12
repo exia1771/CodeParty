@@ -2630,7 +2630,7 @@ test('model usage checkpoints refresh before prompt completion, require their ow
   let checkpoints = false, finish, emitMore;
   hub.meta = async () => {
     const value = await meta();
-    Object.assign(value.entries, { receiver_runtime: true, receiver_output_throughput: true,
+    Object.assign(value.entries, { receiver_runtime: true, receiver_session_usage: true, receiver_output_throughput: true,
       receiver_output_throughput_checkpoints: checkpoints });
     return value;
   };
@@ -2641,9 +2641,12 @@ test('model usage checkpoints refresh before prompt completion, require their ow
       this.emit('native-turn-started', { threadId, turnId });
       await new Promise(resolve => setTimeout(resolve, 8));
       const emitUsage = outputTokens => this.emit('usage', { threadId, turnId,
-        tokenUsage: { total: { inputTokens: 1000, outputTokens, cachedInputTokens: 0, reasoningOutputTokens: 0 } } });
+        tokenUsage: { last: { totalTokens: 1200 }, modelContextWindow: 10000,
+          total: { inputTokens: 1000, outputTokens, cachedInputTokens: 400, reasoningOutputTokens: 0 } } });
       emitUsage(this.prompts.length === 1 ? 100 : 300);
-      if (this.prompts.length > 1) {
+      if (this.prompts.length === 1) {
+        await new Promise(resolve => { finish = resolve; });
+      } else {
         emitMore = () => emitUsage(500);
         await new Promise(resolve => { finish = resolve; });
       }
@@ -2654,6 +2657,10 @@ test('model usage checkpoints refresh before prompt completion, require their ow
   t.after(() => finish?.());
   const f = await setup(t, { hub, runtime: new CheckpointNative() });
   hub.message();
+  await until(() => hub.reports.at(-1)?.runtime?.session_usage?.cached_input_tokens?.value === 400);
+  assert.equal(hub.reports.at(-1).runtime.context.used_tokens.value, 1200);
+  assert.equal(hub.reports.at(-1).runtime.output_throughput, undefined);
+  finish();
   await until(() => hub.reports.at(-1)?.runtime?.turn);
   assert.equal(f.instance.outputThroughputCheckpoints, false);
   checkpoints = true;

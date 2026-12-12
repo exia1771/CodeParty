@@ -1264,7 +1264,8 @@ export class NativeRuntime extends EventEmitter {
     if (decodeCall === undefined && isDeepStrictEqual(next, thread.cumulativeTotals) && isDeepStrictEqual(latest, thread.lastContext)) return;
     thread.cumulativeTotals = next;
     thread.lastContext = latest;
-    this.emit('usage', { ...usageSnapshot(thread), decodeCall, runtimeRefresh: true });
+    this.emit('usage', { ...usageSnapshot(thread), decodeCall, runtimeRefresh: true,
+      fromSessionStart: !thread.resumed && !this.#threadHistory.has(thread.sessionId) });
   }
 
   #updateContext(thread, { used, size, source }) {
