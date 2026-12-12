@@ -407,7 +407,7 @@ public sealed class ChatStreamProjection : IDisposable
         var suppressedTopLevel = new HashSet<MessageItemViewModel>(ReferenceEqualityComparer.Instance);
         var suppressedReplies = new HashSet<MessageItemViewModel>(ReferenceEqualityComparer.Instance);
         var hostedCards = new HashSet<InteractionCardViewModel>(ReferenceEqualityComparer.Instance);
-        var tailBubbles = new List<FriendActivityBubbleViewModel>();
+        var tailBubbles = new List<(FriendActivityBubbleViewModel Bubble, DateTimeOffset StartedAt)>();
 
         foreach (var memberKey in memberOrder)
         {
@@ -678,7 +678,7 @@ public sealed class ChatStreamProjection : IDisposable
                 {
                     // Unattributed or unloaded-anchor live turn: never steal prior standalone messages!
                     bubble.ReplacedStandaloneMessage = null;
-                    tailBubbles.Add(bubble);
+                    tailBubbles.Add((bubble, BucketStartedAt(member, bucket, bucketActivityRow, bucketPlan)));
                 }
                 else
                 {
@@ -697,7 +697,7 @@ public sealed class ChatStreamProjection : IDisposable
                     else
                     {
                         bubble.ReplacedStandaloneMessage = null;
-                        tailBubbles.Add(bubble);
+                        tailBubbles.Add((bubble, BucketStartedAt(member, bucket, bucketActivityRow, bucketPlan)));
                     }
                 }
             }
@@ -764,7 +764,7 @@ public sealed class ChatStreamProjection : IDisposable
                         messageIndex);
 
                     foreach (var card in unattributedPending) hostedCards.Add(card);
-                    tailBubbles.Add(bubble);
+                    tailBubbles.Add((bubble, UnattributedStartedAt(activityRow, rawPlan, unattributedBg)));
                 }
             }
         }
@@ -884,14 +884,63 @@ public sealed class ChatStreamProjection : IDisposable
                 foreach (var bubble in list) next.Add(bubble);
             }
         }
-        foreach (var tail in tailBubbles)
-            next.Add(tail);
+        // Unanchored live bubbles keep their chronological start order, independent of roster order.
+        // Anchored bubbles stay at their confirmed anchor; only the tail is ordered here.
+        foreach (var tail in tailBubbles
+                     .Select((entry, order) => (entry, order))
+                     .OrderBy(item => item.entry.StartedAt)
+                     .ThenBy(item => item.order))
+            next.Add(tail.entry.Bubble);
 
         foreach (var staleRoot in threadBarsByRoot.Keys.Where(r => !usedRoots.Contains(r)).ToArray())
             threadBarsByRoot.Remove(staleRoot);
 
         SyncCollection(next);
     }
+
+    /// <summary>
+    /// Start time used only to order unanchored live activity bubbles at the tail. The newest
+    /// evidence wins only when it is earlier than what is already known, so a late detail update
+    /// cannot move an older live round below a newer one. <see cref="DateTimeOffset.MaxValue"/>
+    /// means no time evidence: callers retain their existing roster order for that tie.
+    /// </summary>
+    private static DateTimeOffset BucketStartedAt(MemberViewModel member, RoundBucket bucket,
+        ActivityRowViewModel? row, WorkPlanViewModel? plan)
+    {
+        var start = DateTimeOffset.MaxValue;
+        if (bucket.IsLive && row is not null) start = Earlier(start, row.StartedAt);
+        if (bucket.IsLive && member.Receiver.ActiveTurn is { } active &&
+            (string.IsNullOrEmpty(bucket.Attribution.ActionId) ||
+             string.Equals(active.ActionId, bucket.Attribution.ActionId, StringComparison.Ordinal)))
+            start = Earlier(start, active.StartedAt);
+        if (bucket.Snapshot is { } snapshot)
+        {
+            start = Earlier(start, snapshot.FirstStartedAt);
+            start = Earlier(start, snapshot.LastExecution?.StartedAt);
+            start = Earlier(start, snapshot.ObservedAt);
+        }
+        foreach (var activity in bucket.TimelineActivities)
+            start = Earlier(start, activity.StartedAt == default ? activity.ObservedAt : activity.StartedAt);
+        foreach (var message in bucket.Messages)
+            start = Earlier(start, message.CreatedAt);
+        if (plan is not null) start = Earlier(start, plan.UpdatedAt);
+        foreach (var task in bucket.BackgroundTasks)
+            start = Earlier(start, task.Row.Source.Task.StartedAt);
+        return start;
+    }
+
+    private static DateTimeOffset UnattributedStartedAt(ActivityRowViewModel? row, WorkPlanViewModel? plan,
+        IReadOnlyList<BackgroundTaskItemViewModel> tasks)
+    {
+        var start = DateTimeOffset.MaxValue;
+        if (row is not null) start = Earlier(start, row.StartedAt);
+        if (plan is not null) start = Earlier(start, plan.UpdatedAt);
+        foreach (var task in tasks) start = Earlier(start, task.Row.Source.Task.StartedAt);
+        return start;
+    }
+
+    private static DateTimeOffset Earlier(DateTimeOffset current, DateTimeOffset? candidate) =>
+        candidate is { } value && value != default && value < current ? value : current;
 
     private static string? DetermineLiveRoundKey(
         string memberKey,

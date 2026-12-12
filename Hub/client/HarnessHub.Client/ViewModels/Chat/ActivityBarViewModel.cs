@@ -698,6 +698,9 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     /// <summary>A real friend working now (not a warning, stopped, recorded or idle row); views show these first when narrow.</summary>
     public bool IsWorking => HasMember && !stopped && !record && !idle && !workspaceBlocked;
     public DateTimeOffset? StoppedAt => stoppedAt;
+
+    /// <summary>Start of the execution this row currently represents; used only for stable tail ordering.</summary>
+    internal DateTimeOffset? StartedAt => executionObservedSince;
     /// <summary>A friend not working now, shown from this conversation's recorded work.</summary>
     public bool IsRecord => record;
     /// <summary>“Step 3 of 8” (2026-11-07 user: “药丸里如果 harness 正在任务中显示 Step 1 of 8 这类字样，如果挤，直接显示 Step 1”).</summary>
