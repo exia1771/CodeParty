@@ -2657,13 +2657,17 @@ internal static class ChatRedesignPhase1Checks
         }
         CheckSpeedIcon(r2View, "LightningFast");
         CheckSpeedIcon(bubbleViews.Single(v => v.DataContext == bobBubble), "Speedometer");
-        var statusRight = r2TurnBtn.TranslatePoint(new Point(r2TurnBtn.ActualWidth, 0), r2View).X;
+        // 2026-12-13 用户：“工作中这个按钮触发区域只有中间的按钮才是，其他地方不会触发点击，仅作为显示”：
+        // 状态文字和停止 / 继续按钮仍在同一个药丸里，但文字不再属于可点的按钮。
+        var r2Pill = (FrameworkElement)r2View.FindName("TurnStatusPill");
+        var statusRight = r2Pill.TranslatePoint(new Point(r2Pill.ActualWidth, 0), r2View).X;
         var stepLeft = r2StepBtn.TranslatePoint(new Point(0, 0), r2View).X;
         var stepName = (TextBlock)r2View.FindName("StepNameText");
-        Assert(r2TurnBtn.IsAncestorOf(r2Status) && stepLeft >= statusRight - 2 && stepName.IsVisible
+        Assert(r2Pill.IsAncestorOf(r2Status) && r2Pill.IsAncestorOf(r2TurnBtn) && !r2TurnBtn.IsAncestorOf(r2Status)
+            && stepLeft >= statusRight - 2 && stepName.IsVisible
             && stepName.Text == aliceR2Live.Plan?.Current?.Text
-            && r2ToolsBtn.TranslatePoint(default, process).Y >= r2TurnBtn.TranslatePoint(new Point(0, r2TurnBtn.ActualHeight), process).Y - 1,
-            "status and action were not combined or the metrics were not on their own row");
+            && r2ToolsBtn.TranslatePoint(default, process).Y >= r2Pill.TranslatePoint(new Point(0, r2Pill.ActualHeight), process).Y - 1,
+            "status and action were not combined in one display pill or the metrics were not on their own row");
 
         Assert(!((FrameworkElement)r1View.FindName("BubbleContextRing")).IsVisible
             && r1StepBtn.IsVisible && ((TextBlock)r1View.FindName("StepBadgeText")).Text == "Step 2 of 3"

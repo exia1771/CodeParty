@@ -4761,6 +4761,8 @@
   "Chat.Activity.RecordedUsageTruncated": "{0}+ recorded turn usage (latest {0} shown)",
   "Chat.Activity.RecordedUsageHeading": "Recorded completed-turn usage (per-turn samples, not session total)",
   "Chat.Activity.RecordedUsageMoreHint": "More samples exist for this action; showing the latest {0}",
+  "Chat.Activity.TotalItems": "{0} activities in total",
+  "Chat.Activity.ShowAllItems": "Show the other {0}",
   "Chat.Thread.RepliesShowingRecent": "{0} replies · showing last {1}",
   "Chat.Thread.RepliesPartial": "{0} loaded replies (total unknown)",
   "Chat.Thread.RepliesNewPartial": "{0} new replies (partial)",

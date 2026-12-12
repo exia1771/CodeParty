@@ -186,3 +186,50 @@ public sealed class AvatarBrushConverter : IValueConverter
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         throw new NotSupportedException();
 }
+
+/// <summary>
+/// Reserves a stable width for a value whose digits change while it updates
+/// (2026-12-13 用户：“第二行状态由于内部数字会发生变化，导致宽度不断变化”).
+/// Values: the text, then the element's own FontFamily, FontSize and FontWeight. ConverterParameter = the minimum digits of
+/// every number in the text (default 2). The reserve is the same text with every digit replaced by '9' and padded to that
+/// minimum, measured with the element's real font, so 9→10 and 99→100 (parameter 3) keep the same width. A missing text
+/// reserves nothing, so a badge that only shows an icon stays icon-wide.
+/// </summary>
+public sealed class DigitSlotConverter : IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
+    {
+        var text = values.Length > 0 ? values[0]?.ToString() : null;
+        if (string.IsNullOrEmpty(text)) return 0d;
+        var minimum = int.TryParse(parameter as string, NumberStyles.Integer, CultureInfo.InvariantCulture, out var digits)
+            ? Math.Max(1, digits) : 2;
+        var family = values.Length > 1 && values[1] is FontFamily font ? font : SystemFonts.MessageFontFamily;
+        var size = values.Length > 2 && values[2] is double emSize && emSize > 0 ? emSize : SystemFonts.MessageFontSize;
+        var weight = values.Length > 3 && values[3] is FontWeight fontWeight ? fontWeight : FontWeights.Normal;
+        var measured = new FormattedText(Reserve(text, minimum), culture, FlowDirection.LeftToRight,
+            new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal), size, Brushes.Black, 1.0);
+        return Math.Ceiling(measured.Width * 2) / 2;
+    }
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+
+    private static string Reserve(string text, int minimum)
+    {
+        var builder = new System.Text.StringBuilder(text.Length + 4);
+        for (var index = 0; index < text.Length;)
+        {
+            if (!char.IsDigit(text[index]))
+            {
+                builder.Append(text[index++]);
+                continue;
+            }
+
+            var start = index;
+            while (index < text.Length && char.IsDigit(text[index])) index++;
+            builder.Append('9', Math.Max(minimum, index - start));
+        }
+
+        return builder.ToString();
+    }
+}

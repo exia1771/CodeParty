@@ -48,6 +48,12 @@ internal static class Program
         PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
         try
         {
+            if (args.Contains("--activity-flyout-badges-only"))
+            {
+                ActivityFlyoutBadgeChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--chat-redesign-phase1-only"))
             {
                 ChatRedesignPhase1Checks.Run(output);
