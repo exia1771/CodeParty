@@ -3276,6 +3276,31 @@ internal static class ChatRedesignPhase1Checks
     private static bool ContainsRow(ChatListView surface, object row) => surface.VisibleRows.Contains(row)
         || surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Any(group => group.Items.Contains(row));
 
+    private static void CheckTimelineMarkers(ListBox rows, DependencyObject group, int indent)
+    {
+        var marks = Descendants<Border>(rows).Where(b => b.Name == "TypeMark" && b.IsVisible).ToList();
+        double Left(FrameworkElement element) => element.TranslatePoint(default, rows).X;
+        double Center(FrameworkElement element) => element.TranslatePoint(new Point(0, element.ActualHeight / 2), rows).Y;
+        var offsets = new List<double>();
+        foreach (var mark in marks)
+        {
+            var line = (Grid)VisualTreeHelper.GetParent(mark);
+            var time = line.Children.OfType<TextBlock>().Single(b => b.Name is "RowClock" or "OperationTime");
+            var gap = Left(time) - Left(mark) - mark.ActualWidth;
+            var delta = Math.Abs(Center(mark) - Center(time));
+            Assert(mark.ActualWidth == 8 && mark.ActualHeight == 8 && delta <= 0.5 && Math.Abs(gap - 10) <= 0.5,
+                $"marker on {mark.DataContext.GetType().Name}: gap={gap}, center delta={delta}");
+            offsets.Add(delta);
+        }
+
+        var nested = Descendants<Border>(group).Where(b => b.Name == "TypeMark" && b.IsVisible).ToArray();
+        var bars = Descendants<Border>(group).Where(b => b.Name == "MentionBar" && b.IsVisible).ToArray();
+        Assert(nested.Length == 5 && nested.Skip(1).All(b => Math.Abs(Left(b) - Left(nested[0]) - indent) <= 0.5)
+            && bars.Length == 2 && Math.Abs(Left(bars[1]) - Left(bars[0]) - indent) <= 0.5,
+            $"mixed child markers and mention bars lost {indent} DIP indentation");
+        Console.WriteLine($"Timeline marks: {marks.Count}, gap 10 DIP, max center delta {offsets.Max()} DIP, indent {indent} DIP");
+    }
+
     private static void CheckToolHierarchy(ListBox rows, ChatListActivityGroupViewModel run, int indent)
     {
         var root = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(run);
@@ -3293,8 +3318,8 @@ internal static class ChatRedesignPhase1Checks
             && buttons.Skip(1).Select(button => button.DataContext).SequenceEqual(run.Items)
             && children.All(child => child.ActualHeight <= 42
             && Math.Abs(GlyphLeft(child) - GlyphLeft(parent) - indent) <= 1
-            && Math.Abs(MarkerCenter(child) - MarkerCenter(parent)) <= 1),
-            $"tool content lost its {indent} DIP indentation or moved the type marker");
+            && Math.Abs(MarkerCenter(child) - MarkerCenter(parent) - indent) <= 1),
+            $"tool content lost its {indent} DIP indentation or left the type marker behind");
         var tool = children.First();
         var label = Descendants<TextBlock>(tool).Single(text => text.Name == "OperationKind");
         var detail = Descendants<TextBlock>(root).Single(text => text.Name == "ActivityStatus" && text.IsVisible);
@@ -3544,6 +3569,7 @@ internal static class ChatRedesignPhase1Checks
                 var ordered = Descendants<Button>(mixedContainer).Where(b => b.Name == "RowButton" && b.DataContext != mixedGroup);
                 Assert(ordered.Select(b => b.DataContext).SequenceEqual(mixedGroup.Items) && ordered.All(b => b.ActualHeight <= 42),
                     "expanded mixed items moved or wrapped");
+                CheckTimelineMarkers(rows, mixedContainer, width == 480 ? 20 : 32);
                 Phase1MainWindowFixture.SaveElement(pop, output, $"mixed-open-{suffix}.png");
                 var planButton = Header(plan);
                 Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-closed-{suffix}.png");
@@ -3612,12 +3638,71 @@ internal static class ChatRedesignPhase1Checks
                 mixedGroup.IsExpanded = false;
                 Drain();
             }
+
+            pop.Width = 480;
+            Descendants<ScrollViewer>(rows).First().ScrollToTop();
+            Drain();
+            var live = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
+                .Single(group => group.Items.Contains(fixture.DirectReplyToRoot1));
+            var liveHeader = Header(live);
+            InvokeButton(liveHeader);
+            Drain();
+            CheckMixedProgressFocus(fixture, rows, live, liveHeader);
         }
         finally
         {
             pop.Close();
             Drain();
         }
+    }
+
+    private static void CheckMixedProgressFocus(Phase1MainWindowFixture fixture, ListBox rows,
+        ChatListActivityGroupViewModel group, Button header)
+    {
+        var tasks = fixture.Group.Background;
+        var helper = group.Items.OfType<ChatListBackgroundRowViewModel>().Single();
+        var container = (DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(group);
+        Button Child(object item) => Descendants<Button>(container).Single(b => b.Name == "RowButton" && b.DataContext == item);
+        var subagent = Child(helper);
+        var reply = Child(fixture.DirectReplyToRoot1);
+        var icon = Descendants<HubIcon>(header).Single(i => i.Name == "Status");
+        var count = Descendants<TextBlock>(subagent).Single(b => b.Name == "ActivityCount");
+        var state = Descendants<TextBlock>(subagent).Single(b => b.Name == "State");
+        var unloaded = false;
+        foreach (var button in new[] { header, subagent, reply }) button.Unloaded += (_, _) => unloaded = true;
+        Assert(helper.IsRunning && icon.Kind == "Play", "mixed progress fixture must start running");
+
+        void Advance(Button target, string name, int operations, bool failed = false)
+        {
+            Assert(target.Focus() && target.IsKeyboardFocused, $"{name} did not receive initial focus");
+            var before = helper.Item.Row;
+            var view = before.Source;
+            var updated = view.Task.UpdatedAt.AddSeconds(1);
+            var next = view with
+            {
+                ReceivedAt = updated,
+                Task = view.Task with
+                {
+                    UpdatedAt = updated, ActivityCount = operations,
+                    Status = failed ? ReceiverWorkItemStatuses.Failed : ReceiverWorkItemStatuses.Running,
+                    EndedAt = failed ? updated : null
+                }
+            };
+            var incoming = tasks.Items.Select(item => item.Key == before.Key
+                ? BackgroundTaskRow.Create(next, before.Owner, updated) : item.Row).ToArray();
+            tasks.Apply(incoming.Select(row => row.Source).ToArray(), incoming);
+            Drain();
+            Assert(!ReferenceEquals(before, helper.Item.Row) && helper.Item.Row.Source == next, "task update did not reach the live item");
+            Assert(!unloaded && target.IsKeyboardFocused && rows.Items.Contains(group) && group.IsExpanded,
+                $"progress replaced the mixed group or lost {name} focus (unloaded={unloaded}, focused={target.IsKeyboardFocused}, retained={rows.Items.Contains(group)})");
+            Assert(count.Text == Loc.F("Background.0044", operations) && state.Text == helper.Item.StatusText
+                && icon.Kind == (failed ? "Warning" : "Play"), "group or child progress was stale");
+        }
+
+        Advance(header, "header", 8);
+        Advance(subagent, "subagent", 9);
+        Advance(reply, "reply", 10);
+        Advance(reply, "reply on failure", 11, failed: true);
     }
 
     private static MainWindowViewModel CreateShellModel(string dataDir) =>

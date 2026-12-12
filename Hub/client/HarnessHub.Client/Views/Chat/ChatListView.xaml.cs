@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -31,6 +32,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     public static readonly DependencyProperty GroupProperty = DependencyProperty.Register(
         nameof(Group), typeof(GroupViewModel), typeof(ChatListView), new PropertyMetadata(null, OnGroupChanged));
 
+    // BackgroundTasksViewModel retains the item by BackgroundTaskKey, replacing only its Row on progress.
+    private readonly ConditionalWeakTable<BackgroundTaskItemViewModel, ChatListBackgroundRowViewModel> backgroundRows = new();
     private readonly Dictionary<string, ChatListActivityGroupViewModel> activityGroups = [];
     private readonly HashSet<Guid> expandedPhases = [];
     private readonly HashSet<Guid> autoOpenedCards = [];
@@ -885,6 +888,12 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     /// <summary>Diff by reference: no full clear while scrolling, so the attached chat scroll state is not reset.</summary>
     private void SyncVisibleRows(IReadOnlyList<object> desired)
     {
+        // Drop stale snapshots before inserting replacements. Moving every following row
+        // around a stale phase header makes WPF unload even an unchanged, focused group.
+        var retained = desired.ToHashSet(ReferenceEqualityComparer.Instance);
+        for (var index = VisibleRows.Count - 1; index >= 0; index--)
+            if (!retained.Contains(VisibleRows[index])) VisibleRows.RemoveAt(index);
+
         for (var index = 0; index < desired.Count; index++)
         {
             if (index < VisibleRows.Count && ReferenceEquals(VisibleRows[index], desired[index])) continue;
@@ -892,7 +901,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             if (existing >= 0) VisibleRows.Move(existing, index);
             else VisibleRows.Insert(index, desired[index]);
         }
-        while (VisibleRows.Count > desired.Count) VisibleRows.RemoveAt(VisibleRows.Count - 1);
     }
 
     private List<ChatListPhaseRowViewModel> CollectPhases(GroupViewModel group)
@@ -906,14 +914,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         return tasks.Select(task => new ChatListPhaseRowViewModel(task)).ToList();
     }
 
-    // Retain row identity on unrelated refreshes so a focused mixed group stays mounted.
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<BackgroundTaskRow, ChatListBackgroundRowViewModel> backgroundRows = new();
-
     private List<ChatListBackgroundRowViewModel> CollectBackground(GroupViewModel group)
     {
         var rows = group.Background.Items
             .OrderBy(item => item.Row.Source.Task.StartedAt)
-            .Select(item => backgroundRows.GetValue(item.Row, _ => new ChatListBackgroundRowViewModel(item)))
+            .Select(item => backgroundRows.GetValue(item, static task => new ChatListBackgroundRowViewModel(task)))
             .ToList();
         foreach (var row in rows) row.AttachAttribution(attributions.ForBackground(row.Reference));
         return rows;

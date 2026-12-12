@@ -91,32 +91,17 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
-        <Style x:Key="TimeColumn" TargetType="ColumnDefinition">
-            <Setter Property="Width" Value="64" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
-                    <Setter Property="Width" Value="96" />
-                </DataTrigger>
-                <MultiDataTrigger>
-                    <MultiDataTrigger.Conditions>
-                        <Condition Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details" />
-                        <Condition Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True" />
-                    </MultiDataTrigger.Conditions>
-                    <Setter Property="Width" Value="84" />
-                </MultiDataTrigger>
-            </Style.Triggers>
-        </Style>
 
         <Style x:Key="RowTime" TargetType="TextBlock">
             <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="Medium" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="TextAlignment" Value="Right" />
             <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Margin" Value="20,0,12,0" />
+            <Setter Property="Margin" Value="24,0,4,0" />
+            <!-- Centre the visible numerals beside the 8 DIP marker. -->
+            <Setter Property="Padding" Value="0,0,0,2" />
         </Style>
 
-        <!-- The first 20 DIP stay fixed, even when the tool content is indented. -->
         <Style x:Key="DotMark" TargetType="Border">
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -128,10 +113,6 @@
         </Style>
         <Style x:Key="SquareMark" TargetType="Border" BasedOn="{StaticResource DotMark}">
             <Setter Property="CornerRadius" Value="2" />
-        </Style>
-        <Style x:Key="PillMark" TargetType="Border" BasedOn="{StaticResource DotMark}">
-            <Setter Property="Width" Value="16" />
-            <Setter Property="Margin" Value="2,0" />
         </Style>
 
         <Style x:Key="RowGlyph" TargetType="Border">
@@ -321,13 +302,13 @@
                             Click="OnRowClick" AutomationProperties.Name="{Binding AccessibleText}">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Style="{StaticResource TimeColumn}" />
+                                <ColumnDefinition Width="64" />
                                 <ColumnDefinition Width="28" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Border x:Name="TypeMark" Style="{StaticResource DotMark}" Background="{DynamicResource Brush.Accent}" />
-                            <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" x:Name="RowClock" />
                             <Grid Grid.Column="1">
                                 <controls:Avatar Size="26" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
                                                  EndColor="{Binding Author.EndColor}" ImageSource="{Binding Author.AvatarImage}"
@@ -422,7 +403,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Border x:Name="TypeMark" Style="{StaticResource SquareMark}" Background="{DynamicResource Brush.Warning}" />
-                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" x:Name="RowClock" />
                             <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.PendingCard.Badge}">
                                 <controls:HubIcon x:Name="Glyph" Kind="Shield" Width="18" Height="18" Foreground="{DynamicResource Brush.Warning}" />
                             </Border>
@@ -486,7 +467,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Border x:Name="TypeMark" Style="{StaticResource SquareMark}" Background="{DynamicResource Brush.TextSubtle}" />
-                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" x:Name="RowClock" />
                             <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.PendingCard.Badge}">
                                 <controls:HubIcon x:Name="Glyph" Kind="Shield" Width="18" Height="18" Foreground="{DynamicResource Brush.Warning}" />
                             </Border>
@@ -516,8 +497,8 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <Border x:Name="TypeMark" Style="{StaticResource PillMark}" Background="{DynamicResource Brush.Timeline.Plan}" />
-                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <Border x:Name="TypeMark" Style="{StaticResource SquareMark}" Background="{DynamicResource Brush.Timeline.Plan}" />
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" x:Name="RowClock" />
                             <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.AccentSoft}">
                                 <controls:HubIcon x:Name="Glyph" Kind="Tasks" Width="18" Height="18" Foreground="{DynamicResource Brush.Accent}" />
                             </Border>
@@ -549,7 +530,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Border x:Name="TypeMark" Style="{StaticResource SquareMark}" Background="{DynamicResource Brush.Accent}" />
-                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" x:Name="RowClock" />
                             <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.AccentSoft}">
                                 <controls:HubIcon x:Name="Glyph" Kind="Decision" Width="18" Height="18" Foreground="{DynamicResource Brush.Accent}" />
                             </Border>
@@ -575,34 +556,31 @@
                     behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="64" />
+                        <ColumnDefinition Width="28" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Border x:Name="TypeMark" Style="{StaticResource PillMark}" Background="{DynamicResource Brush.Timeline.Plan}" />
-                    <Border Grid.Column="0" Margin="20,0,0,0" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Brush.AccentSoft}" VerticalAlignment="Center">
+                    <Border x:Name="TypeMark" Style="{StaticResource SquareMark}" Background="{DynamicResource Brush.Timeline.Plan}" />
+                    <TextBlock Text="{Binding StartTimeText}" ToolTip="{Binding TimeText}" Style="{StaticResource RowTime}" x:Name="RowClock" />
+                    <Border Grid.Column="1" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Brush.AccentSoft}" VerticalAlignment="Center">
                         <controls:HubIcon Kind="{Binding IconKind}" Width="12" Height="12" Foreground="{DynamicResource Brush.AccentStrong}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
-                    <TextBlock Grid.Column="1" Text="{Binding Title}" Margin="10,0,0,0" FontSize="13" FontWeight="SemiBold"
-                               Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                               VerticalAlignment="Center" />
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="10,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowMeta}" />
+                    <DockPanel Grid.Column="2" Margin="12,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                         <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="5" Background="{DynamicResource Brush.Surface.Sunken}"
                                 Visibility="{Binding IsInferred, Converter={StaticResource VisibleWhenTrue}}">
                             <TextBlock Text="{Binding OriginText}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}" />
                         </Border>
                         <TextBlock Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
                                    Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhenTrue}}" />
-                    </StackPanel>
-                    <!-- 标题与进度在同一行：细线把标题区与进度区连起来。 -->
-                    <Rectangle Grid.Column="3" Height="1" Margin="12,0" VerticalAlignment="Center" Fill="{DynamicResource Brush.Border}" />
+                        <Rectangle Height="1" Margin="12,0,0,0" VerticalAlignment="Center" Fill="{DynamicResource Brush.Border}" />
+                    </DockPanel>
                     <!-- 分段进度：来自 SessionTask 自己的步骤计数，没有计划就不画。 -->
-                    <ItemsControl Grid.Column="4" ItemsSource="{Binding Segments}" VerticalAlignment="Center" Focusable="False">
+                    <ItemsControl Grid.Column="3" ItemsSource="{Binding Segments}" VerticalAlignment="Center" Focusable="False">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <StackPanel Orientation="Horizontal" />
@@ -628,7 +606,7 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock Grid.Column="5" Text="{Binding StepsText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
+                    <TextBlock Grid.Column="4" Text="{Binding StepsText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0"
                                VerticalAlignment="Center" Visibility="{Binding HasSteps, Converter={StaticResource VisibleWhenTrue}}" />
                 </Grid>
             </Button>
@@ -640,21 +618,23 @@
                     behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="64" />
+                        <ColumnDefinition Width="28" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Border x:Name="TypeMark" Style="{StaticResource PillMark}" Background="{DynamicResource Brush.Timeline.Plan}" />
-                    <Border Grid.Column="0" Margin="20,0,0,0" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Brush.Surface.Card}" VerticalAlignment="Center">
+                    <Border x:Name="TypeMark" Style="{StaticResource SquareMark}" Background="{DynamicResource Brush.Timeline.Plan}" />
+                    <TextBlock Text="{Binding Phase.StartTimeText}" ToolTip="{Binding TimeText}" Style="{StaticResource RowTime}" x:Name="RowClock" />
+                    <Border Grid.Column="1" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Brush.Surface.Card}" VerticalAlignment="Center">
                         <controls:HubIcon Kind="Check" Width="12" Height="12" Foreground="{DynamicResource Brush.TextMuted}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="10,0,8,0" VerticalAlignment="Center">
+                    <DockPanel Grid.Column="2" Margin="12,0,8,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.TextMuted}"
                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                        <TextBlock Text="{Binding SummaryText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding SummaryText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="0,0,8,0"
                                    Visibility="{Binding HasDuration, Converter={StaticResource VisibleWhenTrue}}" />
                         <controls:HubIcon Kind="ChevronDown" Width="13" Height="13" Margin="4,0,0,0"
@@ -670,13 +650,13 @@
                     <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding Item.IsExpanded}">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Style="{StaticResource TimeColumn}" />
+                                <ColumnDefinition Width="64" />
                                 <ColumnDefinition Width="28" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <Border x:Name="TypeMark" Style="{StaticResource PillMark}" Background="{DynamicResource Brush.Timeline.Background}" />
-                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <Border x:Name="TypeMark" Style="{StaticResource SquareMark}" Background="{DynamicResource Brush.Timeline.Background}" />
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" x:Name="RowClock" />
                             <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.Timeline.BackgroundSoft}">
                                 <controls:HubIcon x:Name="Glyph" Kind="{Binding IconKind}" Width="18" Height="18" Foreground="{DynamicResource Brush.Timeline.Background}" />
                             </Border>
@@ -764,7 +744,7 @@
         <DataTemplate x:Key="ActivityHeader">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Style="{StaticResource TimeColumn}" />
+                    <ColumnDefinition Width="64" />
                     <ColumnDefinition Width="28" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -828,7 +808,7 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IconKind}" Value="Layers">
                     <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Accent}" />
-                    <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource PillMark}" />
+                    <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource SquareMark}" />
                     <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                     <Setter TargetName="Preview" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
                 </DataTrigger>
@@ -849,7 +829,7 @@
                     <Setter TargetName="Preview" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="PlanLine" Property="Visibility" Value="Visible" />
                     <Setter TargetName="OperationKind" Property="FontWeight" Value="SemiBold" />
-                    <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource PillMark}" />
+                    <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource SquareMark}" />
                     <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Timeline.Plan}" />
                     <Setter TargetName="Progress" Property="Content" Value="{Binding}" />
                     <Setter TargetName="Progress" Property="Visibility" Value="{Binding PlanProgress, Converter={StaticResource VisibleWhen}}" />
@@ -950,15 +930,8 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
                     <Setter TargetName="ActivityDetail" Property="BorderThickness" Value="0" />
-                    <Setter TargetName="ActivityDetail" Property="Padding" Value="140,0,4,7" />
+                    <Setter TargetName="ActivityDetail" Property="Padding" Value="108,0,4,7" />
                 </DataTrigger>
-                <MultiDataTrigger>
-                    <MultiDataTrigger.Conditions>
-                        <Condition Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details" />
-                        <Condition Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True" />
-                    </MultiDataTrigger.Conditions>
-                    <Setter TargetName="ActivityDetail" Property="Padding" Value="128,0,4,7" />
-                </MultiDataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
         <DataTemplate x:Key="ActivityGroupRow">
@@ -981,6 +954,16 @@
                             Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}"
                             IsVisibleChanged="OnActivityDetailVisibilityChanged">
                         <ItemsControl x:Name="Details" Focusable="False">
+                            <ItemsControl.Style>
+                                <Style TargetType="ItemsControl">
+                                    <Setter Property="Margin" Value="32,0,0,0" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True">
+                                            <Setter Property="Margin" Value="20,0,0,0" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ItemsControl.Style>
                             <ItemsControl.ItemTemplateSelector>
                                 <chatViews:ChatListRowTemplateSelector ActivityTemplate="{StaticResource ActivityRow}"
                                     BackgroundTemplate="{StaticResource BackgroundRow}" MessageTemplate="{StaticResource MessageRow}" />
@@ -1004,7 +987,7 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <Border x:Name="TypeMark" Style="{StaticResource DotMark}" Background="{DynamicResource Brush.TextFaint}" />
-                <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" x:Name="RowClock" />
                 <TextBlock Grid.Column="1" Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" HorizontalAlignment="Center"
                            Foreground="{DynamicResource Brush.TextSubtle}" />
                 <TextBlock Grid.Column="2" Text="{Binding Text}" Margin="12,0,12,0" FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"

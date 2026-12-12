@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
@@ -21,9 +22,11 @@ public sealed class ChatListPhaseRowViewModel(SessionTaskViewModel task)
 
     public string Title => Task.Title;
 
+    public string StartTimeText => StartedAt.ToLocalTime().ToString("HH:mm");
+
     public string TimeText => Task.EndedAt is { } ended
-        ? $"{Task.StartedAt.ToLocalTime():HH:mm}–{ended.ToLocalTime():HH:mm}"
-        : Loc.F("Chat.List.PhaseFrom", Task.StartedAt.ToLocalTime().ToString("HH:mm"));
+        ? $"{StartTimeText}–{ended.ToLocalTime():HH:mm}"
+        : Loc.F("Chat.List.PhaseFrom", StartTimeText);
 
     public string OriginText => Task.OriginLabel;
 
@@ -82,9 +85,18 @@ public sealed record ChatListPhaseSegment(bool IsDone, bool IsCurrent);
 /// A background command / subagent row. It wraps the existing authoritative card so status, owner,
 /// times and the existing detail fields are not copied into a second model.
 /// </summary>
-public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel item) : ObservableObject
+public sealed class ChatListBackgroundRowViewModel : ObservableObject
 {
-    public BackgroundTaskItemViewModel Item { get; } = item;
+    public ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel item)
+    {
+        Item = item;
+        PropertyChangedEventManager.AddHandler(item, OnRowChanged, nameof(BackgroundTaskItemViewModel.Row));
+    }
+
+    // All display properties delegate to the current snapshot of the same task.
+    private void OnRowChanged(object? sender, PropertyChangedEventArgs args) => OnPropertyChanged(string.Empty);
+
+    public BackgroundTaskItemViewModel Item { get; }
 
     public DateTimeOffset StartedAt => Item.Row.Source.Task.StartedAt;
 
@@ -300,14 +312,8 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
             MessageItemViewModel message => message.Author,
             _ => null
         }).FirstOrDefault(member => member is not null);
-        OwnerName = Owner?.Name ?? items.OfType<ChatListBackgroundRowViewModel>().FirstOrDefault()?.Item.Owner.Name;
-        TimeText = items[0] switch
-        {
-            ChatListActivityRowViewModel tool => tool.TimeText,
-            ChatListBackgroundRowViewModel background => background.TimeText,
-            MessageItemViewModel message => message.TimeText,
-            _ => throw new ArgumentException(nameof(items))
-        };
+        foreach (var background in items.OfType<ChatListBackgroundRowViewModel>())
+            PropertyChangedEventManager.AddHandler(background.Item, OnBackgroundChanged, nameof(BackgroundTaskItemViewModel.Row));
         var durations = items.OfType<ChatListActivityRowViewModel>().Select(item => item.View.DurationMs).ToList();
         if (durations.Count == items.Count && durations.Any(duration => duration.HasValue))
         {
@@ -320,8 +326,26 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
     public string Key { get; }
     public IReadOnlyList<object> Items { get; }
     public MemberViewModel? Owner { get; }
-    public string? OwnerName { get; }
-    public string TimeText { get; }
+    public string? OwnerName => Owner?.Name ?? Items.OfType<ChatListBackgroundRowViewModel>().FirstOrDefault()?.Item.Owner.Name;
+    public string TimeText => Items[0] switch
+    {
+        ChatListActivityRowViewModel tool => tool.TimeText,
+        ChatListBackgroundRowViewModel background => background.TimeText,
+        MessageItemViewModel message => message.TimeText,
+        _ => throw new InvalidOperationException()
+    };
+
+    private void OnBackgroundChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        OnPropertyChanged(nameof(OwnerName));
+        OnPropertyChanged(nameof(TimeText));
+        OnPropertyChanged(nameof(Preview));
+        OnPropertyChanged(nameof(CompactPreview));
+        OnPropertyChanged(nameof(StatusIconKind));
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(AccessibleText));
+    }
+
     public string Title => Loc.F("Chat.List.AggregatedTools", Items.Count);
     public string IconKind => "Layers";
     public string KindLabel => Title;
