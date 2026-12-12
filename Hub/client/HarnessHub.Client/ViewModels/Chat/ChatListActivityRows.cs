@@ -100,7 +100,7 @@ public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel i
 
     public string KindLabel => Item.KindLabel;
 
-    public string IconKind => Item.IsSubagent ? "People" : Item.KindIcon;
+    public string IconKind => Item.IsSubagent ? "Bot" : Item.IsCommand ? "Prompt" : Item.KindIcon;
 
     public bool IsSubagent => Item.IsSubagent;
 
@@ -194,7 +194,7 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
         OnPropertyChanged(nameof(UserAnchorMessageId));
     }
 
-    public string IconKind => IsPlan ? "Decision"
+    public string IconKind => IsPlan ? "Tasks"
         : IsSkill ? "Sparkle"
         : View.Subtype switch
         {
@@ -213,7 +213,11 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
 
     public string? Preview => IsPlan ? StepsText : View.Summary == KindLabel ? null : View.Summary;
 
-    public string? Timing => DurationText;
+    public string? Timing => StepsText ?? DurationText;
+
+    public double? PlanProgress => IsPlan && View.StepsTotal is > 0 && View.StepsCompleted is >= 0
+        ? (double)View.StepsCompleted.Value / View.StepsTotal.Value
+        : null;
 
     public string Title => string.IsNullOrWhiteSpace(View.Summary) ? KindLabel : View.Summary!;
 
@@ -250,15 +254,14 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
     {
         get
         {
-            var parts = new List<string>(3);
-            if (StepsText is { } steps) parts.Add(steps);
-            if (DurationText is { } duration) parts.Add(duration);
+            var parts = new List<string>(2);
+            if (HasSteps && DurationText is { } duration) parts.Add(duration);
             if (IsObservedTime) parts.Add(Loc.T("Chat.List.ObservedTime"));
             return parts.Count == 0 ? null : string.Join(" · ", parts);
         }
     }
 
-    public string AccessibleText => $"{Owner?.Name} {KindLabel} {Title} {TimeText} {StatusText} {MetaText}";
+    public string AccessibleText => $"{Owner?.Name} {KindLabel} {Title} {TimeText} {StatusText} {Timing} {MetaText}";
 }
 
 /// <summary>
@@ -290,7 +293,7 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
 
     public MemberViewModel? Owner => Latest.Owner;
 
-    public string IconKind => "Activity";
+    public string IconKind => "Layers";
 
     public string KindLabel => Title;
 

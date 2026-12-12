@@ -54,6 +54,17 @@ public sealed class TintConverter : IValueConverter
             return Brushes.Transparent;
         }
 
+        if (parameter as string == "timeline")
+        {
+            // Keep the tint near the identity column and leave the status end neutral.
+            var wash = new LinearGradientBrush(
+                Color.FromArgb(0x35, color.R, color.G, color.B),
+                Color.FromArgb(0, color.R, color.G, color.B),
+                new Point(0, 0), new Point(310, 0)) { MappingMode = BrushMappingMode.Absolute };
+            wash.Freeze();
+            return wash;
+        }
+
         // ConverterParameter="strong": the rail's selected wash (2026-11-10 第三轮：浅色模式下看不清，加深).
         var strong = parameter as string == "strong";
         var brush = new LinearGradientBrush(

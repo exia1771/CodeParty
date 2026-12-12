@@ -55,12 +55,15 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Face" CornerRadius="10" Background="{TemplateBinding Background}"
-                                BorderBrush="Transparent" BorderThickness="1" Padding="3,5,9,5" SnapsToDevicePixels="True">
-                            <ContentPresenter />
-                        </Border>
+                        <Grid>
+                            <Border CornerRadius="{Binding CornerRadius, ElementName=Face}" Background="{TemplateBinding Background}" />
+                            <Border x:Name="Face" CornerRadius="10" Background="Transparent"
+                                    BorderBrush="Transparent" BorderThickness="1" Padding="3,5,9,5" SnapsToDevicePixels="True">
+                                <ContentPresenter />
+                            </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
-                            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
                                 <Setter TargetName="Face" Property="CornerRadius" Value="9,9,0,0" />
                             </DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -96,8 +99,25 @@
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
             <Setter Property="TextAlignment" Value="Right" />
             <Setter Property="VerticalAlignment" Value="Center" />
-            <!-- 四列之间统一 12px：时间→图标、图标→正文、正文→状态都不再各用各的间距。 -->
-            <Setter Property="Margin" Value="0,0,12,0" />
+            <Setter Property="Margin" Value="20,0,12,0" />
+        </Style>
+
+        <!-- The first 20 DIP stay fixed, even when the tool content is indented. -->
+        <Style x:Key="DotMark" TargetType="Border">
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Width" Value="8" />
+            <Setter Property="Height" Value="8" />
+            <Setter Property="Margin" Value="6,0" />
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+        <Style x:Key="SquareMark" TargetType="Border" BasedOn="{StaticResource DotMark}">
+            <Setter Property="CornerRadius" Value="2" />
+        </Style>
+        <Style x:Key="PillMark" TargetType="Border" BasedOn="{StaticResource DotMark}">
+            <Setter Property="Width" Value="16" />
+            <Setter Property="Margin" Value="2,0" />
         </Style>
 
         <Style x:Key="RowGlyph" TargetType="Border">
@@ -134,7 +154,7 @@
             <Setter Property="BorderThickness" Value="0,1,0,0" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=720}" Value="True">
-                    <Setter Property="Padding" Value="14,8,14,12" />
+                    <Setter Property="Padding" Value="14,9,14,12" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -152,10 +172,8 @@
             <!-- Focus lives on the operation glyph, so it does not draw a second card inside the group. -->
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Background" Value="{Binding Owner.StartColor, Converter={StaticResource Tint}, ConverterParameter=timeline}" />
             <Style.Triggers>
-                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource Brush.Surface.SelectedRow}" />
-                </DataTrigger>
                 <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
                     <Setter Property="Background" Value="Transparent" />
                 </DataTrigger>
@@ -285,16 +303,17 @@
             <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
             <StackPanel>
                 <Grid>
-                    <Button x:Name="RowButton" Style="{StaticResource ListRowButton}"
+                    <Button x:Name="RowButton" Style="{StaticResource ListRowButton}" Tag="{Binding IsListExpanded}"
                             behaviors:ChatScroll.PreserveViewportOnClick="True"
                             Click="OnRowClick" AutomationProperties.Name="{Binding AccessibleText}">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="64" />
                                 <ColumnDefinition Width="28" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
+                            <Border x:Name="TypeMark" Style="{StaticResource DotMark}" Background="{DynamicResource Brush.Accent}" />
                             <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
                             <Grid Grid.Column="1">
                                 <controls:Avatar Size="26" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
@@ -352,6 +371,9 @@
             </StackPanel>
             </Border>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsMine}" Value="False">
+                    <Setter TargetName="RowButton" Property="Background" Value="{Binding Author.StartColor, Converter={StaticResource Tint}, ConverterParameter=timeline}" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding IsMine}" Value="True">
                     <Setter TargetName="RowButton" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                 </DataTrigger>
@@ -375,19 +397,21 @@
         <DataTemplate x:Key="InteractionRow">
             <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
                 <StackPanel>
-                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
+                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}"
+                            Background="{Binding Requester.StartColor, Converter={StaticResource Tint}, ConverterParameter=timeline}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="64" />
                                 <ColumnDefinition Width="28" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
+                            <Border x:Name="TypeMark" Style="{StaticResource SquareMark}" Background="{DynamicResource Brush.Warning}" />
                             <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
-                            <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.WarningSoft}">
-                                <controls:HubIcon x:Name="Glyph" Kind="Shield" Width="15" Height="15" Foreground="{DynamicResource Brush.Warning}" />
+                            <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.PendingCard.Badge}">
+                                <controls:HubIcon x:Name="Glyph" Kind="Shield" Width="18" Height="18" Foreground="{DynamicResource Brush.Warning}" />
                             </Border>
-                            <DockPanel Grid.Column="2" Margin="12,0">
+                            <DockPanel Grid.Column="2" Margin="12,0,6,0">
                                 <TextBlock Text="{Binding RequesterName}" Style="{StaticResource RowName}" MaxWidth="110" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
                                 <TextBlock x:Name="ApprovalTitle" Text="{Binding Title}" Style="{StaticResource RecordTitle}" />
                             </DockPanel>
@@ -415,6 +439,7 @@
                     <Setter TargetName="State" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsPending}" Value="False">
+                    <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.TextSubtle}" />
                     <Setter TargetName="GlyphHost" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
                     <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
                 </DataTrigger>
@@ -425,8 +450,12 @@
                     <Setter TargetName="State" Property="Text" Value="{loc:T Chat.List.Closed}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsDeliveryProblem}" Value="True">
+                    <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Danger}" />
                     <Setter TargetName="State" Property="Text" Value="{loc:T Chat.List.DeliveryIssue}" />
                     <Setter TargetName="State" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=600}" Value="True">
+                    <Setter TargetName="ApprovalTitle" Property="FontSize" Value="12.5" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsListExpanded}" Value="True">
                     <Setter TargetName="ApprovalTitle" Property="FontWeight" Value="SemiBold" />
@@ -440,14 +469,15 @@
                     <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="64" />
                                 <ColumnDefinition Width="28" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
+                            <Border x:Name="TypeMark" Style="{StaticResource SquareMark}" Background="{DynamicResource Brush.TextSubtle}" />
                             <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
-                            <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.WarningSoft}">
-                                <controls:HubIcon x:Name="Glyph" Kind="Shield" Width="15" Height="15" Foreground="{DynamicResource Brush.Warning}" />
+                            <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.PendingCard.Badge}">
+                                <controls:HubIcon x:Name="Glyph" Kind="Shield" Width="18" Height="18" Foreground="{DynamicResource Brush.Warning}" />
                             </Border>
                             <DockPanel Grid.Column="2" Margin="12,0">
                                 <TextBlock Text="{Binding Title}" Style="{StaticResource RecordTitle}" />
@@ -467,17 +497,19 @@
         <DataTemplate x:Key="TaskRow">
             <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
                 <StackPanel>
-                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
+                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}"
+                            Background="{Binding Owner.StartColor, Converter={StaticResource Tint}, ConverterParameter=timeline}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="64" />
                                 <ColumnDefinition Width="28" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
+                            <Border x:Name="TypeMark" Style="{StaticResource PillMark}" Background="{DynamicResource Brush.Timeline.Plan}" />
                             <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
                             <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.AccentSoft}">
-                                <controls:HubIcon x:Name="Glyph" Kind="Tasks" Width="15" Height="15" Foreground="{DynamicResource Brush.Accent}" />
+                                <controls:HubIcon x:Name="Glyph" Kind="Tasks" Width="18" Height="18" Foreground="{DynamicResource Brush.Accent}" />
                             </Border>
                             <DockPanel Grid.Column="2" Margin="12,0">
                                 <TextBlock Text="{Binding OwnerText}" Style="{StaticResource RowName}" MaxWidth="110" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
@@ -498,17 +530,19 @@
         <DataTemplate x:Key="DecisionRow">
             <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
                 <StackPanel>
-                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
+                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}"
+                            Background="{Binding Author.StartColor, Converter={StaticResource Tint}, ConverterParameter=timeline}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="64" />
                                 <ColumnDefinition Width="28" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
+                            <Border x:Name="TypeMark" Style="{StaticResource SquareMark}" Background="{DynamicResource Brush.Accent}" />
                             <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
                             <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.AccentSoft}">
-                                <controls:HubIcon x:Name="Glyph" Kind="Decision" Width="15" Height="15" Foreground="{DynamicResource Brush.Accent}" />
+                                <controls:HubIcon x:Name="Glyph" Kind="Decision" Width="18" Height="18" Foreground="{DynamicResource Brush.Accent}" />
                             </Border>
                             <DockPanel Grid.Column="2" Margin="12,0">
                                 <TextBlock Text="{Binding AuthorName}" Style="{StaticResource RowName}" MaxWidth="110" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
@@ -528,7 +562,7 @@
         </DataTemplate>
 
         <DataTemplate x:Key="PhaseRow">
-            <Button Style="{StaticResource ListRowButton}" Click="OnPhaseRowClick" Margin="2,14,4,2"
+            <Button Style="{StaticResource ListRowButton}" Click="OnPhaseRowClick" Margin="1,14,1,2"
                     behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -539,7 +573,8 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Border Grid.Column="0" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Brush.AccentSoft}" VerticalAlignment="Center">
+                    <Border x:Name="TypeMark" Style="{StaticResource PillMark}" Background="{DynamicResource Brush.Timeline.Plan}" />
+                    <Border Grid.Column="0" Margin="20,0,0,0" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Brush.AccentSoft}" VerticalAlignment="Center">
                         <controls:HubIcon Kind="{Binding IconKind}" Width="12" Height="12" Foreground="{DynamicResource Brush.AccentStrong}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
@@ -592,7 +627,7 @@
 
         <!-- 较早完成阶段的折叠摘要：计数来自它实际代表的行，展开后原样恢复。 -->
         <DataTemplate x:Key="CollapsedPhaseRow">
-            <Button Style="{StaticResource ListRowButton}" Click="OnRowClick" Background="{DynamicResource Brush.Surface.Sunken}"
+            <Button Style="{StaticResource ListRowButton}" Click="OnRowClick" Margin="1,0" Background="{DynamicResource Brush.Surface.Sunken}"
                     behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -600,7 +635,8 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Border Grid.Column="0" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Brush.Surface.Card}" VerticalAlignment="Center">
+                    <Border x:Name="TypeMark" Style="{StaticResource PillMark}" Background="{DynamicResource Brush.Timeline.Plan}" />
+                    <Border Grid.Column="0" Margin="20,0,0,0" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Brush.Surface.Card}" VerticalAlignment="Center">
                         <controls:HubIcon Kind="Check" Width="12" Height="12" Foreground="{DynamicResource Brush.TextMuted}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
@@ -622,21 +658,23 @@
         <DataTemplate x:Key="BackgroundRow">
             <Border Style="{StaticResource Record}" Tag="{Binding Item.IsExpanded}">
                 <StackPanel>
-                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding Item.IsExpanded}">
+                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}"
+                            Background="{Binding Item.Owner.StartColor, Converter={StaticResource Tint}, ConverterParameter=timeline}" Click="OnRowClick" Tag="{Binding Item.IsExpanded}">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="64" />
                                 <ColumnDefinition Width="28" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
+                            <Border x:Name="TypeMark" Style="{StaticResource PillMark}" Background="{DynamicResource Brush.Timeline.Background}" />
                             <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
                             <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.Timeline.BackgroundSoft}">
-                                <controls:HubIcon x:Name="Glyph" Kind="{Binding IconKind}" Width="15" Height="15" Foreground="{DynamicResource Brush.Timeline.Background}" />
+                                <controls:HubIcon x:Name="Glyph" Kind="{Binding IconKind}" Width="18" Height="18" Foreground="{DynamicResource Brush.Timeline.Background}" />
                             </Border>
                             <DockPanel Grid.Column="2" Margin="12,0">
                                 <TextBlock Text="{Binding Item.Owner.Name}" Style="{StaticResource RowName}" MaxWidth="110" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
-                                <TextBlock Text="{Binding Title}" Style="{StaticResource RecordTitle}" />
+                                <TextBlock x:Name="BackgroundTitle" Text="{Binding Title}" Style="{StaticResource RecordTitle}" />
                             </DockPanel>
                             <StackPanel Grid.Column="3" Orientation="Horizontal">
                                 <TextBlock x:Name="State" Text="{Binding StatusText}" Style="{StaticResource RecordStatus}" />
@@ -688,12 +726,18 @@
                 </StackPanel>
             </Border>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Item.IsCommand}" Value="True">
+                    <Setter TargetName="BackgroundTitle" Property="FontFamily" Value="{StaticResource Font.Code}" />
+                    <Setter TargetName="BackgroundTitle" Property="FontSize" Value="12" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding IsSubagent}" Value="True">
+                    <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource DotMark}" />
+                    <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Timeline.Subagent}" />
                     <Setter TargetName="GlyphHost" Property="Background" Value="{DynamicResource Brush.Timeline.SubagentSoft}" />
                     <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource Brush.Timeline.Subagent}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsRunning}" Value="True">
-                    <Setter TargetName="State" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                    <Setter TargetName="State" Property="Foreground" Value="{Binding Foreground, ElementName=Glyph}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -701,14 +745,15 @@
         <DataTemplate x:Key="ActivityHeader">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="44" />
+                    <ColumnDefinition x:Name="TimeColumn" Width="64" />
                     <ColumnDefinition Width="28" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
+                <Border x:Name="TypeMark" Style="{StaticResource DotMark}" Background="{DynamicResource Brush.TextSubtle}" />
                 <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
                 <Border x:Name="OperationGlyph" Grid.Column="1" Style="{StaticResource RowGlyph}">
-                    <controls:HubIcon x:Name="OperationIcon" Kind="{Binding IconKind}" Width="15" Height="15" Foreground="{DynamicResource Brush.AccentStrong}"
+                    <controls:HubIcon x:Name="OperationIcon" Kind="{Binding IconKind}" Width="18" Height="18" Foreground="{DynamicResource Brush.AccentStrong}"
                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
                 <DockPanel Grid.Column="2" Margin="12,0,12,0" VerticalAlignment="Center">
@@ -726,11 +771,19 @@
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
-                    <TextBlock x:Name="OperationKind" Text="{Binding KindLabel}" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                    <TextBlock x:Name="OperationKind" Text="{Binding KindLabel}" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                     <TextBlock x:Name="Preview" Text="{Binding Preview}" ToolTip="{Binding Preview}" Margin="8,0,0,0"
                                FontSize="13" Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                 </DockPanel>
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ContentPresenter x:Name="Progress" Visibility="Collapsed" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <ContentPresenter.ContentTemplate>
+                            <DataTemplate>
+                                <ProgressBar Style="{StaticResource Meter}" Width="60" Height="4" Value="{Binding PlanProgress, Mode=OneWay, TargetNullValue=0}"
+                                             AutomationProperties.Name="{Binding StepsText}" />
+                            </DataTemplate>
+                        </ContentPresenter.ContentTemplate>
+                    </ContentPresenter>
                     <TextBlock Text="{Binding Timing}" Style="{StaticResource RowMeta}" Margin="0,0,8,0"
                                Visibility="{Binding Timing, Converter={StaticResource VisibleWhen}}" />
                     <controls:HubIcon x:Name="Status" Kind="{Binding StatusIconKind}" Width="14" Height="14"
@@ -743,12 +796,36 @@
                 <DataTrigger Binding="{Binding IsExpanded}" Value="True">
                     <Setter TargetName="Preview" Property="FontWeight" Value="SemiBold" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
+                    <Setter TargetName="TimeColumn" Property="Width" Value="96" />
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details" />
+                        <Condition Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="TimeColumn" Property="Width" Value="84" />
+                </MultiDataTrigger>
+                <DataTrigger Binding="{Binding IconKind}" Value="Layers">
+                    <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Accent}" />
+                    <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource PillMark}" />
+                    <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                    <Setter TargetName="OperationKind" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding IconKind}" Value="Sparkle">
+                    <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource SquareMark}" />
+                    <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Timeline.Skill}" />
                     <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.Timeline.SkillSoft}" />
                     <Setter TargetName="OperationIcon" Property="Foreground" Value="{DynamicResource Brush.Timeline.Skill}" />
                     <Setter TargetName="OperationKind" Property="Foreground" Value="{DynamicResource Brush.Timeline.Skill}" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding IconKind}" Value="Decision">
+                <DataTrigger Binding="{Binding IconKind}" Value="Tasks">
+                    <Setter TargetName="Preview" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource PillMark}" />
+                    <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Timeline.Plan}" />
+                    <Setter TargetName="OperationKind" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
+                    <Setter TargetName="Progress" Property="Content" Value="{Binding}" />
+                    <Setter TargetName="Progress" Property="Visibility" Value="{Binding PlanProgress, Converter={StaticResource VisibleWhen}}" />
                     <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.Timeline.PlanSoft}" />
                     <Setter TargetName="OperationIcon" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
                 </DataTrigger>
@@ -773,8 +850,8 @@
                 <StackPanel>
                     <Button x:Name="RowButton" Style="{StaticResource ActivityHeading}" Tag="{Binding IsExpanded}" Click="OnRowClick"
                             Content="{Binding}" ContentTemplate="{StaticResource ActivityHeader}" />
-                    <!-- Same body inset as the header: 4 + 44 (time) + 28 (icon) + 12. -->
-                    <Border x:Name="ActivityDetail" Style="{StaticResource RowDetailHost}" Padding="88,5,4,9"
+                    <!-- Align details with the label after padding, marker, time, icon and gap. -->
+                    <Border x:Name="ActivityDetail" Style="{StaticResource RowDetailHost}" Padding="108,5,4,9"
                             IsVisibleChanged="OnActivityDetailVisibilityChanged"
                             Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
                         <StackPanel>
@@ -785,7 +862,8 @@
                                     <TextBlock x:Name="ActivityStatus" Text="{Binding StatusText}" FontWeight="SemiBold"
                                                Foreground="{DynamicResource Brush.TextMuted}" Style="{StaticResource RowMeta}" />
                                     <TextBlock Text="{Binding TimeRange}" Margin="8,0,0,0" Style="{StaticResource RowMeta}" />
-                                    <TextBlock Text="{Binding MetaText}" Margin="8,0,0,0" Style="{StaticResource RowMeta}" />
+                                    <TextBlock Text="{Binding MetaText}" Margin="8,0,0,0" Style="{StaticResource RowMeta}"
+                                               Visibility="{Binding MetaText, Converter={StaticResource VisibleWhen}}" />
                                 </WrapPanel>
                             </DockPanel>
                             <ItemsControl ItemsSource="{Binding PlanEntries}" Focusable="False" Margin="0,0,16,0">
@@ -828,8 +906,15 @@
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
                     <Setter TargetName="ActivityDetail" Property="BorderThickness" Value="0" />
-                    <Setter TargetName="ActivityDetail" Property="Padding" Value="88,0,4,7" />
+                    <Setter TargetName="ActivityDetail" Property="Padding" Value="140,0,4,7" />
                 </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details" />
+                        <Condition Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="ActivityDetail" Property="Padding" Value="128,0,4,7" />
+                </MultiDataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
         <DataTemplate x:Key="ActivityGroupRow">
@@ -837,23 +922,11 @@
                 <StackPanel>
                     <Button x:Name="RowButton" Style="{StaticResource ActivityHeading}" Tag="{Binding IsExpanded}"
                             Click="OnRowClick" Content="{Binding}" ContentTemplate="{StaticResource ActivityHeader}" />
-                    <Grid Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}"
-                          IsVisibleChanged="OnActivityDetailVisibilityChanged" Margin="0,2,0,4">
-                        <Border Width="2" CornerRadius="1" HorizontalAlignment="Left" Margin="10,5"
-                                Background="{DynamicResource Brush.AccentSoft}" />
-                        <ItemsControl x:Name="Details" Focusable="False" ItemTemplate="{StaticResource ActivityRow}">
-                            <ItemsControl.Style>
-                                <Style TargetType="ItemsControl">
-                                    <Setter Property="Margin" Value="32,0,0,0" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True">
-                                            <Setter Property="Margin" Value="20,0,0,0" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </ItemsControl.Style>
-                        </ItemsControl>
-                    </Grid>
+                    <Border x:Name="GroupDetail" Style="{StaticResource RowDetailHost}" Padding="0,9,0,12"
+                            Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}"
+                            IsVisibleChanged="OnActivityDetailVisibilityChanged">
+                        <ItemsControl x:Name="Details" Focusable="False" ItemTemplate="{StaticResource ActivityRow}" />
+                    </Border>
                 </StackPanel>
             </Border>
             <DataTemplate.Triggers>
@@ -864,12 +937,13 @@
         </DataTemplate>
 
         <DataTemplate x:Key="SystemRow">
-            <Grid Margin="4,1,10,1" Height="32">
+            <Grid Margin="5,1,11,1" Height="32">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="44" />
+                    <ColumnDefinition Width="64" />
                     <ColumnDefinition Width="28" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
+                <Border x:Name="TypeMark" Style="{StaticResource DotMark}" Background="{DynamicResource Brush.TextFaint}" />
                 <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
                 <TextBlock Grid.Column="1" Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" HorizontalAlignment="Center"
                            Foreground="{DynamicResource Brush.TextSubtle}" />
@@ -921,7 +995,7 @@
         <!-- 页外待办条：仅在存在尚未加载到当前页的待确认卡片且列表非空时显示，一键加载并打开。 -->
         <Border x:Name="OffPagePendingBanner" Grid.Row="0" HorizontalAlignment="Center"
                 Width="{Binding RowWidth, ElementName=Root}" Margin="0,8,0,0" Padding="12,7" CornerRadius="10"
-                Background="{DynamicResource Brush.WarningSoft}"
+                Background="{DynamicResource Brush.PendingCard.Badge}"
                 Visibility="{Binding ShowOffPagePendingBanner, ElementName=Root, Converter={StaticResource VisibleWhenTrue}}">
             <DockPanel LastChildFill="True">
                 <Button x:Name="OpenOffPagePendingBannerButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}"

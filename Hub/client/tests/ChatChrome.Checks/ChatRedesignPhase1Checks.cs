@@ -2824,8 +2824,13 @@ internal static class ChatRedesignPhase1Checks
             original with { Sequence = 8, ActivityId = "list-edit", StartedAt = at.AddSeconds(1), ObservedAt = at.AddSeconds(2),
                 EndedAt = at.AddSeconds(2), DurationMs = 1000, Subtype = "edit", Summary = "对齐回复引用与正文", TurnKey = "list-second" },
             original with { Sequence = 9, ActivityId = "list-test", StartedAt = at.AddSeconds(3), ObservedAt = at.AddSeconds(6),
-                EndedAt = at.AddSeconds(6), DurationMs = 3000, Subtype = "command", Summary = "完成窄窗布局检查", TurnKey = null }
-        ], false, 9));
+                EndedAt = at.AddSeconds(6), DurationMs = 3000, Subtype = "command", Summary = "完成窄窗布局检查", TurnKey = null },
+            listFeed.Items.Single(row => row.View.ActivityId == "act-cmd-1").View with
+            {
+                Sequence = 10, ActivityId = "list-skill", StartedAt = at.AddSeconds(-2), ObservedAt = at.AddSeconds(-1),
+                EndedAt = at.AddSeconds(-1), DurationMs = 1000, Subtype = "skill", Summary = "Skill"
+            }
+        ], false, 10));
         Drain();
         // 9. Sole header ListFilterPopup hosts ChatListFilterPanel (Light + Dark wide screenshots with filter open & expanded approval visible)
         listRows.ScrollIntoView(fixture.PendingApproval);
@@ -3159,9 +3164,16 @@ internal static class ChatRedesignPhase1Checks
         var parent = buttons.Single(button => button.DataContext == run);
         var children = buttons.Where(button => button.DataContext is ChatListActivityRowViewModel).ToArray();
         double Left(FrameworkElement element) => element.TranslatePoint(default, rows).X;
+        double GlyphLeft(Button button) => Left(Descendants<Border>(button).Single(b => b.Name == "OperationGlyph"));
+        double MarkerCenter(Button button)
+        {
+            var mark = Descendants<Border>(button).Single(b => b.Name == "TypeMark");
+            return Left(mark) + mark.ActualWidth / 2;
+        }
         Assert(children.Length == run.Items.Count && children.All(child => child.ActualHeight <= 42
-            && Math.Abs(Left(child) - Left(parent) - indent) <= 1),
-            $"tool headers lost their single-line {indent} DIP indentation");
+            && Math.Abs(GlyphLeft(child) - GlyphLeft(parent) - indent) <= 1
+            && Math.Abs(MarkerCenter(child) - MarkerCenter(parent)) <= 1),
+            $"tool content lost its {indent} DIP indentation or moved the type marker");
         var tool = children.First();
         var label = Descendants<TextBlock>(tool).Single(text => text.Name == "OperationKind");
         var detail = Descendants<TextBlock>(root).Single(text => text.Name == "ActivityStatus" && text.IsVisible);
@@ -3173,7 +3185,35 @@ internal static class ChatRedesignPhase1Checks
         var background = rows.Items.OfType<ChatListBackgroundRowViewModel>().Single(row => row.Item.Row.Source.Task.Id == "bg-alice-cmd1");
         var command = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(background);
         var commandRow = Descendants<Button>(command).Single(button => button.Name == "RowButton");
-        Assert(Math.Abs(Left(commandRow) - Left(parent)) <= 1, "group header shifted away from the independent background row");
+        Assert(Math.Abs(Left(commandRow) - Left(parent)) <= 1 && Math.Abs(MarkerCenter(commandRow) - MarkerCenter(parent)) <= 1,
+            "group header shifted away from the independent background row");
+        var skill = rows.Items.OfType<ChatListActivityRowViewModel>().Single(row => row.View.ActivityId == "list-skill");
+        var skillRow = Descendants<Button>((DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(skill))
+            .Single(button => button.Name == "RowButton");
+        Assert(rows.Items.IndexOf(background) < rows.Items.IndexOf(skill) && rows.Items.IndexOf(skill) < rows.Items.IndexOf(run)
+            && Descendants<HubIcon>(skillRow).Any(icon => icon.Kind == "Sparkle")
+            && Descendants<HubIcon>(commandRow).Any(icon => icon.Kind == "Prompt")
+            && Math.Abs(MarkerCenter(skillRow) - MarkerCenter(parent)) <= 1, "A/B/A category markers are missing or misaligned");
+        if (!SystemParameters.HighContrast)
+        {
+            static Color Tint(Button button)
+            {
+                var stops = ((LinearGradientBrush)button.Background).GradientStops;
+                Assert(stops[0].Color.A > 0 && stops[^1].Color.A == 0, "identity tint did not fade out");
+                return stops[0].Color;
+            }
+            Assert(Tint(commandRow) == Tint(parent) && Tint(skillRow) != Tint(parent), "A/B/A lost the original friend colors");
+        }
+        var approval = rows.Items.OfType<InteractionCardViewModel>().Single(row => row.IsPending);
+        var card = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(approval);
+        var cardHeader = Descendants<Button>(card).Single(button => button.Name == "RowButton");
+        var divider = Descendants<Border>(root).Single(border => border.Name == "GroupDetail");
+        var cardDivider = Descendants<Border>(card).Single(border => border.Child is StackPanel { Name: "FullCardHost" });
+        Assert(approval.IsListExpanded && cardDivider.IsVisible && divider.IsVisible &&
+            Math.Abs(MarkerCenter(cardHeader) - MarkerCenter(parent)) <= 1 &&
+            cardDivider.BorderThickness == divider.BorderThickness && divider.BorderThickness.Top == 1 &&
+            cardDivider.Padding.Top == divider.Padding.Top && cardDivider.Padding.Bottom == divider.Padding.Bottom,
+            $"approval/group: open={approval.IsListExpanded}, padding={cardDivider.Padding}/{divider.Padding}, markers={MarkerCenter(cardHeader)}/{MarkerCenter(parent)}");
     }
 
     private static void CheckPlanHierarchy(ListBox rows, ChatListActivityRowViewModel plan)
@@ -3185,6 +3225,8 @@ internal static class ChatRedesignPhase1Checks
         Assert(plan.UserAnchorMessageId is not null && Math.Abs(CenterY(jump) - CenterY(status)) <= 1
             && root.ActualWidth - jump.TranslatePoint(new Point(jump.ActualWidth, 0), root).X <= 10,
             "plan jump did not sit at the right end of the metadata row");
+        var meter = Descendants<ProgressBar>(root).Single(bar => bar.IsVisible);
+        Assert(Math.Abs(meter.Value - 1.0 / 3) < .001, "the plan meter did not reflect reported counts");
         var steps = Descendants<HubIcon>(root).Where(icon => icon.Name == "Step").ToArray();
         Assert(steps.Select(icon => icon.Kind).SequenceEqual(new[] { "Check", "Play", "Clock" })
             && Descendants<TextBlock>(root).Single(text => text.Name == "StepText" && text.FontWeight == FontWeights.SemiBold)
@@ -3231,7 +3273,6 @@ internal static class ChatRedesignPhase1Checks
             Phase1MainWindowFixture.SaveElement(pop, output, "timeline-popout-480.png");
 
             var rows = (ListBox)surface.FindName("Rows");
-            var viewer = Descendants<ScrollViewer>(rows).First();
             var run = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(group =>
                 group.Items.Any(item => item.View.ActivityId == "list-read"));
             var plan = surface.Activities!.Items.Single(item => item.View.ActivityId == "act-plan-1");
@@ -3243,14 +3284,27 @@ internal static class ChatRedesignPhase1Checks
                 var container = (DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(row);
                 return Descendants<Button>(container).Single(button => button.Name == "RowButton" && button.DataContext == row);
             }
-            pop.Activate();
+            foreach (var theme in new[] { ThemeChoice.Light, ThemeChoice.Dark })
             foreach (var width in new[] { 480, 1100 })
             {
+                fixture.SetTheme(theme);
+                pop.Activate();
                 pop.Width = width;
+                pop.Height = 1020;
                 Drain();
+                var viewer = Descendants<ScrollViewer>(rows).First();
+                var suffix = theme == ThemeChoice.Dark ? $"{width}" : $"light-{width}";
                 viewer.ScrollToBottom();
                 Drain();
-                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-closed-{width}.png");
+                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-closed-{suffix}.png");
+                var pending = Header(fixture.PendingApproval);
+                Assert(pending.Focus(), "pending approval could not receive focus");
+                InvokeButton(pending);
+                Drain();
+                Assert(pending.IsKeyboardFocused && !fixture.PendingApproval.IsListExpanded, "closing an approval moved focus");
+                InvokeButton(pending);
+                Drain();
+                Assert(pending.IsKeyboardFocused && fixture.PendingApproval.IsListExpanded, "opening an approval moved focus");
                 var header = Header(run);
                 Assert(header.Focus(), "group header could not receive focus");
                 InvokeButton(header);
@@ -3272,7 +3326,30 @@ internal static class ChatRedesignPhase1Checks
                     $"reading width {column.ActualWidth} at {pop.ActualWidth} DIP");
                 Console.WriteLine($"Timeline {pop.ActualWidth} DIP: column {column.ActualWidth} DIP");
                 CheckToolHierarchy(rows, run, width == 480 ? 20 : 32);
-                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-tools-{width}.png");
+                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-tools-{suffix}.png");
+                if (width == 1100)
+                {
+                    // Exercise WPF's hover trigger without moving the desktop cursor.
+                    var skill = surface.Activities.Items.Single(item => item.View.ActivityId == "list-skill");
+                    var skillButton = Header(skill);
+                    var face = (Border)skillButton.Template.FindName("Face", skillButton);
+                    var hover = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+                    var previous = skillButton.IsMouseOver;
+                    try
+                    {
+                        skillButton.SetValue(hover, true);
+                        Drain();
+                        Assert(face.Background == skillButton.FindResource("Brush.Hover") &&
+                            (SystemParameters.HighContrast || skillButton.Background is LinearGradientBrush),
+                            "hover obscured the friend's tint or lost its feedback");
+                        Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-hover-{suffix}.png");
+                    }
+                    finally
+                    {
+                        skillButton.SetValue(hover, previous);
+                    }
+                }
                 InvokeButton(tool);
                 Drain();
                 Assert(tool.IsKeyboardFocused && !run.Items[0].IsExpanded, "closing a tool moved focus");
@@ -3283,7 +3360,7 @@ internal static class ChatRedesignPhase1Checks
                 viewer.ScrollToTop();
                 Drain();
                 var planButton = Header(plan);
-                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-closed-{width}.png");
+                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-closed-{suffix}.png");
                 Assert(planButton.Focus(), "the plan header could not receive focus");
                 InvokeButton(planButton);
                 Drain();
@@ -3291,7 +3368,7 @@ internal static class ChatRedesignPhase1Checks
                 rows.ScrollIntoView(plan);
                 Drain();
                 CheckPlanHierarchy(rows, plan);
-                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-{width}.png");
+                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-{suffix}.png");
                 InvokeButton(planButton);
                 Drain();
                 Assert(planButton.IsKeyboardFocused && !plan.IsExpanded, "closing the plan moved focus");
