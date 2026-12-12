@@ -331,11 +331,20 @@ internal static class FlatShellChecks
     {
         var title = (TextBlock)chat.FindName("ConversationTitle");
         var heading = (FrameworkElement)chat.FindName("ConversationHeading");
-        var row = (FrameworkElement)chat.FindName("TitleRow");
+        var divider = (FrameworkElement)chat.FindName("HeaderDivider");
+        var bottom = divider.TranslatePoint(default, chat.Header).Y;
+        var center = title.TranslatePoint(new Point(0, title.ActualHeight / 2), chat.Header);
         Assert(chat.FindName("HeaderLiveStatus") is null && title.IsVisible && title.ActualHeight > 0
             && Math.Abs(heading.ActualHeight - title.ActualHeight) <= 1
-            && row.ActualHeight <= Math.Max(CaptionArea.ButtonsHeight, title.ActualHeight) + 1,
-            $"header retained the summary or its space: title={title.RenderSize}, heading={heading.RenderSize}, row={row.RenderSize}");
+            && Math.Abs(center.X - 28) <= 1 && Math.Abs(center.Y - bottom / 2) <= 0.51,
+            $"left title is not centered between the header top and divider: title={center}, divider={bottom}");
+        var titleRect = new Rect(title.TranslatePoint(default, chat.Header), title.RenderSize);
+        foreach (var name in new[] { "PresentationTabs", "HeaderTools" })
+        {
+            var strip = (FrameworkElement)chat.FindName(name);
+            Assert(!titleRect.IntersectsWith(new Rect(strip.TranslatePoint(default, chat.Header), strip.RenderSize)),
+                $"title overlaps {name}");
+        }
     }
 
     internal static void AssertCenteredTabs(ChatView chat, bool stacked)
@@ -357,7 +366,8 @@ internal static class FlatShellChecks
         var caption = (FrameworkElement)window.FindName("CaptionButtons");
         AssertCaptionClear(window, caption, chat.Header, "minimum-width header");
         var heading = (FrameworkElement)chat.FindName("ConversationHeading");
-        Assert(heading.TranslatePoint(new Point(heading.ActualWidth, 0), caption).X <= 0, "title under caption buttons");
+        Assert(!new Rect(heading.TranslatePoint(default, caption), heading.RenderSize).IntersectsWith(new Rect(caption.RenderSize)),
+            "title under caption buttons");
         foreach (var button in Descendants<ButtonBase>(chat.Header).Where(b => b.IsVisible && b.IsEnabled))
         {
             var center = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), window);
@@ -372,20 +382,19 @@ internal static class FlatShellChecks
         window.UpdateLayout();
         var header = chat.Header;
         var title = (FrameworkElement)chat.FindName("ConversationTitle");
-        var row = (FrameworkElement)chat.FindName("TitleRow");
+        var divider = (FrameworkElement)chat.FindName("HeaderDivider");
+        var top = header.TranslatePoint(default, window).Y;
+        var bottom = divider.TranslatePoint(default, window).Y;
         var titleCenter = title.TranslatePoint(new Point(0, title.ActualHeight / 2), window);
-        var rowCenter = row.TranslatePoint(new Point(0, row.ActualHeight / 2), window);
-        Assert(Math.Abs(titleCenter.X - rowCenter.X) <= 0.51 && Math.Abs(titleCenter.Y - rowCenter.Y) <= 0.51,
-            $"title must start on the left and center vertically: title={titleCenter}, row={rowCenter}");
+        Assert(Math.Abs(titleCenter.Y - (top + bottom) / 2) <= 0.51, $"title={titleCenter}, top={top}, bottom={bottom}");
         var caption = (FrameworkElement)window.FindName("CaptionButtons");
         foreach (var button in Descendants<Button>(caption))
         {
             var center = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), window);
-            Assert(Math.Abs(center.Y - titleCenter.Y) <= 0.51 && Math.Abs(center.Y - rowCenter.Y) <= 0.51
-                && window.InputHitTest(center) is DependencyObject hit && (hit == button || button.IsAncestorOf(hit)),
-                $"{button.Name} is occluded or out of alignment: button={center}, title={titleCenter}, row={rowCenter}");
+            Assert(window.InputHitTest(center) is DependencyObject hit && (hit == button || button.IsAncestorOf(hit)),
+                $"{button.Name} is occluded at {center}");
         }
-        Console.WriteLine($"Header {window.GetType().Name} {window.ActualWidth:F0} DIP: title={titleCenter.Y:F1}, row={rowCenter.Y:F1}, buttons={caption.TranslatePoint(new Point(0, caption.ActualHeight / 2), window).Y:F1}");
+        Console.WriteLine($"Header {window.GetType().Name} {window.ActualWidth:F0} DIP: title={titleCenter.Y:F1}, header={(top + bottom) / 2:F1}, top={top:F1}, divider={bottom:F1}");
         Assert(WindowDrag.GetIsEnabled(header), "the conversation header has no window drag behavior");
         bool IsDragAt(FrameworkElement element, Point point) =>
             WindowDrag.IsDragSurface(header, window.InputHitTest(element.TranslatePoint(point, window)) as DependencyObject);

@@ -251,7 +251,7 @@ internal static partial class ConversationBranchChecks
             fullTitle.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Assert(title.ActualWidth > 0 && title.ActualWidth < fullTitle.DesiredSize.Width
                 && titlePos.X + title.ActualWidth <= headerBar.ActualWidth
-                && titlePos.Y + title.ActualHeight <= toolsPos.Y,
+                && titlePos.X + title.ActualWidth < toolsPos.X,
                 $"long title overlapped the header tools: title={title.RenderSize}, tools={toolsPos}");
             Save(window, screenshots, "branch-title-long.png");
             Guid? requested = null;

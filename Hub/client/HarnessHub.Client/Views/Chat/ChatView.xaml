@@ -1579,15 +1579,12 @@
                 <ColumnDefinition x:Name="RightSlot" Width="0" />
             </Grid.ColumnDefinitions>
 
-            <!-- 标题行单独避让窗口按钮，下一行的操作随可用宽度换行。 -->
+            <!-- 标题在整个页头中垂直居中。操作区避让窗口按钮，页签始终水平居中。 -->
             <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="12,0,12,0" Background="{DynamicResource Brush.Chat.Base}"
                     behaviors:WindowDrag.IsEnabled="True" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                 <StackPanel Background="Transparent">
-                    <DockPanel x:Name="TitleRow" Margin="16,0,0,2" MinHeight="{x:Static controls:CaptionArea.ButtonsHeight}" Background="Transparent">
-                        <FrameworkElement DockPanel.Dock="Right"
-                                          Width="{Binding (controls:CaptionArea.Inset), RelativeSource={RelativeSource Self}}"
-                                          IsHitTestVisible="False" />
-                        <StackPanel x:Name="ConversationHeading" VerticalAlignment="Center" Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="True">
+                    <chatViews:ChatHeaderPanel x:Name="TitleRow" Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="True">
+                        <StackPanel x:Name="ConversationHeading" Margin="16,0,0,0" VerticalAlignment="Center" Background="Transparent">
                             <StackPanel.ContextMenu>
                                 <ContextMenu x:Name="DirectHeaderMenu" Opened="OnDirectHeaderMenuOpened" />
                             </StackPanel.ContextMenu>
@@ -1596,12 +1593,6 @@
                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
                                        ToolTip="{Binding SelectedGroup.HeaderTitle}" />
                         </StackPanel>
-                    </DockPanel>
-                    <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="17,0,0,4"
-                               Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
-                               Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-
-                    <chatViews:ChatHeaderPanel Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="True">
                         <StackPanel x:Name="PresentationTabs" Orientation="Horizontal" VerticalAlignment="Bottom">
                             <ToggleButton x:Name="BubbleTab" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.Header.TabChat}"
                                           IsChecked="True" Click="OnBubbleTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabChat}" />
@@ -1779,7 +1770,12 @@
                     </Popup>
                 </StackPanel>
             </Border>
-            <Rectangle Grid.Row="1" Grid.ColumnSpan="2" Height="1" Fill="{DynamicResource Brush.BorderHairline}" />
+            <StackPanel Grid.Row="1" Grid.ColumnSpan="2">
+                <Rectangle x:Name="HeaderDivider" Height="1" Fill="{DynamicResource Brush.BorderHairline}" />
+                <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="28,4,12,4"
+                               Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
+                               Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+            </StackPanel>
 
             <!-- 平净阅读底色（移除旧极光渐变，沿用 DropRoot 的 Brush.Chat.Base） -->
             <Border x:Name="ChatAurora" Grid.Row="2" Grid.RowSpan="2" Background="Transparent" IsHitTestVisible="False" />
