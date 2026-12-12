@@ -44,7 +44,6 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     private bool showTasks = true;
     private bool showDecisions = true;
     private bool showSystem = true;
-    private bool showDayDividers = true;
     private bool showPhases = true;
     private bool showBackgroundTasks = true;
     private bool showTools = true;
@@ -127,11 +126,11 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         set => SetFilter(ref showSystem, value);
     }
 
-    /// <summary>Date separators are the only aggregation currently backed by real timeline data.</summary>
+    /// <summary>The date chip toggles separators independently of phase visibility.</summary>
     public bool ShowDayDividers
     {
-        get => showDayDividers;
-        set => SetFilter(ref showDayDividers, value);
+        get => aggregation == ChatListAggregation.Day;
+        set => Aggregation = value ? ChatListAggregation.Day : ChatListAggregation.Phase;
     }
 
     public bool ShowPhases
@@ -214,7 +213,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         set => SetGranularity(value);
     }
 
-    /// <summary>适度聚合。</summary>
+    /// <summary>按好友聚合。</summary>
     public bool IsAggregated
     {
         get => granularity == ChatListGranularity.Aggregated;
@@ -247,7 +246,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     }
 
     public bool HasFilters => mentionsMe || pendingOnly || !showMessages || !showCards || !showTasks || !showDecisions || !showSystem
-        || !showDayDividers || !showPhases || !showBackgroundTasks || !showTools || !showSkills || !showSubagents || !showPlanChanges
+        || !showPhases || !showBackgroundTasks || !showTools || !showSkills || !showSubagents || !showPlanChanges
         || aggregation != ChatListAggregation.Phase || granularity != ChatListGranularity.Aggregated;
 
     /// <summary>
@@ -336,7 +335,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Rows that involve the user: @me, a reply to one of my messages, or a card waiting on me.</summary>
-    public int InvolvesMeCount => mentionCount;
+    public int InvolvesMeCount => mentionCount + pendingCount;
 
     /// <summary>Rows that carry conversation content; dividers and the paging edge do not count.</summary>
     public int VisibleContentCount
@@ -363,7 +362,6 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
             if (!showTasks) parts.Add($"−{Loc.T("Chat.List.Tasks")}");
             if (!showDecisions) parts.Add($"−{Loc.T("Chat.List.Decisions")}");
             if (!showSystem) parts.Add($"−{Loc.T("Chat.List.System")}");
-            if (!showDayDividers) parts.Add($"−{Loc.T("Chat.List.DayDividers")}");
             if (!showPhases) parts.Add($"−{Loc.T("Chat.List.Phases")}");
             if (!showBackgroundTasks) parts.Add($"−{Loc.T("Chat.List.Background")}");
             if (!showTools) parts.Add($"−{Loc.T("Chat.List.Tools")}");
@@ -385,7 +383,6 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         showTasks = true;
         showDecisions = true;
         showSystem = true;
-        showDayDividers = true;
         showPhases = true;
         showBackgroundTasks = true;
         showTools = true;
@@ -422,7 +419,7 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
     public bool Matches(object item)
     {
         if (item is HistoryEdgeViewModel) return true;
-        if (item is DayDividerViewModel) return showDayDividers;
+        if (item is DayDividerViewModel) return ShowDayDividers;
         if (mentionsMe && !Involves(item)) return false;
         if (pendingOnly && !IsPending(item)) return false;
         return item switch
@@ -560,6 +557,8 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         if (aggregation == value) return;
         aggregation = value;
         OnPropertyChanged(nameof(Aggregation));
+        OnPropertyChanged(nameof(ShowDayDividers));
+        View.Refresh();
         OnPropertyChanged(nameof(AggregateByPhase));
         OnPropertyChanged(nameof(AggregateByDay));
         OnPropertyChanged(nameof(NoAggregation));
@@ -660,15 +659,18 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         }
 
         // 已加载的回复各自成行，所以它们也计入内容与「涉及我」。
-        var replies = LoadedReplies();
+        var roots = group.TimelineItems.OfType<MessageItemViewModel>().Select(message => message.MessageId).OfType<Guid>().ToHashSet();
+        var replies = LoadedReplies().Where(reply => reply.MessageId is not { } id || !roots.Contains(id)).ToArray();
         foreach (var reply in replies)
         {
             if (Involves(reply)) mentions++;
             content++;
         }
 
+        var previousInvolved = InvolvesMeCount;
         PendingCount = pending;
         MentionCount = mentions;
+        if (previousInvolved != InvolvesMeCount) OnPropertyChanged(nameof(InvolvesMeCount));
         VisibleContentCount = mentionsMe || pendingOnly || !HasAllKinds
             ? View.Cast<object>().Count(item => item is not DayDividerViewModel and not HistoryEdgeViewModel)
               + replies.Count(reply => Matches(reply))

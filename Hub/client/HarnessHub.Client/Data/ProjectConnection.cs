@@ -645,9 +645,14 @@ public sealed partial class ProjectConnection : IDisposable
     internal ChatActivitySnapshotLoader SnapshotLoader => snapshotLoader;
     internal TimelineActivitiesViewModel TimelineActivities => timelineActivities;
 
-    private bool HasMoreOlderHistory => olderCursor is not null || snapshotLoader.HasMoreHistory;
+    private bool HasMoreOlderHistory => olderCursor is not null || snapshotLoader.HasMoreHistory || timelineActivities.HasMoreHistory;
 
-    private void OnTimelineActivitiesChanged() => attributionLoader.RequestRefresh();
+    private void OnTimelineActivitiesChanged()
+    {
+        SyncHistoryEdgeHasMore();
+        attributionLoader.RequestRefresh();
+    }
+
     private void OnAttributionsApplied() => snapshotLoader.RequestRefresh();
     private void OnSnapshotHistoryStateChanged(object? sender, EventArgs args) => SyncHistoryEdgeHasMore();
 
@@ -949,7 +954,6 @@ public sealed partial class ProjectConnection : IDisposable
                 attributionLoader.RequestRefresh();
                 if (snapshotLoader.HasMoreHistory)
                     await snapshotLoader.LoadOlderAsync(cancellationToken, throwOnError: false);
-                _ = timelineActivities.LoadOlderAsync();
             }
             else if (snapshotLoader.HasMoreHistory)
             {
@@ -959,10 +963,14 @@ public sealed partial class ProjectConnection : IDisposable
                 if (!ReferenceEquals(edge, loadingEdge))
                     throw new OperationCanceledException(cancellationToken);
                 attributionLoader.RequestRefresh();
-                _ = timelineActivities.LoadOlderAsync();
             }
 
-            SyncHistoryEdgeHasMore();
+            if (timelineActivities.HasMoreHistory)
+            {
+                VerifyNavigation(version, cancellationToken);
+                await timelineActivities.LoadOlderAsync(cancellationToken);
+                VerifyNavigation(version, cancellationToken);
+            }
         }
         catch (OperationCanceledException)
         {

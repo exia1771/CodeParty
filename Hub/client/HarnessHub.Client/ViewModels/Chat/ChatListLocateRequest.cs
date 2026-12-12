@@ -26,11 +26,10 @@ public sealed record ChatListLocateRequest(
             ActivityId: activity.View.ActivityId,
             SessionTaskId: activity.View.SessionTaskId,
             AgentId: activity.View.AgentId),
-        ChatListActivityGroupViewModel group when group.Items.Count > 0 => new ChatListLocateRequest(
-            MessageId: group.Items[0].UserAnchorMessageId,
-            ActivityId: group.Items[0].View.ActivityId,
-            SessionTaskId: group.Items[0].View.SessionTaskId,
-            AgentId: group.Items[0].View.AgentId),
+        ChatListBackgroundRowViewModel background when background.UserAnchorMessageId is { } anchor =>
+            new ChatListLocateRequest(MessageId: anchor, AgentId: background.Item.Row.Source.AgentId),
+        ChatListActivityGroupViewModel group when group.Items.FirstOrDefault(item => item.UserAnchorMessageId is not null) is { } target =>
+            FromRow(target),
         ChatListPhaseRowViewModel phase => new ChatListLocateRequest(SessionTaskId: phase.TaskId),
         _ => new ChatListLocateRequest()
     };

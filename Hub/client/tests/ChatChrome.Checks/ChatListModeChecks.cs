@@ -32,6 +32,7 @@ internal static class ChatListModeChecks
 {
     public static void Run(string? output)
     {
+        CheckConnectedTimeline();
         var agentId = Guid.NewGuid();
         var friend = new MemberViewModel("合成好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = agentId };
         var group = new GroupViewModel("列表模式候选", "固定合成数据", [Colors.CadetBlue, Colors.SteelBlue], [friend], new Channel());
@@ -123,6 +124,13 @@ internal static class ChatListModeChecks
             Assert(filterButton.Visibility == Visibility.Visible, "filter button did not appear with list mode");
 
             var surface = (ChatListView)view.FindName("ListSurface");
+            void UseActivityFeed(TimelineActivitiesViewModel next)
+            {
+                group.TimelineActivities?.Dispose();
+                group.SetTimelineActivities(next);
+                next.Start();
+                Assert(surface.Activities == next, "the list did not follow the shared group feed");
+            }
             var list = (ListBox)surface.FindName("Rows");
             Assert(view.IsListMode, "list mode was not selected");
             Assert(surface.IsVisible && history.Visibility == Visibility.Collapsed, "switching to list did not swap the surfaces");
@@ -235,8 +243,7 @@ internal static class ChatListModeChecks
                 "phase progress segments do not match the task's own step counts");
             Assert(pendingCard.IsListExpanded, "the pending card row was not opened with its real controls");
 
-            // 简单审批：一条紧凑行直接给原卡自己的批准/拒绝操作，卡片自带的纯文本说明不删；
-            // 说明是 Markdown 时不降级成纯文本，仍交给原卡渲染。
+            // Both plain and Markdown explanations use the real approval form, below a stable row.
             const string plainExplanation = "运行隔离回归：只读临时目录，不触及生产数据";
             list.ScrollIntoView(pendingCard);
             list.UpdateLayout();
@@ -252,16 +259,12 @@ internal static class ChatListModeChecks
             Pause(250);
             var cardContainer = list.ItemContainerGenerator.ContainerFromItem(pendingCard) as DependencyObject
                 ?? throw new InvalidOperationException("pending card row was not realized");
-            var compact = Descendants<Border>(cardContainer).FirstOrDefault(border => border.Name == "CompactConfirmRow");
-            var fullCard = Descendants<StackPanel>(cardContainer).FirstOrDefault(panel => panel.Name == "FullCardHost");
-            Assert(compact is not null && fullCard is not null, "the pending confirm row lost its compact or full part");
-            Assert(compact!.IsVisible && !fullCard!.IsVisible,
-                "a pending confirm card with a plain explanation was not shown as one compact row");
-            Assert(Descendants<TextBlock>(compact).Any(text => text.Text == plainExplanation && text.IsVisible),
-                "the card's own plain explanation was dropped from the compact row");
-            Assert(Descendants<Button>(compact).Any(button => ReferenceEquals(button.Command, pendingCard.ConfirmCommand) && button.IsVisible)
-                && Descendants<Button>(compact).Any(button => ReferenceEquals(button.Command, pendingCard.DeclineCommand) && button.IsVisible),
-                "the compact row did not carry the card's own approve and decline commands");
+            var fullCard = Descendants<StackPanel>(cardContainer).Single(panel => panel.Name == "FullCardHost");
+            Assert(fullCard.IsVisible && Descendants<TextBox>(fullCard).Any(text => text.Text == plainExplanation && text.IsVisible),
+                "the plain approval explanation was dropped from the expanded form");
+            Assert(Descendants<Button>(fullCard).Any(button => ReferenceEquals(button.Command, pendingCard.ConfirmCommand) && button.IsVisible)
+                && Descendants<Button>(fullCard).Any(button => ReferenceEquals(button.Command, pendingCard.DeclineCommand) && button.IsVisible),
+                "the approval form did not retain the original business commands");
 
             pendingCard.Apply(new InteractionView
             {
@@ -274,10 +277,8 @@ internal static class ChatListModeChecks
             Pause(250);
             cardContainer = list.ItemContainerGenerator.ContainerFromItem(pendingCard) as DependencyObject
                 ?? throw new InvalidOperationException("pending card row was not realized after the body format changed");
-            compact = Descendants<Border>(cardContainer).FirstOrDefault(border => border.Name == "CompactConfirmRow");
-            fullCard = Descendants<StackPanel>(cardContainer).FirstOrDefault(panel => panel.Name == "FullCardHost");
-            Assert(compact is not null && fullCard is not null && !compact.IsVisible && fullCard.IsVisible,
-                "a Markdown explanation was flattened into the compact row instead of keeping the original card");
+            Assert(Descendants<SelectableMessage>(cardContainer).Any(text => text.IsVisible),
+                "the Markdown explanation was not rendered in place");
 
             // 还原成纯文本说明，后续截图与断言看到的仍是常见形态。
             pendingCard.Apply(new InteractionView
@@ -292,6 +293,17 @@ internal static class ChatListModeChecks
             var background = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().SingleOrDefault()
                 ?? throw new InvalidOperationException("authoritative BackgroundTask did not produce a compact row");
             Assert(background.IsSubagent && background.StatusText.Length > 0, "background row lost its real kind/status");
+            background.Item.ApplyHistory([new ReceiverBackgroundTaskOperation
+            {
+                Id = "operation", Tool = "read", Summary = "检查样例文件", At = now, Status = "completed"
+            }], now, background.Item.HistoryRevision);
+            background.Item.IsExpanded = true;
+            list.ScrollIntoView(background);
+            list.UpdateLayout();
+            Drain();
+            Assert(Descendants<TextBlock>(list).Any(text => text.IsVisible && text.Text == "检查样例文件"),
+                "expanding the subagent did not show its reported operation");
+            background.Item.IsExpanded = false;
 
             for (var index = 0; index < 8; index++)
             {
@@ -305,7 +317,7 @@ internal static class ChatListModeChecks
             [
                 new TimelineActivityView
                 {
-                    Sequence = 1, ActivityId = "synth-tool", AgentId = agentId, MembershipId = membershipId,
+                    Sequence = 2, ActivityId = "synth-tool", AgentId = agentId, MembershipId = membershipId,
                     BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "read",
                     Summary = "读取 2 个文件", Status = ReceiverWorkItemStatuses.Completed,
                     StartedAt = now.AddMinutes(-1), EndedAt = now, ObservedAt = now, DurationMs = 420,
@@ -313,7 +325,7 @@ internal static class ChatListModeChecks
                 },
                 new TimelineActivityView
                 {
-                    Sequence = 2, ActivityId = "synth-skill", AgentId = agentId, MembershipId = membershipId,
+                    Sequence = 1, ActivityId = "synth-skill", AgentId = agentId, MembershipId = membershipId,
                     BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "skill",
                     Summary = "加载 wpf-timeline-patterns", Status = ReceiverWorkItemStatuses.Completed,
                     StartedAt = now.AddMinutes(-1), EndedAt = now, ObservedAt = now, DurationMs = 800,
@@ -381,7 +393,7 @@ internal static class ChatListModeChecks
                     Sequence = 0, ActivityId = "synth-older", AgentId = agentId, MembershipId = membershipId,
                     BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "command",
                     Summary = "运行验证命令", Status = ReceiverWorkItemStatuses.Completed,
-                    StartedAt = now.AddMinutes(-3), ObservedAt = now.AddMinutes(-3), TimeSource = "receiver_observed"
+                    StartedAt = now.AddMinutes(-13), ObservedAt = now.AddMinutes(-13), TimeSource = "receiver_observed"
                 },
                 page.Items[0] with { ActivityId = "synth-head", Sequence = 0, StartedAt = now.AddSeconds(-90),
                     TurnKey = null, SessionKey = "previous-session" }
@@ -398,12 +410,12 @@ internal static class ChatListModeChecks
                 admin,
                 SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
                 entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, TimelineActivities = true });
-            surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
+            UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
             Pause(500);
             var groups = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().ToArray();
             Assert(groups.Length == 1 && !groups[0].IsExpanded && groups[0].Owner == friend
                 && groups[0].Items.Select(row => row.View.ActivityId).SequenceEqual(
-                    new[] { "synth-tool", "synth-skill", "synth-tool-other-turn", "synth-unturned", "synth-plan" }),
+                    new[] { "synth-skill", "synth-tool", "synth-tool-other-turn", "synth-unturned", "synth-plan" }),
                 "tools, skills and plans across turns did not retain their order in one friend group");
             // 只有真正绑定阶段的观测被折进阶段摘要；两位好友重叠的阶段各折各的，其余行留在原时间位置。
             folded = surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().ToArray();
@@ -475,26 +487,33 @@ internal static class ChatListModeChecks
                 && surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().SelectMany(g => g.Items)
                     .Concat(surface.VisibleRows.OfType<ChatListActivityRowViewModel>()).All(row => !row.IsSkill),
                 "Skill filter did not hide the real Skill row");
-            surface.Filter!.ShowSkills = true;
-            Pause(150);
 
             Assert(surface.Activities!.HasMoreHistory, "initial page did not expose older history");
-            surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single().IsExpanded = true;
+            var filteredRun = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
+            Assert(filteredRun.Key == "synth-skill" && filteredRun.Items[0].View.ActivityId == "synth-tool",
+                "the filtered Skill was not the original run boundary");
+            filteredRun.IsExpanded = true;
             Pause(150);
             var pagingScroll = Descendants<ScrollViewer>(list).First();
             pagingScroll.ScrollToTop();
             list.UpdateLayout();
             Pause(150);
+            double EarlyTop() => ((FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(early))
+                .TranslatePoint(default, pagingScroll).Y;
+            var earlyTop = EarlyTop();
             var beforeOffset = pagingScroll.VerticalOffset;
             Pump(surface.Activities.LoadOlderAsync());
             Pause(250);
             Assert(surface.Activities.Items.Count == 10 && surface.Activities.Items.Any(row => row.View.ActivityId == "synth-older"),
                 "NextSequence history page did not prepend the older observation");
             var extended = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
-            Assert(extended.IsExpanded && extended.Items.Count == 6 && extended.Items[0].View.ActivityId == "synth-head"
-                && extended.Items[1].View.ActivityId == "synth-tool", "history prepend split or collapsed the open run");
-            Assert(pagingScroll.ScrollableHeight <= 1 || pagingScroll.VerticalOffset > beforeOffset + 1,
-                "older page did not keep the reader's viewport anchored");
+            Assert(extended.IsExpanded && extended.Items.Count == 5 && extended.Items[0].View.ActivityId == "synth-head"
+                && extended.Items[1].View.ActivityId == "synth-tool", "history prepend lost expansion behind a hidden Skill");
+            Assert(pagingScroll.VerticalOffset > beforeOffset + 1 && Math.Abs(EarlyTop() - earlyTop) <= 1,
+                $"older page shifted the visible message from {earlyTop} to {EarlyTop()} (offset {beforeOffset} to {pagingScroll.VerticalOffset})");
+            surface.Filter.ShowSkills = true;
+            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single() is { IsExpanded: true, Items.Count: 6 },
+                "restoring the hidden Skill collapsed the extended group");
             surface.Activities.Reset();
             Pause(500);
             Assert(surface.Activities.Items.Count == 8 && surface.Activities.Items.All(row => row.View.ActivityId != "synth-older"),
@@ -629,7 +648,7 @@ internal static class ChatListModeChecks
                 "a root, or a reply that only shares my thread root, was counted as a direct reply to me");
             Assert(list.Items.OfType<InteractionCardViewModel>().Any(card => card.IsPending),
                 "涉及我 dropped the card that is waiting on me");
-            Assert(surface.Filter.PendingCount == 1 && surface.Filter.MentionCount == 2,
+            Assert(surface.Filter.PendingCount == 1 && surface.Filter.MentionCount == 2 && surface.Filter.InvolvesMeCount == 3,
                 "filter counts do not match the synthetic timeline");
 
             surface.Filter.ShowMessages = false;
@@ -693,23 +712,17 @@ internal static class ChatListModeChecks
             Assert(filterButton.IsVisible && filterButton.Focusable && filterButton.ToolTip is not null,
                 "narrow window lost the accessible filter entry");
             Pause(350);
-            // 窄窗：两个原操作排到说明下方，标题和说明保留整行宽度，不再被挤成细列。
+            // The compact row remains a single line even when the detail needs to wrap.
             list.ScrollIntoView(pendingCard);
             list.UpdateLayout();
             Pause(250);
             var narrowContainer = list.ItemContainerGenerator.ContainerFromItem(pendingCard) as DependencyObject
                 ?? throw new InvalidOperationException("pending card row was not realized in the narrow window");
-            var narrowActions = Descendants<StackPanel>(narrowContainer).FirstOrDefault(panel => panel.Name == "CompactActions");
-            Assert(narrowActions is not null && Grid.GetRow(narrowActions) == 1 && Grid.GetColumn(narrowActions) == 1,
-                "the compact row kept its actions beside the text in the narrow window");
-            Assert(Descendants<Button>(narrowActions!).Count(button => button.IsVisible) == 2,
-                "the narrow row lost one of the card's real actions");
-            var narrowTitle = Descendants<TextBlock>(narrowContainer).First(text => text.Text == "确认运行测试命令");
-            Assert(narrowTitle.TextWrapping == TextWrapping.Wrap,
-                "the title was still trimmed instead of wrapping in the narrow window");
-            var titleBottom = narrowTitle.TransformToAncestor((Visual)narrowContainer).Transform(new Point(0, narrowTitle.ActualHeight)).Y;
-            var actionsTop = narrowActions!.TransformToAncestor((Visual)narrowContainer).Transform(new Point(0, 0)).Y;
-            Assert(actionsTop >= titleBottom - 0.5, "the actions were not placed below the title in the narrow window");
+            var narrowRow = Descendants<Button>(narrowContainer).Single(button => button.Name == "RowButton");
+            Assert(narrowRow.IsVisible && narrowRow.ActualHeight <= 42, "the approval header wrapped in the narrow window");
+            Assert(Descendants<Button>(narrowContainer).Count(button => button.IsVisible &&
+                (button.Command == pendingCard.ConfirmCommand || button.Command == pendingCard.DeclineCommand)) == 2,
+                "the narrow form lost an action");
             Save(window, output, "list-mode-narrow.png");
 
             // 窄窗展开审批：说明是 Markdown 时仍走原卡。标题和两个真实操作都要完整落在行宽之内，
@@ -731,11 +744,9 @@ internal static class ChatListModeChecks
             var expandedHost = Descendants<StackPanel>(expandedCardContainer).FirstOrDefault(panel => panel.Name == "FullCardHost");
             Assert(expandedHost is not null && expandedHost.IsVisible,
                 "the narrow window flattened the expanded approval instead of keeping the original card");
-            var cardHeader = Descendants<Button>(expandedHost!).FirstOrDefault(button => button.Name == "CardHeader");
-            Assert(cardHeader is not null && cardHeader.IsVisible,
-                "the expanded approval card did not render its own header in the narrow window");
-            var cardTitle = Descendants<TextBlock>(cardHeader!).FirstOrDefault(text => text.Text == "确认运行测试命令" && text.IsVisible);
-            Assert(cardTitle is not null, "the expanded approval card lost its title in the narrow window");
+            Assert(!Descendants<Button>(expandedHost!).Any(button => button.Name == "CardHeader" && button.IsVisible),
+                "a second disclosure header was visible inside the approval");
+            var cardTitle = Descendants<TextBlock>(expandedCardContainer).First(text => text.Text == pendingCard.Title && text.IsVisible);
             var cardConfirm = Descendants<Button>(expandedHost!).FirstOrDefault(button => ReferenceEquals(button.Command, pendingCard.ConfirmCommand) && button.IsVisible);
             var cardDecline = Descendants<Button>(expandedHost!).FirstOrDefault(button => ReferenceEquals(button.Command, pendingCard.DeclineCommand) && button.IsVisible);
             Assert(cardConfirm is not null && cardDecline is not null,
@@ -747,6 +758,17 @@ internal static class ChatListModeChecks
             Assert(RightEdge(cardConfirm!) <= expandedWidth + 0.5 && RightEdge(cardDecline!) <= expandedWidth + 0.5,
                 $"an approval action was clipped by the narrow row ({RightEdge(cardConfirm!):0.0}/{RightEdge(cardDecline!):0.0} > {expandedWidth:0.0})");
             Save(window, output, "list-mode-narrow-approval.png");
+
+            window.Activate();
+            var approvalRow = Descendants<Button>(expandedCardContainer).Single(button => button.Name == "RowButton");
+            Assert(approvalRow.Focus(), "the approval row could not receive keyboard focus");
+            foreach (var expanded in new[] { false, true })
+            {
+                approvalRow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, approvalRow));
+                Drain();
+                Assert(approvalRow.IsVisible && approvalRow.IsKeyboardFocused && expandedHost!.IsVisible == expanded
+                    && pendingCard.IsListExpanded == expanded, "approval lost its original focus or did not toggle");
+            }
 
             // 还原成纯文本说明，后续断言与截图看到的仍是常见形态。
             pendingCard.Apply(new InteractionView
@@ -784,7 +806,7 @@ internal static class ChatListModeChecks
                 == ChatListLocateResult.Revealed, "clearing the filter on request did not reveal the record");
             Assert(surface.Filter.ShowMessages, "the opt-in filter clear did not restore the default filter");
 
-            surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
+            UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
             Pause(500);
             Assert(surface.NavigateTo(new ChatListLocateRequest(ActivityId: "not-loaded-yet")) == ChatListLocateResult.NotLoaded,
                 "a record that only older history can hold was not reported as not loaded");
@@ -1117,7 +1139,7 @@ internal static class ChatListModeChecks
                 "a reply to my own message from a service without an author kind was not counted");
 
             // 归属接缝：显式合成 fixture 只按真实输入 ID 返回映射；列表不自行推导，未映射即未归属。
-            surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
+            UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
             Pause(500);
             var toolRow = surface.Activities!.Items.First(row => row.View.ActivityId == "synth-tool");
             var skillRow = surface.Activities.Items.First(row => row.View.ActivityId == "synth-skill");
@@ -1240,7 +1262,7 @@ internal static class ChatListModeChecks
 
             // 分批读完全部已加载引用：超过每种集合上限的行在同一趟里问完，不靠下一次重建补，也不会饿死后面的窗口。
             var bulkFeed = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
-            surface.UseActivityFeed(bulkFeed);
+            UseActivityFeed(bulkFeed);
             Pause(200);
             var bulkItems = new List<TimelineActivityView>();
             for (var index = 0; index < 250; index++)
@@ -1271,8 +1293,8 @@ internal static class ChatListModeChecks
             ServiceSet? serviceSet = new ServiceSet(0, null, null, never, commands, admin, events, null);
             var switchGateway = new ServiceGateway(() => serviceSet, null);
             group.SetBranches(new ConversationBranchesViewModel(switchGateway, projectId, group, branchId));
-            // 合成分组没有 ProjectId，绑定分支后列表不会自建 feed；这里按同一网关重新给出观测来源。
-            surface.UseActivityFeed(new TimelineActivitiesViewModel(switchGateway, projectId, () => branchId));
+
+            UseActivityFeed(new TimelineActivitiesViewModel(switchGateway, projectId, () => branchId));
             Pause(300);
             var switchable = new SwitchableAttributionSource();
             surface.UseAttributionSource(switchable, projectId, branchId);
@@ -1308,6 +1330,148 @@ internal static class ChatListModeChecks
                 "switching to a Hub that supports the query did not resume reading after an old Hub");
 
             Console.WriteLine("PASS: chat list mode swaps real timeline rows, filters @me, expands through the existing message detail, restores bubbles, and keeps narrow/light/dark/high-contrast layout.");
+        }
+        finally
+        {
+            window.Close();
+            group.TimelineActivities?.Dispose();
+            Drain();
+        }
+    }
+
+    private static void CheckConnectedTimeline()
+    {
+        using var hub = new ConversationBranchChecks.BranchHub();
+        hub.Foreground.Add(hub.B1);
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var started = DateTimeOffset.Now;
+        var member = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        TimelineActivityView Tool(long sequence, string id, Guid agent) => new()
+        {
+            Sequence = sequence, ActivityId = id, AgentId = agent, MembershipId = agent == a ? member : other,
+            BranchId = hub.B1, SessionKey = "fixture", Kind = "tool", Subtype = "read", Status = "completed",
+            StartedAt = started, ObservedAt = started, TimeSource = "receiver_observed"
+        };
+        var plan = Tool(2, "plan", b) with
+        {
+            Kind = "plan", Subtype = "adjustment", Status = "observed", StepsTotal = 3, StepsCompleted = 1,
+            StartedAt = started.AddSeconds(-1)
+        };
+        var ready = false;
+        var finish = false;
+        var initialReads = 0;
+        var history = new List<long>();
+        var increments = new List<long>();
+        Task<TimelineActivityPage> Read(Guid branch, TimelineActivityQuery query)
+        {
+            Task<TimelineActivityPage> Page(bool more, params TimelineActivityView[] items) =>
+                Task.FromResult(new TimelineActivityPage(hub.ProjectId, branch, items, more, finish ? 10 : 8, items.LastOrDefault()?.Sequence));
+            if (branch != hub.B1) return Page(false, Tool(1, "other-branch", b) with { BranchId = branch });
+            if (query.BeforeSequence is { } before)
+            {
+                history.Add(before);
+                return before == 5
+                    ? Page(true, Tool(4, "A2", a), Tool(3, "A1", a))
+                    : Page(false, plan, Tool(1, "before-plan", b) with { StartedAt = plan.StartedAt });
+            }
+            if (query.AfterSequence is { } after)
+            {
+                increments.Add(after);
+                if (finish && after == 8) return Page(true, Tool(9, "B", b));
+                if (finish && after == 9) return Page(false, Tool(10, "A4", a));
+                return Page(false);
+            }
+            initialReads++;
+            if (!ready) return Task.FromResult(new TimelineActivityPage(hub.ProjectId, branch, [], false, 0));
+            return Page(true, Tool(8, "A4", a), Tool(7, "A3", a), Tool(6, "B", b) with { Status = "running" },
+                Tool(5, "B", b) with { Status = "running" });
+        }
+        var admin = ContextMenuServiceProxy.Make<IAdminService>((method, args) =>
+            method.Name == nameof(IAdminService.GetTimelineActivitiesAsync)
+                ? Read((Guid)args![1]!, (TimelineActivityQuery)args[2]!)
+                : method.Invoke(hub.Admin, args));
+        var gateway = new ServiceGateway(hub.Queries, hub.Commands, admin, hub.Events, entries: new MetaEntriesView
+            { Http = true, Mcp = true, A2a = true, EventStream = true, ConversationBranches = true, TimelineActivities = true });
+        var group = new GroupViewModel("Timeline", "Fixture", [Colors.Teal, Colors.SteelBlue], [],
+            new ProjectMessageChannel(gateway, hub.ProjectId)) { ProjectId = hub.ProjectId };
+        using var connection = new ProjectConnection(gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        Pump(connection.StartAsync());
+        Pump(group.Branches!.RefreshAsync());
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(chat, 820, 680);
+        try
+        {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            chat.SetListMode(true);
+            Pause(200);
+            var list = (ChatListView)chat.FindName("ListSurface");
+            var rows = (ListBox)list.FindName("Rows");
+            var feed = connection.TimelineActivities;
+            Assert(list.Activities == feed && initialReads > 0 && !feed.HasMoreHistory && feed.Items.Count == 0,
+                "empty branch did not share the connection reader");
+            ready = true;
+            Pump(feed.RefreshAsync());
+            var edge = group.TimelineItems.OfType<HistoryEdgeViewModel>().Single();
+            Assert(edge.HasMore && feed.HasMoreHistory && feed.Items.Count == 3, "first nonempty poll lost activity-only history");
+            void ClickHistory()
+            {
+                rows.ScrollIntoView(edge);
+                rows.UpdateLayout();
+                Drain();
+                var container = (DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(edge);
+                var button = Descendants<Button>(container).Single(item => item.Command == edge.LoadCommand);
+                Assert(button.IsVisible && button.IsEnabled, "history button was unreachable");
+                var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
+                ((System.Windows.Automation.Provider.IInvokeProvider)peer).Invoke();
+                Pause(200);
+                Assert(!edge.IsLoading && edge.Error is null, "history command did not finish normally");
+            }
+            ClickHistory();
+            Assert(history.SequenceEqual(new long[] { 5 }) && feed.Items.Count == 5, "first cursor skipped a superseded observation");
+            void CheckRuns()
+            {
+                Assert(list.VisibleRows[^3] is ChatListActivityGroupViewModel left && left.Items.Select(item => item.View.ActivityId).SequenceEqual(new[] { "A1", "A2" })
+                    && list.VisibleRows[^2] is ChatListActivityRowViewModel middle && middle.View.ActivityId == "B"
+                    && list.VisibleRows[^1] is ChatListActivityGroupViewModel right && right.Items.Select(item => item.View.ActivityId).SequenceEqual(new[] { "A3", "A4" }),
+                    "equal-time B changed position and joined the two A runs");
+            }
+            CheckRuns();
+            chat.SetListMode(false);
+            finish = true;
+            Pump(feed.RefreshAsync());
+            chat.SetListMode(true);
+            Drain();
+            Assert(increments.Contains(8) && increments.Contains(9) && feed.Items[2].View.Sequence == 9 && feed.Items[2].IsCompleted
+                && feed.Items[^1].View.Sequence == 10, "incremental pages were dropped or the tab switch stopped the reader");
+            CheckRuns();
+            ClickHistory();
+            Assert(history.SequenceEqual(new long[] { 5, 3 }) && !edge.HasMore, "live polling rewound the history cursor");
+            var planGroup = list.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Contains(feed.Items[1]));
+            Assert(feed.Items[1].IsPlan && feed.Items[1].StatusText == Loc.T("Chat.List.Status.Info")
+                && planGroup.StatusText == feed.Items[1].StatusText && planGroup.StatusIconKind == "Info",
+                "observed plan was labelled unknown in the group or the tool detail");
+            group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(hub.ProjectId, hub.B1,
+            [
+                new ChatActivitySnapshotView
+                {
+                    Attribution = new ActivityTurnAttribution(other, b, "plan-turn", Guid.NewGuid(), null, null),
+                    Plan = new ChatActivityPlanSnapshot("plan", null, plan.StartedAt, 1, 1, 0,
+                        [new ReceiverWorkPlanEntry { Id = "step", Text = "复核轨迹", Status = ReceiverWorkPlanStatuses.Completed }])
+                }
+            ], false, 1));
+            Assert(list.NavigateTo(new ChatListLocateRequest(ActivityId: "plan")) == ChatListLocateResult.Revealed,
+                "plan navigation did not expand its group");
+            Drain();
+            rows.UpdateLayout();
+            Assert(Descendants<TextBlock>(rows).Any(text => text.IsVisible && text.Text == "复核轨迹")
+                && Descendants<TextBlock>(rows).Any(text => text.IsVisible && text.Text == Loc.T("Chat.List.Status.Info")),
+                "observed plan detail lost its snapshot steps or status");
+            Pump(group.Branches.RequestSwitchToAsync(hub.B2));
+            Pause(300);
+            Assert(feed.Items.Count == 1 && feed.Items[0].View.ActivityId == "other-branch"
+                && !list.VisibleRows.OfType<ChatListActivityGroupViewModel>().Any(), "switching branch kept previous history");
         }
         finally
         {

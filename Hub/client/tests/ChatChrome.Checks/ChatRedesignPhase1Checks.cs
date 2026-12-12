@@ -2811,10 +2811,10 @@ internal static class ChatRedesignPhase1Checks
             && listSurface.HasOffPagePending && listSurface.ShowOffPagePendingBanner,
             $"initial full pending scan mismatch: hasScan={listSurface.Filter.HasPendingScan}, complete={listSurface.Filter.IsPendingScanComplete}, count={listSurface.Filter.PendingScanCount}, chip='{listSurface.Filter.PendingChipText}', offPage={listSurface.HasOffPagePending}");
 
-        // Add consecutive observations to the list feed only. The shared chat fixture
-        // deliberately interleaves each original observation with another record.
+        // The original fixture interleaves observations with other records.
         aliceR2Live.CurrentMessage!.IsListExpanded = false;
         var listFeed = listSurface.Activities!;
+        Assert(ReferenceEquals(listFeed, fixture.TimelineActivities), "the list created a second history reader");
         var original = listFeed.Items.Single(row => row.View.ActivityId == "timeline-p4").View;
         var at = fixture.PendingApproval.CreatedAt.AddSeconds(-25);
         listFeed.ApplyPage(new TimelineActivityPage(fixture.ProjectId, fixture.BranchId,
@@ -2830,6 +2830,25 @@ internal static class ChatRedesignPhase1Checks
         // 9. Sole header ListFilterPopup hosts ChatListFilterPanel (Light + Dark wide screenshots with filter open & expanded approval visible)
         listRows.ScrollIntoView(fixture.PendingApproval);
         listRows.UpdateLayout();
+        Drain();
+        Assert(listSurface.RowWidth / listSurface.ActualWidth is >= .80 and <= .85, "wide timeline side margins are outside 15-20%");
+        var approvalRow = Descendants<Button>(RealizeListRow(fixture.PendingApproval, "approval")).Single(b => b.Name == "RowButton");
+        Assert(fixture.PendingApproval.IsListExpanded && approvalRow.IsVisible, "pending card did not open under its row");
+        InvokeButton(approvalRow);
+        Drain();
+        Assert(!fixture.PendingApproval.IsListExpanded && approvalRow.IsVisible && approvalRow.ActualHeight <= 42,
+            "the collapsed approval did not retain a single-line row");
+        foreach (var summary in listSurface.VisibleRows.Where(row => row is ChatListBackgroundRowViewModel or InteractionCardViewModel))
+        {
+            var button = Descendants<Button>(RealizeListRow(summary, "summary")).First(b => b.Name == "RowButton");
+            Assert(button.ActualHeight is > 0 and <= 42, "a summary wrapped to two lines");
+        }
+        Descendants<ScrollViewer>(listRows).First().ScrollToBottom();
+        Drain();
+        fixture.CaptureWindow(output, "timeline-collapsed-light.png");
+        InvokeButton(approvalRow);
+        Drain();
+        Descendants<ScrollViewer>(listRows).First().ScrollToBottom();
         Drain();
         fixture.CaptureWindow(output, "timeline-wide-light.png");
         var run = listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
@@ -2848,11 +2867,32 @@ internal static class ChatRedesignPhase1Checks
         Assert(run.IsExpanded && run.Items[0].IsExpanded
             && Descendants<Border>(runContainer).Any(b => b.Name == "ActivityDetail" && b.IsVisible),
             "group or tool did not open inline");
-        toolButton.BringIntoView();
+        Descendants<ScrollViewer>(listRows).First().ScrollToBottom();
         Drain();
         fixture.CaptureWindow(output, "timeline-tool-light.png");
         InvokeButton(toolButton);
+        var command = listSurface.VisibleRows.OfType<ChatListBackgroundRowViewModel>()
+            .Single(row => row.Item.Row.Source.Task.Id == "bg-alice-cmd1");
+        var commandHeader = Descendants<Button>(RealizeListRow(command, "command")).Single(b => b.Name == "RowButton");
+        InvokeButton(commandHeader);
+        Drain();
+        Descendants<ScrollViewer>(listRows).First().ScrollToBottom();
+        Drain();
+        Assert(command.Item.IsExpanded && Descendants<TextBlock>(listRows).Any(text => text.IsVisible && text.Text == command.Item.Detail),
+            "reported command detail missing from the expanded row");
+        fixture.CaptureWindow(output, "timeline-expanded-light.png");
+        InvokeButton(commandHeader);
         InvokeButton(expandRun);
+        Drain();
+        var planRow = listFeed.Items.Single(item => item.View.ActivityId == "act-plan-1");
+        var planHeader = Descendants<Button>(RealizeListRow(planRow, "plan")).Single(b => b.Name == "RowButton");
+        InvokeButton(planHeader);
+        Drain();
+        Assert(planRow.PlanEntries?.Count == 3 && planRow.StatusIconKind == "Info", "plan snapshot or observed status missing");
+        Descendants<ScrollViewer>(listRows).First().ScrollToTop();
+        Drain();
+        fixture.CaptureWindow(output, "timeline-plan-light.png");
+        InvokeButton(planHeader);
         Drain();
         listRows.ScrollIntoView(fixture.PendingApproval);
         listRows.UpdateLayout();
@@ -3134,6 +3174,14 @@ internal static class ChatRedesignPhase1Checks
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent });
             Drain();
             Assert(!popup.IsOpen && filter.IsChecked == false, $"Escape did not close the filter (open={popup.IsOpen}, checked={filter.IsChecked})");
+            filter.IsChecked = true;
+            filter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Drain();
+            Assert(popup.IsOpen, "filter button could not reopen its popup");
+            filter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(filter), 0, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Drain();
+            Assert(!popup.IsOpen && filter.IsChecked == false, "Escape on the trigger did not close the pointer-opened popup");
             Phase1MainWindowFixture.SaveElement(pop, output, "timeline-popout-480.png");
         }
         finally

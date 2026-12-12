@@ -891,12 +891,12 @@
         <!-- Harness 发来的提问 / 审批 / 验收：在卡片上答复；状态与回传以服务端为准。
              待你决定时默认展开；答复或关闭后收起成标题条（状态仍在标题条上），仍有撤销 / 重置控制、回传问题或错误时保持展开。 -->
         <DataTemplate DataType="{x:Type chat:InteractionCardViewModel}">
-            <Grid Margin="0,14,0,4">
+            <Grid x:Name="InteractionRoot" Margin="0,14,0,4">
                 <Grid.ColumnDefinitions><ColumnDefinition x:Name="InteractionAvatarColumn" Width="0"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="1">
             <Border x:Name="InteractionBubble" HorizontalAlignment="Left" MinWidth="0"
                             Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged">
-                        <ContentControl Style="{StaticResource ChatCardFrame}">
+                        <ContentControl x:Name="InteractionFrame" Style="{StaticResource ChatCardFrame}">
                             <StackPanel>
                                 <Button x:Name="CardHeader" Style="{StaticResource CardHeaderToggle}" Background="{DynamicResource Brush.AccentSoft}"
                                         Command="{Binding ToggleCardCommand}" AutomationProperties.Name="{Binding CardToggleText}"
@@ -942,7 +942,7 @@
                                            Margin="0,0,0,0" Visibility="{Binding IsTaskAcceptance, Converter={StaticResource VisibleWhen}}"/>
 
                                 <!-- 说明：放进子卡片，可选中复制 -->
-                                <Border Style="{StaticResource SubCard}" Margin="0,8,0,0" Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}">
+                                <Border x:Name="InteractionExplanation" Style="{StaticResource SubCard}" Margin="0,8,0,0" Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel>
                                         <TextBox Text="{Binding PlainBody, Mode=OneWay}" Style="{StaticResource SelectableText}" AutomationProperties.Name="{loc:T Chat.0596}" Visibility="{Binding IsMarkdownBody, Converter={StaticResource CollapsedWhen}}"/>
                                         <controls:SelectableMessage behaviors:RichText.Text="{Binding MarkdownBody}" Foreground="{DynamicResource Brush.Text}" FontSize="14" AutomationProperties.Name="{loc:T Chat.0597}" Visibility="{Binding IsMarkdownBody, Converter={StaticResource VisibleWhen}}"
@@ -1372,6 +1372,23 @@
                     <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
                     <Setter TargetName="StatusIcon" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
                 </DataTrigger>
+                <!-- In the timeline the persistent row owns disclosure. Keep the original form and commands. -->
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ContentControl}}" Value="TimelineApproval">
+                    <Setter TargetName="InteractionRoot" Property="Margin" Value="0" />
+                    <Setter TargetName="InteractionBubble" Property="HorizontalAlignment" Value="Stretch" />
+                    <Setter TargetName="InteractionFrame" Property="HorizontalAlignment" Value="Stretch" />
+                    <Setter TargetName="InteractionFrame" Property="MaxWidth" Value="Infinity" />
+                    <Setter TargetName="InteractionFrame" Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ContentControl"><ContentPresenter /></ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                    <Setter TargetName="CardHeader" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="CardBody" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="CardBody" Property="Margin" Value="0" />
+                    <Setter TargetName="InteractionExplanation" Property="BorderThickness" Value="0" />
+                    <Setter TargetName="InteractionExplanation" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
@@ -1666,14 +1683,28 @@
                                     AutomationProperties.Name="{loc:T Chat.0641}" Visibility="Collapsed">
                                 <controls:HubIcon Kind="Globe" Width="16" Height="16" />
                             </Button>
-                            <ToggleButton x:Name="ListFilterButton" Style="{StaticResource IconToggleButton}" Width="34" Height="34"
+                            <ToggleButton x:Name="ListFilterButton" PreviewKeyDown="OnListFilterKeyDown" Style="{StaticResource IconToggleButton}" Width="34" Height="34"
                                           Click="OnListFilterClick" ToolTip="{loc:T Chat.List.Filter}" AutomationProperties.Name="{loc:T Chat.List.Filter}"
                                           Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource VisibleWhen}}">
                                 <Grid>
                                     <controls:HubIcon Kind="Settings" Width="16" Height="16" />
-                                    <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-1,-1,0"
-                                             Fill="{DynamicResource Brush.Warning}"
-                                             Visibility="{Binding Filter.HasPending, ElementName=ListSurface, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                    <Ellipse x:Name="ListFilterIndicator" Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-1,-1,0">
+                                        <Ellipse.Style>
+                                            <Style TargetType="Ellipse">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Setter Property="Fill" Value="{DynamicResource Brush.Accent}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Filter.HasFilters, ElementName=ListSurface}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Filter.HasPending, ElementName=ListSurface}" Value="True">
+                                                        <Setter Property="Fill" Value="{DynamicResource Brush.Warning}" />
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Ellipse.Style>
+                                    </Ellipse>
                                 </Grid>
                             </ToggleButton>
                         </WrapPanel>

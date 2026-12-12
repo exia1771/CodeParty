@@ -461,7 +461,7 @@ public partial class ChatView : UserControl
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
             if (!IsListMode) return;
-            ListSurface.NavigateTo(request, clearFiltersWhenHidden: true);
+            _ = ListSurface.NavigateOrLoadAsync(request);
         });
     }
 
@@ -590,6 +590,8 @@ public partial class ChatView : UserControl
         CloseActivityFlyout(restoreFocus: false);
         if (IsListMode)
         {
+            navigation?.Cancel();
+            ConversationLocationHighlight.Clear(this);
             StickyRoot.Visibility = Visibility.Collapsed;
             ListSurface.Activate();
         }
@@ -605,7 +607,7 @@ public partial class ChatView : UserControl
 
     private void OnListFilterKeyDown(object sender, KeyEventArgs args)
     {
-        if (args.Key != Key.Escape) return;
+        if (args.Key != Key.Escape || !ListFilterPopup.IsOpen) return;
         args.Handled = true;
         ListFilterButton.IsChecked = false;
         ListFilterPopup.IsOpen = false;
@@ -670,6 +672,7 @@ public partial class ChatView : UserControl
             StopObservingOwner();
             ObservedGroup?.Activity.SetShown(this, false);
             ObservedGroup?.Work.SetWatched(this, false);
+            ListFilterPopup.IsOpen = false;
             FolderInfoPopup.IsOpen = false;
             CloseActivityFlyout(restoreFocus: false);
             CloseModelPickerPopup(restoreFocus: false);
@@ -756,7 +759,7 @@ public partial class ChatView : UserControl
 
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || FolderInfoPopup.IsOpen || ActivityFlyout.IsOpen || ModelPickerWindow?.IsActive == true)
+            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || FolderInfoPopup.IsOpen || ListFilterPopup.IsOpen || ActivityFlyout.IsOpen || ModelPickerWindow?.IsActive == true)
             {
                 return;
             }
@@ -810,6 +813,7 @@ public partial class ChatView : UserControl
         previous?.Work.SetWatched(this, false);
         SetActivityLayout(next);
         if (BarSessionFeedback is not null) BarSessionFeedback.Visibility = Visibility.Collapsed;
+        ListFilterPopup.IsOpen = false;
         FolderInfoPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
         if (previous is not null)
@@ -1569,6 +1573,7 @@ public partial class ChatView : UserControl
         CancelComposerPosition();
         navigation?.Cancel();
         ConversationLocationHighlight.Clear(this);
+        ListFilterPopup.IsOpen = false;
         SearchPalette.Close(restoreFocus: false);
         CloseActivityFlyout(restoreFocus: false);
         CloseModelPickerPopup(restoreFocus: false);
@@ -1851,6 +1856,7 @@ public partial class ChatView : UserControl
             OwnedWindowFocus.ActivateAndFocus(current, owner, current.PickerContent.FocusDefault);
             return current.ViewModel;
         }
+        ListFilterPopup.IsOpen = false;
         FolderInfoPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
         CloseModelPickerPopup(restoreFocus: false);

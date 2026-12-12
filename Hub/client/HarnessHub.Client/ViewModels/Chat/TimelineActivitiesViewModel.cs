@@ -20,11 +20,11 @@ public sealed class TimelineActivitiesViewModel : IDisposable
     private readonly Guid projectId;
     private readonly Func<Guid?> branchId;
     private readonly DispatcherTimer? timer;
-    private readonly CancellationTokenSource lifetime = new();
     private long oldest = long.MaxValue;
     private long newest;
     private int generation;
-    private bool busy;
+    private bool refreshing;
+    private bool loadingOlder;
     private bool active;
     private bool disposed;
 
@@ -45,9 +45,6 @@ public sealed class TimelineActivitiesViewModel : IDisposable
 
     public string Coverage { get; private set; } = "partial";
 
-    /// <summary>True when the last applied page walked older history and should keep the reader's viewport.</summary>
-    public bool LastChangePrepended { get; private set; }
-
     /// <summary>Raised after a page is applied or the collection is reset.</summary>
     public event Action? Changed;
 
@@ -56,7 +53,7 @@ public sealed class TimelineActivitiesViewModel : IDisposable
         if (disposed || active || !IsSupported) return;
         active = true;
         timer?.Start();
-        _ = RefreshAsync(initial: true);
+        _ = RefreshAsync();
     }
 
     public void Stop()
@@ -64,63 +61,63 @@ public sealed class TimelineActivitiesViewModel : IDisposable
         active = false;
         timer?.Stop();
         generation++;
+        refreshing = loadingOlder = false;
     }
 
     /// <summary>Branch or clear reset: discard the old cursors and any in-flight page before the first read.</summary>
     public void Reset()
     {
         generation++;
-        busy = false;
+        refreshing = loadingOlder = false;
         oldest = long.MaxValue;
         newest = 0;
         HasMoreHistory = false;
         Coverage = "partial";
-        LastChangePrepended = false;
         Items.Clear();
         Changed?.Invoke();
-        if (active) _ = RefreshAsync(initial: true);
+        if (active) _ = RefreshAsync();
     }
 
-    public async Task LoadOlderAsync()
+    public async Task LoadOlderAsync(CancellationToken cancellationToken = default)
     {
-        if (!active || busy || !HasMoreHistory) return;
-        var branch = branchId();
-        if (branch is not { } id) return;
+        if (!active || loadingOlder || !HasMoreHistory || branchId() is not { } id) return;
         var version = generation;
-        busy = true;
+        loadingOlder = true;
         try
         {
-            var page = await gateway.AdminAsync(admin => admin.GetTimelineActivitiesAsync(projectId, id,
-                new TimelineActivityQuery(BeforeSequence: oldest, Limit: TimelineActivityLimits.MaxPageSize)));
+            // History and polling walk independent cursors. Do not drop a user's click during a poll.
+            var page = await gateway.AdminAsync(gateway.Generation, cancellationToken, admin =>
+                admin.GetTimelineActivitiesAsync(projectId, id,
+                    new TimelineActivityQuery(BeforeSequence: oldest, Limit: TimelineActivityLimits.MaxPageSize), cancellationToken));
+            cancellationToken.ThrowIfCancellationRequested();
             if (version == generation) Apply(page, prepend: true);
-        }
-        catch (Exception)
-        {
-            // Keep the rows already read; the next activation can retry.
         }
         finally
         {
-            busy = false;
+            if (version == generation) loadingOlder = false;
         }
     }
 
     public void ApplyPage(TimelineActivityPage page) => Apply(page, prepend: false);
 
     /// <summary>Initial page uses no cursor; later reads use the largest observed sequence.</summary>
-    private async Task RefreshAsync(bool initial = false)
+    internal async Task RefreshAsync()
     {
-        if (!active || busy || disposed) return;
-        var branch = branchId();
-        if (branch is not { } id) return;
+        if (!active || refreshing || disposed || branchId() is not { } id) return;
         var version = generation;
-        busy = true;
+        refreshing = true;
         try
         {
-            var query = initial || newest == 0
-                ? new TimelineActivityQuery(Limit: TimelineActivityLimits.MaxPageSize)
-                : new TimelineActivityQuery(AfterSequence: newest, Limit: TimelineActivityLimits.MaxPageSize);
-            var page = await gateway.AdminAsync(admin => admin.GetTimelineActivitiesAsync(projectId, id, query));
-            if (version == generation) Apply(page, prepend: false, initial: initial);
+            while (version == generation)
+            {
+                var after = newest;
+                var query = new TimelineActivityQuery(AfterSequence: after == 0 ? null : after, Limit: TimelineActivityLimits.MaxPageSize);
+                var page = await gateway.AdminAsync(admin => admin.GetTimelineActivitiesAsync(projectId, id, query));
+                if (version != generation) return;
+                Apply(page, prepend: false, initial: after == 0);
+                // HasMore on the descending first page points into history, not the live tail.
+                if (after == 0 || !page.HasMore || newest <= after) break;
+            }
         }
         catch (Exception)
         {
@@ -128,7 +125,7 @@ public sealed class TimelineActivitiesViewModel : IDisposable
         }
         finally
         {
-            busy = false;
+            if (version == generation) refreshing = false;
         }
     }
 
@@ -136,47 +133,48 @@ public sealed class TimelineActivitiesViewModel : IDisposable
     {
         if (page.ProjectId != projectId || page.BranchId != branchId()) return;
         Coverage = string.IsNullOrWhiteSpace(page.Coverage) ? "partial" : page.Coverage;
-        if (prepend) HasMoreHistory = page.HasMore;
-        else if (initial && page.Items.Count > 0) HasMoreHistory = page.HasMore;
+        // The raw page boundary may be a superseded version absent from the displayed items.
+        if (initial || prepend)
+        {
+            HasMoreHistory = page.HasMore;
+            if (page.NextSequence is { } next) oldest = Math.Min(oldest, next);
+            else if (page.Items.Count > 0) oldest = Math.Min(oldest, page.Items.Min(item => item.Sequence));
+        }
+        if (!prepend)
+        {
+            if (page.Items.Count > 0) newest = Math.Max(newest, page.Items.Max(item => item.Sequence));
+            if (!initial && page.NextSequence is { } next) newest = Math.Max(newest, next);
+        }
+        if (page.Items.Count == 0 && !prepend && !initial) return;
 
         foreach (var item in page.Items)
         {
             var existing = Items.FirstOrDefault(row => row.View.ActivityId == item.ActivityId);
             if (existing is not null)
             {
+                existing.FirstSequence = Math.Min(existing.FirstSequence, item.Sequence);
                 if (item.Sequence > existing.View.Sequence)
                 {
                     var index = Items.IndexOf(existing);
-                    Items[index] = new ChatListActivityRowViewModel(item) { IsExpanded = existing.IsExpanded };
+                    Items[index] = new ChatListActivityRowViewModel(item)
+                    {
+                        FirstSequence = existing.FirstSequence,
+                        PlanEntries = existing.PlanEntries,
+                        IsExpanded = existing.IsExpanded
+                    };
                 }
                 continue;
             }
             Items.Add(new ChatListActivityRowViewModel(item));
         }
 
-        var ordered = Items.Select((row, index) => (row, index))
-            .OrderBy(item => item.row.StartedAt)
-            .ThenBy(item => item.row.View.Sequence)
-            .Select(item => item.row)
-            .ToArray();
+        var ordered = Items.OrderBy(row => row.StartedAt).ThenBy(row => row.FirstSequence).ToArray();
         if (!ordered.SequenceEqual(Items))
         {
             Items.Clear();
             foreach (var row in ordered) Items.Add(row);
         }
 
-        if (Items.Count > 0)
-        {
-            oldest = Items.Min(row => row.View.Sequence);
-            newest = Math.Max(newest, Items.Max(row => row.View.Sequence));
-        }
-        if (initial) newest = Math.Max(newest, page.LatestSequence);
-        if (page.NextSequence is { } next)
-        {
-            if (prepend) oldest = Math.Min(oldest, next);
-            else newest = Math.Max(newest, next);
-        }
-        LastChangePrepended = prepend;
         Changed?.Invoke();
     }
 
@@ -184,8 +182,6 @@ public sealed class TimelineActivitiesViewModel : IDisposable
     {
         disposed = true;
         Stop();
-        lifetime.Cancel();
-        timer?.Stop();
         Items.Clear();
     }
 }

@@ -10,6 +10,7 @@ using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
@@ -52,12 +53,10 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private ChatListFilterViewModel? filter;
     private GroupViewModel? observedGroup;
     private ConversationBranchesViewModel? observedBranches;
-    private TimelineActivitiesViewModel? activityFeed;
     private double rowWidth = 880;
     private bool scrollPending;
     private bool dirty;
     private bool isEmpty;
-    private bool prependPending;
     private bool rebuilding;
     private IReadOnlyList<InteractionView> offPagePendingCards = [];
     private bool isOpeningOffPagePending;
@@ -71,12 +70,10 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         {
             if (!IsVisible)
             {
-                activityFeed?.Stop();
                 observedGroup?.Work.SetWatched(this, false);
                 return;
             }
             observedGroup?.Work.SetWatched(this, true);
-            activityFeed?.Start();
             if (dirty) RebuildVisibleRows();
             RefreshPendingScan();
             TryScrollToEnd();
@@ -132,7 +129,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     }
 
     /// <summary>The DTO-backed activity feed; tests can inject a page through <see cref="TimelineActivitiesViewModel.ApplyPage"/>.</summary>
-    public TimelineActivitiesViewModel? Activities => activityFeed;
+    public TimelineActivitiesViewModel? Activities => observedGroup?.TimelineActivities;
 
     /// <summary>Confirmed attributions for this branch; the list consumes them and never derives its own.</summary>
     internal ChatListAttributionStore Attributions => attributions;
@@ -353,7 +350,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     /// <summary>Entered or became visible: build if dirty and reveal the latest item when this is a new branch.</summary>
     public void Activate()
     {
-        activityFeed?.Start();
         if (dirty) RebuildVisibleRows();
         RefreshPendingScan();
         TryScrollToEnd();
@@ -377,7 +373,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             : VisibleRows.OfType<ChatListActivityGroupViewModel>().FirstOrDefault(group => group.Items.Contains(row));
         if (target is null) return false;
         if (target is ChatListActivityGroupViewModel group) group.IsExpanded = true;
-        if (row is ChatListActivityRowViewModel activity) activity.IsExpanded = true;
+        if (row is ChatListActivityRowViewModel activity) SetActivityExpanded(activity, true);
         if (row is ChatItemViewModel item && !item.IsListExpanded) item.IsListExpanded = true;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
@@ -430,6 +426,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         if (request.MessageId is { } messageId)
         {
             row = observedGroup.TimelineItems.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == messageId);
+            row ??= observedGroup.TimelineItems.OfType<InteractionCardViewModel>().FirstOrDefault(card => card.MessageId == messageId);
+            row ??= observedGroup.TimelineItems.OfType<ApprovalRunViewModel>().FirstOrDefault(run => run.Cards.Any(card => card.MessageId == messageId));
             row ??= observedGroup.TimelineItems.OfType<DecisionCardViewModel>().FirstOrDefault(decision => decision.MessageId == messageId);
             // 已加载的回复各自成行：按真实 MessageId 找到它自己的那一行。
             row ??= filter?.LoadedReplies().FirstOrDefault(reply => reply.MessageId == messageId);
@@ -440,7 +438,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             row ??= observedGroup.TimelineItems.OfType<ApprovalRunViewModel>().FirstOrDefault(run => run.Cards.Any(card => card.InteractionId == interactionId));
         }
         if (row is null && request.ActivityId is { } activityId)
-            row = activityFeed?.Items.FirstOrDefault(item => item.View.ActivityId == activityId);
+            row = Activities?.Items.FirstOrDefault(item => item.View.ActivityId == activityId);
         if (row is null && request.SessionTaskId is { } taskId)
         {
             // 目标阶段可能正折叠着：先展开它，再定位到它的阶段头。
@@ -464,9 +462,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         _ => false
     };
 
+    public HistoryEdgeViewModel? HistoryEdge => observedGroup?.TimelineItems.OfType<HistoryEdgeViewModel>().FirstOrDefault();
+
     private bool CanLoadMore() =>
-        observedGroup?.TimelineItems.OfType<HistoryEdgeViewModel>().Any(edge => edge.HasMore) == true
-        || activityFeed?.HasMoreHistory == true;
+        HistoryEdge?.HasMore == true
+        || Activities?.HasMoreHistory == true;
 
     /// <summary>
     /// Ask the shell to show this row in bubble mode, carrying the shared identity. A row without a real chat
@@ -475,10 +475,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     public void RequestLocateInChat(object row)
     {
         if (row is ChatListActivityRowViewModel activity && activity.UserAnchorMessageId is null) return;
-        if (row is ChatListActivityGroupViewModel group
-            && (group.Items.Count == 0 || group.Items[0].UserAnchorMessageId is null)) return;
-        if (row is ChatListBackgroundRowViewModel background && background.UserAnchorMessageId is null) return;
-        LocateInChatRequested?.Invoke(ChatListLocateRequest.FromRow(row));
+        var request = ChatListLocateRequest.FromRow(row);
+        if (!request.IsEmpty) LocateInChatRequested?.Invoke(request);
     }
 
     private static void OnGroupChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) =>
@@ -492,12 +490,13 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             observedGroup.Work.Changed -= OnWorkChanged;
             observedGroup.Background.PropertyChanged -= OnActivityChanged;
             observedGroup.Background.Visible.CollectionChanged -= OnActivityCollectionChanged;
-            observedGroup.TimelineItems.CollectionChanged -= OnTimelineCollectionChanged;
+            observedGroup.TimelineActivitiesChanged -= OnActivityFeedChanged;
         }
         DetachBranches();
         observedGroup?.Work.SetWatched(this, false);
-        activityFeed?.Dispose();
-        activityFeed = null;
+        Filter?.Dispose();
+        Filter = null;
+        LocateFailure.Visibility = Visibility.Collapsed;
         activityGroups.Clear();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
@@ -512,9 +511,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             observedGroup.Work.Changed += OnWorkChanged;
             observedGroup.Background.PropertyChanged += OnActivityChanged;
             observedGroup.Background.Visible.CollectionChanged += OnActivityCollectionChanged;
-            observedGroup.TimelineItems.CollectionChanged += OnTimelineCollectionChanged;
+            observedGroup.TimelineActivitiesChanged += OnActivityFeedChanged;
             AttachBranches(observedGroup.Branches);
-            AttachActivityFeed(observedGroup);
             AttachPendingScan(observedGroup);
             AttachAttributionSource(observedGroup);
             AttachQuoteTargetSource(observedGroup);
@@ -540,7 +538,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             AttachBranches(observedGroup?.Branches);
             if (observedGroup is not null)
             {
-                AttachActivityFeed(observedGroup);
                 AttachPendingScan(observedGroup);
                 AttachAttributionSource(observedGroup);
                 AttachQuoteTargetSource(observedGroup);
@@ -591,7 +588,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private void OnBranchChanged()
     {
         // A branch switch replaces the group's timeline and its authoritative tasks/background rows.
-        activityFeed?.Reset();
+        LocateFailure.Visibility = Visibility.Collapsed;
         activityGroups.Clear();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
@@ -607,7 +604,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private void OnHistoryCleared(Guid branchId)
     {
         // Hard reset: drop the DTO rows and both cursors, discard any in-flight page, then read the new first page.
-        activityFeed?.Reset();
+        LocateFailure.Visibility = Visibility.Collapsed;
         activityGroups.Clear();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
@@ -625,8 +622,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private void OnActivityFeedChanged()
     {
-        if (activityFeed?.Items.Count == 0) activityGroups.Clear();
-        if (activityFeed?.LastChangePrepended == true) prependPending = true;
+        if (Activities is null || Activities.Items.Count == 0) activityGroups.Clear();
         OnActivityChanged(null, EventArgs.Empty);
     }
 
@@ -638,38 +634,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private void OnActivityCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args) => OnActivityChanged(sender, EventArgs.Empty);
 
-    private void OnTimelineCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
-    {
-        // Older pages insert next to the history edge; remember it so Rebuild can keep the reader's top row.
-        if (args.Action == NotifyCollectionChangedAction.Add && args.NewStartingIndex <= 1) prependPending = true;
-    }
-
     private void OnFilterChanged()
     {
+        LocateFailure.Visibility = Visibility.Collapsed;
         dirty = true;
         if (IsVisible) RebuildVisibleRows();
-    }
-
-    /// <summary>Synthetic checks supply the same DTO feed without a live server connection.</summary>
-    internal void UseActivityFeed(TimelineActivitiesViewModel feed)
-    {
-        activityFeed?.Dispose();
-        activityFeed = feed;
-        feed.Changed += OnActivityFeedChanged;
-        if (IsVisible) feed.Start();
-        dirty = true;
-        if (IsVisible) RebuildVisibleRows();
-    }
-
-    private void AttachActivityFeed(GroupViewModel group)
-    {
-        activityFeed?.Dispose();
-        activityFeed = null;
-        if (group.ProjectId is not { } projectId || group.Branches is not { } branches) return;
-        activityFeed = new TimelineActivitiesViewModel(branches.Gateway, projectId, () => group.Branches?.ViewedBranchId);
-        if (!activityFeed.IsSupported) return;
-        activityFeed.Changed += OnActivityFeedChanged;
-        if (IsVisible) activityFeed.Start();
     }
 
     private void EnsureFilter()
@@ -688,13 +657,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             observedGroup.PropertyChanged -= OnGroupPropertyChanged;
             observedGroup.Work.Changed -= OnWorkChanged;
             observedGroup.Background.PropertyChanged -= OnActivityChanged;
+            observedGroup.TimelineActivitiesChanged -= OnActivityFeedChanged;
             observedGroup.Background.Visible.CollectionChanged -= OnActivityCollectionChanged;
-            observedGroup.TimelineItems.CollectionChanged -= OnTimelineCollectionChanged;
         }
         DetachBranches();
         observedGroup?.Work.SetWatched(this, false);
-        activityFeed?.Dispose();
-        activityFeed = null;
         Filter?.Dispose();
         Filter = null;
         observedGroup = null;
@@ -703,6 +670,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         quoteSource = null;
         quoteScope = null;
         ResetQuoteTargets();
+        LocateFailure.Visibility = Visibility.Collapsed;
         activityGroups.Clear();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
@@ -719,9 +687,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             return;
         }
 
-        var viewer = FindDescendant<ScrollViewer>(Rows);
-        var offset = viewer?.VerticalOffset ?? 0;
-        var extent = viewer?.ExtentHeight ?? 0;
         var atEnd = ChatScroll.FollowsEnd(Rows);
         rebuilding = true;
         var timeline = group.TimelineItems.Cast<object>().ToList();
@@ -731,10 +696,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         var merged = Merge(timeline, activities, replies);
         var composed = Compose(merged);
         AutoOpenPendingCards(composed);
-        var prepend = prependPending || (!atEnd && !ReferenceEquals(composed.FirstOrDefault(), VisibleRows.FirstOrDefault()));
-        prependPending = false;
 
         SyncVisibleRows(composed);
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HistoryEdge)));
         IsEmpty = !composed.Any(row => row is not DayDividerViewModel and not HistoryEdgeViewModel);
         RefreshOffPagePendingState();
         dirty = false;
@@ -742,25 +706,15 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         EnsureQuoteTargets(group);
         rebuilding = false;
 
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
-        {
-            if (!IsVisible) return;
-            if (scrollPending)
+        // ChatScroll already holds the visible item across insertions. A second offset
+        // correction here would override that anchor after a multi-row history prepend.
+        if (scrollPending || atEnd)
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
             {
+                if (!IsVisible) return;
                 scrollPending = false;
                 if (VisibleRows.Count > 0) Rows.ScrollIntoView(VisibleRows[^1]);
-                return;
-            }
-            if (atEnd && VisibleRows.Count > 0)
-            {
-                Rows.ScrollIntoView(VisibleRows[^1]);
-                return;
-            }
-            var current = FindDescendant<ScrollViewer>(Rows);
-            if (current is null) return;
-            var delta = prepend ? Math.Max(0, current.ExtentHeight - extent) : 0;
-            current.ScrollToVerticalOffset(offset + delta);
-        });
+            });
     }
 
     private List<object> Compose(List<object> merged)
@@ -774,6 +728,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             if (row is ChatListActivityRowViewModel activity)
             {
                 if (start is null || !start.SameFriend(activity)) start = activity;
+                // Transfer the cache entry at the original boundary, even if that row is filtered out.
+                else if (activityGroups.Remove(activity.View.ActivityId, out var previous))
+                    activityGroups.TryAdd(start.View.ActivityId, previous);
                 activity.RunStart = start.View.ActivityId;
                 if (MatchesActivity(activity)) visible.Add(activity);
                 continue;
@@ -820,15 +777,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         var key = run[0].RunStart;
         activityGroups.TryGetValue(key, out var group);
-        if (group is not null && group.Items.SequenceEqual(run)) return group;
-
-        // An older page may extend the same run at the front. Carry expansion across
-        // the changed first ID, without using a turn or an anchor as the group's identity.
-        var expanded = group?.IsExpanded ?? false;
-        if (group is null)
-            foreach (var item in run)
-                if (activityGroups.Remove(item.View.ActivityId, out var previous)) expanded |= previous.IsExpanded;
-        return activityGroups[key] = new ChatListActivityGroupViewModel(key, run) { IsExpanded = expanded };
+        if (group?.Key == key && group.Items.SequenceEqual(run)) return group;
+        return activityGroups[key] = new ChatListActivityGroupViewModel(key, run) { IsExpanded = group?.IsExpanded ?? false };
     }
 
     /// <summary>
@@ -936,7 +886,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private List<ChatListPhaseRowViewModel> CollectPhases(GroupViewModel group)
     {
-        if (!filter!.ShowPhases || filter.Aggregation != ChatListAggregation.Phase || filter.MentionsMe || filter.PendingOnly)
+        if (!filter!.ShowPhases || filter.Aggregation == ChatListAggregation.None || filter.MentionsMe || filter.PendingOnly)
             return [];
         var tasks = group.Work.Plans
             .SelectMany(plan => plan.CurrentTask is { } current ? plan.History.Prepend(current) : plan.History)
@@ -958,13 +908,17 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     /// <summary>Give every loaded observation the mapping the query confirmed; unmapped rows stay unattributed.</summary>
     private void AttachAttributions()
     {
-        if (activityFeed is null) return;
-        foreach (var row in activityFeed.Items)
+        if (Activities is not { Items.Count: > 0 } feed || Group is not { } group) return;
+        var owners = group.Members.Concat(group.TimelineItems.OfType<MessageItemViewModel>()
+            .Select(message => message.Author).OfType<MemberViewModel>())
+            .Where(member => member.AgentId.HasValue).DistinctBy(member => member.AgentId)
+            .ToDictionary(member => member.AgentId!.Value);
+        foreach (var row in feed.Items)
         {
             row.AttachAttribution(attributions.ForActivity(row.View.ActivityId));
-            row.Owner = Group?.Members.FirstOrDefault(member => row.View.AgentId != Guid.Empty
-                ? member.AgentId == row.View.AgentId
-                : row.View.MembershipId != Guid.Empty && member.MembershipId == row.View.MembershipId);
+            row.Owner = row.View.AgentId != Guid.Empty
+                ? owners.GetValueOrDefault(row.View.AgentId)
+                : group.Members.FirstOrDefault(member => row.View.MembershipId != Guid.Empty && member.MembershipId == row.View.MembershipId);
         }
     }
 
@@ -1009,7 +963,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         if (scope is not { } resolved) return;
         var (projectId, branchId) = resolved;
 
-        var activities = activityFeed?.Items
+        var activities = Activities?.Items
             .Select(row => (Id: row.View.ActivityId, Version: row.View.Sequence))
             .Distinct()
             .Where(entry => !attributionRequested.Contains(ActivityKey(entry.Id, entry.Version)))
@@ -1206,7 +1160,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         var phases = CollectPhases(group);
         var background = CollectBackground(group);
-        var observed = activityFeed?.Items.Cast<object>() ?? Enumerable.Empty<object>();
+        var observed = Activities?.Items.Cast<object>() ?? Enumerable.Empty<object>();
         return phases.Cast<object>().Concat(background).Concat(observed).OrderBy(ActivityTime).ToList();
     }
 
@@ -1313,9 +1267,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         foreach (var item in timeline)
         {
             if (item is HistoryEdgeViewModel) continue;
-            if (item is DayDividerViewModel)
+            if (item is DayDividerViewModel day)
             {
-                if (filter!.Aggregation == ChatListAggregation.Day && filter.ShowDayDividers) rows.Add(item);
+                while (timedIndex < timed.Count && ActivityTime(timed[timedIndex]).LocalDateTime.Date < day.Date)
+                    rows.Add(timed[timedIndex++]);
+                if (filter!.ShowDayDividers) rows.Add(item);
                 continue;
             }
 
@@ -1352,7 +1308,17 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private void UpdateRowWidth()
     {
         if (ActualWidth <= 0) return;
-        RowWidth = Math.Min(920, Math.Max(240, ActualWidth - 56));
+        // Center a single reading column. Keep compact windows usable at the minimum width.
+        RowWidth = Math.Floor(ActualWidth >= 640 ? ActualWidth * .83 : Math.Min(ActualWidth - 36, 532));
+    }
+
+    private void SetActivityExpanded(ChatListActivityRowViewModel row, bool expanded)
+    {
+        if (row.IsPlan && expanded && Group is { } group)
+            row.PlanEntries = group.TurnAnchorResolver.GetSnapshots(group).FirstOrDefault(snapshot =>
+                snapshot.Attribution.MembershipId == row.View.MembershipId
+                && snapshot.Plan?.ActivityId == row.View.ActivityId)?.Plan?.Entries;
+        row.IsExpanded = expanded;
     }
 
     private void OnRowClick(object sender, RoutedEventArgs args)
@@ -1363,7 +1329,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                 item.IsListExpanded = !item.IsListExpanded;
                 break;
             case ChatListActivityRowViewModel activity:
-                activity.IsExpanded = !activity.IsExpanded;
+                SetActivityExpanded(activity, !activity.IsExpanded);
                 break;
             case ChatListBackgroundRowViewModel background:
                 background.Item.IsExpanded = !background.Item.IsExpanded;
@@ -1423,7 +1389,28 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         args.Handled = true;
         if ((sender as FrameworkElement)?.DataContext is not MessageItemViewModel { ReplyToMessageId: { } targetId }) return;
-        NavigateTo(new ChatListLocateRequest(MessageId: targetId));
+        _ = NavigateOrLoadAsync(new ChatListLocateRequest(MessageId: targetId));
+    }
+
+    internal async Task NavigateOrLoadAsync(ChatListLocateRequest request)
+    {
+        LocateFailure.Visibility = Visibility.Collapsed;
+        if (NavigateTo(request, clearFiltersWhenHidden: true) == ChatListLocateResult.Revealed) return;
+
+        var group = observedGroup;
+        var branch = group?.Branches?.ViewedBranchId;
+        if (request.MessageId is { } id && DataContext is IChatHost owner && group is not null)
+        {
+            try
+            {
+                await owner.NavigateToMessageAsync(id, CancellationToken.None);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception) { /* The list shows a fixed, localized failure below. */ }
+            if (!IsVisible || observedGroup != group || group.Branches?.ViewedBranchId != branch) return;
+            if (NavigateTo(request, clearFiltersWhenHidden: true) == ChatListLocateResult.Revealed) return;
+        }
+        LocateFailure.Visibility = Visibility.Visible;
     }
 
     private void OnLocateInChatClick(object sender, RoutedEventArgs args)

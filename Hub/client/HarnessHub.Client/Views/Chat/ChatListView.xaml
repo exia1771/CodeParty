@@ -11,7 +11,6 @@
         <chatViews:MentionsSelfVisibilityConverter x:Key="MentionsSelfVisibility" />
         <chatViews:InvolvesSelfVisibilityConverter x:Key="InvolvesSelfVisibility" />
         <chatViews:TrueToVisibilityConverter x:Key="VisibleWhenTrue" />
-        <chatViews:SimpleConfirmVisibilityConverter x:Key="SimpleConfirmVisibility" />
         <chatViews:NarrowRowConverter x:Key="NarrowRow" />
 
         <!-- 胶囊按钮：回复数量、定位这类行内次要操作，沿用凹陷面与既有圆角。 -->
@@ -105,14 +104,65 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
-        <Style x:Key="RowDetailHost" TargetType="Border">
-            <Setter Property="Margin" Value="76,0,10,8" />
-            <Setter Property="Padding" Value="12,8" />
-            <Setter Property="CornerRadius" Value="8" />
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+        <!-- One continuous surface from the disclosure row to its details. -->
+        <Style x:Key="Record" TargetType="Border">
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Style.Triggers>
-                <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=560}" Value="True">
-                    <Setter Property="Margin" Value="36,0,10,8" />
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                    <Setter Property="Margin" Value="0,3,0,5" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="RowDetailHost" TargetType="Border">
+            <Setter Property="Padding" Value="84,9,84,12" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
+            <Setter Property="BorderThickness" Value="0,1,0,0" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=720}" Value="True">
+                    <Setter Property="Padding" Value="14,8,14,12" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="RecordHeading" TargetType="Button" BasedOn="{StaticResource ListRowButton}">
+            <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleText}" />
+            <Setter Property="behaviors:ChatScroll.PreserveViewportOnClick" Value="True" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="ToolTip" Value="{loc:T Chat.List.Collapse}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="RecordChevron" TargetType="controls:HubIcon">
+            <Setter Property="Width" Value="14" />
+            <Setter Property="Height" Value="14" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+            <Setter Property="Margin" Value="10,0,0,0" />
+            <Setter Property="Kind" Value="ChevronDown" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+                    <Setter Property="behaviors:Motion.Turn" Value="180" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="RecordTitle" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}" />
+        </Style>
+        <Style x:Key="RecordStatus" TargetType="TextBlock" BasedOn="{StaticResource RowMeta}">
+            <Setter Property="MaxWidth" Value="84" />
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=600}" Value="True">
+                    <Setter Property="MaxWidth" Value="54" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -129,16 +179,6 @@
             </Setter>
         </Style>
 
-        <Style x:Key="ActivityButton" TargetType="Button" BasedOn="{StaticResource ListRowButton}">
-            <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleText}" />
-            <Setter Property="behaviors:ChatScroll.PreserveViewportOnClick" Value="True" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
-                    <Setter Property="ToolTip" Value="{loc:T Chat.List.Collapse}" />
-                    <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
 
 
         <!-- 列表内展开：正文、附件、代码、引用、分支/扩展引用沿用原行为，但不再套一层头像气泡。 -->
@@ -217,6 +257,7 @@
         </DataTemplate>
 
         <DataTemplate x:Key="MessageRow">
+            <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
             <StackPanel>
                 <Grid>
                     <Button x:Name="RowButton" Style="{StaticResource ListRowButton}"
@@ -284,6 +325,7 @@
                     <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MessageDetail}" />
                 </Border>
             </StackPanel>
+            </Border>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsMine}" Value="True">
                     <Setter TargetName="RowButton" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
@@ -305,251 +347,159 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
-        <DataTemplate x:Key="ExpandedApproval">
-            <DockPanel Margin="4,4,10,8">
-                <StackPanel Width="44" HorizontalAlignment="Left">
-                    <Button Style="{StaticResource IconButton}" Width="28" Height="28" Click="OnRowClick"
-                            behaviors:ChatScroll.PreserveViewportOnClick="True"
-                            ToolTip="{loc:T Chat.List.Collapse}" AutomationProperties.Name="{loc:T Chat.List.Collapse}">
-                        <controls:HubIcon Kind="ChevronUp" Width="14" Height="14" />
-                    </Button>
-                    <Button Style="{StaticResource ChatJump}" Click="OnLocateInChatClick" />
-                </StackPanel>
-                <ContentControl Content="{Binding}" />
-            </DockPanel>
-        </DataTemplate>
-
         <DataTemplate x:Key="InteractionRow">
-            <StackPanel>
-                <!-- 简单确认卡：一条横向紧凑提示行，直接给真实操作；复杂卡才展开原卡。 -->
-                <Border x:Name="CompactConfirmRow" CornerRadius="12" Padding="16,12,14,12" Margin="0,4"
-                        Background="{DynamicResource Brush.WarningSoft}">
-                    <Border.Visibility>
-                        <MultiBinding Converter="{StaticResource SimpleConfirmVisibility}">
-                            <Binding Path="IsPending" />
-                            <Binding Path="IsConfirm" />
-                            <Binding Path="IsMarkdownBody" />
-                        </MultiBinding>
-                    </Border.Visibility>
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <Border Grid.Column="0" Grid.Row="0" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.Surface.Card}">
-                            <controls:HubIcon Kind="Shield" Width="14" Height="14" Foreground="{DynamicResource Brush.Warning}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <StackPanel Grid.Column="1" Grid.Row="0" Margin="14,0,12,0" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
-                                        <Setter Property="TextWrapping" Value="NoWrap" />
-                                        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-                                        <Style.Triggers>
-                                            <!-- 窄窗：操作换到文案下方，标题整行显示，不再被两个按钮挤成「确认…」。 -->
-                                            <DataTrigger Value="True">
-                                                <DataTrigger.Binding>
-                                                    <Binding RelativeSource="{RelativeSource AncestorType=Border}" Path="ActualWidth"
-                                                             Converter="{StaticResource NarrowRow}" ConverterParameter="560" />
-                                                </DataTrigger.Binding>
-                                                <Setter Property="TextWrapping" Value="Wrap" />
-                                                <Setter Property="TextTrimming" Value="None" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
-                            <TextBlock Text="{Binding RequesterName}" Style="{StaticResource RowMeta}" Margin="0,2,0,0"
-                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                            <!-- 卡片自带的说明不删：纯文本说明原样显示在这里，Markdown 说明仍交给原卡渲染。 -->
-                            <TextBlock Text="{Binding PlainBody}" Style="{StaticResource RowMeta}" Margin="0,3,0,0" MaxWidth="560"
-                                       TextWrapping="Wrap"
-                                       Visibility="{Binding PlainBody, Converter={StaticResource VisibleWhen}}" />
-                        </StackPanel>
-                        <StackPanel x:Name="CompactActions">
-                            <StackPanel.Style>
-                                <Style TargetType="StackPanel">
-                                    <Setter Property="Grid.Column" Value="2" />
-                                    <Setter Property="Grid.Row" Value="0" />
-                                    <Setter Property="Orientation" Value="Horizontal" />
-                                    <Setter Property="VerticalAlignment" Value="Center" />
-                                    <Style.Triggers>
-                                        <!-- 窄窗：两个原操作排到说明下方，标题和说明保留整行宽度。 -->
-                                        <DataTrigger Value="True">
-                                            <DataTrigger.Binding>
-                                                <Binding RelativeSource="{RelativeSource AncestorType=Border}" Path="ActualWidth"
-                                                         Converter="{StaticResource NarrowRow}" ConverterParameter="560" />
-                                            </DataTrigger.Binding>
-                                            <Setter Property="Grid.Column" Value="1" />
-                                            <Setter Property="Grid.Row" Value="1" />
-                                            <Setter Property="Margin" Value="14,10,0,0" />
-                                            <Setter Property="HorizontalAlignment" Value="Left" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </StackPanel.Style>
-                            <Button Style="{StaticResource CardPrimaryButton}" MinHeight="30" Padding="14,0" Margin="0,0,8,0"
-                                    Command="{Binding ConfirmCommand}" Content="{loc:T Chat.0286}"
-                                    AutomationProperties.Name="{loc:T Chat.0286}" />
-                            <Button Style="{StaticResource CardSecondaryButton}" MinHeight="30" Padding="14,0"
-                                    Command="{Binding DeclineCommand}" Content="{loc:T Chat.0609}"
-                                    AutomationProperties.Name="{loc:T Chat.0609}" />
-                        </StackPanel>
-                    </Grid>
-                </Border>
-                <StackPanel x:Name="FullCardHost">
-                    <StackPanel.Visibility>
-                        <MultiBinding Converter="{StaticResource SimpleConfirmVisibility}" ConverterParameter="invert">
-                            <Binding Path="IsPending" />
-                            <Binding Path="IsConfirm" />
-                            <Binding Path="IsMarkdownBody" />
-                        </MultiBinding>
-                    </StackPanel.Visibility>
-                <Button x:Name="RowButton" Style="{StaticResource ListRowButton}" Click="OnRowClick"
-                        Visibility="{Binding IsListExpanded, Converter={StaticResource CollapsedWhen}}"
-                        behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="28" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
-                        <Border Grid.Column="1" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.WarningSoft}">
-                            <controls:HubIcon Kind="Shield" Width="14" Height="14" Foreground="{DynamicResource Brush.Warning}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <Grid Grid.Column="2" Margin="12,0,12,0">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
-                                <TextBlock Text="{Binding RequesterName}" Style="{StaticResource RowName}" />
-                                <TextBlock Text="{Binding StatusText}" Margin="8,0,0,0" Style="{StaticResource RowMeta}" />
+            <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
+                <StackPanel>
+                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="28" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.WarningSoft}">
+                                <controls:HubIcon x:Name="Glyph" Kind="Shield" Width="15" Height="15" Foreground="{DynamicResource Brush.Warning}" />
+                            </Border>
+                            <DockPanel Grid.Column="2" Margin="12,0">
+                                <TextBlock Text="{Binding RequesterName}" Style="{StaticResource RowName}" MaxWidth="110" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                                <TextBlock x:Name="ApprovalTitle" Text="{Binding Title}" Style="{StaticResource RecordTitle}" />
+                            </DockPanel>
+                            <StackPanel Grid.Column="3" Orientation="Horizontal">
+                                <TextBlock x:Name="State" Text="{Binding StatusText}" Style="{StaticResource RecordStatus}" />
+                                <controls:HubIcon Style="{StaticResource RecordChevron}" />
                             </StackPanel>
-                            <TextBlock Grid.Row="1" Text="{Binding Title}" FontSize="13" Foreground="{DynamicResource Brush.Text}"
-                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                         </Grid>
-                    </Grid>
-                </Button>
-                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ExpandedApproval}"
-                                Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}" />
+                    </Button>
+                    <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel x:Name="FullCardHost">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding StatusText}" Style="{StaticResource RowMeta}" TextWrapping="Wrap"
+                                           behaviors:LiveRegion.IsLive="True" Margin="8,0,0,0" />
+                                <TextBlock Text="{Binding KindChipText}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.TextMuted}" />
+                            </DockPanel>
+                            <ContentControl Content="{Binding}" Tag="TimelineApproval" HorizontalContentAlignment="Stretch" />
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
-            </StackPanel>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsPending}" Value="True">
+                    <Setter TargetName="State" Property="Text" Value="{loc:T Chat.List.Pending}" />
+                    <Setter TargetName="State" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsPending}" Value="False">
+                    <Setter TargetName="GlyphHost" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsAnswered}" Value="True">
+                    <Setter TargetName="State" Property="Text" Value="{loc:T Chat.List.Answered}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsClosed}" Value="True">
+                    <Setter TargetName="State" Property="Text" Value="{loc:T Chat.List.Closed}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsDeliveryProblem}" Value="True">
+                    <Setter TargetName="State" Property="Text" Value="{loc:T Chat.List.DeliveryIssue}" />
+                    <Setter TargetName="State" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsListExpanded}" Value="True">
+                    <Setter TargetName="ApprovalTitle" Property="FontWeight" Value="SemiBold" />
+                    <Setter TargetName="ApprovalTitle" Property="TextWrapping" Value="Wrap" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
-
         <DataTemplate x:Key="ApprovalRunRow">
-            <StackPanel>
-                <Button x:Name="RowButton" Style="{StaticResource ListRowButton}" Click="OnRowClick"
-                        Visibility="{Binding IsListExpanded, Converter={StaticResource CollapsedWhen}}"
-                        behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="28" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
-                        <Border Grid.Column="1" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.WarningSoft}">
-                            <controls:HubIcon Kind="Shield" Width="14" Height="14" Foreground="{DynamicResource Brush.Warning}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <Grid Grid.Column="2" Margin="12,0,12,0">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
-                                <TextBlock Text="{Binding Title}" Style="{StaticResource RowName}" />
-                                <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="5" Background="{DynamicResource Brush.WarningSoft}"
-                                        Visibility="{Binding IsPending, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="{Binding PendingBadgeText}" FontSize="10.5" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Brush.Warning}" VerticalAlignment="Center" />
-                                </Border>
+            <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
+                <StackPanel>
+                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="28" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.WarningSoft}">
+                                <controls:HubIcon x:Name="Glyph" Kind="Shield" Width="15" Height="15" Foreground="{DynamicResource Brush.Warning}" />
+                            </Border>
+                            <DockPanel Grid.Column="2" Margin="12,0">
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource RecordTitle}" />
+                            </DockPanel>
+                            <StackPanel Grid.Column="3" Orientation="Horizontal">
+                                <TextBlock x:Name="State" Text="{Binding Summary}" Style="{StaticResource RecordStatus}" />
+                                <controls:HubIcon Style="{StaticResource RecordChevron}" />
                             </StackPanel>
-                            <TextBlock Grid.Row="1" Text="{Binding Summary}" Style="{StaticResource RowMeta}" TextTrimming="CharacterEllipsis"
-                                       TextWrapping="NoWrap" />
                         </Grid>
-                    </Grid>
-                </Button>
-                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ExpandedApproval}"
-                                Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}" />
-            </StackPanel>
+                    </Button>
+                    <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
+                        <ItemsControl ItemsSource="{Binding Cards}" Focusable="False" />
+                    </Border>
+                </StackPanel>
+            </Border>
         </DataTemplate>
-
         <DataTemplate x:Key="TaskRow">
-            <StackPanel>
-                <Button x:Name="RowButton" Style="{StaticResource ListRowButton}" Click="OnRowClick"
-                        behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="28" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
-                        <Border Grid.Column="1" Style="{StaticResource RowGlyph}">
-                            <controls:HubIcon Kind="Tasks" Width="14" Height="14" Foreground="{DynamicResource Brush.TextMuted}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <Grid Grid.Column="2" Margin="12,0,12,0">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <TextBlock Text="{Binding Title}" Style="{StaticResource RowName}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,3,0,0">
-                                <TextBlock Text="{Binding OwnerText}" Style="{StaticResource RowMeta}" />
-                                <TextBlock Text="{Binding StateText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0" />
+            <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
+                <StackPanel>
+                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="28" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.AccentSoft}">
+                                <controls:HubIcon x:Name="Glyph" Kind="Tasks" Width="15" Height="15" Foreground="{DynamicResource Brush.Accent}" />
+                            </Border>
+                            <DockPanel Grid.Column="2" Margin="12,0">
+                                <TextBlock Text="{Binding OwnerText}" Style="{StaticResource RowName}" MaxWidth="110" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource RecordTitle}" />
+                            </DockPanel>
+                            <StackPanel Grid.Column="3" Orientation="Horizontal">
+                                <TextBlock x:Name="State" Text="{Binding StateText}" Style="{StaticResource RecordStatus}" />
+                                <controls:HubIcon Style="{StaticResource RecordChevron}" />
                             </StackPanel>
                         </Grid>
-                    </Grid>
-                </Button>
-                <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
-                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource TaskDetail}" />
-                </Border>
-            </StackPanel>
+                    </Button>
+                    <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
+                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource TaskDetail}" />
+                    </Border>
+                </StackPanel>
+            </Border>
         </DataTemplate>
-
         <DataTemplate x:Key="DecisionRow">
-            <StackPanel>
-                <Button x:Name="RowButton" Style="{StaticResource ListRowButton}" Click="OnRowClick"
-                        behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="28" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
-                        <Border Grid.Column="1" Style="{StaticResource RowGlyph}">
-                            <controls:HubIcon Kind="Decision" Width="14" Height="14" Foreground="{DynamicResource Brush.AccentStrong}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <Grid Grid.Column="2" Margin="12,0,12,0">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <TextBlock Text="{Binding Title}" Style="{StaticResource RowName}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,3,0,0">
-                                <TextBlock Text="{Binding AuthorName}" Style="{StaticResource RowMeta}" />
-                                <TextBlock Text="{Binding StatusText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0" />
+            <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
+                <StackPanel>
+                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding IsListExpanded}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="28" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.AccentSoft}">
+                                <controls:HubIcon x:Name="Glyph" Kind="Decision" Width="15" Height="15" Foreground="{DynamicResource Brush.Accent}" />
+                            </Border>
+                            <DockPanel Grid.Column="2" Margin="12,0">
+                                <TextBlock Text="{Binding AuthorName}" Style="{StaticResource RowName}" MaxWidth="110" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource RecordTitle}" />
+                            </DockPanel>
+                            <StackPanel Grid.Column="3" Orientation="Horizontal">
+                                <TextBlock x:Name="State" Text="{Binding StatusText}" Style="{StaticResource RecordStatus}" />
+                                <controls:HubIcon Style="{StaticResource RecordChevron}" />
                             </StackPanel>
                         </Grid>
-                    </Grid>
-                </Button>
-                <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
-                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource DecisionDetail}" />
-                </Border>
-            </StackPanel>
+                    </Button>
+                    <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
+                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource DecisionDetail}" />
+                    </Border>
+                </StackPanel>
+            </Border>
         </DataTemplate>
 
         <DataTemplate x:Key="PhaseRow">
@@ -645,40 +595,82 @@
         </DataTemplate>
 
         <DataTemplate x:Key="BackgroundRow">
-            <StackPanel>
-                <Button x:Name="RowButton" Style="{StaticResource ListRowButton}" Click="OnRowClick"
-                        behaviors:ChatScroll.PreserveViewportOnClick="True" AutomationProperties.Name="{Binding AccessibleText}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="28" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
-                        <Border Grid.Column="1" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.WarningSoft}">
-                            <controls:HubIcon Kind="{Binding IconKind}" Width="14" Height="14" Foreground="{DynamicResource Brush.Warning}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <StackPanel Grid.Column="2" Margin="12,0,12,0">
-                            <TextBlock Text="{Binding Title}" Style="{StaticResource RowName}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                            <TextBlock Text="{Binding OwnerLine}" Style="{StaticResource RowMeta}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="0,2,0,0" />
+            <Border Style="{StaticResource Record}" Tag="{Binding Item.IsExpanded}">
+                <StackPanel>
+                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding Item.IsExpanded}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="28" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                            <Border Grid.Column="1" x:Name="GlyphHost" Style="{StaticResource RowGlyph}" Background="{DynamicResource Brush.Timeline.BackgroundSoft}">
+                                <controls:HubIcon x:Name="Glyph" Kind="{Binding IconKind}" Width="15" Height="15" Foreground="{DynamicResource Brush.Timeline.Background}" />
+                            </Border>
+                            <DockPanel Grid.Column="2" Margin="12,0">
+                                <TextBlock Text="{Binding Item.Owner.Name}" Style="{StaticResource RowName}" MaxWidth="110" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource RecordTitle}" />
+                            </DockPanel>
+                            <StackPanel Grid.Column="3" Orientation="Horizontal">
+                                <TextBlock x:Name="State" Text="{Binding StatusText}" Style="{StaticResource RecordStatus}" />
+                                <controls:HubIcon Style="{StaticResource RecordChevron}" />
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding Item.IsExpanded, Converter={StaticResource VisibleWhen}}">
+                        <StackPanel>
+                            <Border Background="{DynamicResource Brush.Surface.Sunken}" CornerRadius="6" Padding="10,8" Margin="0,0,0,4"
+                                    Visibility="{Binding Item.HasDetail, Converter={StaticResource VisibleWhen}}">
+                                <TextBlock Text="{Binding Item.Detail}" FontFamily="{StaticResource Font.Code}" FontSize="13"
+                                           TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
+                            </Border>
+                            <TextBlock Text="{Binding Item.Result}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       Visibility="{Binding Item.HasResult, Converter={StaticResource VisibleWhen}}" />
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource ChatJump}" Click="OnLocateInChatClick"
+                                        Visibility="{Binding UserAnchorMessageId, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock Text="{Binding Item.TimesText}" Style="{StaticResource RowMeta}" Margin="0,4,0,0" />
+                            </DockPanel>
+                            <StackPanel Visibility="{Binding Item.HasHistorySection, Converter={StaticResource VisibleWhen}}">
+                                <DockPanel Margin="0,4,0,0">
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26"
+                                            Command="{Binding Item.RetryHistoryCommand}" ToolTip="{loc:T Chat.0781}" AutomationProperties.Name="{loc:T Chat.0781}"
+                                            Visibility="{Binding Item.CanRetryHistory, Converter={StaticResource VisibleWhen}}">
+                                        <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
+                                    </Button>
+                                    <TextBlock Text="{Binding Item.HistoryMessage}" Style="{StaticResource RowMeta}" TextWrapping="Wrap" />
+                                </DockPanel>
+                                <TextBlock Text="{Binding Item.HistoryStaleText}" Style="{StaticResource RowMeta}" Foreground="{DynamicResource Brush.Warning}"
+                                           Visibility="{Binding Item.IsHistoryStale, Converter={StaticResource VisibleWhen}}" />
+                                <ItemsControl ItemsSource="{Binding Item.Operations}" Focusable="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel Margin="0,4" AutomationProperties.Name="{Binding AccessibleName}">
+                                                <controls:HubIcon Kind="{Binding CategoryIcon}" Width="14" Height="14" Margin="0,0,8,0"
+                                                                  Foreground="{DynamicResource Brush.TextMuted}" />
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding StatusLabel}" Style="{StaticResource RowMeta}" Margin="8,0,0,0" />
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding DurationText}" Style="{StaticResource RowMeta}" Margin="8,0,0,0" />
+                                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
                         </StackPanel>
-                        <Border Grid.Column="3" Padding="6,1" CornerRadius="5" Background="{DynamicResource Brush.Surface.Sunken}" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding StatusText}" FontSize="10.5" Foreground="{DynamicResource Brush.TextMuted}" />
-                        </Border>
-                    </Grid>
-                </Button>
-                <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding Item.IsExpanded, Converter={StaticResource VisibleWhen}}">
-                    <StackPanel>
-                        <TextBlock Text="{Binding Item.Detail}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
-                                   Visibility="{Binding Item.HasDetail, Converter={StaticResource VisibleWhen}}" />
-                        <TextBlock Text="{Binding Item.Result}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                   Visibility="{Binding Item.HasResult, Converter={StaticResource VisibleWhen}}" />
-                        <TextBlock Text="{Binding Item.TimesText}" Style="{StaticResource RowMeta}" Margin="0,4,0,0" />
-                    </StackPanel>
-                </Border>
-            </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsSubagent}" Value="True">
+                    <Setter TargetName="GlyphHost" Property="Background" Value="{DynamicResource Brush.Timeline.SubagentSoft}" />
+                    <Setter TargetName="Glyph" Property="Foreground" Value="{DynamicResource Brush.Timeline.Subagent}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                    <Setter TargetName="State" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
         <DataTemplate x:Key="ActivityHeader">
@@ -690,8 +682,8 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
-                <Border Grid.Column="1" Style="{StaticResource RowGlyph}">
-                    <controls:HubIcon Kind="{Binding IconKind}" Width="15" Height="15" Foreground="{DynamicResource Brush.AccentStrong}"
+                <Border x:Name="OperationGlyph" Grid.Column="1" Style="{StaticResource RowGlyph}">
+                    <controls:HubIcon x:Name="OperationIcon" Kind="{Binding IconKind}" Width="15" Height="15" Foreground="{DynamicResource Brush.AccentStrong}"
                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
                 <DockPanel Grid.Column="2" Margin="12,0,12,0" VerticalAlignment="Center">
@@ -709,8 +701,8 @@
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
-                    <TextBlock Text="{Binding KindLabel}" FontSize="12" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
-                    <TextBlock x:Name="Preview" Text="{Binding Preview}" Margin="8,0,0,0" FontSize="13" Foreground="{DynamicResource Brush.TextMuted}"
+                    <TextBlock x:Name="OperationKind" Text="{Binding KindLabel}" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                    <TextBlock x:Name="Preview" Text="{Binding Preview}" Margin="8,0,0,0" FontSize="13" Foreground="{DynamicResource Brush.Text}"
                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                 </DockPanel>
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
@@ -719,17 +711,28 @@
                     <controls:HubIcon x:Name="Status" Kind="{Binding StatusIconKind}" Width="14" Height="14"
                                       ToolTip="{Binding StatusText}" AutomationProperties.Name="{Binding StatusText}"
                                       Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" />
-                    <controls:HubIcon x:Name="Chevron" Kind="ChevronDown" Width="14" Height="14" Margin="8,0,0,0"
-                                      Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                    <controls:HubIcon Style="{StaticResource RecordChevron}" />
                 </StackPanel>
             </Grid>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsExpanded}" Value="True">
-                    <Setter TargetName="Chevron" Property="Kind" Value="ChevronUp" />
-                    <Setter TargetName="Preview" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Preview" Property="FontWeight" Value="SemiBold" />
+                    <Setter TargetName="Preview" Property="TextWrapping" Value="Wrap" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IconKind}" Value="Sparkle">
+                    <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.Timeline.SkillSoft}" />
+                    <Setter TargetName="OperationIcon" Property="Foreground" Value="{DynamicResource Brush.Timeline.Skill}" />
+                    <Setter TargetName="OperationKind" Property="Foreground" Value="{DynamicResource Brush.Timeline.Skill}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IconKind}" Value="Decision">
+                    <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.Timeline.PlanSoft}" />
+                    <Setter TargetName="OperationIcon" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding StatusIconKind}" Value="Warning">
                     <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding StatusIconKind}" Value="Info">
+                    <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding StatusIconKind}" Value="Play">
                     <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
@@ -738,29 +741,51 @@
         </DataTemplate>
 
         <DataTemplate x:Key="ActivityRow">
+            <Border Style="{StaticResource Record}" Tag="{Binding IsExpanded}">
             <StackPanel>
-                <Button x:Name="RowButton" Style="{StaticResource ActivityButton}" Click="OnRowClick"
+                <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Tag="{Binding IsExpanded}" Click="OnRowClick"
                         Content="{Binding}" ContentTemplate="{StaticResource ActivityHeader}" />
                 <Border x:Name="ActivityDetail" Style="{StaticResource RowDetailHost}" Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Style="{StaticResource ChatJump}" Click="OnLocateInChatClick"
                                 Visibility="{Binding UserAnchorMessageId, Converter={StaticResource VisibleWhen}}" />
                         <StackPanel>
-                            <TextBlock Text="{Binding Title}" FontSize="13" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
-                            <WrapPanel Margin="0,4,0,0">
-                                <TextBlock Text="{Binding StatusText}" Style="{StaticResource RowMeta}" />
+                            <WrapPanel>
+                                <TextBlock Text="{Binding StatusText}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.TextMuted}" Style="{StaticResource RowMeta}" />
                                 <TextBlock Text="{Binding TimeRange}" Margin="8,0,0,0" Style="{StaticResource RowMeta}" />
                                 <TextBlock Text="{Binding MetaText}" Margin="8,0,0,0" Style="{StaticResource RowMeta}" />
                             </WrapPanel>
+                            <ItemsControl ItemsSource="{Binding PlanEntries}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <DockPanel Margin="0,5,0,0">
+                                            <controls:HubIcon x:Name="Step" Kind="Clock" Width="13" Height="13" Margin="0,0,8,0"
+                                                              Foreground="{DynamicResource Brush.TextMuted}" />
+                                            <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
+                                        </DockPanel>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding Status}" Value="completed">
+                                                <Setter TargetName="Step" Property="Kind" Value="Check" />
+                                                <Setter TargetName="Step" Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Status}" Value="in_progress">
+                                                <Setter TargetName="Step" Property="Kind" Value="Play" />
+                                                <Setter TargetName="Step" Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </StackPanel>
                     </DockPanel>
                 </Border>
             </StackPanel>
+            </Border>
         </DataTemplate>
 
         <DataTemplate x:Key="ActivityGroupRow">
             <StackPanel>
-                <Button x:Name="RowButton" Style="{StaticResource ActivityButton}" Click="OnRowClick"
+                <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Tag="{Binding IsExpanded}" Click="OnRowClick"
                         Content="{Binding}" ContentTemplate="{StaticResource ActivityHeader}" />
                 <Grid>
                     <Border Width="2" HorizontalAlignment="Left" Background="{DynamicResource Brush.AccentSoft}" Margin="0" />
@@ -823,8 +848,12 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
+        <TextBlock x:Name="LocateFailure" Grid.Row="2" Text="{loc:T Conn.0004}" Margin="8,4"
+                   AutomationProperties.LiveSetting="Polite" HorizontalAlignment="Center"
+                   Foreground="{DynamicResource Brush.Warning}" Visibility="Collapsed" />
         <!-- 页外待办条：仅在存在尚未加载到当前页的待确认卡片且列表非空时显示，一键加载并打开。 -->
         <Border x:Name="OffPagePendingBanner" Grid.Row="0" HorizontalAlignment="Center"
                 Width="{Binding RowWidth, ElementName=Root}" Margin="0,8,0,0" Padding="12,7" CornerRadius="10"
@@ -885,6 +914,10 @@
                     <TextBlock Text="{loc:T Chat.List.Empty}" FontSize="14" FontWeight="SemiBold" Margin="0,10,0,3"
                                HorizontalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
                     <TextBlock Text="{loc:T Chat.List.EmptyHint}" Style="{StaticResource Text.Caption}" TextAlignment="Center" />
+                    <Button Style="{StaticResource SoftButton}" Content="{Binding HistoryEdge.Text, ElementName=Root}"
+                            Command="{Binding HistoryEdge.LoadCommand, ElementName=Root}" Margin="0,10,0,0"
+                            HorizontalAlignment="Center"
+                            Visibility="{Binding HistoryEdge.HasMore, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                     <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.List.Clear}" Margin="0,12,0,0"
                             HorizontalAlignment="Center" Click="OnClearFilters" />
                 </StackPanel>

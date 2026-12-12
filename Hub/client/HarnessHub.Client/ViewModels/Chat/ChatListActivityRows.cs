@@ -145,6 +145,16 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
 
     public bool IsTool => !IsPlan && !IsSkill;
 
+    // The newest version supplies status. Equal timestamps retain the first observation's order.
+    internal long FirstSequence { get; set; } = view.Sequence;
+
+    private IReadOnlyList<ReceiverWorkPlanEntry>? planEntries;
+    public IReadOnlyList<ReceiverWorkPlanEntry>? PlanEntries
+    {
+        get => planEntries;
+        internal set => SetProperty(ref planEntries, value);
+    }
+
     internal string RunStart { get; set; } = view.ActivityId;
 
     internal bool SameFriend(ChatListActivityRowViewModel other) =>
@@ -197,11 +207,11 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
 
     public string KindLabel => IsPlan ? Loc.T($"Chat.List.Plan.{View.Subtype}") : Loc.T($"Chat.List.Tool.{View.Subtype}");
 
-    public string TimeRange => View.EndedAt is { } end
+    public string TimeRange => View.EndedAt is { } end && end - StartedAt >= TimeSpan.FromSeconds(1)
         ? $"{StartedAt.ToLocalTime():HH:mm:ss} – {end.ToLocalTime():HH:mm:ss}"
         : StartedAt.ToLocalTime().ToString("HH:mm:ss");
 
-    public string? Preview => View.Summary;
+    public string? Preview => IsPlan ? StepsText : View.Summary == KindLabel ? null : View.Summary;
 
     public string? Timing => DurationText;
 
@@ -213,6 +223,7 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
 
     public string StatusIconKind => View.Status switch
     {
+        "observed" => "Info",
         ReceiverWorkItemStatuses.Failed => "Warning",
         ReceiverWorkItemStatuses.Cancelled => "Stop",
         _ => IsCompleted ? "Check" : IsRunning ? "Play" : "More"
@@ -283,7 +294,7 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
 
     public string KindLabel => Title;
 
-    public string Preview => Latest.Title;
+    public string Preview => Latest.Preview ?? Latest.KindLabel;
 
     public string? Timing => HasPartialDuration ? Loc.T("Chat.List.PartialDuration") : DurationText;
 

@@ -526,9 +526,8 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             {
                 Sequence = 3, ActivityId = "act-plan-1", AgentId = aliceId, MembershipId = aliceMem,
                 BranchId = branchId, SessionKey = "sess-alice-1", Kind = "plan", Subtype = "adjustment",
-                Summary = "计划进度更新为 3/4 步", Status = ReceiverWorkItemStatuses.Completed,
-                StartedAt = now.AddMinutes(3).AddSeconds(30), ObservedAt = now.AddMinutes(3).AddSeconds(30),
-                TimeSource = "hub_observed", SessionTaskId = sessionTaskId, StepsTotal = 4, StepsCompleted = 3, StepsInProgress = 1
+                Status = "observed", StartedAt = now.AddMinutes(3), ObservedAt = now.AddMinutes(3),
+                TimeSource = "receiver_observed", SessionTaskId = sessionTaskId, StepsTotal = 3, StepsCompleted = 2, StepsInProgress = 1
             },
             new TimelineActivityView
             {
@@ -610,7 +609,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                 At = now.AddMinutes(3)
             },
             Plan = new ChatActivityPlanSnapshot(
-                ActivityId: "act-plan-r1",
+                ActivityId: "act-plan-1",
                 SessionTaskId: sessionTaskId,
                 PlanUpdatedAt: now.AddMinutes(3),
                 StepsTotal: 3,
@@ -1012,9 +1011,6 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chatView.FindName("MessageHistory"));
 
         var listSurface = (ChatListView)chatView.FindName("ListSurface");
-        var listTimelineActivities = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
-        listSurface.UseActivityFeed(listTimelineActivities);
-        listTimelineActivities.ApplyPage(timelineActivitiesPage);
         listSurface.UsePendingScan(new ChatListPendingScan(gateway, projectId, () => branchId));
         listSurface.UseAttributionSource(new ChatListGatewayAttributionSource(gateway), projectId, branchId);
         listSurface.UseQuoteTargetSource(new ChatListGatewayQuoteTargetSource(gateway), projectId, branchId);
@@ -1045,7 +1041,6 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         fixture.disposables.Add(attributionLoader);
         fixture.disposables.Add(snapshotLoader);
         fixture.disposables.Add(chatTimelineActivities);
-        fixture.disposables.Add(listTimelineActivities);
         return fixture;
     }
 
