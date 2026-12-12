@@ -19,6 +19,7 @@ using HarnessHub.Client.Views.Chat;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Branches;
+using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
@@ -110,6 +111,8 @@ internal sealed class Phase1MainWindowFixture : IDisposable
     public InteractionCardViewModel PendingApproval { get; }
     public InteractionCardViewModel OffPagePendingApproval { get; }
     public Func<int> GetApprovalConfirmCount { get; }
+    public Action ConfirmPause { get; private init; } = null!;
+    public Func<bool> ResumedSameTurn { get; private init; } = null!;
 
     /// <summary>
     /// Creates and shows a real production <see cref="MainWindow"/> populated with sanitized synthetic Phase 1
@@ -671,8 +674,53 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             UsageHasMore = false
         };
 
+        MemberView[] members =
+        [
+            new MemberView
+            {
+                AgentId = aliceId, MembershipId = aliceMem, ParticipationConnectorId = aliceConn,
+                Name = alice.Name, Role = "frontend", Responsibilities = "", Permissions = [],
+                Archived = false, Version = 1, ActiveRunCount = 0, Receiver = aliceStatusView
+            },
+            new MemberView
+            {
+                AgentId = bobId, MembershipId = bobMem, ParticipationConnectorId = bobConn,
+                Name = bob.Name, Role = "backend", Responsibilities = "", Permissions = [],
+                Archived = false, Version = 1, ActiveRunCount = 0, Receiver = bobStatusView
+            }
+        ];
+
+        ReceiverTurnStopView? stop = null;
+        Guid? resumed = null;
+        Task<CommandResult<ReceiverTurnStopView>> Stop(Guid project, RequestReceiverTurnStopCommand command)
+        {
+            if (project != projectId || command.MembershipId != aliceMem || command.ExpectedConnectorId != aliceConn
+                || command.ExpectedReceiverInstanceId != aliceInstanceId || command.ExpectedGeneration != 1
+                || command.ExpectedExecutionId != aliceExecId || command.ExpectedActionId != aliceR2ActionId || stop is not null)
+                throw new InvalidOperationException("stop targeted a different execution or was sent twice");
+            stop = new ReceiverTurnStopView
+            {
+                RequestId = Guid.NewGuid(), MembershipId = aliceMem, ConnectorId = aliceConn, ReceiverInstanceId = aliceInstanceId,
+                Generation = 1, ExecutionId = aliceExecId, ActionId = aliceR2ActionId, State = "requested", RequestedAt = DateTimeOffset.UtcNow
+            };
+            return Task.FromResult(new CommandResult<ReceiverTurnStopView> { RequestId = "stop", CommandId = Guid.NewGuid(), Data = stop });
+        }
+        Task<CommandResult<SendMessageResult>> Resume(Guid project, ResumeReceiverTurnCommand command)
+        {
+            if (project != projectId || command.StopRequestId != stop?.RequestId || resumed is not null)
+                throw new InvalidOperationException("resume targeted a different pause or was sent twice");
+            resumed = command.StopRequestId;
+            var id = Guid.NewGuid();
+            return Task.FromResult(new CommandResult<SendMessageResult>
+            {
+                RequestId = "resume", CommandId = Guid.NewGuid(), EventCursor = 100,
+                Data = new SendMessageResult { MessageId = id, ThreadId = id, CreatedAt = DateTimeOffset.UtcNow }
+            });
+        }
+
         var queryProxy = ContextMenuServiceProxy.Make<IQueryService>((method, args) => method.Name switch
         {
+            nameof(IQueryService.GetMembersAsync) => Task.FromResult(new MembersResult { Members = members }),
             nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult { Projects = [] }),
             nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(branchesView),
             nameof(IQueryService.GetInteractionsAsync) => Task.FromResult(((string?)args![2]) switch
@@ -707,6 +755,8 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         var commandProxy = ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
         var adminProxy = ContextMenuServiceProxy.Make<IAdminService>((method, args) => method.Name switch
         {
+            nameof(IAdminService.RequestReceiverTurnStopAsync) => Stop((Guid)args![0]!, (RequestReceiverTurnStopCommand)args[1]!),
+            nameof(IAdminService.ResumeReceiverTurnAsync) => Resume((Guid)args![0]!, (ResumeReceiverTurnCommand)args[1]!),
             nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult { Teams = [] }),
             nameof(IAdminService.GetActivityAttributionsAsync) => Task.FromResult(BuildAttributionPage(
                 (Guid)args![0]!, (Guid)args[1]!, (ActivityAttributionQuery)args[2]!,
@@ -804,35 +854,22 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         // Real turn controls -> enables live Stop buttons inside Alice R2 & Bob live footers (never on Alice R1 historical snapshot!).
         var turnControls = new ReceiverTurnControlsViewModel(gateway, projectId);
         group.SetTurnControls(turnControls);
-        turnControls.ApplySnapshot(
-            [
-                new ReceiverTurnTargetView
-                {
-                    ProjectId = projectId, ProjectName = group.Name, AgentId = aliceId, AgentName = alice.Name,
-                    MembershipId = aliceMem, ConnectorId = aliceConn, ReceiverInstanceId = aliceInstanceId,
-                    Generation = 1, ActiveTurn = aliceActiveTurn, CanStop = true
-                },
-                new ReceiverTurnTargetView
-                {
-                    ProjectId = projectId, ProjectName = group.Name, AgentId = bobId, AgentName = bob.Name,
-                    MembershipId = bobMem, ConnectorId = bobConn, ReceiverInstanceId = bobInstanceId,
-                    Generation = 1, ActiveTurn = bobActiveTurn, CanStop = true
-                }
-            ],
-            [
-                new MemberView
-                {
-                    AgentId = aliceId, MembershipId = aliceMem, ParticipationConnectorId = aliceConn,
-                    Name = alice.Name, Role = "frontend", Responsibilities = "", Permissions = [],
-                    Archived = false, Version = 1, ActiveRunCount = 0, Receiver = aliceStatusView
-                },
-                new MemberView
-                {
-                    AgentId = bobId, MembershipId = bobMem, ParticipationConnectorId = bobConn,
-                    Name = bob.Name, Role = "backend", Responsibilities = "", Permissions = [],
-                    Archived = false, Version = 1, ActiveRunCount = 0, Receiver = bobStatusView
-                }
-            ]);
+        ReceiverTurnTargetView[] targets =
+        [
+            new ReceiverTurnTargetView
+            {
+                ProjectId = projectId, ProjectName = group.Name, AgentId = aliceId, AgentName = alice.Name,
+                MembershipId = aliceMem, ConnectorId = aliceConn, ReceiverInstanceId = aliceInstanceId,
+                Generation = 1, ActiveTurn = aliceActiveTurn, CanStop = true
+            },
+            new ReceiverTurnTargetView
+            {
+                ProjectId = projectId, ProjectName = group.Name, AgentId = bobId, AgentName = bob.Name,
+                MembershipId = bobMem, ConnectorId = bobConn, ReceiverInstanceId = bobInstanceId,
+                Generation = 1, ActiveTurn = bobActiveTurn, CanStop = true
+            }
+        ];
+        turnControls.ApplySnapshot(targets, members);
 
         // Real plan + tool operations + old-round & current-round background tasks for Alice.
         var aliceOwner = new WorkOwner(aliceId, alice.Name, alice.Initial, alice.StartColor, alice.EndColor, alice.AvatarImage, true);
@@ -986,7 +1023,21 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         var fixture = new Phase1MainWindowFixture(
             dataDir, window, shell, group, chatView, gateway, attributionLoader, snapshotLoader, chatTimelineActivities,
             projectId, branchId, alice, bob, charlie, dave, root1, root2, aliceR1M1, topicOnlyReply, davePending, offPagePending,
-            () => approvalConfirmCount);
+            () => approvalConfirmCount)
+        {
+            ConfirmPause = () =>
+            {
+                var report = aliceStatusView with
+                {
+                    TurnStop = stop! with { State = "interrupted", CompletedAt = DateTimeOffset.UtcNow, CanResume = true }
+                };
+                members[0] = members[0] with { Receiver = report };
+                turnControls.ApplySnapshot(targets, members);
+                alice.UpdateReceiver(ReceiverStatusViewModel.From(report, true, DateTimeOffset.UtcNow));
+                group.RefreshChatStream();
+            },
+            ResumedSameTurn = () => resumed is not null && resumed == stop?.RequestId
+        };
         fixture.disposables.Add(branches);
         fixture.disposables.Add(alicePicker);
         fixture.disposables.Add(bobPicker);

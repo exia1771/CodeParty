@@ -81,7 +81,12 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
     public bool IsLatest
     {
         get => isLatest;
-        internal set => SetProperty(ref isLatest, value);
+        internal set
+        {
+            if (!SetProperty(ref isLatest, value)) return;
+            OnPropertyChanged(nameof(TooltipText));
+            OnPropertyChanged(nameof(SegmentStatusText));
+        }
     }
 
     /// <summary>Visual marker category: pending | card | mention | reply | normal.</summary>
@@ -102,7 +107,9 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
         _ => null
     };
 
-    public string SegmentStatusText => IsSelected
+    public string SegmentStatusText => IsLatest
+        ? Loc.T("Chat.Activity.Latest") + (IsSelected ? $" · {Loc.T("Chat.Activity.CurrentItem")}" : string.Empty)
+        : IsSelected
         ? (string.IsNullOrEmpty(MarkerBadgeText) ? Loc.T("Chat.Activity.CurrentItem") : $"{Loc.T("Chat.Activity.CurrentItem")} · {MarkerBadgeText}")
         : (MarkerBadgeText ?? string.Empty);
 
@@ -115,6 +122,7 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
         get
         {
             var header = $"#{Number} · {TimeText}";
+            if (IsLatest) header += $" · {Loc.T("Chat.Activity.Latest")}";
             if (!string.IsNullOrEmpty(MarkerBadgeText)) header += $" · {MarkerBadgeText}";
             var preview = PreviewText;
             if (preview.Length > 48)
@@ -420,6 +428,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? DisplayTimeText => currentEntry?.TimeText
         ?? (durableSnapshot?.LastOutcome?.At ?? durableSnapshot?.ObservedAt ?? durableSnapshot?.FirstStartedAt)?.ToLocalTime().ToString("HH:mm");
     public string? HistoricalOutcomeText => ResolveHistoricalOutcomeText(durableSnapshot);
+    public bool HasActivitySnapshot => isHistoricalSnapshot && (durableSnapshot is not null
+        || !string.IsNullOrEmpty(ActionId) || frozenHistoricalPlan is not null || HasTools || backgroundTasks.Count > 0);
+    public string? SnapshotStatus => HasActivitySnapshot && HasCurrentContent ? HistoricalOutcomeText : null;
     public bool HasHistoricalOutcome => isHistoricalSnapshot && !string.IsNullOrEmpty(HistoricalOutcomeText);
     public string EmptyBodyFallbackText => isHistoricalSnapshot
         ? (HistoricalOutcomeText ?? Loc.T("Chat.Activity.SnapshotLabel"))
@@ -437,6 +448,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? LiveStatusText =>
         !isHistoricalSnapshot && HasWorkspaceWarning ? WorkspaceFailure!.ShortStatusText
         : HasPendingInteractions ? Loc.T("Member.0059")
+        : TurnAction == "stopping" ? Loc.T("Member.0066")
+        : TurnAction == "resume" ? Loc.T("Member.0063")
+        : TurnAction == "resuming" ? Loc.T("Chat.0087")
         : IsHistoricalBackgroundRunning ? Loc.T("Chat.Activity.OldRoundRunning")
         : !isHistoricalSnapshot && (IsWorking || IsPaused || IsBlocked) ? activityRow?.StateText
         : null;
@@ -515,13 +529,21 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? StepBadge => stepBadge;
     public string? StepShortBadge => stepShortBadge ?? stepBadge;
     public bool HasStep => !string.IsNullOrEmpty(stepBadge);
+    public string? StepName => stepText;
     public string? StepTip => HasStep
         ? Loc.T("Chat.0098") + (string.IsNullOrWhiteSpace(stepText) ? string.Empty : $"\n{stepText}")
         : null;
     public string? StepAccessibleName => HasStep ? Loc.F("Chat.0675", stepBadge!) : null;
     public string? CurrentActivityText => isHistoricalSnapshot ? null : activityRow?.InlineText;
     public bool CurrentActivityIsCode => !isHistoricalSnapshot && activityRow?.InlineIsCode == true;
-    public string? ElapsedText => !isHistoricalSnapshot && activityRow is { IsWorking: true, HasElapsed: true } ? activityRow.ElapsedText : null;
+    // Completed turns are individual samples, not additive session totals.
+    private ChatActivityUsageView? LastRecordedTurn => isHistoricalSnapshot
+        ? durableSnapshot?.Usage.MaxBy(sample => sample.OccurredAt ?? sample.ObservedAt) : null;
+    public string? RecordedSpeed => FormatThroughputCompact(LastRecordedTurn?.OutputThroughput);
+    public string? ElapsedText => isHistoricalSnapshot
+        ? LastRecordedTurn?.TurnDurationMs is long ms && ms > 0 ? WorkText.Duration(TimeSpan.FromMilliseconds(ms)) : null
+        : activityRow is { IsWorking: true, HasElapsed: true } ? activityRow.ElapsedText : null;
+    public string ElapsedTip => Loc.T(isHistoricalSnapshot ? "Chat.Activity.LastDuration" : "Chat.Activity.Elapsed");
     public bool HasElapsed => !string.IsNullOrEmpty(ElapsedText);
     public bool HasRecordedUsage => recordedUsageSamples.Count > 0;
     public bool UsageHasMore => durableSnapshot?.UsageHasMore == true;
@@ -558,7 +580,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasProcessSummary =>
         HasTools || HasSubagents || HasBackgroundCommands || HasPlanProgress
         || !string.IsNullOrEmpty(CurrentActivityText) || HasElapsed;
-    public bool HasFooter => HasStep || HasTurn || HasUnloadedAnchor || ShowsHistoryNavigation || HasCurrentHistoryCard
+    public bool HasFooter => HasActivitySnapshot || HasStep || HasTurn || HasUnloadedAnchor || ShowsHistoryNavigation || HasCurrentHistoryCard
         || (!HasPendingInteractions && HasLiveStatus) || HasTools || HasSubagents || HasBackgroundCommands
         || HasElapsed || HasRuntimeMetrics || HasRecordedUsage;
     public bool CanViewInList => BuildListNavigationTarget().HasStableIdentity;
@@ -573,6 +595,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         get
         {
             var parts = new List<string> { AuthorName };
+            if (HasActivitySnapshot) parts.Add(Loc.T("Chat.Activity.SnapshotLabel"));
+            if (!string.IsNullOrEmpty(SnapshotStatus)) parts.Add(SnapshotStatus);
             if (!string.IsNullOrEmpty(LiveStatusText)) parts.Add(LiveStatusText);
             if (HasPendingInteractions) parts.Add(Loc.F("Chat.List.PendingCount", PendingCount));
             if (ShowsHistoryNavigation) parts.Add(HistoryPositionText);
@@ -1025,7 +1049,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         stepText = null;
 
         // The member-wide row can already describe the next action.
-        if (!isHistoricalSnapshot && ActionId is null && activityRow is { HasStep: true, StepBadge: { Length: > 0 } liveBadge })
+        if (!isHistoricalSnapshot && plan is not { HasPlan: true } && ActionId is null && activityRow is { HasStep: true, StepBadge: { Length: > 0 } liveBadge })
         {
             stepBadge = liveBadge;
             stepShortBadge = activityRow.StepShortBadge ?? liveBadge;
@@ -1077,7 +1101,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         {
             stepBadge = activePlan.StepText;
             stepShortBadge = $"Step {activePlan.StepNumber}";
-            stepText = activePlan.Current?.Text ?? activePlan.CurrentTask?.Title;
+            stepText = activePlan.Current?.Text ?? activePlan.Entries.LastOrDefault(entry => entry.IsCompleted)?.Text;
         }
     }
 

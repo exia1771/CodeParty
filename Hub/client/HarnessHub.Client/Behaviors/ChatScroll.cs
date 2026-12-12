@@ -49,7 +49,7 @@ public static class ChatScroll
     private static void OnExpansionMouseDown(object sender, MouseButtonEventArgs args) => HoldExpansion((FrameworkElement)sender);
     private static void OnExpansionClick(object sender, RoutedEventArgs args) => HoldExpansion((FrameworkElement)sender);
 
-    private static void HoldExpansion(FrameworkElement header)
+    internal static void HoldExpansion(FrameworkElement header)
     {
         for (DependencyObject? node = header; node is not null; node = ScrollState.VisualParent(node))
         {

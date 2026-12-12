@@ -107,6 +107,7 @@ public sealed class HubIcon : Control
             ["Question"] = "M 9 9.5 A 3 3 0 1 1 13.5 12 C 12.5 12.6 12 13.2 12 14.5 M 12 18 H 12.2",
             ["Info"] = "M 21 12 A 9 9 0 1 1 3 12 A 9 9 0 1 1 21 12 M 12 11 V 16 M 12 7.8 H 12.2",
             ["Flag"] = "M 5 21 V 4 M 5 4 H 17 L 14.5 8 L 17 12 H 5",
+            ["JumpToEnd"] = "M 5 5 L 12 12 L 5 19 M 18 5 V 19",
             ["ChevronRight"] = "M 9 6 L 15 12 L 9 18",
             ["ChevronLeft"] = "M 15 6 L 9 12 L 15 18",
             // 会话分支：主干与一条分出的支线（2026-11-04）

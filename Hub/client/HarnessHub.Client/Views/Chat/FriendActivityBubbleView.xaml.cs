@@ -2,6 +2,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
@@ -142,6 +144,68 @@ public partial class FriendActivityBubbleView : UserControl
 
     private FriendActivityBubbleViewModel? Bubble => DataContext as FriendActivityBubbleViewModel;
 
+    private BubbleHistoryEntryViewModel? visibleSelection;
+
+    private void OnHistoryClick(object sender, RoutedEventArgs args)
+    {
+        if (args.OriginalSource is Button) KeepHistoryVisible();
+    }
+
+    private void KeepHistoryVisible()
+    {
+        ChatScroll.HoldExpansion(HistoryNavigation);
+        var owner = Bubble;
+        Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+        {
+            if (Bubble == owner && HistoryNavigation.IsVisible)
+                HistoryNavigation.BringIntoView(new Rect(0, -36, HistoryNavigation.ActualWidth, HistoryNavigation.ActualHeight + 80));
+        });
+    }
+
+    private void OnHistoryKeyDown(object sender, KeyEventArgs args)
+    {
+        if (Bubble is not { ShowsHistoryNavigation: true } bubble || Keyboard.Modifiers != ModifierKeys.None) return;
+        var index = (args.OriginalSource as Button)?.DataContext is BubbleHistoryEntryViewModel item
+            ? item.Index : bubble.SelectedIndex;
+        switch (args.Key)
+        {
+            case Key.Home: index = 0; break;
+            case Key.End: index = bubble.TotalEntryCount - 1; break;
+            case Key.Left: index = Math.Max(0, index - 1); break;
+            case Key.Right: index = Math.Min(bubble.TotalEntryCount - 1, index + 1); break;
+            default: return;
+        }
+        args.Handled = true;
+        KeepHistoryVisible();
+        bubble.SelectEntry(index);
+        if (HistorySegmentsBar.ItemContainerGenerator.ContainerFromIndex(index) is ContentPresenter container)
+            container.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+        RevealSelectedMarker();
+    }
+
+    private void OnHistorySelectionChanged(object sender, System.Windows.Data.DataTransferEventArgs args)
+    {
+        if (args.TargetObject != HistorySegmentsBar || visibleSelection == Bubble?.CurrentEntry) return;
+        visibleSelection = Bubble?.CurrentEntry;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, RevealSelectedMarker);
+    }
+
+    private void OnHistoryScrollChanged(object sender, ScrollChangedEventArgs args)
+    {
+        if (args.ViewportWidthChange != 0 || args.ExtentWidthChange != 0) RevealSelectedMarker();
+    }
+
+    private void RevealSelectedMarker()
+    {
+        if (Bubble is not { ShowsHistoryNavigation: true } bubble || HistoryViewport.ScrollableWidth <= 0 ||
+            HistorySegmentsBar.ItemContainerGenerator.ContainerFromIndex(bubble.SelectedIndex) is not FrameworkElement marker) return;
+        var x = marker.TranslatePoint(default, HistorySegmentsBar).X;
+        if (x < HistoryViewport.HorizontalOffset)
+            HistoryViewport.ScrollToHorizontalOffset(x);
+        else if (x + marker.ActualWidth > HistoryViewport.HorizontalOffset + HistoryViewport.ViewportWidth)
+            HistoryViewport.ScrollToHorizontalOffset(x + marker.ActualWidth - HistoryViewport.ViewportWidth);
+    }
+
     private IChatHost? FindHost()
     {
         for (DependencyObject? current = this; current is not null; current = System.Windows.Media.VisualTreeHelper.GetParent(current))
@@ -226,6 +290,11 @@ public partial class FriendActivityBubbleView : UserControl
             CommandParameter = message
         });
         if (menu.Items.Count == 0) menu.IsOpen = false;
+    }
+
+    private void OnBubbleColumnSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.WidthChanged) ProcessFooter.MinWidth = Math.Clamp(args.NewSize.Width - 2, 0, 492);
     }
 
     private void OnPendingRowSizeChanged(object sender, SizeChangedEventArgs args)

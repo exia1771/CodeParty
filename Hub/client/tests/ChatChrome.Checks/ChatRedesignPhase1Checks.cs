@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
@@ -59,10 +60,11 @@ internal static class ChatRedesignPhase1Checks
         CheckDurableSnapshotsFoldedReplyAndUnloadedAnchor(output);
         CheckSnapshotIncrementalContinuationAndHistoryEdge();
         CheckChatContentNavigation(output);
+        CheckMergedTurnAndSnapshots(output);
         using (var statusFirst = Phase1MainWindowFixture.Open(width: 906, height: 980, theme: ThemeChoice.Light, railExpanded: false))
             CheckRoundOrder(statusFirst, workFirst: false);
         CheckUnifiedShellFolderAndThemes(output);
-        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + body arrows & history markers, centered 700 DIP composer, unified MainWindow chat+list light/dark & narrow).");
+        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, centered 700 DIP composer, unified MainWindow chat+list light/dark & narrow).");
     }
 
     private static void CheckRealAttributionLoaderAndNoFalseFallbacks()
@@ -992,7 +994,7 @@ internal static class ChatRedesignPhase1Checks
         Assert(group.ChatItems.Contains(card1) && !group.ChatItems.Contains(card2),
             "settled unattributed card 1 must move into chronological timeline while pending card 2 stays in bubble");
 
-        // All eight history markers remain directly clickable below the body.
+        // All eight history markers remain directly clickable above the body.
         var extraAttrs = new List<ActivityMessageAttribution>();
         for (var i = 5; i <= 7; i++)
         {
@@ -1040,22 +1042,22 @@ internal static class ChatRedesignPhase1Checks
                 var bodyArea = (FrameworkElement)bubbleView.FindName("MessageBodyArea");
                 var segmentsBar = (ItemsControl)bubbleView.FindName("HistorySegmentsBar");
                 Assert(prevBtn.IsVisible && nextBtn.IsVisible && segmentsBar.IsVisible,
-                    "left/right body arrows or HistorySegmentsBar not visible");
+                    "missing history navigation");
 
                 var prevX = prevBtn.TranslatePoint(new Point(0, 0), bubbleView).X;
-                var bodyX = bodyArea.TranslatePoint(new Point(0, 0), bubbleView).X;
+                var nav = (Grid)bubbleView.FindName("HistoryNavigation");
+                var surface = (Border)bubbleView.FindName("BubbleSurface");
                 var nextX = nextBtn.TranslatePoint(new Point(0, 0), bubbleView).X;
                 var segY = segmentsBar.TranslatePoint(new Point(0, 0), bubbleView).Y;
                 var bodyTopY = bodyArea.TranslatePoint(new Point(0, 0), bubbleView).Y;
-                Assert(prevX < bodyX && bodyX < nextX && segY > bodyTopY,
-                    $"arrow/segment geometry wrong: prevX={prevX:F1}, bodyX={bodyX:F1}, nextX={nextX:F1}, bodyTopY={bodyTopY:F1}, segY={segY:F1}");
+                Assert(prevX < nextX && segY + segmentsBar.ActualHeight <= bodyTopY
+                    && Math.Abs(nav.TranslatePoint(new Point(nav.ActualWidth / 2, 0), surface).X - surface.ActualWidth / 2) < 2
+                    && bubbleView.FindName("BackToLatestButton") is null,
+                    "history navigation was not centered above the body");
 
                 var segmentButtons = Descendants<Button>(segmentsBar).ToList();
                 Assert(segmentButtons.Count == 8, $"expected 8 clickable history markers, got {segmentButtons.Count}");
 
-                var footer = (FrameworkElement)bubbleView.FindName("ProcessFooter");
-                Assert(segY >= bodyTopY + bodyArea.ActualHeight - 1 && segY + segmentsBar.ActualHeight <= footer.TranslatePoint(new Point(), bubbleView).Y,
-                    "history targets must sit between the message and its actions");
                 foreach (var target in segmentButtons)
                 {
                     var center = target.TranslatePoint(new Point(target.ActualWidth / 2, target.ActualHeight / 2), bubbleView);
@@ -1077,6 +1079,74 @@ internal static class ChatRedesignPhase1Checks
 
                 if (output is not null)
                     Phase1MainWindowFixture.SaveElement(window, output, "phase1-chat-history-markers.png");
+
+                // Make the marker strip overflow without introducing another vertical scroller.
+                var longBody = "@Exia 下面是逐项验证记录。\n\n" + string.Join("\n\n", Enumerable.Range(1, 25).Select(i =>
+                    $"{i:00}　{new[] { "对照主线和分支的消息顺序，确认同一条回复只出现一次。", "切换到深色主题并缩窄阅读列，检查操作区与正文的间距。", "打开历史卡片后切到列表，核对目标与回复来源。", "检查长消息首行和最后一段，确认没有遗漏附件或引用。" }[i % 4]}"));
+                var additions = new List<ActivityMessageAttribution>();
+                for (var i = 0; i < 42; i++)
+                {
+                    var message = new MessageItemViewModel(friend, i == 2 ? longBody : (i % 4 == 0 ? "@Exia " : "") + $"验证记录 {i + 1}",
+                        now.AddMinutes(8).AddSeconds(i)) { MessageId = Guid.NewGuid() };
+                    group.AppendTimeline(message, message.CreatedAt);
+                    additions.Add(new(message.MessageId.Value, p1Attr));
+                }
+                group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, [], additions, [], []));
+                group.RefreshChatStream();
+                window.Width = 906;
+                segModel.IsRailExpanded = false;
+                Drain();
+                var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+                history.ActiveList!.ScrollIntoView(bubble);
+                Drain();
+                bubbleView = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == bubble);
+                segmentsBar = (ItemsControl)bubbleView.FindName("HistorySegmentsBar");
+                segmentButtons = Descendants<Button>(segmentsBar).ToList();
+                var viewport = (ScrollViewer)bubbleView.FindName("HistoryViewport");
+                var latest = (Button)bubbleView.FindName("LatestMessageButton");
+                var scrollBar = Descendants<ScrollBar>(viewport).Single(b => b.Orientation == Orientation.Horizontal);
+                Assert(segmentButtons.Count == 50 && viewport.ScrollableWidth > 0 && scrollBar.IsVisible && latest.IsVisible
+                    && scrollBar.TranslatePoint(default, viewport).Y >= segmentsBar.ActualHeight - 1, "marker overflow or scrollbar layout");
+                void CheckSelected(int index)
+                {
+                    var marker = segmentButtons[index];
+                    var left = marker.TranslatePoint(default, viewport).X;
+                    Assert(bubble.SelectedIndex == index && left >= -1 && left + marker.ActualWidth <= viewport.ViewportWidth + 1,
+                        $"selected marker {index} not in view: selected={bubble.SelectedIndex}, left={left}, width={viewport.ViewportWidth}");
+                }
+                void KeyJump(Button source, Key key, int index)
+                {
+                    source.Focus();
+                    source.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(source)!, 0, key)
+                        { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                    Drain();
+                    CheckSelected(index);
+                    Assert(segmentButtons[index].IsKeyboardFocused, "keyboard focus did not follow marker selection");
+                }
+                InvokeButton(latest);
+                Drain();
+                CheckSelected(49);
+                KeyJump(segmentButtons[49], Key.Home, 0);
+                KeyJump(segmentButtons[0], Key.End, 49);
+                KeyJump(segmentButtons[49], Key.Home, 0);
+                InvokeButton((Button)bubbleView.FindName("NextMessageButton"));
+                Drain();
+                CheckSelected(1);
+                InvokeButton((Button)bubbleView.FindName("PrevMessageButton"));
+                Drain();
+                CheckSelected(0);
+                var longMarker = segmentButtons[10];
+                Assert(longMarker.Focus(), "cannot focus long message marker");
+                InvokeButton(longMarker);
+                Drain();
+                CheckSelected(10);
+                var y = viewport.TranslatePoint(default, history).Y;
+                Assert(bubble.CurrentMessage?.MessageId == additions[2].MessageId && y >= -1 && y + viewport.ActualHeight <= history.ActualHeight,
+                    $"long message jump lost navigation: y={y}, viewport={history.ActualHeight}");
+                Phase1MainWindowFixture.SaveElement(window, output, "chat-overflow.png");
+                InvokeButton(latest);
+                Drain();
+                CheckSelected(49);
             }
             finally { window.Close(); Drain(); }
         }
@@ -1935,9 +2005,65 @@ internal static class ChatRedesignPhase1Checks
             : new ChatActivitySnapshotPage(projectId, branchId, [], HasMore: false, LatestSequence: 30, NextSequence: null);
     }
 
+    private static void CheckMergedTurnAndSnapshots(string? output)
+    {
+        using var fixture = Phase1MainWindowFixture.Open(906, 1130, ThemeChoice.Light, railExpanded: false);
+        var group = fixture.Group;
+        var chat = fixture.ChatView;
+        var topic = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.CurrentMessage == fixture.TopicOnlyReply);
+        Assert(!topic.HasActivitySnapshot && !topic.HasFooter, "plain folded topic reply invented snapshot data");
+        var controls = group.TurnControls!;
+        controls.SelectedTarget = controls.Targets.Single(t => t.View.AgentId == fixture.Bob.AgentId);
+        var live = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.Member == fixture.Alice && !b.IsHistoricalSnapshot);
+        Button TurnButton() => (Button)Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == live).FindName("TurnActionButton");
+        void WaitTurn(string action, bool enabled)
+        {
+            var until = DateTime.UtcNow.AddSeconds(4);
+            while ((controls.IsBusy || live.TurnAction != action) && DateTime.UtcNow < until) { Drain(); Thread.Sleep(5); }
+            Drain();
+            var button = TurnButton();
+            Assert(live.TurnAction == action && button.IsVisible && button.IsEnabled == enabled
+                && System.Windows.Automation.AutomationProperties.GetName(button) == live.TurnTip,
+                $"unexpected merged turn state: expected {action}, saw {live.TurnAction}, enabled={button.IsEnabled}");
+        }
+        WaitTurn("stop", true);
+        InvokeButton(TurnButton());
+        WaitTurn("stopping", false);
+        fixture.ConfirmPause();
+        WaitTurn("resume", true);
+        fixture.CaptureWindow(output, "chat-paused.png");
+        InvokeButton(TurnButton());
+        WaitTurn("resuming", false);
+        Assert(fixture.ResumedSameTurn(), "resume did not use this round's stop receipt");
+
+        // A separate attributed reply with no recorded outcome, plan, or usage.
+        var source = Guid.NewGuid();
+        var attr = new ActivityTurnAttribution(fixture.Bob.MembershipId!.Value, fixture.Bob.AgentId!.Value,
+            ReceiverKeys.ActionId(source), source, fixture.Root1.MessageId, fixture.Root1.MessageId);
+        var message = new MessageItemViewModel(fixture.Bob, "补充检查已提交，等待下一次运行。", fixture.Root1.CreatedAt.AddMinutes(2))
+            { MessageId = Guid.NewGuid() };
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(fixture.ProjectId, fixture.BranchId,
+            [attr], [new(message.MessageId.Value, attr)], [], []));
+        group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(fixture.ProjectId, fixture.BranchId,
+            [new ChatActivitySnapshotView { Attribution = attr, Sequence = 11, ObservedAt = message.CreatedAt }], false, 11));
+        group.InsertTimelineChronologically(message, message.CreatedAt);
+        group.RefreshChatStream();
+        var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
+        list.ScrollIntoView(fixture.Root1);
+        Drain();
+        var old = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.CurrentMessage == message);
+        var sparse = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == old);
+        Assert(((FrameworkElement)sparse.FindName("SnapshotBadge")).IsVisible && old.HasActivitySnapshot
+            && !old.HasTurn && !old.HasRecordedUsage && !old.HasRuntimeMetrics && old.SnapshotStatus is null
+            && !old.HasStep && !old.HasElapsed && old.RecordedSpeed is null,
+            "snapshot without fields borrowed live state or invented metrics");
+        fixture.SetViewport(906, 1250, railExpanded: false);
+        fixture.CaptureWindow(output, "chat-snapshots.png");
+    }
+
     private static void CheckChatContentNavigation(string? output)
     {
-        using var fixture = Phase1MainWindowFixture.Open(width: 906, height: 980, theme: ThemeChoice.Light, railExpanded: false);
+        using var fixture = Phase1MainWindowFixture.Open(width: 906, height: 1110, theme: ThemeChoice.Light, railExpanded: false);
         var chat = fixture.ChatView;
         var views = Descendants<FriendActivityBubbleView>(chat)
             .Where(view => view.DataContext is FriendActivityBubbleViewModel b && b.Member == fixture.Alice).ToList();
@@ -1960,7 +2086,7 @@ internal static class ChatRedesignPhase1Checks
         InvokeButton(markers[1]);
         Drain();
         Assert(bubble.CurrentHistoryCard == card && markers[1].IsKeyboardFocused, "card selection lost its target or focus");
-        fixture.SetViewport(906, 1036, railExpanded: false);
+        fixture.SetViewport(906, 1166, railExpanded: false);
         fixture.CaptureWindow(output, "chat-card.png");
         var jump = (Button)live.FindName("ViewInListButton");
         Assert(Descendants<HubIcon>(jump).Any(icon => icon.Kind == "List") && jump.Focus(), "list action is not a focusable icon");
@@ -2049,6 +2175,10 @@ internal static class ChatRedesignPhase1Checks
         }
         Report(nextStatus);
         var next = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == action);
+        var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
+        list.ScrollIntoView(next);
+        list.UpdateLayout();
+        Drain();
         if (!workFirst)
         {
             var statusOnly = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == next);
@@ -2064,6 +2194,9 @@ internal static class ChatRedesignPhase1Checks
             "new round did not receive its own Work plan");
         chat.CloseActivityFlyout(restoreFocus: false);
         Drain();
+        list.ScrollIntoView(next);
+        list.UpdateLayout();
+        Drain();
         var nextView = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == next);
         Assert(((Button)nextView.FindName("StepButton")).IsVisible && !next.BuildListNavigationTarget().HasStableIdentity
             && !((Button)nextView.FindName("ViewInListButton")).IsVisible, "Step-only bubble exposed an untargeted list action");
@@ -2076,7 +2209,7 @@ internal static class ChatRedesignPhase1Checks
 
     private static void CheckUnifiedShellFolderAndThemes(string? output)
     {
-        using var fixture = Phase1MainWindowFixture.Open(width: 1400, height: 1020, theme: ThemeChoice.Light, railExpanded: true);
+        using var fixture = Phase1MainWindowFixture.Open(width: 1400, height: 1150, theme: ThemeChoice.Light, railExpanded: true);
         var window = fixture.Window;
         var chat = fixture.ChatView;
         var group = fixture.Group;
@@ -2092,6 +2225,7 @@ internal static class ChatRedesignPhase1Checks
 
         Assert(aliceR1Snap.AnchorRootMessageId == fixture.Root1.MessageId && aliceR1Snap.IsHistoricalBackgroundRunning
             && aliceR1Snap.HasPlanProgress && aliceR1Snap.PlanFractionText == "2/3" && aliceR1Snap.RealToolCount == 2
+            && aliceR1Snap.HasActivitySnapshot && aliceR1Snap.SnapshotStatus == "已回复" && aliceR1Snap.HasElapsed
             && aliceR1Snap.HasRecordedUsage && aliceR1Snap.RecordedUsageSamples.Count == 2
             && !aliceR1Snap.ShowsContextRing && !aliceR1Snap.HasLiveContext && !aliceR1Snap.HasLiveThroughput && !aliceR1Snap.HasTurn
             && !aliceR1Snap.HasModelSpeed && aliceR1Snap.AvatarConnection is null,
@@ -2160,12 +2294,13 @@ internal static class ChatRedesignPhase1Checks
         Assert(process.IsAncestorOf(r2StepBtn) && process.IsAncestorOf(r2Status) && process.IsAncestorOf(r2TurnBtn)
             && process.IsAncestorOf((FrameworkElement)r2View.FindName("ModelSpeedIcon")),
             "process controls must be inside the bubble footer");
-        var statusRight = r2Status.TranslatePoint(new Point(r2Status.ActualWidth, 0), r2View).X;
+        var statusRight = r2TurnBtn.TranslatePoint(new Point(r2TurnBtn.ActualWidth, 0), r2View).X;
         var stepLeft = r2StepBtn.TranslatePoint(new Point(0, 0), r2View).X;
-        var stepRight = r2StepBtn.TranslatePoint(new Point(r2StepBtn.ActualWidth, 0), r2View).X;
-        var turnLeft = r2TurnBtn.TranslatePoint(new Point(0, 0), r2View).X;
-        Assert(stepLeft >= statusRight - 2 && turnLeft >= stepRight - 2,
-            $"footer order violated (expected Status -> Step -> Turn): statusRight={statusRight:F1}, step=[{stepLeft:F1},{stepRight:F1}], turnLeft={turnLeft:F1}");
+        var stepName = (TextBlock)r2View.FindName("StepNameText");
+        Assert(r2TurnBtn.IsAncestorOf(r2Status) && stepLeft >= statusRight - 2 && stepName.IsVisible
+            && stepName.Text == aliceR2Live.Plan?.Current?.Text
+            && r2ToolsBtn.TranslatePoint(default, process).Y >= r2TurnBtn.TranslatePoint(new Point(0, r2TurnBtn.ActualHeight), process).Y - 1,
+            "status and action were not combined or the metrics were not on their own row");
 
         Assert(!((FrameworkElement)r1View.FindName("BubbleContextRing")).IsVisible
             && r1StepBtn.IsVisible && Equals(r1StepBtn.Content, "Step 3 of 3")
