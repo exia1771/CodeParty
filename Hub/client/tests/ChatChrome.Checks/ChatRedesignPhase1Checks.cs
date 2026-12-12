@@ -3448,6 +3448,30 @@ internal static class ChatRedesignPhase1Checks
             "the current plan step is not distinct from completed and pending steps");
     }
 
+    private static void CheckActivityFocus(Button button)
+    {
+        var glyph = Descendants<Border>(button).Single(b => b.Name is "OperationGlyph" or "GlyphHost");
+        Assert(button.IsKeyboardFocused && glyph.BorderThickness == new Thickness(0)
+            && Face(button).BorderBrush == button.FindResource("Brush.BorderStrong")
+            && button.Background == button.FindResource("Brush.Surface.SelectedRow"),
+            $"expected row focus without an icon outline on {button.DataContext.GetType().Name}");
+    }
+
+    private static void SendRowKey(Button from, Key key)
+    {
+        Assert(from.IsKeyboardFocused, $"{key} did not start at the intended row");
+        InputManager.Current.ProcessInput(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(from),
+            Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent, Source = from });
+        Drain();
+    }
+
+    private static void TabToActivity(Button from, Button to)
+    {
+        SendRowKey(from, Key.Tab);
+        Assert(to.IsKeyboardFocused, $"Tab from {from.DataContext.GetType().Name} did not reach {to.DataContext.GetType().Name}");
+        CheckActivityFocus(to);
+    }
+
     private static Border Face(Button row) => (Border)row.Template.FindName("Face", row);
 
     private static void CheckRowHover(Button row, Action? capture = null)
@@ -3570,18 +3594,19 @@ internal static class ChatRedesignPhase1Checks
                 Drain();
                 Assert(pending.IsKeyboardFocused && fixture.PendingApproval.IsListExpanded, "opening an approval moved focus");
                 var header = Header(run);
-                Assert(header.Focus(), "group header could not receive focus");
-                InvokeButton(header);
-                Drain();
+                var skill = surface.Activities.Items.Single(item => item.View.ActivityId == "list-skill");
+                var skillButton = Header(skill);
+                Assert(skillButton.Focus(), "could not focus the previous activity");
+                TabToActivity(skillButton, header);
+                SendRowKey(header, Key.Enter);
                 Assert(header.IsKeyboardFocused && run.IsExpanded, "expanding the group moved focus");
                 var tool = Descendants<Button>((DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(run))
                     .Single(button => button.Name == "RowButton" && button.DataContext == run.Items[0]);
-                Assert(tool.Focus(), "tool could not receive focus");
-                InvokeButton(tool);
-                Drain();
-                Assert(tool.IsKeyboardFocused && ((ChatListActivityRowViewModel)run.Items[0]).IsExpanded
-                    && Descendants<Border>(tool).Single(b => b.Name == "OperationGlyph").BorderThickness.Left == 2,
-                    "the opened tool lost focus or its focus indicator");
+                CheckActivityFocus(header);
+                TabToActivity(header, tool);
+                SendRowKey(tool, Key.Enter);
+                Assert(((ChatListActivityRowViewModel)run.Items[0]).IsExpanded, "tool did not open");
+                CheckActivityFocus(tool);
                 viewer.ScrollToBottom();
                 Drain();
                 var column = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(run);
@@ -3593,17 +3618,16 @@ internal static class ChatRedesignPhase1Checks
                 Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-tools-{suffix}.png");
                 if (width == 1100)
                 {
-                    var skill = surface.Activities.Items.Single(item => item.View.ActivityId == "list-skill");
-                    CheckRowHover(Header(skill), () =>
+                    CheckRowHover(skillButton, () =>
                         Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-hover-{suffix}.png"));
                 }
-                InvokeButton(tool);
-                Drain();
+                SendRowKey(tool, Key.Enter);
                 Assert(tool.IsKeyboardFocused && !((ChatListActivityRowViewModel)run.Items[0]).IsExpanded, "closing a tool moved focus");
+                CheckActivityFocus(tool);
                 header.Focus();
-                InvokeButton(header);
-                Drain();
+                SendRowKey(header, Key.Enter);
                 Assert(header.IsKeyboardFocused && !run.IsExpanded, "closing the group moved focus");
+                CheckActivityFocus(header);
                 viewer.ScrollToTop();
                 Drain();
                 var mixedGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
@@ -3618,6 +3642,7 @@ internal static class ChatRedesignPhase1Checks
                 InvokeButton(mixedButton);
                 Drain();
                 Assert(mixedButton.IsKeyboardFocused && mixedGroup.IsExpanded, "mixed group lost focus on open");
+                CheckActivityFocus(mixedButton);
                 var mixedContainer = (DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(mixedGroup);
                 var ordered = Descendants<Button>(mixedContainer).Where(b => b.Name == "RowButton" && b.DataContext != mixedGroup);
                 Assert(ordered.Select(b => b.DataContext).SequenceEqual(mixedGroup.Items) && ordered.All(b => b.ActualHeight <= 42),
@@ -3631,6 +3656,8 @@ internal static class ChatRedesignPhase1Checks
                     && labels.Select(tag => tag.Tag).SequenceEqual(summaries.Select(tag => tag.Tag)),
                     "expanded rows lost their summary tag colors or order");
                 Phase1MainWindowFixture.SaveElement(pop, output, $"mixed-open-{suffix}.png");
+                TabToActivity(mixedButton, ordered.First());
+                TabToActivity(ordered.First(), ordered.ElementAt(1));
                 var mine = Descendants<Button>(rows).Single(b => b.Name == "RowButton" && b.DataContext == fixture.Root1);
                 var reply = Descendants<Button>(rows).Single(b => b.Name == "RowButton" && b.DataContext == myReply);
                 Assert(mine.Focus() && Face(mine).BorderBrush == rows.FindResource("Brush.FocusRing"),
@@ -3650,6 +3677,7 @@ internal static class ChatRedesignPhase1Checks
                 InvokeButton(planButton);
                 Drain();
                 Assert(planButton.IsKeyboardFocused && plan.IsExpanded, "opening the plan moved focus");
+                CheckActivityFocus(planButton);
                 rows.ScrollIntoView(plan);
                 Drain();
                 CheckPlanHierarchy(rows, plan);
@@ -3787,22 +3815,40 @@ internal static class ChatRedesignPhase1Checks
             Drain();
             Button ThoughtButton() => Descendants<Button>(rows).Single(b => b.Name == "RowButton" && b.DataContext == thought);
             var button = ThoughtButton();
-            Assert(button.Focus(), "thought row did not receive focus");
-            InvokeButton(button);
+            var parent = Descendants<Button>(rows).Single(b => b.Name == "RowButton" && b.DataContext == mixed);
+            var first = Descendants<Button>(rows).Single(b => b.Name == "RowButton" && b.DataContext == mixed.Items[0]);
+            Assert(parent.Focus(), "could not focus the mixed group");
+            TabToActivity(parent, first);
+            TabToActivity(first, button);
+            SendRowKey(button, Key.Enter);
             Apply(4, detail);
             Assert(Thoughts().Single() == thought && thought.IsExpanded && button.IsKeyboardFocused && thought.Preview is null
                 && Descendants<TextBlock>(rows).Any(text => text.Name == "ThoughtText" && text.IsVisible && text.Text == detail
                     && text.Foreground == rows.FindResource("Brush.TextSubtle")), "expanded thought lost live content or focus");
+            CheckActivityFocus(button);
             foreach (var (theme, width) in new[] { (ThemeChoice.Light, 1100), (ThemeChoice.Dark, 480) })
             {
                 fixture.SetTheme(theme);
                 pop.Width = width;
                 Drain();
                 Assert(ThoughtButton().ActualHeight <= 42, "thought row wrapped");
+                CheckActivityFocus(button);
                 Phase1MainWindowFixture.SaveElement(pop, output, $"thought-{width}.png");
+                // Same focused button after switching to pointer mode: no persistent row or glyph outline.
+                try
+                {
+                    FocusCue.Current.SetCurrentValue(FocusCue.IsKeyboardNavigationProperty, false);
+                    Drain();
+                    Assert(button.IsKeyboardFocused && button.Background is SolidColorBrush { Color.A: 0 }
+                        && Face(button).BorderBrush is SolidColorBrush { Color.A: 0 }
+                        && Descendants<Border>(button).Single(b => b.Name == "OperationGlyph").BorderThickness == new Thickness(0),
+                        "pointer mode retained a focus outline");
+                    Phase1MainWindowFixture.SaveElement(pop, output, $"thought-pointer-{width}.png");
+                }
+                finally { FocusCue.Current.SetCurrentValue(FocusCue.IsKeyboardNavigationProperty, true); }
             }
-            InvokeButton(ThoughtButton());
-            Drain();
+            SendRowKey(button, Key.Enter);
+            CheckActivityFocus(button);
             Assert(!thought.IsExpanded && thought.Detail is null && thought.Preview == summary, "thought failed to fold in place");
             Phase1MainWindowFixture.SaveElement(pop, output, "thought-folded-480.png");
             surface.Filter!.ShowThoughts = false;

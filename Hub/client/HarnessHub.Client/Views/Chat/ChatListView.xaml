@@ -238,9 +238,19 @@
             </Style.Triggers>
         </Style>
         <Style x:Key="ActivityHeading" TargetType="Button" BasedOn="{StaticResource RecordHeading}">
-            <!-- Focus lives on the operation glyph, so it does not draw a second card inside the group. -->
+            <!-- Keep pointer clicks quiet and show a single cue across the row during keyboard navigation. -->
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Style.Triggers>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource Self}}" Value="True" />
+                        <Condition Binding="{Binding IsKeyboardNavigation, Source={x:Static behaviors:FocusCue.Current}}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Background" Value="{DynamicResource Brush.Surface.SelectedRow}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                </MultiDataTrigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="RecordChevron" TargetType="controls:HubIcon">
             <Setter Property="Width" Value="14" />
@@ -730,7 +740,7 @@
         <DataTemplate x:Key="BackgroundRow">
             <Border Style="{StaticResource Record}" Tag="{Binding Item.IsExpanded}">
                 <StackPanel>
-                    <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Click="OnRowClick" Tag="{Binding Item.IsExpanded}">
+                    <Button x:Name="RowButton" Style="{StaticResource ActivityHeading}" Click="OnRowClick" Tag="{Binding Item.IsExpanded}">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="64" />
@@ -917,10 +927,6 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding StatusIconKind}" Value="Play">
                     <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
-                    <Setter TargetName="OperationGlyph" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
-                    <Setter TargetName="OperationGlyph" Property="BorderThickness" Value="2" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -1158,6 +1164,7 @@
         </Border>
 
         <ListBox x:Name="Rows" Grid.Row="1" Style="{StaticResource ChatList}" Padding="0,8,0,24"
+                 KeyboardNavigation.TabNavigation="Continue" IsTabStop="False"
                  ItemsSource="{Binding VisibleRows, ElementName=Root}"
                  ItemTemplateSelector="{StaticResource RowSelector}"
                  behaviors:ChatScroll.IsEnabled="True"
