@@ -117,7 +117,7 @@ export async function loadConfig(file, environment = process.env, { wsl = detect
   try { extensions = await loadExtensionDefinitions(raw.extensions ?? [], { localOnly: true });
     extensionSecretNames(extensions, [raw.hub?.token_env, raw.hub?.credential_env]); } catch { fail('extensions contains invalid or unavailable definitions.'); }
   let models;
-  try { models = normalizeModels(raw.models ?? []); } catch { fail('models contains invalid model choices.'); }
+  try { models = normalizeModels(raw.models ?? [], 'codex'); } catch { fail('models contains invalid model choices.'); }
   const experimental = experimentalNote(raw.experimental);
   const attachmentReadRoots = attachmentRoots(raw.attachment_read_roots);
   let prices;

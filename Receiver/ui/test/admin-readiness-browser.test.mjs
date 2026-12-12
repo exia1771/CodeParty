@@ -100,6 +100,48 @@ async function withPage(t, f, run) {
   }
 }
 
+for (const section of ['codex', 'minimax']) {
+  test(`${section} model rows drive read-only initial context and survive save at narrow width`, options, async t => {
+    const f = fixture();
+    const codex = section === 'codex';
+    const integration = codex ? 'codex-app-server' : 'minimax-code';
+    f.state.integrations[0].name = integration;
+    f.target.target = `${integration}@acceptance`;
+    f.target.settings = { section, version: '1'.repeat(64), model: 'alpha', reasoning_effort: null,
+      models: ['alpha', 'beta'].map(model_id => ({ model_id, reasoning_efforts: ['high'] })) };
+    f.actions.settings = async ({ settings }) => {
+      f.target.settings = { ...settings, section, version: '2'.repeat(64) };
+      return { ok: true };
+    };
+    await withPage(t, f, async (page, base) => {
+      await page.goto(base + `#/${f.target.target}/models`);
+      const window = page.getByLabel('alpha Context window', { exact: true });
+      if (codex) {
+        await window.fill('400000');
+        await page.getByLabel('alpha Auto-compact at', { exact: true }).fill('350000');
+      } else {
+        await window.selectOption('400000');
+      }
+      const preview = page.locator('details output');
+      assert.deepEqual(await preview.allTextContents(), codex ? ['400,000', '350,000'] : ['400,000']);
+      const initial = page.getByRole('combobox', { name: 'Initial model' });
+      await initial.selectOption({ label: 'beta' });
+      assert.deepEqual(await preview.allTextContents(), codex ? ['Native', 'Native'] : ['1,000,000']);
+      await initial.selectOption({ label: 'alpha' });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 420);
+      const save = page.getByRole('button', { name: /^Save Settings/ });
+      await save.click();
+      await save.waitFor({ state: 'hidden' });
+      assert.equal(f.target.settings.models[0].context_window_tokens, 400_000);
+      assert.equal(f.target.settings.models[1].context_window_tokens, undefined);
+      assert.equal(f.target.settings.models[0].auto_compact_token_limit, codex ? 350_000 : undefined);
+      await page.reload();
+      assert.equal(await window.inputValue(), '400000');
+      assert.equal(await preview.first().textContent(), '400,000');
+    });
+  });
+}
+
 async function openUpdate(page, base) {
   await page.goto(base);
   await page.getByRole('button', { name: /Program Updates/ }).click();
@@ -110,7 +152,8 @@ async function openUpdate(page, base) {
   await dialog.getByRole('button', { name: 'Confirm Update', exact: true }).waitFor();
   assert.match(await dialog.innerText(), /1\.3\.0.*receivers/s);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 420);
-  assert.equal(await dialog.evaluate(el => el.contains(document.activeElement)), true);
+  // Preact focuses the dialog in a mount effect after it becomes visible.
+  await dialog.locator(':focus').waitFor({ state: 'attached' });
   return { dialog, update };
 }
 

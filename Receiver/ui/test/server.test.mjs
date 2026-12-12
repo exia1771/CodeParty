@@ -412,6 +412,24 @@ test('Codex context limits validate and round-trip through the model settings fo
   assert.ok(settingsUi.jsonToSettingsForm('{"auto_compact_token_limit":0}', 'codex').error);
 });
 
+test('model rows preserve local limits through JSON, import and initial model references', () => {
+  for (const section of ['codex', 'minimax']) {
+    const row = { model_id: 'm', reasoning_efforts: ['high'], context_window_tokens: 400_000,
+      ...(section === 'codex' ? { auto_compact_token_limit: 350_000 } : {}) };
+    const form = settingsUi.settingsToForm(settingsOf({ [section]: { model: 'm' }, models: [row] }, section));
+    const updated = settingsUi.mergeImported(form, [{ model_id: 'm', reasoning_efforts: ['low'] }],
+      { selected: [settingsUi.modelImportKey(row, false)], overwrite: true }).form;
+    const parsed = settingsUi.jsonToSettingsForm(settingsUi.settingsToJson(updated), section);
+    assert.deepEqual(validateSettings(settingsUi.formToSettings(parsed.form), section).models, [{ ...row, reasoning_efforts: ['low'] }]);
+    assert.equal(settingsUi.modelLimits(parsed.form, parsed.form.models[0]).window, 400_000);
+    parsed.form.models[0].contextWindowTokens = null;
+    assert.equal(settingsUi.modelLimits(parsed.form, parsed.form.models[0]).window, null);
+    parsed.form.models[0].contextWindowTokens = 0;
+    assert.ok(settingsUi.settingsProblems(parsed.form).length);
+    assert.ok(settingsUi.jsonToSettingsForm(settingsUi.settingsToJson(parsed.form), section).error);
+  }
+});
+
 test('a legal full Unicode model directory crosses the authenticated HTTP body boundary', async t => {
   const probe = await listen();
   const port = probe.port;

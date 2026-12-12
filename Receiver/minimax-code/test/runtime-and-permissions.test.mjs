@@ -229,6 +229,30 @@ test('runtime applies the advertised MiniMax context window after model and effo
   });
 });
 
+test('switching MiniMax models applies the window of the confirmed provider and variant', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-model-window-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = 'minimax/MiniMax-M4#thinking';
+  const second = 'minimax/MiniMax-M3#thinking';
+  const peer = new FakeMinimaxPeer({ configOptionsFactory() {
+    const options = defaultMcodeConfigOptions(second, 'default');
+    options[0].options = [{ value: first }, { value: second }];
+    return [...options, { type: 'select', id: 'contextWindow', currentValue: '1000000',
+      options: [{ value: '400000' }, { value: '1000000' }] }];
+  } });
+  const runtime = new NativeRuntime({ home: path.join(dir, 'home'), workspace: dir, peer, model: 'MiniMax-M4@thinking', models: [
+    { provider: 'other', model_id: 'MiniMax-M4@thinking', context_window_tokens: 1_000_000 },
+    { provider: 'minimax', model_id: 'MiniMax-M4@thinking', context_window_tokens: 400_000 },
+    { model_id: 'MiniMax-M3@thinking', context_window_tokens: 1_000_000 },
+  ] });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  const id = await runtime.open();
+  assert.equal(runtime.getMetadata(id).contextWindow, 400_000);
+  await runtime.reconfigure(id, { model: 'MiniMax-M3@thinking' });
+  assert.equal(runtime.getMetadata(id).contextWindow, 1_000_000);
+});
+
 test('context window preferences apply to unmanaged sessions and respect native options', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-native-window-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

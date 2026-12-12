@@ -71,6 +71,7 @@ Credentials are stored by Codex inside the instance's isolated home directory (`
 - **Models, Providers & Speed Tiers**: Imports native model catalogs and speed tiers (`codex.default_speed` / `serviceTierForTurn`) and switches models and reasoning effort by `(provider, model_id)`.
 - **Live Work Panel & Quotas**: Synchronizes `live.work.v1` streaming summaries, line diffs, background terminals/subagents, and 5-hour/weekly rate limits and credits via `account/rateLimits/read`; supports branch friend cloning.
 
+- **Model context**. In Models & Pricing, set the window and auto-compaction threshold in tokens per model. Local Initial Defaults shows the selected model’s values. Save and restart when idle. Receiver matches the provider and model ID and reads `context_window_tokens` and `auto_compact_token_limit` from each `models[]` entry. Omitted fields inherit the instance settings. Use `null` for native defaults. Switching limits on a thread with history preserves that history through a native fork. Codex determines the effective limits.
 - **Context usage**. The card shows context usage and window size from Codex. In `codex-cli 0.177.0-alpha.2.1`, the app-server protocol and usage records from an isolated rollout provided no counts for system instructions, tools or messages. For this version the receiver shows the total and leaves the breakdown unavailable.
 
 ## Configuration Example & Troubleshooting

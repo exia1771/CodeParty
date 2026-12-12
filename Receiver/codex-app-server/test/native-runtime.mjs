@@ -63,6 +63,38 @@ test('context limits are sent as native app-server overrides only when configure
   assert.deepEqual((await inherited.events())[1].contextOverrides, []);
 });
 
+test('context follows model and provider on start, history switch and resume', async t => {
+  const { runtime } = await setup(t, 'settings-0172', {
+    model: 'synthetic-model', contextWindowTokens: 500_000, autoCompactTokenLimit: 450_000,
+    models: [
+      { model_id: 'synthetic-model', context_window_tokens: 400_000, auto_compact_token_limit: 350_000 },
+      { model_id: 'synthetic-other', context_window_tokens: 800_000, auto_compact_token_limit: null },
+      { provider: 'custom', model_id: 'synthetic-other', context_window_tokens: 900_000 },
+    ],
+  });
+  const calls = [];
+  const request = runtime._request.bind(runtime);
+  runtime._request = (method, params, ...rest) => {
+    if (['thread/start', 'thread/fork', 'thread/resume'].includes(method)) {
+      calls.push([method, params.config.model_context_window, params.config.model_auto_compact_token_limit]);
+    }
+    return request(method, params, ...rest);
+  };
+  await runtime.start();
+  const id = await runtime.open();
+  await runtime.prompt(id, 'fixed synthetic input');
+  const next = await runtime.reconfigure(id, { model: 'synthetic-other', reasoningEffort: 'high' });
+  assert.notEqual(next, id);
+  assert.equal(await runtime.reconfigure(next, { model: 'synthetic-other', reasoningEffort: 'medium' }), next);
+  await runtime.close(next);
+  await runtime.open({ savedThreadId: id, settings: { model: 'synthetic-other', modelProvider: 'custom' } });
+  assert.deepEqual(calls, [
+    ['thread/start', 400_000, 350_000],
+    ['thread/fork', 800_000, undefined],
+    ['thread/resume', 900_000, 450_000],
+  ]);
+});
+
 test('a slow prompt logs each waiting stage accurately and ignores non-progress notifications', async t => {
   const { runtime } = await setup(t, 'hold');
   await runtime.start();

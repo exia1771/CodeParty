@@ -1,7 +1,10 @@
 // Shapes returned by ui/server.mjs (collectState). Only what the page reads.
 export type Tone = 'ok' | 'wait' | 'warn' | 'error' | 'off';
 
-export interface ModelEntry { provider?: string | null; model_id: string; reasoning_efforts: string[] }
+export interface ModelEntry {
+  provider?: string | null; model_id: string; reasoning_efforts: string[];
+  context_window_tokens?: number | null; auto_compact_token_limit?: number | null;
+}
 export interface ModelSpeed {
   provider?: string | null; model_id: string; service_tiers: string[]; default_service_tier?: string | null;
 }

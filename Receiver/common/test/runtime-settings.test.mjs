@@ -38,6 +38,20 @@ test('native speed catalog uses the Hub v3 encoding and keeps the old hash witho
   assert.deepEqual(catalogOf(customProvider, available), catalogOf(customProvider));
 });
 
+test('per-model limits are local, validated by adapter and versioned separately from the Hub catalog', () => {
+  const model = { provider: 'p', model_id: 'm', reasoning_efforts: ['high'] };
+  const row = { ...model, context_window_tokens: 400_000, auto_compact_token_limit: null };
+  const config = { codex: {}, models: [row] };
+  assert.deepEqual(configuredSettings(config, 'codex').models, [row]);
+  assert.notEqual(settingsVersion(config, 'codex'), settingsVersion({ codex: {}, models: [model] }, 'codex'));
+  assert.deepEqual(catalogOf([row]), catalogOf([model]));
+  assert.throws(() => configuredSettings({ minimax: {}, models: [row] }, 'minimax'), { status: 400 });
+  assert.throws(() => normalizeModels([{ ...model, context_window_tokens: 10 }], 'dsh'));
+  for (const limit of [0, -2, '100', 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => normalizeModels([{ ...row, context_window_tokens: limit }], 'codex'));
+  }
+});
+
 test('saved settings preserve null inheritance and DSH explicit provider default', () => {
   assert.deepEqual(configuredSettings({ codex: {} }, 'codex'), { model: null, reasoning_effort: null });
   // Claude Code (claude section): Codex-like limits; unset = Claude's own default, never the literal alias.

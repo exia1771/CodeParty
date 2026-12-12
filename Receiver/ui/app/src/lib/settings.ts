@@ -20,7 +20,10 @@ export function priceFieldLabel(field: PriceField, lang: Lang = 'zh-CN'): string
   }
 }
 
-export interface ModelRow { key: string; provider: string; model_id: string; efforts: string[]; noEffort: boolean }
+export interface ModelRow {
+  key: string; provider: string; model_id: string; efforts: string[]; noEffort: boolean;
+  contextWindowTokens?: number | null; autoCompactTokenLimit?: number | null;
+}
 export interface PriceRow { key: string; model_id: string; currency: string; amounts: Record<PriceField, string> }
 export interface SettingsForm {
   dsh: boolean;
@@ -97,12 +100,24 @@ export function settingsToForm(settings: Settings | null): SettingsForm {
     serviceTier: settings?.service_tier,
     defaultSpeed: settings?.default_speed,
     modelSpeeds: settings?.model_speeds,
-    models: (settings?.models ?? []).map(model => ({ key: rowKey(), provider: model.provider ?? '', model_id: model.model_id, efforts: [...model.reasoning_efforts], noEffort: model.reasoning_efforts.length === 0 })),
+    models: (settings?.models ?? []).map(model => ({
+      key: rowKey(), provider: model.provider ?? '', model_id: model.model_id,
+      efforts: [...model.reasoning_efforts], noEffort: model.reasoning_efforts.length === 0,
+      contextWindowTokens: model.context_window_tokens, autoCompactTokenLimit: model.auto_compact_token_limit,
+    })),
     prices: (settings?.prices ?? []).map(price => ({
       key: rowKey(), model_id: price.model_id, currency: price.currency,
       amounts: Object.fromEntries(PRICE_FIELDS.map(([field]) => [field, price[field] ?? ''])) as Record<PriceField, string>,
     })),
     extraEfforts: [],
+  };
+}
+
+// Missing fields inherit existing instance defaults. Explicit null requests the native setting.
+export function modelLimits(form: SettingsForm, row?: ModelRow) {
+  return {
+    window: row?.contextWindowTokens === undefined ? form.contextWindowTokens : row.contextWindowTokens,
+    compact: row?.autoCompactTokenLimit === undefined ? form.autoCompactTokenLimit : row.autoCompactTokenLimit,
   };
 }
 
@@ -132,6 +147,9 @@ export function settingsProblems(form: SettingsForm, lang: Lang = 'zh-CN'): Prob
     else if (id.length > 512 || CONTROL.test(id)) problems.push({ where, message: langMsg('模型 ID 过长或含控制字符', 'Model ID is too long or contains control characters', lang) });
     else if (ids.has(identity)) problems.push({ where, message: langMsg(`与第 ${ids.get(identity)! + 1} 行重复`, `Duplicates row ${ids.get(identity)! + 1}`, lang) });
     else ids.set(identity, index);
+    if (!validTokenLimit(row.contextWindowTokens) || !validTokenLimit(row.autoCompactTokenLimit)) {
+      problems.push({ where, message: langMsg('Token 数应为正整数或留空', 'Use a positive whole token count or leave blank', lang) });
+    }
     if (!row.noEffort && row.efforts.length === 0) problems.push({ where, message: langMsg('至少勾选一个级别，或标为无可调级别', 'Select at least one effort level or mark as no adjustable efforts', lang) });
     if (row.efforts.length > 16) problems.push({ where, message: langMsg('最多 16 个级别', 'At most 16 effort levels', lang) });
   });
@@ -160,7 +178,11 @@ export function settingsProblems(form: SettingsForm, lang: Lang = 'zh-CN'): Prob
 
 export function formToSettings(form: SettingsForm): SettingsPayload {
   const tier = form.importedSpeed?.confirmed ? form.importedSpeed.tier : form.serviceTier;
-  const models = form.models.map(row => ({ ...(row.provider ? { provider: row.provider } : {}), model_id: row.model_id.trim(), reasoning_efforts: row.noEffort ? [] : [...row.efforts] }));
+  const models = form.models.map(row => ({
+    ...(row.provider ? { provider: row.provider } : {}), model_id: row.model_id.trim(), reasoning_efforts: row.noEffort ? [] : [...row.efforts],
+    ...(row.contextWindowTokens !== undefined ? { context_window_tokens: row.contextWindowTokens } : {}),
+    ...(row.autoCompactTokenLimit !== undefined ? { auto_compact_token_limit: row.autoCompactTokenLimit } : {}),
+  }));
   const identities = new Set(models.map(model => modelImportKey(model, form.dsh)));
   return {
     model: form.model.trim() || null,
@@ -209,6 +231,13 @@ export function jsonToSettingsForm(text: string, section: Settings['section'], l
   const prices = raw.prices ?? [];
   if (!Array.isArray(models) || !models.every(item => item && typeof item.model_id === 'string' && (item.provider == null || typeof item.provider === 'string') && Array.isArray(item.reasoning_efforts) && item.reasoning_efforts.every((e: unknown) => typeof e === 'string'))) {
     return { error: langMsg('models 应是 [{ "model_id": "…", "reasoning_efforts": ["…"] }] 数组', 'models must be an array of { "model_id": "…", "reasoning_efforts": ["…"] }', lang) };
+  }
+  for (const row of models) {
+    for (const key of ['context_window_tokens', 'auto_compact_token_limit']) {
+      if (key in row && (!allowed.includes(key) || !validTokenLimit(row[key]))) {
+        return { error: langMsg(`模型的 ${key} 无效或当前接收端不支持`, `Invalid or unsupported model field ${key}`, lang) };
+      }
+    }
   }
   if (!Array.isArray(prices) || !prices.every(item => item && typeof item.model_id === 'string')) {
     return { error: langMsg('prices 应是 [{ "model_id": "…", "currency": "USD", … }] 数组', 'prices must be an array of { "model_id": "…", "currency": "USD", … }', lang) };

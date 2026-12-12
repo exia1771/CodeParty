@@ -15,12 +15,24 @@ function invalid() {
   )), { status: 400 });
 }
 
-export function normalizeModels(models) {
+function tokenLimits(value, section) {
+  const limits = {};
+  for (const key of tokenLimitFields(section)) {
+    const limit = value[key];
+    if (limit === undefined) continue;
+    if (limit !== null && (!Number.isSafeInteger(limit) || limit <= 0)) invalid();
+    limits[key] = limit;
+  }
+  return limits;
+}
+
+export function normalizeModels(models, section) {
+  const fields = ['provider', 'model_id', 'reasoning_efforts', ...tokenLimitFields(section)];
   if (!Array.isArray(models) || models.length > 32) invalid();
   const seen = new Set();
   return models.map(item => {
     if (!item || typeof item !== 'object' || Array.isArray(item)
-        || Object.keys(item).some(key => !['provider', 'model_id', 'reasoning_efforts'].includes(key))
+        || Object.keys(item).some(key => !fields.includes(key))
         || typeof item.model_id !== 'string' || !item.model_id.trim() || item.model_id.length > 512
         || /[\u0000-\u001f\u007f-\u009f]/.test(item.model_id) || !item.model_id.isWellFormed()
         || !Array.isArray(item.reasoning_efforts) || item.reasoning_efforts.length > 16) invalid();
@@ -36,7 +48,7 @@ export function normalizeModels(models) {
           || !effort.isWellFormed() || efforts.has(effort)) invalid();
       efforts.add(effort);
     }
-    return { ...(provider !== null ? { provider } : {}), model_id: item.model_id, reasoning_efforts: [...efforts].sort() };
+    return { ...(provider !== null ? { provider } : {}), model_id: item.model_id, reasoning_efforts: [...efforts].sort(), ...tokenLimits(item, section) };
   }).sort((a, b) => {
     if (a.provider !== b.provider) {
       if (a.provider === undefined) return -1;
@@ -51,7 +63,8 @@ export const selectableServiceTier = tier => tier === 'default' || tier === 'fas
 
 /** The configured allowlist and the observed native speed options have separate sources. */
 export function catalogOf(models, nativeSpeeds = null) {
-  const normalized = normalizeModels(models);
+  // Per-model context limits belong to the local runtime, never the Hub catalog or its hash.
+  const normalized = normalizeModels(models.map(({ context_window_tokens, auto_compact_token_limit, ...choice }) => choice));
   const speedBilling = ['chatgpt', 'api'].includes(nativeSpeeds?.speed_billing) ? nativeSpeeds.speed_billing : null;
   const speedModels = new Map((nativeSpeeds?.models ?? []).map(item => [item.model_id, item]));
   const published = normalized.map(model => {
@@ -134,7 +147,7 @@ export function validateSettings(value, section) {
     if (section === 'claude' && key === 'model' && text === 'default') invalid();
     result[key] = text;
   }
-  if (value.models !== undefined) result.models = normalizeModels(value.models);
+  if (value.models !== undefined) result.models = normalizeModels(value.models, section);
   if (value.prices !== undefined) {
     try { result.prices = normalizePrices(value.prices); } catch { invalid(); }
   }
@@ -147,13 +160,7 @@ export function validateSettings(value, section) {
     if (value.default_speed !== null && !validServiceTier(value.default_speed)) invalid();
     result.default_speed = value.default_speed;
   }
-  for (const key of tokenLimitFields(section)) {
-    const limit = value[key];
-    if (limit === undefined) continue;
-    if (limit !== null && (!Number.isSafeInteger(limit) || limit <= 0)) invalid();
-    result[key] = limit;
-  }
-  return result;
+  return { ...result, ...tokenLimits(value, section) };
 }
 
 export function configuredSettings(config, section) {
@@ -172,7 +179,7 @@ export function settingsVersion(config, section) {
   const value = { model: config?.[section]?.model ?? null, reasoning_effort: config?.[section]?.reasoning_effort ?? null,
     models: config?.models ?? [], prices: config?.prices ?? [],
     ...savedOptionalSettings(config?.[section], section) };
-  try { value.models = normalizeModels(value.models); } catch { /* hash the invalid stored value */ }
+  try { value.models = normalizeModels(value.models, section); } catch { /* hash the invalid stored value */ }
   try { value.prices = normalizePrices(value.prices); } catch { /* hash the invalid stored value */ }
   if (value.model_speeds !== undefined) {
     try { value.model_speeds = normalizeModelSpeeds(value.model_speeds); } catch { /* hash the invalid stored value */ }

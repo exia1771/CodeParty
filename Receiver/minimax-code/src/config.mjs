@@ -277,7 +277,7 @@ export async function loadConfig(file, environment = process.env, { cloneSourceC
     extensions = await loadExtensionDefinitions(raw.extensions ?? [], { localOnly: true });
     extensionSecretNames(extensions, [raw.hub?.token_env, raw.hub?.credential_env]);
   } catch { throw fail('extensions contains invalid definitions.'); }
-  try { models = normalizeModels(raw.models ?? []); } catch { throw fail('models contains invalid model choices.'); }
+  try { models = normalizeModels(raw.models ?? [], 'minimax'); } catch { throw fail('models contains invalid model choices.'); }
   try { prices = normalizePrices(raw.prices ?? []); } catch { throw fail('prices contains invalid model prices.'); }
 
   const hub = raw.hub;

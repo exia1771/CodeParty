@@ -392,7 +392,7 @@ export function upstreamTurnFailure(info) {
 /** Codex app-server's JSONL transport (deliberately not ACP JSON-RPC). */
 export class NativeRuntime extends EventEmitter {
   constructor({ executable, home, workspace, model = null, reasoningEffort = null, defaultSpeed = null, token, hubUrl,
-    contextWindowTokens = null, autoCompactTokenLimit = null,
+    contextWindowTokens = null, autoCompactTokenLimit = null, models = [],
     sandbox = 'read-only', approvalPolicy = 'on-request', log, args = [], windows = null, extensions = [], multiAgent = false,
     stateDir = null, cacheDir = null, attachmentReadRoots = [], harnessAttachmentRoots = [], followNative = false, customEnvNames = [] }) {
     super();
@@ -408,6 +408,9 @@ export class NativeRuntime extends EventEmitter {
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
       throw nativeError('CODEX_UNSUPPORTED', 'Invalid Codex Hub URL');
     }
+    // Keep legacy process-wide overrides only when all models share the same defaults.
+    this.contextModels = models.some(row => row.context_window_tokens !== undefined || row.auto_compact_token_limit !== undefined)
+      ? models : null;
     this.options = { executable, home, workspace, model, reasoningEffort, defaultSpeed, contextWindowTokens, autoCompactTokenLimit, token,
       hubUrl: hubUrl.replace(/\/$/, ''), sandbox, approvalPolicy, args, windows, multiAgent: multiAgent === true,
       stateDir, cacheDir, attachmentReadRoots, harnessAttachmentRoots, followNative, customEnvNames };
@@ -491,8 +494,8 @@ export class NativeRuntime extends EventEmitter {
     await mkdir(o.workspace, { recursive: true });
     this.exited = deferred();
     const args = [...o.args];
-    if (o.contextWindowTokens !== null) args.push('-c', `model_context_window=${o.contextWindowTokens}`);
-    if (o.autoCompactTokenLimit !== null) args.push('-c', `model_auto_compact_token_limit=${o.autoCompactTokenLimit}`);
+    if (!this.contextModels && o.contextWindowTokens !== null) args.push('-c', `model_context_window=${o.contextWindowTokens}`);
+    if (!this.contextModels && o.autoCompactTokenLimit !== null) args.push('-c', `model_auto_compact_token_limit=${o.autoCompactTokenLimit}`);
     const command = nativeCommand(o.executable, [...args, 'app-server', '--listen', 'stdio://']);
     this.child = spawn(command.file, command.args, {
       cwd: o.workspace,
@@ -585,6 +588,17 @@ export class NativeRuntime extends EventEmitter {
     }
   }
 
+  _threadContext(model, provider) {
+    if (!this.contextModels) return {};
+    const row = this.contextModels.find(item => item.model_id === model && (item.provider ?? null) === provider);
+    const { context_window_tokens: window = this.options.contextWindowTokens,
+      auto_compact_token_limit: compact = this.options.autoCompactTokenLimit } = row ?? {};
+    return {
+      ...(window !== null ? { model_context_window: window } : {}),
+      ...(compact !== null ? { model_auto_compact_token_limit: compact } : {}),
+    };
+  }
+
   async open({ savedThreadId = null, forkThreadId = null, cwd = null, settings = null, extensions = null, allowDynamicExtensions = false,
     permissionMode = null, attachment = null, restoreServiceTier = false } = {}) {
     const stage = async (name, operation) => {
@@ -595,6 +609,7 @@ export class NativeRuntime extends EventEmitter {
     if (savedThreadId && forkThreadId) throw nativeError('CODEX_UNSUPPORTED', 'Codex thread operation is invalid');
     if (savedThreadId && this.threads.has(savedThreadId)) throw nativeError('CODEX_UNSUPPORTED', 'Codex thread is already open');
     const o = { modelProvider: null, ...this.options, ...(settings ?? {}) };
+    const context = this._threadContext(o.model, o.modelProvider);
     const explicitProvider = o.modelProvider !== null;
     const configured = o.model !== null || o.reasoningEffort !== null || explicitProvider;
     // model/list describes the startup provider and has no provider parameter. For an
@@ -665,7 +680,7 @@ export class NativeRuntime extends EventEmitter {
         ...(configuredTier !== undefined ? { serviceTier: configuredTier } : {}),
         approvalPolicy: permission?.approvalPolicy ?? o.approvalPolicy, approvalsReviewer: permission?.approvalsReviewer ?? 'user',
         developerInstructions: CHANNEL_INSTRUCTIONS,
-        config: { ...(extensionState?.config ?? {}), ...permissionConfig,
+        config: { ...(extensionState?.config ?? {}), ...permissionConfig, ...context,
           ...(o.reasoningEffort !== null ? { model_reasoning_effort: o.reasoningEffort } : {}),
           // Sub-agents ([features] multi_agent): their threads are tracked as background helpers of the route
           // (_background) and their approvals go to the route's card (_serverRequest).
@@ -714,7 +729,7 @@ export class NativeRuntime extends EventEmitter {
       const initialSurface = active && surface === 'model' ? 'unverified' : surface;
       this.threads.set(id, { active: active ? this._turn(active.id, false) : null, closing: null,
         hasHistory: savedThreadId !== null || forkThreadId !== null || Boolean(response.thread.turns?.length),
-        settings: { model: o.model, reasoningEffort: o.reasoningEffort, modelProvider: o.modelProvider }, extensionManager, extensionState, extensionReceipt: null,
+        context, settings: { model: o.model, reasoningEffort: o.reasoningEffort, modelProvider: o.modelProvider }, extensionManager, extensionState, extensionReceipt: null,
         permissionMode: null, cwd: effectiveCwd, attachment, attachmentPermissionState, mcpSurface: initialSurface });
       if (!savedThreadId && (explicitTier !== null || resetTier && forkThreadId)) {
         try { await stage('service_tier', () => recordManagedServiceTier(this._managedTierMarker(id))); }
@@ -1244,7 +1259,13 @@ export class NativeRuntime extends EventEmitter {
     if (thread && settings?.modelProvider == null && !this.defaultModelProvider) {
       await this._confirmDefaultModelProvider(options);
     }
-    if (thread && thread.hasHistory !== false && this.supportsThreadSettingsUpdate
+    // thread/settings/update has no context fields. A fork can apply the new
+    // config while preserving history, even on builds that ignore model on resume.
+    const model = settings?.model === undefined ? this.options.model : settings.model;
+    const context = this._threadContext(model, settings?.modelProvider ?? null);
+    const contextChanged = thread && (thread.context.model_context_window !== context.model_context_window
+      || thread.context.model_auto_compact_token_limit !== context.model_auto_compact_token_limit);
+    if (!contextChanged && thread && thread.hasHistory !== false && this.supportsThreadSettingsUpdate
       && await this._reconfigureInPlace(threadId, settings, thread, cwd, permissionMode)) return threadId;
     // Codex does not create a durable rollout for a brand-new empty thread, so
     // unsubscribe+resume would fail. Only a thread created in THIS process with
@@ -1258,7 +1279,7 @@ export class NativeRuntime extends EventEmitter {
     }
     const provider = settings?.modelProvider ?? this.defaultModelProvider;
     const previousProvider = this.metadata.get(threadId)?.modelProvider;
-    if (thread && provider && previousProvider && provider !== previousProvider) {
+    if (contextChanged || (thread && provider && previousProvider && provider !== previousProvider)) {
       // Native resume refuses provider changes. Fork explicitly preserves all stored
       // history in a new native thread; the original remains intact on disk. Only our
       // own loaded, idle thread is eligible, never an unknown saved id or busy turn.

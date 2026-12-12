@@ -297,6 +297,7 @@ export class NativeRuntime extends EventEmitter {
       : [];
     this.model = options.model ?? null;
     this.reasoningEffort = options.reasoningEffort ?? null;
+    this.configuredModels = options.models ?? [];
     this.contextWindowTokens = options.contextWindowTokens === undefined ? DEFAULT_CONTEXT_WINDOW_TOKENS : options.contextWindowTokens;
     this.extensions = Array.isArray(options.extensions) ? options.extensions : [];
     this.attachmentReadRoots = Array.isArray(options.attachmentReadRoots) ? options.attachmentReadRoots : [];
@@ -779,7 +780,8 @@ export class NativeRuntime extends EventEmitter {
     if (resumed) this.#threadHistory.add(sessionId);
 
     this.#refreshCatalog(thread.configOptions, opened.models);
-    await this.#applyThreadSettings(thread, settings);
+    // When Hub has no selection, apply the local initial model before choosing its window.
+    await this.#applyThreadSettings(thread, settings ?? (!resumed && this.model ? { model: this.model } : null));
     await this.#applyContextWindow(thread);
     this.emit('metadata', { threadId: sessionId, ...this.getMetadata(sessionId) });
     return sessionId;
@@ -872,10 +874,18 @@ export class NativeRuntime extends EventEmitter {
   }
 
   async #applyContextWindow(thread) {
-    if (this.contextWindowTokens === null) return;
     const option = findConfigOption(thread.configOptions, ['contextWindow']);
-    const value = String(this.contextWindowTokens);
-    if (!option || option.currentValue === value || !optionList(option).some(item => item.value === value)) return;
+    if (!option) return;
+    const raw = findConfigOption(thread.configOptions, ['model'])?.currentValue ?? this.#defaultModelRaw;
+    const { model, modelProvider, reasoningEffort } = this.getMetadata(thread.sessionId);
+    const candidates = this.configuredModels.filter(row => !row.provider || row.provider === modelProvider);
+    const row = candidates.find(item => item.model_id === model && item.provider)
+      ?? candidates.find(item => item.model_id === model)
+      ?? candidates.find(item => raw && this.#resolveModelRaw(item.model_id, item.provider, null, reasoningEffort) === raw);
+    const limit = row?.context_window_tokens === undefined ? this.contextWindowTokens : row.context_window_tokens;
+    if (limit === null) return;
+    const value = String(limit);
+    if (option.currentValue === value || !optionList(option).some(item => item.value === value)) return;
     try {
       const updated = await this.#peer.request('session/set_config_option', {
         sessionId: thread.sessionId,

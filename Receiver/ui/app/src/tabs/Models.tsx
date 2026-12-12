@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { draftFor, markDirty } from '../drafts.ts';
 import { beginSave, canSave, editDraft, endSave, reloadDraft } from '../lib/draft.ts';
 import {
-  codexSpeedOptions, effortColumns, effortLabel, formToSettings, jsonToSettingsForm, MAX_MODELS, MAX_PRICES, newModelRow, newPriceRow,
+  codexSpeedOptions, effortColumns, effortLabel, formToSettings, jsonToSettingsForm, MAX_MODELS, MAX_PRICES, modelLimits, newModelRow, newPriceRow,
   PRICE_FIELDS, priceFieldLabel, settingsKind, settingsProblems, settingsToJson, speedLabel, unpricedModels, type ModelRow, type PriceRow, type SettingsForm,
 } from '../lib/settings.ts';
 import { Icon } from '../components/icons.tsx';
@@ -16,7 +16,38 @@ import { modelCatalogReader } from '../lib/native-model-catalog.ts';
 
 const CURRENCIES = ['USD', 'CNY', 'EUR', 'JPY', 'GBP', 'HKD'];
 
-function Matrix({ form, update, providers }: { form: SettingsForm; update: (form: SettingsForm) => void; providers: boolean }) {
+function ContextCells({ form, row, index, codex, setRow }: {
+  form: SettingsForm; row: ModelRow; index: number; codex: boolean;
+  setRow: (key: string, patch: Partial<ModelRow>) => void;
+}) {
+  const limits = modelLimits(form, row);
+  const label = row.model_id || t(`第 ${index + 1} 行`, `Row ${index + 1}`);
+  if (codex) {
+    return (['contextWindowTokens', 'autoCompactTokenLimit'] as const).map(key => {
+      const isWindow = key === 'contextWindowTokens';
+      return <td class="matrix-limit" key={key}>
+        <input class="input mono" type="number" min={1} step={1} value={(isWindow ? limits.window : limits.compact) ?? ''}
+          aria-label={`${label} ${isWindow ? t('上下文窗口', 'Context window') : t('自动压缩阈值', 'Auto-compact at')}`}
+          placeholder={t('沿用原生', 'Native')}
+          onInput={event => setRow(row.key, { [key]: event.currentTarget.value ? event.currentTarget.valueAsNumber : null })} />
+      </td>;
+    });
+  }
+  return <td class="matrix-limit">
+    <select class="input" value={limits.window ?? ''} aria-label={`${label} ${t('上下文窗口', 'Context window')}`}
+      onChange={event => setRow(row.key, { contextWindowTokens: event.currentTarget.value ? Number(event.currentTarget.value) : null })}>
+      <option value="1000000">1M</option>
+      <option value="400000">400K</option>
+      <option value="">{t('沿用原生', 'Native')}</option>
+      {limits.window != null && ![1_000_000, 400_000].includes(limits.window) &&
+        <option value={limits.window}>{limits.window.toLocaleString(resolvedLang.value)}</option>}
+    </select>
+  </td>;
+}
+
+function Matrix({ form, update, codex, minimax }: {
+  form: SettingsForm; update: (form: SettingsForm) => void; codex: boolean; minimax: boolean;
+}) {
   const lang = resolvedLang.value;
   const columns = effortColumns(form);
   const [custom, setCustom] = useState('');
@@ -65,8 +96,10 @@ function Matrix({ form, update, providers }: { form: SettingsForm; update: (form
       <table class="matrix">
         <thead>
           <tr>
-            {providers && <th class="matrix-provider">{t('Provider（可选）', 'Provider (opt.)')}</th>}
+            {codex && <th class="matrix-provider">{t('Provider（可选）', 'Provider (opt.)')}</th>}
             <th class="matrix-model">{t('模型 ID', 'Model ID')}</th>
+            {(codex || minimax) && <th class="matrix-limit">{t('上下文窗口', 'Context window')}</th>}
+            {codex && <th class="matrix-limit">{t('自动压缩阈值', 'Auto-compact at')}</th>}
             <th class="matrix-none" title={t('这个模型没有可调的思考级别', 'No adjustable reasoning levels')}>{t('无级别', 'None')}</th>
             {columns.map(effort => (
               <th>
@@ -84,7 +117,7 @@ function Matrix({ form, update, providers }: { form: SettingsForm; update: (form
         <tbody>
           {form.models.map((row, index) => (
             <tr key={row.key} class={!row.noEffort && row.efforts.length === 0 ? 'is-invalid' : ''}>
-              {providers && <td class="matrix-provider">
+              {codex && <td class="matrix-provider">
                 <input class="input mono" value={row.provider} maxLength={128} spellcheck={false}
                   aria-label={t(`Provider 第 ${index + 1} 行`, `Provider row ${index + 1}`)} placeholder={t('沿用原生提供方', 'Native provider')}
                   onInput={event => setRow(row.key, { provider: (event.currentTarget as HTMLInputElement).value })} />
@@ -95,6 +128,7 @@ function Matrix({ form, update, providers }: { form: SettingsForm; update: (form
                   onInput={event => setRow(row.key, { model_id: (event.currentTarget as HTMLInputElement).value })}
                   onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addRow(row.key); } }} />
               </td>
+              {(codex || minimax) && <ContextCells form={form} row={row} index={index} codex={codex} setRow={setRow} />}
               <td class="matrix-none">
                 <button type="button" class={`cell ${row.noEffort ? 'on' : ''}`} aria-pressed={row.noEffort} aria-label={t(`${row.model_id || `第 ${index + 1} 行`} 无可调思考级别`, `${row.model_id || `row ${index + 1}`} has no adjustable efforts`)}
                   onClick={() => setRow(row.key, { noEffort: !row.noEffort })}><Icon name={row.noEffort ? 'check' : 'dots'} size={14} /></button>
@@ -186,7 +220,6 @@ function Prices({ form, update }: { form: SettingsForm; update: (form: SettingsF
             </tbody>
           </table>
           <datalist id="currencies">{CURRENCIES.map(code => <option value={code} />)}</datalist>
-          <datalist id="catalog-models">{form.models.map(row => row.model_id.trim()).filter(Boolean).map(id => <option value={id} />)}</datalist>
         </div>
       )}
       <div class="table-foot">
@@ -212,6 +245,13 @@ export function Models({ integration, target }: { integration: Integration; targ
   const dsh = integration.name === 'dsh-acp';
   const codex = integration.name === 'codex-app-server';
   const minimax = integration.name === 'minimax-code';
+  const localModels = form.models.filter(row => !codex || !row.provider);
+  const initialRow = localModels.find(row => row.model_id.trim() && row.model_id.trim() === form.model.trim());
+  const initial = modelLimits(form, initialRow);
+  const [customModel, setCustomModel] = useState(false);
+  const chooseModel = (codex || minimax) && localModels.length > 0;
+  const manual = customModel || Boolean(form.model && !initialRow);
+  const formatLimit = (limit?: number | null) => limit == null ? t('沿用原生', 'Native') : limit.toLocaleString(lang);
   const speedOptions = codex ? codexSpeedOptions(form) : [];
   const selectedSpeed = form.defaultSpeed === 'priority' ? 'fast' : form.defaultSpeed ?? '';
   const canImport = integration.native?.includes('models') ?? false;
@@ -239,7 +279,7 @@ export function Models({ integration, target }: { integration: Integration; targ
     if (!result?.ok) setSaveError(result?.output || t('保存模型设置失败。', 'Saving model settings failed.'));
     markDirty();
   };
-  const reload = () => { setSaveError(null); draftSignal.value = reloadDraft(settingsKind, draftSignal.value); markDirty(); };
+  const reload = () => { setCustomModel(false); setSaveError(null); draftSignal.value = reloadDraft(settingsKind, draftSignal.value); markDirty(); };
 
   if (target.settings?.invalid) {
     return <div class="tab-body"><RestartNotice target={target} /><Notice tone="error" title={t('已保存的模型设置无法读取', 'Saved model settings cannot be read')}>{t(
@@ -281,7 +321,10 @@ export function Models({ integration, target }: { integration: Integration; targ
           <Section title={t('提供给 Hub 的模型', 'Models Exposed to Hub')} icon="chip"
             actions={canImport ? <Button size="sm" variant="soft" icon="arrowDown" onClick={() => setImporting(true)}>{t(`从 ${harness} 导入`, `Import from ${harness}`)}</Button> : null}
             description={t('每行一个模型，勾选允许 Hub 选择的思考级别。Hub 每次选一个模型和一个级别，对这位好友的全部会话生效；能否应用以原生回执为准。', 'One model per row; check allowed reasoning efforts. Hub picks one model and effort per friend; native receipts confirm actual application.')}>
-            <Matrix form={form} update={update} providers={integration.name === 'codex-app-server'} />
+            <Matrix form={form} update={update} codex={codex} minimax={minimax} />
+            {codex && <p class="field-hint">{t('窗口和压缩阈值以 Token 为单位，留空沿用原生配置。保存后空闲重启生效。', 'Window and compaction values are in tokens. Leave blank for native settings. Restart when idle to apply.')}</p>}
+            {minimax && <p class="field-hint">{t('保存后空闲重启生效，仅应用模型支持的窗口档位。', 'Restart when idle to apply. Only windows supported by the selected model take effect.')}</p>}
+            <datalist id="catalog-models">{form.models.map(row => row.model_id.trim()).filter(Boolean).map(id => <option value={id} />)}</datalist>
             {integration.name === 'codex-app-server' && <p class="field-hint">{t('同名模型可分别填写不同 Provider；未支持 Provider 的 Hub 仅接收无 Provider 的模型项。', 'Same model ID may repeat under different Providers; legacy Hubs without Provider support receive entries without Provider only.')}</p>}
             {dsh && <p class="field-hint">{t(
               <>DSH 模型 ID 用原生配置值，例如 <code>["provider","model-id"]</code>；“提供方默认”表示显式使用模型提供方的默认级别。</>,
@@ -297,9 +340,20 @@ export function Models({ integration, target }: { integration: Integration; targ
           <details class="section section-details" open={codex || minimax || undefined}>
             <summary><Icon name="chevron" size={16} class="summary-chevron" />{t('本机初始配置', 'Local Initial Defaults')}{!minimax && <span class="muted">{codex ? t(`默认速度 ${speedLabel(form.defaultSpeed ?? null, lang)}`, `Default speed: ${speedLabel(form.defaultSpeed ?? null, lang)}`) : t('Hub 还没为这位好友选择时使用', 'Used before Hub selects one for this friend')}</span>}</summary>
             <div class="form-grid">
-              <Field label={t('模型', 'Model')} hint={t('留空沿用原生配置', 'Leave blank to use native default')}>
-                <input class="input mono" value={form.model} maxLength={dsh ? 512 : 128} spellcheck={false}
-                  placeholder={dsh ? '["provider","model-id"]' : t('原生模型 ID', 'Native model ID')} onInput={event => update({ ...form, model: (event.currentTarget as HTMLInputElement).value })} />
+              <Field label={t('模型', 'Model')} hint={!chooseModel && t('留空沿用原生配置', 'Leave blank to use native default')}>
+                {chooseModel && <select class="input mono" aria-label={t('初始模型', 'Initial model')}
+                  value={manual ? 'custom' : initialRow?.key ?? ''}
+                  onChange={event => {
+                    const key = event.currentTarget.value;
+                    setCustomModel(key === 'custom');
+                    if (key !== 'custom') update({ ...form, model: localModels.find(row => row.key === key)?.model_id.trim() ?? '' });
+                  }}>
+                  <option value="">{t('沿用原生配置', 'Use native default')}</option>
+                  {localModels.filter(row => row.model_id.trim()).map(row => <option value={row.key}>{row.model_id.trim()}</option>)}
+                  <option value="custom">{t('手动填写', 'Enter manually')}</option>
+                </select>}
+                {(!chooseModel || manual) && <input class="input mono" value={form.model} maxLength={dsh || minimax ? 512 : 128} spellcheck={false}
+                  placeholder={dsh ? '["provider","model-id"]' : t('原生模型 ID', 'Native model ID')} onInput={event => update({ ...form, model: event.currentTarget.value })} />}
               </Field>
               <Field label={t('思考级别', 'Reasoning effort')}>
                 <div class="inline-form">
@@ -315,28 +369,12 @@ export function Models({ integration, target }: { integration: Integration; targ
                   )}
                 </div>
               </Field>
-              {minimax && <Field label={t('默认上下文窗口', 'Default context window')} hint={t('重启接收端后生效。当前模型须支持所选档位。', 'Applies after receiver restart if the current model offers the selected window.')}>
-                <select class="input" value={form.contextWindowTokens ?? ''} aria-label={t('默认上下文窗口', 'Default context window')}
-                  onChange={event => update({ ...form, contextWindowTokens: event.currentTarget.value ? Number(event.currentTarget.value) : null })}>
-                  <option value="1000000">1M tokens</option>
-                  <option value="400000">400K tokens</option>
-                  <option value="">{t('沿用原生配置', 'Use native setting')}</option>
-                  {form.contextWindowTokens != null && ![1_000_000, 400_000].includes(form.contextWindowTokens) &&
-                    <option value={form.contextWindowTokens}>{form.contextWindowTokens.toLocaleString(lang)} tokens</option>}
-                </select>
+              {(codex || minimax) && <Field label={t('上下文窗口', 'Context window')}>
+                <output class="input mono model-reference">{formatLimit(initial.window)}</output>
               </Field>}
-              {codex && <>
-                <Field label={t('上下文窗口（Token）', 'Context window (tokens)')} hint={t('Codex 会按当前模型的上限调整。', 'Codex applies the active model’s limit.')}>
-                  <input class="input mono" type="number" min={1} step={1} value={form.contextWindowTokens ?? ''}
-                    aria-label={t('上下文窗口（Token）', 'Context window (tokens)')} placeholder={t('沿用原生配置', 'Use native setting')}
-                    onInput={event => update({ ...form, contextWindowTokens: event.currentTarget.value ? event.currentTarget.valueAsNumber : null })} />
-                </Field>
-                <Field label={t('自动压缩阈值（Token）', 'Auto-compaction threshold (tokens)')} hint={t('到达阈值时，Codex 会自动压缩会话历史。', 'Codex compacts conversation history when the threshold is reached.')}>
-                  <input class="input mono" type="number" min={1} step={1} value={form.autoCompactTokenLimit ?? ''}
-                    aria-label={t('自动压缩阈值（Token）', 'Auto-compaction threshold (tokens)')} placeholder={t('沿用原生配置', 'Use native setting')}
-                    onInput={event => update({ ...form, autoCompactTokenLimit: event.currentTarget.value ? event.currentTarget.valueAsNumber : null })} />
-                </Field>
-              </>}
+              {codex && <Field label={t('自动压缩阈值', 'Auto-compact at')}>
+                <output class="input mono model-reference">{formatLimit(initial.compact)}</output>
+              </Field>}
               {codex && <Field label={t('默认速度', 'Default speed')} hint={t('保存并空闲重启后用于该实例的新回合。加速可能消耗更多额度或费用。', 'Used on new turns after saving and an idle restart. Faster tiers may consume more quota/cost.')}>
                 <select class="input" aria-label={t('Codex 默认速度', 'Codex default speed')} value={selectedSpeed}
                   onChange={event => update({ ...form, defaultSpeed: event.currentTarget.value || null })}>

@@ -72,7 +72,7 @@
 - **实时工作台与额度同步**：同步 `live.work.v1` 实时流摘要、文件改动行数、后台终端/子代理状态，以及通过 `account/rateLimits/read` 同步 5 小时/周剩余额度与积分；支持分支好友克隆。
 
 - **上下文用量**：显示 Codex 原生报告的上下文占用和窗口大小。已核对 `codex-cli 0.177.0-alpha.2.1` 的 app-server 协议与隔离会话的 rollout 用量记录，两者均未提供系统、工具和消息各占多少 token。此版本的上下文卡片保留总量，不从聊天正文推算分类。
-- **上下文设置**：在「模型与费用 → 本机初始配置」填写上下文窗口和自动压缩阈值，留空沿用 Codex 原生设置。对应 `config.json` 中 `codex.context_window_tokens` 和 `codex.auto_compact_token_limit`，单位为 Token。两项设置作为该实例的 app-server 启动参数，在空闲重启接收端后生效。实际窗口和压缩行为由 Codex 按当前模型的限制决定。
+- **上下文设置**：在「模型与费用 → 提供给 Hub 的模型」逐行设置上下文窗口和自动压缩阈值（Token），在「本机初始配置」选择模型即可查看引用值。保存后空闲重启接收端。窗口和阈值按 Provider 与模型 ID 匹配，写入本机 `models[]` 的 `context_window_tokens` 和 `auto_compact_token_limit`。缺省继承旧的 `codex` 设置，清空为 `null` 时沿用原生配置。切换到不同限制的模型时，已有历史的会话通过原生 fork 保留历史。实际窗口与压缩行为以 Codex 为准。
 
 ## 配置示例与常见问题
 

@@ -18,6 +18,7 @@ export const CODEX_HARNESS = Object.freeze({
   codes: Object.freeze({ auth: 'CODEX_AUTH_REQUIRED', requestFailed: 'CODEX_REQUEST_FAILED', unsupported: 'CODEX_UNSUPPORTED' }),
   insightsSource: 'codex',
   requiredHubEntries: Object.freeze(['receiver_reports', 'action_outputs', 'message_lookup']),
+  runtimeOptions: config => ({ models: config.models }),
   createRuntime: options => new NativeRuntime(options),
   createInsights: options => new RouteInsights(options),
   async createCloneSupervisor(instance) {
