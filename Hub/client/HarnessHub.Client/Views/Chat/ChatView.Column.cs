@@ -3,7 +3,7 @@ using System.Windows;
 namespace HarnessHub.Client.Views.Chat;
 
 /// <summary>
-/// The chat stream and shared composer align to a centered reading column (max 860 DIP, 24 DIP side gutters),
+/// The chat stream and shared composer align to a centered reading column (max 1080 DIP, 24 DIP side gutters),
 /// adapting gracefully down to narrow 420 DIP windows without horizontal clipping.
 /// </summary>
 public partial class ChatView
@@ -45,7 +45,7 @@ public partial class ChatView
     /// <summary>The reading column width for an available chat area <paramref name="area"/> DIPs wide.</summary>
     public static double ColumnFor(double area) => ColumnFor(area, area);
 
-    /// <summary>Computes the centered reading column (max 860 DIP, 24 DIP gutters on each side).</summary>
+    /// <summary>Computes the centered reading column (max 1080 DIP, 24 DIP gutters on each side).</summary>
     public static double ColumnFor(double area, double referenceArea)
     {
         if (!double.IsFinite(area) || area <= 0) return ColumnMinWidth;

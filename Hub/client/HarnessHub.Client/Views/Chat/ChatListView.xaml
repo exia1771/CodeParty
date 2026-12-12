@@ -165,25 +165,46 @@
         </Style>
 
         <DataTemplate x:Key="GroupTags">
-            <Grid Margin="6,0,0,0" ToolTip="{Binding Preview}" ClipToBounds="True">
-                <ItemsControl x:Name="Tags" ItemsSource="{Binding Tags}" Focusable="False" VerticalAlignment="Center">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <controls:OverflowStrip Spacing="3" ReservedWidth="26" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border x:Name="SummaryTag" Style="{StaticResource ActivityTag}" Tag="{Binding IconKind}">
-                                <TextBlock Text="{Binding Text}" />
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-                <TextBlock x:Name="MoreTags" HorizontalAlignment="Right" VerticalAlignment="Center"
-                           Text="{Binding (controls:OverflowStrip.HiddenCount), ElementName=Tags, StringFormat=+{0}}"
-                           FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" />
-            </Grid>
+            <DockPanel Margin="6,0,0,0" ToolTip="{Binding PreviewTip}" ClipToBounds="True" LastChildFill="True">
+                <Grid DockPanel.Dock="Left">
+                    <ItemsControl x:Name="Tags" ItemsSource="{Binding Tags}" Focusable="False" VerticalAlignment="Center">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <controls:OverflowStrip Spacing="3" ReservedWidth="26" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border x:Name="SummaryTag" Style="{StaticResource ActivityTag}" Tag="{Binding IconKind}">
+                                    <TextBlock Text="{Binding Text}" />
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock x:Name="MoreTags" HorizontalAlignment="Right" VerticalAlignment="Center"
+                               Text="{Binding (controls:OverflowStrip.HiddenCount), ElementName=Tags, StringFormat=+{0}}"
+                               FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" />
+                </Grid>
+                <TextBlock x:Name="GroupSummary" Text="{Binding SummaryPreview}" Margin="8,0,0,0"
+                           FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}"
+                           Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                           TextWrapping="NoWrap" VerticalAlignment="Center">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding (controls:OverflowStrip.HiddenCount), ElementName=Tags}" Value="0" />
+                                        <Condition Binding="{Binding HasSummaryPreview}" Value="True" />
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </MultiDataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </DockPanel>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding (controls:OverflowStrip.HiddenCount), ElementName=Tags}" Value="0">
                     <Setter TargetName="MoreTags" Property="Visibility" Value="Collapsed" />
@@ -417,7 +438,7 @@
                                             <TextBlock Text="{Binding ReplyToText}" TextTrimming="CharacterEllipsis" />
                                         </Border>
                                     </Button>
-                                    <TextBlock x:Name="BodyPreview" Text="{Binding BodyLine}" Margin="8,0,0,0" FontWeight="Normal"
+                                    <TextBlock x:Name="BodyPreview" Text="{Binding ListPreviewLine}" ToolTip="{Binding ListPreviewLine}" Margin="8,0,0,0" FontWeight="Normal"
                                                FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" Foreground="{DynamicResource Brush.TextSubtle}"
                                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                                 </DockPanel>
@@ -426,8 +447,8 @@
                                 <TextBlock Text="{Binding StatusText}" Style="{StaticResource RowMeta}" Margin="0,0,8,0"
                                            Foreground="{DynamicResource Brush.Warning}"
                                            Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}" />
-                                <TextBlock Text="{Binding ListAttachmentText}" Style="{StaticResource RowMeta}" Margin="0,0,6,0"
-                                           Visibility="{Binding ListAttachmentText, Converter={StaticResource VisibleWhen}}" />
+                                <TextBlock x:Name="AttachmentMeta" Text="{Binding ListAttachmentText}" Style="{StaticResource RowMeta}" Margin="0,0,6,0"
+                                           Visibility="{Binding ShowListAttachmentMeta, Converter={StaticResource VisibleWhenTrue}}" />
                                 <!-- 回复数量胶囊：真实计数（精确或本会话新增），点击直接展开该行回复。 -->
                                 <Button Style="{StaticResource CapsuleButton}" Click="OnReplyCapsuleClick" Margin="0,0,4,0"
                                         Content="{Binding ThreadSummary}" ToolTip="{Binding ThreadSummary}"
@@ -476,7 +497,6 @@
                 </Trigger>
                 <DataTrigger Binding="{Binding IsListExpanded}" Value="True">
                     <Setter TargetName="RowButton" Property="ToolTip" Value="{loc:T Chat.List.Collapse}" />
-                    <Setter TargetName="BodyPreview" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=600}" Value="True">
                     <Setter TargetName="QuoteCapsule" Property="MaxWidth" Value="84" />
@@ -865,10 +885,21 @@
                         <TextBlock x:Name="OperationKind" Text="{Binding KindLabel}" TextTrimming="CharacterEllipsis" />
                     </Border>
                     <Grid>
-                        <Rectangle x:Name="PlanLine" Visibility="Collapsed" Height="1" Fill="{DynamicResource Brush.BorderStrong}"
-                               VerticalAlignment="Center" Margin="12,0,0,0" />
                         <TextBlock x:Name="Preview" Text="{Binding Preview}" ToolTip="{Binding PreviewTip}" AutomationProperties.Name="{Binding KindLabel}" Margin="8,0,0,0"
                                FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <Grid x:Name="PlanStrip" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition x:Name="PlanTextCol" />
+                                <ColumnDefinition x:Name="PlanLineCol" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="PlanPreview" Grid.Column="0" Text="{Binding Preview}" ToolTip="{Binding PreviewTip}"
+                                       AutomationProperties.Name="{Binding KindLabel}" Margin="8,0,0,0"
+                                       FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                                       TextWrapping="NoWrap" VerticalAlignment="Center" />
+                            <Rectangle x:Name="PlanLine" Grid.Column="1" Height="1" Fill="{DynamicResource Brush.BorderStrong}"
+                                       VerticalAlignment="Center" Margin="8,0,0,0" />
+                        </Grid>
                         <ContentPresenter x:Name="TagHost" ContentTemplate="{StaticResource GroupTags}" Visibility="Collapsed" />
                     </Grid>
                 </DockPanel>
@@ -911,13 +942,25 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IconKind}" Value="Tasks">
                     <Setter TargetName="Preview" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="PlanLine" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="PlanStrip" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="PlanTextCol" Property="Width" Value="Auto" />
+                    <Setter TargetName="PlanTextCol" Property="MaxWidth" Value="340" />
+                    <Setter TargetName="PlanLineCol" Property="Width" Value="*" />
+                    <Setter TargetName="PlanLineCol" Property="MinWidth" Value="28" />
                     <Setter TargetName="OperationKind" Property="FontWeight" Value="SemiBold" />
                     <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource SquareMark}" />
                     <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Timeline.Plan}" />
                     <Setter TargetName="Progress" Property="Content" Value="{Binding}" />
                     <Setter TargetName="Progress" Property="Visibility" Value="{Binding PlanProgress, Converter={StaticResource VisibleWhen}}" />
                 </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IconKind}" Value="Tasks" />
+                        <Condition Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="PlanTextCol" Property="Width" Value="*" />
+                    <Setter TargetName="PlanLineCol" Property="Width" Value="28" />
+                </MultiDataTrigger>
                 <DataTrigger Binding="{Binding StatusIconKind}" Value="Warning">
                     <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
                     <Setter TargetName="Preview" Property="Foreground" Value="{DynamicResource Brush.Text}" />
@@ -971,9 +1014,9 @@
                             IsVisibleChanged="OnActivityDetailVisibilityChanged"
                             Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
                         <StackPanel>
-                            <TextBlock x:Name="FullSummary" Text="{Binding Preview}" TextWrapping="Wrap" Margin="0,0,8,4"
+                            <TextBlock x:Name="FullSummary" Text="{Binding DetailSummary}" TextWrapping="Wrap" Margin="0,0,8,4"
                                        FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}"
-                                       Foreground="{DynamicResource Brush.TextMuted}" Visibility="{Binding Preview, Converter={StaticResource VisibleWhen}}" />
+                                       Foreground="{DynamicResource Brush.TextMuted}" Visibility="{Binding DetailSummary, Converter={StaticResource VisibleWhen}}" />
                             <WrapPanel x:Name="ActivityMetadata" VerticalAlignment="Center">
                                 <TextBlock x:Name="ActivityStatus" Text="{Binding StatusText}"
                                            Foreground="{DynamicResource Brush.TextMuted}" Style="{StaticResource RowMeta}" />
@@ -1022,9 +1065,6 @@
                 </StackPanel>
             </Border>
             <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding IsPlan}" Value="True">
-                    <Setter TargetName="FullSummary" Property="Visibility" Value="Collapsed" />
-                </DataTrigger>
                 <DataTrigger Binding="{Binding UserAnchorMessageId}" Value="{x:Null}">
                     <Setter TargetName="RowButton" Property="ContextMenu" Value="{x:Null}" />
                 </DataTrigger>

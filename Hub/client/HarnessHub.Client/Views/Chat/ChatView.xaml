@@ -495,17 +495,17 @@
             <chatViews:AttachmentGallery Attachments="{Binding}" />
         </DataTemplate>
 
-        <!-- 第一阶段聊天消息：干净平铺。好友=左32px头像+气泡外头行+纯白细边气泡（无身份底彩/色脊，仅@我时显示3px强调色左竖条）；
+        <!-- 第一阶段聊天消息：干净平铺。好友=左48px头像+气泡外头行+纯白细边气泡（无身份底彩/色脊，仅@我时显示3px强调色左竖条）；
              我=右对齐柔和浅绿气泡+深色正文（无反白Palette.Mine）；回复同级平铺不缩进，带可点击定位引用条。 -->
         <DataTemplate DataType="{x:Type chat:MessageItemViewModel}">
             <Grid x:Name="Row" Margin="0,12,0,0" Background="Transparent"
                   Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="AvatarColumn" Width="44" />
+                    <ColumnDefinition x:Name="AvatarColumn" Width="60" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <!-- 好友头像（32px，位于气泡左侧） -->
+                <!-- 好友头像（48px，恢复改版前尺寸，位于气泡左侧） -->
                 <Button x:Name="Avatar" Grid.Column="0" Style="{StaticResource AvatarButton}"
                         VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,2,0,0"
                         Focusable="True" FocusVisualStyle="{StaticResource FocusRing}"
@@ -523,7 +523,7 @@
                             <Binding Path="DataContext.SelectedGroup.OpenMemberCommand" RelativeSource="{RelativeSource AncestorType=ListBox}" />
                         </PriorityBinding>
                     </Button.Command>
-                    <controls:Avatar Size="32" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
+                    <controls:Avatar Size="48" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
                                      EndColor="{Binding Author.EndColor}" ImageSource="{Binding Author.AvatarImage}" />
                 </Button>
 
@@ -587,7 +587,7 @@
                                         ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
                                         AutomationProperties.Name="{Binding ReplyToText}"
                                         Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}">
-                                    <DockPanel MaxWidth="540">
+                                    <DockPanel MaxWidth="675">
                                         <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,6,0"
                                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                                         <TextBlock Text="{Binding ReplyToText}" Style="{StaticResource ReferenceSummary}" />
@@ -724,7 +724,7 @@
 
         <!-- 第一阶段：主楼平铺回复折叠摘要条（对齐 chat-mode.html .thread：叠放头像 + 强调色计数 + 细横线 + 右侧展开切换） -->
         <DataTemplate DataType="{x:Type chat:FlatThreadBarViewModel}">
-            <StackPanel Margin="44,12,0,4" HorizontalAlignment="Stretch">
+            <StackPanel Margin="60,12,0,4" HorizontalAlignment="Stretch">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -796,7 +796,7 @@
 
         <!-- 第一阶段：旧轮次仍在运行的后台任务条（留在原归属主楼下方持续更新） -->
         <DataTemplate DataType="{x:Type chat:OldRoundActivityViewModel}">
-            <Border Margin="44,6,0,2" Padding="10,7" CornerRadius="10" HorizontalAlignment="Left"
+            <Border Margin="60,6,0,2" Padding="10,7" CornerRadius="10" HorizontalAlignment="Left"
                     Background="{DynamicResource Brush.Timeline.BackgroundSoft}"
                     BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1"
                     MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
@@ -1996,6 +1996,7 @@
                                     <MultiDataTrigger.Conditions>
                                         <Condition Binding="{Binding SelectedGroup.WorkspaceSessions.Error, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
                                         <Condition Binding="{Binding Visibility, ElementName=BarSessionFeedback}" Value="Collapsed" />
+                                        <Condition Binding="{Binding Visibility, ElementName=ChatLocateFeedback}" Value="Collapsed" />
                                         <Condition Binding="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" Value="Collapsed" />
                                         <Condition Binding="{Binding SelectedGroup.HasWorkspaceFailures, FallbackValue=False}" Value="False" />
                                     </MultiDataTrigger.Conditions>
@@ -2037,12 +2038,14 @@
                     <TextBlock x:Name="BarSessionFeedback" Text="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}" TextWrapping="Wrap" FontSize="11.5"
                                ToolTip="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}" AutomationProperties.Name="{Binding SelectedGroup.WorkspaceSessions.ActionableFeedbackText}"
                                Foreground="{DynamicResource Brush.TextMuted}" Visibility="Collapsed" behaviors:LiveRegion.IsLive="True" />
+                    <TextBlock x:Name="ChatLocateFeedback" TextWrapping="Wrap" FontSize="11.5"
+                               Foreground="{DynamicResource Brush.Warning}" Visibility="Collapsed" behaviors:LiveRegion.IsLive="True" />
                     <TextBlock x:Name="ModelChangeNotice" Text="{Binding SelectedGroup.ModelChangeNotice}" TextWrapping="Wrap" FontSize="11.5"
                                Visibility="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True" />
                 </StackPanel>
                 <!-- 宽窗输入卡居中，窄窗用满阅读列。回复与引用跟随输入卡内宽。 -->
-                <Grid x:Name="ComposerCardHost" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="525" HorizontalAlignment="Center">
+                <Grid x:Name="ComposerCardHost" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="660" HorizontalAlignment="Center">
                     <!-- 输入框是一张浮起的卡片：阴影在同级层，输入文字保持 ClearType -->
                     <!-- 透视玻璃时：阴影层变薄（Brush.Card.Underlay），卡片换成磨砂白（Brush.Composer.Fill），顶部叠一层柔光 -->
                     <Border CornerRadius="14" Margin="0" Background="{DynamicResource Brush.Card.Underlay}"

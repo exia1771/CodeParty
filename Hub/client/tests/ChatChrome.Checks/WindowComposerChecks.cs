@@ -278,12 +278,12 @@ internal static class WindowComposerChecks
         }
         foreach (var area in new[] { 640d, 900d, 1400d, 2560d })
             Assert(Math.Abs(ChatView.ColumnFor(area) - Math.Floor(Math.Min(ShellLayout.ChatColumnMaxWidth, Math.Max(0, area - 2 * ShellLayout.ChatColumnGutter)))) < .5,
-                $"Phase 1 reading width does not match 860px max / 24px gutters at {area}");
+                $"Phase 1 reading width does not match {ShellLayout.ChatColumnMaxWidth}px max / 24px gutters at {area}");
         Assert(ChatView.ColumnFor(560) == 512 && ChatView.ColumnFor(432) == 384
             && ChatView.ColumnFor(400) == 352 && ChatView.ColumnFor(320) == 272,
             "narrow reading width did not preserve 24px gutters");
-        Assert(ChatView.ColumnFor(1600, 2400) == 860 && ChatView.ColumnFor(2200, 2400) == 860,
-            "wide reading width did not stay pinned at 860px across sidebar toggles");
+        Assert(ChatView.ColumnFor(1600, 2400) == ShellLayout.ChatColumnMaxWidth && ChatView.ColumnFor(2200, 2400) == ShellLayout.ChatColumnMaxWidth,
+            $"wide reading width did not stay pinned at {ShellLayout.ChatColumnMaxWidth}px across sidebar toggles");
     }
 
     // ---- Single-line horizontal attachment preview & independent scrolling -------------------------------
@@ -361,7 +361,7 @@ internal static class WindowComposerChecks
                 group.Composer.Remove(group.Composer.Items[^1]);
             }
             Drain();
-            // 8 chips fit comfortably in wideWindow (~1120 -> column 860) but overflow in narrowWindow (~560 -> column 512).
+            // 8 chips fit comfortably in wideWindow (~1120 -> column 1056) but overflow in narrowWindow (~560 -> column 512).
             if (wideScroll.ExtentWidth <= wideTray.ActualWidth + wideLeft.ActualWidth + wideRight.ActualWidth)
             {
                 Assert(!wideLeft.IsVisible && !wideRight.IsVisible && narrowLeft.IsVisible && narrowRight.IsVisible,
@@ -603,15 +603,15 @@ internal static class WindowComposerChecks
                 var column = chat.ChatColumnWidth;
                 var expectedColumn = Math.Floor(Math.Min(ShellLayout.ChatColumnMaxWidth, Math.Max(0, list.ActualWidth - 2 * ShellLayout.ChatColumnGutter)));
                 Assert(Math.Abs(column - expectedColumn) <= 1 && column <= ShellLayout.ChatColumnMaxWidth,
-                    $"Phase 1 reading column did not match 860px max / 24px gutters (got {column}, expected {expectedColumn})");
+                    $"Phase 1 reading column did not match {ShellLayout.ChatColumnMaxWidth}px max / 24px gutters (got {column}, expected {expectedColumn})");
                 var listCentre = list.ActualWidth / 2;
                 var shortBubble = Bubble(0);
                 var mineBubble = Bubble(1);
                 var longBubble = Bubble(2);
-                var friendContentWidth = Math.Max(0, column - 44);
+                var friendContentWidth = Math.Max(0, column - 60);
                 Assert(Math.Abs(longBubble.MaxWidth - column) < 1 && longBubble.Width <= friendContentWidth + 1 && longBubble.Width >= friendContentWidth - 2
                     && shortBubble.Width <= friendContentWidth + 1 && (column < 600 || shortBubble.Width < column / 2)
-                    && Math.Abs(shortBubble.Left - (listCentre - column / 2 + 44)) < 2
+                    && Math.Abs(shortBubble.Left - (listCentre - column / 2 + 60)) < 2
                     && mineBubble.Width <= column + .5 && (column < 600 || mineBubble.Width < column / 2)
                     && Math.Abs(mineBubble.Right - (listCentre + column / 2)) < 2,
                     $"left/right bubbles within the column at {width}: list {list.ActualWidth:0}, column {column:0}, max {longBubble.MaxWidth:0}, long {longBubble.Width:0}, short left {shortBubble.Left:0}, mine right {mineBubble.Right:0}");
@@ -1373,7 +1373,7 @@ internal static class WindowComposerChecks
                 pop.Width = width;
                 Drain();
                 Assert(chat.ChatColumnWidth <= ShellLayout.ChatColumnMaxWidth + .5,
-                    "a pop-out reading column exceeded the 860 DIP maximum");
+                    $"a pop-out reading column exceeded the {ShellLayout.ChatColumnMaxWidth:0} DIP maximum");
                 Assert(!pop.IsOverviewDocked && chat.BodyInsetRight == 0,
                     "pop-out retired tiles docked or inset the chat body");
             }

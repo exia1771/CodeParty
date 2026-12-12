@@ -304,6 +304,15 @@ public partial class FriendActivityBubbleView : UserControl
             Command = group.CopyCommand,
             CommandParameter = message
         });
+        if (message.ShowsThreadToggle)
+        {
+            menu.Items.Add(new MenuItem
+            {
+                Header = message.ThreadToggleText,
+                Command = group.ToggleThreadCommand,
+                CommandParameter = message
+            });
+        }
         if (menu.Items.Count == 0) menu.IsOpen = false;
     }
 
@@ -401,10 +410,10 @@ public partial class FriendActivityBubbleView : UserControl
         menu.IsOpen = true;
     }
 
-    private void OnViewInListClick(object sender, RoutedEventArgs args)
+    private void OnLocateInChatClick(object sender, RoutedEventArgs args)
     {
-        if (Bubble is not { } bubble) return;
-        RaiseEvent(new NavigationTargetRoutedEventArgs(ViewInListRequestedEvent, bubble.BuildListNavigationTarget()));
+        if (Bubble?.LocateMessageTargetId is not { } targetId) return;
+        RaiseEvent(new MessageIdRoutedEventArgs(JumpToMessageRequestedEvent, targetId));
     }
 
     private void OnQuoteClick(object sender, RoutedEventArgs args)

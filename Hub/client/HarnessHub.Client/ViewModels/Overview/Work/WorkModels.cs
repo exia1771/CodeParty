@@ -460,11 +460,13 @@ public sealed class WorkPlanEntryViewModel : HarnessHub.Client.Behaviors.IStable
 public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
 {
     public WorkPlanViewModel(WorkOwner owner, string sessionKey, ReceiverWorkSnapshot snapshot, bool showOwner, DateTimeOffset now,
-        FriendTasks? tasks = null)
+        FriendTasks? tasks = null, Guid membershipId = default, Guid branchId = default)
     {
         Tasks = tasks ?? FriendTasks.None;
         Owner = owner;
         SessionKey = sessionKey;
+        MembershipId = membershipId;
+        BranchId = branchId;
         ShowOwner = showOwner;
         var steps = snapshot.Steps.GroupBy(step => step.PlanEntryId).ToDictionary(group => group.Key, group => group.First());
         var total = snapshot.Plan.Count;
@@ -483,6 +485,8 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
 
     public WorkOwner Owner { get; }
     public string SessionKey { get; }
+    public Guid MembershipId { get; }
+    public Guid BranchId { get; }
     /// <summary>One card per friend: a refresh (or a new native session) updates that card in place.</summary>
     string HarnessHub.Client.Behaviors.IStableItem.StableKey => Owner.AgentId.ToString("N");
     public bool ShowOwner { get; }

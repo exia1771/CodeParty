@@ -7,6 +7,8 @@ namespace HarnessHub.Client.ViewModels.Overview.Work;
 public sealed record FriendWork(WorkOwner Owner, string SessionKey, IReadOnlyList<ReceiverWorkFile> Files, bool FilesTruncated, ReceiverWorkSnapshot Snapshot)
 {
     public FriendTasks Tasks { get; init; } = FriendTasks.None;
+    public Guid MembershipId { get; init; }
+    public Guid BranchId { get; init; }
 }
 
 /// <summary>
@@ -36,7 +38,7 @@ public sealed class WorkBuild
     /// <summary>Revision identity of a read; equal signatures mean nothing to redraw.</summary>
     public static string SignatureOf(ReceiverWorkListView list, SessionTaskListView? tasks = null) => string.Join(";", list.Items
         .OrderBy(item => item.AgentId)
-        .Select(item => $"{item.AgentId:N}|{item.SessionKey}|{item.Revision}|{item.ReceivedAt.UtcTicks}|{(item.Current ? 1 : 0)}|{item.AgentName}"))
+        .Select(item => $"{item.AgentId:N}|{item.MembershipId:N}|{(item.BranchId ?? Guid.Empty):N}|{item.SessionKey}|{item.Revision}|{item.ReceivedAt.UtcTicks}|{(item.Current ? 1 : 0)}|{item.AgentName}"))
         + (tasks is null ? string.Empty : "#" + string.Join(";", tasks.Items.OrderBy(item => item.TaskId)
             .Select(item => $"{item.TaskId:N}|{item.Status}|{item.UpdatedAt.UtcTicks}|{(item.PreviousSession ? 1 : 0)}|{item.AgentName}")));
 
@@ -62,7 +64,11 @@ public sealed class WorkBuild
                         System.Windows.Media.Color.FromRgb(0x7A, 0x9E, 0x93), System.Windows.Media.Color.FromRgb(0x9C, 0x8F, 0xC8), null, item.Current);
                 var files = item.Snapshot.Files.OrderByDescending(file => file.UpdatedAt).ThenBy(file => file.Path, StringComparer.Ordinal).ToArray();
                 return new FriendWork(owner, item.SessionKey, files, item.Snapshot.FilesTruncated, item.Snapshot)
-                { Tasks = tasksByAgent.GetValueOrDefault(item.AgentId, FriendTasks.None) };
+                {
+                    Tasks = tasksByAgent.GetValueOrDefault(item.AgentId, FriendTasks.None),
+                    MembershipId = item.MembershipId,
+                    BranchId = item.BranchId ?? Guid.Empty
+                };
             })
             .ToList();
         foreach (var group in (tasks?.Items ?? []).GroupBy(item => item.AgentId))
@@ -126,7 +132,7 @@ public sealed class WorkProjection
             .ToArray();
         var plans = friends.Where(friend => friend.Snapshot.Plan.Count > 0 || !friend.Tasks.IsEmpty
                 || friend.Snapshot.UnplannedActivity is { Items.Count: > 0 } or { ItemsTruncated: true })
-            .Select(friend => new WorkPlanViewModel(friend.Owner, friend.SessionKey, friend.Snapshot, showOwner, now, friend.Tasks))
+            .Select(friend => new WorkPlanViewModel(friend.Owner, friend.SessionKey, friend.Snapshot, showOwner, now, friend.Tasks, friend.MembershipId, friend.BranchId))
             .ToArray();
         return new(files, plans, true, friends.Any(friend => friend.FilesTruncated), all);
     }
