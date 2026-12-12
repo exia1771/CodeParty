@@ -78,7 +78,8 @@ node .\scripts\windows-service.mjs minimax-code status
 | `session/cancel` | 未实机验证 | 停止会发送 `session/cancel`；真机中断未验证 |
 | Hub HTTP MCP + 本机 stdio MCP | 已验证（假 peer） | HTTP `headers` 为 `{name,value}[]`，stdio `env` 为数组；`harnesshub_local_<22位>` 映射到 `mcp__<server>__<tool>` |
 | 模型目录与思考档位 | 已验证（真实 CLI 目录） | `native-cli.mjs models` 读取 `model` 与 `thinkingEffort`；支持 `session/set_config_option` 切换 |
-| 用量与成本估算 | 部分验证 | 读取 `session/prompt` 的 disjoint `usage` 与 `_meta["minimax-code/turn"]`；真实账单未验证，费用来自本地 `prices` 配置 |
+| 上下文、缓存命中率与用量 | 0.8.2、0.8.8 + 本地模拟模型已验证 | 恢复会话时和回合进行中，从实例的 `runtime-state.sqlite` 只读查询当前会话的上下文和累计 Token。首个模型调用写入用量后即可显示缓存命中率。回合结束时按 ACP `session/prompt` 的用量结算，缺失时读取本地统计。费用按本地 `prices` 估算，真实账单未验证。 |
+| 输出速度 | 0.8.8 本地计数及模拟 Hub 已验证 | Hub 支持单次调用速度时，工作中按最近一次已完成调用的输出 Token 和原生解码耗时显示 tok/s。缺少有效计时时不提供该次生成速度。整轮结束后显示包含工具和等待时间的平均速度。 |
 | 权限模式 / 审批 | 0.8.2、0.8.8 + 本地模拟模型已验证 | 每个打开的会话独占一个 `mcode acp` 进程。工作区可写对应原生 `default`，完全权限对应 `bypassPermissions`。通过 `session/set_config_option` 设置并回读 `permissionMode`，切换时保留会话。缺少权限配置的旧版不声明支持。原生策略决定哪些操作需要审批，不提供操作系统级沙箱。除通道 MCP 外，原生审批请求仍交给用户，部分文件决定可能被原生会话按目录记住。 |
 | 任务清单 / 计划 | 假 peer 已验证 | 解析 `todowrite` 与 ACP `plan` 到工作面板 |
 | 本地记忆 | 0.8.2 + 本地模拟模型已验证 | 会话绑定有效且记忆域启用时，`harnesshub_local` 提供保存、列出、搜索、读取、删除五项工具。实测首个模型请求已包含五项，`tool_search("memory")` 仍返回零命中。可直接调用 `mcp__harnesshub_local__memory_list` 核对。 |

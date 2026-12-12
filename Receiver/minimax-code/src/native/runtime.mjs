@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { lstatSync, realpathSync } from 'node:fs';
 import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { acpResumeError } from '../../../common/branch-sessions.mjs';
 import { HUB_MCP_MODEL_HEADER, modelMcpSurfaceEnabled, ownedToolBareName, resolveHubMcpUrl } from '../../../common/hub-mcp.mjs';
 import { StreamingText } from '../../../common/live-activity.mjs';
@@ -17,7 +18,7 @@ import { collectSecretValues, secretRedactor } from '../../../common/secret-reda
 import { confirmNativeCompletion } from '../../../common/turn-controls.mjs';
 import { countLineDiff, countTextLines } from '../../../common/work-log.mjs';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS, normalizeRegion } from '../config.mjs';
-import { readContextSnapshot } from '../context.mjs';
+import { readRuntimeSnapshot } from '../context.mjs';
 import { fetchMiniMaxBalance, fetchMiniMaxCodingPlan, resolvePaygRegion } from '../quotas.mjs';
 import { MiniMaxBackground } from './background.mjs';
 import { buildMcodeEnv, ensureIsolatedHome } from './environment.mjs';
@@ -45,6 +46,20 @@ export const CHANNEL_INSTRUCTIONS = [
 
 function coded(code, message, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra });
+}
+
+function usageSnapshot(thread) {
+  const { lastContext: context, cumulativeTotals: total } = thread;
+  return {
+    threadId: thread.sessionId,
+    turnId: thread.lastTurnId ?? 'context',
+    ...(context ? { context } : {}),
+    tokenUsage: {
+      ...(total ? { total } : {}),
+      ...(context?.used != null ? { last: { totalTokens: context.used } } : {}),
+      ...(context?.size ? { modelContextWindow: context.size } : {}),
+    },
+  };
 }
 
 function cleanSingleLine(value, max = 300) {
@@ -812,6 +827,7 @@ export class NativeRuntime extends EventEmitter {
     if (permissionMode === 'full_access') await setAttachmentPermissionMode(mcp.attachmentPermissionState, permissionMode);
     const localServerName = [...mcp.mcpNames].find(n => n !== 'harnesshub') ?? null;
 
+    const restored = resumed ? await readRuntimeSnapshot(this.#contextHome, sessionId) : null;
     const thread = {
       peer, sessionId,
       cwd: targetCwd,
@@ -827,8 +843,8 @@ export class NativeRuntime extends EventEmitter {
       resumed,
       activeTurn: null,
       closed: false,
-      cumulativeTotals: null,
-      lastContext: null,
+      cumulativeTotals: restored?.totals ?? null,
+      lastContext: restored?.context ?? null,
       lastTurnId: null,
       pendingApprovals: new Set(),
       closedCleanup: false,
@@ -872,6 +888,9 @@ export class NativeRuntime extends EventEmitter {
       modelProvider: matched?.provider ?? parsed.provider ?? null,
       reasoningEffort: effortOpt?.currentValue ?? this.#defaultEffort ?? null,
       ...(Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
+      // The connector creates its insights after open() returns.
+      ...(thread?.resumed && !thread.lastTurnId && (thread.lastContext || thread.cumulativeTotals)
+        ? { usageSnapshot: usageSnapshot(thread) } : {}),
     };
   }
 
@@ -1060,10 +1079,17 @@ export class NativeRuntime extends EventEmitter {
       this.#emitLive(threadId, turn, { type: 'start', activity_id: 'waiting-main', kind: 'waiting' });
       // The agent can admit a supplement while the first model response is still in flight.
       turn.steerable = true;
-      const response = await thread.peer.request('session/prompt', {
-        sessionId: threadId,
-        prompt: blocks,
-      }, { timeoutMs: 0 });
+      const baseline = thread.cumulativeTotals;
+      const stopWatching = this.#watchUsage(thread, turn);
+      let response;
+      try {
+        response = await thread.peer.request('session/prompt', {
+          sessionId: threadId,
+          prompt: blocks,
+        }, { timeoutMs: 0 });
+      } finally {
+        stopWatching();
+      }
       turn.steerable = false;
       stopReason = response?.stopReason ?? 'end_turn';
       status = stopReason === 'cancelled' ? 'interrupted' : stopReason === 'refusal' ? 'failed' : 'completed';
@@ -1076,16 +1102,15 @@ export class NativeRuntime extends EventEmitter {
         && metaTurn.model !== this.getMetadata(threadId).model) {
         this.emit('model-rerouted', { threadId, turnId, model: metaTurn.model });
       }
-      if (response?.usage) {
-        this.#emitTurnUsage(thread, turnId, response.usage, metaTurn);
-      }
+      const settled = response?.usage && this.#emitTurnUsage(thread, baseline, response.usage, metaTurn);
       this.#threadHistory.add(threadId);
       timing?.finish(status);
       await thread.background?.endTurn(turnId);
       this.emit('native-turn-completed', { threadId, turnId, status });
       if (status === 'completed') {
-        const snapshot = await readContextSnapshot(this.#contextHome, threadId, turn.startedAt);
-        if (snapshot && !thread.closed) this.#updateContext(thread, turn, snapshot);
+        const snapshot = await readRuntimeSnapshot(this.#contextHome, threadId, turn.startedAt,
+          { includeTotals: !settled || metaTurn?.usageIncomplete === true });
+        if (snapshot && !thread.closed) this.#applySnapshot(thread, snapshot);
       }
       return { status, stopReason, text: turn.replyStream.value };
     } catch (error) {
@@ -1213,26 +1238,44 @@ export class NativeRuntime extends EventEmitter {
     turn.thoughtStream.clear();
   }
 
-  #updateContext(thread, turn, { used, size, breakdown, source }) {
+  #watchUsage(thread, turn) {
+    // ACP can stay silent about usage for the entire tool loop. Read persisted
+    // calls only while this prompt is pending, and discard any late read.
+    const interval = this.options.usagePollMs ?? 2000;
+    let previousCall = null;
+    const refresh = async () => {
+      const includeCall = this.#entries.receiver_output_throughput === true && this.#entries.receiver_output_throughput_call === true;
+      const snapshot = await readRuntimeSnapshot(this.#contextHome, thread.sessionId, turn.startedAt, { includeCall });
+      if (!timer || thread.closed || this.#shuttingDown) return;
+      if (snapshot) {
+        const changed = !isDeepStrictEqual(previousCall, snapshot.call);
+        this.#applySnapshot(thread, snapshot, changed ? snapshot.call : undefined);
+        previousCall = snapshot.call;
+      }
+      timer = setTimeout(refresh, interval).unref();
+    };
+    let timer = setTimeout(refresh, interval).unref();
+    return () => { clearTimeout(timer); timer = null; };
+  }
+
+  #applySnapshot(thread, { totals, context }, decodeCall) {
+    const next = totals ?? thread.cumulativeTotals;
+    const latest = context ?? thread.lastContext;
+    if (decodeCall === undefined && isDeepStrictEqual(next, thread.cumulativeTotals) && isDeepStrictEqual(latest, thread.lastContext)) return;
+    thread.cumulativeTotals = next;
+    thread.lastContext = latest;
+    this.emit('usage', { ...usageSnapshot(thread), decodeCall, runtimeRefresh: true });
+  }
+
+  #updateContext(thread, { used, size, source }) {
     const previous = thread.lastContext;
     used ??= previous?.used ?? null;
     size ??= previous?.size ?? null;
-    if (breakdown === undefined && previous?.used === used && previous?.size === size) return;
-    thread.lastContext = { used, size };
-    this.emit('usage', {
-      threadId: thread.sessionId,
-      turnId: turn?.turnId ?? thread.lastTurnId ?? 'context',
-      ...(turn ? {} : { runtimeRefresh: true }),
-      context: { breakdown: breakdown ?? null, source },
-      tokenUsage: {
-        ...(thread.cumulativeTotals ? { total: { ...thread.cumulativeTotals } } : {}),
-        ...(used !== null ? { last: { totalTokens: used } } : {}),
-        ...(size !== null ? { modelContextWindow: size } : {}),
-      },
-    });
+    if (previous?.used === used && previous?.size === size) return;
+    this.#applySnapshot(thread, { context: { used, size, breakdown: null, source } });
   }
 
-  #emitTurnUsage(thread, turnId, rawUsage, metaTurn = null) {
+  #emitTurnUsage(thread, baseline, rawUsage, metaTurn = null) {
     const uncached = Number.isSafeInteger(rawUsage.inputTokens) && rawUsage.inputTokens >= 0 ? rawUsage.inputTokens : null;
     const cachedRead = Number.isSafeInteger(rawUsage.cachedReadTokens) && rawUsage.cachedReadTokens >= 0 ? rawUsage.cachedReadTokens : 0;
     const cachedWrite = Number.isSafeInteger(rawUsage.cachedWriteTokens) && rawUsage.cachedWriteTokens >= 0 ? rawUsage.cachedWriteTokens : 0;
@@ -1248,7 +1291,8 @@ export class NativeRuntime extends EventEmitter {
       cacheWriteInputTokens: cachedWrite,
       ...(thought !== null ? { reasoningOutputTokens: thought } : {}),
     };
-    const prev = thread.cumulativeTotals ?? {
+    // The ACP result covers the whole prompt, including calls already seen by the poller.
+    const prev = baseline ?? {
       inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, reasoningOutputTokens: 0,
     };
     thread.cumulativeTotals = {
@@ -1260,18 +1304,11 @@ export class NativeRuntime extends EventEmitter {
     };
     const durationApiMs = Number.isSafeInteger(metaTurn?.durationMs) && metaTurn.durationMs > 0 ? metaTurn.durationMs : undefined;
     this.emit('usage', {
-      threadId: thread.sessionId,
-      turnId,
-      tokenUsage: {
-        total: { ...thread.cumulativeTotals },
-        ...(thread.lastContext ? {
-          last: { totalTokens: thread.lastContext.used },
-          ...(thread.lastContext.size ? { modelContextWindow: thread.lastContext.size } : {}),
-        } : {}),
-      },
+      ...usageSnapshot(thread),
       turnUsage,
       ...(durationApiMs ? { durationApiMs, resultOutputTokens: output, turnOutputTokens: output } : {}),
     });
+    return true;
   }
 
   #handleNotification({ method, params }) {
@@ -1348,7 +1385,7 @@ export class NativeRuntime extends EventEmitter {
       case 'usage_update': {
         const used = Number.isSafeInteger(update.used) && update.used >= 0 ? update.used : null;
         const size = Number.isSafeInteger(update.size) && update.size > 0 ? update.size : null;
-        if (used !== null || size !== null) this.#updateContext(thread, turn, { used, size, source: 'minimax-code.acp.usage_update' });
+        if (used !== null || size !== null) this.#updateContext(thread, { used, size, source: 'minimax-code.acp.usage_update' });
         break;
       }
       default:

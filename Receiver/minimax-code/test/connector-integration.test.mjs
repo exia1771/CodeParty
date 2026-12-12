@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createConnector } from '../../common/connector.mjs';
 import { Store } from '../../common/store.mjs';
+import { readRuntimeSnapshot } from '../src/context.mjs';
 import { MINIMAX_HARNESS } from '../src/harness.mjs';
 import { NativeRuntime } from '../src/native/runtime.mjs';
 import { defaultMcodeConfigOptions, FakeMinimaxPeer } from './fake-peer.mjs';
@@ -45,6 +46,8 @@ function createFakeHub({ autoApprove = true, workspace = null, steering = false,
           receiver_reports: true,
           receiver_runtime: true,
           receiver_session_usage: true,
+          receiver_output_throughput: true,
+          receiver_output_throughput_call: true,
           receiver_runtime_v2: true,
           action_outputs: true,
           message_lookup: true,
@@ -202,6 +205,104 @@ test('a directed update reaches the active MiniMax prompt, while queued chats fa
   assert.equal(prompts.some(prompt => prompt.includes('Native response lost')), false);
 });
 
+async function usageStore(dir) {
+  const sqliteDir = path.join(dir, 'home', 'v2', 'sqlite');
+  await mkdir(sqliteDir, { recursive: true });
+  const writeUsage = (sessionId, input, cached, output, written = 0) => {
+    const db = new DatabaseSync(path.join(sqliteDir, 'runtime-state.sqlite'));
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS local_runtime_token_usage (
+        session_id TEXT, input_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+        output_tokens INTEGER, reasoning_tokens INTEGER
+      )`);
+      db.prepare('INSERT INTO local_runtime_token_usage VALUES (?, ?, ?, ?, ?, 0)').run(sessionId, input, cached, written, output);
+    } finally { db.close(); }
+  };
+  const writeContext = (sessionId, used, createdAt, usage) => {
+    const db = new DatabaseSync(path.join(sqliteDir, 'runtime-state.sqlite'));
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS local_runtime_message_rows (
+        id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, created_at_ms INTEGER, data_json TEXT
+      )`);
+      db.prepare('INSERT INTO local_runtime_message_rows (session_id, role, created_at_ms, data_json) VALUES (?, ?, ?, ?)')
+        .run(sessionId, 'assistant', createdAt, JSON.stringify({ msg_content: 'private fixture text', usage, context_usage: {
+          used_tokens: used, context_window_tokens: 200000, components: [
+            { kind: 'SYSTEM_PROMPT', tokens: 600 }, { kind: 'TOOLS', tokens: 0 }, { kind: 'MESSAGES', tokens: 2000 },
+          ],
+        } }));
+    } finally { db.close(); }
+  };
+
+  return { writeUsage, writeContext };
+}
+
+test('MiniMax pairs only the latest call in this session and turn, excluding invalid timing and buffered bursts', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-speed-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { writeContext } = await usageStore(dir);
+  const read = async () => (await readRuntimeSnapshot(path.join(dir, 'home'), 'current', 100, { includeCall: true })).call;
+  const usage = { output_tokens: 150, decode_duration_ms: 1250, request_duration_ms: 1600 };
+  writeContext('current', 20, 99, usage);
+  writeContext('other', 30, 101, usage);
+  assert.equal(await read(), null);
+  writeContext('current', 40, 102, usage);
+  const valid = await read();
+  assert.equal(valid.tokens, 150);
+  assert.equal(valid.elapsed, 1250);
+  writeContext('current', 40, 103);
+  assert.deepEqual(await read(), valid);
+  for (const invalid of [{ output_tokens: 150 }, { decode_duration_ms: 1250 }, { ...usage, decode_duration_ms: 0 },
+    { ...usage, decode_duration_ms: 5 }, { ...usage, output_tokens: -1 }]) {
+    writeContext('current', 50, 103, invalid);
+    assert.equal(await read(), null);
+  }
+});
+
+test('MiniMax resumes session counters before the next prompt and reads totals when ACP omits usage', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-resume-'));
+  const { writeUsage, writeContext } = await usageStore(dir);
+  const peer = new FakeMinimaxPeer();
+  const runtime = new NativeRuntime({
+    home: path.join(dir, 'home'), workspace: dir, peer,
+    peerFactory: () => new FakeMinimaxPeer({
+      sessions: peer.sessions,
+      onPrompt: async (_, { sessionId }) => {
+        writeUsage(sessionId, 20, 30, 9);
+        writeContext(sessionId, 4500, Date.now());
+        return { stopReason: 'end_turn' };
+      },
+    }),
+  });
+  t.after(async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); });
+  await runtime.start();
+  const id = await runtime.open();
+  writeUsage(id, 25, 70, 12, 5);
+  writeContext(id, 4100, Date.now() - 60000);
+  assert.equal(await runtime.open({ savedThreadId: id }), id);
+  const insights = MINIMAX_HARNESS.createInsights({ source: 'minimax-code', freshSession: false });
+  insights.setMetadata(runtime.getMetadata(id));
+  const before = insights.block({ sessionUsage: true, costEstimates: true });
+  assert.equal(before.context.used_tokens.value, 4100);
+  assert.equal(before.session_usage.input_tokens.value, 100);
+  assert.equal(before.session_usage.cached_input_tokens.value, 70);
+  assert.equal(before.session_usage.cache_write_input_tokens.value, 5);
+  assert.equal(before.usage, undefined);
+  assert.equal(insights.block().session_usage, undefined);
+
+  runtime.on('usage', data => insights.setUsage(data));
+  runtime.on('native-turn-started', data => insights.beginNativeTurn(data));
+  runtime.on('native-turn-completed', data => insights.finishNativeTurn(data));
+  insights.startTurn();
+  await runtime.prompt(id, 'Continue');
+  insights.endTurn();
+  const after = insights.block({ sessionUsage: true });
+  assert.equal(after.context.used_tokens.value, 4500);
+  assert.equal(after.session_usage.input_tokens.value, 150);
+  assert.equal(after.session_usage.cached_input_tokens.value, 100);
+  assert.equal(after.usage.input_tokens.value, 50);
+  assert.deepEqual(insights.costCounters(), { input: 50, cached: 30, written: 0, output: 9 });
+});
+
 test('Connector runs MiniMax Code end-to-end with honest capability report, approval card roundtrip, and usage insights', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-conn-'));
   let connector;
@@ -217,23 +318,8 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
     workspace: null,
   });
 
-  const sqliteDir = path.join(dir, 'home', 'v2', 'sqlite');
-  await mkdir(sqliteDir, { recursive: true });
-  const writeContext = (sessionId, used, createdAt) => {
-    const db = new DatabaseSync(path.join(sqliteDir, 'runtime-state.sqlite'));
-    try {
-      db.exec(`CREATE TABLE IF NOT EXISTS local_runtime_message_rows (
-        id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, created_at_ms INTEGER, data_json TEXT
-      )`);
-      db.prepare('INSERT INTO local_runtime_message_rows (session_id, role, created_at_ms, data_json) VALUES (?, ?, ?, ?)')
-        .run(sessionId, 'assistant', createdAt, JSON.stringify({ msg_content: 'private fixture text', context_usage: {
-          used_tokens: used, context_window_tokens: 200000, components: [
-            { kind: 'SYSTEM_PROMPT', tokens: 600 }, { kind: 'TOOLS', tokens: 0 }, { kind: 'MESSAGES', tokens: 2000 },
-          ],
-        } }));
-    } finally { db.close(); }
-  };
-
+  const { writeUsage, writeContext } = await usageStore(dir);
+  const finish = Promise.withResolvers();
   const peer = new FakeMinimaxPeer({
     onPrompt: async (p, { sessionId }) => {
       const perm = await p.requestPermission({
@@ -253,6 +339,12 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
       update('agent_thought_chunk', { messageId: 'step-a', content: { type: 'text', text: 'segment' } });
       update('tool_call', { toolCallId: 'read', name: 'read', kind: 'read', status: 'in_progress', rawInput: { path: 'README.md' } });
       update('tool_call_update', { toolCallId: 'read', status: 'completed' });
+      // 0.8.8 persists each model call while ACP is still waiting on the rest of the turn.
+      writeContext(sessionId, 2400, Date.now(), { output_tokens: 7, decode_duration_ms: 140, request_duration_ms: 500 });
+      writeUsage(sessionId, 35, 15, 7);
+      writeUsage('another-session', 999, 999, 999);
+      await finish.promise;
+      writeUsage(sessionId, 45, 5, 8);
       update('plan', { entries: [{ content: 'Inspect', status: 'completed' }, { content: 'Verify', status: 'in_progress' }] });
       update('agent_thought_chunk', { messageId: 'step-b', content: { type: 'text', text: 'Second segment' } });
       update('tool_call', { toolCallId: 'shell', name: 'bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'pwd' } });
@@ -280,6 +372,7 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
     hubUrl: 'https://127.0.0.1:7443',
     token: 'conn-tok',
     stateDir: path.join(dir, 'state'),
+    usagePollMs: 25,
     peer,
   });
 
@@ -313,14 +406,39 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
 
   hub.pushMessage('Please inspect directory', 1);
   await until(() => hub.commands.some(c => c.operation === 'interactions.create'));
+  try {
+    await until(() => hub.reports.some(r => r.runtime?.context?.used_tokens?.value === 2400));
+    const live = hub.reports.findLast(r => r.runtime?.context?.used_tokens?.value === 2400).runtime;
+    assert.equal(live.session_usage.input_tokens.value, 50);
+    assert.equal(live.session_usage.cached_input_tokens.value, 15);
+    assert.equal(live.session_usage.output_tokens.value, 7);
+    const speed = live.output_throughput;
+    assert.equal(speed.scope, 'call');
+    assert.equal(speed.timing_basis, 'decode');
+    assert.equal(speed.output_tokens.value, 7);
+    assert.equal(speed.elapsed_ms.value, 140);
+    assert.equal(speed.elapsed_ms.quality, 'reported');
+    const insights = connector.routes.values().next().value.insights;
+    assert.equal(insights.block({ outputThroughput: true }).output_throughput, undefined);
+    assert.equal(insights.block({ outputThroughputCall: true }).output_throughput, undefined);
+    assert.equal(insights.block({ outputThroughput: true, outputThroughputCall: true }).output_throughput.sample_id, speed.sample_id);
+  } finally { finish.resolve(); }
   await until(() => hub.reports.some(r => r.runtime?.usage?.input_tokens?.value === 100));
 
   const finalReport = hub.reports.findLast(r => r.runtime?.usage?.input_tokens?.value === 100);
+  assert.equal(finalReport.runtime.session_usage.input_tokens.value, 100);
+  assert.equal(finalReport.runtime.session_usage.cached_input_tokens.value, 20);
   assert.equal(finalReport.runtime.usage.output_tokens.value, 15);
   assert.equal(finalReport.runtime.usage.cached_input_tokens.value, 20);
+  await until(() => hub.reports.some(r => r.runtime?.output_throughput?.timing_basis === 'turn_wall'));
+  const completed = hub.reports.findLast(r => r.runtime?.output_throughput?.timing_basis === 'turn_wall').runtime.output_throughput;
+  assert.equal(completed.scope, 'turn');
+  assert.equal(completed.output_tokens.value, 15);
 
-  await until(() => hub.reports.some(r => r.runtime?.context?.breakdown?.message_tokens?.value === 2000));
+  await until(() => hub.reports.some(r => r.runtime?.context?.used_tokens?.value === 3100));
   const contextReport = hub.reports.findLast(r => r.runtime?.context?.used_tokens?.value === 3100);
+  assert.equal(contextReport.runtime.context.breakdown.message_tokens.value, 2000);
+  assert.equal(contextReport.runtime.session_usage.input_tokens.value, 100);
   assert.equal(contextReport.runtime.context.window_tokens.value, 200000);
   assert.equal(contextReport.runtime.context.basis, 'estimated_window');
   assert.equal(contextReport.runtime.context.breakdown.system_tokens.value, 600);
