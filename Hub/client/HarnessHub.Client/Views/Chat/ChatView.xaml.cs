@@ -1456,6 +1456,12 @@ public partial class ChatView : UserControl
 
     private void OnQuoteJumpClick(object sender, RoutedEventArgs args)
     {
+        if (sender is FrameworkElement { DataContext: ComposerQuoteViewModel { SourceMessageId: null } legacy })
+        {
+            legacy.IsExpanded = !legacy.IsExpanded;
+            args.Handled = true;
+            return;
+        }
         var source = (sender as FrameworkElement)?.DataContext switch
         {
             MessageItemViewModel reply => reply.QuoteJumpTargetId,

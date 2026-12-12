@@ -107,21 +107,52 @@
         </Style>
 
         <DataTemplate x:Key="SentQuoteTemplate">
-            <Button x:Name="SentQuote" Style="{StaticResource ChatQuoteButton}" Click="OnQuoteJumpClick"
-                    Background="{DynamicResource Brush.Bubble.MineMentionBg}" MaxWidth="560"
-                    ToolTip="{Binding ToolTipText}" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="{Binding AccessibleName}">
-                <DockPanel>
-                    <controls:HubIcon Kind="Quote" Width="13" Height="13" VerticalAlignment="Center"
-                                      Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,6,0" />
-                    <TextBlock Text="{loc:T Chat.0809}" Style="{StaticResource ReferenceSummary}" Margin="0,0,5,0" />
-                    <TextBlock Text="{Binding AuthorName}" Style="{StaticResource ReferenceAuthor}" />
-                    <TextBlock Text="{Binding PreviewText}" Style="{StaticResource ReferenceSummary}" />
-                </DockPanel>
-            </Button>
+            <Grid>
+                <Border x:Name="QuoteAccent" Background="{DynamicResource Brush.Hero.Info}" Width="3.5" Height="22"
+                        CornerRadius="2" Margin="-16,1,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                <StackPanel>
+                    <Button x:Name="SentQuote" Style="{StaticResource ChatQuoteButton}" Click="OnQuoteJumpClick"
+                            Background="{DynamicResource Brush.InfoSoft}" MaxWidth="560"
+                            ToolTip="{Binding ToolTipText}" AutomationProperties.Name="{Binding AccessibleName}">
+                        <DockPanel>
+                            <controls:HubIcon x:Name="QuoteChevron" DockPanel.Dock="Right" Kind="ChevronDown" Width="14" Height="14"
+                                              VerticalAlignment="Center" Margin="6,0,0,0" Foreground="{DynamicResource Brush.Info}"
+                                              Visibility="Collapsed" />
+                            <controls:HubIcon Kind="Quote" Width="13" Height="13" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource Brush.Info}" Margin="0,0,6,0" />
+                            <TextBlock Text="{loc:T Chat.0809}" Style="{StaticResource ReferenceSummary}"
+                                       Foreground="{DynamicResource Brush.Info}" Margin="0,0,5,0" />
+                            <TextBlock Text="{Binding AuthorName}" Style="{StaticResource ReferenceAuthor}" />
+                            <TextBlock x:Name="QuoteSummary" Text="{Binding PreviewText}" Style="{StaticResource ReferenceSummary}" />
+                        </DockPanel>
+                    </Button>
+                    <ContentControl x:Name="FullQuote" Visibility="Collapsed" Focusable="False" HorizontalContentAlignment="Stretch"
+                                    Margin="0,5,0,3">
+                        <ContentControl.ContentTemplate>
+                            <DataTemplate>
+                                <Border Background="{DynamicResource Brush.InfoSoft}" CornerRadius="7" Padding="10,7">
+                                    <TextBox x:Name="QuoteSourceText" Style="{StaticResource SelectableText}"
+                                             Text="{Binding RawBody, Mode=OneWay}" IsTabStop="True" />
+                                </Border>
+                            </DataTemplate>
+                        </ContentControl.ContentTemplate>
+                    </ContentControl>
+                </StackPanel>
+            </Grid>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding SourceMessageId}" Value="{x:Null}">
-                    <Setter TargetName="SentQuote" Property="IsEnabled" Value="False" />
-                    <Setter TargetName="SentQuote" Property="Cursor" Value="Arrow" />
+                    <Setter TargetName="SentQuote" Property="ToolTip" Value="{loc:T Chat.ExpandQuote}" />
+                    <Setter TargetName="SentQuote" Property="AutomationProperties.HelpText" Value="{loc:T Chat.ExpandQuote}" />
+                    <Setter TargetName="SentQuote" Property="behaviors:ChatScroll.PreserveViewportOnClick" Value="True" />
+                    <Setter TargetName="QuoteChevron" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                    <Setter TargetName="SentQuote" Property="ToolTip" Value="{loc:T Chat.CollapseQuote}" />
+                    <Setter TargetName="SentQuote" Property="AutomationProperties.HelpText" Value="{loc:T Chat.CollapseQuote}" />
+                    <Setter TargetName="QuoteChevron" Property="Kind" Value="ChevronUp" />
+                    <Setter TargetName="QuoteSummary" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="FullQuote" Property="Content" Value="{Binding}" />
+                    <Setter TargetName="FullQuote" Property="Visibility" Value="Visible" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -545,6 +576,10 @@
                                 </Border.Visibility>
                             </Border>
 
+                            <Border x:Name="ReplyAccent" Background="{DynamicResource Brush.Hero.Accent}"
+                                    Width="3.5" Height="22" CornerRadius="2" Margin="0,12,0,0"
+                                    HorizontalAlignment="Left" VerticalAlignment="Top"
+                                    Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}" />
                             <StackPanel Margin="16,11,16,12">
                                 <!-- 可点击定位的引用条（平铺回复 / 引用，对齐 chat-mode.html .quote） -->
                                 <Button x:Name="Quote" Style="{StaticResource ChatQuoteButton}" Margin="0,0,0,7"
@@ -592,7 +627,7 @@
 
                                 <StackPanel>
                                     <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}"
-                                                                FontSize="13.5" LineHeight="22"
+                                                                FontSize="14.5" LineHeight="23"
                                                                 behaviors:RichText.Text="{Binding DisplayBody}" behaviors:RichText.IsPlainText="{Binding IsMine}"
                                                                 AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
                                                                 behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"

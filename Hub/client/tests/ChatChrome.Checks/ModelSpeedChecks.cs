@@ -106,6 +106,8 @@ internal static class ModelSpeedChecks
         };
         var group = new GroupViewModel("Synthetic speed test", "", [Colors.CadetBlue, Colors.SteelBlue], [member], new NoSends());
         group.SetModelPicker(picker);
+        var message = new MessageItemViewModel(member, "Synthetic speed update", DateTimeOffset.UtcNow) { MessageId = Guid.NewGuid() };
+        group.AppendTimeline(message, message.CreatedAt);
         using var model = new ModelPickerPopupViewModel(group);
         var view = new ModelPickerPopupView { FillsHost = true, DataContext = model };
         var window = new Window { Content = view, Width = 640, Height = 520, ShowActivated = false, ShowInTaskbar = false };
@@ -127,7 +129,8 @@ internal static class ModelSpeedChecks
             var button = (Button)view.FindName("ModelSpeedButton");
             var buttonIcon = (HubIcon)button.Content;
             var badge = FindSpeedIcon(view, "FriendSpeedIcon") ?? throw new InvalidOperationException("Friend speed icon missing");
-            var activityBadge = FindSpeedIcon(chat, "RowModelSpeed") ?? throw new InvalidOperationException("Activity speed icon missing");
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            var activityBadge = FindSpeedIcon(chat, "ModelSpeedIcon") ?? throw new InvalidOperationException("Activity speed icon missing");
             var overflowBadge = FindSpeedIcon(overflow, "OverflowModelSpeed") ?? throw new InvalidOperationException("Overflow speed icon missing");
             Assert(row.Children[0] is TextBlock { Text: "思考级别" } && ReferenceEquals(row.Children[1], button)
                 && button.IsVisible && button.Focusable && AutomationProperties.GetName(button).Contains("Standard"),
@@ -181,7 +184,7 @@ internal static class ModelSpeedChecks
             Assert(activityBadge is { IsVisible: true, Kind: "LightningFast" } &&
                 overflowBadge is { IsVisible: true, Kind: "LightningFast" } &&
                 AutomationProperties.GetName(activityBadge) == "Fast",
-                "confirmed Fast should appear next to the friend name in both activity views");
+                "confirmed Fast should appear in the message metrics and activity overflow");
             ModelPickerWindowChecks.Save(window, screenshots, "model-speed-fast.png");
 
             state = state with

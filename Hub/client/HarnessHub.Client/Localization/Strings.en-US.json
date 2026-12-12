@@ -4510,6 +4510,8 @@
   "Work.WorkspaceLoadingTree": "Loading folder contents…",
   "Work.WorkspaceErrorRetryHint": "Click icon to retry",
   "Work.WorkspaceStatusIconName": "Workspace status: {0}",
+  "Chat.ExpandQuote": "Expand quote",
+  "Chat.CollapseQuote": "Collapse quote",
   "Chat.ComposerQuoteListName": "Pending quotes",
   "Chat.ComposerQuoteRemoveTip": "Remove quote",
   "Chat.ComposerQuoteRemoveName": "Remove quote from {0}",

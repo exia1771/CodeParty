@@ -67,28 +67,28 @@
             </Setter>
         </Style>
 
-        <!-- Classic clickable Step 1 of 4 pill beside activity status -->
-        <Style x:Key="ClassicStepBtn" TargetType="Button">
+        <!-- One target for the step number and its task, with a shared rounded outline. -->
+        <Style x:Key="RoundButton" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-            <Setter Property="FontFamily" Value="{StaticResource Font.Code}" />
+            <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Height" Value="28" />
-            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Padding" Value="11,0" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Face" CornerRadius="10"
+                        <Border x:Name="Face" CornerRadius="15"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -98,27 +98,25 @@
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
                             </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Face" Property="Opacity" Value="0.68" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
 
-        <Style x:Key="TurnAction" TargetType="Button" BasedOn="{StaticResource CompactGhostBtn}">
-            <Setter Property="Height" Value="30" />
-            <Setter Property="Padding" Value="9,0" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
-            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-            <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+        <Style x:Key="TurnAction" TargetType="Button" BasedOn="{StaticResource RoundButton}">
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding IsWaiting}" Value="True">
                     <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                    <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsBlocked}" Value="True">
                     <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                    <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -188,8 +186,6 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Grid Background="Transparent">
-                            <Path x:Name="LatestHint" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,3,0,0"
-                                  Data="M 0 0 L 3.5 3.5 L 7 0 Z" Fill="{DynamicResource Brush.TextMuted}" Visibility="Collapsed" />
                             <Border x:Name="Marker" Width="7" Height="7" CornerRadius="4"
                                     Background="{DynamicResource Brush.TextFaint}" Opacity="0.65" />
                         </Grid>
@@ -203,15 +199,11 @@
                                 <Setter TargetName="Marker" Property="CornerRadius" Value="1.5" />
                                 <Setter TargetName="Marker" Property="Opacity" Value="1" />
                             </DataTrigger>
-                            <DataTrigger Binding="{Binding IsLatest}" Value="True">
-                                <Setter TargetName="LatestHint" Property="Visibility" Value="Visible" />
-                            </DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Marker" Property="Opacity" Value="1" />
                                 <Setter TargetName="Marker" Property="behaviors:Motion.IndicatorWidth" Value="10" />
                             </Trigger>
                             <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                <Setter TargetName="LatestHint" Property="Visibility" Value="Collapsed" />
                                 <Setter TargetName="Marker" Property="behaviors:Motion.IndicatorWidth" Value="19" />
                                 <Setter TargetName="Marker" Property="Height" Value="8" />
                                 <Setter TargetName="Marker" Property="CornerRadius" Value="4" />
@@ -227,13 +219,19 @@
             </Setter>
         </Style>
 
-        <Style x:Key="Metric" TargetType="StackPanel">
-            <Setter Property="Orientation" Value="Horizontal" />
+        <Style x:Key="Metric" TargetType="Border">
+            <Setter Property="CornerRadius" Value="6" />
             <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Margin" Value="4,1,8,1" />
+            <Setter Property="Margin" Value="0,1.5,6,1.5" />
+            <Setter Property="Padding" Value="8,0" />
             <Setter Property="Height" Value="28" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="TextElement.FontSize" Value="12.5" />
+        </Style>
+        <Style x:Key="SpeedMetric" TargetType="Border" BasedOn="{StaticResource Metric}">
+            <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.AccentStrong}" />
         </Style>
         <Style x:Key="MetricIcon" TargetType="controls:HubIcon">
             <Setter Property="Width" Value="16" />
@@ -890,6 +888,21 @@
                             </Border.Visibility>
                         </Border>
 
+                        <Border x:Name="ReplyAccent" Grid.ColumnSpan="3" Width="3.5" Height="22" CornerRadius="2"
+                                HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"
+                                Background="{DynamicResource Brush.Hero.Accent}"
+                                Visibility="{Binding CurrentMessage.ReplyToText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Margin" Value="0,12,0,0" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowsHistoryNavigation}" Value="True">
+                                            <Setter Property="Margin" Value="0,3,0,0" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                        </Border>
                         <StackPanel x:Name="MessageBodyArea" Grid.Column="1">
                             <StackPanel.Style>
                                 <Style TargetType="StackPanel">
@@ -946,7 +959,7 @@
                                 <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left"
                                                             DataContext="{Binding CurrentMessage}"
                                                             Tag="{Binding DataContext.Group, ElementName=BubbleRoot}"
-                                                            FontSize="13.5" LineHeight="22"
+                                                            FontSize="14.5" LineHeight="23"
                                                             Foreground="{DynamicResource Brush.Text}"
                                                             behaviors:RichText.Text="{Binding Body}"
                                                             behaviors:RichText.Names="{Binding DataContext.Group.MentionMembers, ElementName=BubbleRoot}"
@@ -1040,9 +1053,9 @@
                             Padding="12,6,10,6" Visibility="{Binding HasFooter, Converter={StaticResource VisibleWhen}}">
                         <StackPanel>
                             <DockPanel x:Name="RoundHeader">
-                            <Button x:Name="ViewInListButton" DockPanel.Dock="Right" Style="{StaticResource ListAction}"
-                                    Visibility="{Binding CanViewInList, Converter={StaticResource VisibleWhen}}"
-                                    Click="OnViewInListClick" />
+                                <Button x:Name="ViewInListButton" DockPanel.Dock="Right" Style="{StaticResource ListAction}"
+                                        Visibility="{Binding CanViewInList, Converter={StaticResource VisibleWhen}}"
+                                        Click="OnViewInListClick" />
                                 <StackPanel x:Name="SnapshotBadge" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,9,0"
                                             ToolTip="{loc:T Chat.Activity.SnapshotLabel}" AutomationProperties.Name="{loc:T Chat.Activity.SnapshotLabel}"
                                             Visibility="{Binding HasActivitySnapshot, Converter={StaticResource VisibleWhen}}">
@@ -1147,24 +1160,23 @@
                                         </StackPanel>
                                     </Border>
                                 </Grid>
-                                <Border Margin="0,0,6,0" VerticalAlignment="Center" ToolTip="{loc:T Chat.Activity.MarkerReplyToMe}"
-                                        AutomationProperties.Name="{loc:T Chat.Activity.MarkerReplyToMe}"
-                                        Visibility="{Binding CurrentRepliesToMe, Converter={StaticResource VisibleWhen}}">
-                                    <controls:HubIcon Kind="Quote" Width="14" Height="14" Foreground="{DynamicResource Brush.Info}" />
-                                </Border>
-                                <Button x:Name="StepButton" Style="{StaticResource ClassicStepBtn}" Margin="0,0,6,0" VerticalAlignment="Center"
-                                        Content="{Binding StepBadge}"
-                                        Click="OnStepClick"
-                                        ToolTip="{Binding StepTip}"
+                                <Button x:Name="StepButton" Style="{StaticResource RoundButton}" Margin="0,0,5,0"
+                                        HorizontalAlignment="Left" VerticalAlignment="Center"
+                                        Click="OnStepClick" ToolTip="{Binding StepTip}"
                                         AutomationProperties.Name="{Binding StepAccessibleName}"
                                         AutomationProperties.HelpText="{loc:T Chat.0676}"
-                                        Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}" />
-                                <TextBlock x:Name="StepNameText" Text="{Binding StepName}" TextTrimming="CharacterEllipsis"
-                                           FontSize="13" FontWeight="Medium" VerticalAlignment="Center" Margin="3,0,6,0"
-                                           ToolTip="{Binding StepName}" Foreground="{DynamicResource Brush.TextMuted}"
-                                           Visibility="{Binding StepName, Converter={StaticResource VisibleWhen}}" />
+                                        Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}">
+                                    <DockPanel>
+                                        <TextBlock x:Name="StepBadgeText" Text="{Binding StepBadge}" VerticalAlignment="Center"
+                                                   FontFamily="{StaticResource Font.Code}" />
+                                        <TextBlock x:Name="StepNameText" Text="{Binding StepName}" TextTrimming="CharacterEllipsis"
+                                                   FontSize="12" FontWeight="Normal" VerticalAlignment="Center" Margin="8,0,0,0"
+                                                   Foreground="{DynamicResource Brush.TextMuted}"
+                                                   Visibility="{Binding StepName, Converter={StaticResource VisibleWhen}}" />
+                                    </DockPanel>
+                                </Button>
                             </DockPanel>
-                            <WrapPanel x:Name="RoundMetrics">
+                            <WrapPanel x:Name="RoundMetrics" Margin="0,2,0,0">
                                 <Button x:Name="ToolsCountButton" Style="{StaticResource CountChipBtn}"
                                         Click="OnToolsClick"
                                         ToolTip="{Binding ToolsToolTip}"
@@ -1202,38 +1214,47 @@
                                     </StackPanel>
                                 </Button>
 
-                                <StackPanel Style="{StaticResource Metric}" ToolTip="{Binding ElapsedTip}"
-                                            Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}">
-                                    <controls:HubIcon Kind="Clock" Style="{StaticResource MetricIcon}" />
-                                    <TextBlock Text="{Binding ElapsedText}" VerticalAlignment="Center" />
-                                </StackPanel>
-                                <StackPanel x:Name="LiveContextMetric" Style="{StaticResource Metric}"
-                                            ToolTip="{Binding LiveContextDetail}" AutomationProperties.Name="{Binding LiveContextAccessibleText}"
-                                            Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}">
-                                    <controls:HubIcon Kind="Token" Style="{StaticResource MetricIcon}" />
-                                    <TextBlock Text="{Binding LiveContextText}" VerticalAlignment="Center" />
-                                </StackPanel>
-                                <StackPanel x:Name="LiveThroughputMetric" Style="{StaticResource Metric}"
-                                            ToolTip="{Binding LiveThroughputToolTip}" AutomationProperties.Name="{Binding LiveThroughputLine}"
-                                            Visibility="{Binding HasLiveThroughput, Converter={StaticResource VisibleWhen}}">
-                                    <controls:HubIcon Kind="Speedometer" Style="{StaticResource MetricIcon}" />
-                                    <TextBlock Text="{Binding LiveThroughputText}" VerticalAlignment="Center" />
-                                </StackPanel>
-                                <StackPanel Style="{StaticResource Metric}" ToolTip="{loc:T Chat.Activity.LastSpeed}"
-                                            Visibility="{Binding RecordedSpeed, Converter={StaticResource VisibleWhen}}">
-                                    <controls:HubIcon Kind="Speedometer" Style="{StaticResource MetricIcon}" />
-                                    <TextBlock Text="{Binding RecordedSpeed}" VerticalAlignment="Center" />
-                                </StackPanel>
-                                <StackPanel x:Name="RecordedUsageMetric" Style="{StaticResource Metric}"
-                                            ToolTip="{Binding RecordedUsageToolTip}" AutomationProperties.Name="{Binding RecordedUsageSummaryText}"
-                                            Visibility="{Binding HasRecordedUsage, Converter={StaticResource VisibleWhen}}">
-                                    <controls:HubIcon Kind="BarChart" Style="{StaticResource MetricIcon}" />
-                                    <TextBlock Text="{Binding RecordedUsageCountText}" VerticalAlignment="Center" />
-                                </StackPanel>
-                                <controls:HubIcon x:Name="ModelSpeedIcon" Kind="{Binding ModelSpeedIcon}" Width="16" Height="16"
-                                                  Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
-                                                  Margin="0,0,6,0" ToolTip="{Binding ModelSpeedName}"
-                                                  Visibility="{Binding HasModelSpeed, Converter={StaticResource VisibleWhen}}" />
+                                <Border x:Name="ElapsedMetric" Style="{StaticResource Metric}" ToolTip="{Binding ElapsedTip}"
+                                        Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <controls:HubIcon Kind="Clock" Style="{StaticResource MetricIcon}" />
+                                        <TextBlock Text="{Binding ElapsedText}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                                <Border x:Name="LiveContextMetric" Style="{StaticResource Metric}"
+                                        Background="{DynamicResource Brush.InfoSoft}" TextElement.Foreground="{DynamicResource Brush.Info}"
+                                        ToolTip="{Binding LiveContextDetail}" AutomationProperties.Name="{Binding LiveContextAccessibleText}"
+                                        Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <controls:HubIcon Kind="Token" Style="{StaticResource MetricIcon}" />
+                                        <TextBlock Text="{Binding LiveContextText}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                                <Border x:Name="LiveThroughputMetric" Style="{StaticResource SpeedMetric}"
+                                        ToolTip="{Binding LiveThroughputToolTip}" AutomationProperties.Name="{Binding LiveThroughputToolTip}"
+                                        Visibility="{Binding ShowsSpeedMetric, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <controls:HubIcon x:Name="ModelSpeedIcon" Kind="{Binding ModelSpeedIcon}" Style="{StaticResource MetricIcon}"
+                                                          AutomationProperties.Name="{Binding ModelSpeedName}" />
+                                        <TextBlock Text="{Binding LiveThroughputText}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource SpeedMetric}" ToolTip="{loc:T Chat.Activity.LastSpeed}"
+                                        Visibility="{Binding RecordedSpeed, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <controls:HubIcon Kind="Speedometer" Style="{StaticResource MetricIcon}" />
+                                        <TextBlock Text="{Binding RecordedSpeed}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                                <Border x:Name="RecordedUsageMetric" Style="{StaticResource Metric}"
+                                        Background="{DynamicResource Brush.Timeline.SkillSoft}" TextElement.Foreground="{DynamicResource Brush.Timeline.Skill}"
+                                        ToolTip="{Binding RecordedUsageToolTip}" AutomationProperties.Name="{Binding RecordedUsageSummaryText}"
+                                        Visibility="{Binding HasRecordedUsage, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <controls:HubIcon Kind="BarChart" Style="{StaticResource MetricIcon}" />
+                                        <TextBlock Text="{Binding RecordedUsageCountText}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
                                 <!-- Pending model switch indicator -->
                                 <Border x:Name="PendingModelSwitchBadge" CornerRadius="5" Padding="6,1" Margin="0,0,6,0"
                                         VerticalAlignment="Center" Background="{DynamicResource Brush.Timeline.SkillSoft}"

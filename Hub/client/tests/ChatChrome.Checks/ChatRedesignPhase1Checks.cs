@@ -1615,7 +1615,7 @@ internal static class ChatRedesignPhase1Checks
                 // Click Step 3 of 4 on counts-only silent snapshot -> opens classic ActivityFlyout with PlanEntriesNotRecorded!
                 var silentView = Descendants<FriendActivityBubbleView>(chat).Single(v => ReferenceEquals(v.DataContext, silentBubble));
                 var silentStepBtn = (Button)silentView.FindName("StepButton");
-                Assert(silentStepBtn.IsVisible && Equals(silentStepBtn.Content, "Step 3 of 4"),
+                Assert(silentStepBtn.IsVisible && ((TextBlock)silentView.FindName("StepBadgeText")).Text == "Step 3 of 4",
                     $"counts-only silent snapshot StepButton mismatch: visible={silentStepBtn.IsVisible}, content='{silentStepBtn.Content}'");
                 silentStepBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 window.UpdateLayout();
@@ -2103,7 +2103,19 @@ internal static class ChatRedesignPhase1Checks
         var now = DateTimeOffset.Now;
         var source = new MessageItemViewModel(fixture.Bob, longText, now) { MessageId = Guid.NewGuid() };
         group.AppendTimeline(source, now);
-        const string wire = "> \u540e\u7aef \u00b7 \u77f3\u78d0\uff1a\n> \u5ba1\u6279\u548c\u56de\u6267\u8981\u5206\u5f00\u68c0\u67e5\u3002\n> \u4fdd\u7559\u6bcf\u6761\u8bb0\u5f55\u7684\u65f6\u95f4\u548c\u6765\u6e90\u3002\n\n\u8fd9\u4e24\u9879\u5df2\u52a0\u5165\u56de\u5f52\u6e05\u5355\u3002";
+        const string ending = "旧引用末尾 · 归档完成";
+        var originalQuote = string.Join("\n", new[]
+        {
+            "审批和回执要分开检查，不能因为收到确认就提前更新任务结果。",
+            "先核对分支里的消息顺序，再对照每个步骤的执行记录。遇到空步骤时，应保留原有位置。",
+            "消息过长时，读者仍然需要快速定位到开头或末尾。保留当前阅读位置，再打开下一条记录。",
+            "测试同一会话里的连续两轮执行。第一轮有四步，第二轮只有一步，分别交换状态和计划的到达顺序。",
+            "切换语言后重新检查按钮和提示。所有历史数据都来自当时的记录，缺少字段时不填入当前值。",
+            "输入区会同时保留回复目标和多条待发引用，发送前可以单独删除，发送失败后仍能恢复原先的顺序。",
+            "宽窗与窄窗都需要确认长摘要按实际行宽截断，不能遮住末尾的关闭按钮。正常滚轮应继续滚动聊天区。",
+            "最后回看折叠与展开状态，确认复制全部仍保留每一段引文、换行和原始标记。", ending
+        });
+        var wire = "> @石磐：\n> " + originalQuote.Replace("\n", "\n> ") + "\n\n这两项已加入回归清单。";
         var old = ContractMapping.ToMessage(new MessageView
         {
             MessageId = Guid.NewGuid(), ProjectId = fixture.ProjectId, ThreadId = Guid.NewGuid(), Kind = "text",
@@ -2129,15 +2141,48 @@ internal static class ChatRedesignPhase1Checks
             var row = (DependencyObject)list.ItemContainerGenerator.ContainerFromItem(message);
             return Descendants<Button>(row).Single(b => b.Name == "SentQuote");
         }
-        Assert(!QuoteFor(old).IsEnabled && old.Body == wire && old.DisplayBody == "\u8fd9\u4e24\u9879\u5df2\u52a0\u5165\u56de\u5f52\u6e05\u5355\u3002",
-            "legacy preview invented a jump or repeated its quotation");
+        var preview = old.DisplayQuotes.Single();
+        Assert(preview.SourceMessageId is null && preview.AuthorName == "@石磐" && originalQuote.Length > 320
+            && !preview.IsExpanded && old.DisplayBody == "这两项已加入回归清单。", "legacy quote was not compact");
+        var oldRow = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(old);
+        var blue = Descendants<Border>(oldRow).Single(b => b.Name == "QuoteAccent");
+        Assert(blue.IsVisible && blue.Background == chat.FindResource("Brush.Hero.Info"), "quote edge lost its info color");
+        InvokeButton(QuoteFor(old));
+        Drain();
+        var expanded = Descendants<TextBox>(oldRow).Single(t => t.Name == "QuoteSourceText");
+        Assert(expanded.IsVisible && expanded.IsReadOnly && expanded.Text.ReplaceLineEndings("\n") == originalQuote
+            && expanded.Text.EndsWith(ending, StringComparison.Ordinal), "legacy quote tail was clipped or lost");
+        string? copied = null;
+        group.CopyToClipboard = value => copied = value;
+        group.CopyCommand.Execute(old);
+        Assert(copied == wire && old.Body == wire, "copying an expanded quote changed the wire Markdown");
+        var outer = Descendants<ScrollViewer>(list).First();
+        var scrollStart = outer.VerticalOffset;
+        var textHost = Descendants<ScrollViewer>(expanded).Single();
+        textHost.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
+            { RoutedEvent = Mouse.MouseWheelEvent });
+        Drain();
+        Assert(outer.VerticalOffset > scrollStart || outer.ScrollableHeight <= scrollStart + 1,
+            "the expanded quote consumed vertical scrolling");
+        outer.ScrollToBottom();
+        Drain();
+        var tail = expanded.TranslatePoint(new Point(0, expanded.ActualHeight), outer);
+        Assert(tail.Y > 0 && tail.Y <= outer.ViewportHeight + 1, "expanded quote ending not reachable");
+        fixture.CaptureWindow(output, "quote-expanded.png");
+        InvokeButton(QuoteFor(old));
+        Drain();
+        Assert(!preview.IsExpanded && !expanded.IsVisible, "legacy quote did not collapse");
+        list.ScrollIntoView(sent);
+        Drain();
         live.JumpToLatestCommand.Execute(null);
         Drain();
         InvokeButton(QuoteFor(sent));
         Drain();
         Assert(live.CurrentMessage == quoted, "known quote did not reveal its exact source in the friend bubble");
         var friendView = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == live);
-        Assert(((Button)friendView.FindName("BubbleQuoteButton")).IsVisible && quoted.QuoteJumpTargetId == fixture.Root2.MessageId,
+        var green = (Border)friendView.FindName("ReplyAccent");
+        Assert(green.IsVisible && green.Background == chat.FindResource("Brush.Hero.Accent")
+            && ((Button)friendView.FindName("BubbleQuoteButton")).IsVisible && quoted.QuoteJumpTargetId == fixture.Root2.MessageId,
             "the friend reply lost its direct jump target");
         list.ScrollIntoView(sent);
         Drain();
@@ -2158,6 +2203,8 @@ internal static class ChatRedesignPhase1Checks
         Assert(summary.ActualWidth < wide && summary.Text == longText && close.IsVisible
             && summary.TranslatePoint(new Point(summary.ActualWidth, 0), close).X <= 1,
             "narrow reply text did not yield to the cancel button");
+        outer.ScrollToBottom();
+        Drain();
         fixture.CaptureWindow(output, "quotes-dark.png");
         var language = AppLocalization.Current.Choice;
         try
@@ -2199,7 +2246,7 @@ internal static class ChatRedesignPhase1Checks
         static Border Shape(Button target) => (Border)target.Template.FindName("Marker", target);
         var positions = markers.Select(m => m.TranslatePoint(default, live).X).ToArray();
         Assert(!Shape(markers[2]).HasAnimatedProperties && Shape(markers[2]).ActualWidth == 19
-            && !((FrameworkElement)markers[2].Template.FindName("LatestHint", markers[2])).IsVisible,
+            && markers[2].Template.FindName("LatestHint", markers[2]) is null,
             "selected latest item should only show the pill");
         Assert(markers[0].Focus() && markers[0].MoveFocus(new System.Windows.Input.TraversalRequest(
             System.Windows.Input.FocusNavigationDirection.Right)) && markers[1].IsKeyboardFocused,
@@ -2208,9 +2255,9 @@ internal static class ChatRedesignPhase1Checks
         Drain();
         Assert(bubble.CurrentHistoryCard == card && markers[1].IsKeyboardFocused, "card selection lost its target or focus");
         Assert(Shape(markers[1]).ActualWidth == 19 && Shape(markers[1]).CornerRadius.TopLeft == 4
-            && Shape(markers[2]).ActualWidth == 7 && ((FrameworkElement)markers[2].Template.FindName("LatestHint", markers[2])).IsVisible
+            && Shape(markers[2]).ActualWidth == 7 && markers[2].Template.FindName("LatestHint", markers[2]) is null
             && markers.Select(m => m.TranslatePoint(default, live).X).SequenceEqual(positions),
-            "selection did not move the pill in place or lost the separate latest hint");
+            "selection moved neighboring markers or added a triangle");
         fixture.SetViewport(906, 1166, railExpanded: false);
         fixture.CaptureWindow(output, "chat-card.png");
         fixture.Shell.Settings.IsReducedMotion = false;
@@ -2420,7 +2467,7 @@ internal static class ChatRedesignPhase1Checks
         var r1ToolsBtn = (Button)r1View.FindName("ToolsCountButton");
 
         Assert(((FrameworkElement)r2View.FindName("BubbleContextRing")).IsVisible
-            && r2Status.IsVisible && r2StepBtn.IsVisible && Equals(r2StepBtn.Content, "Step 4 of 4")
+            && r2Status.IsVisible && r2StepBtn.IsVisible && ((TextBlock)r2View.FindName("StepBadgeText")).Text == "Step 4 of 4"
             && r2TurnBtn.IsVisible && !string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(r2TurnBtn))
             && r2ToolsBtn.IsVisible && r2SubBtn.IsVisible && r2BgBtn.IsVisible && r2Segs.IsVisible
             && ((FrameworkElement)r2View.FindName("LiveContextMetric")).IsVisible
@@ -2432,6 +2479,15 @@ internal static class ChatRedesignPhase1Checks
         Assert(process.IsAncestorOf(r2StepBtn) && process.IsAncestorOf(r2Status) && process.IsAncestorOf(r2TurnBtn)
             && process.IsAncestorOf((FrameworkElement)r2View.FindName("ModelSpeedIcon")),
             "process controls must be inside the bubble footer");
+        static void CheckSpeedIcon(FriendActivityBubbleView view, string expected)
+        {
+            var speed = (Border)view.FindName("LiveThroughputMetric");
+            Assert(speed.IsVisible && Descendants<HubIcon>(speed).Single().Kind == expected
+                && Descendants<HubIcon>(view).Count(icon => icon.IsVisible && icon.Kind is "Speedometer" or "LightningFast" or "LightningUltrafast") == 1,
+                "throughput must have one icon matching the confirmed service tier");
+        }
+        CheckSpeedIcon(r2View, "LightningFast");
+        CheckSpeedIcon(bubbleViews.Single(v => v.DataContext == bobBubble), "Speedometer");
         var statusRight = r2TurnBtn.TranslatePoint(new Point(r2TurnBtn.ActualWidth, 0), r2View).X;
         var stepLeft = r2StepBtn.TranslatePoint(new Point(0, 0), r2View).X;
         var stepName = (TextBlock)r2View.FindName("StepNameText");
@@ -2441,7 +2497,7 @@ internal static class ChatRedesignPhase1Checks
             "status and action were not combined or the metrics were not on their own row");
 
         Assert(!((FrameworkElement)r1View.FindName("BubbleContextRing")).IsVisible
-            && r1StepBtn.IsVisible && Equals(r1StepBtn.Content, "Step 3 of 3")
+            && r1StepBtn.IsVisible && ((TextBlock)r1View.FindName("StepBadgeText")).Text == "Step 3 of 3"
             && !r1TurnBtn.IsVisible
             && !((FrameworkElement)r1View.FindName("LiveContextMetric")).IsVisible
             && !((FrameworkElement)r1View.FindName("LiveThroughputMetric")).IsVisible
@@ -2457,7 +2513,10 @@ internal static class ChatRedesignPhase1Checks
         }
 
         // Real click on LIVE Round 2 Step 4 of 4 -> opens classic ActivityFlyout with Round 2's 4 live steps!
-        r2StepBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Assert(r2StepBtn.IsAncestorOf(stepName) && stepName.FontSize < ((SelectableMessage)r2View.FindName("BodyText")).FontSize
+            && r2StepBtn.InputHitTest(stepName.TranslatePoint(new Point(stepName.ActualWidth / 2, stepName.ActualHeight / 2), r2StepBtn)) == stepName,
+            "step name is outside the clickable plan button");
+        InvokeButton(r2StepBtn);
         Drain();
         Assert(chat.ActivityFlyoutModel is { IsPlanMode: true, IsHistoricalRound: false, CanPopOut: true, Plan.Total: 4 },
             $"clicking live R2 Step did not open R2 4-step live plan (model={chat.ActivityFlyoutModel?.Plan?.Total})");
@@ -2806,6 +2865,15 @@ internal static class ChatRedesignPhase1Checks
             "narrow approval actions did not move below the prompt");
         fixture.CaptureWindow(output, "integration-narrow-chat-dark.png");
         fixture.SetViewport(560, 940, railExpanded: false);
+        var narrow = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == aliceR2Live);
+        var narrowStep = (Button)narrow.FindName("StepButton");
+        var narrowLabel = (TextBlock)narrow.FindName("StepNameText");
+        var narrowTurn = (Button)narrow.FindName("TurnActionButton");
+        Assert(narrowStep.IsAncestorOf(narrowLabel) && narrowLabel.ActualWidth > 40
+            && narrowStep.ToolTip.ToString()!.Contains(narrowLabel.Text, StringComparison.Ordinal)
+            && narrowTurn.IsVisible && narrowTurn.IsEnabled && narrowStep.ActualWidth < narrow.ActualWidth,
+            "narrow step and turn action were clipped or lost the full task tip");
+        CheckSpeedIcon(narrow, "LightningFast");
         fixture.CaptureWindow(output, "chat-dark.png");
 
         // 12. Return to Wide Light List for REAL interactive clicks:

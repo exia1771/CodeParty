@@ -472,9 +472,11 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? LiveThroughputText => HasLiveThroughput ? Member.ChatRuntime!.PillThroughputValueText : null;
     public string? LiveThroughputLine => HasLiveThroughput ? Member.ChatRuntime!.ThroughputLine : null;
     public string? LiveThroughputDetail => HasLiveThroughput ? Member.ChatRuntime!.ThroughputDetail : null;
-    public string? LiveThroughputToolTip => HasLiveThroughput ? $"{LiveThroughputLine}\n{LiveThroughputDetail}" : null;
+    public bool ShowsSpeedMetric => HasModelSpeed || HasLiveThroughput;
+    public string? LiveThroughputToolTip => !HasLiveThroughput ? ModelSpeedName
+        : (HasModelSpeed ? $"{ModelSpeedName} · " : string.Empty) + $"{LiveThroughputLine}\n{LiveThroughputDetail}";
     public bool HasModelSpeed => !isHistoricalSnapshot && activityRow?.HasModelSpeed == true;
-    public string ModelSpeedIcon => activityRow?.ModelSpeedIcon ?? "SpeedFast";
+    public string ModelSpeedIcon => HasModelSpeed ? activityRow!.ModelSpeedIcon : "Speedometer";
     public string? ModelSpeedName => HasModelSpeed ? activityRow?.ModelSpeedName : null;
     public bool IsSwitchingModel => !isHistoricalSnapshot && activityRow?.IsSwitchingModel == true;
     public bool HasPendingModelSwitch => !isHistoricalSnapshot && activityRow?.HasPendingModelSwitch == true;
@@ -533,7 +535,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? StepTip => HasStep
         ? Loc.T("Chat.0098") + (string.IsNullOrWhiteSpace(stepText) ? string.Empty : $"\n{stepText}")
         : null;
-    public string? StepAccessibleName => HasStep ? Loc.F("Chat.0675", stepBadge!) : null;
+    public string? StepAccessibleName => HasStep
+        ? Loc.F("Chat.0675", stepBadge!) + (string.IsNullOrWhiteSpace(stepText) ? string.Empty : $" · {stepText}")
+        : null;
     public string? CurrentActivityText => isHistoricalSnapshot ? null : activityRow?.InlineText;
     public bool CurrentActivityIsCode => !isHistoricalSnapshot && activityRow?.InlineIsCode == true;
     // Completed turns are individual samples, not additive session totals.
@@ -690,6 +694,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             OnPropertyChanged(nameof(LiveThroughputLine));
             OnPropertyChanged(nameof(LiveThroughputDetail));
             OnPropertyChanged(nameof(LiveThroughputToolTip));
+            OnPropertyChanged(nameof(ShowsSpeedMetric));
             OnPropertyChanged(nameof(ShowsContextRing));
             OnPropertyChanged(nameof(HasRuntimeMetrics));
             OnPropertyChanged(nameof(HasFooter));

@@ -24,6 +24,13 @@ public sealed class ComposerQuoteViewModel : ObservableObject
         });
     }
 
+    private bool isExpanded;
+    public bool IsExpanded
+    {
+        get => isExpanded;
+        set => SetProperty(ref isExpanded, value);
+    }
+
     public Guid QuoteId { get; }
 
     public Guid? SourceMessageId { get; }
@@ -57,7 +64,7 @@ public sealed class ComposerQuoteViewModel : ObservableObject
 
     private static bool HasAuthorHeader(string[] lines) => lines.Length >= 2 && lines[0].Length > 3
         && lines[0].StartsWith("> ", StringComparison.Ordinal) && lines[0][^1] is ':' or '\uff1a'
-        && lines[0][2] is not ('>' or '@') && !char.IsWhiteSpace(lines[0][2]) && !char.IsWhiteSpace(lines[0][^2]);
+        && lines[0][2] != '>' && !char.IsWhiteSpace(lines[0][2]) && !char.IsWhiteSpace(lines[0][^2]);
 
     // Legacy local sends persisted only FormatQuote blocks followed by an optional draft.
     // Only consume complete, author-prefixed blocks. There is no source ID to navigate to.
