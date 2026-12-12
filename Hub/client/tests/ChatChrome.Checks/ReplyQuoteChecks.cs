@@ -68,6 +68,24 @@ internal static class ReplyQuoteChecks
         };
         group.AppendTimeline(mineQuoted, mineQuoted.CreatedAt);
 
+        Assert(mineQuoted.DisplayBody == mineQuoted.Body && mineQuoted.DisplayQuotes.Count == 0,
+            "handwritten > text was reinterpreted as a sent quote");
+        const string manual = "> Alice\uff1a\n> \u4eba\u5de5\u8f93\u5165";
+        var typed = new MessageItemViewModel(null, manual, rootTime)
+            { MessageId = Guid.NewGuid(), ComposerDraftBody = manual };
+        Assert(typed.DisplayBody == manual && typed.DisplayQuotes.Count == 0, "a known literal draft was reparsed");
+        const string historyBody = "> Alice\uff1a\n> \u4e00\u6bb5\n>\n> \u53e6\u4e00\u6bb5\n\n> Bob:\n> @Charlie\n\n\u6b63\u6587\n> \u4fdd\u7559\u624b\u5199\u884c";
+        var legacy = new MessageItemViewModel(null, historyBody, rootTime) { MessageId = Guid.NewGuid() };
+        Assert(legacy.Body == historyBody && legacy.DisplayQuotes.Count == 2 && legacy.DisplayQuotes.All(q => q.SourceMessageId is null)
+            && legacy.DisplayQuotes[0].RawBody == "\u4e00\u6bb5\n\n\u53e6\u4e00\u6bb5" && legacy.DisplayBody == "\u6b63\u6587\n> \u4fdd\u7559\u624b\u5199\u884c"
+            && GroupViewModel.ComposeQuotedBody(legacy.DisplayQuotes, legacy.DisplayBody) == historyBody,
+            "legacy quotes did not round-trip or acquired a fabricated source");
+        foreach (var literal in new[] { "> hello", "> one\n> two", "> Alice\uff1a\nnot quoted", "> Alice\uff1a\n> line\nnot quoted" })
+        {
+            var plain = new MessageItemViewModel(null, literal, rootTime) { MessageId = Guid.NewGuid() };
+            Assert(plain.DisplayBody == literal && plain.DisplayQuotes.Count == 0, "ambiguous handwritten quote was collapsed");
+        }
+
         // Include an attachment-only message (HasBody == false) to verify 引用 is omitted when Body is empty.
         var emptyBody = new MessageItemViewModel(alice, "", rootTime.AddDays(31))
         {
@@ -219,12 +237,16 @@ internal static class ReplyQuoteChecks
             Assert(group.ReplyTarget is not null, "ReplyCommand failed when invoked with matching MessageId after rebuild");
             group.CancelReplyCommand.Execute(null);
 
-            // Verify HasBody == false hides 引用 in BubbleMenu and MessageMenu.
-            await ScrollToAsync(list, emptyBody);
-            var emptyRow = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(emptyBody);
-            InvokePopupControlService(emptyRow);
-            var emptyMenu = emptyRow.ContextMenu;
-            Assert(emptyMenu is { IsOpen: true }, "emptyBody MessageMenu did not open");
+            // Verify HasBody == false hides 引用 in BubbleMenu / ActivityBubbleMenu / MessageMenu.
+            var emptyDisplayItem = group.ChatStream.ResolveDisplayItem(emptyBody.MessageId!.Value) ?? emptyBody;
+            await ScrollToAsync(list, emptyDisplayItem);
+            var emptyRow = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(emptyDisplayItem);
+            FrameworkElement emptyMenuOwner = emptyDisplayItem is FriendActivityBubbleViewModel
+                ? Descendants<Border>(emptyRow).Single(b => b.Name == "BubbleSurface")
+                : emptyRow;
+            InvokePopupControlService(emptyMenuOwner);
+            var emptyMenu = emptyMenuOwner.ContextMenu;
+            Assert(emptyMenu is { IsOpen: true }, "emptyBody context menu did not open");
             var emptyQuoteItem = emptyMenu!.Items.OfType<MenuItem>().FirstOrDefault(i => Equals(i.Header, "引用"));
             Assert(emptyQuoteItem is null || emptyQuoteItem.Visibility != Visibility.Visible, "引用 must be hidden when HasBody is false");
             emptyMenu.IsOpen = false;
@@ -316,6 +338,8 @@ internal static class ReplyQuoteChecks
             Drain();
             Assert(channel.Sent.Count == 1, $"expected 1 quote-only sent message, got {channel.Sent.Count}");
             Assert(channel.Sent[0].Body == expectedQuote, $"unexpected quote-only sent body: [{channel.Sent[0].Body}]");
+            Assert(!channel.Sent[0].HasDisplayBody && channel.Sent[0].DisplayQuotes.Single().SourceMessageId == r1.MessageId,
+                "quote-only sent bubble repeated its raw Markdown");
             Assert(channel.Sent[0].ParentMessageId is null && channel.Sent[0].ReplyToMessageId is null,
                 "quote-only message must not carry ParentMessageId or ReplyToMessageId");
             Assert(channel.Sent[0].MentionIds.Count == 0, "quoted @Bob in quote-only send must not resolve as MentionId");
@@ -376,6 +400,8 @@ internal static class ReplyQuoteChecks
             var expectedCombined = GroupViewModel.FormatQuote(r1).TrimEnd('\n') + "\n\n"
                 + GroupViewModel.FormatQuote(longMsg).TrimEnd('\n') + "\n\n@Charlie 请跟进";
             Assert(sentQuote.Body == expectedCombined, $"multi-quote sent body truncated or malformed: [{sentQuote.Body}]");
+            Assert(sentQuote.DisplayQuotes.Count == 2 && sentQuote.DisplayBody == "@Charlie 请跟进",
+                "multi-quote preview duplicated its source or lost the draft");
             Assert(sentQuote.ParentMessageId is null && sentQuote.ReplyToMessageId is null, "引用 message must not carry ParentMessageId or ReplyToMessageId");
             Assert(sentQuote.MentionIds.Count == 1 && sentQuote.MentionIds[0] == charlie.AgentId,
                 $"expected only Charlie mention id, got [{string.Join(",", sentQuote.MentionIds)}]");
@@ -432,6 +458,8 @@ internal static class ReplyQuoteChecks
             Drain();
             Assert(channel.Sent.Count == 1, $"expected 1 sent reply, got {channel.Sent.Count}");
             var sentReply = channel.Sent[0];
+            Assert(sentReply.DisplayBody == "@Alice 正式回复" && sentReply.DisplayQuotes.Count == 2
+                && sentReply.QuoteJumpTargetId == root.MessageId, "reply and quote presentation changed the direct target or draft");
             Assert(sentReply.ParentMessageId == root.MessageId, "true 回复 did not preserve ParentMessageId");
             Assert(sentReply.Body.StartsWith(expectedQuote + "\n\n", StringComparison.Ordinal)
                 && sentReply.Body.EndsWith("\n\n@Alice 正式回复", StringComparison.Ordinal),
@@ -498,6 +526,14 @@ internal static class ReplyQuoteChecks
         Assert(group.Draft == "切分支前未发出正文", $"RestoreDetachedSend lost or corrupted Draft: [{group.Draft}]");
         Assert(group.PendingQuotes.Count == 1 && group.PendingQuotes[0].SourceMessageId == q2Source.MessageId,
             "RestoreDetachedSend failed to restore PendingQuotes");
+
+        var beforeRetry = failed.Body;
+        channel.NextOutcome = new SendOutcome(SendState.Received, Guid.NewGuid());
+        failed.RetryCommand!.Execute(null);
+        await Until(() => !failed.IsFailed && !failed.IsPending);
+        Assert(ReferenceEquals(channel.Sent.Last(), failed) && failed.Body == beforeRetry
+            && failed.DisplayBody == "切分支前未发出正文" && failed.DisplayQuotes.Single().SourceMessageId == q2Source.MessageId,
+            "retry changed displayed quote, delivery body or identity");
 
         // 7d. PendingThreadReply canceled while thread is opening restores Draft + PendingQuotes and does not send later.
         group.PendingQuotes.Clear();

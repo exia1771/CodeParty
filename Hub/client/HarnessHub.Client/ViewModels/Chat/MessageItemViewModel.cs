@@ -64,10 +64,13 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     public Guid? ParentMessageId { get; init; }
 
     /// <summary>
-    /// Inside a thread: the reply this one answers, when it is not the root. The service keeps the
-    /// thread flat under the root and records this as reply_to_message_id.
+    /// Inside a thread: the direct message this reply answers (including the thread root when directly replying
+    /// to it). Null only when the service has no recorded direct target (e.g. legacy rows before reply_to_message_id).
     /// </summary>
     public Guid? ReplyToMessageId { get; init; }
+
+    /// <summary>Stable target ID jumped to when clicking the flat reply quote bar; null when no direct target was recorded.</summary>
+    public Guid? QuoteJumpTargetId => ReplyToMessageId;
 
     /// <summary>Exact number of replies when known (the thread was read in full); null = unknown, never shown as 0.</summary>
     public int? ReplyCount
@@ -188,6 +191,22 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     public IReadOnlyList<Guid> MentionIds { get; init; } = [];
 
     public string Body { get; }
+
+    // Keep the transport body intact for copying, mentions, retries and re-quoting.
+    private (IReadOnlyList<ComposerQuoteViewModel> Quotes, string Text)? presentation;
+    private (IReadOnlyList<ComposerQuoteViewModel> Quotes, string Text) Presentation =>
+        presentation ??= ComposerDraftBody is not null
+            ? (ComposerQuotes, ComposerDraftBody)
+            : IsMine && MessageId is not null && SendState == SendState.Received
+                ? ComposerQuoteViewModel.RestoreDisplay(Body)
+                : ([], Body);
+
+    public IReadOnlyList<ComposerQuoteViewModel> DisplayQuotes => Presentation.Quotes;
+    public string DisplayBody => Presentation.Text;
+    public bool HasDisplayBody => DisplayBody.Length > 0;
+    public string PreviewLine => HasDisplayBody
+        ? DisplayBody == Body ? BodyLine : OneLine(DisplayBody)
+        : DisplayQuotes.FirstOrDefault()?.PreviewText ?? ListAttachmentText ?? Loc.T("Chat.0063");
 
     /// <summary>
     /// The body on one line (line breaks and runs of spaces collapsed) for one-line previews such as the pinned reply

@@ -1,5 +1,22 @@
 # 聊天列表的活动历史（desktop timeline activities，2026-12-11）
 
+## 第一阶段：投递与活动归属（桌面）
+
+独立能力 `entries.activity_attributions`：客户端和 Receiver 的 meta 请求声明 `X-HarnessHub-Activity-Attributions: 1`；未声明时不返回该能力。新 Receiver 只有在该能力和 `timeline_activities` 同时存在时才发送新增证据。普通业务 JSON、聊天消息与审批的实体 ID、授权范围及操作路径不变。
+
+- 逻辑轮次键为 `(branch_id, membership_id, action_id)`；`action_id` 是实际投递源事件 `e` + UUID N 格式。广播到不同好友仍是不同轮次。`execution_id` 标识真实执行尝试，native `turn_key` 标识原生轮次观察，均不代替投递源 ID。插入消息、自动续跑沿用 Receiver 已确认的源 action；未取得归属证据时不补猜。
+- work sync 可附 `timeline_attribution[].source_event_id`（必须同时有原生 `turn_key`）、`timeline_plan_source_event_id`（必须有 `timeline_plan_turn_key`）以及 `background_attribution: [{task_id, source_event_id}]`。只引用本次实际 snapshot 中的 item/task，保留既有数量、体积与身份围栏。原生审批可以在已验证 `receiver_context` 的创建请求提供 `activity_source_event_id`，仅作展示，不形成授权。
+- Hub 按实际 `EventRecord` 与 `InboxEntry`、项目/分支验证证据。绑定了 route 的 InboxEntry 使用原 membership/connector；agent-addressed directed InboxEntry 使用源事件之前真实的 member_added/member_removed 事件确认 membership generation，不迁移原投递路由。跨分支、未知或清理前的源不产生可见映射。同一活动/后台任务首个已确认源不会被后续完成、重放、旧 Receiver 省略字段或后来的 turn 覆盖。历史已在保留上限外/清理范围内、旧端未报或适配器无法精确确认的来源保持未知。
+- `IAdminService.GetActivityAttributionsAsync(projectId, branchId, ActivityAttributionQuery, CancellationToken)` 仅认证桌面 RPC，查询四组已取得的真实 ID（每组最多 200）：`Turns` 为 `(MembershipId, ActionId)`；`MessageIds` 为文本/卡片消息 ID；`ActivityIds` 为工具/计划观察的稳定 ActivityId；`BackgroundTasks` 为 `(MembershipId, SessionKey, TaskId)`。结果 `ActivityAttributionPage(ProjectId, BranchId, Turns, Messages, Activities, BackgroundTasks)`；共同值 `ActivityTurnAttribution(MembershipId, AgentId, ActionId, SourceEventId, SourceMessageId?, AnchorMessageId?)`，后三组分别以 `MessageId`、`ActivityId`、`BackgroundTask` 加 `Attribution` 包装。
+- 输出消息依据其原始 message.created 的 command 及合法 `act:<action_id>:<n>`、卡片原生来源证据或既有 operation source；不是根据 client_message_id、回复位置、消息时间或最新活跃成员推导执行。逐个追溯好友接力的实际源事件；真实主楼仅可作为用户会话位置证据。`SourceMessageId` 是直接源消息或答复的卡片消息；`AnchorMessageId` 是可见且已证明的用户消息/主楼。缺映射或 null 均为未知，保留原实时位置；按稳定 ID 可加载尚未显示的主楼。不得利用查询返回的投递证据自行认定一个未观察到的 turn 已执行。
+- UI 保持分支及分页请求代际检查，历史已确认的映射按上述键缓存；旧 Hub 能力缺失时不调用新接口。活动历史依旧是 partial：无公开输出、无已捕获活动、无可用当前/末次轮次报告的旧轮次不能由查询补造。已确认的真实阶段继续使用原 SessionTask 数据，不以单个 turn 归属代替阶段本身。
+
+列表消费补充：
+
+- `TurnKey` 永久可空，`receiver_observed` 仅证明时间来源而不证明原生 turn。只有相邻、同 `(BranchId, MembershipId, SessionKey, TurnKey)` 且 TurnKey 非空的工具/Skill 才可以聚合；空值不要按同好友/会话或时间聚合。逻辑 action 可包含多次原生 turn，不能代替空 TurnKey 证明同一原生活动。
+- `SessionTaskId` 非空为已经观察到的真实阶段归属，`PlanEntryId` 仅在该阶段与 `PlanUpdatedAt` 的实际计划版本内有效。空值表示无可靠归属（未计划、清空、旧记录或证据缺失），不得补给当前/最近阶段。折叠阶段不能打乱其他好友的全局实际时间顺序。
+- 涉及我使用直接 `ReplyToMessageId` 查询目标自身 `MessageView.AuthorKind/AuthorAgentId`；`ParentMessageId` 是展平后的 thread root，不是所有回复的直接目标。目标未加载可按稳定 ID 查询同分支可见消息；未知/不可读取不猜。`GetInteractionsAsync(projectId, "pending", cursor)` 是项目级且状态在读取时过滤，按卡片真实 `MessageId` 的分支及可见性筛选、按 `InteractionId` 去重；只有持续跟随 `NextCursor` 到 null 才是全量，空页不代表结束。未完成分页时待处理数为部分或未知，卡片处理实体和路径不变。
+
 ## 1. 权威来源与覆盖
 
 聊天列表不是新的消息/审批系统，以下数据的身份、状态及详情一律沿用原权威入口：
@@ -46,3 +63,17 @@
 - 可选 SessionTaskId、PlanEntryId、TurnKey、StepsTotal、StepsCompleted、StepsInProgress、PlanUpdatedAt。
 
 UI：通过 ActivityId upsert、Sequence 大者优先；两个分页 cursor 分开并依照 branch+activation generation 围栏。分支 `history_cleared_after_seq` 变化时与消息清空一致，清空本地活动集合和 cursor、拒绝旧 in-flight 分页并重新首屏读取，不能只做增量 upsert。独立 ChatItem，不把活动塞进消息或审批列表，不改变消息历史 cursor、thread 结构与计数。多源按各自可靠时间+稳定 key 插入/重排；不得把活动历史盲 prepend 到消息页。TimeSource=hub_observed 要显示观察时间；计划/活动缺证据可不分组，详情无保留明细时明确不可用。
+
+## 第一阶段增量：聊天历史快照
+
+独立能力 `entries.chat_activity_snapshots` 通过 `X-HarnessHub-Chat-Activity-Snapshots: 1` 声明；旧端缺少能力时保持未知，不调用新桌面 RPC。Receiver 只在该能力存在时附加用量证据 `activity_source_confirmed`，旧用量 wire 与既有账本统计不变。
+
+- 每个真实逻辑轮次 `(branch_id, membership_id, action_id)` 最多一条观察记录，来自已接受的实际 active_turn 或可证实的回复/无公开回复 outcome。单纯投递、skip、断线及消失不构成开始或完成；failed/unknown 仅更新已有执行观察。source 仍以真实投递、原成员身份、分支及清历史 fence 校验。每 route 保留 2000 个观察，历史裁剪及未观测的部分均为 partial。
+- 每次实际变化且有确证源的 plan 版本复用现有 timeline 记录保存有界、经既有工作快照校验的 checklist；旧 plan 仅保留当时已记录的计数，绝不将当前 SessionTask.PlanJson 回填旧版。清空计划的实际版本可返回空 entries；null 表示未记录明细。
+- 用量仅读取已有 native completed-turn ledger，Receiver 必须同时确认原生样本身份与已接受 native turn 的源绑定，Hub 再验证投递与分支。旧账本没有确证不回填归属；不复制用量、工具正文、消息、卡片或实时 runtime。原估算口径保留；无历史证据的 context、速度、用时等不能用实时值或零代替。
+
+`IAdminService.GetChatActivitySnapshotsAsync(projectId, branchId, ChatActivitySnapshotQuery, cancellationToken)` 只读桌面授权。Query: IncludeHistory=true，BeforeSequence/AfterSequence 互斥且 exclusive，Limit=100（1..200）；Turns 为最多 200 个 `ActivityTurnRef(MembershipId,ActionId)`。历史向前按 sequence 倒序，增量按正序；详情查询 IncludeHistory=false，亦可与历史页同请求，去重键为 branch+membership+action。只返回有真实观察/计划/确证用量的条目，不以投递或请求本身制造历史。
+
+`ChatActivitySnapshotPage(ProjectId, BranchId, Items, HasMore, LatestSequence, NextSequence?, Coverage="partial")` 的分页游标只覆盖历史观察条目；指定详情不计入分页。NextSequence 为该页实际边界，LatestSequence 为现存观察的 high-water（不是日期）；详情查询无 NextSequence。观察可能更新而不产生新 sequence，刷新已显示详情用 Turns，不能只依靠增量游标。
+
+每条 `ChatActivitySnapshotView` 的 Attribution 沿用此前稳定归属契约；Sequence、FirstStartedAt、ObservedAt 可空。LastExecution、LastOutcome 是独立历史观察而非当前 live 控制态，未观测结束不能显示已完成或把历史停止指向新轮。Plan 是该真实 action 最近实际版本；Usage 是确证完成的原生用量样本（最多 100，超出 UsageHasMore=true），不冒充会话总计。未知不补造，旧记录保留原时间位置，清历史后不恢复，列表的全局 timeline 与现有 steer/stop/审批路径保持不变。

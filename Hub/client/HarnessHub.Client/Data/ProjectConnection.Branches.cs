@@ -63,6 +63,8 @@ public sealed partial class ProjectConnection
         group.CloneFriendProvider = gateway.SupportsFriendClones ? CreateCloneFriendViewModel : null;
         workPoller.ShownBranch = () => ShownBranchId;
         backgroundPoller.ShownBranch = () => ShownBranchId;
+        attributionLoader.ShownBranch = () => ShownBranchId;
+        snapshotLoader.ShownBranch = () => ShownBranchId;
         backgroundPoller.BranchTitle = () => branches.IsSupported ? branches.ActiveTitle : Loc.T("Background.0001");
         group.Background.OpenChanged += OnBackgroundOpenChanged;
         if (group.IsDirect)
@@ -182,6 +184,8 @@ public sealed partial class ProjectConnection
         turnControls.ApplySnapshot(targets, scoped, shown, branches.NonBaseMemberships);
         group.RefreshMemberSummary();
         ShowOverview();
+        attributionLoader.RequestRefresh();
+        snapshotLoader.RequestRefresh(refreshKnownTurns: true);
     }
 
     private void ApplySteeringReceipt(MessageItemViewModel message)
@@ -198,6 +202,9 @@ public sealed partial class ProjectConnection
         if (branchId != ShownBranchId) return;
         group.ClearReplyCues();
         group.InvalidateMessageMarkers();
+        timelineActivities.Reset();
+        attributionLoader.ResetForHistoryClear(branchId);
+        snapshotLoader.ResetForHistoryClear(branchId);
         ScheduleBranchReload();
     }
 
@@ -523,6 +530,9 @@ public sealed partial class ProjectConnection
         workPoller.Restart();
         backgroundPoller.Restart();
         failurePoller.Restart();
+        timelineActivities.Reset();
+        attributionLoader.Restart();
+        snapshotLoader.Restart();
         if (!loaded || suspended || branchReloadRunning) return;
         _ = ReloadForBranchAsync();
     }

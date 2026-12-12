@@ -87,6 +87,7 @@
             <GridSplitter x:Name="OverviewSplitter" Grid.Column="1" Panel.ZIndex="2" Style="{StaticResource PaneSplitter}"
                           Visibility="Collapsed" IsEnabled="False" AutomationProperties.Name="{loc:T Chat.0712}" />
             <overview:OverviewPanel x:Name="OverviewPane" Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="3"
+                                    Visibility="Collapsed" IsHitTestVisible="False"
                                     Background="{x:Null}" WindowChrome.IsHitTestVisibleInChrome="True" />
         </Grid>
 

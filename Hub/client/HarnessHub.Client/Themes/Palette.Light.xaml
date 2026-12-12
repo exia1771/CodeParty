@@ -12,23 +12,23 @@
     <SolidColorBrush x:Key="Brush.AccentGradient" Color="#286653" />
     <SolidColorBrush x:Key="Brush.OnAccent" Color="#FFFFFF" />
 
-    <SolidColorBrush x:Key="Brush.Backdrop" Color="#EAEEF0EC" />
-    <SolidColorBrush x:Key="Brush.BackdropSolid" Color="#EEF0EC" />
+    <SolidColorBrush x:Key="Brush.Backdrop" Color="#EAEDF0EB" />
+    <SolidColorBrush x:Key="Brush.BackdropSolid" Color="#EDF0EB" />
 
     <SolidColorBrush x:Key="Brush.Surface.Reading" Color="#FAFBF9" />
     <SolidColorBrush x:Key="Brush.Surface.ReadingSolid" Color="#FAFBF9" />
     <SolidColorBrush x:Key="Brush.Surface.Card" Color="#FFFFFF" />
     <SolidColorBrush x:Key="Brush.Surface.Sunken" Color="#F1F3EF" />
 
-    <SolidColorBrush x:Key="Brush.Glass.Fill" Color="#F0F2EE" />
+    <SolidColorBrush x:Key="Brush.Glass.Fill" Color="#F4F6F2" />
     <SolidColorBrush x:Key="Brush.Glass.FillDense" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="Brush.Glass.FillSolid" Color="#F0F2EE" />
+    <SolidColorBrush x:Key="Brush.Glass.FillSolid" Color="#F4F6F2" />
     <SolidColorBrush x:Key="Brush.Glass.Stroke" Color="#D6DCD3" />
     <SolidColorBrush x:Key="Brush.Glass.StrokeSolid" Color="#D6DCD3" />
 
     <SolidColorBrush x:Key="Brush.Text" Color="#262C28" />
     <SolidColorBrush x:Key="Brush.TextMuted" Color="#55605A" />
-    <SolidColorBrush x:Key="Brush.TextSubtle" Color="#6C756E" />
+    <SolidColorBrush x:Key="Brush.TextSubtle" Color="#7A847D" />
     <SolidColorBrush x:Key="Brush.Border" Color="#DCE1D9" />
     <SolidColorBrush x:Key="Brush.Hover" Color="#14253B2E" />
     <SolidColorBrush x:Key="Brush.Pressed" Color="#24253B2E" />
@@ -63,7 +63,7 @@
     <SolidColorBrush x:Key="Brush.Connection.WaitingGlyph" Color="#5A4200" />
 
     <SolidColorBrush x:Key="Brush.Warning" Color="#8F5308" />
-    <SolidColorBrush x:Key="Brush.WarningSoft" Color="#FCEFD9" />
+    <SolidColorBrush x:Key="Brush.WarningSoft" Color="#FDF3E3" />
     <SolidColorBrush x:Key="Brush.Danger" Color="#C23B49" />
     <SolidColorBrush x:Key="Brush.DangerSoft" Color="#FDE6E9" />
     <SolidColorBrush x:Key="Brush.OnDanger" Color="#FFFFFF" />
@@ -88,7 +88,7 @@
     <SolidColorBrush x:Key="Brush.SelectedOutline" Color="Transparent" />
     <SolidColorBrush x:Key="Brush.SwitchThumb" Color="White" />
     <!-- 头像与好友头图：普通主题用成员自己的渐变，盖层透明 -->
-    <SolidColorBrush x:Key="Brush.AvatarText" Color="#263445" />
+    <SolidColorBrush x:Key="Brush.AvatarText" Color="#FFFFFF" />
     <SolidColorBrush x:Key="Brush.MemberOverlay" Color="Transparent" />
     <SolidColorBrush x:Key="Brush.MemberOutline" Color="Transparent" />
 
@@ -101,12 +101,8 @@
     <DropShadowEffect x:Key="Effect.Raised" BlurRadius="8" ShadowDepth="1" Direction="270" Opacity="0.08" Color="#1E3A2F" RenderingBias="Performance" />
     <DropShadowEffect x:Key="Effect.Floating" BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.18" Color="#1E3A2F" RenderingBias="Performance" />
 
-    <!-- 设计语言「极光公会」（2026-11-02 第二轮）：阅读区极光底、好友身份色气泡、“我”的实心渐变气泡、卡片标题色带、用量条分段色 -->
-    <LinearGradientBrush x:Key="Brush.Aurora" StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Offset="0" Color="#F5FAF7" />
-        <GradientStop Offset="0.55" Color="#EEF6F3" />
-        <GradientStop Offset="1" Color="#F3F1FA" />
-    </LinearGradientBrush>
+    <!-- 第一阶段阅读区统一为近白低饱和中性底色（移除旧绿紫极光渐变） -->
+    <SolidColorBrush x:Key="Brush.Aurora" Color="#FAFBF9" />
     <LinearGradientBrush x:Key="Brush.Bubble.MineFill" StartPoint="0,0" EndPoint="1,1">
         <GradientStop Offset="0" Color="#256652" />
         <GradientStop Offset="1" Color="#357F6B" />
@@ -231,9 +227,8 @@
     <SolidColorBrush x:Key="Brush.Glass.Fill.SeeThrough" Color="#3DF6F8F4" />
     <SolidColorBrush x:Key="Brush.Chat.Base.SeeThrough" Color="#1FFCFDFB" />
     <LinearGradientBrush x:Key="Brush.Aurora.SeeThrough" StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Offset="0" Color="#47FFFFFF" />
-        <GradientStop Offset="0.55" Color="#38F2FAF7" />
-        <GradientStop Offset="1" Color="#47F7F5FF" />
+        <GradientStop Offset="0" Color="#40FAFBF9" />
+        <GradientStop Offset="1" Color="#33F4F6F2" />
     </LinearGradientBrush>
     <SolidColorBrush x:Key="Brush.Bubble.Other.SeeThrough" Color="#D1FFFFFF" />
     <SolidColorBrush x:Key="Brush.Composer.Fill.SeeThrough" Color="#B8FFFFFF" />
@@ -333,4 +328,27 @@
     <SolidColorBrush x:Key="Brush.Callout.WarningSoft" Color="#FCF1DF" />
     <SolidColorBrush x:Key="Brush.Callout.Caution" Color="#B8303E" />
     <SolidColorBrush x:Key="Brush.Callout.CautionSoft" Color="#FCE9EB" />
+    <!-- Code Party 视觉规范新增令牌（2026-12-11，Light / Dark / HighContrast 同键映射） -->
+    <SolidColorBrush x:Key="Brush.BorderHairline" Color="#E8ECE5" />
+    <SolidColorBrush x:Key="Brush.Surface.SelectedRow" Color="#EEF6F1" />
+    <SolidColorBrush x:Key="Brush.Timeline.SkillSoft" Color="#F1ECFA" />
+    <SolidColorBrush x:Key="Brush.Timeline.Skill" Color="#6E55B8" />
+    <SolidColorBrush x:Key="Brush.Timeline.SubagentSoft" Color="#E6F1F6" />
+    <SolidColorBrush x:Key="Brush.Timeline.Subagent" Color="#2F6F8C" />
+    <SolidColorBrush x:Key="Brush.Timeline.BackgroundSoft" Color="#FBF1E2" />
+    <SolidColorBrush x:Key="Brush.Timeline.Background" Color="#9A6417" />
+    <SolidColorBrush x:Key="Brush.Timeline.PlanSoft" Color="#DDEDE5" />
+    <SolidColorBrush x:Key="Brush.Timeline.Plan" Color="#286653" />
+    <SolidColorBrush x:Key="Brush.Data.Partial" Color="#E0A04A" />
+    <SolidColorBrush x:Key="Brush.Heatmap.0" Color="#F1F3EF" />
+    <SolidColorBrush x:Key="Brush.Heatmap.1" Color="#D9EAE1" />
+    <SolidColorBrush x:Key="Brush.Heatmap.2" Color="#A9CDBD" />
+    <SolidColorBrush x:Key="Brush.Heatmap.3" Color="#6FA893" />
+    <SolidColorBrush x:Key="Brush.Heatmap.4" Color="#2F7562" />
+    <SolidColorBrush x:Key="Brush.PendingCard.Border" Color="#F1D9B0" />
+    <SolidColorBrush x:Key="Brush.PendingCard.Badge" Color="#F7E3BF" />
+    <SolidColorBrush x:Key="Brush.PendingCard.Subtext" Color="#7A6038" />
+    <SolidColorBrush x:Key="Brush.PendingCard.ButtonBorder" Color="#E6D6B8" />
+    <SolidColorBrush x:Key="Brush.TextFaint" Color="#8C968F" />
+    <SolidColorBrush x:Key="Brush.Bubble.MineMentionBg" Color="#CFE5DA" />
 </ResourceDictionary>

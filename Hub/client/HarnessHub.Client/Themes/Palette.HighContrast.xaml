@@ -188,4 +188,27 @@
     <x:Static x:Key="Brush.Callout.WarningSoft" Member="SystemColors.WindowBrush" />
     <x:Static x:Key="Brush.Callout.Caution" Member="SystemColors.WindowTextBrush" />
     <x:Static x:Key="Brush.Callout.CautionSoft" Member="SystemColors.WindowBrush" />
+    <!-- Code Party 视觉规范新增令牌（2026-12-11，高对比度退化为系统色） -->
+    <x:Static x:Key="Brush.BorderHairline" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Surface.SelectedRow" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Timeline.SkillSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Timeline.Skill" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Timeline.SubagentSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Timeline.Subagent" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Timeline.BackgroundSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Timeline.Background" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Timeline.PlanSoft" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Timeline.Plan" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.Data.Partial" Member="SystemColors.HotTrackBrush" />
+    <x:Static x:Key="Brush.Heatmap.0" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Heatmap.1" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.Heatmap.2" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Heatmap.3" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.Heatmap.4" Member="SystemColors.HighlightBrush" />
+    <x:Static x:Key="Brush.PendingCard.Border" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.PendingCard.Badge" Member="SystemColors.WindowBrush" />
+    <x:Static x:Key="Brush.PendingCard.Subtext" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.PendingCard.ButtonBorder" Member="SystemColors.WindowTextBrush" />
+    <x:Static x:Key="Brush.TextFaint" Member="SystemColors.GrayTextBrush" />
+    <x:Static x:Key="Brush.Bubble.MineMentionBg" Member="SystemColors.WindowBrush" />
 </ResourceDictionary>

@@ -284,6 +284,10 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { UsageCacheHits = false } };
         if (context.Request.Headers[DesktopProtocol.RequestUsageHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverRequestUsage = false } };
+        if (context.Request.Headers[DesktopProtocol.ChatActivitySnapshotsHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ChatActivitySnapshots = false } };
+        if (context.Request.Headers[DesktopProtocol.ActivityAttributionsHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ActivityAttributions = false } };
         if (context.Request.Headers[DesktopProtocol.TimelineActivitiesHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { TimelineActivities = false } };
         if (context.Request.Headers[DesktopProtocol.MemorySettingsHeader] != DesktopProtocol.Version)
@@ -371,7 +375,7 @@ public static class DesktopEndpointExtensions
             };
             if (messages is not null)
             {
-                var includeCards = result is PageResult<MessageView> &&
+                var includeCards = (result is MessageView or PageResult<MessageView>) &&
                     context.Request.Headers[DesktopMessageReceipts.HistoryCardsHeader] == DesktopMessageReceipts.Version;
                 var historyCards = includeCards
                     ? messages.Where(message => message.DesktopInteraction is not null)

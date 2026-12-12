@@ -3,13 +3,15 @@ using System.Windows;
 namespace HarnessHub.Client.Views.Chat;
 
 /// <summary>
-/// The timeline and composer share a centered column. The wider activity band uses the same window reference
-/// before optional sidebars, with its own width target.
+/// The chat stream and shared composer align to a centered reading column (max 860 DIP, 24 DIP side gutters),
+/// adapting gracefully down to narrow 420 DIP windows without horizontal clipping.
 /// </summary>
 public partial class ChatView
 {
-    // Kept as the narrow-window baseline; the normal target comes from the window ratio rather than a fixed minimum.
-    public const double ColumnPreferredWidth = ShellLayout.ChatColumnMinWidth, ColumnMinWidth = ShellLayout.ChatColumnMinWidth, ColumnGutter = ShellLayout.ChatColumnGutter;
+    public const double ColumnPreferredWidth = ShellLayout.ChatColumnMaxWidth;
+    public const double ColumnMinWidth = ShellLayout.ChatColumnMinWidth;
+    public const double ColumnMaxWidth = ShellLayout.ChatColumnMaxWidth;
+    public const double ColumnGutter = ShellLayout.ChatColumnGutter;
     public const double ActivityMinWidth = 300;
 
     /// <summary>
@@ -23,7 +25,7 @@ public partial class ChatView
     public static double GetColumnWidth(DependencyObject element) => (double)element.GetValue(ColumnWidthProperty);
     public static void SetColumnWidth(DependencyObject element, double value) => element.SetValue(ColumnWidthProperty, value);
 
-    /// <summary>Shared width of the timeline items and the composer (DIPs).</summary>
+    /// <summary>Shared width of the chat stream items and the composer (DIPs).</summary>
     public double ChatColumnWidth
     {
         get => (double)GetValue(ColumnWidthProperty);
@@ -33,54 +35,49 @@ public partial class ChatView
     public static readonly DependencyProperty ActivityWidthProperty = DependencyProperty.Register(
         nameof(ActivityWidth), typeof(double), typeof(ChatView), new PropertyMetadata(ActivityMinWidth));
 
-    /// <summary>Width of the activity pill group above the composer (DIPs); stable while the window keeps its size.</summary>
+    /// <summary>Width of composer status notices above the input card (DIPs).</summary>
     public double ActivityWidth
     {
         get => (double)GetValue(ActivityWidthProperty);
         private set => SetValue(ActivityWidthProperty, value);
     }
 
-    /// <summary>The column for a reading area <paramref name="area"/> DIPs wide.</summary>
+    /// <summary>The reading column width for an available chat area <paramref name="area"/> DIPs wide.</summary>
     public static double ColumnFor(double area) => ColumnFor(area, area);
 
-    /// <summary>The reference area is the window's chat space before optional sidebars, so toggles cannot change its target.</summary>
+    /// <summary>Computes the centered reading column (max 860 DIP, 24 DIP gutters on each side).</summary>
     public static double ColumnFor(double area, double referenceArea)
     {
         if (!double.IsFinite(area) || area <= 0) return ColumnMinWidth;
-        return WidthWithinGutters(area, ShellLayout.PreferredColumnWidth(referenceArea));
+        var inner = Math.Max(0, area - 2 * ColumnGutter);
+        return Math.Floor(Math.Min(ColumnMaxWidth, inner));
     }
 
-    private static double WidthWithinGutters(double area, double preferred) =>
-        Math.Floor(Math.Min(Math.Max(0, area - 2 * ColumnGutter), preferred));
-
-    /// <summary>The pill group's width for a reading area <paramref name="area"/> DIPs wide and its band target.</summary>
+    /// <summary>Compat helper kept for layout utilities.</summary>
     public static double ActivityFor(double area, double column)
     {
         if (double.IsNaN(area) || area <= 0) return Math.Min(column, ActivityMinWidth);
-        // A single pill still needs readable metrics beside its avatar. Very narrow columns may
-        // lend the band up to 30% extra width, bounded by the reading area.
-        var band = column < 330 ? Math.Min(330, column * 1.3) : column;
-        return Math.Floor(Math.Max(0, Math.Min(area - 24, band)));
+        return Math.Floor(Math.Max(0, Math.Min(area - 24, column)));
     }
 
     private void InitializeChatColumn()
     {
+        ReadingArea.SizeChanged += (_, _) => UpdateChatColumn();
         MessageHistory.SizeChanged += (_, _) => UpdateChatColumn();
         Loaded += (_, _) => UpdateChatColumn();
     }
 
     private void UpdateChatColumn()
     {
-        var area = MessageHistory.ActualWidth;
+        var area = ReadingArea.ActualWidth > 0 ? ReadingArea.ActualWidth : MessageHistory.ActualWidth;
         if (area <= 0) return;
-        var owner = Window.GetWindow(this);
-        var referenceArea = owner?.Content is FrameworkElement content && content.ActualWidth > 0 ? content.ActualWidth : area;
-        if (owner is MainWindow main && main.FindName("Root") is FrameworkElement shellRoot)
-            referenceArea = Math.Max(0, shellRoot.ActualWidth - ShellLayout.RailCollapsedWidth);
-        var column = ColumnFor(area, referenceArea);
+        var column = ColumnFor(area, area);
         if (Math.Abs(column - ChatColumnWidth) >= 0.5) ChatColumnWidth = column;
-        var activity = ActivityFor(area, WidthWithinGutters(area, ShellLayout.PreferredActivityWidth(referenceArea)));
-        if (Math.Abs(activity - ActivityWidth) >= 0.5) ActivityWidth = activity;
+        if (Math.Abs(column - ActivityWidth) >= 0.5) ActivityWidth = column;
+        if (Navigator is not null)
+            Navigator.Opacity = area >= 680 ? 1 : 0;
+        if (Navigator is not null)
+            Navigator.IsHitTestVisible = area >= 680;
         UpdateActivityCapacity();
     }
 

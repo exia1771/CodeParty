@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>全部设置</title>
+<style>/*CSS*/
+html,body{width:980px;height:760px}
+.split{flex:1;display:flex;min-height:0;border-top:1px solid var(--hair)}
+.nav{width:232px;background:var(--side);border-right:1px solid var(--hair);padding:12px 10px;display:flex;flex-direction:column}
+.search{display:flex;align-items:center;gap:8px;height:32px;border-radius:8px;background:#E8EBE6;color:var(--subtle);padding:0 10px;margin-bottom:10px}
+.search svg{width:15px;height:15px}
+.ni{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border-radius:8px;color:var(--muted);font-size:13px}
+.ni svg{width:16px;height:16px;color:var(--subtle)}
+.ni.on{background:#fff;color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(30,58,47,.08)}
+.ni.on svg{color:var(--accent-strong)}
+.sub{height:28px;display:flex;align-items:center;padding-left:36px;font-size:12.5px;color:var(--subtle);border-radius:8px}
+.content{flex:1;padding:22px 32px;overflow:hidden}
+.cap{font-size:11.5px;color:var(--subtle);margin:0 4px 8px;letter-spacing:.2px}
+.card+.cap{margin-top:20px}
+.row{display:flex;align-items:center;gap:16px;padding:14px 18px;min-height:56px}
+.row+.row{border-top:1px solid var(--hair)}
+.row .tx{flex:1;min-width:0}
+.row .tx b{display:block;font-size:13px;font-weight:500}
+.row .tx > span{display:block;font-size:12px;color:var(--subtle);margin-top:2px}
+.kbd{display:inline-block;font-family:"Cascadia Code",Consolas,monospace;font-size:11px;background:var(--sunken);border:1px solid var(--stroke);border-bottom-width:2px;border-radius:4px;padding:0 5px;color:var(--muted);margin:0 1px}
+.card{overflow:hidden}
+.nest{background:#FBFCFA;border-top:1px solid var(--hair);padding:4px 18px 4px 18px}
+.nest .row{padding:10px 0 10px 16px;min-height:46px;border-left:2px solid var(--accent-soft)}
+.nest .row+.row{border-top:none}
+.nest .row .tx b{font-weight:400;color:var(--muted)}
+.unit{font-size:12px;color:var(--subtle)}
+</style></head>
+<body><!--ICONS-->
+<div class="win">
+  <div class="tbar"><span class="ti"><svg class="i"><use href="#i-sliders"/></svg></span><b>全部设置</b><span class="sp"></span>
+    <div class="wc"><span><svg class="i"><use href="#i-min"/></svg></span><span><svg class="i"><use href="#i-max"/></svg></span><span><svg class="i"><use href="#i-x"/></svg></span></div></div>
+  <div class="split">
+    <nav class="nav">
+      <div class="search"><svg class="i"><use href="#i-search"/></svg>搜索设置</div>
+      <div class="ni"><svg class="i"><use href="#i-user"/></svg>我</div>
+      <div class="ni"><svg class="i"><use href="#i-palette"/></svg>外观</div>
+      <div class="ni on"><svg class="i"><use href="#i-kbd"/></svg>聊天输入</div>
+      <div class="ni"><svg class="i"><use href="#i-role"/></svg>角色管理</div>
+      <div class="ni"><svg class="i"><use href="#i-trash"/></svg>已删除</div>
+      <div class="ni"><svg class="i"><use href="#i-puzzle"/></svg>扩展</div>
+      <div class="sub">MCP</div><div class="sub">Skill</div>
+      <div class="ni"><svg class="i"><use href="#i-plan"/></svg>Decision API</div>
+      <div class="sub">Provider</div><div class="sub">预设</div>
+      <div class="ni"><svg class="i"><use href="#i-net"/></svg>代理</div>
+      <div class="ni"><svg class="i"><use href="#i-plug"/></svg>连接服务</div>
+      <div class="ni"><svg class="i"><use href="#i-lock"/></svg>Key Vault</div>
+      <div class="sub">网站账号</div><div class="sub">其他凭据</div>
+      <div class="ni"><svg class="i"><use href="#i-note"/></svg>Memory</div>
+    </nav>
+    <main class="content">
+      <div class="cap">发送</div>
+      <div class="card">
+        <div class="row"><div class="tx"><b>Enter 直接发送</b><span><span class="kbd">Enter</span> 发送，<span class="kbd">Shift</span>+<span class="kbd">Enter</span> 换行</span></div><div class="tog"></div></div>
+      </div>
+
+      <div class="cap">粘贴</div>
+      <div class="card">
+        <div class="row"><div class="tx"><b>长文本粘贴为附件</b><span>超过任一阈值时转为文本文件，可恢复为正文</span></div><div class="tog"></div></div>
+        <div class="nest">
+          <div class="row"><div class="tx"><b>字符数超过</b></div><div class="sel num">2000<svg class="i"><use href="#i-down"/></svg></div><span class="unit">字</span></div>
+          <div class="row"><div class="tx"><b>行数超过</b></div><div class="sel num">50<svg class="i"><use href="#i-down"/></svg></div><span class="unit">行</span></div>
+        </div>
+      </div>
+
+      <div class="cap">会话分支</div>
+      <div class="card">
+        <div class="row"><div class="tx"><b>快速列表最多显示</b><span>其余分支可在分支面板中搜索</span></div><div class="sel num">10<svg class="i"><use href="#i-down"/></svg></div><span class="unit">个</span></div>
+      </div>
+    </main>
+  </div>
+</div>
+</body></html>

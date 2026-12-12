@@ -149,7 +149,10 @@ internal static class MarkdownChatChecks
             Assert(codeRow is not null && Descendants<Border>(codeRow).Any(border => border.IsVisible && border.Padding.Left == 12),
                 "deferred code block did not create its visible bordered panel");
 
-            await ChatScroll.ScrollToItemAsync(list, tailPlain, CancellationToken.None, () => true);
+            object tailTarget = list.Items.Contains(tailPlain)
+                ? tailPlain
+                : list.Items.OfType<FriendActivityBubbleViewModel>().Single(b => ReferenceEquals(b.CurrentMessage, tailPlain));
+            await ChatScroll.ScrollToItemAsync(list, tailTarget, CancellationToken.None, () => true);
             await Until(() => Descendants<SelectableMessage>(view).All(item => !item.IsVisible || item.Text != codeMessage.CodeBlock));
             await ChatScroll.ScrollToItemAsync(list, codeMessage, CancellationToken.None, () => true);
             await Until(() => Descendants<SelectableMessage>(view).Any(item =>
@@ -236,7 +239,7 @@ internal static class MarkdownChatChecks
         var text = new TextRange(paragraph.ContentStart, paragraph.ContentEnd).Text;
         Assert(text.ReplaceLineEndings("\n") == message.Body.ReplaceLineEndings("\n"),
             "outgoing text lost literal Markdown/HTML syntax or line breaks");
-        Assert(body.Foreground.Equals(body.FindResource("Brush.Text")), "outgoing text lost bubble contrast");
+        Assert(body.Foreground.Equals(body.FindResource("Brush.Bubble.MineText")), "outgoing text lost bubble contrast");
     }
 
     private static void CheckMarkdown(SelectableMessage body, MessageItemViewModel message, bool hasTableAndFences)
@@ -398,6 +401,8 @@ internal static class MarkdownChatChecks
     {
         if (list.Items.Contains(message))
             await ChatScroll.ScrollToItemAsync(list, message, CancellationToken.None, () => true);
+        else if (list.Items.OfType<FriendActivityBubbleViewModel>().FirstOrDefault(b => ReferenceEquals(b.CurrentMessage, message)) is { } bubble)
+            await ChatScroll.ScrollToItemAsync(list, bubble, CancellationToken.None, () => true);
         else if (view is FrameworkElement { DataContext: IChatHost { SelectedGroup.Thread: { } thread } } && thread.Replies.Contains(message))
             await ChatView.RevealInlineReplyAsync(list, thread, message, CancellationToken.None, () => true);
         else throw new InvalidOperationException("real Markdown message has no realized timeline owner");

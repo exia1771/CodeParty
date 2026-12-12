@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Behaviors;
@@ -53,6 +54,7 @@ public partial class MainWindow : Window
 
     public MainWindow(MainWindowViewModel viewModel)
     {
+        ApplyFonts(viewModel.Settings);
         InitializeComponent();
         AppLocalization.Current.SyncWindowLanguage(this);
         // 2026-11-24: focus inside hidden floating tiles goes back to the chat composer.
@@ -470,10 +472,34 @@ public partial class MainWindow : Window
             : Loc.T("Shell.0118");
     }
 
+    private static void ApplyFonts(SettingsViewModel settings)
+    {
+        var resources = Application.Current.Resources;
+        var ui = (FontFamily)Application.Current.FindResource("Font.Ui");
+        void Apply(string key, FontPreference preference)
+        {
+            var font = preference.Resolve(ui);
+            if (!ReferenceEquals(resources[$"Font.{key}"], font))
+                resources[$"Font.{key}"] = font;
+            if (!Equals(resources[$"Size.{key}"], preference.Size))
+            {
+                resources[$"Size.{key}"] = preference.Size;
+                resources[$"Line.{key}"] = Math.Round(preference.Size * 1.6);
+            }
+        }
+        Apply("Menu", settings.MenuFont);
+        Apply("ChatBody", settings.ChatFont);
+        Apply("TimelineBody", settings.TimelineFont);
+        resources["Size.TimelineName"] = settings.TimelineFont.Size + 2;
+    }
+
     private void OnSettingsChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
         switch (eventArgs.PropertyName)
         {
+            case nameof(SettingsViewModel.TextFonts):
+                ApplyFonts(viewModel.Settings);
+                break;
             case nameof(SettingsViewModel.Theme):
             case nameof(SettingsViewModel.IsMaterialEnabled):
             case nameof(SettingsViewModel.IsSeeThroughGlass):
@@ -886,7 +912,7 @@ public partial class MainWindow : Window
         var width = Root.ActualWidth > 0 ? Root.ActualWidth : Width;
 
         layout = ShellLayout.Plan(width, viewModel.IsRailExpanded, expandedRailWidth, viewModel.IsRightPanelPreferred, overviewWidth,
-            rightAvailable: !viewModel.IsFriendsSection);
+            rightAvailable: false);
         applyingLayout = true;
         try
         {
@@ -908,9 +934,7 @@ public partial class MainWindow : Window
         OverviewGap.Width = new GridLength(0);
         OverviewSplitter.Visibility = Visibility.Collapsed;
         OverviewFrame.Visibility = Visibility.Collapsed;
-        OverviewPane.Visibility = viewModel.IsRightPanelPreferred && viewModel.IsChatSection
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        OverviewPane.Visibility = Visibility.Collapsed;
         // The header spans the whole row, so the chat header always reaches the caption buttons.
         ApplyCaptionInset(chatReachesCorner: true);
         UpdateChatInset();

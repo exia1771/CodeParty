@@ -161,6 +161,7 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
         ObserveLanguage();
     }
 
+    internal ReceiverWorkItem Source => item;
     public string Id => item.Id;
     public DateTimeOffset StartedAt => item.StartedAt;
     public string Kind => item.Kind;
@@ -474,8 +475,9 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
         Total = total;
         CompletedCount = Entries.Count(entry => entry.IsCompleted);
         var current = Entries.FirstOrDefault(entry => entry.IsInProgress);
-        StepNumber = current?.Index ?? CompletedCount;
+        StepNumber = current?.Index ?? Entries.LastOrDefault(entry => entry.IsCompleted)?.Index ?? 0;
         Current = current;
+        PlanUpdatedAt = snapshot.PlanUpdatedAt;
         UpdatedAt = snapshot.PlanUpdatedAt ?? snapshot.UpdatedAt;
     }
 
@@ -484,6 +486,7 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
     /// <summary>One card per friend: a refresh (or a new native session) updates that card in place.</summary>
     string HarnessHub.Client.Behaviors.IStableItem.StableKey => Owner.AgentId.ToString("N");
     public bool ShowOwner { get; }
+    internal DateTimeOffset? PlanUpdatedAt { get; }
     public FriendTasks Tasks { get; }
     public SessionTaskViewModel? CurrentTask => Tasks.Current;
     public bool HasCurrentTask => Tasks.Current is not null;
@@ -500,7 +503,7 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
     public bool CanCollapse => HasPlan || HasUnplannedActivity || HasHistory;
     public int Total { get; }
     public int CompletedCount { get; }
-    /// <summary>Index of the in-progress entry, or the completed count when none is in progress.</summary>
+    /// <summary>Index of the in-progress entry, otherwise the last completed entry in plan order.</summary>
     public int StepNumber { get; }
     public WorkPlanEntryViewModel? Current { get; }
 

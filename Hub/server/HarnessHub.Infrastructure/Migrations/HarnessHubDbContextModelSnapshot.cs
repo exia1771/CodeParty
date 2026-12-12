@@ -393,6 +393,87 @@ namespace HarnessHub.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("HarnessHub.Domain.ChatActivityTurnRecord", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AgentId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("agent_id");
+
+                    b.Property<string>("BranchId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("branch_id");
+
+                    b.Property<string>("ConnectorId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("connector_id");
+
+                    b.Property<string>("FirstStartedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("first_started_at");
+
+                    b.Property<string>("LastExecutionId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("last_execution_id");
+
+                    b.Property<string>("LastExecutionStartedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("last_execution_started_at");
+
+                    b.Property<string>("LastOutcome")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("last_outcome");
+
+                    b.Property<string>("LastOutcomeAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("last_outcome_at");
+
+                    b.Property<string>("MembershipId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("membership_id");
+
+                    b.Property<string>("NativeProgressAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("native_progress_at");
+
+                    b.Property<string>("ObservedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("observed_at");
+
+                    b.Property<string>("ProjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("SourceEventId")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("source_event_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProjectId", "AgentId");
+
+                    b.HasIndex("ProjectId", "BranchId", "Id");
+
+                    b.HasIndex("ProjectId", "BranchId", "MembershipId", "Id");
+
+                    b.HasIndex("ProjectId", "BranchId", "MembershipId", "SourceEventId")
+                        .IsUnique();
+
+                    b.ToTable("chat_activity_turns", (string)null);
+                });
+
             modelBuilder.Entity("HarnessHub.Domain.CommandRecord", b =>
                 {
                     b.Property<string>("Id")
@@ -1365,6 +1446,10 @@ namespace HarnessHub.Infrastructure.Migrations
                     b.Property<string>("ActionJson")
                         .HasColumnType("TEXT")
                         .HasColumnName("action_json");
+
+                    b.Property<string>("ActivitySourceEventId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("activity_source_event_id");
 
                     b.Property<bool>("AllowText")
                         .HasColumnType("INTEGER")
@@ -2917,6 +3002,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("session_key");
 
+                    b.Property<string>("SourceEventId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("source_event_id");
+
                     b.Property<string>("StartedAt")
                         .IsRequired()
                         .HasColumnType("TEXT")
@@ -3695,6 +3784,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("entry_id");
 
+                    b.Property<bool>("ActivitySourceConfirmed")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("activity_source_confirmed");
+
                     b.Property<string>("AgentId")
                         .IsRequired()
                         .HasColumnType("TEXT")
@@ -3802,6 +3895,8 @@ namespace HarnessHub.Infrastructure.Migrations
                         .IsUnique();
 
                     b.HasIndex("TeamId", "AgentId", "OccurredAt");
+
+                    b.HasIndex("ProjectId", "BranchId", "MembershipId", "SourceEventId");
 
                     b.ToTable("receiver_usage_entries", (string)null);
                 });
@@ -4796,6 +4891,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("observed_at");
 
+                    b.Property<string>("PlanEntriesJson")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("plan_entries_json");
+
                     b.Property<string>("PlanEntryId")
                         .HasMaxLength(64)
                         .HasColumnType("TEXT")
@@ -4819,6 +4918,10 @@ namespace HarnessHub.Infrastructure.Migrations
                     b.Property<string>("SessionTaskId")
                         .HasColumnType("TEXT")
                         .HasColumnName("session_task_id");
+
+                    b.Property<string>("SourceEventId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("source_event_id");
 
                     b.Property<string>("StartedAt")
                         .IsRequired()
@@ -4870,6 +4973,8 @@ namespace HarnessHub.Infrastructure.Migrations
                     b.HasIndex("ProjectId", "AgentId");
 
                     b.HasIndex("ProjectId", "BranchId", "Id");
+
+                    b.HasIndex("ProjectId", "BranchId", "SourceEventId", "Kind");
 
                     b.HasIndex("ProjectId", "MembershipId", "BranchId", "Id");
 
@@ -4959,6 +5064,15 @@ namespace HarnessHub.Infrastructure.Migrations
                 });
 
             modelBuilder.Entity("HarnessHub.Domain.BranchSession", b =>
+                {
+                    b.HasOne("HarnessHub.Domain.ProjectMember", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectId", "AgentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HarnessHub.Domain.ChatActivityTurnRecord", b =>
                 {
                     b.HasOne("HarnessHub.Domain.ProjectMember", null)
                         .WithMany()

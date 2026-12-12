@@ -133,6 +133,69 @@ test('Hub meta request opts into timeline activity attribution', async () => {
   try {
     const meta = await new HubClient({ baseUrl: 'http://synthetic.invalid', token: 'synthetic' }).meta();
     assert.equal(captured['X-HarnessHub-Timeline-Activities'], '1');
+    assert.equal(captured['X-HarnessHub-Activity-Attributions'], '1');
+    assert.equal(captured['X-HarnessHub-Chat-Activity-Snapshots'], '1');
     assert.equal(meta.entries.timeline_activities, true);
   } finally { globalThis.fetch = original; }
+});
+
+test('delivered source proof survives later turn, with no guessed source or old Hub extension', () => {
+  const a = '11111111-1111-4111-8111-111111111111';
+  const b = '22222222-2222-4222-8222-222222222222';
+  const work = new WorkLog({ timelineActivities: true, activityAttributions: true, backgroundTasks: true,
+    unplannedActivity: true, now: () => 1000 });
+  work.ensureSession('proof-session');
+  const route = { threadId: 'thread', binding: { workspace: { generation: 1 } }, executing: true,
+    nativeSources: new Map([
+      ['a', { threadId: 'thread', generation: 1, activitySourceEventId: a }],
+      ['b', { threadId: 'thread', generation: 1, activitySourceEventId: b }],
+      ['foreign', { threadId: 'other-thread', generation: 1, activitySourceEventId: b }],
+      ['other-generation', { threadId: 'thread', generation: 0, activitySourceEventId: b }],
+    ]) };
+  const connector = { workFor: () => work, workSync: { changed() {} } };
+  const emitWork = data => Connector.prototype.applyWork.call(connector, route, { threadId: route.threadId, ...data });
+  const emitBackground = data => Connector.prototype.applyBackground.call(connector, route, { threadId: route.threadId, ...data });
+  emitWork({ type: 'plan', turnId: 'a', plan: plan('in_progress') });
+  emitWork({ type: 'item', turnId: 'a', item: { id: 'old-tool', kind: 'command', status: 'running' } });
+  emitBackground({ turnId: 'a', id: 'old-job', task: { kind: 'command', status: 'running' } });
+  // The subsequent source is different; late updates still carry the old native identity.
+  route.currentSource = { item: { eventId: b } };
+  emitWork({ type: 'item', turnId: 'b', item: { id: 'new-tool', kind: 'command', status: 'running' } });
+  emitWork({ type: 'item', turnId: 'a', item: { id: 'old-tool', kind: 'command', status: 'completed' } });
+  emitWork({ type: 'item', turnId: 'foreign', item: { id: 'foreign-tool', kind: 'command' } });
+  emitWork({ type: 'item', turnId: 'other-generation', item: { id: 'old-generation-tool', kind: 'command' } });
+  emitBackground({ turnId: 'b', id: 'old-job', task: { status: 'completed' } });
+  emitBackground({ id: 'unknown-job', task: { kind: 'command', status: 'running' } });
+  emitBackground({ id: 'nested-job', parentTaskId: 'old-job', task: { kind: 'subagent', status: 'running' } });
+  // A spawn may precede native turn confirmation, but its explicit turn ID survives.
+  route.work = work;
+  emitBackground({ id: 'early-job', turnId: 'early', task: { kind: 'subagent', status: 'running' } });
+  emitBackground({ id: 'early-job', turnId: 'b', task: { status: 'completed' } });
+  assert.equal(work.backgroundSource('early-job'), null);
+  route.nativeSources.set('early', { threadId: 'thread', generation: 1, activitySourceEventId: a });
+  Connector.prototype.resolvePendingBackgroundSources.call(connector, route, 'thread', 'early');
+  assert.equal(work.backgroundSource('early-job'), a);
+  const payload = work.timelinePayload(work.snapshot());
+  const byItem = new Map(payload.timeline_attribution.map(row => [row.item_id, row.source_event_id]));
+  assert.equal(payload.timeline_plan_source_event_id, a);
+  assert.equal(byItem.get('old-tool'), a);
+  assert.equal(byItem.get('new-tool'), b);
+  assert.equal(byItem.get('foreign-tool'), undefined);
+  assert.equal(byItem.get('old-generation-tool'), undefined);
+  const byTask = new Map(payload.background_attribution.map(row => [row.task_id, row.source_event_id]));
+  assert.equal(byTask.get('old-job'), a);
+  assert.equal(byTask.get('nested-job'), a);
+  assert.equal(byTask.get('early-job'), a);
+  assert.equal(byTask.get('unknown-job'), undefined);
+  assert.doesNotMatch(JSON.stringify(work.persisted()), /source_event_id|activitySourceEventId/);
+  // The old server understands native turn hashes but not the new causal fields.
+  work.activityAttributions = false;
+  const downgraded = work.timelinePayload(work.snapshot());
+  assert.equal(downgraded.timeline_plan_source_event_id, undefined);
+  assert.equal(downgraded.background_attribution, undefined);
+  assert.ok(downgraded.timeline_attribution.every(row => row.source_event_id === undefined));
+  work.activityAttributions = true;
+  const restored = work.timelinePayload(work.snapshot());
+  assert.ok(restored.timeline_attribution.every(row => row.source_event_id === undefined));
+  assert.equal(restored.background_attribution, undefined);
 });

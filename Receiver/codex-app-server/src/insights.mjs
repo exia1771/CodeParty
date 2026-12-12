@@ -427,6 +427,7 @@ export class RouteInsights {
       : null);
     return {
       model,
+      nativeTurnId: this.#nativeTurnId,
       occurredAt: this.#turn?.ended_at ?? (this.#active ? new Date().toISOString() : null),
       turnDurationMs: this.#turn?.duration_ms ?? null,
       outputThroughput: throughput,

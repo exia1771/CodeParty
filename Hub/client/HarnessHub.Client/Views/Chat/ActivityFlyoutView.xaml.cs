@@ -83,7 +83,7 @@ public partial class ActivityFlyoutView : UserControl
     }
 
     /// <summary>Focus the first useful control (keyboard users land inside the flyout).</summary>
-    public void FocusFirst() => (FlyoutBack.IsVisible ? FlyoutBack : FlyoutPopOut).Focus();
+    public void FocusFirst() => (FlyoutBack.IsVisible ? FlyoutBack : FlyoutPopOut.IsVisible ? FlyoutPopOut : FlyoutClose).Focus();
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
     {

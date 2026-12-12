@@ -25,7 +25,19 @@ public sealed class SettingsViewModel : ObservableObject
     public SettingsViewModel()
     {
         ObserveLanguage(nameof(CloseHint), nameof(SendHint), nameof(LanguageStatus));
+        TextFonts = [MenuFont, ChatFont, TimelineFont];
+        foreach (var font in TextFonts)
+            font.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName is nameof(FontPreference.Family) or nameof(FontPreference.ChineseFamily) or nameof(FontPreference.Size))
+                    OnPropertyChanged(nameof(TextFonts));
+            };
     }
+
+    public FontPreference MenuFont { get; } = new("Settings.MenuFont", 13);
+    public FontPreference ChatFont { get; } = new("Settings.ChatFont", 14.5);
+    public FontPreference TimelineFont { get; } = new("Settings.TimelineFont", 13);
+    public IReadOnlyList<FontPreference> TextFonts { get; }
 
     public LanguageChoice Language
     {

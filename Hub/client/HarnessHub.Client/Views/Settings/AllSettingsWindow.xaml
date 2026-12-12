@@ -1043,6 +1043,81 @@
                                                behaviors:LiveRegion.IsLive="True" />
                                 </StackPanel>
                             </Border>
+                            <Border Style="{StaticResource Group}">
+                                <StackPanel>
+                                    <StackPanel.Resources>
+                                        <DataTemplate x:Key="FontName">
+                                            <TextBlock x:Name="FamilyName" Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding}" Value="">
+                                                    <Setter TargetName="FamilyName" Property="Text" Value="{loc:T Language.FollowSystem}" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                        <Style x:Key="FontPicker" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
+                                            <Setter Property="ItemsSource" Value="{Binding Families}" />
+                                            <Setter Property="ItemTemplate" Value="{StaticResource FontName}" />
+                                            <Setter Property="MaxDropDownHeight" Value="320" />
+                                            <Setter Property="ToolTip" Value="{Binding SelectedItem, RelativeSource={RelativeSource Self}}" />
+                                            <Style.Triggers>
+                                                <Trigger Property="SelectedIndex" Value="0">
+                                                    <Setter Property="ToolTip" Value="{loc:T Language.FollowSystem}" />
+                                                </Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </StackPanel.Resources>
+                                    <Grid x:Name="FontHeaders" Margin="100,0,108,1">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition />
+                                            <ColumnDefinition />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{loc:T Settings.ChineseFont}" Style="{StaticResource Text.Caption}" />
+                                        <TextBlock Grid.Column="1" Margin="4,0,0,0" Text="{loc:T Settings.EnglishFont}" Style="{StaticResource Text.Caption}" />
+                                    </Grid>
+                                    <ItemsControl x:Name="FontOptions" ItemsSource="{Binding Settings.TextFonts}" Focusable="False">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,3">
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition x:Name="AreaColumn" Width="100" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="56" />
+                                                        <ColumnDefinition Width="20" />
+                                                        <ColumnDefinition Width="32" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="AreaLabel" Grid.Row="1" Text="{Binding Label}" TextWrapping="Wrap" Style="{StaticResource Text.Body}" VerticalAlignment="Center" />
+                                                    <ComboBox x:Name="ChineseFamilyPicker" Grid.Row="1" Grid.Column="1" Style="{StaticResource FontPicker}" Margin="0,0,4,0"
+                                                              SelectedItem="{Binding ChineseFamily, Mode=TwoWay}" AutomationProperties.Name="{Binding ChineseLabel}" />
+                                                    <ComboBox x:Name="FamilyPicker" Grid.Row="1" Grid.Column="2" Style="{StaticResource FontPicker}" Margin="4,0,0,0"
+                                                              SelectedItem="{Binding Family, Mode=TwoWay}" AutomationProperties.Name="{Binding EnglishLabel}" />
+                                                    <TextBox x:Name="FontPixels" Grid.Row="1" Grid.Column="3" Margin="8,0,0,0" Padding="4,0" VerticalContentAlignment="Center"
+                                                             TextAlignment="Center" Style="{StaticResource FormTextBox}" ToolTip="{Binding SizeLabel}"
+                                                             Text="{Binding Size, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                             LostKeyboardFocus="OnFontSizeLostFocus" AutomationProperties.Name="{Binding SizeLabel}" />
+                                                    <TextBlock Grid.Row="1" Grid.Column="4" Text="px" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                                    <Button Grid.Row="1" Grid.Column="5" Style="{StaticResource IconButton}" Width="30" Height="30"
+                                                            Command="{Binding ResetSize}" AutomationProperties.Name="{Binding ResetLabel}" ToolTip="{Binding ResetLabel}">
+                                                        <controls:HubIcon Kind="Refresh" Width="16" Height="16" />
+                                                    </Button>
+                                                </Grid>
+                                                <DataTemplate.Triggers>
+                                                    <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
+                                                        <Setter TargetName="AreaColumn" Property="Width" Value="0" />
+                                                        <Setter TargetName="AreaLabel" Property="Grid.Row" Value="0" />
+                                                        <Setter TargetName="AreaLabel" Property="Grid.ColumnSpan" Value="6" />
+                                                        <Setter TargetName="AreaLabel" Property="Margin" Value="0,4,0,4" />
+                                                    </DataTrigger>
+                                                </DataTemplate.Triggers>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
                             <Border Style="{StaticResource Group}" BorderThickness="0">
                                 <StackPanel DataContext="{Binding Settings}">
                                     <CheckBox Style="{StaticResource ToggleSwitch}" Content="{loc:T Settings.0423}" IsChecked="{Binding IsMaterialEnabled}"

@@ -1666,6 +1666,8 @@ test('background events project collab sub-agents, their own thread activity and
   assert.deepEqual(await runtime.prompt(id, 'synthetic prompt'), { status: 'completed', finalAnswer: true });
   await delay(40);
   assert.ok(background.every(event => event.threadId === id), 'every helper belongs to the route thread');
+  assert.ok(background.some(event => event.id === 'helper-a' && event.turnId === 'synthetic-turn'), 'only the explicit spawn carries the parent native turn');
+  assert.ok(background.filter(event => event.task.operation).every(event => !event.turnId));
   assert.ok(!background.some(event => event.id === 'stranger-child'), 'threads of unknown parents are ignored');
   assert.ok(background.filter(event => event.task.operation).every(event => Number.isFinite(Date.parse(event.task.operation.at))));
   const commandEvents = background.filter(event => event.task.operation?.id === 'c1');

@@ -333,6 +333,8 @@ internal static class ReceiverWorkRules
         if (command.Snapshot.BackgroundTasks is not { Count: > 0 } tasks) return;
         var rows = session.Query<ReceiverBackgroundTaskRecord>().Where(item => item.ProjectId == member.ProjectId &&
             item.MembershipId == member.MembershipId && item.BranchId == branchId).ToList();
+        var sources = (command.BackgroundAttribution ?? []).ToDictionary(row => row.TaskId, row => row.SourceEventId, StringComparer.Ordinal);
+        ActivitySourceResolver? resolver = null;
         var byKey = rows.Where(item => item.SessionKey == command.SessionKey)
             .ToDictionary(item => item.TaskId, StringComparer.Ordinal);
         foreach (var task in tasks)
@@ -345,6 +347,10 @@ internal static class ReceiverWorkRules
                 rows.Add(row);
                 byKey[task.Id] = row;
             }
+            if (row.SourceEventId is null && sources.TryGetValue(task.Id, out var eventId) &&
+                (resolver ??= new ActivitySourceResolver(session, member.ProjectId, branchId))
+                    .Delivered(member.MembershipId, member.AgentId, connectorId, eventId) is not null)
+                row.BindSource(eventId);
             var stored = task;
             if (task.Kind == ReceiverBackgroundTaskKinds.Subagent)
             {

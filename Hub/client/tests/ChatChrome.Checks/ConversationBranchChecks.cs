@@ -209,7 +209,7 @@ internal static partial class ConversationBranchChecks
         }
     }
 
-    private static void CheckBranchTitleTruncationAndClearance(string? screenshots)
+    internal static void CheckBranchTitleTruncationAndClearance(string? screenshots)
     {
         using var hub = new BranchHub();
         hub.Foreground.Add(hub.B1);
@@ -238,7 +238,7 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => Row(branches, hub.B2).UnreadCount == 1, "truncation check unread count");
             Drain();
 
-            var headerBar = (FrameworkElement)chat.FindName("HeaderBar");
+            var headerBar = (FrameworkElement)chat.FindName("TitleRow");
             var headerTools = (FrameworkElement)chat.FindName("HeaderTools");
             var heading = (Panel)chat.FindName("ConversationHeading");
             var title = (TextBlock)chat.FindName("ConversationTitle");
@@ -246,17 +246,31 @@ internal static partial class ConversationBranchChecks
                 "long title header retained the removed unread badge or grid");
             var titlePos = title.TranslatePoint(new Point(0, 0), headerBar);
             var toolsPos = headerTools.TranslatePoint(new Point(0, 0), headerBar);
-            Assert(title.ActualWidth < 360 && titlePos.X + title.ActualWidth <= toolsPos.X + 0.5,
-                $"long title did not elide cleanly before the header tools: titleWidth={title.ActualWidth:0.#}, titleRight={titlePos.X + title.ActualWidth:0.#}, toolsX={toolsPos.X:0.#}");
+            FlatShellChecks.AssertCompactHeading(chat);
+            var fullTitle = new TextBlock { Text = longTitle, FontFamily = title.FontFamily, FontWeight = title.FontWeight, FontSize = title.FontSize };
+            fullTitle.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Assert(title.ActualWidth > 0 && title.ActualWidth < fullTitle.DesiredSize.Width
+                && titlePos.X + title.ActualWidth <= headerBar.ActualWidth
+                && titlePos.X + title.ActualWidth < toolsPos.X,
+                $"long title overlapped the header tools: title={title.RenderSize}, tools={toolsPos}");
             Save(window, screenshots, "branch-title-long.png");
+            Guid? requested = null;
+            branches.OpenWindowRequested += id => requested = id;
+            Invoke((Button)chat.FindName("BranchPopOutButton"));
+            WaitFor(() => requested == hub.B1, "pop out the viewed branch");
+            Invoke((Button)chat.FindName("ExtensionsButton"));
+            WaitFor(() => window.OwnedWindows.OfType<ConversationExtensionsWindow>().Any(), "open session extensions");
+            var extensions = window.OwnedWindows.OfType<ConversationExtensionsWindow>().Single();
+            Assert(extensions.DataContext == group.WorkspaceSessions!.Extensions, "extensions targeted the wrong workspace");
+            extensions.Close();
 
             branches.RequestSwitchCommand.Execute(Row(branches, hub.B2));
             WaitFor(() => branches.ViewedBranchId == hub.B2 && branches.OtherUnreadCount == 0, "cleared unread on narrow switch");
             Drain();
             Assert(chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null
-                && Math.Abs(heading.ActualHeight - title.ActualHeight) <= 1.5
                 && Math.Abs(heading.TranslatePoint(new Point(0, heading.ActualHeight / 2.0), headerBar).Y - headerBar.ActualHeight / 2.0) <= 2.5,
-                "switching branches did not keep a centered single-row title without the removed badge");
+                "switching branches did not keep the heading centered vertically");
+            FlatShellChecks.AssertCompactHeading(chat);
         }
         finally
         {
@@ -296,13 +310,13 @@ internal static partial class ConversationBranchChecks
                 && chat.FindName("BranchButtonTitle") is null && chat.FindName("BranchStateTag") is null
                 && chat.FindName("BranchHeaderLine") is null,
                 "duplicate or retired branch header controls are still in ChatView");
-            var headerBar = (FrameworkElement)chat.FindName("HeaderBar");
+            var headerBar = (FrameworkElement)chat.FindName("TitleRow");
             var title = (TextBlock)chat.FindName("ConversationTitle");
             var heading = (Panel)chat.FindName("ConversationHeading");
             Assert(chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null
-                && heading.Children.IndexOf(title) == 0
-                && Math.Abs(heading.ActualHeight - title.ActualHeight) <= 1.5,
+                && heading.IsAncestorOf(title),
                 "header retained the removed branch unread badge/grid or vertical blank space");
+            FlatShellChecks.AssertCompactHeading(chat);
             var titleCenterNoBadge = heading.TranslatePoint(new Point(0, heading.ActualHeight / 2.0), headerBar).Y;
             Assert(Math.Abs(titleCenterNoBadge - headerBar.ActualHeight / 2.0) <= 2.5,
                 "zero-unread conversation heading is not vertically centered in the header bar");
@@ -677,9 +691,9 @@ internal static partial class ConversationBranchChecks
             WaitFor(() => branches.ViewedBranchId == hub.B2 && Bodies(group).SequenceEqual(hub.Messages[hub.B2].Select(message => message.Body)), "view B2 again");
             Drain();
             Assert(Row(branches, hub.B2).UnreadCount == 0 && branches.OtherUnreadCount == 0
-                && chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null
-                && Math.Abs(heading.ActualHeight - title.ActualHeight) <= 1.5,
+                && chat.FindName("BranchUnreadBadge") is null && chat.FindName("BranchTitleRow") is null,
                 "viewing a branch did not clear its mark or the removed header badge/grid still occupies space");
+            FlatShellChecks.AssertCompactHeading(chat);
             Save(window, screenshots, "branch-unread-cleared.png");
             group.Draft = string.Empty;
             var composer = (TextBox)chat.FindName("Composer");

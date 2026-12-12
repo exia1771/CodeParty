@@ -432,6 +432,308 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
     }
 
     [Fact]
+    public async Task Chat_snapshots_keep_proved_observations_and_plan_versions_after_live_state_changes()
+    {
+        var route = await RouteAsync();
+        var project = route.ProjectId;
+        var branch = (await Queries.GetSnapshotAsync(project)).Project.ActiveBranchId!.Value;
+        var commands = fixture.GetService<ICommandService>();
+        async Task<(Guid MessageId, Guid EventId)> Input(Guid? reply = null)
+        {
+            var sent = await commands.SendMessageAsync(project, new SendMessageCommand
+            { Body = "Fixed synthetic input", ParentMessageId = reply, Mentions = [route.World.Developer.Agent.AgentId],
+                ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options());
+            await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+            var evt = read.QueryNoTracking<EventRecord>().Single(row => row.ProjectId == project &&
+                row.Type == "message.created" && row.EntityId == sent.Data.MessageId);
+            return (sent.Data.MessageId, evt.EventId);
+        }
+        var a = await Input();
+        var b = await Input(a.MessageId);
+        var deliveredOnly = await Input();
+        var actionA = ReceiverKeys.ActionId(a.EventId);
+        var actionB = ReceiverKeys.ActionId(b.EventId);
+        var first = new ReceiverActiveTurn { ActionId = actionA, ExecutionId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow };
+        await ReportAsync(route, first);
+        var command = Command(route, "snapshot-history", 1) with
+        {
+            TimelinePlanTurnKey = new string('a', 64), TimelinePlanSourceEventId = a.EventId
+        };
+        Assert.True((await SyncAsync(route, command)).Accepted);
+        var second = new ReceiverActiveTurn { ActionId = actionB, ExecutionId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow };
+        var outcome = new ReceiverOutcome { EventId = a.EventId, ActionId = actionA, Outcome = ReceiverOutcomes.NoPublicReply, At = fixture.Clock.UtcNow };
+        await ReportAsync(route, second, outcome);
+        var planB = command.Snapshot.Plan.Select(entry => entry with { Text = "Fixed replacement checklist", Status = "completed" }).ToArray();
+        Assert.True((await SyncAsync(route, command with { Revision = 2,
+            TimelinePlanTurnKey = new string('b', 64), TimelinePlanSourceEventId = b.EventId,
+            Snapshot = command.Snapshot with { Plan = planB, PlanUpdatedAt = At.AddSeconds(1) } })).Accepted);
+        await ReportAsync(route, second, outcome);
+        await ReportAsync(route, outcome: new ReceiverOutcome { EventId = deliveredOnly.EventId,
+            Outcome = ReceiverOutcomes.Unknown, At = fixture.Clock.UtcNow });
+        var one = await Admin.GetChatActivitySnapshotsAsync(project, branch, new() { Limit = 1 });
+        Assert.True(one.HasMore);
+        Assert.Equal("partial", one.Coverage);
+        var itemB = Assert.Single(one.Items);
+        Assert.Equal(b.MessageId, itemB.Attribution.AnchorMessageId);
+        Assert.Equal(second, itemB.LastExecution);
+        Assert.Null(itemB.LastOutcome);
+        Assert.Equal("Fixed replacement checklist", itemB.Plan!.Entries![0].Text);
+        var two = await Admin.GetChatActivitySnapshotsAsync(project, branch, new() { BeforeSequence = one.NextSequence, Limit = 1 });
+        Assert.False(two.HasMore);
+        var itemA = Assert.Single(two.Items);
+        Assert.Equal(a.MessageId, itemA.Attribution.AnchorMessageId);
+        Assert.Equal(first, itemA.LastExecution);
+        Assert.Equal(outcome, itemA.LastOutcome);
+        Assert.Equal("Fixed first step", itemA.Plan!.Entries![0].Text);
+        Assert.Empty(itemA.Usage);
+        Assert.True(one.LatestSequence > two.NextSequence);
+        var targeted = new ChatActivitySnapshotQuery { IncludeHistory = false,
+            Turns = [new(route.MembershipId, actionA), new(route.MembershipId, actionA),
+                new(route.MembershipId, ReceiverKeys.ActionId(deliveredOnly.EventId)), new(Guid.NewGuid(), actionA)] };
+        var detail = await Admin.GetChatActivitySnapshotsAsync(project, branch, targeted);
+        Assert.Null(detail.NextSequence);
+        Assert.Equal(a.EventId, Assert.Single(detail.Items).Attribution.SourceEventId);
+        using (var remote = new RemoteServiceFactory(new DesktopConnectionOptions { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, fixture.Client))
+        {
+            var rpc = await remote.Create<IAdminService>().GetChatActivitySnapshotsAsync(project, branch, targeted);
+            Assert.Equal(JsonSerializer.Serialize(detail, HarnessJson.Options), JsonSerializer.Serialize(rpc, HarnessJson.Options));
+        }
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
+        using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+            Assert.Equal(BusinessErrorCodes.Forbidden, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+                Admin.GetChatActivitySnapshotsAsync(project, branch, targeted))).Code);
+        await Admin.ClearConversationBranchHistoryAsync(project, branch, fixture.Options());
+        Assert.Empty((await Admin.GetChatActivitySnapshotsAsync(project, branch, targeted)).Items);
+        Assert.Empty((await Admin.GetChatActivitySnapshotsAsync(project, branch, new())).Items);
+    }
+
+    [Fact]
+    public async Task Chat_snapshots_keep_parallel_members_distinct_and_scope_pagination_to_branch()
+    {
+        var route = await RouteAsync();
+        var project = route.ProjectId;
+        var branch = (await Queries.GetSnapshotAsync(project)).Project.ActiveBranchId!.Value;
+        var lead = route.World.Lead;
+        var invite = await Admin.InviteProjectMembersAsync(project, new InviteProjectMembersCommand
+        { Members = [new InviteMemberSelection { AgentId = lead.Agent.AgentId, ConnectorId = lead.Connector.ConnectorId }] }, fixture.Options());
+        var leadMembership = invite.Data.Members.Single(row => row.AgentId == lead.Agent.AgentId).MembershipId;
+        var leadBinding = (await Queries.GetMembersAsync(project)).Members.Single(row => row.AgentId == lead.Agent.AgentId).Workspace!;
+        var leadRoute = new Route { World = route.World, ProjectId = project, MembershipId = leadMembership, Binding = leadBinding };
+        await ReportAsync(leadRoute, client: lead.Client);
+        async Task<(Guid MessageId, Guid EventId)> Input(Guid[] mentions, Guid? reply = null)
+        {
+            var sent = await fixture.GetService<ICommandService>().SendMessageAsync(project, new SendMessageCommand
+            { Body = "Synthetic input", Mentions = mentions, ParentMessageId = reply,
+                ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options());
+            await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+            var evt = read.QueryNoTracking<EventRecord>().Single(row => row.ProjectId == project &&
+                row.Type == "message.created" && row.EntityId == sent.Data.MessageId);
+            return (sent.Data.MessageId, evt.EventId);
+        }
+        var dev = route.World.Developer.Agent.AgentId;
+        var root = await Input([dev, lead.Agent.AgentId]);
+        var action = ReceiverKeys.ActionId(root.EventId);
+        var first = new ReceiverActiveTurn { ActionId = action, ExecutionId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow };
+        var parallel = first with { ExecutionId = Guid.NewGuid() };
+        await ReportAsync(route, first);
+        await ReportAsync(leadRoute, parallel, client: lead.Client);
+        var initial = await Admin.GetChatActivitySnapshotsAsync(project, branch, new());
+        Assert.Equal(2, initial.Items.Count);
+        Assert.Equal(2, initial.Items.Select(row => row.Attribution.MembershipId).Distinct().Count());
+        var reply = await Input([dev], root.MessageId);
+        var replyAction = ReceiverKeys.ActionId(reply.EventId);
+        // An actual reported outcome can prove a silent completed action, even if no
+        // active heartbeat was observed. Its start/execution remain unknown.
+        var result = new ReceiverOutcome { EventId = reply.EventId, ActionId = replyAction,
+            Outcome = ReceiverOutcomes.NoPublicReply, At = fixture.Clock.UtcNow };
+        await ReportAsync(route, outcome: result);
+        var query = new ChatActivitySnapshotQuery { AfterSequence = initial.LatestSequence,
+            Turns = [new(leadMembership, action), new(route.MembershipId, replyAction)] };
+        var updated = await Admin.GetChatActivitySnapshotsAsync(project, branch, query);
+        Assert.Equal(2, updated.Items.Count);
+        var newItem = Assert.Single(updated.Items, row => row.Attribution.ActionId == replyAction);
+        Assert.Equal(reply.MessageId, newItem.Attribution.AnchorMessageId);
+        Assert.Equal(result, newItem.LastOutcome);
+        Assert.Null(newItem.LastExecution);
+        Assert.Null(newItem.FirstStartedAt);
+        Assert.Equal(newItem.Sequence, updated.NextSequence);
+        var unchanged = Assert.Single(updated.Items, row => row.Attribution.MembershipId == leadMembership);
+        Assert.Equal(root.MessageId, unchanged.Attribution.AnchorMessageId);
+        Assert.Equal(parallel, unchanged.LastExecution);
+        Assert.Null(unchanged.LastOutcome);
+        Assert.Equal(3, (await Admin.GetChatActivitySnapshotsAsync(project, branch, new())).Items.Count);
+        var branches = await Queries.GetConversationBranchesAsync(project);
+        var created = (await Admin.CreateConversationBranchAsync(project,
+            new HarnessHub.Contracts.Branches.CreateConversationBranchCommand { ExpectedBranchRevision = branches.BranchRevision,
+                ExpectedActiveBranchId = branches.ActiveBranchId, CreateOnly = true }, fixture.Options())).Data;
+        var other = created.Branches.Single(item => item.BranchId != branch).BranchId;
+        Assert.Empty((await Admin.GetChatActivitySnapshotsAsync(project, other, query)).Items);
+    }
+
+    [Fact]
+    public async Task Activity_attribution_uses_the_original_delivery_and_never_rebinds_late_work()
+    {
+        var route = await RouteAsync();
+        var project = route.ProjectId;
+        var branch = (await Queries.GetSnapshotAsync(project)).Project.ActiveBranchId!.Value;
+        var agent = route.World.Developer.Agent.AgentId;
+        var commands = fixture.GetService<ICommandService>();
+        async Task<(Guid MessageId, Guid EventId)> Input()
+        {
+            var sent = await commands.SendMessageAsync(project, new SendMessageCommand
+            { Body = "Fixed synthetic input", Mentions = [agent], ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options());
+            await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+            var evt = read.QueryNoTracking<EventRecord>().Single(row => row.ProjectId == project &&
+                row.Type == "message.created" && row.EntityId == sent.Data.MessageId);
+            return (sent.Data.MessageId, evt.EventId);
+        }
+        var a = await Input();
+        var b = await Input();
+        var turnA = new ActivityTurnRef(route.MembershipId, ReceiverKeys.ActionId(a.EventId));
+        var turnB = new ActivityTurnRef(route.MembershipId, ReceiverKeys.ActionId(b.EventId));
+        var key = $"act:{turnA.ActionId}:1";
+        var sent = await fixture.SendCommandAsync<SendMessageResult>(route.World.Developer.Client, project,
+            CommandOperations.MessagesSend, new SendMessageCommand { MembershipId = route.MembershipId,
+                Body = "Fixed reply without a parent", ClientMessageId = key }, key);
+        var replyId = sent.Data.MessageId;
+        var command = Command(route, "activity-proof", 1);
+        var nativeKey = new string('a', 64);
+        var background = new ReceiverBackgroundTask { Id = "fixed-bg", Kind = "command", Status = "running", StartedAt = At, UpdatedAt = At };
+        command = command with
+        {
+            Snapshot = command.Snapshot with
+            {
+                BackgroundTasks = [background],
+                UnplannedActivity = new ReceiverWorkActivity { Items = [new ReceiverWorkItem
+                { Id = "unknown-delivery-tool", Kind = "tool", Status = "completed", StartedAt = At }] }
+            },
+            TimelineAttribution = [new() { ItemId = "call-1", TurnKey = nativeKey, SourceEventId = a.EventId },
+                new() { ItemId = "unknown-delivery-tool", TurnKey = nativeKey, SourceEventId = Guid.NewGuid() }],
+            TimelinePlanTurnKey = nativeKey, TimelinePlanSourceEventId = a.EventId,
+            BackgroundAttribution = [new(background.Id, a.EventId)]
+        };
+        Assert.True((await SyncAsync(route, command)).Accepted);
+        var timeline = await Admin.GetTimelineActivitiesAsync(project, branch, new());
+        Assert.Equal(3, timeline.Items.Count);
+        var bgRef = new ActivityBackgroundRef(route.MembershipId, command.SessionKey, background.Id);
+        var query = new ActivityAttributionQuery
+        {
+            Turns = [turnA, turnB, new(Guid.NewGuid(), turnA.ActionId)],
+            MessageIds = [a.MessageId, replyId, Guid.NewGuid()],
+            ActivityIds = timeline.Items.Select(item => item.ActivityId).ToArray(),
+            BackgroundTasks = [bgRef]
+        };
+        var result = await Admin.GetActivityAttributionsAsync(project, branch, query);
+        using (var remote = new RemoteServiceFactory(new DesktopConnectionOptions { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, fixture.Client))
+        {
+            var rpc = await remote.Create<IAdminService>().GetActivityAttributionsAsync(project, branch, query);
+            Assert.Equal(result.Turns, rpc.Turns);
+            Assert.Equal(result.Messages, rpc.Messages);
+            Assert.Equal(result.Activities, rpc.Activities);
+            Assert.Equal(result.BackgroundTasks, rpc.BackgroundTasks);
+        }
+        var principal = await fixture.GetService<IConnectorAuthenticator>().AuthenticateAsync(route.World.Developer.Token, CancellationToken.None);
+        using (fixture.GetService<IPrincipalAccessor>().Push(principal))
+            Assert.Equal(BusinessErrorCodes.Forbidden, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+                Admin.GetActivityAttributionsAsync(project, branch, query))).Code);
+        Assert.Equal(2, result.Turns.Count);
+        Assert.Equal(a.MessageId, Assert.Single(result.Turns, turn => turn.ActionId == turnA.ActionId).AnchorMessageId);
+        Assert.Equal(b.MessageId, Assert.Single(result.Turns, turn => turn.ActionId == turnB.ActionId).AnchorMessageId);
+        var reply = Assert.Single(result.Messages);
+        Assert.Equal(replyId, reply.MessageId);
+        Assert.Equal(a.MessageId, reply.Attribution.SourceMessageId);
+        Assert.Equal(a.MessageId, reply.Attribution.AnchorMessageId);
+        Assert.Equal(2, result.Activities.Count);
+        Assert.All(result.Activities, item => Assert.Equal(a.EventId, item.Attribution.SourceEventId));
+        Assert.Equal(a.EventId, Assert.Single(result.BackgroundTasks).Attribution.SourceEventId);
+
+        // A real later input, but not the origin of these already observed items.
+        var completed = background with { Status = "completed", EndedAt = At.AddSeconds(9), UpdatedAt = At.AddSeconds(9) };
+        Assert.True((await SyncAsync(route, command with
+        {
+            Revision = 2, Snapshot = command.Snapshot with { BackgroundTasks = [completed] },
+            TimelineAttribution = [new() { ItemId = "call-1", TurnKey = nativeKey, SourceEventId = b.EventId }],
+            BackgroundAttribution = [new(background.Id, b.EventId)]
+        })).Accepted);
+        var after = await Admin.GetActivityAttributionsAsync(project, branch, query);
+        Assert.Equal(result.Activities, after.Activities);
+        Assert.Equal(result.BackgroundTasks, after.BackgroundTasks);
+        // Older Receiver omitted the opt-in fields; known bindings remain immutable.
+        Assert.True((await SyncAsync(route, command with { Revision = 3, TimelineAttribution = null, TimelinePlanSourceEventId = null,
+            TimelinePlanTurnKey = null, BackgroundAttribution = null })).Accepted);
+        Assert.Equal(result.BackgroundTasks, (await Admin.GetActivityAttributionsAsync(project, branch, query)).BackgroundTasks);
+
+        var branches = await Queries.GetConversationBranchesAsync(project);
+        var created = (await Admin.CreateConversationBranchAsync(project,
+            new HarnessHub.Contracts.Branches.CreateConversationBranchCommand { ExpectedBranchRevision = branches.BranchRevision,
+                ExpectedActiveBranchId = branches.ActiveBranchId, CreateOnly = true }, fixture.Options())).Data;
+        var other = created.Branches.Single(item => item.BranchId != branch).BranchId;
+        var isolated = await Admin.GetActivityAttributionsAsync(project, other, query);
+        Assert.Empty(isolated.Turns);
+        Assert.Empty(isolated.Messages);
+        Assert.Empty(isolated.Activities);
+        Assert.Empty(isolated.BackgroundTasks);
+        await Admin.ClearConversationBranchHistoryAsync(project, branch, fixture.Options());
+        var cleared = await Admin.GetActivityAttributionsAsync(project, branch, query);
+        Assert.Empty(cleared.Turns);
+        Assert.Empty(cleared.Messages);
+        Assert.Empty(cleared.Activities);
+        Assert.Empty(cleared.BackgroundTasks);
+    }
+
+    [Fact]
+    public async Task Activity_attribution_keeps_broadcast_memberships_separate_and_follows_friend_relay()
+    {
+        var route = await RouteAsync();
+        var project = route.ProjectId;
+        var branch = (await Queries.GetSnapshotAsync(project)).Project.ActiveBranchId!.Value;
+        var lead = route.World.Lead;
+        var dev = route.World.Developer;
+        var invited = await Admin.InviteProjectMembersAsync(project, new InviteProjectMembersCommand
+        { Members = [new InviteMemberSelection { AgentId = lead.Agent.AgentId, ConnectorId = lead.Connector.ConnectorId }] }, fixture.Options());
+        var leadMember = invited.Data.Members.Single(row => row.AgentId == lead.Agent.AgentId).MembershipId;
+        var sent = await fixture.GetService<ICommandService>().SendMessageAsync(project, new SendMessageCommand
+        { Body = "Fixed broadcast input", Mentions = [dev.Agent.AgentId, lead.Agent.AgentId], ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options());
+        async Task<Guid> EventId(Guid messageId)
+        {
+            await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+            return read.QueryNoTracking<EventRecord>().Single(row => row.ProjectId == project &&
+                row.Type == "message.created" && row.EntityId == messageId).EventId;
+        }
+        var source = await EventId(sent.Data.MessageId);
+        var a = await fixture.GetService<ICommandService>().SendMessageAsync(project, new SendMessageCommand
+        { Body = "Fixed independent input A", Mentions = [dev.Agent.AgentId], ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options());
+        var b = await fixture.GetService<ICommandService>().SendMessageAsync(project, new SendMessageCommand
+        { Body = "Fixed independent input B", Mentions = [lead.Agent.AgentId], ClientMessageId = Guid.NewGuid().ToString("N") }, fixture.Options());
+        var actionA = ReceiverKeys.ActionId(await EventId(a.Data.MessageId));
+        var actionB = ReceiverKeys.ActionId(await EventId(b.Data.MessageId));
+        var action = ReceiverKeys.ActionId(source);
+        var key = $"act:{action}:1";
+        var relay = await fixture.SendCommandAsync<SendMessageResult>(dev.Client, project, CommandOperations.MessagesSend,
+            new SendMessageCommand { MembershipId = route.MembershipId, Body = "Fixed friend relay",
+                Mentions = [lead.Agent.AgentId], ClientMessageId = key }, key);
+        var relayEvent = await EventId(relay.Data.MessageId);
+        var unknown = await fixture.SendCommandAsync<SendMessageResult>(lead.Client, project, CommandOperations.MessagesSend,
+            new SendMessageCommand { MembershipId = leadMember, Body = "Fixed unbound message", ClientMessageId = Guid.NewGuid().ToString("N") });
+        var query = new ActivityAttributionQuery
+        {
+            Turns = [new(route.MembershipId, action), new(leadMember, action), new(leadMember, ReceiverKeys.ActionId(relayEvent)),
+                new(route.MembershipId, actionA), new(leadMember, actionB)],
+            MessageIds = [relay.Data.MessageId, unknown.Data.MessageId]
+        };
+        var result = await Admin.GetActivityAttributionsAsync(project, branch, query);
+        Assert.Equal(5, result.Turns.Count);
+        Assert.Equal(2, result.Turns.Where(row => row.ActionId == action).Select(row => row.MembershipId).Distinct().Count());
+        var relayTurn = Assert.Single(result.Turns, row => row.SourceEventId == relayEvent);
+        Assert.Equal(relay.Data.MessageId, relayTurn.SourceMessageId);
+        Assert.Equal(sent.Data.MessageId, relayTurn.AnchorMessageId);
+        Assert.Equal(relay.Data.MessageId, Assert.Single(result.Messages).MessageId);
+        Assert.All(result.Turns.Where(row => row.ActionId == action), row => Assert.Equal(sent.Data.MessageId, row.AnchorMessageId));
+        Assert.Equal(a.Data.MessageId, Assert.Single(result.Turns, row => row.ActionId == actionA).AnchorMessageId);
+        Assert.Equal(b.Data.MessageId, Assert.Single(result.Turns, row => row.ActionId == actionB).AnchorMessageId);
+    }
+
+    [Fact]
     public async Task Timeline_observes_real_changes_without_private_payload_or_inferred_ancestry()
     {
         var route = await RouteAsync();
@@ -710,6 +1012,8 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
             Assert.NotEqual(fixture.DataDirectory, other.DataDirectory);
             Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
                 other.GetService<IAdminService>().GetTimelineActivitiesAsync(route.ProjectId, branch, new()))).Code);
+            Assert.Equal(BusinessErrorCodes.NotFound, (await Assert.ThrowsAnyAsync<HarnessHubBusinessException>(() =>
+                other.GetService<IAdminService>().GetActivityAttributionsAsync(route.ProjectId, branch, new()))).Code);
             await using var read = await other.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
             Assert.Empty(read.QueryNoTracking<TimelineActivityRecord>().ToList());
         }
@@ -720,6 +1024,8 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
     public async Task Timeline_capability_is_opt_in_for_public_and_desktop_meta()
     {
         foreach (var optIn in new[] { false, true })
+        foreach (var activityOptIn in new[] { false, true })
+        foreach (var snapshotOptIn in new[] { false, true })
         foreach (var desktop in new[] { false, true })
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, desktop ? "/desktop/v1/connection" : "/api/v1/meta");
@@ -729,12 +1035,18 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
                 request.Headers.Add(DesktopProtocol.VersionHeader, DesktopProtocol.Version);
             }
             if (optIn) request.Headers.Add(DesktopProtocol.TimelineActivitiesHeader, DesktopProtocol.Version);
+            if (activityOptIn) request.Headers.Add(DesktopProtocol.ActivityAttributionsHeader, DesktopProtocol.Version);
+            if (snapshotOptIn) request.Headers.Add(DesktopProtocol.ChatActivitySnapshotsHeader, DesktopProtocol.Version);
             using var response = await fixture.Client.SendAsync(request);
             response.EnsureSuccessStatusCode();
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             var entries = json.RootElement.GetProperty(desktop ? "meta" : "data").GetProperty("entries");
             Assert.Equal(optIn, entries.TryGetProperty("timeline_activities", out var flag));
             if (optIn) Assert.True(flag.GetBoolean());
+            Assert.Equal(activityOptIn, entries.TryGetProperty("activity_attributions", out var activityFlag));
+            if (activityOptIn) Assert.True(activityFlag.GetBoolean());
+            Assert.Equal(snapshotOptIn, entries.TryGetProperty("chat_activity_snapshots", out var snapshotFlag));
+            if (snapshotOptIn) Assert.True(snapshotFlag.GetBoolean());
         }
     }
 
@@ -879,7 +1191,7 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
         return route;
     }
 
-    private async Task ReportAsync(Route route)
+    private async Task ReportAsync(Route route, ReceiverActiveTurn? active = null, ReceiverOutcome? outcome = null, HttpClient? client = null)
     {
         var seq = ++route.Seq;
         var report = new ReceiverReportCommand
@@ -888,12 +1200,13 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
             InstanceStartedAt = route.StartedAt, Seq = seq, TtlSeconds = 90,
             Receiver = new ReceiverIdentity { Implementation = "fixed-test-receiver", ImplementationVersion = "1", ProfileVersion = "1", Transport = "stdio" },
             Capabilities = new Dictionary<string, ReceiverCapability> { [ReceiverCapabilityKeys.WorkspaceSessions] = new() { State = "supported" } },
-            Session = "ready", Activity = "idle", ActivitySince = route.StartedAt, WaitingInteractionIds = [],
-            Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 0, WaitingUser = 0, Failed = 0, Unknown = 0 },
+            Session = "ready", Activity = active is null ? "idle" : "responding", ActivitySince = route.StartedAt, WaitingInteractionIds = [],
+            ActiveTurn = active, LastOutcome = outcome,
+            Queue = new ReceiverQueueCounts { Queued = 0, InFlight = active is null ? 0 : 1, WaitingUser = 0, Failed = 0, Unknown = 0 },
             Workspace = new ReceiverWorkspaceReport { Generation = route.Binding.Generation, RequestId = route.Binding.RequestId, State = "ready",
                 ActualPath = fixture.DataDirectory, HostName = Environment.MachineName, PathKind = "windows" }
         };
-        using var response = await fixture.PostCommandRawAsync(route.World.Developer.Client, route.ProjectId, CommandOperations.ReceiversReport,
+        using var response = await fixture.PostCommandRawAsync(client ?? route.World.Developer.Client, route.ProjectId, CommandOperations.ReceiversReport,
             JsonSerializer.SerializeToElement(report, HarnessJson.Options), ReceiverKeys.Report(route.InstanceId, seq));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }

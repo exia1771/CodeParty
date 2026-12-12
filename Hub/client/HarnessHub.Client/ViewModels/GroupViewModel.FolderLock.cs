@@ -51,12 +51,12 @@ public sealed partial class GroupViewModel
 
     public bool IsFolderLocked => FolderLockReason is not null;
 
-    internal ConversationBranchItemViewModel? ViewedWorkspaceBranch =>
+    public ConversationBranchItemViewModel? ViewedWorkspaceBranch =>
         !IsTaskConversation && branches?.ViewedBranch is { WorkspaceFolderLocked: not null } branch ? branch : null;
 
-    internal string? ViewedWorkspacePath => ViewedWorkspaceBranch?.WorkspacePath;
+    public string? ViewedWorkspacePath => ViewedWorkspaceBranch?.WorkspacePath;
 
-    internal string? ViewedFolderLockReason
+    public string? ViewedFolderLockReason
     {
         get
         {

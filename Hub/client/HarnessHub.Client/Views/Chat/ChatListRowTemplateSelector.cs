@@ -19,8 +19,11 @@ public sealed class ChatListRowTemplateSelector : DataTemplateSelector
     public DataTemplate? TaskTemplate { get; set; }
     public DataTemplate? DecisionTemplate { get; set; }
     public DataTemplate? PhaseTemplate { get; set; }
+    public DataTemplate? CollapsedPhaseTemplate { get; set; }
     public DataTemplate? BackgroundTemplate { get; set; }
+    public DataTemplate? ThoughtTemplate { get; set; }
     public DataTemplate? ActivityTemplate { get; set; }
+    public DataTemplate? ActivityGroupTemplate { get; set; }
     public DataTemplate? SystemTemplate { get; set; }
     public DataTemplate? DayTemplate { get; set; }
     public DataTemplate? HistoryEdgeTemplate { get; set; }
@@ -33,8 +36,11 @@ public sealed class ChatListRowTemplateSelector : DataTemplateSelector
         TaskCardViewModel => TaskTemplate,
         DecisionCardViewModel => DecisionTemplate,
         ChatListPhaseRowViewModel => PhaseTemplate,
+        ChatListCollapsedPhaseViewModel => CollapsedPhaseTemplate,
         ChatListBackgroundRowViewModel => BackgroundTemplate,
         ChatListActivityRowViewModel => ActivityTemplate,
+        ChatListThoughtRowViewModel => ThoughtTemplate,
+        ChatListActivityGroupViewModel => ActivityGroupTemplate,
         SystemEventViewModel => SystemTemplate,
         DayDividerViewModel => DayTemplate,
         HistoryEdgeViewModel => HistoryEdgeTemplate,
@@ -51,5 +57,45 @@ public sealed class MentionsSelfVisibilityConverter : IMultiValueConverter
             : Visibility.Collapsed;
 
     public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>
+/// Shows the "涉及我" mark using the list filter's own rule, so the mark and the filter never disagree:
+/// @me, a reply to one of my messages, or a card waiting on me.
+/// </summary>
+public sealed class InvolvesSelfVisibilityConverter : IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture) =>
+        values.Length >= 2 && values[0] is { } item && values[1] is ChatListFilterViewModel filter
+            && (item is ChatListActivityGroupViewModel group ? group.Items.Any(filter.Involves) : filter.Involves(item))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>True to Visible; used for the small right-column pieces that only some rows carry.</summary>
+public sealed class TrueToVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is true ? Visibility.Visible : Visibility.Collapsed;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>
+/// True when the row is narrower than the converter parameter (DIP). Used to reduce gutters and quote width in narrow windows.
+/// </summary>
+public sealed class NarrowRowConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is double width && width > 0
+        && double.TryParse(parameter as string, NumberStyles.Float, CultureInfo.InvariantCulture, out var threshold)
+        && width < threshold;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         throw new NotSupportedException();
 }

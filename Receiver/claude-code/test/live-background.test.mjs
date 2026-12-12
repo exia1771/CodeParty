@@ -141,6 +141,7 @@ test('background tasks: subagents and background commands, their activity, notif
     q.emit(done(q));
   } });
   const background = collect(runtime, 'background');
+  const nativeTurns = collect(runtime, 'native-turn-started');
   const usage = collect(runtime, 'usage');
   const id = await runtime.open();
   await runtime.prompt(id, 'go');
@@ -152,6 +153,8 @@ test('background tasks: subagents and background commands, their activity, notif
   q.emit(system('task_updated', { task_id: 't2', patch: { status: 'killed' } }));
   q.emit(system('task_notification', { task_id: 'unknown', status: 'completed', output_file: '/x', summary: 'x' }));
   await tick();
+  assert.deepEqual(background.filter(event => event.turnId).map(event => [event.id, event.turnId]),
+    ['t1', 't2', 'moved'].map(id => [id, nativeTurns[0].turnId]));
   assert.ok(background.filter(event => event.task.operation).every(event => Number.isFinite(Date.parse(event.task.operation.at))));
   assert.deepEqual(background.map(({ threadId, id: taskId, task: { operation, ...task } }) => [threadId === id, taskId, operation
     ? { ...task, operation: { id: operation.id, tool: operation.tool, ...(operation.files ? { files: operation.files } : {}) } } : task]), [

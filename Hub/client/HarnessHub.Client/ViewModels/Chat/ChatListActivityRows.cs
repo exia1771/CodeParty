@@ -1,4 +1,7 @@
+using System.ComponentModel;
+using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Localization;
+using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Contracts.Receivers;
@@ -19,9 +22,11 @@ public sealed class ChatListPhaseRowViewModel(SessionTaskViewModel task)
 
     public string Title => Task.Title;
 
+    public string StartTimeText => StartedAt.ToLocalTime().ToString("HH:mm");
+
     public string TimeText => Task.EndedAt is { } ended
-        ? $"{Task.StartedAt.ToLocalTime():HH:mm}–{ended.ToLocalTime():HH:mm}"
-        : Loc.F("Chat.List.PhaseFrom", Task.StartedAt.ToLocalTime().ToString("HH:mm"));
+        ? $"{StartTimeText}–{ended.ToLocalTime():HH:mm}"
+        : Loc.F("Chat.List.PhaseFrom", StartTimeText);
 
     public string OriginText => Task.OriginLabel;
 
@@ -29,11 +34,42 @@ public sealed class ChatListPhaseRowViewModel(SessionTaskViewModel task)
 
     public bool IsActive => Task.IsActive;
 
+    public bool IsCompleted => Task.IsCompleted;
+
     public string IconKind => IsActive ? "Play" : "Check";
 
     public string? StepsText => Task.HasSteps ? Task.StepsText : null;
 
     public bool HasSteps => Task.HasSteps;
+
+    /// <summary>Real step counts for the segmented progress; null when the task never had a plan.</summary>
+    public int? StepsTotal => Task.StepsTotal;
+
+    public int? StepsCompleted => Task.StepsCompleted;
+
+    public bool HasProgress => StepsTotal is > 0 && StepsCompleted is { } completed && completed >= 0;
+
+    /// <summary>
+    /// One segment of the phase progress bar, derived from the task's own step counts. A task without a
+    /// plan has no segments, and a very long plan is scaled into at most twelve segments instead of
+    /// drawing a bar wider than the row.
+    /// </summary>
+    public IReadOnlyList<ChatListPhaseSegment> Segments
+    {
+        get
+        {
+            if (!HasProgress || StepsTotal is not { } total || StepsCompleted is not { } completed) return [];
+            var count = Math.Min(total, MaxSegments);
+            var done = total <= MaxSegments ? Math.Min(completed, count) : (int)Math.Round(completed * count / (double)total);
+            var current = IsActive && done < count ? 1 : 0;
+            var segments = new List<ChatListPhaseSegment>(count);
+            for (var index = 0; index < count; index++)
+                segments.Add(new ChatListPhaseSegment(index < done, index == done && current == 1));
+            return segments;
+        }
+    }
+
+    private const int MaxSegments = 12;
 
     public string? DurationText => Task.DurationText;
 
@@ -42,13 +78,25 @@ public sealed class ChatListPhaseRowViewModel(SessionTaskViewModel task)
     public string AccessibleText => Loc.F("Chat.List.PhaseAccessible", Title, TimeText, OriginText);
 }
 
+/// <summary>One piece of a phase progress bar: finished, running now, or not started.</summary>
+public sealed record ChatListPhaseSegment(bool IsDone, bool IsCurrent);
+
 /// <summary>
 /// A background command / subagent row. It wraps the existing authoritative card so status, owner,
 /// times and the existing detail fields are not copied into a second model.
 /// </summary>
-public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel item)
+public sealed class ChatListBackgroundRowViewModel : ObservableObject
 {
-    public BackgroundTaskItemViewModel Item { get; } = item;
+    public ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel item)
+    {
+        Item = item;
+        PropertyChangedEventManager.AddHandler(item, OnRowChanged, nameof(BackgroundTaskItemViewModel.Row));
+    }
+
+    // All display properties delegate to the current snapshot of the same task.
+    private void OnRowChanged(object? sender, PropertyChangedEventArgs args) => OnPropertyChanged(string.Empty);
+
+    public BackgroundTaskItemViewModel Item { get; }
 
     public DateTimeOffset StartedAt => Item.Row.Source.Task.StartedAt;
 
@@ -62,9 +110,11 @@ public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel i
 
     public string TimesText => Item.TimesText;
 
-    public string KindLabel => Item.KindLabel;
+    public string KindLabel => IsSubagent ? Loc.T("Chat.List.Subagents") : Item.KindLabel;
 
-    public string IconKind => Item.IsSubagent ? "People" : Item.KindIcon;
+    public string TagIcon => IsSubagent ? "Bot" : "Terminal";
+
+    public string IconKind => Item.IsSubagent ? "Bot" : Item.IsCommand ? "Prompt" : Item.KindIcon;
 
     public bool IsSubagent => Item.IsSubagent;
 
@@ -73,13 +123,37 @@ public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel i
     public bool IsRunning => Item.IsLiveRunning;
 
     public string AccessibleText => Item.AccessibleName;
+
+    /// <summary>The real reference this row can be queried by: member, session and task id.</summary>
+    public ActivityBackgroundRef Reference =>
+        new(Item.Row.Source.MembershipId, Item.Row.Source.SessionKey, Item.Row.Source.Task.Id);
+
+    private ActivityTurnAttribution? attribution;
+
+    /// <summary>The mapping the attribution query confirmed for this row; the list never derives it itself.</summary>
+    public ActivityTurnAttribution? Attribution => attribution;
+
+    public bool IsUnattributed => attribution is null;
+
+    /// <summary>Proven user anchor for cross-tab locating. The delivered source message is never used as a user root.</summary>
+    public Guid? UserAnchorMessageId => attribution?.AnchorMessageId;
+
+    public void AttachAttribution(ActivityTurnAttribution? value)
+    {
+        if (SetProperty(ref attribution, value, nameof(Attribution))) OnPropertyChanged(nameof(UserAnchorMessageId));
+    }
+}
+
+public sealed record ChatListPlanStep(string Text, string Status, int OperationCount)
+{
+    public string? CountText => OperationCount > 0 ? Loc.F("Background.0044", OperationCount) : null;
 }
 
 /// <summary>
 /// A tool observation or an observed plan change from the bounded timeline contract. Summary is the
 /// only display text; when it is absent the fixed subtype label is used, never a raw command or prompt.
 /// </summary>
-public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
+public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : ObservableObject
 {
     public TimelineActivityView View { get; } = view;
 
@@ -93,7 +167,69 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
 
     public bool IsTool => !IsPlan && !IsSkill;
 
-    public string IconKind => IsPlan ? "Decision"
+    // The newest version supplies status. Equal timestamps retain the first observation's order.
+    internal long FirstSequence { get; set; } = view.Sequence;
+
+    private IReadOnlyList<ChatListPlanStep>? planEntries;
+    public IReadOnlyList<ChatListPlanStep>? PlanEntries
+    {
+        get => planEntries;
+        internal set => SetProperty(ref planEntries, value);
+    }
+
+    internal void RefreshPlanSteps(IReadOnlyList<ReceiverWorkPlanEntry> entries, IEnumerable<ChatListActivityRowViewModel> loaded)
+    {
+        // Step ids can be reused across plans. Count only loaded, de-duplicated tool observations
+        // bound by the receiver to this exact task and revision, independently of list filters.
+        var counts = loaded.Select(row => row.View)
+            .Where(item => item.Kind == "tool" && item.PlanEntryId is not null
+                && item.BranchId == View.BranchId && item.MembershipId == View.MembershipId
+                && item.SessionKey == View.SessionKey && item.AgentId == View.AgentId
+                && item.SessionTaskId is not null && item.SessionTaskId == View.SessionTaskId
+                && item.PlanUpdatedAt is not null && item.PlanUpdatedAt == View.PlanUpdatedAt)
+            .CountBy(item => item.PlanEntryId!).ToDictionary();
+        var steps = entries.Select(entry => new ChatListPlanStep(entry.Text, entry.Status, counts.GetValueOrDefault(entry.Id))).ToArray();
+        if (PlanEntries is null || !PlanEntries.SequenceEqual(steps)) PlanEntries = steps;
+    }
+
+    private MemberViewModel? owner;
+    public MemberViewModel? Owner
+    {
+        get => owner;
+        internal set
+        {
+            if (SetProperty(ref owner, value)) OnPropertyChanged(nameof(OwnerName));
+        }
+    }
+
+    public string? OwnerName => Owner?.Name;
+
+    private bool isExpanded;
+    public bool IsExpanded
+    {
+        get => isExpanded;
+        set => SetProperty(ref isExpanded, value);
+    }
+
+    private ActivityTurnAttribution? attribution;
+
+    /// <summary>The mapping the attribution query confirmed for this observation; the list never derives it.</summary>
+    public ActivityTurnAttribution? Attribution => attribution;
+
+    /// <summary>True when no confirmed mapping exists; the row stays at its own time position.</summary>
+    public bool IsUnattributed => attribution is null;
+
+    /// <summary>Only a confirmed user root supports navigation back to chat.</summary>
+    public Guid? UserAnchorMessageId => attribution?.AnchorMessageId;
+
+    public void AttachAttribution(ActivityTurnAttribution? value)
+    {
+        if (attribution == value) return;
+        attribution = value;
+        OnPropertyChanged(nameof(UserAnchorMessageId));
+    }
+
+    public string IconKind => IsPlan ? "Tasks"
         : IsSkill ? "Sparkle"
         : View.Subtype switch
         {
@@ -106,22 +242,278 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
 
     public string KindLabel => IsPlan ? Loc.T($"Chat.List.Plan.{View.Subtype}") : Loc.T($"Chat.List.Tool.{View.Subtype}");
 
+    public string TimeRange => View.EndedAt is { } end && end - StartedAt >= TimeSpan.FromSeconds(1)
+        ? $"{StartedAt.ToLocalTime():HH:mm:ss} – {end.ToLocalTime():HH:mm:ss}"
+        : StartedAt.ToLocalTime().ToString("HH:mm:ss");
+
+    public string? PreviewTip => Preview;
+    public string? Preview => IsPlan ? StepsText : View.Summary == KindLabel ? null : View.Summary;
+
+    public string? Timing => StepsText ?? DurationText;
+
+    public double? PlanProgress => IsPlan && View.StepsTotal is > 0 && View.StepsCompleted is >= 0
+        ? (double)View.StepsCompleted.Value / View.StepsTotal.Value
+        : null;
+
     public string Title => string.IsNullOrWhiteSpace(View.Summary) ? KindLabel : View.Summary!;
+
+    public bool IsCompleted => string.Equals(View.Status, ReceiverWorkItemStatuses.Completed, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsRunning => string.Equals(View.Status, ReceiverWorkItemStatuses.Running, StringComparison.OrdinalIgnoreCase);
+
+    public string StatusIconKind => View.Status switch
+    {
+        "observed" => "Info",
+        ReceiverWorkItemStatuses.Failed => "Warning",
+        ReceiverWorkItemStatuses.Cancelled => "Stop",
+        _ => IsCompleted ? "Check" : IsRunning ? "Play" : "More"
+    };
+
+    public string StatusText => Loc.T($"Chat.List.Status.{StatusIconKind}");
+
+    public string? DurationText => View.DurationMs is { } duration
+        ? duration < 1000 ? $"{duration}ms" : $"{duration / 1000.0:0.0}s"
+        : null;
+
+    public bool HasDuration => DurationText is not null;
+
+    public string? StepsText => IsPlan && View.StepsTotal is { } total && View.StepsCompleted is { } completed
+        ? Loc.F("Work.0159", completed, total)
+        : null;
+
+    public bool HasSteps => StepsText is not null;
+
+    /// <summary>The observation time is not the receiver's own clock; the row says so instead of pretending.</summary>
+    public bool IsObservedTime => !string.Equals(View.TimeSource, "receiver_observed", StringComparison.OrdinalIgnoreCase);
 
     public string? MetaText
     {
         get
         {
-            var parts = new List<string>(3);
-            if (IsPlan && View.StepsTotal is { } total && View.StepsCompleted is { } completed)
-                parts.Add(Loc.F("Work.0159", completed, total));
-            if (View.DurationMs is { } duration)
-                parts.Add(duration < 1000 ? $"{duration}ms" : $"{duration / 1000.0:0.0}s");
-            if (!string.Equals(View.TimeSource, "receiver_observed", StringComparison.OrdinalIgnoreCase))
-                parts.Add(Loc.T("Chat.List.ObservedTime"));
+            var parts = new List<string>(2);
+            if (HasSteps && DurationText is { } duration) parts.Add(duration);
+            if (IsObservedTime) parts.Add(Loc.T("Chat.List.ObservedTime"));
             return parts.Count == 0 ? null : string.Join(" · ", parts);
         }
     }
 
-    public string AccessibleText => $"{KindLabel}，{Title}，{TimeText}" + (MetaText is { } meta ? "，" + meta : string.Empty);
+    public string AccessibleText => $"{Owner?.Name} {KindLabel} {Title} {TimeText} {StatusText} {Timing} {MetaText}";
+}
+
+/// <summary>Desktop-only activity from the displayed work snapshot. Never put its text into navigation or group metadata.</summary>
+public sealed class ChatListThoughtRowViewModel(MemberViewModel owner, string key) : ObservableObject
+{
+    private WorkItemViewModel? item;
+    private bool expanded;
+    private bool lastKnown;
+
+    public MemberViewModel Owner { get; } = owner;
+    public string Key { get; } = key;
+    public string OwnerName => Owner.Name;
+    public DateTimeOffset StartedAt => item?.StartedAt ?? default;
+    public string TimeText => StartedAt.ToLocalTime().ToString("HH:mm");
+    public string KindLabel => Loc.T("Work.0168");
+    public string IconKind => "Sparkle";
+    public string? Preview => IsExpanded ? null : item?.ThoughtPreview;
+    public string? PreviewTip => null;
+    public string? Detail => IsExpanded ? item?.Text : null;
+    public string? Timing => lastKnown ? Loc.T("Background.0025") : item?.IsRunning == true ? item.StatusLabel : item?.DurationText;
+    public string StatusIconKind => item?.Status switch
+    {
+        ReceiverWorkItemStatuses.Running => lastKnown ? "More" : "Play",
+        ReceiverWorkItemStatuses.Completed => "Check",
+        ReceiverWorkItemStatuses.Cancelled => "Stop",
+        ReceiverWorkItemStatuses.Failed => "Warning",
+        _ => "More"
+    };
+    public string? StatusText => lastKnown && item?.Status == ReceiverWorkItemStatuses.Running
+        ? Loc.T("Background.0007") : item?.StatusLabel;
+    public string AccessibleText => $"{OwnerName} {KindLabel} {TimeText} {StatusText}";
+
+    public bool IsExpanded
+    {
+        get => expanded;
+        set
+        {
+            if (!SetProperty(ref expanded, value)) return;
+            OnPropertyChanged(nameof(Preview));
+            OnPropertyChanged(nameof(Detail));
+        }
+    }
+
+    internal void Update(WorkItemViewModel? next, bool isLastKnown = false)
+    {
+        if (ReferenceEquals(next, item) && lastKnown == isLastKnown) return;
+        item = next;
+        lastKnown = isLastKnown;
+        if (next is null) expanded = false;
+        OnPropertyChanged(string.Empty);
+    }
+}
+
+public sealed record ChatListActivityTag(string IconKind, string Label, int Count)
+{
+    public string Text => Count > 1 ? $"{Label} ×{Count}" : Label;
+}
+
+/// <summary>One consecutive friend run. Keep the original row objects for expansion and locating.</summary>
+public sealed class ChatListActivityGroupViewModel : ObservableObject
+{
+    private bool isExpanded;
+
+    public ChatListActivityGroupViewModel(string key, IReadOnlyList<object> items)
+    {
+        Key = key;
+        Items = items;
+        Tags = BuildTags();
+        AppLocalization.Current.RegisterWeak(this, static target => ((ChatListActivityGroupViewModel)target).RefreshLabels());
+        Owner = items.Select(row => row switch
+        {
+            ChatListActivityRowViewModel tool => tool.Owner,
+            ChatListThoughtRowViewModel thought => thought.Owner,
+            MessageItemViewModel message => message.Author,
+            _ => null
+        }).FirstOrDefault(member => member is not null);
+        foreach (var background in items.OfType<ChatListBackgroundRowViewModel>())
+            PropertyChangedEventManager.AddHandler(background.Item, OnActivityChanged, nameof(BackgroundTaskItemViewModel.Row));
+        foreach (var thought in items.OfType<ChatListThoughtRowViewModel>())
+            PropertyChangedEventManager.AddHandler(thought, OnActivityChanged, nameof(ChatListThoughtRowViewModel.StatusIconKind));
+        var durations = items.OfType<ChatListActivityRowViewModel>().Select(item => item.View.DurationMs).ToList();
+        if (durations.Count == items.Count && durations.Any(duration => duration.HasValue))
+        {
+            var total = durations.Sum() ?? 0;
+            DurationText = total < 1000 ? $"{total}ms" : $"{total / 1000.0:0.0}s";
+            HasPartialDuration = durations.Any(duration => duration is null);
+        }
+    }
+
+    public string Key { get; }
+    public IReadOnlyList<object> Items { get; }
+    public MemberViewModel? Owner { get; }
+    public string? OwnerName => Owner?.Name ?? Items.OfType<ChatListBackgroundRowViewModel>().FirstOrDefault()?.Item.Owner.Name;
+    public string TimeText => Items[0] switch
+    {
+        ChatListActivityRowViewModel tool => tool.TimeText,
+        ChatListThoughtRowViewModel thought => thought.TimeText,
+        ChatListBackgroundRowViewModel background => background.TimeText,
+        MessageItemViewModel message => message.TimeText,
+        _ => throw new InvalidOperationException()
+    };
+
+    private void OnActivityChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        OnPropertyChanged(nameof(OwnerName));
+        OnPropertyChanged(nameof(TimeText));
+        RefreshTags();
+        OnPropertyChanged(nameof(StatusIconKind));
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(AccessibleText));
+    }
+
+    private void RefreshLabels()
+    {
+        RefreshTags();
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(KindLabel));
+        OnPropertyChanged(nameof(CompactCount));
+        OnPropertyChanged(nameof(AccessibleText));
+    }
+
+    private void RefreshTags()
+    {
+        var next = BuildTags();
+        if (Tags.SequenceEqual(next)) return;
+        Tags = next;
+        OnPropertyChanged(nameof(Tags));
+        OnPropertyChanged(nameof(Preview));
+    }
+
+    public string Title => Loc.F("Chat.List.AggregatedTools", Items.Count);
+    public string IconKind => "Layers";
+    public string KindLabel => Title;
+    public string CompactCount => Loc.F("Chat.List.ActivityCountShort", Items.Count);
+    public string PreviewTip => Preview;
+    public string Preview => string.Join(" · ", Tags.Select(tag => tag.Text));
+
+    public IReadOnlyList<ChatListActivityTag> Tags { get; private set; }
+
+    // Count by category in first-occurrence order. The original Items stay in chronological order.
+    private ChatListActivityTag[] BuildTags() => Items.Select(row => row switch
+    {
+        ChatListActivityRowViewModel tool => (tool.IconKind, tool.KindLabel),
+        ChatListThoughtRowViewModel thought => (thought.IconKind, thought.KindLabel),
+        ChatListBackgroundRowViewModel background => (background.TagIcon, background.KindLabel),
+        MessageItemViewModel { ReplyToMessageId: not null } => ("Reply", Loc.T("Chat.0063")),
+        MessageItemViewModel { IsReply: true } => ("Reply", Loc.T("Chat.0174")),
+        _ => ("Chat", Loc.T("Chat.List.Messages"))
+    }).CountBy(category => category)
+      .Select(pair => new ChatListActivityTag(pair.Key.Item1, pair.Key.Item2, pair.Value)).ToArray();
+
+    public string? DurationText { get; }
+    public bool HasDuration => DurationText is not null;
+    public bool HasPartialDuration { get; }
+    public string? Timing => HasPartialDuration ? Loc.T("Chat.List.PartialDuration") : DurationText;
+    public string StatusIconKind
+    {
+        get
+        {
+            var status = "Check";
+            foreach (var row in Items)
+            {
+                var icon = row switch
+                {
+                    ChatListActivityRowViewModel tool => tool.StatusIconKind,
+                    ChatListThoughtRowViewModel thought => thought.StatusIconKind,
+                    ChatListBackgroundRowViewModel background => background.Item.StatusKey switch
+                    {
+                        ReceiverWorkItemStatuses.Failed => "Warning",
+                        ReceiverWorkItemStatuses.Running => "Play",
+                        ReceiverWorkItemStatuses.Cancelled => "Stop",
+                        ReceiverWorkItemStatuses.Completed => "Check",
+                        _ => "More"
+                    },
+                    MessageItemViewModel { IsFailed: true } => "Warning",
+                    _ => "Check"
+                };
+                if (icon == "Warning") return icon;
+                if (icon == "Play" || status == "Check") status = icon;
+            }
+            return status;
+        }
+    }
+    public string StatusText => Loc.T($"Chat.List.Status.{StatusIconKind}");
+    public bool IsExpanded
+    {
+        get => isExpanded;
+        set => SetProperty(ref isExpanded, value);
+    }
+    public string AccessibleText => $"{OwnerName} {Title} {Preview} {TimeText} {StatusText} {DurationText}";
+}
+
+/// <summary>
+/// An earlier finished phase folded into one summary line. The counts come from the rows that would
+/// otherwise be shown, so a folded phase never claims more than the list actually holds.
+/// </summary>
+public sealed class ChatListCollapsedPhaseViewModel(ChatListPhaseRowViewModel phase, IReadOnlyList<object> rows)
+{
+    public ChatListPhaseRowViewModel Phase { get; } = phase;
+
+    /// <summary>The rows this line stands for; the view shows them again when the line is expanded.</summary>
+    public IReadOnlyList<object> Rows { get; } = rows;
+
+    public string Title => Phase.Title;
+
+    public string TimeText => Phase.TimeText;
+
+    public int MessageCount => Rows.OfType<MessageItemViewModel>().Count();
+
+    public int ActivityCount => Rows.Count(row => row is ChatListActivityRowViewModel or ChatListActivityGroupViewModel or ChatListBackgroundRowViewModel);
+
+    public string SummaryText => Loc.F("Chat.List.PhaseCollapsedSummary", MessageCount, ActivityCount);
+
+    public bool HasDuration => Phase.HasDuration;
+
+    public string? DurationText => Phase.DurationText;
+
+    public string AccessibleText => $"{Title}，{TimeText}，{SummaryText}";
 }

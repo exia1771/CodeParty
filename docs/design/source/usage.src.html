@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>用量统计</title>
+<style>/*CSS*/
+html,body{width:1180px;height:930px}
+.body{flex:1;overflow:hidden;padding:18px 24px 20px;display:flex;flex-direction:column;gap:14px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr)}
+.kpi{padding:16px 20px 16px;border-left:1px solid var(--hair)}
+.kpi:first-child{border-left:none}
+.kpi .l{font-size:12px;color:var(--subtle);display:flex;align-items:center;gap:4px}
+.kpi .l sup{color:var(--warn);font-size:11px}
+.kpi .v{font-size:26px;font-weight:600;letter-spacing:-.3px;margin:4px 0 3px}
+.kpi .v small{font-size:14px;font-weight:600;color:var(--muted);margin-right:3px;letter-spacing:0}
+.kpi .s{font-size:11.5px;color:var(--subtle)}
+.mini{height:3px;border-radius:2px;background:var(--sunken);margin-top:10px;overflow:hidden;display:flex}
+.mini i{display:block;height:100%}
+.foot{display:flex;align-items:center;gap:6px;border-top:1px solid var(--hair);padding:8px 20px;font-size:11.5px;color:var(--subtle)}
+.foot sup{color:var(--warn)}
+
+.cal{display:grid;grid-template-columns:40px repeat(7,1fr);gap:6px;padding:0 18px 16px}
+.cal .wd{font-size:11.5px;color:var(--faint);text-align:center;padding-bottom:2px}
+.cal .wk{font-size:11px;color:var(--faint);display:flex;align-items:center}
+.cell{height:32px;border-radius:7px;position:relative;font-size:11px;padding:6px 8px;color:var(--muted)}
+.cell.l0{background:var(--sunken)}
+.cell.l1{background:#D9EAE1}
+.cell.l2{background:#A9CDBD;color:#24443A}
+.cell.l3{background:#6FA893;color:#fff}
+.cell.l4{background:#2F7562;color:#fff}
+.cell.fut{background:transparent;border:1px dashed var(--hair);color:var(--faint)}
+.cell.out{color:var(--faint)}
+.cell.today{box-shadow:0 0 0 2px var(--reading),0 0 0 3.5px var(--accent-strong)}
+.cell .p{position:absolute;right:7px;top:7px;width:5px;height:5px;border-radius:50%;background:#E0A04A}
+.legend{display:flex;align-items:center;gap:4px;font-size:11.5px;color:var(--faint)}
+.legend i{width:12px;height:12px;border-radius:3px;display:block}
+.legend .pd{width:6px;height:6px;border-radius:50%;background:#E0A04A;margin:0 2px 0 10px}
+
+.rows{padding:0 8px 8px}
+.fr{display:grid;grid-template-columns:28px 120px 1fr 80px 120px 70px 104px;align-items:center;column-gap:12px;height:44px;padding:0 10px;border-radius:10px;position:relative}
+.fr .av{width:26px;height:26px;font-size:11px}
+.fr .n{font-weight:600}
+.bar{height:6px;border-radius:3px;background:var(--sunken);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:3px;background:#6FA893}
+.fr .t{text-align:right;font-weight:600}
+.fr .c,.fr .r{text-align:right;color:var(--subtle);font-size:12px}
+.fr .c sup{color:var(--warn)}
+.fr .a{text-align:right;font-size:12px;color:var(--accent-strong);font-weight:600;display:flex;justify-content:flex-end;align-items:center;gap:2px}
+.fr .a svg{width:13px;height:13px}
+.fr.on{background:var(--accent-faint)}
+.fr.on:before{content:"";position:absolute;left:-8px;top:10px;bottom:10px;width:3px;border-radius:2px;background:var(--accent)}
+.fr.on .bar i{background:var(--accent-strong)}
+.fr .unk{color:var(--faint);font-weight:400}
+.colh{display:grid;grid-template-columns:28px 120px 1fr 80px 120px 70px 104px;column-gap:12px;padding:0 18px 4px;font-size:11px;color:var(--faint)}
+.colh span{text-align:right}
+</style></head>
+<body><!--ICONS-->
+<div class="win">
+  <div class="tbar"><span class="ti"><svg class="i"><use href="#i-chart"/></svg></span><b>用量统计</b><span class="sp"></span>
+    <div class="wc"><span><svg class="i"><use href="#i-min"/></svg></span><span><svg class="i"><use href="#i-max"/></svg></span><span><svg class="i"><use href="#i-x"/></svg></span></div></div>
+  <div class="head">
+    <div class="tab on">概览</div><div class="tab">趋势</div><div class="tab">明细</div><div class="tab">请求</div>
+    <span class="sp"></span>
+    <div class="tools">
+      <div class="chip f"><svg class="i"><use href="#i-cal"/></svg><b>近 30 天</b>UTC<svg class="i"><use href="#i-down"/></svg></div>
+      <div class="chip f"><svg class="i"><use href="#i-users"/></svg>全部好友<svg class="i"><use href="#i-down"/></svg></div>
+      <div class="chip f"><svg class="i"><use href="#i-cpu"/></svg>全部模型<svg class="i"><use href="#i-down"/></svg></div>
+      <span class="sep"></span>
+      <div class="ib"><svg class="i"><use href="#i-refresh"/></svg></div>
+    </div>
+  </div>
+
+  <div class="body">
+    <div class="card">
+      <div class="kpis">
+        <div class="kpi"><div class="l">总 Token</div><div class="v num">14.5B</div><div class="s num">输入 14.5B · 输出 40.3M</div>
+          <div class="mini"><i style="width:99.7%;background:var(--accent)"></i><i style="width:.3%;background:#A9CDBD"></i></div></div>
+        <div class="kpi"><div class="l">估算费用<sup>*</sup></div><div class="v num"><small>CNY</small>11,507.9</div><div class="s num">累计 CNY 13,136.4</div></div>
+        <div class="kpi"><div class="l">对话回合</div><div class="v num">3,417</div><div class="s">5 位好友</div></div>
+        <div class="kpi"><div class="l">缓存命中率</div><div class="v num">98.7%</div><div class="s num">14.3B / 14.5B · 3.33k 样本</div>
+          <div class="mini"><i style="width:98.7%;background:#5E9DB8"></i></div></div>
+      </div>
+      <div class="foot"><sup>*</sup>部分好友未上报费用或缓存数据，按已上报部分统计</div>
+    </div>
+
+    <div class="card">
+      <div class="sh"><b>活跃度</b><span class="m">按 Token · UTC</span><span class="sp"></span>
+        <div class="legend">少<i style="background:var(--sunken)"></i><i style="background:#D9EAE1"></i><i style="background:#A9CDBD"></i><i style="background:#6FA893"></i><i style="background:#2F7562"></i>多<span class="pd"></span>部分数据</div>
+        <span class="sep"></span>
+        <div class="seg"><span class="on">Token</span><span>回合</span></div>
+      </div>
+      <div class="cal" id="cal"></div>
+    </div>
+
+    <div class="card" style="flex:1">
+      <div class="sh"><b>好友用量</b><span class="m">按总 Token 排序</span><span class="sp"></span><div class="seg"><span class="on">好友</span><span>模型</span></div></div>
+      <div class="colh"><i></i><i></i><i></i><span>Token</span><span>估算费用</span><span>回合</span><i></i></div>
+      <div class="rows">
+        <div class="fr on"><div class="av c-long">龙</div><span class="n">龙娘</span><div class="bar"><i style="width:100%"></i></div><span class="t num">5.27B</span><span class="c num">CNY 5,984.8<sup>*</sup></span><span class="r num">1,239</span><span class="a">仅看此好友<svg class="i"><use href="#i-right"/></svg></span></div>
+        <div class="fr"><div class="av c-fish">鱼</div><span class="n">大肥鱼</span><div class="bar"><i style="width:92%"></i></div><span class="t num">4.85B</span><span class="c num">CNY 377.3<sup>*</sup></span><span class="r num">904</span><span></span></div>
+        <div class="fr"><div class="av c-haji">哈</div><span class="n">哈基米</span><div class="bar"><i style="width:84%"></i></div><span class="t num">4.41B</span><span class="c num">CNY 5,145.8<sup>*</sup></span><span class="r num">1,061</span><span></span></div>
+        <div class="fr"><div class="av c-hai">螺</div><span class="n">小海螺</span><div class="bar"><i style="width:1.2%"></i></div><span class="t num">3.93M</span><span class="c">—</span><span class="r num">213</span><span></span></div>
+        <div class="fr"><div class="av c-cc">C</div><span class="n">Claude Code</span><div class="bar"></div><span class="t unk">未上报</span><span class="c">—</span><span class="r">—</span><span></span></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+const wd=['一','二','三','四','五','六','日'];
+const weeks=[['11-09',[9,10,11,12,13,14,15]],['11-16',[16,17,18,19,20,21,22]],['11-23',[23,24,25,26,27,28,29]],['11-30',[30,'12/1',2,3,4,5,6]],['12-07',[7,8,9,10,11,12,13]]];
+const lv=[['o','o','o',0,0,0,0],[0,0,0,0,0,2,2],[1,2,2,2,0,0,4],[3,4,3,2,4,4,4],[2,2,2,3,1,'f','f']];
+const part=[[0,0,0,0,0,0,0],[0,0,0,0,0,1,1],[1,1,1,1,0,0,1],[1,1,1,0,1,1,1],[1,1,1,1,0,0,0]];
+let h='<span></span>'+wd.map(d=>`<span class="wd">${d}</span>`).join('');
+weeks.forEach(([w,ds],r)=>{h+=`<span class="wk">${w}</span>`;ds.forEach((d,c)=>{const l=lv[r][c];let cls=l==='o'?'cell l0 out':l==='f'?'cell fut':'cell l'+l;if(r==4&&c==4)cls+=' today';h+=`<div class="${cls} num">${d}${part[r][c]?'<span class="p"></span>':''}</div>`;});});
+document.getElementById('cal').innerHTML=h;
+</script>
+</body></html>

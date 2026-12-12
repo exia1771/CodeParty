@@ -181,6 +181,9 @@ public sealed partial class ProjectConnection : IDisposable
     private readonly ReceiverWorkPoller workPoller;
     private readonly BackgroundTaskPoller backgroundPoller;
     private readonly ReceiverEventFailurePoller failurePoller;
+    private readonly TimelineActivitiesViewModel timelineActivities;
+    private readonly ActivityAttributionLoader attributionLoader;
+    private readonly ChatActivitySnapshotLoader snapshotLoader;
     private readonly GroupViewModel group;
     private readonly Guid projectId;
     private readonly Dispatcher dispatcher;
@@ -313,6 +316,16 @@ public sealed partial class ProjectConnection : IDisposable
         workPoller = new ReceiverWorkPoller(gateway, projectId, group, dispatcher);
         backgroundPoller = new BackgroundTaskPoller(gateway, projectId, group, dispatcher);
         failurePoller = new ReceiverEventFailurePoller(gateway, projectId, group, dispatcher);
+        timelineActivities = new TimelineActivitiesViewModel(gateway, projectId, () => ShownBranchId);
+        attributionLoader = new ActivityAttributionLoader(gateway, projectId, group, dispatcher)
+        {
+            TimelineActivitiesProvider = () => timelineActivities.Items.Select(row => row.View).ToArray()
+        };
+        snapshotLoader = new ChatActivitySnapshotLoader(gateway, projectId, group, dispatcher);
+        snapshotLoader.HistoryStateChanged += OnSnapshotHistoryStateChanged;
+        timelineActivities.Changed += OnTimelineActivitiesChanged;
+        attributionLoader.AttributionsApplied += OnAttributionsApplied;
+        group.SetTimelineActivities(timelineActivities);
         InitializeBranches();
         group.RemoveMemberHandler = RemoveMemberAsync;
         group.Background.SetAvailable(true);
@@ -630,11 +643,39 @@ public sealed partial class ProjectConnection : IDisposable
         }
     }
 
+    internal ActivityAttributionLoader AttributionLoader => attributionLoader;
+    internal ChatActivitySnapshotLoader SnapshotLoader => snapshotLoader;
+    internal TimelineActivitiesViewModel TimelineActivities => timelineActivities;
+
+    private bool HasMoreOlderHistory => olderCursor is not null || snapshotLoader.HasMoreHistory || timelineActivities.HasMoreHistory;
+
+    private void OnTimelineActivitiesChanged()
+    {
+        SyncHistoryEdgeHasMore();
+        attributionLoader.RequestRefresh();
+    }
+
+    private void OnAttributionsApplied() => snapshotLoader.RequestRefresh();
+    private void OnSnapshotHistoryStateChanged(object? sender, EventArgs args) => SyncHistoryEdgeHasMore();
+
+    private void SyncHistoryEdgeHasMore()
+    {
+        if (edge is null) return;
+        var hasMore = HasMoreOlderHistory;
+        if (edge.HasMore != hasMore)
+        {
+            edge.HasMore = hasMore;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
     /// <summary>Catches up after a reported failure without discarding paged history or the reading position.</summary>
     public Task ResyncAsync()
     {
         recoveryTimer.Stop();
         if (inBackground || suspended || Lifetime.IsCancellationRequested) return Task.CompletedTask;
+        attributionLoader.OnReconnect();
+        snapshotLoader.OnReconnect();
         return Task.WhenAll(RefreshGatedAsync(messages: true, runtime: true), RefreshThreadAsync(), branches.RefreshSessionsAsync());
     }
 
@@ -708,6 +749,14 @@ public sealed partial class ProjectConnection : IDisposable
         workPoller.Dispose();
         backgroundPoller.Dispose();
         failurePoller.Dispose();
+        timelineActivities.Changed -= OnTimelineActivitiesChanged;
+        attributionLoader.AttributionsApplied -= OnAttributionsApplied;
+        if (ReferenceEquals(group.TimelineActivities, timelineActivities))
+            group.SetTimelineActivities(null);
+        timelineActivities.Dispose();
+        attributionLoader.Dispose();
+        snapshotLoader.HistoryStateChanged -= OnSnapshotHistoryStateChanged;
+        snapshotLoader.Dispose();
         group.ThreadOpener = null;
         if (group.ReadMessageMarkers?.Target == this)
         {
@@ -809,7 +858,7 @@ public sealed partial class ProjectConnection : IDisposable
             approvalCards.Clear();
             olderCursor = page.NextCursor;
             timelineHasOlderCursor = olderCursor is not null;
-            edge = new HistoryEdgeViewModel(LoadOlderAsync) { HasMore = olderCursor is not null };
+            edge = new HistoryEdgeViewModel(LoadOlderAsync) { HasMore = HasMoreOlderHistory };
             group.Items.Add(edge);
 
             var ordered = page.Items.OrderBy(message => message.CreatedAt).ToList();
@@ -839,6 +888,8 @@ public sealed partial class ProjectConnection : IDisposable
             PruneAppliedMessages();
             LoadUnloadedDecisionCards();
             group.RebindOpenThreadRoots();
+            attributionLoader.RequestRefresh();
+            snapshotLoader.RequestRefresh();
             return Current();
         }
         finally { ReleaseTimelineBuildSends(); }
@@ -871,7 +922,7 @@ public sealed partial class ProjectConnection : IDisposable
 
     private async Task LoadOlderCoreAsync(CancellationToken cancellationToken, int version)
     {
-        if (edge is null || olderCursor is null || edge.IsLoading)
+        if (edge is null || !HasMoreOlderHistory || edge.IsLoading)
         {
             return;
         }
@@ -882,26 +933,46 @@ public sealed partial class ProjectConnection : IDisposable
         edge.Error = null;
         try
         {
-            var cursor = olderCursor;
-            var page = await ReadShownMessagesAsync(cursor, null, cancellationToken);
-            VerifyNavigation(version, cancellationToken);
-            page = await PrepareHistoryCardsAsync(page, cancellationToken);
-            VerifyNavigation(version, cancellationToken);
-            if (!ReferenceEquals(edge, loadingEdge) || olderCursor != cursor)
-                throw new OperationCanceledException(cancellationToken);
-            if (page.NextCursor is not null && (page.NextCursor == cursor || page.Items.All(message => IsShown(message.MessageId))))
-                throw new InvalidOperationException(Loc.T("Conn.0005"));
+            if (olderCursor is { } cursor)
+            {
+                var page = await ReadShownMessagesAsync(cursor, null, cancellationToken);
+                VerifyNavigation(version, cancellationToken);
+                page = await PrepareHistoryCardsAsync(page, cancellationToken);
+                VerifyNavigation(version, cancellationToken);
+                if (!ReferenceEquals(edge, loadingEdge) || olderCursor != cursor)
+                    throw new OperationCanceledException(cancellationToken);
+                if (page.NextCursor is not null && (page.NextCursor == cursor || page.Items.All(message => IsShown(message.MessageId))))
+                    throw new InvalidOperationException(Loc.T("Conn.0005"));
 
-            olderCursor = page.NextCursor;
-            var older = page.Items
-                .Where(message => !IsShown(message.MessageId) && InShownBranch(message))
-                .Select(message => (Item: (ChatItemViewModel)ToRoot(message), At: message.CreatedAt))
-                .ToList();
-            contiguousRootIds.UnionWith(page.Items.Where(InShownBranch).Select(m => m.MessageId));
-            group.PrependTimeline(older.OrderBy(entry => entry.At).ToList(), group.Items.IndexOf(edge));
-            group.RebindOpenThreadRoots();
-            edge.HasMore = olderCursor is not null;
-            LoadUnloadedDecisionCards();
+                olderCursor = page.NextCursor;
+                var older = page.Items
+                    .Where(message => !IsShown(message.MessageId) && InShownBranch(message))
+                    .Select(message => (Item: (ChatItemViewModel)ToRoot(message), At: message.CreatedAt))
+                    .ToList();
+                contiguousRootIds.UnionWith(page.Items.Where(InShownBranch).Select(m => m.MessageId));
+                group.PrependTimeline(older.OrderBy(entry => entry.At).ToList(), group.Items.IndexOf(edge));
+                group.RebindOpenThreadRoots();
+                LoadUnloadedDecisionCards();
+                attributionLoader.RequestRefresh();
+                if (snapshotLoader.HasMoreHistory)
+                    await snapshotLoader.LoadOlderAsync(cancellationToken, throwOnError: false);
+            }
+            else if (snapshotLoader.HasMoreHistory)
+            {
+                // Messages already reached the start of the branch, but older durable activity snapshots remain.
+                await snapshotLoader.LoadOlderAsync(cancellationToken, throwOnError: true);
+                VerifyNavigation(version, cancellationToken);
+                if (!ReferenceEquals(edge, loadingEdge))
+                    throw new OperationCanceledException(cancellationToken);
+                attributionLoader.RequestRefresh();
+            }
+
+            if (timelineActivities.HasMoreHistory)
+            {
+                VerifyNavigation(version, cancellationToken);
+                await timelineActivities.LoadOlderAsync(cancellationToken);
+                VerifyNavigation(version, cancellationToken);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -915,6 +986,7 @@ public sealed partial class ProjectConnection : IDisposable
         finally
         {
             loadingEdge.IsLoading = false;
+            SyncHistoryEdgeHasMore();
             CommandManager.InvalidateRequerySuggested();
         }
     }
@@ -2801,6 +2873,10 @@ public sealed partial class ProjectConnection : IDisposable
         // 后台任务 badge: read while the conversation is shown in the foreground (receiver-background-tasks §5).
         backgroundPoller.SetPaused(paused);
         failurePoller.SetPaused(paused);
+        attributionLoader.SetPaused(paused);
+        snapshotLoader.SetPaused(paused);
+        if (paused) timelineActivities.Stop();
+        else timelineActivities.Start();
     }
 
     private void OnOverviewScopeChanged() => ShowOverview();

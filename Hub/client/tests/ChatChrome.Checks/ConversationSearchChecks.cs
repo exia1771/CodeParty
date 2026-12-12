@@ -65,12 +65,14 @@ internal static class ConversationSearchChecks
             var list = history.ActiveList!; var native = Find<SelectableMessage>(list).First(); var document = native.Document;
             native.Selection.Select(document.ContentStart, document.ContentEnd); var selection = native.Selection.Text; var source = group.Items.ToArray();
             var palette = (SearchPalette)chat.FindName("SearchPalette");
-            Assert(chat.FindName("SearchButton") is null, "the header still carries the old search button (it moved to the rail)");
+            var searchButton = (Button)chat.FindName("SearchButton");
+            Assert(searchButton.IsVisible && searchButton.IsEnabled && searchButton.Command == ApplicationCommands.Find
+                && AutomationProperties.GetName(searchButton) == "搜索聊天记录", "header search must use the existing Find command");
             Assert(chat.InputBindings.OfType<KeyBinding>().Any(binding => binding.Command == ApplicationCommands.Find && binding.Key == Key.F && binding.Modifiers == ModifierKeys.Control), "source chat has no Ctrl+F gesture");
-            Assert(!palette.IsOpen && !palette.IsVisible && Panel.GetZIndex(palette) >= 50 && Grid.GetRowSpan(palette) == 5, "palette not hidden by default or not spanning the chat on top");
-            ApplicationCommands.Find.Execute(null, (TextBox)chat.FindName("Composer"));
+            Assert(!palette.IsOpen && !palette.IsVisible && Panel.GetZIndex(palette) >= 50 && Grid.GetRowSpan(palette) == ((Grid)palette.Parent).RowDefinitions.Count, "palette not hidden by default or not spanning the chat on top");
+            Invoke(searchButton);
             await Until(() => palette.IsOpen && palette.IsVisible);
-            Assert(window.OwnedWindows.Count == 0 && f.Model.IsOpen && ReferenceEquals(palette.Model, f.Model), "Ctrl+F opened a window instead of the in-window palette");
+            Assert(window.OwnedWindows.Count == 0 && f.Model.IsOpen && ReferenceEquals(palette.Model, f.Model), "header search opened a separate window");
             ApplicationCommands.Find.Execute(null, chat); await Layout();
             Assert(palette.IsOpen && ReferenceEquals(palette.Model, f.Model) && window.OwnedWindows.Count == 0, "a second Ctrl+F did not reuse the open palette");
             var keyword = (TextBox)palette.FindName("Keyword"); var results = (ListBox)palette.FindName("ResultList"); var card = (FrameworkElement)palette.FindName("Card");

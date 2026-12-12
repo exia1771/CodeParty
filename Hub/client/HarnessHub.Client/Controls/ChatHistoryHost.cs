@@ -176,14 +176,17 @@ public sealed class ChatHistoryHost : Decorator
         QueueReveal();
     }
 
+    private static bool IsGroupHistorySource(object? itemsSource, GroupViewModel group) =>
+        ReferenceEquals(itemsSource, group.ChatItems) || ReferenceEquals(itemsSource, group.TimelineItems);
+
     private bool ActiveListIs(GroupViewModel group) =>
         ActiveList is { } list && cache.TryGetValue(group, out var entry) && ReferenceEquals(entry.List, list)
-        && ReferenceEquals(list.ItemsSource, group.TimelineItems);
+        && IsGroupHistorySource(list.ItemsSource, group);
 
     private bool IsBindingAndLayoutReady() => IsLoaded && requestedGroup is { IsHistoryLoading: false } group &&
         ReferenceEquals(group, SelectedGroup) && cache.TryGetValue(group, out var entry) &&
         ReferenceEquals(entry.List, ActiveList) && ReferenceEquals(Child, entry.List) &&
-        ReferenceEquals(entry.List.ItemsSource, group.TimelineItems) && entry.List.IsLoaded &&
+        IsGroupHistorySource(entry.List.ItemsSource, group) && entry.List.IsLoaded &&
         entry.List.IsMeasureValid && entry.List.IsArrangeValid &&
         !HasPreparingVisibleMessages(entry.List);
 
@@ -270,7 +273,7 @@ public sealed class ChatHistoryHost : Decorator
         if (revealNudge is not null || revealNudges >= 8 || !IsLoaded || requestedGroup is { IsHistoryLoading: false } == false
             || requestedGroup is not { IsHistoryLoading: false } group || !ReferenceEquals(group, SelectedGroup)
             || !cache.TryGetValue(group, out var entry) || !ReferenceEquals(entry.List, ActiveList)
-            || !ReferenceEquals(Child, entry.List) || !ReferenceEquals(entry.List.ItemsSource, group.TimelineItems)
+            || !ReferenceEquals(Child, entry.List) || !IsGroupHistorySource(entry.List.ItemsSource, group)
             || !entry.List.IsLoaded || !entry.List.IsMeasureValid || !entry.List.IsArrangeValid
             || entry.List.Items.Count == 0 || !ChatScroll.FollowsEnd(entry.List) || ChatScroll.IsFollowPending(entry.List))
             return;

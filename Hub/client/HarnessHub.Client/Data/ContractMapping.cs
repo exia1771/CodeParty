@@ -252,7 +252,7 @@ public static class ContractMapping
             MessageId = message.MessageId,
             AuthorConnectorName = message.AuthorConnectorName,
             ParentMessageId = message.ParentMessageId,
-            ReplyToMessageId = message.ReplyToMessageId is { } target && target != message.ParentMessageId ? target : null,
+            ReplyToMessageId = message.ReplyToMessageId,
             // Only top-level messages open a thread; inside one, replies are answered in the thread panel.
             SupportsReply = message.ParentMessageId is null,
             Attachments = message.Attachments.Count == 0

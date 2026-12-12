@@ -436,7 +436,7 @@ public sealed class ThreadViewModel : ObservableObject
             IsNew = true,
             SupportsReply = false,
             ParentMessageId = RootId,
-            ReplyToMessageId = ReplyTarget?.MessageId,
+            ReplyToMessageId = ReplyTarget?.MessageId ?? RootId,
             MentionIds = resolveMentions(text),
             Attachments = shown,
             Outgoing = outgoing,
@@ -463,18 +463,15 @@ public sealed class ThreadViewModel : ObservableObject
         if (wasFolded) onSent?.Invoke(this, reply, delivery);
     }
 
-    /// <summary>Fills a reply's quote from the reply it answers; an answered reply not loaded yet says so.</summary>
+    /// <summary>Fills a reply's quote from the direct target message it answers; legacy null-target replies stay unquoted.</summary>
     private void Quote(MessageItemViewModel reply)
     {
-        if (reply.ReplyToMessageId is not { } targetId)
-        {
-            return;
-        }
-
+        if (reply.ReplyToMessageId is not { } targetId) return;
         var target = replyById.GetValueOrDefault(targetId);
+        if (target is null && Root.MessageId == targetId) target = Root;
         reply.ReplyToText = target is not null ? QuoteOf(target) : Loc.T("Chat.0505");
     }
 
     private static string QuoteOf(MessageItemViewModel target) =>
-        Loc.F("Shell.0045", target.AuthorName, (target.Body.Length > 40 ? target.Body[..40] + "…" : target.Body));
+        Loc.F("Shell.0045", target.AuthorName, target.PreviewLine);
 }

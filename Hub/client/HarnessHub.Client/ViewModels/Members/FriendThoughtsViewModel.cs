@@ -142,6 +142,9 @@ public sealed class FriendThoughtsViewModel : ObservableObject
         }
     }
 
+    // Suppress immediately on switch-off, but never enable display before the service confirms it.
+    internal event Action<Guid, bool?, bool>? DisplayPreferenceChanged;
+
     private async Task SaveAsync(bool value)
     {
         if (Friend is not { AgentId: { } agentId, Version: { } version and > 0 } target)
@@ -149,6 +152,8 @@ public sealed class FriendThoughtsViewModel : ObservableObject
             return;
         }
 
+        if (!value) DisplayPreferenceChanged?.Invoke(agentId, null, true);
+        var saved = false;
         pending = value;
         IsBusy = true;
         Status = null;
@@ -161,6 +166,8 @@ public sealed class FriendThoughtsViewModel : ObservableObject
                 new UpdateAgentCommand { ExpectedVersion = version, ShowThoughts = value },
                 new CommandOptions { IdempotencyKey = $"friend-thoughts-{agentId:N}-v{version}-{(value ? "on" : "off")}" }));
             target.SetShowThoughts(result.Data.ShowThoughts);
+            saved = true;
+            DisplayPreferenceChanged?.Invoke(agentId, result.Data.ShowThoughts, false);
             Status = result.Data.ShowThoughts
                 ? Loc.T("Member.0268")
                 : Loc.T("Member.0269");
@@ -178,6 +185,7 @@ public sealed class FriendThoughtsViewModel : ObservableObject
         }
         finally
         {
+            if (!value && !saved) DisplayPreferenceChanged?.Invoke(agentId, null, false);
             pending = null;
             IsBusy = false;
             OnPropertyChanged(nameof(ShowThoughts));

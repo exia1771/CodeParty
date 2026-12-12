@@ -101,9 +101,72 @@ public partial class ChatView : UserControl
     private void RecoverWorkspaceFromFailure(WorkspaceFailureRow row)
     {
         if (ObservedGroup is not { } group || !group.WorkspaceFailures.Contains(row)) return;
-        PillCardPopup.IsOpen = false;
-        CloseActivityFlyout(restoreFocus: false);
+        FolderInfoPopup.IsOpen = false;
         row.OpenPrimaryRecovery(Window.GetWindow(this), Members.MemberMenu.CaptureHostScope(this, group));
+    }
+
+    // A wrapped toolbar can place the anchor near the left edge or above another row.
+    private void PositionHeaderPopup(System.Windows.Controls.Primitives.Popup popup, FrameworkElement anchor)
+    {
+        var card = (FrameworkElement)popup.Child;
+        var width = double.IsNaN(card.Width) ? card.MinWidth : card.Width;
+        var origin = anchor.TranslatePoint(default, HeaderBar);
+        popup.HorizontalOffset = Math.Max(8 - origin.X, anchor.ActualWidth - width);
+        popup.VerticalOffset = HeaderBar.ActualHeight - origin.Y - anchor.ActualHeight;
+    }
+
+    private void OnFolderInfoClick(object sender, RoutedEventArgs args)
+    {
+        PositionHeaderPopup(FolderInfoPopup, FolderInfoButton);
+        FolderInfoPopup.IsOpen = ObservedGroup is not null && FolderInfoButton.IsChecked == true;
+    }
+
+    private void OnFolderInfoPopupClosed(object? sender, EventArgs args) => FolderInfoButton.IsChecked = false;
+
+    private async void OnChooseFolder(object sender, RoutedEventArgs args)
+    {
+        if (DataContext is not IChatHost { SelectedGroup: { WorkspaceSessions: { CanChangeFolder: true } workspace } group })
+            return;
+        FolderInfoPopup.IsOpen = false;
+        var branchId = group.Branches?.ViewedBranchId;
+        var picker = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = group.ViewedWorkspaceBranch is not null ? Loc.T("Work.0191")
+                : group.IsDirect ? Loc.T("Work.0192") : Loc.T("Work.0193"),
+            Multiselect = false
+        };
+        var initial = group.Resources.IsRemote ? null
+            : group.ResourceFolder ?? (group.ViewedWorkspacePath is null ? group.Repository : null);
+        if (!string.IsNullOrWhiteSpace(initial) && System.IO.Directory.Exists(initial))
+            picker.InitialDirectory = initial;
+        if (picker.ShowDialog(Window.GetWindow(this)) == true && ReferenceEquals((DataContext as IChatHost)?.SelectedGroup, group)
+            && group.Branches?.ViewedBranchId == branchId)
+            await workspace.ChangeFolderAsync(picker.FolderName);
+    }
+
+    private void OnMembersAndTasksClick(object sender, RoutedEventArgs args)
+    {
+        if (ObservedGroup is not { } group || DataContext is not IChatHost host || Window.GetWindow(this) is not { } owner) return;
+        EnsureActivityLayout();
+        if (ActivityLayout is { } layout)
+            ActivityOverflowWindow.Open(owner, host, group, layout, MembersAndTasksButton);
+    }
+
+    private void OnAttachFileClick(object sender, RoutedEventArgs args)
+    {
+        if (ObservedGroup is not { CanSend: true } group) return;
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = Loc.T("Chat.Composer.AttachFile"),
+            Multiselect = true,
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true && dialog.FileNames.Length > 0
+            && ReferenceEquals(ObservedGroup, group))
+        {
+            group.Composer.AddFiles(dialog.FileNames);
+            FocusComposer();
+        }
     }
 
     private void OnOpenBrowserPreviews(object sender, RoutedEventArgs args)
@@ -235,25 +298,18 @@ public partial class ChatView : UserControl
 
     private INotifyPropertyChanged? tileHost;
 
-    /// <summary>The header's tiles toggle is shared by the main window and pop-outs; it never changes chat width.</summary>
+    /// <summary>Keeps header host-driven tools synced (floating tiles toggle is retired in Phase 1).</summary>
     private void SyncPanelToggle()
     {
         if (tileHost is not null)
         {
-            PropertyChangedEventManager.RemoveHandler(tileHost, OnTileHostChanged, nameof(IChatHost.IsTilesVisible));
-            PropertyChangedEventManager.RemoveHandler(tileHost, OnTileHostChanged, nameof(IChatHost.ShowsTilesToggle));
             PropertyChangedEventManager.RemoveHandler(tileHost, OnTileHostChanged, nameof(IChatHost.IsBrowserUseEnabled));
         }
         tileHost = DataContext as INotifyPropertyChanged;
         if (tileHost is not null)
         {
-            PropertyChangedEventManager.AddHandler(tileHost, OnTileHostChanged, nameof(IChatHost.IsTilesVisible));
-            PropertyChangedEventManager.AddHandler(tileHost, OnTileHostChanged, nameof(IChatHost.ShowsTilesToggle));
             PropertyChangedEventManager.AddHandler(tileHost, OnTileHostChanged, nameof(IChatHost.IsBrowserUseEnabled));
         }
-        var host = DataContext as IChatHost;
-        PanelToggleButton.Visibility = host?.ShowsTilesToggle == true ? Visibility.Visible : Visibility.Collapsed;
-        UpdatePanelToggle();
         UpdateBrowserPreviewButton();
     }
 
@@ -265,22 +321,6 @@ public partial class ChatView : UserControl
             && ObservedGroup?.Branches?.SupportsBrowserPreviews == true;
         BrowserPreviewButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         RefreshWebDraftScope();
-    }
-
-    private void UpdatePanelToggle()
-    {
-        var anyVisible = (DataContext as IChatHost)?.IsTilesVisible == true;
-        PanelToggleButton.IsChecked = anyVisible;
-        var label = anyVisible ? Loc.T("Chat.0709") : Loc.T("Chat.0710");
-        PanelToggleButton.ToolTip = label;
-        System.Windows.Automation.AutomationProperties.SetName(PanelToggleButton, label);
-    }
-
-    private void OnTogglePanel(object sender, RoutedEventArgs args)
-    {
-        if (DataContext is not IChatHost host) return;
-        host.ToggleTiles();
-        UpdatePanelToggle();
     }
 
     public ConversationBranchesWindow? OpenBranches()
@@ -385,9 +425,160 @@ public partial class ChatView : UserControl
     private static void OnIsListModeChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) =>
         ((ChatView)owner).ApplyListMode();
 
-    private void OnBubbleTabClick(object sender, RoutedEventArgs args) => SetListMode(false);
+    private void OnBubbleTabClick(object sender, RoutedEventArgs args)
+    {
+        BubbleTab.IsChecked = true;
+        SetListMode(false);
+    }
 
-    private void OnListTabClick(object sender, RoutedEventArgs args) => SetListMode(true);
+    private void OnListTabClick(object sender, RoutedEventArgs args)
+    {
+        ListTab.IsChecked = true;
+        SetListMode(true);
+    }
+
+    /// <summary>Raised when chat requests focusing a stable entity in list mode (used on Chat/List integration).</summary>
+    public event Action<ChatNavigationTarget>? ListNavigationRequested;
+
+    /// <summary>Most recent cross-tab target requested from chat to list (also verifiable in checks).</summary>
+    public ChatNavigationTarget? LastListNavigationTarget { get; private set; }
+
+    /// <summary>Switches to list mode and reveals the target by stable identity (never transient display objects).</summary>
+    public void NavigateToList(ChatNavigationTarget target)
+    {
+        LastListNavigationTarget = target;
+        SetListMode(true);
+        ListNavigationRequested?.Invoke(target);
+        if (!target.HasStableIdentity) return;
+
+        var request = new ChatListLocateRequest(
+            MessageId: target.MessageId,
+            InteractionId: target.InteractionId,
+            ActivityId: target.ActivityId,
+            SessionTaskId: target.SessionTaskId,
+            AgentId: target.AgentId);
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (!IsListMode) return;
+            _ = ListSurface.NavigateOrLoadAsync(request);
+        });
+    }
+
+    /// <summary>Switches from list mode back to chat mode and locates a stable message/card target.</summary>
+    public async Task NavigateFromListAsync(ChatNavigationTarget target, CancellationToken cancellationToken = default)
+    {
+        SetListMode(false);
+        if (ObservedGroup is not { } group) return;
+
+        var messageId = target.MessageId;
+        if (messageId is null && target.InteractionId is { } interactionId)
+        {
+            messageId = group.TimelineItems.OfType<InteractionCardViewModel>()
+                .FirstOrDefault(card => card.InteractionId == interactionId)?.MessageId
+                ?? group.TimelineItems.OfType<ApprovalRunViewModel>()
+                    .SelectMany(run => run.Cards)
+                    .FirstOrDefault(card => card.InteractionId == interactionId)?.MessageId;
+        }
+        if (messageId is null && target.SessionTaskId is { } taskId)
+        {
+            var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>()
+                .FirstOrDefault(b => b.Plan?.CurrentTask?.TaskId == taskId);
+            messageId = bubble?.CurrentMessage?.MessageId ?? bubble?.AnchorRootMessageId;
+        }
+
+        if (messageId is { } resolvedId)
+        {
+            await JumpToMessageByIdSafeAsync(resolvedId, cancellationToken);
+        }
+    }
+
+    private void OnListLocateInChatRequested(ChatListLocateRequest request)
+    {
+        if (request.IsEmpty) return;
+        var target = new ChatNavigationTarget(
+            BranchId: ObservedGroup?.Branches?.ViewedBranchId,
+            MessageId: request.MessageId,
+            InteractionId: request.InteractionId,
+            ActivityId: request.ActivityId,
+            SessionTaskId: request.SessionTaskId,
+            AgentId: request.AgentId);
+        _ = NavigateFromListAsync(target);
+    }
+
+    private void OnListOpenOffPagePendingRequested(ChatListLocateRequest request) =>
+        _ = OpenOffPagePendingAsync(request);
+
+    private async Task OpenOffPagePendingAsync(ChatListLocateRequest request)
+    {
+        if (ObservedGroup is not { } group) return;
+
+        if (!request.IsEmpty)
+        {
+            var existing = ListSurface.NavigateTo(request, clearFiltersWhenHidden: false);
+            if (existing == ChatListLocateResult.Revealed) return;
+            if (existing == ChatListLocateResult.HiddenByFilter
+                && ListSurface.NavigateTo(request, clearFiltersWhenHidden: true) == ChatListLocateResult.Revealed)
+                return;
+        }
+
+        var branchId = group.Branches?.ViewedBranchId;
+        ListSurface.SetOffPagePendingOpening(true);
+        try
+        {
+            var loaded = false;
+            if (request.MessageId is { } messageId && DataContext is IChatHost owner)
+            {
+                try
+                {
+                    await owner.NavigateToMessageAsync(messageId, CancellationToken.None);
+                    loaded = true;
+                }
+                catch (InvalidOperationException) { }
+                catch (NotSupportedException) { }
+            }
+
+            if (!loaded && ReferenceEquals(ObservedGroup, group) && group.Branches?.ViewedBranchId == branchId)
+            {
+                var edge = group.TimelineItems.OfType<HistoryEdgeViewModel>().FirstOrDefault(item => item.HasMore);
+                if (edge?.LoadCommand.CanExecute(null) == true)
+                {
+                    edge.LoadCommand.Execute(null);
+                    var deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (edge.IsLoading && DateTime.UtcNow < deadline && ReferenceEquals(ObservedGroup, group))
+                        await Task.Delay(25);
+                    await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                }
+            }
+
+            if (!ReferenceEquals(ObservedGroup, group) || group.Branches?.ViewedBranchId != branchId) return;
+
+            if (!request.IsEmpty)
+            {
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                var result = ListSurface.NavigateTo(request, clearFiltersWhenHidden: false);
+                if (result == ChatListLocateResult.HiddenByFilter)
+                    result = ListSurface.NavigateTo(request, clearFiltersWhenHidden: true);
+                if (result == ChatListLocateResult.Revealed)
+                {
+                    ListSurface.SetOffPagePendingOpening(false);
+                    return;
+                }
+                ListSurface.SetOffPagePendingOpening(false, Loc.T("Chat.List.OffPagePendingLoadFailed"));
+                return;
+            }
+
+            ListSurface.SetOffPagePendingOpening(false);
+        }
+        catch (OperationCanceledException)
+        {
+            ListSurface.SetOffPagePendingOpening(false);
+        }
+        catch (Exception)
+        {
+            ListSurface.SetOffPagePendingOpening(false, Loc.T("Chat.List.OffPagePendingLoadFailed"));
+        }
+    }
 
     private void ApplyListMode()
     {
@@ -395,8 +586,12 @@ public partial class ChatView : UserControl
         BubbleTab.IsChecked = !IsListMode;
         ListTab.IsChecked = IsListMode;
         ListFilterPopup.IsOpen = false;
+        FolderInfoPopup.IsOpen = false;
+        CloseActivityFlyout(restoreFocus: false);
         if (IsListMode)
         {
+            navigation?.Cancel();
+            ConversationLocationHighlight.Clear(this);
             StickyRoot.Visibility = Visibility.Collapsed;
             ListSurface.Activate();
         }
@@ -404,20 +599,35 @@ public partial class ChatView : UserControl
 
     private void OnListFilterClick(object sender, RoutedEventArgs args)
     {
+        PositionHeaderPopup(ListFilterPopup, ListFilterButton);
         ListFilterPopup.IsOpen = ListSurface.Filter is not null && ListFilterButton.IsChecked == true;
+        if (ListFilterPopup.IsOpen && ListFilterButton.IsKeyboardFocused && InputManager.Current.MostRecentInputDevice is KeyboardDevice)
+            ListFilterPanel.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+    }
+
+    private void OnListFilterKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Escape || !ListFilterPopup.IsOpen) return;
+        args.Handled = true;
+        ListFilterButton.IsChecked = false;
+        ListFilterPopup.IsOpen = false;
+        ListFilterButton.Focus();
     }
 
     private void OnListFilterPopupClosed(object? sender, EventArgs args) => ListFilterButton.IsChecked = false;
-
-    private void OnClearListFilters(object sender, RoutedEventArgs args) => ListSurface.Filter?.Clear();
 
     static ChatView()
     {
         ChatScroll.IsMessageItem = item => item is ChatItemViewModel
             and not DayDividerViewModel
             and not HistoryEdgeViewModel
+            and not FlatThreadBarViewModel
+            and not OldRoundActivityViewModel
             and not MessageItemViewModel { IsReply: true };
     }
+
+    private static bool IsChatItemsSource(object? itemsSource, GroupViewModel group) =>
+        ReferenceEquals(itemsSource, group.ChatItems) || ReferenceEquals(itemsSource, group.TimelineItems);
 
     public ChatView()
     {
@@ -461,7 +671,9 @@ public partial class ChatView : UserControl
             CancelComposerPosition();
             StopObservingOwner();
             ObservedGroup?.Activity.SetShown(this, false);
-            PillCardPopup.IsOpen = false;
+            ObservedGroup?.Work.SetWatched(this, false);
+            ListFilterPopup.IsOpen = false;
+            FolderInfoPopup.IsOpen = false;
             CloseActivityFlyout(restoreFocus: false);
             CloseModelPickerPopup(restoreFocus: false);
             ObserveAttachmentItems(null);
@@ -472,12 +684,60 @@ public partial class ChatView : UserControl
         ActivityFlyoutContent.CloseRequested += () => CloseActivityFlyout(restoreFocus: true);
         ActivityFlyoutContent.PopOutRequested += () =>
         {
-            if (flyoutModel is { } model && ObservedGroup is { } shown)
+            if (flyoutModel is { CanPopOut: true, Member: { } member } && ObservedGroup is { } shown)
             {
                 CloseActivityFlyout(restoreFocus: false);
-                ActivityDetailWindow.Open(shown, model.Member, Window.GetWindow(this));
+                ActivityDetailWindow.Open(shown, member, Window.GetWindow(this));
             }
         };
+        AddHandler(FriendActivityBubbleView.ViewInListRequestedEvent, new EventHandler<NavigationTargetRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            NavigateToList(args.Target);
+        }));
+        AddHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent, new EventHandler<MessageIdRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            _ = JumpToMessageByIdSafeAsync(args.MessageId);
+        }));
+        AddHandler(FriendActivityBubbleView.RecoverWorkspaceRequestedEvent, new EventHandler<WorkspaceFailureRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            RecoverWorkspaceFromFailure(args.Failure);
+        }));
+        AddHandler(FriendActivityBubbleView.OpenActivityDetailRequestedEvent, new EventHandler<MemberRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            if (ObservedGroup is { } shown)
+                ActivityDetailWindow.Open(shown, args.Member, Window.GetWindow(this));
+        }));
+        AddHandler(FriendActivityBubbleView.OpenModelPickerRequestedEvent, new EventHandler<MemberRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            OpenModelPickerPopup(args.Member);
+        }));
+        AddHandler(FriendActivityBubbleView.OpenRoundFlyoutRequestedEvent, new EventHandler<RoundFlyoutRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            ToggleBubbleActivityFlyout(args.Bubble, args.Mode, args.Anchor);
+        }));
+        AddHandler(FriendActivityBubbleView.OpenSubagentRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            if (args.Task is { } task) OpenSubagentEntry(task);
+        }));
+        AddHandler(FriendActivityBubbleView.OpenCommandTaskRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            if (args.Task is { } task) OpenCommandTaskEntry(task);
+        }));
+        AddHandler(FriendActivityBubbleView.OpenBackgroundTasksPanelRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
+        {
+            args.Handled = true;
+            OpenBackgroundTasksPanelEntry(args.Anchor, args.Task);
+        }));
+        ListSurface.LocateInChatRequested += OnListLocateInChatRequested;
+        ListSurface.OpenOffPagePendingRequested += OnListOpenOffPagePendingRequested;
         IsVisibleChanged += (_, _) => UpdateActivityShown();
         BindHistoryInventory();
     }
@@ -499,7 +759,7 @@ public partial class ChatView : UserControl
 
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || ActivityFlyout.IsOpen || ModelPickerWindow?.IsActive == true)
+            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || FolderInfoPopup.IsOpen || ListFilterPopup.IsOpen || ActivityFlyout.IsOpen || ModelPickerWindow?.IsActive == true)
             {
                 return;
             }
@@ -550,16 +810,18 @@ public partial class ChatView : UserControl
     {
         CancelComposerPosition();
         previous?.Activity.SetShown(this, false);
+        previous?.Work.SetWatched(this, false);
         SetActivityLayout(next);
         if (BarSessionFeedback is not null) BarSessionFeedback.Visibility = Visibility.Collapsed;
-        PillCardPopup.IsOpen = false;
+        ListFilterPopup.IsOpen = false;
+        FolderInfoPopup.IsOpen = false;
+        CloseActivityFlyout(restoreFocus: false);
         if (previous is not null)
         {
             ActivityDetailWindow.CloseFor(previous);
             SubagentActivityWindow.CloseFor(previous.Background);
             CommandActivityWindow.CloseFor(previous.Background);
         }
-        CloseActivityFlyout(restoreFocus: false);
         CloseModelPickerPopup(restoreFocus: false);
         if (next is not null) Dispatcher.BeginInvoke(UpdateActivityShown);
         if (previous is not null)
@@ -839,7 +1101,7 @@ public partial class ChatView : UserControl
         composerPosition = source;
         var token = source.Token;
         var branchId = group.Branches?.ViewedBranchId;
-        var initialList = MessageHistory.ActiveList is { } shown && ReferenceEquals(shown.ItemsSource, group.TimelineItems)
+        var initialList = MessageHistory.ActiveList is { } shown && IsChatItemsSource(shown.ItemsSource, group)
             ? shown : null;
         var initialVersion = initialList is null ? 0 : ChatScroll.NavigationVersion(initialList);
         send((thread, message, confirmation) =>
@@ -881,7 +1143,7 @@ public partial class ChatView : UserControl
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
                 if (!CanStart()) return;
                 if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list
-                    && ReferenceEquals(list.ItemsSource, group.TimelineItems))
+                    && IsChatItemsSource(list.ItemsSource, group))
                 {
                     using var hold = ChatScroll.HoldNavigation(list, () =>
                     {
@@ -942,10 +1204,10 @@ public partial class ChatView : UserControl
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
                 if (!Current()) return;
                 if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list
-                    && ReferenceEquals(list.ItemsSource, group.TimelineItems)
+                    && IsChatItemsSource(list.ItemsSource, group)
                     && await RevealInlineReplyAsync(list, thread, reply, token, () => Current()
                         && !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list)
-                        && ReferenceEquals(list.ItemsSource, group.TimelineItems),
+                        && IsChatItemsSource(list.ItemsSource, group),
                         ReplyTopInset, hold, markLocation: false))
                 {
                     return;
@@ -1000,7 +1262,7 @@ public partial class ChatView : UserControl
                 foreach (var thread in group.InlineThreads)
                 {
                     if (!thread.Root.IsThreadExpanded || !thread.HasReplies
-                        || !group.TryGetExpandedThreadSpan(thread, out var rootIndex, out var lastIndex)) continue;
+                        || !group.TryGetExpandedChatThreadSpan(thread, out var rootIndex, out var lastIndex)) continue;
                     if (lastIndex < firstVisible || rootIndex > lastVisible) continue;
 
                     bool rootAbove;
@@ -1104,15 +1366,38 @@ public partial class ChatView : UserControl
         }
     }
 
-    private async void OnThreadToggle(object sender, RoutedEventArgs args)
+    private void OnFlatThreadToggle(object sender, RoutedEventArgs args)
     {
-        if (sender is not FrameworkElement { DataContext: MessageItemViewModel root }
-            || ObservedGroup is not { } group || group.ThreadOpener is null) return;
+        if (sender is not FrameworkElement { DataContext: FlatThreadBarViewModel bar }) return;
         args.Handled = true;
+        _ = ToggleThreadAndRevealAsync(bar.Root);
+    }
+
+    private void OnThreadToggle(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: MessageItemViewModel root }) return;
+        args.Handled = true;
+        _ = ToggleThreadAndRevealAsync(root);
+    }
+
+    private async Task ToggleThreadAndRevealAsync(MessageItemViewModel root)
+    {
+        if (ObservedGroup is not { } group) return;
         CancelComposerPosition();
         navigation?.Cancel();
         var opening = !root.IsThreadExpanded;
-        group.ToggleThreadCommand.Execute(root);
+        if (group.ThreadOpener is not null)
+        {
+            group.ToggleThreadCommand.Execute(root);
+        }
+        else if (root.InlineThread is not null)
+        {
+            root.IsThreadFolded = !root.IsThreadFolded;
+        }
+        else
+        {
+            return;
+        }
         UpdateStickyRoot();
         if (!opening || MessageHistory.ActiveList is not { } list) return;
         var version = ChatScroll.NavigationVersion(list);
@@ -1126,9 +1411,59 @@ public partial class ChatView : UserControl
         if (Current() && root.IsThreadExpanded && root.InlineThread is { IsLoading: false } thread &&
             thread.Replies.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId is not null) is { } reply)
         {
-            // The reply is already part of the loaded thread. Reposition the view without another Hub lookup.
             await RevealLoadedReplyAsync(thread, reply);
         }
+    }
+
+    private void OnQuoteJumpClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: ComposerQuoteViewModel { SourceMessageId: null } legacy })
+        {
+            legacy.IsExpanded = !legacy.IsExpanded;
+            args.Handled = true;
+            return;
+        }
+        var source = (sender as FrameworkElement)?.DataContext switch
+        {
+            MessageItemViewModel reply => reply.QuoteJumpTargetId,
+            ComposerQuoteViewModel quote => quote.SourceMessageId,
+            _ => null
+        };
+        if (source is not { } targetId) return;
+        args.Handled = true;
+        _ = JumpToMessageByIdSafeAsync(targetId);
+    }
+
+    private async Task JumpToMessageByIdSafeAsync(Guid messageId, CancellationToken cancellationToken = default)
+    {
+        if (ObservedGroup is not { } group) return;
+        if (IsListMode) SetListMode(false);
+
+        // Fast-path: if target is already projected in ChatItems (or inside an anchored friend bubble),
+        // jump and highlight directly without requiring a network round-trip.
+        if (group.ChatStream.ResolveDisplayItem(messageId) is { } displayItem
+            && MessageHistory.ActiveList is { IsLoaded: true } list
+            && list.Items.Contains(displayItem))
+        {
+            CancelComposerPosition();
+            navigation?.Cancel();
+            try
+            {
+                await ChatScroll.ScrollToItemAsync(list, displayItem, cancellationToken,
+                    () => ReferenceEquals(ObservedGroup, group) && ReferenceEquals(MessageHistory.ActiveList, list), smooth: true);
+                return;
+            }
+            catch (OperationCanceledException) { return; }
+            catch (InvalidOperationException) { }
+        }
+
+        // Otherwise load via host navigation (which may load older history or unfold a thread).
+        try
+        {
+            await OnJumpRequestedAsync(messageId, cancellationToken);
+        }
+        catch (OperationCanceledException) { }
+        catch (InvalidOperationException) { }
     }
     /// <summary>Call before a theme swap re-templates the messages.</summary>
     public void HoldReadingPosition()
@@ -1238,7 +1573,9 @@ public partial class ChatView : UserControl
         CancelComposerPosition();
         navigation?.Cancel();
         ConversationLocationHighlight.Clear(this);
+        ListFilterPopup.IsOpen = false;
         SearchPalette.Close(restoreFocus: false);
+        CloseActivityFlyout(restoreFocus: false);
         CloseModelPickerPopup(restoreFocus: false);
         MessageHistory.PrepareFor(group);
     }
@@ -1285,26 +1622,31 @@ public partial class ChatView : UserControl
                 if (target.Thread is null)
                 {
                     if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list &&
-                        ReferenceEquals(list.ItemsSource, group.TimelineItems))
+                        IsChatItemsSource(list.ItemsSource, group))
                     {
-                        await ChatScroll.ScrollToElementAsync(list, target.OuterItem ?? target.Item,
-                            target.OuterItem is { } outer && !ReferenceEquals(outer, target.Item) ? row => FindItemElement(row, target.Item) : null,
+                        var outerItem = target.OuterItem ?? target.Item;
+                        if (!list.Items.Contains(outerItem) && group.ChatStream.ResolveDisplayItem(messageId) is { } resolved)
+                            outerItem = resolved;
+                        await ChatScroll.ScrollToElementAsync(list, outerItem,
+                            !ReferenceEquals(outerItem, target.Item) && outerItem is not FriendActivityBubbleViewModel
+                                ? row => FindItemElement(row, target.Item)
+                                : null,
                             token, () => Current() &&
                             !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list) &&
-                            ReferenceEquals(list.ItemsSource, group.TimelineItems), highlightItem: target.Item, navigation: hold);
+                            IsChatItemsSource(list.ItemsSource, group), highlightItem: outerItem, navigation: hold);
                         Window.GetWindow(this)?.Activate();
                         return;
                     }
                 }
                 else
                 {
-                    // Threads unfold inline: bring the root into view, then the reply inside its indented area.
+                    // Threads unfold flat under the root: bring the target reply into view and highlight it.
                     if (!group.ContainsInlineThread(target.Thread)) throw new OperationCanceledException(token);
                     if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list &&
-                        ReferenceEquals(list.ItemsSource, group.TimelineItems) && target.Thread is { } thread && !thread.IsLoading &&
+                        IsChatItemsSource(list.ItemsSource, group) && target.Thread is { } thread && !thread.IsLoading &&
                         await RevealInlineReplyAsync(list, thread, target.Item, token, () => Current() &&
                             !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list) &&
-                            ReferenceEquals(list.ItemsSource, group.TimelineItems) && group.ContainsInlineThread(thread),
+                            IsChatItemsSource(list.ItemsSource, group) && group.ContainsInlineThread(thread),
                             ReplyTopInset, hold))
                     {
                         Window.GetWindow(this)?.Activate();
@@ -1395,93 +1737,10 @@ public partial class ChatView : UserControl
         }
     }
 
-    /// <summary>
-    /// Segmented pills (2026-11-07 user: “对 Step 和后面的活动显示分割，点击 Step 后在所在的位置弹开任务清单，点击后面的活动弹开活动界面，
-    /// 增加一个弹开按钮弹出现在的窗口”): the step segment opens the friend's task list in place, the friend and activity segments its
-    /// activity; the flyout's header opens the execution details window (2026-11-07 user: “我看小窗上都有弹出按钮了，那么外面的弹出按钮
-    /// 删掉吧，不好看”).
-    /// </summary>
-    private void OnActivityStepClick(object sender, RoutedEventArgs eventArgs) => ToggleActivityFlyout(sender, ActivityFlyoutMode.Plan);
-
-    private void OnActivityNowClick(object sender, RoutedEventArgs eventArgs)
-    {
-        if (sender is FrameworkElement { DataContext: ActivityRowViewModel { HasWorkspaceWarning: true, WorkspaceFailure: { } failure } })
-        {
-            RecoverWorkspaceFromFailure(failure);
-            return;
-        }
-        ToggleActivityFlyout(sender, ActivityFlyoutMode.Activity);
-    }
-
-    private string? pillCardKey, closedPillCardKey;
-    private DateTime pillCardClosedAt;
-
-    /// <summary>
-    /// The pill avatar (2026-11-10 一期：“点击头像显示现有的上下文组成和缓存命中率，token估算量等信息”) opens the friend's runtime
-    /// card above the pill: the same MemberRuntimeCardViewModel the overview dock and chat avatars use.
-    /// </summary>
-    private void OnActivityWhoClick(object sender, RoutedEventArgs eventArgs)
-    {
-        // 2026-11-24 Exia: the pill avatar opens the friend's details directly; Step / activity /
-        // stop-continue keep their existing flyout and turn actions.
-        if (sender is not FrameworkElement { DataContext: ActivityRowViewModel { Member: { } member } }) return;
-        PillCardPopup.IsOpen = false;
-        CloseActivityFlyout(restoreFocus: false);
-        if (ResolveOpenMemberCommand() is { } command && command.CanExecute(member))
-            command.Execute(member);
-    }
-
-    private void OnPillCardClosed(object? sender, EventArgs eventArgs)
-    {
-        pillCardClosedAt = DateTime.UtcNow;
-        closedPillCardKey = pillCardKey;
-        pillCardKey = null;
-        PillCardContent.Content = null;
-    }
-
-    private void OnPillCardKeyDown(object sender, KeyEventArgs eventArgs)
-    {
-        if (eventArgs.Key != Key.Escape) return;
-        var anchor = PillCardPopup.PlacementTarget as UIElement;
-        PillCardPopup.IsOpen = false;
-        anchor?.Focus();
-        eventArgs.Handled = true;
-    }
-
     private ICommand? ResolveOpenMemberCommand() =>
         (DataContext as MainWindowViewModel)?.OpenMemberCommand
         ?? (DataContext as ChatWindowViewModel)?.OpenMemberCommand
         ?? ObservedGroup?.OpenMemberCommand;
-
-    private void OnPillMemberTipOpening(object sender, ToolTipEventArgs eventArgs)
-    {
-        if (sender is not FrameworkElement { DataContext: ActivityRowViewModel { Member: { } member }, ToolTip: ToolTip tip }) return;
-        if (ObservedGroup is not { } group || member.AgentId is not { } agentId)
-        {
-            tip.ContentTemplate = null;
-            tip.Content = member.MemberTip;
-            return;
-        }
-        tip.Content = OverviewPanel.BuildHoverCard(group, member, agentId);
-        tip.ContentTemplate = (DataTemplate)FindResource("MemberRuntimeCardTemplate");
-    }
-
-    private void OnPillCardProfileClick(object sender, RoutedEventArgs eventArgs)
-    {
-        if (sender is not Button { CommandParameter: ViewModels.Members.MemberViewModel member }) return;
-        PillCardPopup.IsOpen = false;
-        if (ResolveOpenMemberCommand() is { } command && command.CanExecute(member))
-            command.Execute(member);
-    }
-
-    /// <summary>Right-click on the pill avatar: the same menu as the member dock / overflow (details / model / restart session).</summary>
-    private void OnPillMemberMenuOpened(object sender, RoutedEventArgs eventArgs)
-    {
-        if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: ActivityRowViewModel { Member: { } member } } } menu) return;
-        Members.MemberMenu.Build(menu, ObservedGroup, member, ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
-            openModelPicker: () => OpenModelPickerPopup(member),
-            host: DataContext as IChatHost);
-    }
 
     private ConversationWorkspaceViewModel? observedWorkspaceSessions;
     private bool trackingSessionFeedback;
@@ -1543,12 +1802,6 @@ public partial class ChatView : UserControl
         }
     }
 
-    /// <summary>The pill's stop / continue toggle (2026-11-07 user: “改成在药丸上加一个停止/继续这个切换按钮”).</summary>
-    private void OnActivityTurnClick(object sender, RoutedEventArgs eventArgs)
-    {
-        if (sender is FrameworkElement { DataContext: ActivityRowViewModel row } && ObservedGroup is { } group) _ = group.Activity.ToggleTurnAsync(row);
-    }
-
     private static readonly DependencyPropertyKey ModelPickerWindowPropertyKey = DependencyProperty.RegisterReadOnly(
         nameof(ModelPickerWindow), typeof(ModelPickerWindow), typeof(ChatView), new PropertyMetadata(null));
 
@@ -1603,7 +1856,8 @@ public partial class ChatView : UserControl
             OwnedWindowFocus.ActivateAndFocus(current, owner, current.PickerContent.FocusDefault);
             return current.ViewModel;
         }
-        PillCardPopup.IsOpen = false;
+        ListFilterPopup.IsOpen = false;
+        FolderInfoPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
         CloseModelPickerPopup(restoreFocus: false);
 
@@ -1638,39 +1892,38 @@ public partial class ChatView : UserControl
     private (string Key, ActivityFlyoutMode Mode)? flyoutKey, closedFlyoutKey;
     private DateTime flyoutClosedAt;
 
-    /// <summary>The flyout shown for a pill segment (also used by checks).</summary>
+    /// <summary>The in-place task plan / activity flyout opened from a bubble's Step or tool count button.</summary>
     public ActivityFlyoutViewModel? ActivityFlyoutModel => ActivityFlyout.IsOpen ? flyoutModel : null;
 
-    private void ToggleActivityFlyout(object sender, ActivityFlyoutMode mode)
+    private void ToggleBubbleActivityFlyout(FriendActivityBubbleViewModel bubble, ActivityFlyoutMode mode, FrameworkElement anchor)
     {
-        if (sender is not FrameworkElement { DataContext: ActivityRowViewModel { Member: { AgentId: not null } member } row } anchor || ObservedGroup is not { } group) return;
-        var key = (row.Key, mode);
-        // StaysOpen=False closes on the same press that clicks the segment again: treat it as a toggle.
+        if (ObservedGroup is not { } group) return;
+        var key = (bubble.BubbleKey, mode);
         if (ActivityFlyout.IsOpen && flyoutKey == key || closedFlyoutKey == key && (DateTime.UtcNow - flyoutClosedAt).TotalMilliseconds < 300)
         {
             CloseActivityFlyout(restoreFocus: true);
             closedFlyoutKey = null;
             return;
         }
-        OpenActivityFlyout(group, member, row.Key, mode, anchor);
+        OpenBubbleActivityFlyout(group, bubble, mode, anchor);
     }
 
-    private void OpenActivityFlyout(GroupViewModel group, ViewModels.Members.MemberViewModel member, string key, ActivityFlyoutMode mode, FrameworkElement anchor)
+    private void OpenBubbleActivityFlyout(GroupViewModel group, FriendActivityBubbleViewModel bubble, ActivityFlyoutMode mode, FrameworkElement anchor)
     {
-        PillCardPopup.IsOpen = false;
+        FolderInfoPopup.IsOpen = false;
+        ListFilterPopup.IsOpen = false;
         if (ActivityFlyout.IsOpen) ActivityFlyout.IsOpen = false;
         flyoutModel?.Dispose();
-        flyoutModel = new ActivityFlyoutViewModel(group, member, mode);
+        flyoutModel = new ActivityFlyoutViewModel(group, bubble.Member, mode, bubble);
         ActivityFlyoutContent.DataContext = flyoutModel;
         flyoutAnchor = anchor;
-        flyoutKey = (key, mode);
-        ActivityFlyout.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+        flyoutKey = (bubble.BubbleKey, mode);
+        ActivityFlyout.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         ActivityFlyout.CustomPopupPlacementCallback = null;
         ActivityFlyout.PlacementRectangle = Rect.Empty;
         ActivityFlyout.PlacementTarget = anchor;
-        // The content keeps a 14 px margin for its shadow: line the card up with the segment's left edge.
         ActivityFlyout.HorizontalOffset = -14;
-        ActivityFlyout.VerticalOffset = 0;
+        ActivityFlyout.VerticalOffset = 2;
         ActivityFlyout.IsOpen = true;
         Motion.Pop(ActivityFlyoutContent.FlyoutRoot);
         Dispatcher.BeginInvoke(DispatcherPriority.Input, ActivityFlyoutContent.FocusFirst);
@@ -1686,10 +1939,7 @@ public partial class ChatView : UserControl
         flyoutModel = null;
     }
 
-    /// <summary>
-    /// Closes the flyout on purpose (Esc, its close button, pop-out, switching away). Only a light dismiss — the press outside that
-    /// StaysOpen=False reacts to — arms the “same segment again closes it” guard; after a deliberate close the next click opens it.
-    /// </summary>
+    /// <summary>Closes any open round plan/activity flyout and optionally restores focus to its anchor button.</summary>
     public void CloseActivityFlyout(bool restoreFocus)
     {
         if (!ActivityFlyout.IsOpen) return;
@@ -1700,58 +1950,60 @@ public partial class ChatView : UserControl
         if (restoreFocus && anchor is { IsVisible: true }) anchor.Focus();
     }
 
-    /// <summary>
-    /// Returns the compact +N button's bounds in <paramref name="relativeTo"/> coordinates while it is
-    /// visible and uncovered inside the chat view, so uncustomized default tile layout can avoid covering +N
-    /// without truncating the overlay canvas, clipping, or restricting user drags.
-    /// </summary>
+    private void OnOldRoundTaskClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: ViewModels.Background.BackgroundTaskItemViewModel task } anchor) return;
+        args.Handled = true;
+        if (task.IsSubagent) OpenSubagentEntry(task);
+        else if (task.IsCommand) OpenCommandTaskEntry(task);
+        else OpenBackgroundTasksPanelEntry(anchor, task);
+    }
+
+    private void OpenSubagentEntry(ViewModels.Background.BackgroundTaskItemViewModel task)
+    {
+        if (ObservedGroup is not { } group) return;
+        CloseActivityFlyout(restoreFocus: false);
+        SubagentActivityWindow.Open(
+            group.Background,
+            task,
+            Window.GetWindow(this),
+            (messageId, token) => JumpToMessageAsync(group, messageId, token));
+    }
+
+    private void OpenCommandTaskEntry(ViewModels.Background.BackgroundTaskItemViewModel task)
+    {
+        if (ObservedGroup is not { } group) return;
+        CloseActivityFlyout(restoreFocus: false);
+        CommandActivityWindow.Open(group.Background, task, Window.GetWindow(this));
+    }
+
+    private void OpenBackgroundTasksPanelEntry(FrameworkElement? anchor, ViewModels.Background.BackgroundTaskItemViewModel? focusTask)
+    {
+        if (ObservedGroup is not { } group || DataContext is not IChatHost host || Window.GetWindow(this) is not { } owner) return;
+        CloseActivityFlyout(restoreFocus: false);
+        EnsureActivityLayout();
+        if (ActivityLayout is not { } layout) return;
+        var window = ActivityOverflowWindow.Open(owner, host, group, layout, anchor);
+        window.ShowBackgroundTasks(focusTask, (targetGroup, messageId, token) => JumpToMessageAsync(targetGroup, messageId, token));
+    }
+
+    /// <summary>Compat no-op: the bottom +N button is retired in Phase 1.</summary>
     internal bool TryGetExposedActivityOverflowBounds(Visual relativeTo, out Rect bounds)
     {
         bounds = Rect.Empty;
-        if (!IsVisible || SearchPalette.IsVisible || DropOverlay.IsVisible
-            || ActivityOverflow is not { IsVisible: true, ActualWidth: > 0, ActualHeight: > 0 } button
-            || !SharesVisualRoot(button, relativeTo))
-        {
-            return false;
-        }
-
-        bounds = button.TransformToVisual(relativeTo)
-            .TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
-        return bounds.Width > 0 && bounds.Height > 0;
+        return false;
     }
 
-    private static bool SharesVisualRoot(DependencyObject first, DependencyObject second)
-    {
-        return ReferenceEquals(VisualRootOf(first), VisualRootOf(second));
-
-        static DependencyObject VisualRootOf(DependencyObject node)
-        {
-            while (VisualTreeHelper.GetParent(node) is { } parent)
-            {
-                node = parent;
-            }
-
-            return node;
-        }
-    }
-
-    // The compact +N is a shortcut to the existing floating member tile, not a second member window.
-    private void OnActivityOverflowClick(object sender, RoutedEventArgs eventArgs)
-    {
-        if (ObservedGroup is null || ActivityLayout is not { HasOverflow: true } || DataContext is not IChatHost host) return;
-        if (host.IsMembersTileVisible) host.HideMembersTile();
-        else host.ShowMembersTile();
-    }
-
-    /// <summary>The activity bar reads steps and running operations only while some chat view shows its conversation.</summary>
+    /// <summary>Keeps activity and live plan/work snapshots active while this chat view displays the conversation.</summary>
     private void UpdateActivityShown()
     {
-        ObservedGroup?.Activity.SetShown(this, IsLoaded && IsVisible && ShowsFriendActivity);
+        var visible = IsLoaded && IsVisible;
+        ObservedGroup?.Activity.SetShown(this, visible);
+        ObservedGroup?.Work.SetWatched(this, visible);
         ActivityLayout?.SetPillsShown(ShowsFriendActivity);
         UpdateActivityCapacity();
     }
 
-    /// <summary>How many friend pills fit this window's pill group at their minimum width.</summary>
     private void UpdateActivityCapacity()
     {
         if (MessageHistory.ActualWidth <= 0) return;

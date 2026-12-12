@@ -282,6 +282,12 @@ public sealed record ReceiverWorkSyncCommand
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TimelinePlanTurnKey { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? TimelinePlanSourceEventId { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ActivityBackgroundSource>? BackgroundAttribution { get; init; }
+
     /// <summary>branch-sessions.md §8: the branch session the snapshot belongs to; omitted = the route's base session.</summary>
     [JsonPropertyName("branch_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

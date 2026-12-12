@@ -39,7 +39,13 @@ public sealed partial class QueryService
         var authorName = AuthorNames.Load(session, new[] { message }).Of(message);
         var (replyCount, lastReplyAt) = ReplyStatsOf(LoadReplyStats(session, new[] { message }), message);
         var attachments = LoadAttachments(session, new[] { message });
-        return Projections.ToView(message, authorName, replyCount, lastReplyAt, AttachmentsOf(attachments, message));
+        var cards = LoadHistoryCards(session, projectId, new[] { message });
+        return Projections.ToView(
+            message,
+            authorName,
+            replyCount,
+            lastReplyAt,
+            AttachmentsOf(attachments, message)) with { DesktopInteraction = cards.GetValueOrDefault(message.Id) };
     }
 
     public async Task<PageResult<MessageView>> GetMessagesByIdsAsync(

@@ -222,6 +222,18 @@ public static class Motion
 
     public static void SetShiftX(DependencyObject element, double value) => element.SetValue(ShiftXProperty, value);
 
+    // Only the indicator changes width inside its fixed slot, preserving circular end caps.
+    public static readonly DependencyProperty IndicatorWidthProperty = DependencyProperty.RegisterAttached(
+        "IndicatorWidth", typeof(double), typeof(Motion),
+        new PropertyMetadata(7d, (element, args) =>
+        {
+            var indicator = (FrameworkElement)element;
+            To(indicator, FrameworkElement.WidthProperty, (double)args.NewValue, indicator.IsLoaded ? Feedback : TimeSpan.Zero);
+        }));
+
+    public static double GetIndicatorWidth(DependencyObject element) => (double)element.GetValue(IndicatorWidthProperty);
+    public static void SetIndicatorWidth(DependencyObject element, double value) => element.SetValue(IndicatorWidthProperty, value);
+
     /// <summary>Vertical scale the element grows to, e.g. a selection indicator.</summary>
     public static readonly DependencyProperty GrowYProperty = DependencyProperty.RegisterAttached(
         "GrowY", typeof(double), typeof(Motion),

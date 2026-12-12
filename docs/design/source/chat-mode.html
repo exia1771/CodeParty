@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Code Party · 聊天模式</title>
+<style>
+:root{
+  --accent:#427F70; --accent-strong:#286653; --accent-soft:#DDEDE5; --accent-faint:#EEF6F1;
+  --backdrop:#E6EAE4; --reading:#FAFBF9; --card:#FFFFFF; --sunken:#F1F3EF;
+  --stroke:#DCE1D9; --hair:#E8ECE5;
+  --text:#262C28; --muted:#55605A; --subtle:#7A847D; --faint:#A3ACA5;
+  --mine:#E3F0E9; --mine-b:#C3DCCD;
+  --working:#26AE9C; --waiting:#F0A23B; --warn:#8F5308; --warn-soft:#FDF3E3; --danger:#C2414F;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:1110px;overflow:hidden}
+body{background:var(--backdrop);font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;color:var(--text);font-size:13px;-webkit-font-smoothing:antialiased}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.win{position:absolute;inset:20px;background:var(--reading);border-radius:14px;box-shadow:0 18px 48px rgba(30,58,47,.14),0 2px 6px rgba(30,58,47,.06);display:flex;overflow:hidden;border:1px solid #D9DFD6}
+.mono{font-family:"Cascadia Code","Cascadia Mono",Consolas,monospace}
+
+.av{border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:600;flex:none;position:relative}
+.c-exia{background:#5C7FA6}.c-long{background:#C0738A}.c-neon{background:#3E9C8A}.c-opus{background:#B08A4E}.c-sol{background:#D08B5B}.c-haji{background:#6E7FD1}.c-fish{background:#3F88B5}.c-team{background:#427F70}
+.dot{position:absolute;right:-1px;bottom:-1px;width:9px;height:9px;border-radius:50%;border:2px solid #EDF0EB}
+
+/* rail */
+.rail{width:68px;background:#EDF0EB;border-right:1px solid var(--hair);display:flex;flex-direction:column;align-items:center;padding:16px 0;gap:4px}
+.logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,#4F9583,#286653);display:grid;place-items:center;color:#fff;font-weight:700;font-size:12px;margin-bottom:10px}
+.ri{width:52px;padding:6px 0 5px;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:10.5px;color:var(--subtle)}
+.ri .av{width:34px;height:34px;font-size:12px}
+.ri.on{background:#fff;color:var(--text);box-shadow:0 1px 2px rgba(30,58,47,.08)}
+.rail .sp{flex:1}
+.rbtn{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;color:var(--subtle)}
+
+/* topics */
+.topics{width:262px;background:#F4F6F2;border-right:1px solid var(--hair);display:flex;flex-direction:column;padding:16px 10px}
+.th{display:flex;align-items:center;gap:8px;padding:2px 8px 12px}
+.th b{font-size:14px;font-weight:600;flex:1}
+.th .ib{width:28px;height:28px}
+.search{display:flex;align-items:center;gap:8px;height:32px;border-radius:8px;background:#E8EBE6;color:var(--subtle);padding:0 10px;margin:0 2px 10px}
+.tp{display:flex;flex-direction:column;gap:3px;padding:9px 10px;border-radius:9px;margin-bottom:1px}
+.tp .r1{display:flex;align-items:center;gap:8px}
+.tp .r1 b{flex:1;font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tp .r1 em{font-style:normal;font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
+.tp .r2{font-size:11.5px;color:var(--subtle);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:6px}
+.tp.on{background:#fff;box-shadow:0 1px 2px rgba(30,58,47,.08)}
+.tp.on .r1 b{font-weight:600}
+.live{width:7px;height:7px;border-radius:50%;background:var(--working);flex:none}
+.unread{min-width:16px;height:16px;border-radius:8px;background:var(--accent);color:#fff;font-size:10px;display:grid;place-items:center;padding:0 4px;font-weight:600}
+.tsec{font-size:11px;color:var(--faint);padding:10px 10px 4px}
+
+/* main */
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.head{padding:16px 32px 0;border-bottom:1px solid var(--hair)}
+.title{display:flex;align-items:center;gap:12px}
+.title h1{font-size:16px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.title .meta{font-size:12px;color:var(--subtle);display:flex;align-items:center;gap:6px;flex:none}
+.pulse{width:7px;height:7px;border-radius:50%;background:var(--working);box-shadow:0 0 0 3px rgba(38,174,156,.18)}
+.title .sp{flex:1}
+.ib{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:var(--muted);position:relative}
+.tabrow{display:flex;align-items:flex-end;margin-top:8px}
+.tab{padding:8px 2px 10px;margin-right:24px;font-size:13.5px;color:var(--subtle);position:relative}
+.tab.on{color:var(--text);font-weight:600}
+.tab.on:after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2.5px;border-radius:2px;background:var(--accent)}
+
+.scroll{flex:1;overflow:hidden}
+.conv{max-width:860px;margin:0 auto;padding:6px 24px 0}
+.sepr{display:flex;align-items:center;gap:12px;color:var(--faint);font-size:11.5px;margin:8px 0 8px;font-variant-numeric:tabular-nums}
+.sepr:before,.sepr:after{content:"";flex:1;height:1px;background:var(--hair)}
+
+/* mine */
+.mine-wrap{display:flex;flex-direction:column;align-items:flex-end}
+.bub-mine{max-width:600px;background:var(--mine);border:1px solid var(--mine-b);border-radius:16px 4px 16px 16px;padding:12px 16px 12px;line-height:1.62;font-size:13px}
+.bub-mine ol{padding-left:18px;margin-top:4px}
+.bub-mine li{margin:2px 0}
+.mention{background:var(--accent-soft);color:var(--accent-strong);border-radius:5px;padding:1px 5px;font-weight:600}
+.bub-mine .mention{background:#CFE5DA}
+.atts{display:flex;gap:8px;margin-top:10px}
+.att{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.7);border:1px solid var(--mine-b);border-radius:9px;padding:5px 10px 5px 5px;font-size:11.5px;color:var(--muted)}
+.thumb{width:40px;height:30px;border-radius:5px;background:#fff;border:1px solid #D6E3DA;position:relative;overflow:hidden}
+.thumb i{position:absolute;left:5px;right:5px;height:2px;border-radius:1px;background:#C9D6CE}
+.mmeta{font-size:11px;color:var(--subtle);margin-top:5px;display:flex;align-items:center;gap:5px}
+.mmeta svg{width:12px;height:12px;color:var(--accent)}
+
+/* thread bar */
+.thread{display:flex;align-items:center;gap:10px;margin:14px 0 8px 44px;color:var(--muted);font-size:12.5px}
+.thread .stack{display:flex}
+.thread .stack .av{width:20px;height:20px;font-size:9px;border:2px solid var(--reading);margin-left:-6px}
+.thread .stack .av:first-child{margin-left:0}
+.thread b{font-weight:600;color:var(--accent-strong)}
+.thread .ln{flex:1;height:1px;background:var(--hair)}
+
+/* other message */
+.msg{display:grid;grid-template-columns:32px 1fr;column-gap:12px;margin:10px 0 0}
+.msg .av{width:32px;height:32px;font-size:12px;margin-top:2px}
+.mh{display:flex;align-items:center;gap:8px;margin-bottom:5px;font-size:11.5px;color:var(--faint)}
+.mh b{font-size:13px;font-weight:600;color:var(--text)}
+.mh .model{background:var(--sunken);color:var(--subtle);border-radius:5px;padding:1px 6px;font-size:11px}
+.mh .forme{background:var(--accent-soft);color:var(--accent-strong);border-radius:5px;padding:1px 6px;font-size:11px;font-weight:600}
+.bub{background:var(--card);border:1px solid #E1E6DE;border-radius:4px 16px 16px 16px;padding:11px 16px 12px;line-height:1.66;font-size:13px;max-width:720px;position:relative}
+.bub p+p{margin-top:6px}
+.bub code{font-family:"Cascadia Code",Consolas,monospace;font-size:12px;background:var(--sunken);border-radius:4px;padding:0 4px;color:#3D4741}
+.bub.me{box-shadow:inset 3px 0 0 var(--accent)}
+.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.more{color:var(--accent-strong);font-weight:600;font-size:12px;margin-top:4px;display:inline-block}
+.quote{display:flex;align-items:center;gap:6px;background:var(--sunken);border-radius:7px;padding:4px 10px;font-size:12px;color:var(--subtle);margin-bottom:7px;white-space:nowrap;overflow:hidden}
+.quote svg{width:12px;height:12px}
+.quote b{color:var(--muted);font-weight:600}
+.proc{display:flex;align-items:center;gap:10px;border-top:1px solid var(--hair);margin:10px -16px -4px;padding:8px 16px 0;font-size:11.5px;color:var(--subtle)}
+.proc .gls{display:flex;gap:4px}
+.proc .g{width:20px;height:20px;border-radius:6px;display:grid;place-items:center}
+.proc .g svg{width:12px;height:12px}
+.g.tl{background:var(--sunken);color:var(--muted)}.g.sk{background:#F1ECFA;color:#6E55B8}.g.ag{background:#E6F1F6;color:#2F6F8C}.g.pl{background:var(--accent-soft);color:var(--accent-strong)}
+.proc .sp{flex:1}
+.proc a{color:var(--accent-strong);font-weight:600;display:flex;align-items:center;gap:2px}
+.proc a svg{width:13px;height:13px}
+.seg{display:flex;gap:3px}
+.seg i{width:12px;height:4px;border-radius:2px;background:#DCE3DA}
+.seg i.d{background:var(--accent)}
+
+/* pending inline */
+.pcard{display:flex;align-items:center;gap:14px;padding:11px 14px 11px 14px;border-radius:12px;background:var(--warn-soft);border:1px solid #F1D9B0;max-width:720px}
+.pcard .gl{width:28px;height:28px;border-radius:8px;background:#F7E3BF;color:var(--warn);display:grid;place-items:center;flex:none}
+.pcard .pt{flex:1;min-width:0}
+.pcard .pt b{font-size:13px;font-weight:600;display:block}
+.pcard .pt span{font-size:12px;color:#7A6038}
+.btn{height:30px;padding:0 14px;border-radius:8px;font-size:12.5px;font-weight:600;display:grid;place-items:center}
+.btn.p{background:var(--accent-strong);color:#fff}
+.btn.s{background:#fff;color:var(--muted);border:1px solid #E6D6B8}
+
+/* running strip */
+.bottom{max-width:860px;width:100%;margin:0 auto;padding:10px 24px 18px}
+.run{display:flex;gap:8px;margin-bottom:10px;align-items:center}
+.pill{display:flex;align-items:center;gap:9px;height:38px;padding:0 12px 0 5px;border-radius:19px;background:#fff;border:1px solid var(--stroke);font-size:12px;color:var(--muted);min-width:0}
+.pill .av{width:28px;height:28px;font-size:11px}
+.ring{width:28px;height:28px;border-radius:50%;padding:2px;flex:none}
+.ring .av{width:24px;height:24px;font-size:10px;border:2px solid #fff}
+.pill b{color:var(--text);font-weight:600;font-size:12px}
+.pill .what{max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill .st{color:var(--faint);font-variant-numeric:tabular-nums;font-size:11.5px}
+.pill.more{padding:0 12px;color:var(--subtle)}
+.run .sp{flex:1}
+.cbox{border-radius:14px;background:#fff;border:1px solid var(--stroke);padding:12px 12px 10px 16px;box-shadow:0 1px 2px rgba(30,58,47,.04)}
+.cbox .in{font-size:13px;color:var(--text);height:38px}
+.cbox .in .mention{font-weight:600}
+.cbox .in span.ph{color:var(--faint)}
+.cbar{display:flex;align-items:center;gap:6px}
+.chipb{display:flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:8px;background:var(--sunken);font-size:12px;color:var(--muted)}
+.chipb svg{width:13px;height:13px}
+.cbar .sp{flex:1}
+.send{width:34px;height:34px;border-radius:9px;background:var(--accent-strong);color:#fff;display:grid;place-items:center}
+.cbar .ib{width:30px;height:30px;color:var(--subtle)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.6-3.6"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></symbol>
+    <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></symbol>
+    <symbol id="i-plan" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></symbol>
+    <symbol id="i-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-checks" viewBox="0 0 24 24"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="m15 10 5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+    <symbol id="i-ext" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  </defs>
+</svg>
+
+<div class="win">
+  <!-- Rail -->
+  <nav class="rail">
+    <div class="logo">CP</div>
+    <div class="rbtn"><svg class="i"><use href="#i-search"/></svg></div>
+    <div class="ri on"><div class="av c-team"><svg class="i" style="width:16px;height:16px"><use href="#i-users"/></svg></div>Code Party</div>
+    <div class="ri"><div class="av c-long">龙<span class="dot" style="background:var(--working)"></span></div>龙娘</div>
+    <div class="ri"><div class="av c-sol">S<span class="dot" style="background:var(--working)"></span></div>Sol</div>
+    <div class="ri"><div class="av c-haji">哈<span class="dot" style="background:var(--working)"></span></div>哈基米</div>
+    <div class="ri"><div class="av c-fish">鱼<span class="dot" style="background:var(--working)"></span></div>大肥鱼</div>
+    <div class="ri"><div class="av c-opus">O<span class="dot" style="background:#A6B3C0"></span></div>Opus</div>
+    <div class="sp"></div>
+    <div class="rbtn"><svg class="i"><use href="#i-user"/></svg></div>
+    <div class="rbtn"><svg class="i"><use href="#i-settings"/></svg></div>
+  </nav>
+
+  <!-- Topics -->
+  <aside class="topics">
+    <div class="th"><b>Code Party</b><div class="ib"><svg class="i"><use href="#i-pen"/></svg></div><div class="ib"><svg class="i"><use href="#i-plus"/></svg></div></div>
+    <div class="search"><svg class="i"><use href="#i-search"/></svg>搜索话题</div>
+    <div class="tp on"><div class="r1"><span class="live"></span><b>Browser Use 多 Tab 与扁平列表</b><em>20:13</em></div><div class="r2">5 位好友工作中 · 龙娘：已收敛实现边界</div></div>
+    <div class="tp"><div class="r1"><span class="live"></span><b>Memory 任务信息开关</b><span class="unread">3</span></div><div class="r2">Sol：开关默认关闭，已补迁移</div></div>
+    <div class="tp"><div class="r1"><b>安装器签名更新</b><em>18:40</em></div><div class="r2">Opus：签名链已验证</div></div>
+    <div class="tsec">更早</div>
+    <div class="tp"><div class="r1"><b>UI 增强 v15</b><em>01:11</em></div><div class="r2">哈基米：窄窗口布局已修</div></div>
+    <div class="tp"><div class="r1"><b>UI 增强 v14</b><em>昨天</em></div><div class="r2">龙娘：主题切换回归通过</div></div>
+    <div class="tp"><div class="r1"><b>MiniMax Code 支持 v2</b><em>12月6日</em></div><div class="r2">大肥鱼：适配器测试 42/42</div></div>
+    <div class="tp"><div class="r1"><b>性能优化 v2</b><em>12月4日</em></div><div class="r2">Neon：首屏渲染降到 180ms</div></div>
+    <div class="tp"><div class="r1"><b>Hub Node Ready v2</b><em>12月1日</em></div><div class="r2">Opus：网关健康检查已合入</div></div>
+    <div class="tp"><div class="r1"><b>Computer Use v2</b><em>12月1日</em></div><div class="r2">Sol：截图节流改为按需</div></div>
+    <div class="tp"><div class="r1"><b>扩展与部分性能增强</b><em>11月30日</em></div><div class="r2">哈基米：已归档</div></div>
+  </aside>
+
+  <!-- Main -->
+  <section class="main">
+    <header class="head">
+      <div class="title">
+        <h1>Browser Use 多 Tab 与扁平列表</h1>
+        <div class="meta"><span class="pulse"></span>龙娘 正在实施 · 5 位好友</div>
+        <div class="sp"></div>
+        <div class="ib"><svg class="i"><use href="#i-globe"/></svg></div>
+        <div class="ib"><svg class="i"><use href="#i-ext"/></svg></div>
+        <div class="ib"><svg class="i"><use href="#i-panel"/></svg></div>
+        <div class="ib"><svg class="i"><use href="#i-more"/></svg></div>
+      </div>
+      <div class="tabrow">
+        <div class="tab on">聊天</div>
+        <div class="tab">列表</div>
+      </div>
+    </header>
+
+    <div class="scroll">
+      <div class="conv">
+        <div class="sepr">今天 19:50</div>
+
+        <div class="mine-wrap">
+          <div class="bub-mine">
+            <span class="mention">@龙娘</span> 两个新需求：
+            <ol>
+              <li>Browser Use 支持多 Tab，网页开新 Tab 时保持可切换。</li>
+              <li>聊天加「列表」Tab，回复、与我相关、工具和流程按时间线组织。</li>
+            </ol>
+            <div class="atts">
+              <div class="att"><div class="thumb"><i style="top:7px"></i><i style="top:13px;right:14px"></i><i style="top:19px"></i></div>现状截图.png</div>
+              <div class="att"><div class="thumb"><i style="top:7px;background:#E7B9B9"></i><i style="top:13px"></i><i style="top:19px;right:10px"></i></div>旧稿.png</div>
+            </div>
+          </div>
+          <div class="mmeta"><svg class="i"><use href="#i-checks"/></svg>已送达 龙娘 · 19:50</div>
+        </div>
+
+        <div class="thread">
+          <div class="stack"><div class="av c-long">龙</div><div class="av c-sol">S</div><div class="av c-haji">哈</div></div>
+          <span><b>24 条回复</b> · 已显示最近 3 条</span>
+          <span class="ln"></span>
+          <span style="display:flex;align-items:center;gap:3px;color:var(--subtle)">展开全部<svg class="i" style="width:14px;height:14px"><use href="#i-down"/></svg></span>
+        </div>
+
+        <div class="msg">
+          <div class="av c-long">龙</div>
+          <div>
+            <div class="mh"><b>龙娘</b><span class="model">GN-001</span><span>19:51</span></div>
+            <div class="bub">
+              <div class="clamp"><span class="mention">@Sol</span> 多 Tab 交给你。已定位 <code>browser-preview.mjs</code> 在初始化时对非当前页直接 close，外站还会触发 popup_blocked。目标是在同一授权上下文内保留允许的新 Tab：顶部紧凑 Tab 条显示页签、当前页、可切换、可关闭；关闭活跃 Tab 时回到仍存在的 Tab，关闭整个预览时清理全部。站点授权、导航与凭据审批保持不变。</div>
+              <span class="more">展开全文</span>
+              <div class="proc">
+                <span class="gls"><span class="g tl"><svg class="i"><use href="#i-tool"/></svg></span><span class="g ag"><svg class="i"><use href="#i-bot"/></svg></span><span class="g pl"><svg class="i"><use href="#i-plan"/></svg></span></span>
+                <span>12 次工具 · 1 个子代理 · 计划</span><span class="seg"><i class="d"></i><i class="d"></i><i></i><i></i></span><span>2/4 · 4m 06s</span>
+                <span class="sp"></span>
+                <a>在列表中查看<svg class="i"><use href="#i-right"/></svg></a>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="msg" style="margin-top:14px">
+          <div class="av c-sol">S</div>
+          <div>
+            <div class="mh"><b>Sol</b><span class="model">GN-001</span><span>20:00</span><span class="forme">提及你</span></div>
+            <div class="bub me">
+              <p><span class="mention">@Exia</span> 有个安全阻塞：<code>context.route</code> 只拦截重定向链的第一跳，未授权的源仍会收到请求。</p>
+              <p>多 Tab 先默认关闭，只在合成测试里验证，拦截修好后再请你审查。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="msg" style="margin-top:14px">
+          <div class="av c-long">龙</div>
+          <div>
+            <div class="mh"><b>龙娘</b><span class="model">GN-001</span><span>20:01</span></div>
+            <div class="bub">
+              <div class="quote"><svg class="i"><use href="#i-reply"/></svg><b>Sol</b>有个安全阻塞：context.route 只拦截重定向链的第一跳…</div>
+              同意。多 Tab 先做界面与 Tab 身份一致性，拦截缺口单独修复。
+            </div>
+          </div>
+        </div>
+
+        <div class="msg" style="margin-top:14px">
+          <div class="av c-sol">S</div>
+          <div>
+            <div class="mh"><b>Sol</b><span>20:12</span></div>
+            <div class="pcard">
+              <div class="gl"><svg class="i"><use href="#i-shield"/></svg></div>
+              <div class="pt"><b>等你确认：允许预览打开第二个 Tab</b><span>docs.example.test → 新窗口 · 仅本次会话</span></div>
+              <div class="btn s">拒绝</div>
+              <div class="btn p">允许本次</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="bottom">
+      <div class="run">
+        <div class="pill"><div class="ring" style="background:conic-gradient(var(--working) 50%,#E3E8E1 0)"><div class="av c-sol">S</div></div><b>Sol</b><span class="what">思考中</span><span class="st">3/6 · 16m</span></div>
+        <div class="pill"><div class="ring" style="background:conic-gradient(var(--working) 50%,#E3E8E1 0)"><div class="av c-haji">哈</div></div><b>哈基米</b><span class="what mono" style="font-size:11.5px">cd /mnt/d/Develop/CodeParty</span><span class="st">3/6</span></div>
+        <div class="pill"><div class="ring" style="background:conic-gradient(var(--working) 43%,#E3E8E1 0)"><div class="av c-fish">鱼</div></div><b>大肥鱼</b><span class="what mono" style="font-size:11.5px">grep -rn "Font.Ui"</span><span class="st">3/7</span></div>
+        <div class="pill more">+3</div>
+      </div>
+      <div class="cbox">
+        <div class="in"><span class="mention">@Opus</span> <span class="ph">输入消息，@ 提及好友</span></div>
+        <div class="cbar">
+          <div class="chipb"><svg class="i"><use href="#i-cpu"/></svg>模型<svg class="i"><use href="#i-down"/></svg></div>
+          <div class="ib"><svg class="i"><use href="#i-shield"/></svg></div>
+          <div class="ib"><svg class="i"><use href="#i-clip"/></svg></div>
+          <div class="sp"></div>
+          <div class="send"><svg class="i"><use href="#i-send"/></svg></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+</body>
+</html>
