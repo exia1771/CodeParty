@@ -45,6 +45,10 @@ public partial class ChatNavigator : UserControl
 
     private readonly Dictionary<Guid, FrameworkElement> cues = [];
     private readonly Dictionary<Guid, (Guid Reply, DateTime Since)> visibleSince = [];
+    /// <summary>The cue instance each bubble currently shows; a newer reply on the same root replaces it.</summary>
+    private readonly Dictionary<Guid, FriendReplyCue> cueInstances = [];
+    /// <summary>Clears or sets a bubble's failure feedback (null = none).</summary>
+    private readonly Dictionary<Guid, Action<string?>> cueFeedback = [];
     private ScrollViewer? scroll;
     private INotifyCollectionChanged? items;
     private DispatcherOperation? pending;
@@ -126,6 +130,8 @@ public partial class ChatNavigator : UserControl
         foreach (var element in cues.Values) Cues.Children.Remove(element);
         cues.Clear();
         visibleSince.Clear();
+        cueInstances.Clear();
+        cueFeedback.Clear();
         markersDirty = true;
         Schedule();
     }
@@ -221,6 +227,8 @@ public partial class ChatNavigator : UserControl
             Cues.Children.Remove(cues[gone]);
             cues.Remove(gone);
             visibleSince.Remove(gone);
+            cueInstances.Remove(gone);
+            cueFeedback.Remove(gone);
         }
         int above = 0, below = 0;
         foreach (var cue in live.Reverse())
@@ -239,7 +247,17 @@ public partial class ChatNavigator : UserControl
             {
                 element = CreateCue(cue, list);
                 cues[cue.RootId] = element;
+                cueInstances[cue.RootId] = cue;
                 Cues.Children.Add(element);
+            }
+            else if (!ReferenceEquals(cueInstances.GetValueOrDefault(cue.RootId), cue))
+            {
+                // A newer reply on the same root took this bubble over: nothing of the previous reply may stay on it
+                // (2026-12-13 复现：点旧提醒后新回复到达、旧导航失败，新提醒的徽标和 UIA 状态显示了旧回复的错误).
+                cueInstances[cue.RootId] = cue;
+                if (cueFeedback.TryGetValue(cue.RootId, out var clear)) clear(null);
+                AutomationProperties.SetName(element, cue.AccessibleName);
+                element.ToolTip = Loc.F("Chat.0573", cue.Friend.Name);
             }
             double x, y;
             var arrow = (Path)((Grid)element).Children[0];
@@ -273,6 +291,11 @@ public partial class ChatNavigator : UserControl
             Canvas.SetTop(element, Math.Clamp(y, -4, Math.Max(0, ActualHeight - BigCueSize)));
         }
     }
+
+    /// <summary>The clicked cue still owns its bubble only while the group holds that very instance for its root.</summary>
+    private bool IsStillCurrent(GroupViewModel group, FriendReplyCue clicked) =>
+        ReferenceEquals(Group, group)
+        && ReferenceEquals(group.ReplyCues.FirstOrDefault(cue => cue.RootId == clicked.RootId), clicked);
 
     /// <summary>0, +1, −1, +2, −2 … so several pinned cues fan out from the centre.</summary>
     private static int Spread(int slot) => slot == 0 ? 0 : slot % 2 == 1 ? (slot + 1) / 2 : -(slot / 2);
@@ -358,6 +381,7 @@ public partial class ChatNavigator : UserControl
             root.ToolTip = message ?? Loc.F("Chat.0573", cue.Friend.Name);
             AutomationProperties.SetItemStatus(root, message ?? "");
         }
+        cueFeedback[cue.RootId] = ShowFailure;
         root.MouseLeftButtonUp += async (_, args) =>
         {
             // The bubble reacts to the left button only; a right-click release must not jump anywhere.
@@ -384,12 +408,13 @@ public partial class ChatNavigator : UserControl
             }
             catch (OperationCanceledException)
             {
-                if (ReferenceEquals(Group, group)) ShowFailure(Loc.T("Chat.0001"));
+                if (IsStillCurrent(group, latest)) ShowFailure(Loc.T("Chat.0001"));
             }
             catch (Exception exception)
             {
-                // A failed jump leaves the cue available for a retry, and says so instead of looking like a dead click.
-                if (ReferenceEquals(Group, group)) ShowFailure(string.IsNullOrWhiteSpace(exception.Message) ? Loc.T("Chat.0001") : exception.Message);
+                // A failed jump leaves the cue available for a retry, and says so instead of looking like a dead click —
+                // but only while the clicked cue is still the one this bubble shows.
+                if (IsStillCurrent(group, latest)) ShowFailure(string.IsNullOrWhiteSpace(exception.Message) ? Loc.T("Chat.0001") : exception.Message);
             }
         };
         if (!Motion.IsReduced) Animate(bubble, halo);

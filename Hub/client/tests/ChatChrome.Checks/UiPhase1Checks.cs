@@ -657,6 +657,32 @@ internal static class UiPhase1Checks
                 "a click whose jump failed left the cue without any visible reason");
             Save(chat, screenshots, "chat-navigator-cue-failed.png");
 
+            // 新提醒替换旧实例：旧回复的失败反馈要清掉，不能留给新回复。
+            window.Dispatcher.InvokeAsync(() => group.NoteFriendReply(rootId, friend, reply.MessageId));
+            WaitFor(() => FailureBadge(failedCue) is not { Visibility: Visibility.Visible });
+            Assert(group.ReplyCues.Count == 1 && FailureBadge(failedCue) is not { Visibility: Visibility.Visible }
+                && string.IsNullOrEmpty(AutomationProperties.GetItemStatus(failedCue)),
+                "a newer reply on the same root kept the previous reply's failure feedback");
+
+            // 同话题重叠提醒：点旧提醒后新回复替换了同一个气泡，旧导航失败时不能把旧回复的错误写到新提醒上。
+            var overlapped = false;
+            host.Navigate = async (_, _) =>
+            {
+                // The newer reply arrives first and the bubble already shows it, and only then the older jump fails:
+                // nothing later clears a stale error, so the guard in the failure callback is what has to hold.
+                group.NoteFriendReply(rootId, friend, reply.MessageId);
+                overlapped = true;
+                await Task.Delay(400);
+                throw new InvalidOperationException("固定旧回复定位失败");
+            };
+            var overlapping = cues.Children.OfType<Grid>().Single();
+            ClickCue(window, overlapping);
+            WaitFor(() => overlapped);
+            Pause(900);
+            Assert(group.ReplyCues.Count == 1 && FailureBadge(overlapping) is not { Visibility: Visibility.Visible }
+                && string.IsNullOrEmpty(AutomationProperties.GetItemStatus(overlapping)),
+                "a failed jump for a replaced cue wrote its error onto the newer cue");
+
             Assert(poolCueMs <= 600 && unfoldCueMs <= 600 && repeatedCueMs <= 600 && switchCueMs <= 600,
                 $"a reply cue took longer than 600 ms to appear (pool {poolCueMs:0}, unfold {unfoldCueMs:0}, same root {repeatedCueMs:0}, switch {switchCueMs:0} ms)");
             Console.WriteLine($"PASS: reply cue appears {poolCueMs:0} ms (reply already in the pool), {unfoldCueMs:0} ms (reply needs unfolding), " +
