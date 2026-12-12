@@ -4996,8 +4996,9 @@ internal static class ChatRedesignPhase1Checks
             var liveBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actLive);
             var activeCollapsedItems = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
             Assert(root.IsThreadFolded && activeCollapsedItems.SequenceEqual([root, bar, liveBubble])
-                && liveBubble.AnchorRootMessageId == r3UserId,
-                $"active reply in collapsed thread did not surface cleanly below bar: count={activeCollapsedItems.Count}");
+                && liveBubble.AnchorRootMessageId == r3UserId
+                && liveBubble.CurrentMessage is null && !liveBubble.HasCurrentMessage && liveBubble.CurrentRoundMessages.Count == 0,
+                $"active reply in collapsed thread leaked reply body or failed to show status below bar: count={activeCollapsedItems.Count}, msg={liveBubble.CurrentMessage?.Body}");
             // Clean up active turn back to completed 6-reply scenario
             thread.Replies.Remove(r5Live);
             alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
@@ -5262,8 +5263,9 @@ internal static class ChatRedesignPhase1Checks
         group.RefreshChatStream();
 
         var foldedWorkingBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actFoldWork);
-        Assert(group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, bar, foldedWorkingBubble]),
-            "working reply in collapsed thread leaked older replies or failed to surface below bar");
+        Assert(group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root, bar, foldedWorkingBubble])
+            && foldedWorkingBubble.CurrentMessage is null && !foldedWorkingBubble.HasCurrentMessage && foldedWorkingBubble.CurrentRoundMessages.Count == 0,
+            "working reply in collapsed thread leaked reply body or failed to show status-only bubble below bar");
 
         alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
         {
@@ -5279,6 +5281,267 @@ internal static class ChatRedesignPhase1Checks
         group.RefreshChatStream();
         Assert(ProjectedThreadReplyIds(bar).SequenceEqual([u1Id, rFriendId, u2Id, u3Id, u4Id, rWorkId, rFoldWorkId]),
             "re-expanding after collapsed working->idle lost reply order or count");
+
+        // 10. Repro from 51306927 & c27662e4:
+        //     (a) Same friend, same turn, two consecutive attributed replies: collapsed active/pending hides BOTH reply bodies
+        //         while retaining live status & pending card; expanded shows BOTH replies in chronological order directly (not paged).
+        //     (b) Direct reply to a friend's top-level activity bubble retains the FlatThreadBarViewModel + expand/collapse entry
+        //         directly beneath the friend bubble without duplicating the friend message.
+        CheckSameTurnConsecutiveThreadRepliesAndDirectBubbleReply();
+    }
+
+    private static void CheckSameTurnConsecutiveThreadRepliesAndDirectBubbleReply()
+    {
+        var now = DateTimeOffset.Now.AddMinutes(-10);
+        var projectId = Guid.NewGuid();
+        var aliceId = Guid.NewGuid();
+        var aliceMem = Guid.NewGuid();
+        var alice = new MemberViewModel("前端 · 灵雀", "frontend", Color.FromRgb(0xC0, 0x73, 0x8A), Color.FromRgb(0xA6, 0x5B, 0x72), Presence.Working, "", [])
+        { AgentId = aliceId, MembershipId = aliceMem };
+        var group = new GroupViewModel("同轮连续回复与直接回复气泡验证", "合成数据", [Colors.SeaGreen], [alice], new Channel());
+        group.SetUserCallName("Exia");
+
+        // --- Part A: Same friend, same turn, two consecutive attributed replies inside a thread ---
+        var root1Id = Guid.NewGuid();
+        var root1 = new MessageItemViewModel(null, "主楼：验证同好友同轮连续两条回复的收起隐藏与展开按序直显。", now) { MessageId = root1Id };
+        group.AppendTimeline(root1, root1.CreatedAt);
+
+        const string body1 = "同轮第 1 条连续回复：已定位收起预览与分页聚合路径。";
+        const string body2 = "同轮第 2 条连续回复：展开后两条正文都应按顺序直接可读。";
+        var r1Id = Guid.NewGuid();
+        var r2Id = Guid.NewGuid();
+        var r1 = new MessageItemViewModel(alice, body1, now.AddMinutes(1))
+        { MessageId = r1Id, ParentMessageId = root1Id, ReplyToMessageId = root1Id, SupportsReply = false, AuthorConnectorName = "Codex · synthetic" };
+        var r2 = new MessageItemViewModel(alice, body2, now.AddMinutes(2))
+        { MessageId = r2Id, ParentMessageId = root1Id, ReplyToMessageId = root1Id, SupportsReply = false, AuthorConnectorName = "Codex · synthetic" };
+
+        var actEventId = Guid.NewGuid();
+        var actId = ReceiverKeys.ActionId(actEventId);
+        var turnAttr = new ActivityTurnAttribution(aliceMem, aliceId, actId, actEventId, root1Id, root1Id);
+
+        var pendingId = Guid.NewGuid();
+        var pendingMsgId = Guid.NewGuid();
+        var pendingCard = new InteractionCardViewModel(pendingId, pendingMsgId, alice, "确认运行话题回归检查", now.AddMinutes(1).AddSeconds(30), (_, _) => Task.CompletedTask);
+        pendingCard.Apply(new InteractionView
+        {
+            InteractionId = pendingId, ProjectId = projectId, MessageId = pendingMsgId,
+            RequesterAgentId = aliceId, RequesterConnectorId = Guid.NewGuid(),
+            Kind = InteractionKinds.Confirm, Title = "确认运行话题回归检查",
+            Body = "允许执行同轮连续回复检查？", Options = [], AllowText = false,
+            State = InteractionStates.Pending, Version = 1,
+            CreatedAt = now.AddMinutes(1).AddSeconds(30), ExpiresAt = DateTimeOffset.UtcNow.AddHours(1)
+        });
+        group.AppendTimeline(pendingCard, pendingCard.CreatedAt);
+
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
+            projectId, Guid.Empty,
+            Turns: [turnAttr],
+            Messages: [new(r1Id, turnAttr), new(r2Id, turnAttr), new(pendingMsgId, turnAttr)],
+            Activities: [], BackgroundTasks: []));
+
+        var thread1 = new ThreadViewModel(root1, group.Name, new Channel(), _ => []) { IsLoading = false };
+        thread1.Append(r1);
+        thread1.Append(r2);
+        group.ThreadOpener = _ => Task.CompletedTask;
+        root1.InlineThread = thread1;
+        root1.ReplyCount = 2;
+        root1.IsThreadFolded = true;
+
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actId, StartedAt = now.AddMinutes(1) },
+            ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+        group.Thinking.Update([alice]);
+        group.RefreshChatStream();
+
+        var host = new LocateTestHost(group, async (id, _) =>
+        {
+            await Task.Yield();
+            var match = thread1.Replies.OfType<MessageItemViewModel>().FirstOrDefault(m => m.MessageId == id);
+            if (match is not null) return new MessageNavigationTarget(group, match, thread1, root1);
+            if (id == root1Id) return new MessageNavigationTarget(group, root1, null, root1);
+            throw new InvalidOperationException(Loc.T("Conn.0004"));
+        });
+
+        var view = new ChatView { DataContext = host };
+        var window = Show(view, 920, 820);
+        try
+        {
+            Drain();
+            var list = ((ChatHistoryHost)view.FindName("MessageHistory")).ActiveList!;
+
+            // (a1) Collapsed + actively working + pending card: BOTH reply bodies MUST be hidden, while status + pending card remain visible!
+            var bar1 = group.ChatItems.OfType<FlatThreadBarViewModel>().Single(b => ReferenceEquals(b.Root, root1));
+            var activeCollapsedBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actId);
+            Assert(root1.IsThreadFolded
+                && group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root1, bar1, activeCollapsedBubble])
+                && activeCollapsedBubble.CurrentMessage is null && !activeCollapsedBubble.HasCurrentMessage
+                && activeCollapsedBubble.CurrentRoundMessages.Count == 0 && activeCollapsedBubble.HistoryEntries.Count == 0
+                && activeCollapsedBubble.IsWorking && activeCollapsedBubble.HasPendingInteractions
+                && ReferenceEquals(activeCollapsedBubble.ActivePendingInteraction, pendingCard),
+                $"collapsed active/pending bubble leaked reply body or lost status/pending card (msg='{activeCollapsedBubble.CurrentMessage?.Body}', working={activeCollapsedBubble.IsWorking}, pending={activeCollapsedBubble.HasPendingInteractions})");
+            var collapsedBubbleView = Descendants<FriendActivityBubbleView>(view).Single(v => ReferenceEquals(v.DataContext, activeCollapsedBubble));
+            Assert(!Descendants<SelectableMessage>(collapsedBubbleView).Any(s => s.IsVisible && s.DataContext is MessageItemViewModel { Body: body1 or body2 }),
+                "collapsed active/pending bubble visually rendered a hidden reply body");
+
+            // (a2) Collapsed + idle + pending card: reply bodies STILL hidden, pending card STILL actionable!
+            alice.Update(Presence.Idle, "", []);
+            alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle,
+                ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, true, DateTimeOffset.UtcNow));
+            group.Thinking.Reset();
+            group.RefreshChatStream();
+            Drain();
+            var pendingOnlyItems = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
+            Assert(pendingOnlyItems.SequenceEqual([root1, bar1, activeCollapsedBubble])
+                && activeCollapsedBubble.CurrentMessage is null && !activeCollapsedBubble.HasCurrentMessage
+                && activeCollapsedBubble.IsWaiting && activeCollapsedBubble.HasPendingInteractions,
+                $"collapsed pending-only bubble leaked reply body or dropped pending confirmation card: items=[{string.Join(", ", pendingOnlyItems.Select(i => i.GetType().Name))}], msg='{activeCollapsedBubble.CurrentMessage?.Body}', waiting={activeCollapsedBubble.IsWaiting}, working={activeCollapsedBubble.IsWorking}, pending={activeCollapsedBubble.HasPendingInteractions}");
+
+            // (a3) Expanded while actively working: BOTH r1 and r2 are directly visible in chronological order (NOT collapsed into 1/2 paging!)
+            alice.Update(Presence.Working, "", []);
+            alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+                ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actId, StartedAt = now.AddMinutes(1) },
+                ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, true, DateTimeOffset.UtcNow));
+            group.Thinking.Update([alice]);
+            root1.IsThreadFolded = false;
+            group.RefreshChatStream();
+            Drain();
+
+            var expandedActiveItems = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
+            Assert(expandedActiveItems.SequenceEqual([root1, bar1, r1, activeCollapsedBubble])
+                && ReferenceEquals(activeCollapsedBubble.CurrentMessage, r2)
+                && activeCollapsedBubble.TotalMessageCount == 1 && !activeCollapsedBubble.ShowsHistoryNavigation
+                && activeCollapsedBubble.IsWorking && activeCollapsedBubble.HasPendingInteractions,
+                $"expanded active same-turn replies did not show both r1 and r2 directly in order (items=[{string.Join(", ", expandedActiveItems.Select(i => i.GetType().Name))}], count={activeCollapsedBubble.TotalMessageCount})");
+            list.ScrollIntoView(r1);
+            list.ScrollIntoView(activeCollapsedBubble);
+            list.UpdateLayout();
+            Drain();
+            Assert(Descendants<SelectableMessage>(list).Any(s => s.IsVisible && ReferenceEquals(s.DataContext, r1))
+                && Descendants<SelectableMessage>(list).Any(s => s.IsVisible && ReferenceEquals(s.DataContext, r2)),
+                "expanded same-turn consecutive replies were not both visually readable at the same time");
+
+            // (a4) Settle pending card & transition working -> idle while expanded: BOTH r1 and r2 stay directly visible once in order!
+            pendingCard.Apply(new InteractionView
+            {
+                InteractionId = pendingId, ProjectId = projectId, MessageId = pendingMsgId,
+                RequesterAgentId = aliceId, RequesterConnectorId = Guid.NewGuid(),
+                Kind = InteractionKinds.Confirm, Title = "确认运行话题回归检查",
+                Body = "允许执行同轮连续回复检查？", Options = [], AllowText = false,
+                State = InteractionStates.Answered, DeliveryState = InteractionDeliveryStates.Applied,
+                Response = new InteractionResponseView { Decision = InteractionDecisions.Confirm, OptionIds = [], AnsweredBy = "local_user", AnsweredAt = now.AddMinutes(3) },
+                Version = 2, CreatedAt = now.AddMinutes(1).AddSeconds(30), ExpiresAt = DateTimeOffset.UtcNow.AddHours(1)
+            });
+            alice.Update(Presence.Idle, "", []);
+            alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle,
+                LastOutcome = new ReceiverOutcome { ActionId = actId, EventId = actEventId, Outcome = ReceiverOutcomes.Replied, At = now.AddMinutes(3) },
+                ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, true, DateTimeOffset.UtcNow));
+            group.Thinking.Reset();
+            group.RefreshChatStream();
+            Drain();
+            var settledItems = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
+            Assert(settledItems.SequenceEqual([root1, bar1, r1, activeCollapsedBubble])
+                && activeCollapsedBubble.IsHistoricalSnapshot && ReferenceEquals(activeCollapsedBubble.CurrentMessage, r2)
+                && !activeCollapsedBubble.HasPendingInteractions,
+                $"expanded same-turn consecutive replies broke after settling pending card and becoming idle: items=[{string.Join(", ", settledItems.Select(i => i is FriendActivityBubbleViewModel b ? $"Bubble(key={b.BubbleKey},act={b.ActionId},hist={b.IsHistoricalSnapshot},status={b.Status},cur={b.CurrentMessage?.MessageId})" : i.GetType().Name))}], hist={activeCollapsedBubble.IsHistoricalSnapshot}, cur='{activeCollapsedBubble.CurrentMessage?.Body}', pending={activeCollapsedBubble.HasPendingInteractions}");
+
+            // (a5) Collapse after idle: BOTH replies and bubble fold away cleanly
+            root1.IsThreadFolded = true;
+            group.RefreshChatStream();
+            Drain();
+            Assert(group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root1, bar1]),
+                "collapsing settled same-turn consecutive replies left items outside the bar");
+
+            // --- Part B: Direct reply to a friend's top-level activity bubble retains interaction entry directly beneath it ---
+            var root2Id = Guid.NewGuid();
+            var root2 = new MessageItemViewModel(null, "主楼 2：请给出优化方案。", now.AddMinutes(5)) { MessageId = root2Id };
+            var aliceTopId = Guid.NewGuid();
+            var aliceTop = new MessageItemViewModel(alice, "方案 A：先建单次刷新索引，再验证话题回复投影。", now.AddMinutes(6))
+            { MessageId = aliceTopId, SupportsReply = true, AuthorConnectorName = "Codex · synthetic" };
+            var actTopEvent = Guid.NewGuid();
+            var actTop = ReceiverKeys.ActionId(actTopEvent);
+            var topAttr = new ActivityTurnAttribution(aliceMem, aliceId, actTop, actTopEvent, root2Id, root2Id);
+            group.AppendTimeline(root2, root2.CreatedAt);
+            group.AppendTimeline(aliceTop, aliceTop.CreatedAt);
+            group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
+                projectId, Guid.Empty, Turns: [topAttr], Messages: [new(aliceTopId, topAttr)], Activities: [], BackgroundTasks: []));
+            group.RefreshChatStream();
+            Drain();
+
+            var aliceTopBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actTop);
+            Assert(ReferenceEquals(aliceTopBubble.CurrentMessage, aliceTop) && !group.ChatItems.Contains(aliceTop),
+                "top-level friend reply was not hosted exclusively by its activity bubble");
+
+            // Exia directly replies to aliceTopBubble -> FlatThreadBarViewModel appears directly below aliceTopBubble without duplicating aliceTop!
+            group.ReplyCommand.Execute(aliceTop);
+            Assert(ReferenceEquals(group.ReplyTarget, aliceTop), "ReplyCommand on friend activity bubble did not set ReplyTarget");
+            group.CancelReplyCommand.Execute(null);
+
+            var exiaReplyId = Guid.NewGuid();
+            var exiaReply = new MessageItemViewModel(null, "好，按方案 A 推进，顺便补一下折叠断言。", now.AddMinutes(7))
+            { MessageId = exiaReplyId, ParentMessageId = aliceTopId, ReplyToMessageId = aliceTopId, SupportsReply = false };
+            var aliceFollowId = Guid.NewGuid();
+            var aliceFollow = new MessageItemViewModel(alice, "收到，已在好友气泡下方的回复区同步进展。", now.AddMinutes(8))
+            { MessageId = aliceFollowId, ParentMessageId = aliceTopId, ReplyToMessageId = exiaReplyId, SupportsReply = false, AuthorConnectorName = "Codex · synthetic" };
+            var actFollowEvent = Guid.NewGuid();
+            var actFollow = ReceiverKeys.ActionId(actFollowEvent);
+            var followAttr = new ActivityTurnAttribution(aliceMem, aliceId, actFollow, actFollowEvent, exiaReplyId, exiaReplyId);
+            group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
+                projectId, Guid.Empty, Turns: [followAttr], Messages: [new(aliceFollowId, followAttr)], Activities: [], BackgroundTasks: []));
+
+            var aliceThread = new ThreadViewModel(aliceTop, group.Name, new Channel(), _ => []) { IsLoading = false };
+            aliceThread.Append(exiaReply);
+            aliceThread.Append(aliceFollow);
+            aliceTop.InlineThread = aliceThread;
+            aliceTop.ReplyCount = 2;
+            aliceTop.IsThreadFolded = true;
+            group.RefreshChatStream();
+            Drain();
+
+            var aliceBar = group.ChatItems.OfType<FlatThreadBarViewModel>().Single(b => ReferenceEquals(b.Root, aliceTop));
+            var afterDirectReplyCollapsed = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
+            Assert(afterDirectReplyCollapsed.SequenceEqual([root1, bar1, root2, aliceTopBubble, aliceBar])
+                && !group.ChatItems.Contains(aliceTop)
+                && aliceBar.CountText == "2 条回复",
+                $"direct reply to friend activity bubble lost its thread bar beneath the bubble or duplicated the friend message: [{string.Join(", ", afterDirectReplyCollapsed.Select(i => i.GetType().Name))}]");
+
+            // Click real FlatThreadToggleButton right beneath aliceTopBubble -> expands replies directly beneath it!
+            list.ScrollIntoView(aliceBar);
+            list.UpdateLayout();
+            Drain();
+            var aliceBarContainer = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(aliceBar);
+            var aliceToggleBtn = Descendants<Button>(aliceBarContainer).Single(b => b.Name == "FlatThreadToggleButton");
+            InvokeButton(aliceToggleBtn);
+            Drain();
+
+            var aliceFollowBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == actFollow);
+            var afterDirectReplyExpanded = group.ChatItems.Where(i => i is not DayDividerViewModel).ToList();
+            Assert(aliceTop.IsThreadExpanded
+                && afterDirectReplyExpanded.SequenceEqual([root1, bar1, root2, aliceTopBubble, aliceBar, exiaReply, aliceFollowBubble])
+                && group.TryGetExpandedChatThreadSpan(aliceThread, out var bubbleRootIdx, out var bubbleLastIdx)
+                && bubbleRootIdx == group.ChatItems.IndexOf(aliceTopBubble)
+                && bubbleLastIdx == group.ChatItems.IndexOf(aliceFollowBubble),
+                "expanding thread beneath friend activity bubble did not reveal replies in place or update thread span");
+
+            // Collapse again via FlatThreadToggleButton
+            InvokeButton(aliceToggleBtn);
+            Drain();
+            Assert(aliceTop.IsThreadFolded
+                && group.ChatItems.Where(i => i is not DayDividerViewModel).SequenceEqual([root1, bar1, root2, aliceTopBubble, aliceBar]),
+                "collapsing thread beneath friend activity bubble failed to hide replies");
+        }
+        finally { window.Close(); Drain(); }
     }
 
     private sealed class LocateTestHost(GroupViewModel group, Func<Guid, CancellationToken, Task<MessageNavigationTarget>> navigate) : IChatHost

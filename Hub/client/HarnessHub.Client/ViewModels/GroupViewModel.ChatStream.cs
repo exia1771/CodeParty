@@ -73,6 +73,11 @@ public sealed partial class GroupViewModel
         if (!thread.Root.IsThreadExpanded || thread.Replies.Count == 0) return false;
         var items = ChatItems;
         rootIndex = items.IndexOf(thread.TimelineRoot);
+        if (rootIndex < 0 && thread.Root.MessageId is { } rootMsgId
+            && ChatStream.ResolveDisplayItem(rootMsgId) is { } hostedRoot)
+        {
+            rootIndex = items.IndexOf(hostedRoot);
+        }
         if (rootIndex < 0) return false;
         var last = -1;
         for (var i = thread.Replies.Count - 1; i >= 0; i--)

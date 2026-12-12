@@ -1347,7 +1347,7 @@ public partial class ChatView : UserControl
         navigation?.Cancel();
         if (StickyRoot.DataContext is MessageItemViewModel root && MessageHistory.ActiveList is { } list)
         {
-            var target = root.InlineThread?.TimelineRoot ?? root;
+            var target = ResolveThreadRootDisplayTarget(list, root);
             try
             {
                 await ChatScroll.ScrollToItemAsync(list, target, CancellationToken.None,
@@ -1363,11 +1363,11 @@ public partial class ChatView : UserControl
         CancelComposerPosition();
         navigation?.Cancel();
         if (StickyRoot.DataContext is not MessageItemViewModel root || ObservedGroup is not { } group) return;
-        var target = root.InlineThread?.TimelineRoot ?? root;
         group.ToggleThreadCommand.Execute(root);
         UpdateStickyRoot();
         if (MessageHistory.ActiveList is { } list)
         {
+            var target = ResolveThreadRootDisplayTarget(list, root);
             try
             {
                 await ChatScroll.ScrollToItemAsync(list, target, CancellationToken.None,
@@ -1376,6 +1376,17 @@ public partial class ChatView : UserControl
             catch (OperationCanceledException) { }
             catch (InvalidOperationException) { }
         }
+    }
+
+    private object ResolveThreadRootDisplayTarget(ListBox list, MessageItemViewModel root)
+    {
+        var target = (object)(root.InlineThread?.TimelineRoot ?? root);
+        if (!list.Items.Contains(target) && ObservedGroup is { } group && root.MessageId is { } rootId
+            && group.ChatStream.ResolveDisplayItem(rootId) is { } hosted && list.Items.Contains(hosted))
+        {
+            return hosted;
+        }
+        return target;
     }
 
     private void OnFlatThreadToggle(object sender, RoutedEventArgs args)

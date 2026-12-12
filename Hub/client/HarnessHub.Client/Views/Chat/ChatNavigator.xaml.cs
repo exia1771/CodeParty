@@ -257,6 +257,7 @@ public partial class ChatNavigator : UserControl
             if (list.Items[index] switch
             {
                 MessageItemViewModel message => !message.IsReply && message.MessageId == rootId,
+                FriendActivityBubbleViewModel bubble => bubble.ContainsMessage(rootId),
                 InteractionCardViewModel card => card.MessageId == rootId,
                 DecisionCardViewModel card => card.MessageId == rootId,
                 ApprovalRunViewModel run => run.Cards.Any(card => card.MessageId == rootId),

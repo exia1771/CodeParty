@@ -301,6 +301,15 @@ public partial class FriendActivityBubbleView : UserControl
             Command = group.CopyCommand,
             CommandParameter = message
         });
+        if (message.ShowsThreadToggle)
+        {
+            menu.Items.Add(new MenuItem
+            {
+                Header = message.ThreadToggleText,
+                Command = group.ToggleThreadCommand,
+                CommandParameter = message
+            });
+        }
         if (menu.Items.Count == 0) menu.IsOpen = false;
     }
 
