@@ -175,8 +175,18 @@ public static partial class RichText
             target.Loaded += OnLoaded;
             target.Unloaded += OnUnloaded;
             target.IsVisibleChanged += OnVisibilityChanged;
+            if (target is SelectableMessage) CommandManager.AddPreviewExecutedHandler(target, OnPreviewExecuted);
         }
         ScheduleRender(target, state);
+    }
+
+    private static void OnPreviewExecuted(object sender, ExecutedRoutedEventArgs args)
+    {
+        // Ctrl+A must include the tail even if the next background append has not run yet.
+        if (args.Command != ApplicationCommands.SelectAll || sender is not SelectableMessage body ||
+            body.GetValue(RenderStateProperty) is not RenderState { Request.IsPlainText: true, Chunks: { } chunks }) return;
+        using var hold = ChatScroll.HoldContentUpdate(body);
+        body.AppendDocumentContent(() => { while (chunks.MoveNext()) { } });
     }
 
     private static void OnLoaded(object sender, RoutedEventArgs args)
@@ -264,6 +274,7 @@ public static partial class RichText
             state.AppliedTokens = null;
             state.AppliedText = null;
         }
+        var previousRequest = state.Request;
         state.Request = request;
         state.Enriched = false;
         if (target is SelectableMessage message && !request.IsPlainText)
@@ -272,14 +283,49 @@ public static partial class RichText
             return;
         }
         var tokens = ParseTokensCore(request.Text, request.Names, null, false, literal: request.IsPlainText);
+        if (target is SelectableMessage plain && request.IsPlainText &&
+            request.Text.Length > ProgressiveFirstCharacters && state.AppliedText != request.Text)
+        {
+            var selection = previousRequest is { IsPlainText: true } && previousRequest.Text == request.Text
+                ? plain.CaptureSelectionOffsets() : ((int Start, int End, int Revision)?)null;
+            StartLongPlainText(plain, state, request, tokens, version, selection);
+            return;
+        }
         ApplyTokens(target, state, request, tokens);
+        EnrichIfNeeded(target, state, request, version);
+    }
+
+    private static void StartLongPlainText(SelectableMessage plain, RenderState state, RenderRequest request,
+        List<Token> tokens, int version, (int Start, int End, int Revision)? selection)
+    {
+        // Keep the first page synchronous: an empty paragraph would change the virtualized
+        // row height while navigation is trying to bring the message into view.
+        StartLongRenderDiagnostic(state);
+        state.Probe = new CancellationTokenSource();
+        state.AppliedText = null;
+        plain.ReplaceInlines(_ => { }, preserveSelection: false);
+        state.Chunks = TextSteps(plain.Inlines, request.Text, tokens, request.Brush, allowLinks: true).GetEnumerator();
+        RunChunk(plain, state, request, () =>
+        {
+            state.AppliedText = request.Text;
+            state.AppliedBrush = request.Brush;
+            state.AppliedTokens = tokens;
+            StopLongRenderDiagnostic(state, completed: true);
+            EnrichIfNeeded(plain, state, request, version);
+        }, version, state.Probe.Token, first: true, selection);
+    }
+
+    private static void EnrichIfNeeded(FrameworkElement target, RenderState state, RenderRequest request, int version)
+    {
         if (CanSkipFileProbe(request))
         {
+            state.Probe?.Dispose();
+            state.Probe = null;
             state.Enriched = true;
             return;
         }
 
-        state.Probe = new CancellationTokenSource();
+        state.Probe ??= new CancellationTokenSource();
         _ = EnrichAsync(new WeakReference<FrameworkElement>(target), state, request, version, state.Probe.Token);
     }
 

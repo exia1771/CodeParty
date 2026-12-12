@@ -33,7 +33,7 @@ public static partial class RichText
             if (!reference.TryGetTarget(out var target) || target.Dispatcher.HasShutdownStarted) return;
             await target.Dispatcher.InvokeAsync(() =>
             {
-                if (!CurrentMarkdown(target, state, version, token)) return;
+                if (!CurrentRender(target, state, version, token)) return;
                 var diagnostic = BeginRenderDiagnostic(request.Text.Length);
                 try
                 {
@@ -61,7 +61,8 @@ public static partial class RichText
                     state.Chunks = MarkdownBlockSteps(markdown.Document, blocks, markdown, tokens, request.Brush).GetEnumerator();
                 }
                 state.AppliedText = request.Text;
-                RunMarkdownChunk(target, state, request, markdown, tokens, version, token, first: true, selection);
+                RunChunk(target, state, request, () => FinishMarkdown(target, state, request, markdown, tokens),
+                    version, token, first: true, selection);
                 }
                 finally { EndRenderDiagnostic(RenderMetric.InitialChunk, diagnostic); }
             }, DispatcherPriority.Background, token);
@@ -74,31 +75,31 @@ public static partial class RichText
             {
                 await target.Dispatcher.InvokeAsync(() =>
                 {
-                    if (CurrentMarkdown(target, state, version, token)) FailMarkdown(target, state, request);
+                    if (CurrentRender(target, state, version, token)) FailRender(target, state, request);
                 }, DispatcherPriority.Background, token);
             }
             catch (OperationCanceledException) { }
         }
     }
 
-    private static bool CurrentMarkdown(SelectableMessage target, RenderState state, int version, CancellationToken token) =>
+    private static bool CurrentRender(SelectableMessage target, RenderState state, int version, CancellationToken token) =>
         !token.IsCancellationRequested && !state.Unloaded && (int)target.GetValue(RenderVersionProperty) == version;
 
-    private static void RunMarkdownChunk(SelectableMessage target, RenderState state, RenderRequest request,
-        MarkdownRender markdown, Dictionary<string, List<Token>> tokens, int version, CancellationToken token,
+    private static void RunChunk(SelectableMessage target, RenderState state, RenderRequest request,
+        Action finish, int version, CancellationToken token,
         bool first, (int Start, int End, int Revision)? selection)
     {
-        if (!CurrentMarkdown(target, state, version, token)) return;
+        if (!CurrentRender(target, state, version, token)) return;
         var diagnostic = first ? default : BeginRenderDiagnostic(request.Text.Length);
-        try { RunMarkdownChunkCore(target, state, request, markdown, tokens, version, token, first, selection); }
+        try { RunChunkCore(target, state, request, finish, version, token, first, selection); }
         catch (Exception)
         {
-            if (CurrentMarkdown(target, state, version, token)) FailMarkdown(target, state, request);
+            if (CurrentRender(target, state, version, token)) FailRender(target, state, request);
         }
         finally { EndRenderDiagnostic(RenderMetric.AppendChunk, diagnostic); }
     }
 
-    private static void FailMarkdown(SelectableMessage target, RenderState state, RenderRequest request)
+    private static void FailRender(SelectableMessage target, RenderState state, RenderRequest request)
     {
         state.Progress?.Abort();
         state.Progress = null;
@@ -122,16 +123,16 @@ public static partial class RichText
         }
     }
 
-    private static void RunMarkdownChunkCore(SelectableMessage target, RenderState state, RenderRequest request,
-        MarkdownRender markdown, Dictionary<string, List<Token>> tokens, int version, CancellationToken token,
+    private static void RunChunkCore(SelectableMessage target, RenderState state, RenderRequest request,
+        Action finish, int version, CancellationToken token,
         bool first, (int Start, int End, int Revision)? selection)
     {
         state.Progress = null;
-        if (!CurrentMarkdown(target, state, version, token) || state.Chunks is not { } chunks) return;
+        if (!CurrentRender(target, state, version, token) || state.Chunks is not { } chunks) return;
         if (ChatInput.GetIsComposing(target))
         {
             state.Progress = target.Dispatcher.BeginInvoke(DispatcherPriority.Background,
-                () => RunMarkdownChunk(target, state, request, markdown, tokens, version, token, first, selection));
+                () => RunChunk(target, state, request, finish, version, token, first, selection));
             return;
         }
         var complete = false;
@@ -159,11 +160,11 @@ public static partial class RichText
             state.Chunks = null;
             if (selection is { } saved && target.SelectionRevision == saved.Revision)
                 target.RestoreSelectionOffsets(saved.Start, saved.End);
-            FinishMarkdown(target, state, request, markdown, tokens);
+            finish();
             return;
         }
         state.Progress = target.Dispatcher.BeginInvoke(DispatcherPriority.Background,
-            () => RunMarkdownChunk(target, state, request, markdown, tokens, version, token, false, selection));
+            () => RunChunk(target, state, request, finish, version, token, false, selection));
     }
 
     private static void FinishMarkdown(SelectableMessage target, RenderState state, RenderRequest request,
@@ -254,21 +255,27 @@ public static partial class RichText
     private static IEnumerable<int> MarkdownTextSteps(InlineCollection target, string text,
         Dictionary<string, List<Token>> segments, string brush, bool allowLinks, bool inQuote = false)
     {
+        segments.TryGetValue((inQuote ? "q:" : "t:") + text, out var tokens);
+        return TextSteps(target, text, tokens ?? [], brush, allowLinks);
+    }
+
+    private static IEnumerable<int> TextSteps(InlineCollection target, string text, List<Token> tokens,
+        string brush, bool allowLinks)
+    {
         var position = 0;
-        if (segments.TryGetValue((inQuote ? "q:" : "t:") + text, out var tokens))
-            foreach (var token in tokens)
+        foreach (var token in tokens)
+        {
+            if (token.Kind == TokenKind.File && !allowLinks) continue;
+            foreach (var (start, length) in TextSlices(text, position, token.Start - position))
             {
-                if (token.Kind == TokenKind.File && !allowLinks) continue;
-                foreach (var (start, length) in TextSlices(text, position, token.Start - position))
-                {
-                    target.Add(new Run(text.Substring(start, length)));
-                    yield return length;
-                }
-                var value = text.Substring(token.Start, token.Length);
-                target.Add(token.Kind == TokenKind.File ? FileLink(value, token.FullPath!, brush) : Mention(value, brush));
-                yield return token.Length;
-                position = token.Start + token.Length;
+                target.Add(new Run(text.Substring(start, length)));
+                yield return length;
             }
+            var value = text.Substring(token.Start, token.Length);
+            target.Add(token.Kind == TokenKind.File ? FileLink(value, token.FullPath!, brush) : Mention(value, brush));
+            yield return token.Length;
+            position = token.Start + token.Length;
+        }
         foreach (var (start, length) in TextSlices(text, position, text.Length - position))
         {
             target.Add(new Run(text.Substring(start, length)));

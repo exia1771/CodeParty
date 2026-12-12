@@ -11,7 +11,7 @@ using HarnessHub.Client.Controls;
 internal static class Program
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         var folder = Path.Combine(Path.GetTempPath(), "HarnessHub-Selectable-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -23,9 +23,14 @@ internal static class Program
             {
                 Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Theme.xaml")
             });
+            if (args.Contains("--progressive-only"))
+            {
+                Pump(ProgressiveMarkdownChecks.RunAsync(folder));
+                return 0;
+            }
             Pump(CheckAsync(folder));
             Pump(MarkdownChecks.RunAsync(folder));
-            Pump(ProgressiveMarkdownChecks.RunAsync());
+            Pump(ProgressiveMarkdownChecks.RunAsync(folder));
             Pump(HtmlMessageChecks.RunAsync(folder));
             Pump(UserHtmlSampleChecks.RunAsync());
             Pump(LinkGeometryChecks.RunAsync(folder));
