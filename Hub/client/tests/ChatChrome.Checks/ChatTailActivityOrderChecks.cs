@@ -205,8 +205,10 @@ internal static class ChatTailActivityOrderChecks
         SetTurn(b, now.AddSeconds(1), sharedAction);
         group.RefreshChatStream();
 
-        Assert(BubblesOf(group).Count(bubble => bubble.ActionId == sharedAction) == 2,
-            "broadcast root did not start two anchored live bubbles");
+        var initialShared = BubblesOf(group).Where(bubble => bubble.ActionId == sharedAction).ToList();
+        Assert(initialShared.Count == 2
+                && initialShared[0].AgentId == a.AgentId && initialShared[1].AgentId == b.AgentId,
+            "broadcast root did not start the original A > B anchored live order");
 
         group.Append(newRoot);
         SetTurn(a, now.AddSeconds(4), "act:a-new");
@@ -223,9 +225,33 @@ internal static class ChatTailActivityOrderChecks
         Assert(aNew.AnchorRootMessageId is null,
             "A's new round was attached before its attribution arrived");
         var items = group.ChatItems.ToList();
+        Assert(shared[0].AgentId == a.AgentId && shared[1].AgentId == b.AgentId,
+            "retention appended A's old bubble and swapped the same-root A > B order");
         Assert(items.IndexOf(aOld) < items.IndexOf(newRoot) && items.IndexOf(bOld) < items.IndexOf(newRoot)
                 && items.IndexOf(newRoot) < items.IndexOf(aNew),
             "broadcast retention changed the chronological boundary or moved an anchored bubble");
+
+        var aSnapshot = new ChatActivitySnapshotView
+        {
+            Attribution = aAttr,
+            Sequence = 1,
+            FirstStartedAt = now.AddSeconds(1),
+            ObservedAt = now.AddSeconds(2),
+            Plan = new ChatActivityPlanSnapshot("shared-old-plan", null, now.AddSeconds(2), 2, 1, 1, null)
+        };
+        group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(
+            group.ProjectId!.Value, Guid.Empty, [aSnapshot], false, 1));
+        group.RefreshChatStream();
+
+        var afterSnapshot = BubblesOf(group).Where(bubble => bubble.ActionId == sharedAction).ToList();
+        aOld = afterSnapshot.Single(bubble => bubble.AgentId == a.AgentId);
+        bOld = afterSnapshot.Single(bubble => bubble.AgentId == b.AgentId);
+        Assert(afterSnapshot[0].AgentId == a.AgentId && afterSnapshot[1].AgentId == b.AgentId,
+            "A's snapshot returning swapped the same-root A > B order");
+        Assert(aOld.HasPlanProgress && aOld.PlanFractionText == "1/2",
+            "A's old snapshot did not fill the plan in place");
+        Assert(!bOld.IsHistoricalSnapshot,
+            "A's snapshot incorrectly froze B's still-active broadcast round");
     }
 
     private static List<FriendActivityBubbleViewModel> BubblesOf(GroupViewModel group) =>

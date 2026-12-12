@@ -48,6 +48,7 @@ public sealed class ChatStreamProjection : IDisposable
     private readonly ChatItemCollection items = [];
     private readonly Dictionary<string, FriendActivityBubbleViewModel> bubblesByKey = new(StringComparer.Ordinal);
     private readonly HashSet<string> retainedPendingSnapshot = new(StringComparer.Ordinal);
+    private long nextBubbleOrder;
     private readonly Dictionary<MessageItemViewModel, FlatThreadBarViewModel> threadBarsByRoot = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<InteractionCardViewModel> observedCards = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<MessageItemViewModel> observedRoots = new(ReferenceEqualityComparer.Instance);
@@ -167,6 +168,7 @@ public sealed class ChatStreamProjection : IDisposable
         foreach (var bubble in bubblesByKey.Values) bubble.Detach();
         bubblesByKey.Clear();
         retainedPendingSnapshot.Clear();
+        nextBubbleOrder = 0;
         threadBarsByRoot.Clear();
     }
 
@@ -640,7 +642,10 @@ public sealed class ChatStreamProjection : IDisposable
 
                 activeBubbleKeys.Add(bKey);
                 if (!bubblesByKey.TryGetValue(bKey, out var bubble))
+                {
                     bubblesByKey[bKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, bKey);
+                    bubble.StableOrder = nextBubbleOrder++;
+                }
 
                 bubble.AnchorRootMessageId = bucket.Attribution.AnchorRootMessageId;
                 bubble.TriggerMessageId = bucket.Attribution.SourceMessageId;
@@ -737,7 +742,10 @@ public sealed class ChatStreamProjection : IDisposable
                 {
                     activeBubbleKeys.Add(unattrKey);
                     if (!bubblesByKey.TryGetValue(unattrKey, out var bubble))
+                    {
                         bubblesByKey[unattrKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, unattrKey);
+                        bubble.StableOrder = nextBubbleOrder++;
+                    }
 
                     bubble.AnchorRootMessageId = null;
                     bubble.TriggerMessageId = null;
@@ -764,7 +772,10 @@ public sealed class ChatStreamProjection : IDisposable
                 {
                     activeBubbleKeys.Add(unattrKey);
                     if (!bubblesByKey.TryGetValue(unattrKey, out var bubble))
+                    {
                         bubblesByKey[unattrKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, unattrKey);
+                        bubble.StableOrder = nextBubbleOrder++;
+                    }
 
                     bubble.AnchorRootMessageId = null;
                     bubble.TriggerMessageId = null;
@@ -823,6 +834,14 @@ public sealed class ChatStreamProjection : IDisposable
             if (!bubblesByAnchorId.TryGetValue(anchorId, out var retainedAtAnchor))
                 bubblesByAnchorId[anchorId] = retainedAtAnchor = [];
             retainedAtAnchor.Add(bubble);
+        }
+
+        // Retention appends a frozen bubble after the active list. Restore the stable creation
+        // order so multiple bubbles under one root never swap between rebuilds.
+        foreach (var anchored in bubblesByAnchorId.Values)
+        {
+            if (anchored.Count > 1)
+                anchored.Sort((left, right) => left.StableOrder.CompareTo(right.StableOrder));
         }
 
         // Remove bubbles for snapshots no longer present in this branch.

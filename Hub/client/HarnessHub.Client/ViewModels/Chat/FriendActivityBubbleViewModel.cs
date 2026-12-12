@@ -226,6 +226,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public MemberViewModel Member { get; }
     public string MemberKey { get; }
     public string BubbleKey { get; }
+    /// <summary>Stable creation order inside the projection; keeps same-anchor bubbles from swapping.</summary>
+    internal long StableOrder { get; set; }
     public Guid? AgentId => Member.AgentId;
     public string AuthorName => Member.Name;
 
