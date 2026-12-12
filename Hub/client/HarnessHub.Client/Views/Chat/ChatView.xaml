@@ -674,7 +674,7 @@
                     </TextBlock>
                     <Rectangle Grid.Column="2" Height="1" VerticalAlignment="Center" Fill="{DynamicResource Brush.BorderHairline}" />
                     <Button x:Name="FlatThreadToggleButton" Grid.Column="3" Style="{StaticResource ThreadToggleButton}"
-                            Foreground="{DynamicResource Brush.TextSubtle}" FontWeight="Normal" Padding="8,2,2,2" Margin="6,0,0,0"
+                            Foreground="{DynamicResource Brush.TextSubtle}" FontWeight="Normal" Padding="8,2,2,2" Margin="6,0,36,0"
                             Click="OnFlatThreadToggle" AutomationProperties.Name="{Binding AccessibleText}">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="{Binding ToggleLabel}" FontSize="12" VerticalAlignment="Center" />
@@ -2297,7 +2297,7 @@
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
                                                 <Setter Property="FontSize" Value="13.5" />
-                                                <Setter Property="Text" Value="{loc:F Chat.ComposerHintDropFormat, Path=SelectedGroup.ComposerHint}" />
+                                                <Setter Property="Text" Value="{Binding SelectedGroup.ComposerHint}" />
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding SelectedGroup.Branches.HasSendHint, FallbackValue=False}" Value="True">
                                                         <Setter Property="Text" Value="{Binding SelectedGroup.Branches.SendHint}" />

@@ -228,6 +228,14 @@ public partial class FriendActivityBubbleView : UserControl
         if (menu.Items.Count == 0) menu.IsOpen = false;
     }
 
+    private void OnPendingRowSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (!args.WidthChanged) return;
+        var stacked = args.NewSize.Width < 480;
+        DockPanel.SetDock(PendingActions, stacked ? Dock.Bottom : Dock.Right);
+        PendingActions.Margin = stacked ? new Thickness(0, 8, 0, 0) : new Thickness(14, 0, 0, 0);
+    }
+
     private void OnStepClick(object sender, RoutedEventArgs args)
     {
         if (Bubble is not { HasStep: true } bubble || sender is not FrameworkElement anchor) return;

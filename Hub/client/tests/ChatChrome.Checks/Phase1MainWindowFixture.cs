@@ -298,7 +298,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         { MessageId = root2Id };
 
         var aliceR2M1Id = Guid.NewGuid();
-        var aliceR2M1 = new MessageItemViewModel(alice, "已把左右切换与底边分段移入气泡本体，支持任意条目跳转。", now.AddMinutes(6))
+        var aliceR2M1 = new MessageItemViewModel(alice, "已把快捷定位移到正文下方，可以直接跳到任意一条消息。", now.AddMinutes(6))
         {
             MessageId = aliceR2M1Id,
             ReplyToMessageId = root2Id,
@@ -505,7 +505,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
         [
             new TimelineActivityView
             {
-                Sequence = 1, ActivityId = "act-read-1", AgentId = aliceId, MembershipId = aliceMem,
+                Sequence = 1, ActivityId = "act-read-1", PlanEntryId = "r1p1", AgentId = aliceId, MembershipId = aliceMem,
                 BranchId = branchId, SessionKey = "sess-alice-1", Kind = "tool", Subtype = "read",
                 Summary = "读取 ChatView.xaml 与 Palette.Light.xaml", Status = ReceiverWorkItemStatuses.Completed,
                 StartedAt = now.AddMinutes(1), EndedAt = now.AddMinutes(1).AddSeconds(2), ObservedAt = now.AddMinutes(1).AddSeconds(2),
@@ -513,7 +513,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             },
             new TimelineActivityView
             {
-                Sequence = 2, ActivityId = "act-edit-1", AgentId = aliceId, MembershipId = aliceMem,
+                Sequence = 2, ActivityId = "act-edit-1", PlanEntryId = "r1p2", AgentId = aliceId, MembershipId = aliceMem,
                 BranchId = branchId, SessionKey = "sess-alice-1", Kind = "tool", Subtype = "edit",
                 Summary = "更新 FriendActivityBubbleView.xaml 审批行", Status = ReceiverWorkItemStatuses.Completed,
                 StartedAt = now.AddMinutes(2), EndedAt = now.AddMinutes(2).AddSeconds(3), ObservedAt = now.AddMinutes(2).AddSeconds(3),
@@ -534,8 +534,16 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                 Summary = "运行分支缓存隔离回归检查", Status = ReceiverWorkItemStatuses.Completed,
                 StartedAt = now.AddMinutes(5).AddSeconds(20), EndedAt = now.AddMinutes(5).AddSeconds(24), ObservedAt = now.AddMinutes(5).AddSeconds(24),
                 DurationMs = 3980, TimeSource = "receiver_observed", TurnKey = "turn-bob-1"
+            },
+            new TimelineActivityView
+            {
+                Sequence = 5, ActivityId = "i1", PlanEntryId = "p2", AgentId = aliceId, MembershipId = aliceMem,
+                BranchId = branchId, SessionKey = "sess-alice-1", Kind = "tool", Subtype = "edit",
+                Summary = "更新 FriendActivityBubbleView.xaml", Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = now.AddMinutes(5), EndedAt = now.AddMinutes(6), ObservedAt = now.AddMinutes(6),
+                DurationMs = 60000, TimeSource = "receiver_observed", TurnKey = "turn-alice-2"
             }
-        ], HasMore: false, LatestSequence: 4, NextSequence: null, Coverage: "partial");
+        ], HasMore: false, LatestSequence: 5, NextSequence: null, Coverage: "partial");
 
         var attributionByTurn = new Dictionary<(Guid MembershipId, string ActionId), ActivityTurnAttribution>
         {
@@ -559,7 +567,8 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             ["act-read-1"] = aliceR1Attr,
             ["act-edit-1"] = aliceR1Attr,
             ["act-plan-1"] = aliceR1Attr,
-            ["act-cmd-1"] = bobAttr
+            ["act-cmd-1"] = bobAttr,
+            ["i1"] = aliceR2Attr
         };
         var attributionByBg = new Dictionary<(Guid MembershipId, string SessionKey, string TaskId), ActivityTurnAttribution>
         {

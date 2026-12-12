@@ -49,6 +49,7 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
         RepliesToMe = repliesToMe;
         SelectCommand = selectCommand;
         CreatedAt = message?.CreatedAt ?? card?.CreatedAt ?? DateTimeOffset.MinValue;
+        ObserveLanguage();
     }
 
     public int Index { get; }
@@ -115,7 +116,10 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
         {
             var header = $"#{Number} · {TimeText}";
             if (!string.IsNullOrEmpty(MarkerBadgeText)) header += $" · {MarkerBadgeText}";
-            return string.IsNullOrEmpty(PreviewText) ? header : $"{header}\n{PreviewText}";
+            var preview = PreviewText;
+            if (preview.Length > 48)
+                preview = preview[..(char.IsHighSurrogate(preview[47]) ? 47 : 48)] + "…";
+            return string.IsNullOrEmpty(preview) ? header : $"{header}\n{preview}";
         }
     }
 
@@ -402,8 +406,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool ShowsPendingExpandedArea => HasPendingInteractions && (PendingRequiresFormArea || IsPendingDetailsExpanded);
 
     /// <summary>False when this bubble only hosts a pending approval row with no message/card, active status, plan, or footer.</summary>
-    public bool HasBubbleSurface => HasCurrentContent || HasFooter || HasStep || HasWorkspaceWarning
-        || IsWorking || HasTurn || ShowsHistoryNavigation || !HasPendingInteractions;
+    public bool HasBubbleSurface => HasCurrentContent || HasFooter || HasWorkspaceWarning || IsWorking || !HasPendingInteractions;
 
     // Header & status (strictly truthful: historical snapshots never borrow live turn status or live runtime).
     public string? ConnectorOrModelText =>
@@ -488,6 +491,11 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public ObservableCollection<BubbleOperationItem> DetailRecentOperations => detailRecentOperations;
     public ObservableCollection<BubbleUsageSampleItem> RecordedUsageSamples => recordedUsageSamples;
 
+    internal IEnumerable<WorkItemViewModel> FrozenTools() => frozenHistoricalPlan is { } frozen
+        ? frozen.Entries.SelectMany(step => step.Items).Concat(frozen.UnplannedActivity?.Items ?? [])
+            .Where(item => !item.IsThought).DistinctBy(item => item.Id)
+        : [];
+
     public int RealToolCount => realToolCount;
     public int RealSubagentCount => realSubagentCount;
     public int RealBackgroundCommandCount => realBackgroundCommandCount;
@@ -507,7 +515,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? StepShortBadge => stepShortBadge ?? stepBadge;
     public bool HasStep => !string.IsNullOrEmpty(stepBadge);
     public string? StepTip => HasStep
-        ? stepBadge + (string.IsNullOrWhiteSpace(stepText) ? string.Empty : "：" + stepText) + Loc.T("Chat.0079")
+        ? Loc.T("Chat.0098") + (string.IsNullOrWhiteSpace(stepText) ? string.Empty : $"\n{stepText}")
         : null;
     public string? StepAccessibleName => HasStep ? Loc.F("Chat.0675", stepBadge!) : null;
     public string? CurrentActivityText => isHistoricalSnapshot ? null : activityRow?.InlineText;
@@ -516,6 +524,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasElapsed => !string.IsNullOrEmpty(ElapsedText);
     public bool HasRecordedUsage => recordedUsageSamples.Count > 0;
     public bool UsageHasMore => durableSnapshot?.UsageHasMore == true;
+    public string RecordedUsageCountText => recordedUsageSamples.Count.ToString(CultureInfo.CurrentCulture) + (UsageHasMore ? "+" : string.Empty);
     public string? RecordedUsageSummaryText => !HasRecordedUsage
         ? null
         : UsageHasMore
@@ -548,8 +557,10 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasProcessSummary =>
         HasTools || HasSubagents || HasBackgroundCommands || HasPlanProgress
         || !string.IsNullOrEmpty(CurrentActivityText) || HasElapsed;
-    public bool HasFooter => HasTools || HasSubagents || HasBackgroundCommands
+    public bool HasFooter => HasStep || HasTurn || HasUnloadedAnchor || ShowsHistoryNavigation || HasCurrentHistoryCard
+        || (!HasPendingInteractions && HasLiveStatus) || HasTools || HasSubagents || HasBackgroundCommands
         || HasElapsed || HasRuntimeMetrics || HasRecordedUsage;
+    public bool ShowInlineListAction => HasCurrentMessage && !HasFooter;
     public string? CurrentTaskTitle => !isHistoricalSnapshot ? Plan?.CurrentTask?.Title : frozenHistoricalPlan?.CurrentTask?.Title;
     public bool HasCurrentTaskTitle => !string.IsNullOrWhiteSpace(CurrentTaskTitle);
 
@@ -574,8 +585,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     public ChatNavigationTarget BuildListNavigationTarget() => new(
         BranchId: group.Branches?.ViewedBranchId,
-        MessageId: CurrentMessage?.MessageId ?? CurrentHistoryCard?.MessageId,
-        InteractionId: ActivePendingInteraction?.InteractionId ?? CurrentHistoryCard?.InteractionId,
+        MessageId: CurrentEntry?.StableMessageId,
+        InteractionId: CurrentEntry is null ? ActivePendingInteraction?.InteractionId : CurrentEntry.StableInteractionId,
         SessionTaskId: durableSnapshot?.Plan?.SessionTaskId ?? Plan?.CurrentTask?.TaskId,
         AgentId: Member.AgentId);
 
@@ -656,6 +667,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             OnPropertyChanged(nameof(ShowsContextRing));
             OnPropertyChanged(nameof(HasRuntimeMetrics));
             OnPropertyChanged(nameof(HasFooter));
+            OnPropertyChanged(nameof(ShowInlineListAction));
             OnPropertyChanged(nameof(HasBubbleSurface));
         }
         OnPropertyChanged(nameof(AccessibleText));
@@ -701,7 +713,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         combined.Sort((a, b) => a.At.CompareTo(b.At));
 
         var userCallName = group.UserCallName;
-        historyEntries.Clear();
+        // Keep keyboard focus and button identity when a work refresh leaves the history intact.
+        while (historyEntries.Count > combined.Count) historyEntries.RemoveAt(historyEntries.Count - 1);
         for (var i = 0; i < combined.Count; i++)
         {
             var idx = i;
@@ -710,10 +723,15 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             var repliesToMe = msg is { ReplyToMessageId: { } targetId }
                 && messageIndex.TryGetValue(targetId, out var targetMsg)
                 && targetMsg.IsMine;
+            var existing = i < historyEntries.Count ? historyEntries[i] : null;
+            if (existing is not null && ReferenceEquals(existing.Message, msg) && ReferenceEquals(existing.Card, card)
+                && existing.MentionsMe == mentionsMe && existing.RepliesToMe == repliesToMe)
+                continue;
             var entry = new BubbleHistoryEntryViewModel(
                 idx, msg, card, mentionsMe, repliesToMe,
                 new LocalCommand(() => SelectEntry(idx)));
-            historyEntries.Add(entry);
+            if (i == historyEntries.Count) historyEntries.Add(entry);
+            else historyEntries[i] = entry;
         }
 
         if (historyEntries.Count == 0)
@@ -889,7 +907,15 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         }
 
         var toolCount = timelineTools.Count;
-        if (activePlan is not null && (!isHistoricalSnapshot || toolCount == 0))
+        if (isHistoricalSnapshot && toolCount == 0)
+        {
+            foreach (var item in FrozenTools())
+            {
+                toolCount++;
+                recentOps.Add(new BubbleOperationItem(item.Title, item.KindIcon, item.StatusLabel, item.StartedAt));
+            }
+        }
+        else if (!isHistoricalSnapshot && activePlan is not null)
         {
             var seenTitles = new HashSet<string>(recentOps.Select(op => op.Title), StringComparer.Ordinal);
             void CollectWorkItems(IEnumerable<WorkItemViewModel> workItems)

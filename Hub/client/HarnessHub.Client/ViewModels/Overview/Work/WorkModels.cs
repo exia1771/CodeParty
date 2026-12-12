@@ -161,6 +161,7 @@ public sealed class WorkItemViewModel : ObservableObject, HarnessHub.Client.Beha
         ObserveLanguage();
     }
 
+    internal ReceiverWorkItem Source => item;
     public string Id => item.Id;
     public DateTimeOffset StartedAt => item.StartedAt;
     public string Kind => item.Kind;

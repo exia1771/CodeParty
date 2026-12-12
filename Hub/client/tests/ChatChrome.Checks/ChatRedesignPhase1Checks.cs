@@ -8,6 +8,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Branches;
@@ -57,8 +58,9 @@ internal static class ChatRedesignPhase1Checks
         CheckFlatThreadsQuotesAndTabPreservation();
         CheckDurableSnapshotsFoldedReplyAndUnloadedAnchor(output);
         CheckSnapshotIncrementalContinuationAndHistoryEdge();
+        CheckChatContentNavigation(output);
         CheckUnifiedShellFolderAndThemes(output);
-        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + body arrows & bottom colored segments, centered 700 DIP composer, unified MainWindow chat+list light/dark & narrow).");
+        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + body arrows & history markers, centered 700 DIP composer, unified MainWindow chat+list light/dark & narrow).");
     }
 
     private static void CheckRealAttributionLoaderAndNoFalseFallbacks()
@@ -571,6 +573,28 @@ internal static class ChatRedesignPhase1Checks
         Assert(aliceBubble.HasPlanProgress && aliceBubble.PlanFractionText == "3/5" && aliceBubble.RealToolCount == 3 && aliceBubble.RealSubagentCount == 1,
             $"Alice real process metrics mismatch: plan={aliceBubble.PlanFractionText}, tools={aliceBubble.RealToolCount}, subagents={aliceBubble.RealSubagentCount}");
 
+        // Keep the same popup model open through a same-round update and a real projection change.
+        using var openPlan = new ActivityFlyoutViewModel(group, alice, ActivityFlyoutMode.Plan, aliceBubble);
+        void UpdateAliceWork(int revision, IReadOnlyList<ReceiverWorkPlanEntry> entries)
+        {
+            var at = now.AddMinutes(revision);
+            group.Work.Apply(new ReceiverWorkListView
+            {
+                ProjectId = projectId,
+                Items = [new ReceiverWorkView
+                {
+                    AgentId = aliceId, AgentName = alice.Name, MembershipId = aliceMem, SessionKey = "sess-alice-1",
+                    Revision = revision, ReceivedAt = at, Current = true,
+                    Snapshot = new ReceiverWorkSnapshot { UpdatedAt = at, Files = [], Plan = entries, Steps = workSteps }
+                }]
+            }, new Dictionary<Guid, WorkOwner> { [aliceId] = aliceOwner });
+        }
+        UpdateAliceWork(3, [.. planEntries[..4], new ReceiverWorkPlanEntry
+            { Id = "s5", Text = "Updated", Status = ReceiverWorkPlanStatuses.Pending }]);
+        Assert(openPlan.Plan?.Entries.Last().Text == "Updated" && openPlan.CanPopOut,
+            "live popup missed same-round plan change");
+        openPlan.ShowStep(openPlan.Plan!.Entries[1]);
+
         // Exia replies directly to Alice inside Root 1's expanded thread -> visible boundary!
         // Alice Round 1 MUST remain as a browsable historical snapshot ABOVE Exia's reply (with frozen 3/5 plan & running bg-alice-r1,
         // NO live ContextRing/throughput/Stop); Alice Round 2 MUST appear live BELOW Exia's reply; unrelated Bob MUST stay untouched at Root 2!
@@ -635,6 +659,15 @@ internal static class ChatRedesignPhase1Checks
             "Round 1 messages/settled card were duplicated outside Round 1 snapshot");
         Assert(bobStillInPlace.AnchorRootMessageId == root2Id && !bobStillInPlace.IsHistoricalSnapshot,
             "Unrelated friend Bob migrated or lost live state when Exia replied to Alice!");
+
+        UpdateAliceWork(9, [new ReceiverWorkPlanEntry
+            { Id = "s2", Text = "New round", Status = ReceiverWorkPlanStatuses.InProgress }]);
+        Assert(group.Work.FindPlan(aliceId)?.Total == 1 && openPlan is
+            { IsHistoricalRound: true, CanPopOut: false, Plan.Total: 5, Entry.Id: "s2", Entry.Items.Count: 2 },
+            "open popup followed another round or lost its pinned step");
+        openPlan.ShowActivity();
+        Assert(openPlan.Entry?.Items.Count == 3 && openPlan.Entry.Items.Count == aliceR1Snapshot.RealToolCount,
+            "frozen plan did not aggregate across steps");
 
         // Alice posts two Round 2 messages so we can verify in-bubble browsing + new arrival + details drawer screenshot!
         var aliceM3 = new MessageItemViewModel(alice, "正在核查深色主题阅读底色与活动气泡分隔线对比度。", now.AddMinutes(9))
@@ -902,6 +935,8 @@ internal static class ChatRedesignPhase1Checks
         Assert(bubble.HasCurrentHistoryCard && ReferenceEquals(bubble.CurrentHistoryCard, settledCard) && !bubble.HasCurrentMessage,
             "arbitrary jump to #3 (settled attributed card) did not render card entry");
 
+        Assert(bubble.BuildListNavigationTarget().InteractionId == settledCard.InteractionId,
+            "pending card stole list navigation from the displayed card");
         bubble.NextPendingCommand.Execute(null);
         Assert(ReferenceEquals(bubble.ActivePendingInteraction, card2) && bubble.PendingCounterText == "待确认 2 / 2",
             "NextPendingCommand did not switch to card 2/2");
@@ -932,7 +967,7 @@ internal static class ChatRedesignPhase1Checks
         Assert(group.ChatItems.Contains(card1) && !group.ChatItems.Contains(card2),
             "settled unattributed card 1 must move into chronological timeline while pending card 2 stays in bubble");
 
-        // Scale to 8 entries -> ALL 8 entries stay directly clickable on the colored bottom-edge segment bar (no separate numbered row)!
+        // All eight history markers remain directly clickable below the body.
         var extraAttrs = new List<ActivityMessageAttribution>();
         for (var i = 5; i <= 7; i++)
         {
@@ -947,7 +982,7 @@ internal static class ChatRedesignPhase1Checks
         group.RefreshChatStream();
 
         Assert(bubble.TotalEntryCount == 8 && bubble.ShowsHistoryNavigation,
-            $"8 history items should remain directly navigable via bottom segments (count={bubble.TotalEntryCount})");
+            $"8 history items should remain directly navigable via history markers (count={bubble.TotalEntryCount})");
 
         var segDir = Path.Combine(Path.GetTempPath(), $"phase1-seg-{Guid.NewGuid():N}");
         Directory.CreateDirectory(segDir);
@@ -980,7 +1015,7 @@ internal static class ChatRedesignPhase1Checks
                 var bodyArea = (FrameworkElement)bubbleView.FindName("MessageBodyArea");
                 var segmentsBar = (ItemsControl)bubbleView.FindName("HistorySegmentsBar");
                 Assert(prevBtn.IsVisible && nextBtn.IsVisible && segmentsBar.IsVisible,
-                    "left/right body arrows or bottom HistorySegmentsBar not visible");
+                    "left/right body arrows or HistorySegmentsBar not visible");
 
                 var prevX = prevBtn.TranslatePoint(new Point(0, 0), bubbleView).X;
                 var bodyX = bodyArea.TranslatePoint(new Point(0, 0), bubbleView).X;
@@ -991,17 +1026,32 @@ internal static class ChatRedesignPhase1Checks
                     $"arrow/segment geometry wrong: prevX={prevX:F1}, bodyX={bodyX:F1}, nextX={nextX:F1}, bodyTopY={bodyTopY:F1}, segY={segY:F1}");
 
                 var segmentButtons = Descendants<Button>(segmentsBar).ToList();
-                Assert(segmentButtons.Count == 8, $"expected 8 clickable bottom segments, got {segmentButtons.Count}");
+                Assert(segmentButtons.Count == 8, $"expected 8 clickable history markers, got {segmentButtons.Count}");
 
+                var footer = (FrameworkElement)bubbleView.FindName("ProcessFooter");
+                Assert(segY >= bodyTopY + bodyArea.ActualHeight - 1 && segY + segmentsBar.ActualHeight <= footer.TranslatePoint(new Point(), bubbleView).Y,
+                    "history targets must sit between the message and its actions");
+                foreach (var target in segmentButtons)
+                {
+                    var center = target.TranslatePoint(new Point(target.ActualWidth / 2, target.ActualHeight / 2), bubbleView);
+                    Assert(target.ActualWidth >= 20 && target.ActualHeight >= 20
+                        && bubbleView.InputHitTest(center) is DependencyObject hit && target.IsAncestorOf(hit),
+                        "history target obscured or too small");
+                }
+                Assert(segmentButtons[1].Focus() && segmentButtons[1].IsKeyboardFocused,
+                    "history button did not receive keyboard focus");
+                group.RefreshChatStream();
+                Drain();
+                Assert(segmentButtons[1].IsKeyboardFocused, "work refresh dropped history focus");
                 // Click segment #2 directly via real WPF UIA Invoke (executes Button.Command)!
                 InvokeButton(segmentButtons[1]);
                 Drain();
                 Assert(ReferenceEquals(bubble.CurrentMessage, m2) && bubble.HistoryPositionText == "2 / 8"
                     && bubble.HistoryEntries[1].IsSelected && !bubble.HistoryEntries[7].IsSelected,
-                    "clicking bottom segment #2 directly did not jump to m2");
+                    "clicking history marker #2 directly did not jump to m2");
 
                 if (output is not null)
-                    Phase1MainWindowFixture.SaveElement(window, output, "phase1-chat-bottom-segments.png");
+                    Phase1MainWindowFixture.SaveElement(window, output, "phase1-chat-history-markers.png");
             }
             finally { window.Close(); Drain(); }
         }
@@ -1860,6 +1910,76 @@ internal static class ChatRedesignPhase1Checks
             : new ChatActivitySnapshotPage(projectId, branchId, [], HasMore: false, LatestSequence: 30, NextSequence: null);
     }
 
+    private static void CheckChatContentNavigation(string? output)
+    {
+        using var fixture = Phase1MainWindowFixture.Open(width: 906, height: 980, theme: ThemeChoice.Light, railExpanded: false);
+        var chat = fixture.ChatView;
+        var views = Descendants<FriendActivityBubbleView>(chat)
+            .Where(view => view.DataContext is FriendActivityBubbleViewModel b && b.Member == fixture.Alice).ToList();
+        var historical = views.Single(view => ((FriendActivityBubbleViewModel)view.DataContext).IsHistoricalSnapshot);
+        var live = views.Single(view => !((FriendActivityBubbleViewModel)view.DataContext).IsHistoricalSnapshot);
+        fixture.CaptureWindow(output, "chat-light.png");
+        InvokeButton((Button)historical.FindName("StepButton"));
+        Drain();
+        Assert(chat.ActivityFlyoutModel is { Plan.Total: 3, IsHistoricalRound: true }, "snapshot plan missing");
+        fixture.CaptureWindowWithOpenPopup((Popup)chat.FindName("ActivityFlyout"), output, "chat-step.png");
+        chat.CloseActivityFlyout(restoreFocus: true);
+        Drain();
+
+        var markers = Descendants<Button>((ItemsControl)live.FindName("HistorySegmentsBar")).ToArray();
+        var bubble = (FriendActivityBubbleViewModel)live.DataContext;
+        var card = bubble.HistoryEntries.Single(entry => entry.IsCard).Card!;
+        Assert(markers[0].Focus() && markers[0].MoveFocus(new System.Windows.Input.TraversalRequest(
+            System.Windows.Input.FocusNavigationDirection.Right)) && markers[1].IsKeyboardFocused,
+            "right arrow did not move focus to the adjacent card");
+        InvokeButton(markers[1]);
+        Drain();
+        Assert(bubble.CurrentHistoryCard == card && markers[1].IsKeyboardFocused, "card selection lost its target or focus");
+        fixture.SetViewport(906, 1036, railExpanded: false);
+        fixture.CaptureWindow(output, "chat-card.png");
+        var jump = (Button)live.FindName("ViewInListButton");
+        Assert(Descendants<HubIcon>(jump).Any(icon => icon.Kind == "List") && jump.Focus(), "list action is not a focusable icon");
+        var language = AppLocalization.Current.Choice;
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            Drain();
+            Assert(((TextBlock)chat.FindName("ComposerPlaceholder")).Text == "Write a message…"
+                && Equals(jump.ToolTip, "View in list")
+                && System.Windows.Automation.AutomationProperties.GetName(jump) == "View in list"
+                && markers[1].ToolTip?.ToString()?.Contains("Card", StringComparison.Ordinal) == true,
+                "English composer, history marker or list action did not update");
+        }
+        finally
+        {
+            AppLocalization.Current.Apply(language);
+            Drain();
+        }
+        InvokeButton(jump);
+        Drain();
+        Assert(chat.IsListMode && chat.LastListNavigationTarget?.InteractionId == card.InteractionId
+            && fixture.ListSurface.VisibleRows.Contains(card) && card.IsListExpanded, "list did not reveal the selected history card");
+
+        fixture.SwitchToChatTab();
+        var restored = Descendants<FriendActivityBubbleView>(chat).Single(view => view.DataContext == bubble);
+        InvokeButton((Button)restored.FindName("StepButton"));
+        Drain();
+        var open = chat.ActivityFlyoutModel;
+        Assert(open is { Plan.Total: 4, CanPopOut: true }, "live plan did not open");
+        var now = DateTimeOffset.UtcNow;
+        fixture.Alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = ReceiverKeys.ActionId(Guid.NewGuid()), StartedAt = now },
+            ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        fixture.Group.RefreshChatStream();
+        Drain();
+        var popup = (FrameworkElement)chat.FindName("ActivityFlyoutContent");
+        Assert(chat.ActivityFlyoutModel == open && open is { IsHistoricalRound: true, CanPopOut: false, Plan.Total: 4 }
+            && !((Button)popup.FindName("FlyoutPopOut")).IsVisible, "open Step popup did not stay with its original round");
+    }
+
     private static void CheckUnifiedShellFolderAndThemes(string? output)
     {
         using var fixture = Phase1MainWindowFixture.Open(width: 1400, height: 1020, theme: ThemeChoice.Light, railExpanded: true);
@@ -1917,7 +2037,7 @@ internal static class ChatRedesignPhase1Checks
         //     - Classic clickable Step N of M beside status (opens THIS round's real plan — live 4-step vs historical 3-step!)
         //     - Stop/Continue icon immediately follows Step on current live round ONLY, preserving AutomationProperties.Name
         //     - Tools / Subagents / Background tasks use icon+count and reuse original ActivityFlyout / SubagentActivityWindow / CommandActivityWindow entries
-        //     - Generic "展开详情" and separate numbered history row are gone; body left/right arrows & bottom colored segments work!
+        //     - Generic "展开详情" and separate numbered history row are gone; body left/right arrows & history markers work!
         var bubbleViews = Descendants<FriendActivityBubbleView>(chat).ToList();
         var r2View = bubbleViews.Single(v => ReferenceEquals(v.DataContext, aliceR2Live));
         var r1View = bubbleViews.Single(v => ReferenceEquals(v.DataContext, aliceR1Snap));
@@ -1942,12 +2062,16 @@ internal static class ChatRedesignPhase1Checks
             && r2View.FindName("ToggleDetailsButton") is null && r2View.FindName("InBubbleHistoryBar") is null,
             "live Alice R2 view missing redesigned Step/Turn/icon+count/segments controls or still has retired ToggleDetails/InBubbleHistoryBar");
 
+        var process = (FrameworkElement)r2View.FindName("ProcessFooter");
+        Assert(process.IsAncestorOf(r2StepBtn) && process.IsAncestorOf(r2Status) && process.IsAncestorOf(r2TurnBtn)
+            && process.IsAncestorOf((FrameworkElement)r2View.FindName("ModelSpeedIcon")),
+            "process controls must be inside the bubble footer");
         var statusRight = r2Status.TranslatePoint(new Point(r2Status.ActualWidth, 0), r2View).X;
         var stepLeft = r2StepBtn.TranslatePoint(new Point(0, 0), r2View).X;
         var stepRight = r2StepBtn.TranslatePoint(new Point(r2StepBtn.ActualWidth, 0), r2View).X;
         var turnLeft = r2TurnBtn.TranslatePoint(new Point(0, 0), r2View).X;
         Assert(stepLeft >= statusRight - 2 && turnLeft >= stepRight - 2,
-            $"header order violated (expected Status -> Step -> Turn): statusRight={statusRight:F1}, step=[{stepLeft:F1},{stepRight:F1}], turnLeft={turnLeft:F1}");
+            $"footer order violated (expected Status -> Step -> Turn): statusRight={statusRight:F1}, step=[{stepLeft:F1},{stepRight:F1}], turnLeft={turnLeft:F1}");
 
         Assert(!((FrameworkElement)r1View.FindName("BubbleContextRing")).IsVisible
             && r1StepBtn.IsVisible && Equals(r1StepBtn.Content, "Step 3 of 3")
@@ -1957,13 +2081,33 @@ internal static class ChatRedesignPhase1Checks
             && ((FrameworkElement)r1View.FindName("SnapshotBadge")).IsVisible,
             "historical Alice R1 snapshot view missing Step 3 of 3 or leaked live ring/stop/metrics");
 
+        var content = (FrameworkElement)chat.FindName("ActivityFlyoutContent");
+        void OpenStep(string stepId)
+        {
+            InvokeButton(Descendants<Button>(content).Single(b => b.Name == "StepRow"
+                && b.DataContext is WorkPlanEntryViewModel step && step.Id == stepId));
+            Drain();
+        }
+
         // Real click on LIVE Round 2 Step 4 of 4 -> opens classic ActivityFlyout with Round 2's 4 live steps!
         r2StepBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         Drain();
         Assert(chat.ActivityFlyoutModel is { IsPlanMode: true, IsHistoricalRound: false, CanPopOut: true, Plan.Total: 4 },
             $"clicking live R2 Step did not open R2 4-step live plan (model={chat.ActivityFlyoutModel?.Plan?.Total})");
+        Assert(aliceR2Live.AttributedTimelineActivities.Any(a => a.PlanEntryId == "p2"), "missing live adjacent-step activity");
+        OpenStep("p1");
+        Assert(chat.ActivityFlyoutModel is { Entry.Id: "p1", ShowsEmpty: true }
+            && ((FrameworkElement)content.FindName("FlyoutEmpty")).IsVisible
+            && ((ItemsControl)content.FindName("ActivityItems")).Items.Count == 0,
+            "live empty step borrowed the adjacent step's activity");
+        InvokeButton((Button)content.FindName("FlyoutBack"));
+        Drain();
+        OpenStep("p2");
+        Assert(chat.ActivityFlyoutModel is { Entry.Id: "p2", Entry.Items.Count: 2 }, "active plan step content mismatch");
         chat.CloseActivityFlyout(restoreFocus: false);
         Drain();
+
+        Assert(((TextBlock)chat.FindName("ComposerPlaceholder")).Text == group.ComposerHint, "unexpected composer hint");
 
         // Real click on HISTORICAL Round 1 Step 3 of 3 -> opens Round 1's own 3-step plan (NEVER Round 2's 4 steps)!
         r1StepBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -1971,6 +2115,15 @@ internal static class ChatRedesignPhase1Checks
         Assert(chat.ActivityFlyoutModel is { IsPlanMode: true, IsHistoricalRound: true, CanPopOut: false, Plan.Total: 3 }
             && chat.ActivityFlyoutModel.Plan.Entries[0].Text == "定位令牌并发刷新竞态",
             $"clicking historical R1 Step did not open R1's own 3-step plan (total={chat.ActivityFlyoutModel?.Plan?.Total})");
+        OpenStep("r1p3");
+        Assert(chat.ActivityFlyoutModel is { Entry.Id: "r1p3", ShowsEmpty: true }
+            && ((FrameworkElement)content.FindName("FlyoutEmpty")).IsVisible,
+            "empty historical step borrowed another step's activities");
+        InvokeButton((Button)content.FindName("FlyoutBack"));
+        Drain();
+        OpenStep("r1p1");
+        Assert(chat.ActivityFlyoutModel?.Entry?.Items.Single().Id == "act-read-1",
+            "historical step did not isolate its own activity");
         chat.CloseActivityFlyout(restoreFocus: false);
         Drain();
 
@@ -2000,17 +2153,17 @@ internal static class ChatRedesignPhase1Checks
         cmdWin!.Close();
         Drain();
 
-        // Real click on bottom-edge colored segment #2 (settled card) -> switches Alice R2 body to settled card, then back to latest!
+        // Real click on history marker #2 (settled card) -> switches Alice R2 body to settled card, then back to latest!
         var r2SegButtons = Descendants<Button>(r2Segs).ToList();
-        Assert(r2SegButtons.Count == 3, $"expected 3 bottom segments on Alice R2, got {r2SegButtons.Count}");
+        Assert(r2SegButtons.Count == 3, $"expected 3 history markers on Alice R2, got {r2SegButtons.Count}");
         InvokeButton(r2SegButtons[1]);
         Drain();
         Assert(aliceR2Live.HasCurrentHistoryCard && aliceR2Live.HistoryEntries[1].IsSelected,
-            "clicking bottom segment #2 on Alice R2 did not switch to settled card");
+            "clicking history marker #2 on Alice R2 did not switch to settled card");
         InvokeButton(r2SegButtons[2]);
         Drain();
         Assert(aliceR2Live.IsViewingLatest && aliceR2Live.HasCurrentMessage,
-            "clicking bottom segment #3 on Alice R2 did not return to latest message");
+            "clicking history marker #3 on Alice R2 did not return to latest message");
 
         var avatarBtn = (Button)r2View.FindName("FriendAvatarButton");
         var authorText = (TextBlock)r2View.FindName("AuthorNameText");
@@ -2136,7 +2289,8 @@ internal static class ChatRedesignPhase1Checks
         Assert(viewInListBtn.IsVisible, "ViewInListButton not visible on Alice R2 bubble");
         viewInListBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         Drain();
-        Assert(chat.IsListMode && chat.LastListNavigationTarget?.MessageId == aliceR2Live.CurrentMessage?.MessageId,
+        Assert(chat.IsListMode && aliceR2Live.CurrentMessage is { MessageId: { } messageId, IsListExpanded: true } selected
+            && chat.LastListNavigationTarget?.MessageId == messageId && fixture.ListSurface.VisibleRows.Contains(selected),
             "ViewInListButton did not switch real MainWindow to List mode with stable identity");
 
         var listSurface = fixture.ListSurface;
@@ -2273,7 +2427,13 @@ internal static class ChatRedesignPhase1Checks
         fixture.CaptureWindow(output, "integration-narrow-chat-light.png");
 
         fixture.SetTheme(ThemeChoice.Dark);
+        var compactCard = Descendants<FriendActivityBubbleView>(chat).Single(v => ReferenceEquals(v.DataContext, daveBubble));
+        var actions = (FrameworkElement)compactCard.FindName("PendingActions");
+        Assert(actions.IsVisible && DockPanel.GetDock(actions) == Dock.Bottom && actions.ActualWidth <= compactCard.ActualWidth,
+            "narrow approval actions did not move below the prompt");
         fixture.CaptureWindow(output, "integration-narrow-chat-dark.png");
+        fixture.SetViewport(560, 940, railExpanded: false);
+        fixture.CaptureWindow(output, "chat-dark.png");
 
         // 12. Return to Wide Light List for REAL interactive clicks:
         //     (a) QuoteCapsule click on direct reply + no QuoteCapsule on topic-only reply + LocateInChat round-trip
