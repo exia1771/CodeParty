@@ -628,6 +628,23 @@ public sealed class ChatStreamProjection : IDisposable
                 bubble.UnloadedAnchorMessageId = bucket.Attribution.UnloadedAnchorMessageId;
                 bubble.ActionId = bucket.Attribution.ActionId;
 
+                if (bucketPlan is not null && activeActionId is not null)
+                {
+                    // Status and Work are fetched independently. Never hand an unchanged
+                    // previous round's plan to the incoming action while its Work is pending.
+                    var planAction = bucketOrder.Where(key => key != bKey)
+                        .Select(key => bubblesByKey.GetValueOrDefault(key))
+                        .FirstOrDefault(other => other?.Plan == bucketPlan)?.ActionId;
+                    if (bucketPlan.PlanUpdatedAt is { } version)
+                    {
+                        planAction ??= memberActivities.FirstOrDefault(pair => pair.Activity.Kind == "plan"
+                            && pair.Activity.SessionKey == bucketPlan.SessionKey && pair.Activity.PlanUpdatedAt == version)
+                            .Attribution?.ActionId;
+                        planAction ??= memberSnapshots.FirstOrDefault(s => s.Plan?.PlanUpdatedAt == version)?.Attribution.ActionId;
+                    }
+                    bucketPlan = bubble.ResolveRoundPlan(bucketPlan, planAction);
+                }
+
                 bubble.UpdateState(
                     bucket.Messages,
                     bucket.HistoryCards,

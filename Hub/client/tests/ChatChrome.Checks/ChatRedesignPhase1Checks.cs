@@ -59,6 +59,8 @@ internal static class ChatRedesignPhase1Checks
         CheckDurableSnapshotsFoldedReplyAndUnloadedAnchor(output);
         CheckSnapshotIncrementalContinuationAndHistoryEdge();
         CheckChatContentNavigation(output);
+        using (var statusFirst = Phase1MainWindowFixture.Open(width: 906, height: 980, theme: ThemeChoice.Light, railExpanded: false))
+            CheckRoundOrder(statusFirst, workFirst: false);
         CheckUnifiedShellFolderAndThemes(output);
         Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + body arrows & history markers, centered 700 DIP composer, unified MainWindow chat+list light/dark & narrow).");
     }
@@ -1961,23 +1963,92 @@ internal static class ChatRedesignPhase1Checks
             && fixture.ListSurface.VisibleRows.Contains(card) && card.IsListExpanded, "list did not reveal the selected history card");
 
         fixture.SwitchToChatTab();
-        var restored = Descendants<FriendActivityBubbleView>(chat).Single(view => view.DataContext == bubble);
-        InvokeButton((Button)restored.FindName("StepButton"));
+        CheckRoundOrder(fixture, workFirst: true);
+    }
+
+    private static void CheckRoundOrder(Phase1MainWindowFixture fixture, bool workFirst)
+    {
+        var chat = fixture.ChatView;
+        var alice = fixture.Alice;
+        var group = fixture.Group;
+        var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.Member == alice && !b.IsHistoricalSnapshot);
+        var view = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == bubble);
+        InvokeButton((Button)view.FindName("StepButton"));
         Drain();
         var open = chat.ActivityFlyoutModel;
         Assert(open is { Plan.Total: 4, CanPopOut: true }, "live plan did not open");
+        var original = open!.Plan!;
         var now = DateTimeOffset.UtcNow;
-        fixture.Alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        var action = ReceiverKeys.ActionId(Guid.NewGuid());
+        void SendWork(int revision, IReadOnlyList<ReceiverWorkPlanEntry> entries)
+        {
+            group.Work.Apply(new ReceiverWorkListView
+            {
+                ProjectId = fixture.ProjectId,
+                Items = [new ReceiverWorkView
+                {
+                    AgentId = alice.AgentId!.Value, AgentName = alice.Name, MembershipId = alice.MembershipId!.Value,
+                    BranchId = fixture.BranchId, SessionKey = original.SessionKey, Revision = revision, ReceivedAt = now, Current = true,
+                    Snapshot = new ReceiverWorkSnapshot { UpdatedAt = now, Files = [], Plan = entries, Steps = [] }
+                }]
+            }, new Dictionary<Guid, WorkOwner> { [alice.AgentId.Value] = original.Owner });
+            Drain();
+        }
+        void NextWork() => SendWork(4, [new ReceiverWorkPlanEntry
+            { Id = "p1", Text = "New round", Status = ReceiverWorkPlanStatuses.InProgress }]);
+
+        // Work can change within the active round without any new status report.
+        SendWork(3, original.Entries.Select(step => new ReceiverWorkPlanEntry
+        {
+            Id = step.Id, Text = step.IsLast ? "Updated in place" : step.Text, Status = step.Status
+        }).ToArray());
+        Assert(open.Plan?.Current?.Text == "Updated in place", "same-round work did not reach the open plan");
+        if (workFirst)
+        {
+            NextWork();
+            group.RefreshChatStream();
+            Drain();
+            Assert(group.Work.FindPlan(alice.AgentId!.Value)?.Total == 1 && open.Plan?.Total == 4
+                && open.Plan.Current?.Text == "Updated in place" && bubble.StepBadge == "Step 4 of 4",
+                "a replacement Work plan overwrote the prior round before ActiveTurn arrived");
+        }
+        var nextStatus = new ReceiverStatusView
         {
             Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
-            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = ReceiverKeys.ActionId(Guid.NewGuid()), StartedAt = now },
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = action, StartedAt = now },
             ReportedAt = now, ExpiresAt = now.AddMinutes(5)
-        }, true, now));
-        fixture.Group.RefreshChatStream();
-        Drain();
+        };
+        void Report(ReceiverStatusView status)
+        {
+            alice.UpdateReceiver(ReceiverStatusViewModel.From(status, true, now));
+            group.RefreshChatStream();
+            Drain();
+        }
+        Report(nextStatus);
+        var next = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == action);
+        if (!workFirst)
+        {
+            var statusOnly = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == next);
+            Assert(!next.HasStep && !((Button)statusOnly.FindName("ViewInListButton")).IsVisible,
+                "status-only round reused the old plan or exposed an untargeted list action");
+            NextWork();
+        }
         var popup = (FrameworkElement)chat.FindName("ActivityFlyoutContent");
         Assert(chat.ActivityFlyoutModel == open && open is { IsHistoricalRound: true, CanPopOut: false, Plan.Total: 4 }
+            && open.Plan.Current?.Text == "Updated in place" && bubble.Plan?.Total == 4
             && !((Button)popup.FindName("FlyoutPopOut")).IsVisible, "open Step popup did not stay with its original round");
+        Assert(next.Plan?.Current?.Text == "New round" && next.StepBadge == "Step 1 of 1",
+            "new round did not receive its own Work plan");
+        chat.CloseActivityFlyout(restoreFocus: false);
+        Drain();
+        var nextView = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == next);
+        Assert(((Button)nextView.FindName("StepButton")).IsVisible && !next.BuildListNavigationTarget().HasStableIdentity
+            && !((Button)nextView.FindName("ViewInListButton")).IsVisible, "Step-only bubble exposed an untargeted list action");
+
+        SendWork(5, [new ReceiverWorkPlanEntry { Id = "rewrite", Text = "Replacement", Status = ReceiverWorkPlanStatuses.InProgress }]);
+        Assert(next.Plan?.Current?.Id == "p1", "unconfirmed full replacement applied too soon");
+        Report(nextStatus with { ReportedAt = now.AddSeconds(1) });
+        Assert(next.Plan?.Current?.Id == "rewrite", "confirmed same-round plan replacement stayed blocked");
     }
 
     private static void CheckUnifiedShellFolderAndThemes(string? output)
@@ -2008,7 +2079,7 @@ internal static class ChatRedesignPhase1Checks
         Assert(aliceR2Live.AnchorRootMessageId == fixture.Root2.MessageId && !aliceR2Live.IsHistoricalSnapshot
             && aliceR2Live.ShowsContextRing && aliceR2Live.HasLiveContext && aliceR2Live.HasLiveThroughput
             && aliceR2Live.HasModelSpeed && aliceR2Live.HasTurn && aliceR2Live.TotalEntryCount == 3
-            && aliceR2Live.StepBadge == "Step 4 of 4" && aliceR2Live.RealToolCount == 2
+            && aliceR2Live.StepBadge == "Step 4 of 4" && aliceR2Live.RealToolCount == 3
             && aliceR2Live.RealSubagentCount == 1 && aliceR2Live.RealBackgroundCommandCount == 1,
             $"Alice Round 2 live bubble under Root 2 missing controls: anchor={aliceR2Live.AnchorRootMessageId == fixture.Root2.MessageId}, hist={aliceR2Live.IsHistoricalSnapshot}, ring={aliceR2Live.ShowsContextRing}, ctx={aliceR2Live.HasLiveContext}, tps={aliceR2Live.HasLiveThroughput}, speed={aliceR2Live.HasModelSpeed}, turn={aliceR2Live.HasTurn}, entries={aliceR2Live.TotalEntryCount}, step='{aliceR2Live.StepBadge}', tools={aliceR2Live.RealToolCount}, sub={aliceR2Live.RealSubagentCount}, bg={aliceR2Live.RealBackgroundCommandCount}");
         Assert(daveBubble.AnchorRootMessageId == fixture.Root2.MessageId && daveBubble.ShowsCompactPendingActions
@@ -2100,6 +2171,12 @@ internal static class ChatRedesignPhase1Checks
             && ((FrameworkElement)content.FindName("FlyoutEmpty")).IsVisible
             && ((ItemsControl)content.FindName("ActivityItems")).Items.Count == 0,
             "live empty step borrowed the adjacent step's activity");
+        InvokeButton((Button)content.FindName("FlyoutBack"));
+        Drain();
+        OpenStep("p4");
+        Assert(chat.ActivityFlyoutModel is { Entry.Id: "p4", Entry.Items.Count: 1 } current
+            && current.Entry.Items.Single().Id == "timeline-p4" && !current.ShowsEmpty,
+            "current step did not recover its own attributed tool");
         InvokeButton((Button)content.FindName("FlyoutBack"));
         Drain();
         OpenStep("p2");

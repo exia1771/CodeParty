@@ -127,7 +127,7 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
             Plan = historicalPlan;
             // Persisted steps can be reconstructed under a different session key within this round.
             Entry = pinned is { } histKey
-                ? Plan?.Entries.FirstOrDefault(step => step.Id == histKey.Id)
+                ? WithStepActivity(Plan?.Entries.FirstOrDefault(step => step.Id == histKey.Id), now)
                 : historicalActivityEntry;
             OnPropertyChanged(string.Empty);
             return;
@@ -136,7 +136,7 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
         Plan = sourceBubble is not null ? sourceBubble.Plan : AgentId != Guid.Empty ? group.Work.FindPlan(AgentId) : null;
         if (pinned is { } key)
         {
-            Entry = Plan?.Entries.FirstOrDefault(step => step.SessionKey == key.SessionKey && step.Id == key.Id);
+            Entry = WithStepActivity(Plan?.Entries.FirstOrDefault(step => step.SessionKey == key.SessionKey && step.Id == key.Id), now);
             foreach (var item in Entry?.Items ?? []) item.Tick(now);
             OnPropertyChanged(string.Empty);
             return;
@@ -153,10 +153,29 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
         // one froze the flyout on stale activity (2026-11-08 user: “实际上最近都没有活动更新”). Ties keep what is shown.
         Entry = (Plan?.Current is { IsActive: true } active ? active : null)
             ?? Newest(shown, Plan?.LatestTimeline);
-        if ((Entry is null || !Entry.HasActivity) && sourceBubble is { AttributedTimelineActivities.Count: > 0 })
+        Entry = WithStepActivity(Entry, now);
+        // Only this unpinned tool-count entry can fall back to the round's activity.
+        if (Entry is not { HasActivity: true } && sourceBubble is { AttributedTimelineActivities.Count: > 0 })
             Entry = BuildAttributedActivityEntry(sourceBubble, live: true, now);
         foreach (var item in Entry?.Items ?? []) item.Tick(now);
         OnPropertyChanged(string.Empty);
+    }
+
+    private WorkPlanEntryViewModel? WithStepActivity(WorkPlanEntryViewModel? step, DateTimeOffset now)
+    {
+        if (step is not { IsPlanStep: true, HasActivity: false } || sourceBubble is null) return step;
+        // The projection has already restricted this timeline to the bubble's action.
+        var items = sourceBubble.AttributedTimelineActivities
+            .Where(activity => activity.SessionKey == step.SessionKey && activity.PlanEntryId == step.Id)
+            .Select(ToWorkItem).ToArray();
+        if (items.Length == 0) return step;
+        var entry = new ReceiverWorkPlanEntry
+        {
+            Id = step.Id, Text = step.Text, Status = step.Status, StartedAt = step.StartedAt, CompletedAt = step.CompletedAt
+        };
+        return new WorkPlanEntryViewModel(step.Owner with { IsCurrent = !isHistoricalRound }, step.SessionKey,
+            entry, step.Index, step.Total,
+            new ReceiverWorkStep { PlanEntryId = step.Id, Items = items, ItemsTruncated = step.ItemsTruncated }, now);
     }
 
     private static (WorkPlanViewModel? Plan, WorkPlanEntryViewModel? FallbackActivity, bool EntriesNotRecorded, string? StepBadge, IReadOnlyList<PlanSegmentItem> Segments)

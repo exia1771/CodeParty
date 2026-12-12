@@ -542,8 +542,16 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                 Summary = "更新 FriendActivityBubbleView.xaml", Status = ReceiverWorkItemStatuses.Completed,
                 StartedAt = now.AddMinutes(5), EndedAt = now.AddMinutes(6), ObservedAt = now.AddMinutes(6),
                 DurationMs = 60000, TimeSource = "receiver_observed", TurnKey = "turn-alice-2"
+            },
+            new TimelineActivityView
+            {
+                Sequence = 6, ActivityId = "timeline-p4", PlanEntryId = "p4", AgentId = aliceId, MembershipId = aliceMem,
+                BranchId = branchId, SessionKey = "sess-alice-1", Kind = "tool", Subtype = "read",
+                Summary = "检查合成数据", Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = now.AddMinutes(6), EndedAt = now.AddMinutes(7), ObservedAt = now.AddMinutes(7),
+                DurationMs = 60000, TimeSource = "receiver_observed", TurnKey = "turn-alice-2"
             }
-        ], HasMore: false, LatestSequence: 5, NextSequence: null, Coverage: "partial");
+        ], HasMore: false, LatestSequence: 6, NextSequence: null, Coverage: "partial");
 
         var attributionByTurn = new Dictionary<(Guid MembershipId, string ActionId), ActivityTurnAttribution>
         {
@@ -568,7 +576,8 @@ internal sealed class Phase1MainWindowFixture : IDisposable
             ["act-edit-1"] = aliceR1Attr,
             ["act-plan-1"] = aliceR1Attr,
             ["act-cmd-1"] = bobAttr,
-            ["i1"] = aliceR2Attr
+            ["i1"] = aliceR2Attr,
+            ["timeline-p4"] = aliceR2Attr
         };
         var attributionByBg = new Dictionary<(Guid MembershipId, string SessionKey, string TaskId), ActivityTurnAttribution>
         {

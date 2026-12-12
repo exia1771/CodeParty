@@ -477,6 +477,7 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
         var current = Entries.FirstOrDefault(entry => entry.IsInProgress);
         StepNumber = current?.Index ?? CompletedCount;
         Current = current;
+        PlanUpdatedAt = snapshot.PlanUpdatedAt;
         UpdatedAt = snapshot.PlanUpdatedAt ?? snapshot.UpdatedAt;
     }
 
@@ -485,6 +486,7 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
     /// <summary>One card per friend: a refresh (or a new native session) updates that card in place.</summary>
     string HarnessHub.Client.Behaviors.IStableItem.StableKey => Owner.AgentId.ToString("N");
     public bool ShowOwner { get; }
+    internal DateTimeOffset? PlanUpdatedAt { get; }
     public FriendTasks Tasks { get; }
     public SessionTaskViewModel? CurrentTask => Tasks.Current;
     public bool HasCurrentTask => Tasks.Current is not null;

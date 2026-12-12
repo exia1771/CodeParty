@@ -161,6 +161,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private ActivityRowViewModel? activityRow;
     private WorkPlanViewModel? plan;
     private WorkPlanViewModel? frozenHistoricalPlan;
+    private DateTimeOffset? deferredAtReport;
     private ChatActivitySnapshotView? durableSnapshot;
     private bool isHistoricalSnapshot;
     private bool hasPlanEntriesNotRecorded;
@@ -560,7 +561,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasFooter => HasStep || HasTurn || HasUnloadedAnchor || ShowsHistoryNavigation || HasCurrentHistoryCard
         || (!HasPendingInteractions && HasLiveStatus) || HasTools || HasSubagents || HasBackgroundCommands
         || HasElapsed || HasRuntimeMetrics || HasRecordedUsage;
-    public bool ShowInlineListAction => HasCurrentMessage && !HasFooter;
+    public bool CanViewInList => BuildListNavigationTarget().HasStableIdentity;
+    public bool ShowInlineListAction => HasCurrentMessage && !HasFooter && CanViewInList;
     public string? CurrentTaskTitle => !isHistoricalSnapshot ? Plan?.CurrentTask?.Title : frozenHistoricalPlan?.CurrentTask?.Title;
     public bool HasCurrentTaskTitle => !string.IsNullOrWhiteSpace(CurrentTaskTitle);
 
@@ -858,6 +860,24 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         nextPendingCommand.RaiseCanExecuteChanged();
     }
 
+    // Work is session-scoped. Keep the last continuous plan until a full replacement
+    // is attributed to this action or a later status still reports the same action.
+    internal WorkPlanViewModel? ResolveRoundPlan(WorkPlanViewModel candidate, string? planAction)
+    {
+        if (planAction is not null && planAction != ActionId) return plan;
+        if (planAction is null && plan is { HasPlan: true } prior && candidate != prior
+            && (prior.SessionKey != candidate.SessionKey || !prior.Entries.Select(step => (step.Id, step.Text))
+                .Intersect(candidate.Entries.Select(step => (step.Id, step.Text))).Any()))
+        {
+            var report = Member.Receiver.ReportedAt ?? DateTimeOffset.MinValue;
+            deferredAtReport ??= report;
+            if (report <= deferredAtReport || Member.Receiver.ActiveTurn?.ActionId != ActionId)
+                return prior;
+        }
+        deferredAtReport = null;
+        return candidate;
+    }
+
     private void UpdatePlanActivitiesAndUsage(
         WorkPlanViewModel? nextPlan,
         IReadOnlyList<BackgroundTaskItemViewModel> nextBackground,
@@ -1004,7 +1024,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         stepShortBadge = null;
         stepText = null;
 
-        if (!isHistoricalSnapshot && activityRow is { HasStep: true, StepBadge: { Length: > 0 } liveBadge })
+        // The member-wide row can already describe the next action.
+        if (!isHistoricalSnapshot && ActionId is null && activityRow is { HasStep: true, StepBadge: { Length: > 0 } liveBadge })
         {
             stepBadge = liveBadge;
             stepShortBadge = activityRow.StepShortBadge ?? liveBadge;
@@ -1203,6 +1224,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         nextPendingCommand.RaiseCanExecuteChanged();
         OnPropertyChanged(nameof(ActivePendingIndex));
         OnPropertyChanged(nameof(ActivePendingInteraction));
+        OnPropertyChanged(nameof(CanViewInList));
+        OnPropertyChanged(nameof(ShowInlineListAction));
         OnPropertyChanged(nameof(PendingCounterText));
         OnPropertyChanged(nameof(CanGoPrevPending));
         OnPropertyChanged(nameof(CanGoNextPending));

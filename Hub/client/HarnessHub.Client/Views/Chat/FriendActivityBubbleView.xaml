@@ -1049,6 +1049,7 @@
                             Visibility="{Binding HasFooter, Converter={StaticResource VisibleWhen}}">
                         <DockPanel LastChildFill="True">
                             <Button x:Name="ViewInListButton" DockPanel.Dock="Right" Style="{StaticResource ListAction}"
+                                    Visibility="{Binding CanViewInList, Converter={StaticResource VisibleWhen}}"
                                     Click="OnViewInListClick" />
                             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <!-- Live / old-round-running status badge -->
