@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
@@ -987,26 +988,53 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     /// <summary>
     /// Hydrates plan steps and same-branch confirmed live work summaries for activity rows without
-    /// mutating server contracts or pulling any text from thought entries.
+    /// mutating server contracts or pulling any text from thought entries. Builds per-refresh
+    /// lookup indices once so hydration stays O(M + N) instead of rescanning work items per row.
     /// </summary>
     private static void HydrateActivityDescriptions(GroupViewModel group, TimelineActivitiesViewModel feed)
     {
-        var snapshots = group.TurnAnchorResolver.GetSnapshots(group);
+        var items = feed.Items;
+        if (items.Count == 0) return;
+
         var plans = group.Work.Plans;
         var currentBranchId = group.Branches?.ViewedBranchId ?? Guid.Empty;
-        foreach (var row in feed.Items)
+        IReadOnlyList<ChatActivitySnapshotView>? snapshots = null;
+        Dictionary<(Guid MembershipId, string ActivityId), IReadOnlyList<ReceiverWorkPlanEntry>>? snapshotPlanIndex = null;
+        WorkSummaryIndex? workIndex = null;
+
+        for (var i = 0; i < items.Count; i++)
         {
+            var row = items[i];
             if (row.IsPlan)
             {
-                RefreshPlanSteps(row, feed, snapshots, plans, currentBranchId);
+                if (snapshots is null)
+                {
+                    snapshots = group.TurnAnchorResolver.GetSnapshots(group);
+                    if (snapshots.Count > 0)
+                    {
+                        snapshotPlanIndex = new Dictionary<(Guid, string), IReadOnlyList<ReceiverWorkPlanEntry>>(snapshots.Count);
+                        for (var s = 0; s < snapshots.Count; s++)
+                        {
+                            var snap = snapshots[s];
+                            if (snap.Plan is { ActivityId: { Length: > 0 } planActId, Entries: { Count: > 0 } entries })
+                                snapshotPlanIndex.TryAdd((snap.Attribution.MembershipId, planActId), entries);
+                        }
+                    }
+                }
+                RefreshPlanSteps(row, feed, snapshotPlanIndex, plans, currentBranchId);
             }
             else if (row.HasOwnSummary)
             {
                 row.AttachSnapshotSummary(null);
             }
+            else if (plans.Count == 0)
+            {
+                row.AttachSnapshotSummary(null);
+            }
             else
             {
-                row.AttachSnapshotSummary(ResolveSnapshotSummary(group, row, plans, currentBranchId));
+                workIndex ??= WorkSummaryIndex.Create(group, plans, items, currentBranchId);
+                row.AttachSnapshotSummary(workIndex.Resolve(row, currentBranchId));
             }
         }
     }
@@ -1026,59 +1054,293 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         return view.AgentId != Guid.Empty && plan.Owner.AgentId == view.AgentId;
     }
 
-    private static bool MatchesWorkItemSubtype(string workKind, string activitySubtype)
+    private static byte KindBucketForWorkKind(string workKind) =>
+        string.Equals(workKind, ReceiverWorkItemKinds.Command, StringComparison.OrdinalIgnoreCase) ? (byte)0
+        : string.Equals(workKind, ReceiverWorkItemKinds.Edit, StringComparison.OrdinalIgnoreCase) ? (byte)1
+        : (byte)2;
+
+    private static byte KindBucketForSubtype(string activitySubtype) =>
+        string.Equals(activitySubtype, "command", StringComparison.OrdinalIgnoreCase) ? (byte)0
+        : string.Equals(activitySubtype, "edit", StringComparison.OrdinalIgnoreCase) ? (byte)1
+        : (byte)2;
+
+    private readonly record struct Hash256(ulong A, ulong B, ulong C, ulong D)
     {
-        if (string.Equals(workKind, ReceiverWorkItemKinds.Thought, StringComparison.OrdinalIgnoreCase)) return false;
-        if (string.Equals(activitySubtype, "command", StringComparison.OrdinalIgnoreCase))
-            return string.Equals(workKind, ReceiverWorkItemKinds.Command, StringComparison.OrdinalIgnoreCase);
-        if (string.Equals(activitySubtype, "edit", StringComparison.OrdinalIgnoreCase))
-            return string.Equals(workKind, ReceiverWorkItemKinds.Edit, StringComparison.OrdinalIgnoreCase);
-        return !string.Equals(workKind, ReceiverWorkItemKinds.Command, StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(workKind, ReceiverWorkItemKinds.Edit, StringComparison.OrdinalIgnoreCase);
+        public static Hash256 FromBytes(ReadOnlySpan<byte> bytes) => new(
+            MemoryMarshal.Read<ulong>(bytes),
+            MemoryMarshal.Read<ulong>(bytes[8..]),
+            MemoryMarshal.Read<ulong>(bytes[16..]),
+            MemoryMarshal.Read<ulong>(bytes[24..]));
+
+        public static bool TryParseHex(string? hex, out Hash256 result)
+        {
+            if (hex is not { Length: 64 })
+            {
+                result = default;
+                return false;
+            }
+            Span<byte> bytes = stackalloc byte[32];
+            for (var i = 0; i < 32; i++)
+            {
+                var hi = HexNibble(hex[i * 2]);
+                var lo = HexNibble(hex[i * 2 + 1]);
+                if ((hi | lo) < 0)
+                {
+                    result = default;
+                    return false;
+                }
+                bytes[i] = (byte)((hi << 4) | lo);
+            }
+            result = FromBytes(bytes);
+            return true;
+        }
+
+        private static int HexNibble(char c) => c switch
+        {
+            >= '0' and <= '9' => c - '0',
+            >= 'a' and <= 'f' => c - 'a' + 10,
+            >= 'A' and <= 'F' => c - 'A' + 10,
+            _ => -1
+        };
     }
 
-    private static string ComputeToolActivityId(Guid projectId, Guid membershipId, Guid branchId, Guid connectorId, string sessionKey, string itemId) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0',
-            projectId.ToString("N"), membershipId.ToString("N"), branchId.ToString("N"), connectorId.ToString("N"), sessionKey, "tool", itemId))));
-
-    private static string? ResolveSnapshotSummary(GroupViewModel group, ChatListActivityRowViewModel row,
-        IReadOnlyList<WorkPlanViewModel> plans, Guid currentBranchId)
+    private static Hash256 ComputeToolActivityHash(ReadOnlySpan<byte> prefixUtf8, string itemId)
     {
-        var view = row.View;
-        if (plans.Count == 0 || string.IsNullOrEmpty(view.SessionKey)) return null;
-
-        var connectorId = row.Owner?.ParticipationConnectorId ?? Guid.Empty;
-        var canHash = group.ProjectId is { } projectId && projectId != Guid.Empty
-            && view.MembershipId != Guid.Empty && view.BranchId != Guid.Empty && connectorId != Guid.Empty;
-
-        WorkItemViewModel? uniqueMatch = null;
-        var candidateCount = 0;
-
-        foreach (var plan in plans)
+        var itemLen = Encoding.UTF8.GetByteCount(itemId);
+        var total = prefixUtf8.Length + itemLen;
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        if (total <= 512)
         {
-            if (!MatchesWorkScope(view, plan, currentBranchId)) continue;
-            var timelines = plan.UnplannedActivity is { } extra ? plan.Entries.Append(extra) : plan.Entries;
-            foreach (var item in timelines.SelectMany(entry => entry.Items))
+            Span<byte> buffer = stackalloc byte[total];
+            prefixUtf8.CopyTo(buffer);
+            Encoding.UTF8.GetBytes(itemId, buffer[prefixUtf8.Length..]);
+            SHA256.HashData(buffer, hash);
+        }
+        else
+        {
+            var rented = new byte[total];
+            prefixUtf8.CopyTo(rented);
+            Encoding.UTF8.GetBytes(itemId, 0, itemId.Length, rented, prefixUtf8.Length);
+            SHA256.HashData(rented, hash);
+        }
+        return Hash256.FromBytes(hash);
+    }
+
+    private sealed class WorkSummaryIndex
+    {
+        private readonly record struct IndexedHashedItem(WorkPlanViewModel Plan, WorkItemViewModel Item, Guid MembershipId, Guid ConnectorId);
+        private readonly record struct FallbackKey(Guid BranchId, Guid ScopeId, string SessionKey, byte KindBucket, DateTimeOffset StartedAt);
+
+        private struct ItemBucket
+        {
+            public WorkItemViewModel? First;
+            public List<WorkItemViewModel>? Overflow;
+
+            public void Add(WorkItemViewModel item)
             {
-                if (item.IsThought) continue;
-                if (canHash && string.Equals(
-                        ComputeToolActivityId(group.ProjectId!.Value, view.MembershipId, view.BranchId, connectorId, view.SessionKey, item.Id),
-                        view.ActivityId, StringComparison.OrdinalIgnoreCase))
-                {
-                    return SelectWorkSummary(item, row);
-                }
-
-                if (!MatchesWorkItemSubtype(item.Kind, view.Subtype)) continue;
-                if (item.StartedAt != view.StartedAt) continue;
-                if (view.EndedAt is { } endedAt && item.Source.EndedAt is { } itemEnded && itemEnded != endedAt) continue;
-                if (view.DurationMs is { } durationMs && item.Source.DurationMs is { } itemDuration && itemDuration != durationMs) continue;
-
-                uniqueMatch = item;
-                candidateCount++;
+                if (First is null) First = item;
+                else (Overflow ??= []).Add(item);
             }
         }
 
-        return candidateCount == 1 && uniqueMatch is not null ? SelectWorkSummary(uniqueMatch, row) : null;
+        private readonly Dictionary<Hash256, IndexedHashedItem>? byActivityId;
+        private readonly Dictionary<FallbackKey, ItemBucket>? byPlanMembership;
+        private readonly Dictionary<FallbackKey, ItemBucket>? byPlanAgentWithMembership;
+        private readonly Dictionary<FallbackKey, ItemBucket>? byPlanAgentWithoutMembership;
+
+        private WorkSummaryIndex(
+            Dictionary<Hash256, IndexedHashedItem>? byActivityId,
+            Dictionary<FallbackKey, ItemBucket>? byPlanMembership,
+            Dictionary<FallbackKey, ItemBucket>? byPlanAgentWithMembership,
+            Dictionary<FallbackKey, ItemBucket>? byPlanAgentWithoutMembership)
+        {
+            this.byActivityId = byActivityId;
+            this.byPlanMembership = byPlanMembership;
+            this.byPlanAgentWithMembership = byPlanAgentWithMembership;
+            this.byPlanAgentWithoutMembership = byPlanAgentWithoutMembership;
+        }
+
+        public static WorkSummaryIndex Create(GroupViewModel group, IReadOnlyList<WorkPlanViewModel> plans,
+            IReadOnlyList<ChatListActivityRowViewModel> rows, Guid currentBranchId)
+        {
+            var projectId = group.ProjectId ?? Guid.Empty;
+            var membersByAgent = new Dictionary<Guid, MemberViewModel>(group.Members.Count);
+            var membersByMembership = new Dictionary<Guid, MemberViewModel>(group.Members.Count);
+            for (var i = 0; i < group.Members.Count; i++)
+            {
+                var member = group.Members[i];
+                if (member.AgentId is { } aid && aid != Guid.Empty) membersByAgent.TryAdd(aid, member);
+                if (member.MembershipId is { } mid && mid != Guid.Empty) membersByMembership.TryAdd(mid, member);
+            }
+
+            var needHash = false;
+            var needAgentWithMembership = false;
+            for (var r = 0; r < rows.Count; r++)
+            {
+                var row = rows[r];
+                if (row.IsPlan || row.HasOwnSummary) continue;
+                var view = row.View;
+                if (string.IsNullOrEmpty(view.SessionKey)) continue;
+                if (currentBranchId != Guid.Empty && view.BranchId != Guid.Empty && view.BranchId != currentBranchId) continue;
+
+                if (row.Owner is { } owner)
+                {
+                    if (owner.AgentId is { } aid && aid != Guid.Empty) membersByAgent.TryAdd(aid, owner);
+                    if (owner.MembershipId is { } mid && mid != Guid.Empty) membersByMembership.TryAdd(mid, owner);
+                }
+
+                if (!needHash && projectId != Guid.Empty
+                    && view.MembershipId != Guid.Empty && view.BranchId != Guid.Empty
+                    && view.ActivityId is { Length: 64 }
+                    && (row.Owner?.ParticipationConnectorId ?? Guid.Empty) != Guid.Empty)
+                {
+                    needHash = true;
+                }
+                if (!needAgentWithMembership && view.MembershipId == Guid.Empty && view.AgentId != Guid.Empty)
+                    needAgentWithMembership = true;
+            }
+
+            var estimatedItems = 0;
+            for (var p = 0; p < plans.Count; p++)
+            {
+                var plan = plans[p];
+                if (string.IsNullOrEmpty(plan.SessionKey)) continue;
+                if (currentBranchId != Guid.Empty && plan.BranchId != Guid.Empty && plan.BranchId != currentBranchId) continue;
+                var entries = plan.Entries;
+                for (var e = 0; e < entries.Count; e++) estimatedItems += entries[e].Items.Count;
+                if (plan.UnplannedActivity is { } extra) estimatedItems += extra.Items.Count;
+            }
+
+            Dictionary<Hash256, IndexedHashedItem>? byActivityId = null;
+            Dictionary<FallbackKey, ItemBucket>? byPlanMembership = null;
+            Dictionary<FallbackKey, ItemBucket>? byPlanAgentWithMembership = null;
+            Dictionary<FallbackKey, ItemBucket>? byPlanAgentWithoutMembership = null;
+
+            void AddTo(ref Dictionary<FallbackKey, ItemBucket>? map, FallbackKey key, WorkItemViewModel item)
+            {
+                map ??= new Dictionary<FallbackKey, ItemBucket>(estimatedItems);
+                if (map.TryGetValue(key, out var bucket))
+                {
+                    bucket.Add(item);
+                    map[key] = bucket;
+                }
+                else
+                {
+                    map[key] = new ItemBucket { First = item };
+                }
+            }
+
+            void IndexEntry(WorkPlanViewModel plan, WorkPlanEntryViewModel entry, byte[]? hashPrefixBytes, Guid effectiveMembershipId, Guid connectorId)
+            {
+                var entryItems = entry.Items;
+                for (var idx = 0; idx < entryItems.Count; idx++)
+                {
+                    var item = entryItems[idx];
+                    if (item.IsThought) continue;
+
+                    if (hashPrefixBytes is not null && !string.IsNullOrEmpty(item.Id))
+                    {
+                        byActivityId ??= new Dictionary<Hash256, IndexedHashedItem>(estimatedItems);
+                        byActivityId.TryAdd(ComputeToolActivityHash(hashPrefixBytes, item.Id),
+                            new IndexedHashedItem(plan, item, effectiveMembershipId, connectorId));
+                    }
+
+                    var kindBucket = KindBucketForWorkKind(item.Kind);
+                    if (plan.MembershipId != Guid.Empty)
+                    {
+                        AddTo(ref byPlanMembership, new FallbackKey(plan.BranchId, plan.MembershipId, plan.SessionKey, kindBucket, item.StartedAt), item);
+                        if (needAgentWithMembership && plan.Owner.AgentId != Guid.Empty)
+                            AddTo(ref byPlanAgentWithMembership, new FallbackKey(plan.BranchId, plan.Owner.AgentId, plan.SessionKey, kindBucket, item.StartedAt), item);
+                    }
+                    else if (plan.Owner.AgentId != Guid.Empty)
+                    {
+                        AddTo(ref byPlanAgentWithoutMembership, new FallbackKey(plan.BranchId, plan.Owner.AgentId, plan.SessionKey, kindBucket, item.StartedAt), item);
+                    }
+                }
+            }
+
+            for (var p = 0; p < plans.Count; p++)
+            {
+                var plan = plans[p];
+                if (string.IsNullOrEmpty(plan.SessionKey)) continue;
+                if (currentBranchId != Guid.Empty && plan.BranchId != Guid.Empty && plan.BranchId != currentBranchId) continue;
+
+                MemberViewModel? ownerMember = null;
+                if (plan.MembershipId != Guid.Empty) membersByMembership.TryGetValue(plan.MembershipId, out ownerMember);
+                if (ownerMember is null && plan.Owner.AgentId != Guid.Empty) membersByAgent.TryGetValue(plan.Owner.AgentId, out ownerMember);
+
+                var effectiveMembershipId = plan.MembershipId != Guid.Empty ? plan.MembershipId : (ownerMember?.MembershipId ?? Guid.Empty);
+                var connectorId = ownerMember?.ParticipationConnectorId ?? Guid.Empty;
+                var hashPrefixBytes = needHash && effectiveMembershipId != Guid.Empty && plan.BranchId != Guid.Empty && connectorId != Guid.Empty
+                    ? Encoding.UTF8.GetBytes($"{projectId:N}\0{effectiveMembershipId:N}\0{plan.BranchId:N}\0{connectorId:N}\0{plan.SessionKey}\0tool\0")
+                    : null;
+
+                var entries = plan.Entries;
+                for (var e = 0; e < entries.Count; e++)
+                    IndexEntry(plan, entries[e], hashPrefixBytes, effectiveMembershipId, connectorId);
+                if (plan.UnplannedActivity is { } extra)
+                    IndexEntry(plan, extra, hashPrefixBytes, effectiveMembershipId, connectorId);
+            }
+
+            return new WorkSummaryIndex(byActivityId, byPlanMembership, byPlanAgentWithMembership, byPlanAgentWithoutMembership);
+        }
+
+        public string? Resolve(ChatListActivityRowViewModel row, Guid currentBranchId)
+        {
+            var view = row.View;
+            if (string.IsNullOrEmpty(view.SessionKey)) return null;
+            if (currentBranchId != Guid.Empty && view.BranchId != Guid.Empty && view.BranchId != currentBranchId) return null;
+
+            if (byActivityId is not null
+                && view.MembershipId != Guid.Empty
+                && Hash256.TryParseHex(view.ActivityId, out var activityHash)
+                && byActivityId.TryGetValue(activityHash, out var hashed)
+                && hashed.MembershipId == view.MembershipId
+                && (row.Owner?.ParticipationConnectorId ?? Guid.Empty) == hashed.ConnectorId
+                && MatchesWorkScope(view, hashed.Plan, currentBranchId))
+            {
+                return SelectWorkSummary(hashed.Item, row);
+            }
+
+            var kindBucket = KindBucketForSubtype(view.Subtype);
+            WorkItemViewModel? unique = null;
+            var count = 0;
+
+            void Scan(Dictionary<FallbackKey, ItemBucket>? map, FallbackKey key)
+            {
+                if (map is null || count > 1 || !map.TryGetValue(key, out var bucket)) return;
+                CheckCandidate(bucket.First);
+                if (bucket.Overflow is { } list && count <= 1)
+                {
+                    for (var i = 0; i < list.Count && count <= 1; i++)
+                        CheckCandidate(list[i]);
+                }
+            }
+
+            void CheckCandidate(WorkItemViewModel? candidate)
+            {
+                if (candidate is null) return;
+                if (view.EndedAt is { } endedAt && candidate.Source.EndedAt is { } itemEnded && itemEnded != endedAt) return;
+                if (view.DurationMs is { } durationMs && candidate.Source.DurationMs is { } itemDuration && itemDuration != durationMs) return;
+                unique = candidate;
+                count++;
+            }
+
+            if (view.MembershipId != Guid.Empty)
+            {
+                Scan(byPlanMembership, new FallbackKey(view.BranchId, view.MembershipId, view.SessionKey, kindBucket, view.StartedAt));
+                if (count <= 1 && view.AgentId != Guid.Empty)
+                    Scan(byPlanAgentWithoutMembership, new FallbackKey(view.BranchId, view.AgentId, view.SessionKey, kindBucket, view.StartedAt));
+            }
+            else if (view.AgentId != Guid.Empty)
+            {
+                Scan(byPlanAgentWithMembership, new FallbackKey(view.BranchId, view.AgentId, view.SessionKey, kindBucket, view.StartedAt));
+                if (count <= 1)
+                    Scan(byPlanAgentWithoutMembership, new FallbackKey(view.BranchId, view.AgentId, view.SessionKey, kindBucket, view.StartedAt));
+            }
+
+            return count == 1 && unique is not null ? SelectWorkSummary(unique, row) : null;
+        }
     }
 
     private static string? SelectWorkSummary(WorkItemViewModel item, ChatListActivityRowViewModel row)
@@ -1530,31 +1792,48 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private void RefreshPlanSteps(ChatListActivityRowViewModel row)
     {
         if (Group is not { } group || Activities is not { } feed) return;
-        RefreshPlanSteps(row, feed, group.TurnAnchorResolver.GetSnapshots(group), group.Work.Plans, group.Branches?.ViewedBranchId ?? Guid.Empty);
+        var snapshots = group.TurnAnchorResolver.GetSnapshots(group);
+        Dictionary<(Guid MembershipId, string ActivityId), IReadOnlyList<ReceiverWorkPlanEntry>>? index = null;
+        if (snapshots.Count > 0)
+        {
+            index = new Dictionary<(Guid, string), IReadOnlyList<ReceiverWorkPlanEntry>>(snapshots.Count);
+            for (var s = 0; s < snapshots.Count; s++)
+            {
+                var snap = snapshots[s];
+                if (snap.Plan is { ActivityId: { Length: > 0 } planActId, Entries: { Count: > 0 } entries })
+                    index.TryAdd((snap.Attribution.MembershipId, planActId), entries);
+            }
+        }
+        RefreshPlanSteps(row, feed, index, group.Work.Plans, group.Branches?.ViewedBranchId ?? Guid.Empty);
     }
 
     private static void RefreshPlanSteps(ChatListActivityRowViewModel row, TimelineActivitiesViewModel feed,
-        IReadOnlyList<ChatActivitySnapshotView> snapshots, IReadOnlyList<WorkPlanViewModel> plans, Guid currentBranchId)
+        Dictionary<(Guid MembershipId, string ActivityId), IReadOnlyList<ReceiverWorkPlanEntry>>? snapshotPlanIndex,
+        IReadOnlyList<WorkPlanViewModel> plans, Guid currentBranchId)
     {
-        var plan = snapshots.FirstOrDefault(snapshot =>
-            snapshot.Attribution.MembershipId == row.View.MembershipId
-            && snapshot.Plan?.ActivityId == row.View.ActivityId)?.Plan;
-        if (plan?.Entries is { Count: > 0 } entries)
+        if (snapshotPlanIndex is not null
+            && snapshotPlanIndex.TryGetValue((row.View.MembershipId, row.View.ActivityId), out var entries))
         {
             row.RefreshPlanSteps(entries, feed.Items);
             return;
         }
         if (row.PlanEntries is { Count: > 0 } || row.View.PlanUpdatedAt is not { } updatedAt) return;
-        var matched = plans.FirstOrDefault(candidate =>
-            MatchesWorkScope(row.View, candidate, currentBranchId)
-            && candidate.PlanUpdatedAt == updatedAt
-            && candidate.Entries.Count > 0);
-        if (matched is not null)
+        for (var p = 0; p < plans.Count; p++)
         {
-            var workEntries = matched.Entries
-                .Select(entry => new ReceiverWorkPlanEntry { Id = entry.Id, Text = entry.Text, Status = entry.Status })
-                .ToArray();
-            row.RefreshPlanSteps(workEntries, feed.Items);
+            var candidate = plans[p];
+            if (candidate.Entries.Count > 0
+                && candidate.PlanUpdatedAt == updatedAt
+                && MatchesWorkScope(row.View, candidate, currentBranchId))
+            {
+                var workEntries = new ReceiverWorkPlanEntry[candidate.Entries.Count];
+                for (var e = 0; e < candidate.Entries.Count; e++)
+                {
+                    var entry = candidate.Entries[e];
+                    workEntries[e] = new ReceiverWorkPlanEntry { Id = entry.Id, Text = entry.Text, Status = entry.Status };
+                }
+                row.RefreshPlanSteps(workEntries, feed.Items);
+                return;
+            }
         }
     }
 

@@ -1730,7 +1730,7 @@ public partial class ChatView : UserControl
                         {
                             await ChatScroll.ScrollToElementAsync(list, resolved, null, token, () => Current() &&
                                 !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list) &&
-                                IsChatItemsSource(list.ItemsSource, group), highlightItem: resolved, navigation: hold);
+                                IsChatItemsSource(list.ItemsSource, group), topInset: ReplyTopInset, highlightItem: resolved, navigation: hold);
                             Window.GetWindow(this)?.Activate();
                             return;
                         }

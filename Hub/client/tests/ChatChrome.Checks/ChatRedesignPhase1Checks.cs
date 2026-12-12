@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -4291,7 +4293,10 @@ internal static class ChatRedesignPhase1Checks
         var bob = new MemberViewModel("后端 · 石磐", "backend", Color.FromRgb(0x3B, 0x82, 0xF6), Color.FromRgb(0x25, 0x63, 0xEB), Presence.Idle, "", [])
         { AgentId = bobId, MembershipId = bobMem };
 
-        var group = new GroupViewModel("轨迹说明核对", "合成数据", [Colors.SeaGreen], [alice, bob], new Channel());
+        var group = new GroupViewModel("轨迹说明核对", "合成数据", [Colors.SeaGreen], [alice, bob], new Channel())
+        {
+            ProjectId = projectId
+        };
         group.SetUserCallName("Exia");
 
         var gateway = new ServiceGateway(
@@ -4581,6 +4586,269 @@ internal static class ChatRedesignPhase1Checks
             }
         }
         finally { window.Close(); Drain(); }
+
+        CheckTrajectorySummaryIndexPerfAndUniqueness();
+    }
+
+    private static void CheckTrajectorySummaryIndexPerfAndUniqueness()
+    {
+        var hydrate = typeof(ChatListView).GetMethod(
+            "HydrateActivityDescriptions",
+            BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("ChatListView.HydrateActivityDescriptions not found");
+
+        static string ToolHash(Guid pid, Guid mid, Guid bid, Guid cid, string sess, string itemId) =>
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+                string.Join('\0', pid.ToString("N"), mid.ToString("N"), bid.ToString("N"), cid.ToString("N"), sess, "tool", itemId))));
+
+        static (double MedianMs, double MedianKiB) MeasureScale(MethodInfo hydrateMethod, int itemsPerStep)
+        {
+            const int stepCount = 3;
+            var totalItems = stepCount * itemsPerStep;
+            var now = DateTimeOffset.UtcNow.AddMinutes(-20);
+            var projectId = Guid.NewGuid();
+            var branchId = Guid.NewGuid();
+            var otherBranchId = Guid.NewGuid();
+            var agentId = Guid.NewGuid();
+            var membershipId = Guid.NewGuid();
+            var connectorId = Guid.NewGuid();
+
+            var member = new MemberViewModel("前端 · 灵雀", "frontend", Color.FromRgb(0xC0, 0x73, 0x8A), Color.FromRgb(0xA6, 0x5B, 0x72), Presence.Working, "", [])
+            {
+                AgentId = agentId,
+                MembershipId = membershipId,
+                ParticipationConnectorId = connectorId
+            };
+            var group = new GroupViewModel("轨迹摘要性能与唯一性验证", "合成数据", [Colors.SeaGreen], [member], new Channel())
+            {
+                ProjectId = projectId
+            };
+
+            var gateway = new ServiceGateway(
+                ContextMenuServiceProxy.Make<IQueryService>((m, _) => m.Name == nameof(IQueryService.GetConversationBranchesAsync)
+                    ? Task.FromResult(new ConversationBranchesView
+                    {
+                        ProjectId = projectId, ActiveBranchId = branchId, BranchRevision = 1,
+                        Branches = [new ConversationBranchView { BranchId = branchId, ProjectId = projectId, Ordinal = 1, Title = "主线", IsActive = true, MessageCount = 1, CreatedAt = now, LastActiveAt = now, Version = 1 }]
+                    })
+                    : throw new NotSupportedException(m.Name)),
+                ContextMenuServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+                ContextMenuServiceProxy.Make<IAdminService>((m, _) => throw new NotSupportedException(m.Name)),
+                ContextMenuServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name)),
+                entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ConversationBranches = true });
+
+            using var branches = new ConversationBranchesViewModel(gateway, projectId, group, branchId);
+            branches.ApplyProject(branchId, 1);
+            Phase1MainWindowFixture.PumpTask(branches.EnsureListAsync());
+            group.SetBranches(branches);
+
+            var planEntries = new List<ReceiverWorkPlanEntry>(stepCount);
+            var steps = new List<ReceiverWorkStep>(stepCount);
+            var timelineViews = new List<TimelineActivityView>(totalItems + 6);
+            var expectedHashSummaries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var expectedFallbackSummaries = new Dictionary<string, string>(StringComparer.Ordinal);
+            var unmatchedIds = new HashSet<string>(StringComparer.Ordinal);
+
+            var seq = 1L;
+            var collidingStart = now.AddSeconds(1);
+            var thoughtCollideStart = now.AddSeconds(2);
+            const string hiddenThoughtText = "内部推理文本不得泄漏至轨迹摘要";
+
+            for (var s = 0; s < stepCount; s++)
+            {
+                var stepId = $"step-{s + 1}";
+                planEntries.Add(new ReceiverWorkPlanEntry { Id = stepId, Text = $"阶段 {s + 1}", Status = ReceiverWorkPlanStatuses.InProgress });
+                var workItems = new List<ReceiverWorkItem>(itemsPerStep + 4);
+                for (var j = 0; j < itemsPerStep; j++)
+                {
+                    var idx = s * itemsPerStep + j;
+                    var itemId = $"work-item-{idx}";
+                    var started = now.AddSeconds(10 + idx);
+                    var durationMs = 300 + (idx % 17) * 50;
+                    var isCmd = idx % 2 == 0;
+                    var summary = isCmd ? $"dotnet test --case {idx}" : $"读取文件 Module{idx}.cs";
+                    workItems.Add(new ReceiverWorkItem
+                    {
+                        Id = itemId,
+                        Kind = isCmd ? ReceiverWorkItemKinds.Command : ReceiverWorkItemKinds.Tool,
+                        Status = ReceiverWorkItemStatuses.Completed,
+                        StartedAt = started,
+                        EndedAt = started.AddMilliseconds(durationMs),
+                        DurationMs = durationMs,
+                        Command = isCmd ? summary : null,
+                        Title = isCmd ? null : summary
+                    });
+
+                    var mod = idx % 4;
+                    if (mod < 2)
+                    {
+                        // Exact SHA-256 hash match
+                        var hashId = ToolHash(projectId, membershipId, branchId, connectorId, "sess-perf", itemId);
+                        timelineViews.Add(new TimelineActivityView
+                        {
+                            Sequence = seq++, ActivityId = hashId, AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
+                            SessionKey = "sess-perf", Kind = "tool", Subtype = isCmd ? "command" : "read", Summary = null,
+                            Status = ReceiverWorkItemStatuses.Completed, StartedAt = started, EndedAt = started.AddMilliseconds(durationMs),
+                            ObservedAt = started.AddMilliseconds(durationMs), DurationMs = durationMs, TimeSource = "receiver_observed"
+                        });
+                        expectedHashSummaries[hashId] = summary;
+                    }
+                    else if (mod == 2)
+                    {
+                        // Unique same-branch fallback match (non-hash ActivityId)
+                        var actId = $"fallback-{idx}";
+                        timelineViews.Add(new TimelineActivityView
+                        {
+                            Sequence = seq++, ActivityId = actId, AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
+                            SessionKey = "sess-perf", Kind = "tool", Subtype = isCmd ? "command" : "read", Summary = null,
+                            Status = ReceiverWorkItemStatuses.Completed, StartedAt = started, EndedAt = started.AddMilliseconds(durationMs),
+                            ObservedAt = started.AddMilliseconds(durationMs), DurationMs = durationMs, TimeSource = "receiver_observed"
+                        });
+                        expectedFallbackSummaries[actId] = summary;
+                    }
+                    else
+                    {
+                        // Unmatched historical row with 64-char hash (forces full hash lookup + fallback lookup miss)
+                        var missId = ToolHash(projectId, membershipId, branchId, connectorId, "sess-perf", $"old-gone-{idx}");
+                        timelineViews.Add(new TimelineActivityView
+                        {
+                            Sequence = seq++, ActivityId = missId, AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
+                            SessionKey = "sess-perf", Kind = "tool", Subtype = isCmd ? "command" : "read", Summary = null,
+                            Status = ReceiverWorkItemStatuses.Completed, StartedAt = started.AddHours(-2), EndedAt = started.AddHours(-2).AddMilliseconds(durationMs),
+                            ObservedAt = started.AddHours(-2).AddMilliseconds(durationMs), DurationMs = durationMs, TimeSource = "receiver_observed"
+                        });
+                        unmatchedIds.Add(missId);
+                    }
+                }
+
+                if (s == 0)
+                {
+                    // Ambiguous pair (same StartedAt, Kind, DurationMs): hash disambiguates #1, non-hash MUST NOT guess!
+                    workItems.Add(new ReceiverWorkItem { Id = "ambig-1", Kind = ReceiverWorkItemKinds.Command, Status = ReceiverWorkItemStatuses.Completed, StartedAt = collidingStart, EndedAt = collidingStart.AddMilliseconds(700), DurationMs = 700, Command = "git status --short" });
+                    workItems.Add(new ReceiverWorkItem { Id = "ambig-2", Kind = ReceiverWorkItemKinds.Command, Status = ReceiverWorkItemStatuses.Completed, StartedAt = collidingStart, EndedAt = collidingStart.AddMilliseconds(700), DurationMs = 700, Command = "git diff --stat" });
+                    // Thought item at exact same StartedAt as a single real command: thought MUST be ignored so real command stays unique!
+                    workItems.Add(new ReceiverWorkItem { Id = "thought-collide", Kind = ReceiverWorkItemKinds.Thought, Status = ReceiverWorkItemStatuses.Completed, StartedAt = thoughtCollideStart, EndedAt = thoughtCollideStart.AddMilliseconds(500), DurationMs = 500, Title = "思考标题", Text = hiddenThoughtText });
+                    workItems.Add(new ReceiverWorkItem { Id = "cmd-with-thought", Kind = ReceiverWorkItemKinds.Command, Status = ReceiverWorkItemStatuses.Completed, StartedAt = thoughtCollideStart, EndedAt = thoughtCollideStart.AddMilliseconds(500), DurationMs = 500, Command = "dotnet build -c Release" });
+                }
+
+                steps.Add(new ReceiverWorkStep { PlanEntryId = stepId, Items = workItems });
+            }
+
+            var ambigHashId = ToolHash(projectId, membershipId, branchId, connectorId, "sess-perf", "ambig-1");
+            var thoughtHashId = ToolHash(projectId, membershipId, branchId, connectorId, "sess-perf", "thought-collide");
+            timelineViews.Add(new TimelineActivityView
+            {
+                Sequence = seq++, ActivityId = ambigHashId, AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
+                SessionKey = "sess-perf", Kind = "tool", Subtype = "command", Summary = null,
+                Status = ReceiverWorkItemStatuses.Completed, StartedAt = collidingStart, EndedAt = collidingStart.AddMilliseconds(700),
+                ObservedAt = collidingStart.AddMilliseconds(700), DurationMs = 700, TimeSource = "receiver_observed"
+            });
+            timelineViews.Add(new TimelineActivityView
+            {
+                Sequence = seq++, ActivityId = "ambig-non-hash", AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
+                SessionKey = "sess-perf", Kind = "tool", Subtype = "command", Summary = null,
+                Status = ReceiverWorkItemStatuses.Completed, StartedAt = collidingStart, EndedAt = collidingStart.AddMilliseconds(700),
+                ObservedAt = collidingStart.AddMilliseconds(700), DurationMs = 700, TimeSource = "receiver_observed"
+            });
+            timelineViews.Add(new TimelineActivityView
+            {
+                Sequence = seq++, ActivityId = "cmd-beside-thought", AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
+                SessionKey = "sess-perf", Kind = "tool", Subtype = "command", Summary = null,
+                Status = ReceiverWorkItemStatuses.Completed, StartedAt = thoughtCollideStart, EndedAt = thoughtCollideStart.AddMilliseconds(500),
+                ObservedAt = thoughtCollideStart.AddMilliseconds(500), DurationMs = 500, TimeSource = "receiver_observed"
+            });
+            timelineViews.Add(new TimelineActivityView
+            {
+                Sequence = seq++, ActivityId = thoughtHashId, AgentId = agentId, MembershipId = membershipId, BranchId = branchId,
+                SessionKey = "sess-perf", Kind = "tool", Subtype = "tool", Summary = null,
+                Status = ReceiverWorkItemStatuses.Completed, StartedAt = thoughtCollideStart, EndedAt = thoughtCollideStart.AddMilliseconds(500),
+                ObservedAt = thoughtCollideStart.AddMilliseconds(500), DurationMs = 500, TimeSource = "receiver_observed"
+            });
+
+            var owner = new WorkOwner(agentId, member.Name, member.Initial, member.StartColor, member.EndColor, null, true);
+            group.Work.Apply(new ReceiverWorkListView
+            {
+                ProjectId = projectId,
+                Items =
+                [
+                    new ReceiverWorkView
+                    {
+                        AgentId = agentId, AgentName = member.Name, MembershipId = membershipId, BranchId = branchId,
+                        SessionKey = "sess-perf", Revision = 1, ReceivedAt = now.AddMinutes(5), Current = true,
+                        Snapshot = new ReceiverWorkSnapshot { UpdatedAt = now.AddMinutes(5), Files = [], Plan = planEntries, Steps = steps }
+                    },
+                    new ReceiverWorkView
+                    {
+                        AgentId = agentId, AgentName = member.Name, MembershipId = membershipId, BranchId = otherBranchId,
+                        SessionKey = "sess-perf", Revision = 1, ReceivedAt = now.AddMinutes(5), Current = true,
+                        Snapshot = new ReceiverWorkSnapshot
+                        {
+                            UpdatedAt = now.AddMinutes(5), Files = [], Plan = [], Steps = [],
+                            UnplannedActivity = new ReceiverWorkActivity
+                            {
+                                Items = [new ReceiverWorkItem { Id = "old-gone-3", Kind = ReceiverWorkItemKinds.Command, Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(13).AddHours(-2), DurationMs = 450, Command = "他分支不可串用" }]
+                            }
+                        }
+                    }
+                ]
+            }, new Dictionary<Guid, WorkOwner> { [agentId] = owner });
+
+            using var feed = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
+            feed.ApplyPage(new TimelineActivityPage(projectId, branchId, timelineViews, HasMore: false, LatestSequence: seq - 1));
+            foreach (var row in feed.Items) row.Owner = member;
+
+            var callArgs = new object[] { group, feed };
+            // Warm up JIT + steady-state paths
+            for (var w = 0; w < 3; w++) hydrateMethod.Invoke(null, callArgs);
+
+            const int iterations = 21;
+            var elapsedMs = new double[iterations];
+            var allocatedBytes = new long[iterations];
+            for (var iter = 0; iter < iterations; iter++)
+            {
+                var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                var sw = Stopwatch.StartNew();
+                hydrateMethod.Invoke(null, callArgs);
+                sw.Stop();
+                allocatedBytes[iter] = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+                elapsedMs[iter] = sw.Elapsed.TotalMilliseconds;
+            }
+
+            Array.Sort(elapsedMs);
+            Array.Sort(allocatedBytes);
+            var medianMs = elapsedMs[iterations / 2];
+            var medianKiB = allocatedBytes[iterations / 2] / 1024.0;
+
+            // Semantic correctness checks
+            var byId = feed.Items.ToDictionary(r => r.View.ActivityId, StringComparer.OrdinalIgnoreCase);
+            foreach (var (id, expected) in expectedHashSummaries)
+                Assert(byId[id].HasExplicitSummary && byId[id].Preview == expected, $"indexed SHA-256 summary mismatch for {id}: '{byId[id].Preview}'");
+            foreach (var (id, expected) in expectedFallbackSummaries)
+                Assert(byId[id].HasExplicitSummary && byId[id].Preview == expected, $"indexed unique fallback mismatch for {id}: '{byId[id].Preview}'");
+            foreach (var id in unmatchedIds)
+                Assert(!byId[id].HasExplicitSummary && !byId[id].Preview!.Contains("他分支", StringComparison.Ordinal),
+                    $"unmatched historical row wrongly hydrated: '{byId[id].Preview}'");
+
+            Assert(byId[ambigHashId].HasExplicitSummary && byId[ambigHashId].Preview == "git status --short",
+                $"SHA-256 did not disambiguate colliding timestamp: '{byId[ambigHashId].Preview}'");
+            Assert(!byId["ambig-non-hash"].HasExplicitSummary && byId["ambig-non-hash"].Preview == "命令 · 已完成 · 700ms",
+                $"ambiguous non-hash fallback wrongly guessed: '{byId["ambig-non-hash"].Preview}'");
+            Assert(byId["cmd-beside-thought"].HasExplicitSummary && byId["cmd-beside-thought"].Preview == "dotnet build -c Release",
+                $"thought item interfered with unique fallback match: '{byId["cmd-beside-thought"].Preview}'");
+            Assert(!byId[thoughtHashId].HasExplicitSummary && !byId[thoughtHashId].Preview!.Contains(hiddenThoughtText, StringComparison.Ordinal)
+                && !byId[thoughtHashId].Preview!.Contains("思考标题", StringComparison.Ordinal),
+                $"thought item leaked through SHA-256 match: '{byId[thoughtHashId].Preview}'");
+
+            return (medianMs, medianKiB);
+        }
+
+        var (ms240, kib240) = MeasureScale(hydrate, itemsPerStep: 80);
+        var (ms480, kib480) = MeasureScale(hydrate, itemsPerStep: 160);
+        Console.WriteLine($"[Perf] HydrateActivityDescriptions 240x240: median {ms240:F3} ms, {kib240:F1} KiB | 480x480: median {ms480:F3} ms, {kib480:F1} KiB");
+        Assert(ms240 < 20.0 && kib240 < 1024.0,
+            $"240x240 HydrateActivityDescriptions regression: median {ms240:F3} ms, {kib240:F1} KiB");
+        Assert(ms480 < 40.0 && kib480 < 2048.0,
+            $"480x480 HydrateActivityDescriptions regression: median {ms480:F3} ms, {kib480:F1} KiB");
     }
 
     private static void CheckThreadCollapseExpandAndFriendReplies(string? output)
@@ -4800,10 +5068,41 @@ internal static class ChatRedesignPhase1Checks
             Drain();
             Assert(!view.IsListMode && feedback.Visibility == Visibility.Collapsed,
                 "locating Alice's bubble-hosted reply from Bob's reply bubble failed");
+
+            // 8. Real FriendReplyCue click on an attributed friend reply (74440a41) while thread is folded:
+            //    unfolds thread, resolves Bob's activity bubble cleanly below ReplyTopInset, dismisses cue with zero error!
+            window.Height = 460;
+            root.IsThreadFolded = true;
+            group.RefreshChatStream();
+            Drain();
+            group.ReplyCues.Add(new FriendReplyCue(rootId, bob, DateTimeOffset.UtcNow, r2BobId));
+            Drain();
+            var navigator = (ChatNavigator)view.FindName("Navigator");
+            var cueCanvas = (Canvas)navigator.FindName("Cues");
+            var cueDeadline = DateTime.UtcNow.AddSeconds(2);
+            while (cueCanvas.Children.Count == 0 && DateTime.UtcNow < cueDeadline) { Drain(); Thread.Sleep(10); }
+            Assert(cueCanvas.Children.Count == 1, $"ChatNavigator did not render FriendReplyCue (count={cueCanvas.Children.Count})");
+            var cueVisual = (FrameworkElement)cueCanvas.Children[0];
+            cueVisual.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonUpEvent
+            });
+            var dismissDeadline = DateTime.UtcNow.AddSeconds(3);
+            while (group.ReplyCues.Count > 0 && DateTime.UtcNow < dismissDeadline) { Drain(); Thread.Sleep(10); }
+            Drain();
+            Assert(group.ReplyCues.Count == 0 && root.IsThreadExpanded && feedback.Visibility == Visibility.Collapsed,
+                $"clicking attributed FriendReplyCue failed or kept cue (cues={group.ReplyCues.Count}, expanded={root.IsThreadExpanded}, feedback='{feedback.Text}')");
+            var cueBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.CurrentMessage == r2Bob);
+            var cueBubbleContainer = list.ItemContainerGenerator.ContainerFromItem(cueBubble) as FrameworkElement;
+            var chatScroll = Descendants<ScrollViewer>(list).First();
+            Assert(cueBubbleContainer is { IsVisible: true }, "attributed FriendReplyCue target bubble container was not realized after jump");
+            var bubbleTop = cueBubbleContainer!.TranslatePoint(default, chatScroll).Y;
+            Assert(bubbleTop >= 55 && bubbleTop <= chatScroll.ViewportHeight,
+                $"attributed FriendReplyCue target bubble was covered by StickyRoot or off-viewport (top={bubbleTop:F1}, viewport={chatScroll.ViewportHeight:F1})");
         }
         finally { window.Close(); Drain(); }
 
-        // 8. Exact repro from 6510e1db: 1 friend reply + 4 user replies with (a) late attribution arrival and (b) working -> idle transition
+        // 9. Exact repro from 6510e1db: 1 friend reply + 4 user replies with (a) late attribution arrival and (b) working -> idle transition
         CheckLateAttributionAndWorkingToIdleThreadReplies();
     }
 
