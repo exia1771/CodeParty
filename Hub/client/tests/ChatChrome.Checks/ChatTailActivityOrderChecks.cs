@@ -17,7 +17,8 @@ internal static class ChatTailActivityOrderChecks
         CheckConfirmedAnchorStaysAboveTail();
         CheckLateAttributionMovesOnlyItsBubble();
         CheckConfirmedRoundRetainedUntilSnapshot();
-        Console.WriteLine("PASS: tail activity order is chronological across an out-of-order roster, confirmed anchors stay put, late attribution moves only its own bubble, and a confirmed old round is retained until its snapshot");
+        CheckBroadcastSameActionKeepsOnlyAffectedMember();
+        Console.WriteLine("PASS: tail activity order is chronological across an out-of-order roster, confirmed anchors stay put, late attribution moves only its own bubble, a confirmed old round is retained until its snapshot, and a broadcast member still on the old round keeps its live bubble");
     }
 
     private static void CheckRosterIndependentTailOrder()
@@ -146,6 +147,10 @@ internal static class ChatTailActivityOrderChecks
         Assert(items.IndexOf(retained) < items.IndexOf(newRoot) && items.IndexOf(newRoot) < items.IndexOf(pendingNew),
             "retained old bubble or pending new bubble is not at its chronological boundary");
 
+        group.ChatStream.ResetForHistoryClear();
+        Assert(!BubblesOf(group).Any(bubble => bubble.ActionId == oldAction),
+            "history clear kept the retained old bubble alive without its snapshot");
+
         var snapshot = new ChatActivitySnapshotView
         {
             Attribution = oldAttr,
@@ -174,6 +179,53 @@ internal static class ChatTailActivityOrderChecks
             "new round did not attach to its exact root after attribution arrived");
         Assert(BubblesOf(group).Single(bubble => bubble.ActionId == oldAction).AnchorRootMessageId == oldRootId,
             "new attribution moved or removed the retained old round");
+    }
+
+    private static void CheckBroadcastSameActionKeepsOnlyAffectedMember()
+    {
+        var a = Friend("A");
+        var b = Friend("B");
+        var group = Group([a, b]);
+        var now = DateTimeOffset.UtcNow;
+        var rootId = Guid.NewGuid();
+        var newRootId = Guid.NewGuid();
+        var root = new MessageItemViewModel(null, "Synthetic broadcast root", now) { MessageId = rootId };
+        var newRoot = new MessageItemViewModel(null, "Synthetic new root", now.AddSeconds(3)) { MessageId = newRootId };
+        group.Append(root);
+
+        const string sharedAction = "act:shared";
+        var sharedEvent = Guid.NewGuid();
+        var aAttr = new ActivityTurnAttribution(a.MembershipId!.Value, a.AgentId!.Value, sharedAction,
+            sharedEvent, rootId, rootId);
+        var bAttr = new ActivityTurnAttribution(b.MembershipId!.Value, b.AgentId!.Value, sharedAction,
+            sharedEvent, rootId, rootId);
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(group.ProjectId!.Value, Guid.Empty,
+            [aAttr, bAttr], [], [], []));
+        SetTurn(a, now.AddSeconds(1), sharedAction);
+        SetTurn(b, now.AddSeconds(1), sharedAction);
+        group.RefreshChatStream();
+
+        Assert(BubblesOf(group).Count(bubble => bubble.ActionId == sharedAction) == 2,
+            "broadcast root did not start two anchored live bubbles");
+
+        group.Append(newRoot);
+        SetTurn(a, now.AddSeconds(4), "act:a-new");
+        group.RefreshChatStream();
+
+        var shared = BubblesOf(group).Where(bubble => bubble.ActionId == sharedAction).ToList();
+        var aOld = shared.Single(bubble => bubble.AgentId == a.AgentId);
+        var bOld = shared.Single(bubble => bubble.AgentId == b.AgentId);
+        var aNew = BubblesOf(group).Single(bubble => bubble.ActionId == "act:a-new");
+        Assert(aOld.AnchorRootMessageId == rootId && aOld.IsHistoricalSnapshot,
+            "A's old broadcast bubble was hidden by B's still-active identical action");
+        Assert(bOld.AnchorRootMessageId == rootId && !bOld.IsHistoricalSnapshot,
+            "B's still-active broadcast bubble was incorrectly frozen by A's new turn");
+        Assert(aNew.AnchorRootMessageId is null,
+            "A's new round was attached before its attribution arrived");
+        var items = group.ChatItems.ToList();
+        Assert(items.IndexOf(aOld) < items.IndexOf(newRoot) && items.IndexOf(bOld) < items.IndexOf(newRoot)
+                && items.IndexOf(newRoot) < items.IndexOf(aNew),
+            "broadcast retention changed the chronological boundary or moved an anchored bubble");
     }
 
     private static List<FriendActivityBubbleViewModel> BubblesOf(GroupViewModel group) =>

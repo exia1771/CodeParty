@@ -85,6 +85,17 @@ public sealed class ChatStreamProjection : IDisposable
     public void Refresh() => Rebuild();
 
     /// <summary>
+    /// Drops retained pre-snapshot bubbles when the shown branch's history is cleared. The normal
+    /// stale-evidence cleanup would otherwise keep the frozen old round because its anchor and
+    /// attribution are cleared outside this projection.
+    /// </summary>
+    public void ResetForHistoryClear()
+    {
+        ResetBranchState();
+        Rebuild();
+    }
+
+    /// <summary>
     /// Resolves a message ID to the visible chat-stream item (either directly in the stream or hosted
     /// inside an anchored friend activity bubble / historical snapshot, selecting that entry if needed).
     /// </summary>
@@ -780,13 +791,17 @@ public sealed class ChatStreamProjection : IDisposable
         // Keep a previously confirmed live round at its anchor until its snapshot (or another
         // durable observation) arrives. A newly attributed round with the same logical key is
         // authoritative and takes over immediately, so this never keeps a superseded duplicate.
-        var activeActions = new HashSet<string>(StringComparer.Ordinal);
-        var activeAnchors = new HashSet<Guid>();
+        // Scope both sets by member. A broadcast can give A and B the same action and anchor;
+        // B staying on the old round must not hide A's retained old bubble (and vice versa).
+        var activeActions = new HashSet<(string MemberKey, string Action)>();
+        var activeAnchors = new HashSet<(string MemberKey, Guid Anchor)>();
         foreach (var key in activeBubbleKeys)
         {
             if (!bubblesByKey.TryGetValue(key, out var activeBubble)) continue;
-            if (!string.IsNullOrEmpty(activeBubble.ActionId)) activeActions.Add(activeBubble.ActionId);
-            if (activeBubble.AnchorRootMessageId is { } activeAnchor) activeAnchors.Add(activeAnchor);
+            if (!string.IsNullOrEmpty(activeBubble.ActionId))
+                activeActions.Add((activeBubble.MemberKey, activeBubble.ActionId));
+            if (activeBubble.AnchorRootMessageId is { } activeAnchor)
+                activeAnchors.Add((activeBubble.MemberKey, activeAnchor));
         }
 
         foreach (var (key, bubble) in retainedLiveBubbles)
@@ -798,8 +813,8 @@ public sealed class ChatStreamProjection : IDisposable
             }
             if (bubble.AnchorRootMessageId is not { } anchorId) continue;
             if (!string.IsNullOrEmpty(bubble.ActionId)
-                    ? activeActions.Contains(bubble.ActionId)
-                    : activeAnchors.Contains(anchorId))
+                    ? activeActions.Contains((bubble.MemberKey, bubble.ActionId))
+                    : activeAnchors.Contains((bubble.MemberKey, anchorId)))
                 continue;
 
             bubble.RetainAsHistorical();
