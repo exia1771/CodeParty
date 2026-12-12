@@ -66,7 +66,7 @@ internal static class ChatRedesignPhase1Checks
         using (var statusFirst = Phase1MainWindowFixture.Open(width: 906, height: 980, theme: ThemeChoice.Light, railExpanded: false))
             CheckRoundOrder(statusFirst, workFirst: false);
         CheckUnifiedShellFolderAndThemes(output);
-        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, centered 700 DIP composer, unified MainWindow chat+list light/dark & narrow).");
+        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, centered 525 DIP composer, unified MainWindow chat+list light/dark & narrow).");
     }
 
     private static void CheckRealAttributionLoaderAndNoFalseFallbacks()
@@ -2237,12 +2237,33 @@ internal static class ChatRedesignPhase1Checks
         var summary = (TextBlock)chat.FindName("ReplySummary");
         var close = (Button)chat.FindName("CancelReplyButton");
         var quotes = (ItemsControl)chat.FindName("ComposerQuotes");
+        void CheckReferences(double width)
+        {
+            var host = (FrameworkElement)chat.FindName("ComposerCardHost");
+            var reply = (FrameworkElement)chat.FindName("ComposerReply");
+            var removals = Descendants<Button>(quotes).Where(b => b.IsVisible).ToList();
+            Assert(Math.Abs(host.ActualWidth - width) <= 1
+                && Math.Abs(host.TranslatePoint(new Point(host.ActualWidth / 2, 0), chat).X - chat.ActualWidth / 2) <= 1
+                && Math.Abs(reply.ActualWidth - quotes.ActualWidth) <= 1
+                && Math.Abs(reply.TranslatePoint(default, quotes).X) <= 1
+                && reply.ActualWidth > width - 24 && reply.ActualWidth < width
+                && removals.Count == 2, $"composer reference widths differ at {width} DIP");
+            foreach (var button in removals.Append(close))
+            {
+                var center = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), host);
+                Assert(button.IsEnabled && button.Focusable && Math.Abs(button.TranslatePoint(default, close).X) <= 1
+                    && host.InputHitTest(center) is DependencyObject hit && (button == hit || button.IsAncestorOf(hit)),
+                    "composer reference close button is clipped or occluded");
+            }
+        }
+        CheckReferences(525);
         var wide = summary.ActualWidth;
         Assert(summary.Text == longText && summary.Text.Length > 40 && quotes.Items.Count == 2 && hint.IsVisible,
             "reply summary was pre-truncated or combined composer previews disappeared");
         fixture.CaptureWindow(output, "quotes-light.png");
         fixture.SetViewport(560, 950, railExpanded: false);
         fixture.SetTheme(ThemeChoice.Dark);
+        CheckReferences(chat.ChatColumnWidth);
         Assert(summary.ActualWidth < wide && summary.Text == longText && close.IsVisible
             && summary.TranslatePoint(new Point(summary.ActualWidth, 0), close).X <= 1,
             "narrow reply text did not yield to the cancel button");
@@ -2659,15 +2680,15 @@ internal static class ChatRedesignPhase1Checks
         bubbleSurface.ContextMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
         Assert(bubbleSurface.ContextMenu.Items.Count >= 2, "BubbleSurface message context menu missing Reply/Quote/Copy");
 
-        // 3. Verify centered narrower composer (680-720 DIP on wide window, centered horizontally) + ALL 5 retained composer controls!
+        // 3. Verify centered narrower composer (525 DIP on wide window, centered horizontally) + ALL 5 retained composer controls!
         var inputField = (FrameworkElement)chat.FindName("InputField");
         var composerHost = (FrameworkElement)chat.FindName("ComposerCardHost");
         var composerLeft = composerHost.TranslatePoint(new Point(0, 0), chat).X;
         var composerRight = chat.ActualWidth - (composerLeft + composerHost.ActualWidth);
-        Assert(composerHost.ActualWidth is >= 680 and <= 720.5 && inputField.ActualWidth is >= 680 and <= 720.5
+        Assert(Math.Abs(composerHost.ActualWidth - 525) <= 1 && Math.Abs(inputField.ActualWidth - 525) <= 1
             && composerHost.ActualWidth < chat.ChatColumnWidth - 50
             && Math.Abs(composerLeft - composerRight) <= 4,
-            $"wide composer not narrowed & centered to 680-720 DIP: hostW={composerHost.ActualWidth:F1}, inputW={inputField.ActualWidth:F1}, colW={chat.ChatColumnWidth:F1}, left={composerLeft:F1}, right={composerRight:F1}");
+            $"wide composer not narrowed & centered to 525 DIP: hostW={composerHost.ActualWidth:F1}, inputW={inputField.ActualWidth:F1}, colW={chat.ChatColumnWidth:F1}, left={composerLeft:F1}, right={composerRight:F1}");
 
         var modelBtn = (FrameworkElement)chat.FindName("ModelButton");
         var permBtn = (FrameworkElement)chat.FindName("SessionPermissionsButton");
@@ -2903,6 +2924,15 @@ internal static class ChatRedesignPhase1Checks
         Assert(Math.Abs(composerHost.ActualWidth - chat.ChatColumnWidth) <= 2
             && modelBtn.IsVisible && permBtn.IsVisible && attachBtn.IsVisible && broadcastBtn.IsVisible && sendBtn.IsVisible,
             $"narrow composer did not use full available column width or hid controls: hostW={composerHost.ActualWidth:F1}, colW={chat.ChatColumnWidth:F1}");
+        foreach (var action in new[] { modelBtn, permBtn, attachBtn, broadcastBtn, sendBtn })
+        {
+            var origin = action.TranslatePoint(default, inputField);
+            var center = new Point(origin.X + action.ActualWidth / 2, origin.Y + action.ActualHeight / 2);
+            Assert(origin.X >= 0 && origin.X + action.ActualWidth <= inputField.ActualWidth
+                && origin.Y >= 0 && origin.Y + action.ActualHeight <= inputField.ActualHeight
+                && (!action.IsEnabled || (inputField.InputHitTest(center) is DependencyObject hit && (hit == action || action.IsAncestorOf(hit)))),
+                $"narrow input action {action.Name} was clipped or occluded");
+        }
         fixture.CaptureWindow(output, "integration-narrow-chat-light.png");
 
         fixture.SetTheme(ThemeChoice.Dark);

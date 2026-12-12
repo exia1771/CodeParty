@@ -1580,7 +1580,7 @@
             </Grid.ColumnDefinitions>
 
             <!-- 标题行单独避让窗口按钮，下一行的操作随可用宽度换行。 -->
-            <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="12,6,12,0" Background="{DynamicResource Brush.Chat.Base}"
+            <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="12,10,12,0" Background="{DynamicResource Brush.Chat.Base}"
                     behaviors:WindowDrag.IsEnabled="True" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                 <StackPanel Background="Transparent">
                     <DockPanel x:Name="TitleRow" Margin="16,0,0,0" MinHeight="40" Background="Transparent">
@@ -1591,28 +1591,22 @@
                             <StackPanel.ContextMenu>
                                 <ContextMenu x:Name="DirectHeaderMenu" Opened="OnDirectHeaderMenuOpened" />
                             </StackPanel.ContextMenu>
-                            <Grid HorizontalAlignment="Left">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="ConversationTitle" Text="{Binding SelectedGroup.HeaderTitle}"
-                                           HorizontalAlignment="Left" FontFamily="{StaticResource Font.Display}" FontSize="16" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                                           Margin="0,0,12,0" ToolTip="{Binding SelectedGroup.HeaderTitle}" />
-                                <StackPanel x:Name="HeaderLiveStatus" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
-                                            Visibility="{Binding SelectedGroup.HeaderStatusText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                    <Grid Width="13" Height="13" Margin="0,1,5,0" VerticalAlignment="Center"
-                                          Visibility="{Binding SelectedGroup.HasHeaderWorkingStatus, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                        <Ellipse Width="13" Height="13" Fill="{DynamicResource Brush.Presence.Working}" Opacity="0.22" />
-                                        <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Presence.Working}"
-                                                 HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Grid>
-                                    <TextBlock Text="{Binding SelectedGroup.HeaderStatusText}" FontSize="12"
-                                               MaxWidth="182" TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedGroup.HeaderStatusText}"
-                                               Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Grid>
+                            <TextBlock x:Name="ConversationTitle" Text="{Binding SelectedGroup.HeaderTitle}"
+                                       HorizontalAlignment="Left" FontFamily="{StaticResource Font.Display}" FontSize="16" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding SelectedGroup.HeaderTitle}" />
+                            <DockPanel x:Name="HeaderLiveStatus" Margin="0,2,0,0"
+                                       Visibility="{Binding SelectedGroup.HeaderStatusText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                <Grid Width="13" Height="13" Margin="0,1,5,0" VerticalAlignment="Center"
+                                      Visibility="{Binding SelectedGroup.HasHeaderWorkingStatus, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <Ellipse Width="13" Height="13" Fill="{DynamicResource Brush.Presence.Working}" Opacity="0.22" />
+                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Presence.Working}"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                                <TextBlock Text="{Binding SelectedGroup.HeaderStatusText}" FontSize="12" HorizontalAlignment="Left"
+                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedGroup.HeaderStatusText}"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                            </DockPanel>
                             <TextBlock x:Name="BranchNotifyError" Text="{Binding SelectedGroup.Branches.NotifyError}" FontSize="11.5" Margin="1,3,0,0"
                                        Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" behaviors:LiveRegion.IsLive="True"
                                        Visibility="{Binding SelectedGroup.Branches.HasNotifyError, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
@@ -2139,12 +2133,8 @@
                                Visibility="{Binding SelectedGroup.ModelChangeNotice, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True" />
                 </StackPanel>
-                <!-- 2026-11-07 用户：“输入区域左边以后可能还会加按钮，但不可能每次都是减少输入框长度，需要进行整合……最好保留图标”。
-                     2026-11-16 定稿（0706aa3e）：与阅读列同宽居中；回复预览始终为框内第一行（有目标才占位）；去掉附件/表情按钮（保留粘贴/拖入与系统 Win+.），
-                     保留会话权限、模型胶囊、广播、发送（图标与命中区约 +20%）；宽列紧凑单行、窄列“文字 + 工具栏”两行。 -->
-                <!-- 2026-11-17 feedback supersedes the shared-line layout: the draft spans the full card,
-                     and all tools occupy a separate bottom row at every width. -->
-                <Grid x:Name="ComposerCardHost" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="700" HorizontalAlignment="Center">
+                <!-- 宽窗输入卡居中，窄窗用满阅读列。回复与引用跟随输入卡内宽。 -->
+                <Grid x:Name="ComposerCardHost" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="525" HorizontalAlignment="Center">
                     <!-- 输入框是一张浮起的卡片：阴影在同级层，输入文字保持 ClearType -->
                     <!-- 透视玻璃时：阴影层变薄（Brush.Card.Underlay），卡片换成磨砂白（Brush.Composer.Fill），顶部叠一层柔光 -->
                     <Border CornerRadius="14" Margin="0" Background="{DynamicResource Brush.Card.Underlay}"
