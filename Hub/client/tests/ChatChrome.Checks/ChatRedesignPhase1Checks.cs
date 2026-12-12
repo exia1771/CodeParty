@@ -56,6 +56,7 @@ internal static class ChatRedesignPhase1Checks
     {
         CheckRealAttributionLoaderAndNoFalseFallbacks();
         CheckAnchoringMigrationRelayAndOldRoundTasks(output);
+        CheckBodyFolding(output);
         CheckHistoryPagingNewArrivalsAndPriorityPending(output);
         CheckFlatThreadsQuotesAndTabPreservation();
         CheckDurableSnapshotsFoldedReplyAndUnloadedAnchor(output);
@@ -857,6 +858,119 @@ internal static class ChatRedesignPhase1Checks
             "fresh projection reopen duplicated messages outside reconstructed snapshots");
     }
 
+    internal static void CheckBodyFolding(string? output)
+    {
+        var now = DateTimeOffset.Now;
+        var friendId = Guid.NewGuid();
+        var membership = Guid.NewGuid();
+        var friend = new MemberViewModel("项目助手", "developer", Colors.SeaGreen, Colors.Teal, Presence.Idle, "", [])
+            { AgentId = friendId, MembershipId = membership };
+        var group = new GroupViewModel("活动气泡", "", [Colors.SeaGreen], [friend], new Channel());
+        var root = new MessageItemViewModel(null, "请汇总本轮检查结果。", now) { MessageId = Guid.NewGuid() };
+        group.AppendTimeline(root, now);
+        var turn = Guid.NewGuid();
+        var attr = new ActivityTurnAttribution(membership, friendId, ReceiverKeys.ActionId(turn), turn, root.MessageId, root.MessageId);
+        string Lines(int count) => string.Join("\n", Enumerable.Range(1, count).Select(i => $"第 {i:00} 行　检查通过"));
+        var texts = new[]
+        {
+            Lines(10), Lines(11), string.Concat(Enumerable.Repeat("缩窄窗口后，正文会根据实际换行收起，附件仍可访问。", 12)),
+            "## 验证记录\n\n" + string.Join("\n\n", Enumerable.Range(1, 180).Select(i =>
+                $"**检查 {i:000}**　会话窗口缩放后，附件和消息引用保持可见。"))
+        };
+        var messages = texts.Select((text, i) => new MessageItemViewModel(friend, text, now.AddSeconds(i + 1))
+        {
+            MessageId = Guid.NewGuid(),
+            Attachments = i == 1 ? [new MessageAttachmentViewModel("file", "检查记录.txt", "text/plain", 512, null, null, null, null)] : []
+        }).ToList();
+        foreach (var message in messages) group.AppendTimeline(message, message.CreatedAt);
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(Guid.NewGuid(), Guid.Empty, [attr],
+            messages.Select(item => new ActivityMessageAttribution(item.MessageId!.Value, attr)).ToList(), [], []));
+        group.RefreshChatStream();
+        var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single();
+        bubble.SelectEntry(0);
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Width = 960, Height = 920, Content = chat, ShowInTaskbar = false, Title = "合成会话" };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        try
+        {
+            Drain();
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            var view = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == bubble);
+            var body = (SelectableMessage)view.FindName("BodyText");
+            var clip = (StackPanel)view.FindName("BodyViewport");
+            var toggle = (ToggleButton)view.FindName("BodyToggle");
+            void Check(int index, bool folded)
+            {
+                bubble.SelectEntry(index);
+                Drain();
+                var deadline = Environment.TickCount64 + 10000;
+                while (RichText.GetIsPreparing(body) && Environment.TickCount64 < deadline) { Drain(); Thread.Sleep(10); }
+                window.UpdateLayout();
+                Drain();
+                Assert(body.IsVisible && body.DataContext == messages[index] && !RichText.GetIsPreparing(body), "wrong body or render unfinished");
+                var visibleHeight = LayoutInformation.GetLayoutClip(clip)?.Bounds.Height ?? body.ActualHeight;
+                Assert(toggle.IsVisible == folded && (visibleHeight < body.ActualHeight - 1) == folded,
+                    $"fold at {index}, width={body.ActualWidth}, size={body.FontSize}, viewport={visibleHeight}, full={body.ActualHeight}, toggle={toggle.IsVisible}");
+                if (folded) Assert(Equals(toggle.Content, "展开全部"), "wrong collapsed label");
+            }
+            Check(0, false);
+            Phase1MainWindowFixture.SaveElement(view, output, "activity-body-ten.png");
+            var ten = body.ActualHeight;
+            Check(1, true);
+            Assert(Math.Abs(clip.DesiredSize.Height - ten) <= 2, $"expected exactly ten lines: {clip.DesiredSize.Height} vs {ten}");
+            var gallery = Descendants<AttachmentGallery>(view).Single(g => g.IsVisible);
+            Assert(gallery.TranslatePoint(default, view).Y >= toggle.TranslatePoint(default, view).Y + toggle.ActualHeight - 1,
+                "attachment clipped or covered by toggle");
+            Phase1MainWindowFixture.SaveElement(view, output, "activity-body-collapsed.png");
+            Assert(toggle.Focus(), "cannot focus disclosure");
+            void Space()
+            {
+                foreach (var routed in new[] { Keyboard.KeyDownEvent, Keyboard.KeyUpEvent })
+                    toggle.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(toggle),
+                        Environment.TickCount, Key.Space) { RoutedEvent = routed });
+                Drain();
+            }
+            Space();
+            Assert(messages[1].IsBodyExpanded && Equals(toggle.Content, "收缩") && clip.DesiredSize.Height >= body.ActualHeight - 1
+                && toggle.IsKeyboardFocused, "keyboard expansion lost content or focus");
+            Phase1MainWindowFixture.SaveElement(view, output, "activity-body-expanded.png");
+            InvokeButton((Button)view.FindName("PrevMessageButton"));
+            Drain();
+            Assert(!toggle.IsVisible && bubble.CurrentMessage == messages[0], "short history entry inherited toggle");
+            InvokeButton((Button)view.FindName("NextMessageButton"));
+            Drain();
+            Assert(toggle.IsChecked == true && clip.DesiredSize.Height >= body.ActualHeight - 1, "history did not restore expansion");
+            toggle.Focus();
+            Space();
+            Check(1, true);
+            Check(2, false);
+            window.Width = 420;
+            Check(2, true);
+            Phase1MainWindowFixture.SaveElement(view, output, "activity-body-wrap.png");
+            window.Width = 960;
+            Check(2, false);
+            view.Resources["Size.ChatBody"] = 32d;
+            view.Resources["Line.ChatBody"] = 48d;
+            Check(2, true);
+            view.Resources.Remove("Size.ChatBody");
+            view.Resources.Remove("Line.ChatBody");
+            Check(2, false);
+            Check(3, true);
+            Assert(body.Document.Blocks.Count > 100, "long Markdown has not finished rendering");
+            Phase1MainWindowFixture.SaveElement(view, output, "activity-body-markdown.png");
+            toggle.Focus();
+            Space();
+            Assert(clip.DesiredSize.Height >= body.ActualHeight - 1 && body.ActualHeight > window.Height,
+                "expanded Markdown was clipped");
+            Space();
+            Check(3, true);
+            Check(0, false);
+            Console.WriteLine("PASS: 10/11 rendered lines, wrapping, font changes, keyboard toggle, history, attachment and long Markdown");
+        }
+        finally { window.Close(); Drain(); }
+    }
+
     private static void CheckHistoryPagingNewArrivalsAndPriorityPending(string? output)
     {
         var projectId = Guid.NewGuid();
@@ -1145,6 +1259,10 @@ internal static class ChatRedesignPhase1Checks
                 var y = viewport.TranslatePoint(default, history).Y;
                 Assert(bubble.CurrentMessage?.MessageId == additions[2].MessageId && y >= -1 && y + viewport.ActualHeight <= history.ActualHeight,
                     $"long message jump lost navigation: y={y}, viewport={history.ActualHeight}");
+                var disclosure = (ToggleButton)bubbleView.FindName("BodyToggle");
+                Assert(disclosure.IsVisible && disclosure.IsChecked == false, "long history message did not collapse");
+                disclosure.IsChecked = true;
+                Drain();
                 Phase1MainWindowFixture.SaveElement(window, output, "chat-overflow.png");
                 var outer = Descendants<ScrollViewer>(history.ActiveList).First();
                 double Wheel(UIElement source)

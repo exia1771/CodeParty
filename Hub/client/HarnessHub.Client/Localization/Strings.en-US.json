@@ -4738,6 +4738,7 @@
   "Chat.Activity.ToolsTip": "Tool calls · {0}",
   "Chat.Activity.SubagentsTip": "Subagents · {0}",
   "Chat.Activity.BackgroundTip": "Background tasks · {0}",
+  "Chat.Activity.CollapseBody": "Collapse",
   "Chat.Activity.OpenAllBackground": "View all background tasks",
   "Chat.Activity.ViewInList": "View in timeline",
   "Chat.Activity.PopOutDetails": "Open in window",

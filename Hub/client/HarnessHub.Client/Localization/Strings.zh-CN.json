@@ -4738,6 +4738,7 @@
   "Chat.Activity.ToolsTip": "工具调用 · {0}",
   "Chat.Activity.SubagentsTip": "子代理 · {0}",
   "Chat.Activity.BackgroundTip": "后台任务 · {0}",
+  "Chat.Activity.CollapseBody": "收缩",
   "Chat.Activity.OpenAllBackground": "查看全部后台任务",
   "Chat.Activity.ViewInList": "在轨迹中查看",
   "Chat.Activity.PopOutDetails": "独立窗口查看",

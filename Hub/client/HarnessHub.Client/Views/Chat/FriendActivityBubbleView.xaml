@@ -956,18 +956,34 @@
                                 </Grid>
 
                                 <!-- DataContext bound to CurrentMessage + Tag to Group so selection context menus keep Reply/Quote/Copy -->
-                                <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left"
-                                                            DataContext="{Binding CurrentMessage}"
-                                                            Tag="{Binding DataContext.Group, ElementName=BubbleRoot}"
-                                                            FontFamily="{DynamicResource Font.ChatBody}" FontSize="{DynamicResource Size.ChatBody}" LineHeight="{DynamicResource Line.ChatBody}"
-                                                            Foreground="{DynamicResource Brush.Text}"
-                                                            behaviors:RichText.Text="{Binding Body}"
-                                                            behaviors:RichText.Names="{Binding DataContext.Group.MentionMembers, ElementName=BubbleRoot}"
-                                                            behaviors:RichText.SelfName="{Binding DataContext.Group.UserSelfName, ElementName=BubbleRoot}"
-                                                            behaviors:RichText.Folder="{Binding DataContext.Group.ResourceFolder, ElementName=BubbleRoot}"
-                                                            AutomationProperties.Name="{loc:T Chat.0592}"
-                                                            FocusVisualStyle="{x:Null}"
-                                                            Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                <StackPanel x:Name="BodyViewport" ClipToBounds="True" VerticalAlignment="Top">
+                                    <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left"
+                                                                DataContext="{Binding CurrentMessage}"
+                                                                Tag="{Binding DataContext.Group, ElementName=BubbleRoot}"
+                                                                FontFamily="{DynamicResource Font.ChatBody}" FontSize="{DynamicResource Size.ChatBody}" LineHeight="{DynamicResource Line.ChatBody}"
+                                                                Foreground="{DynamicResource Brush.Text}"
+                                                                behaviors:RichText.Text="{Binding Body}"
+                                                                behaviors:RichText.Names="{Binding DataContext.Group.MentionMembers, ElementName=BubbleRoot}"
+                                                                behaviors:RichText.SelfName="{Binding DataContext.Group.UserSelfName, ElementName=BubbleRoot}"
+                                                                behaviors:RichText.Folder="{Binding DataContext.Group.ResourceFolder, ElementName=BubbleRoot}"
+                                                                AutomationProperties.Name="{loc:T Chat.0592}"
+                                                                FocusVisualStyle="{x:Null}"
+                                                                Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                                </StackPanel>
+                                <ToggleButton x:Name="BodyToggle" HorizontalAlignment="Left" Margin="-6,4,0,0" Padding="6,3"
+                                              Visibility="Collapsed" FontSize="12.5" Foreground="{DynamicResource Brush.AccentStrong}"
+                                              IsChecked="{Binding CurrentMessage.IsBodyExpanded, Mode=TwoWay, FallbackValue=False}">
+                                    <ToggleButton.Style>
+                                        <Style TargetType="ToggleButton" BasedOn="{StaticResource GhostButton}">
+                                            <Setter Property="Content" Value="{loc:T Chat.Thread.ExpandAll}" />
+                                            <Style.Triggers>
+                                                <Trigger Property="IsChecked" Value="True">
+                                                    <Setter Property="Content" Value="{loc:T Chat.Activity.CollapseBody}" />
+                                                </Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </ToggleButton.Style>
+                                </ToggleButton>
 
                                 <ContentControl Content="{Binding CurrentMessage.BubbleAttachments}"
                                                 ContentTemplate="{DynamicResource AttachmentGalleryTemplate}"
