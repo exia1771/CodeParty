@@ -136,12 +136,27 @@ internal static class ChatListModeChecks
             var list = (ListBox)surface.FindName("Rows");
             Assert(view.IsListMode, "list mode was not selected");
             Assert(surface.IsVisible && history.Visibility == Visibility.Collapsed, "switching to list did not swap the surfaces");
+            IEnumerable<object> Unpacked() => list.Items.Cast<object>().SelectMany(row =>
+                row is ChatListActivityGroupViewModel run ? run.Items : new[] { row });
+            DependencyObject Realize(object item)
+            {
+                var run = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().FirstOrDefault(g => g.Items.Contains(item));
+                if (run != null) run.IsExpanded = true;
+                list.ScrollIntoView(run ?? item);
+                Pause(150);
+                list.UpdateLayout();
+                var outer = (DependencyObject)list.ItemContainerGenerator.ContainerFromItem(run ?? item);
+                return run == null ? outer : Descendants<ItemsControl>(outer).Single(it => it.Name == "Details")
+                    .ItemContainerGenerator.ContainerFromItem(item);
+            }
+            ChatListActivityGroupViewModel Tools() => surface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
+                .Single(g => g.Items.OfType<ChatListActivityRowViewModel>().Any(tool => tool.View.ActivityId == "synth-tool"));
             Assert(surface.Filter is not null
-                && list.Items.Count == group.TimelineItems.Count(item => item is not DayDividerViewModel) + 3,
+                && Unpacked().Count() == group.TimelineItems.Count(item => item is not DayDividerViewModel) + 3,
                 "list rows are not the group's real timeline plus the three loaded replies");
 
             // 已加载的回复各自成行：按自己的时间进入全局顺序，主楼不再内嵌它们。
-            var rowOrder = list.Items.OfType<object>().ToList();
+            var rowOrder = Unpacked().ToList();
             var replyIndex = rowOrder.IndexOf(reply);
             Assert(replyIndex >= 0 && replyIndex > rowOrder.IndexOf(first) && replyIndex < rowOrder.IndexOf(mention),
                 "a loaded reply did not appear as its own row at its own time");
@@ -292,7 +307,7 @@ internal static class ChatListModeChecks
                 CreatedAt = now.AddMinutes(-2), ExpiresAt = now.AddHours(1)
             });
             Pause(200);
-            var background = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().SingleOrDefault()
+            var background = Unpacked().OfType<ChatListBackgroundRowViewModel>().SingleOrDefault()
                 ?? throw new InvalidOperationException("authoritative BackgroundTask did not produce a compact row");
             Assert(background.IsSubagent && background.StatusText.Length > 0, "background row lost its real kind/status");
             background.Item.ApplyHistory([new ReceiverBackgroundTaskOperation
@@ -300,7 +315,7 @@ internal static class ChatListModeChecks
                 Id = "operation", Tool = "read", Summary = "检查样例文件", At = now, Status = "completed"
             }], now, background.Item.HistoryRevision);
             background.Item.IsExpanded = true;
-            list.ScrollIntoView(background);
+            Realize(background);
             list.UpdateLayout();
             Drain();
             Assert(Descendants<TextBlock>(list).Any(text => text.IsVisible && text.Text == "检查样例文件"),
@@ -309,7 +324,7 @@ internal static class ChatListModeChecks
 
             for (var index = 0; index < 8; index++)
             {
-                var extra = new MessageItemViewModel(friend, $"补充消息 {index + 1}：用于验证历史前插时的滚动锚定。",
+                var extra = new MessageItemViewModel(index % 2 == 0 ? friend : null, $"补充消息 {index + 1}：用于验证历史前插时的滚动锚定。",
                     now.AddMinutes(8 + index)) { MessageId = Guid.NewGuid() };
                 group.AppendTimeline(extra, now.AddMinutes(8 + index));
             }
@@ -414,11 +429,11 @@ internal static class ChatListModeChecks
                 entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, TimelineActivities = true });
             UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
             Pause(500);
-            var groups = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().ToArray();
-            Assert(groups.Length == 1 && !groups[0].IsExpanded && groups[0].Owner == friend
-                && groups[0].Items.Select(row => row.View.ActivityId).SequenceEqual(
+            var originalRun = Tools();
+            Assert(!originalRun.IsExpanded && originalRun.Owner == friend
+                && originalRun.Items.Cast<ChatListActivityRowViewModel>().Select(row => row.View.ActivityId).SequenceEqual(
                     new[] { "synth-skill", "synth-tool", "synth-tool-other-turn", "synth-unturned" })
-                && surface.VisibleRows[surface.VisibleRows.IndexOf(groups[0]) + 1] is ChatListActivityRowViewModel { IsPlan: true },
+                && surface.VisibleRows[surface.VisibleRows.IndexOf(originalRun) + 1] is ChatListActivityRowViewModel { IsPlan: true },
                 "plan adjustment must divide otherwise consecutive tools without moving them");
             // 只有真正绑定阶段的观测被折进阶段摘要；两位好友重叠的阶段各折各的，其余行留在原时间位置。
             folded = surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().ToArray();
@@ -455,7 +470,7 @@ internal static class ChatListModeChecks
                 "适度聚合 did not fold the earlier finished phases again");
 
             // 聚合行原位展开：子行是原始观测，不是新造的摘要。
-            var activityGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
+            var activityGroup = Tools();
             Assert(!activityGroup.IsExpanded, "expanded mode changed the saved group state");
             activityGroup.IsExpanded = true;
             Pause(150);
@@ -486,14 +501,14 @@ internal static class ChatListModeChecks
 
             surface.Filter!.ShowSkills = false;
             Pause(220);
-            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single().Items.Count == 3
-                && surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().SelectMany(g => g.Items)
+            Assert(Tools().Items.Count == 3
+                && surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().SelectMany(g => g.Items).OfType<ChatListActivityRowViewModel>()
                     .Concat(surface.VisibleRows.OfType<ChatListActivityRowViewModel>()).All(row => !row.IsSkill),
                 "Skill filter did not hide the real Skill row");
 
             Assert(surface.Activities!.HasMoreHistory, "initial page did not expose older history");
-            var filteredRun = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
-            Assert(filteredRun.Key == "synth-skill" && filteredRun.Items[0].View.ActivityId == "synth-tool",
+            var filteredRun = Tools();
+            Assert(filteredRun.Key == "synth-skill" && ((ChatListActivityRowViewModel)filteredRun.Items[0]).View.ActivityId == "synth-tool",
                 "the filtered Skill was not the original run boundary");
             filteredRun.IsExpanded = true;
             Pause(150);
@@ -509,13 +524,13 @@ internal static class ChatListModeChecks
             Pause(250);
             Assert(surface.Activities.Items.Count == 10 && surface.Activities.Items.Any(row => row.View.ActivityId == "synth-older"),
                 "NextSequence history page did not prepend the older observation");
-            var extended = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
-            Assert(extended.IsExpanded && extended.Items.Count == 4 && extended.Items[0].View.ActivityId == "synth-head"
-                && extended.Items[1].View.ActivityId == "synth-tool", "history prepend lost expansion behind a hidden Skill");
+            var extended = Tools();
+            Assert(extended.IsExpanded && extended.Items.Count == 4 && ((ChatListActivityRowViewModel)extended.Items[0]).View.ActivityId == "synth-head"
+                && ((ChatListActivityRowViewModel)extended.Items[1]).View.ActivityId == "synth-tool", "history prepend lost expansion behind a hidden Skill");
             Assert(pagingScroll.VerticalOffset > beforeOffset + 1 && Math.Abs(EarlyTop() - earlyTop) <= 1,
                 $"older page shifted the visible message from {earlyTop} to {EarlyTop()} (offset {beforeOffset} to {pagingScroll.VerticalOffset})");
             surface.Filter.ShowSkills = true;
-            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single() is { IsExpanded: true, Items.Count: 5 },
+            Assert(Tools() is { IsExpanded: true, Items.Count: 5 },
                 "restoring the hidden Skill collapsed the extended group");
             surface.Activities.Reset();
             Pause(500);
@@ -580,11 +595,7 @@ internal static class ChatListModeChecks
             Pause(120);
 
             // Compact row exists, and the full bubble is not instantiated until the row is opened.
-            list.ScrollIntoView(first);
-            list.UpdateLayout();
-            Pause(150);
-            var container = list.ItemContainerGenerator.ContainerFromItem(first) as DependencyObject
-                ?? throw new InvalidOperationException("threaded row was not realized");
+            var container = Realize(first);
             var rowButton = Descendants<Button>(container).FirstOrDefault(button => button.Name == "RowButton")
                 ?? throw new InvalidOperationException("compact row button was not found");
             Assert(rowButton.IsVisible, "compact row is hidden");
@@ -596,16 +607,14 @@ internal static class ChatListModeChecks
             // 数量胶囊按真实回复定位：展开的是那条回复自己的行，不是主楼。
             capsule!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, capsule));
             Pause(200);
-            Assert(reply.IsListExpanded, "the reply-count capsule did not locate the first loaded reply row");
+            var replyGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Contains(reply));
+            Assert(reply.IsListExpanded && replyGroup.IsExpanded && Descendants<SelectableMessage>(list)
+                .Any(body => body.IsVisible && body.DataContext == reply), "the reply capsule did not reveal the grouped reply");
             Assert(!first.IsListExpanded, "the reply-count capsule expanded the root instead of locating its reply");
             reply.IsListExpanded = false;
 
             first.IsListExpanded = true;
-            list.ScrollIntoView(first);
-            list.UpdateLayout();
-            Pause(300);
-            var expandedContainer = list.ItemContainerGenerator.ContainerFromItem(first) as DependencyObject
-                ?? throw new InvalidOperationException("expanded row was not realized");
+            var expandedContainer = Realize(first);
             Assert(Descendants<SelectableMessage>(expandedContainer).Any(body => body.IsVisible),
                 "expanding the row did not show the reused message body");
             Assert(!Descendants<TextBlock>(expandedContainer).Any(text => text.Text.Contains("回复：", StringComparison.Ordinal)),
@@ -620,11 +629,7 @@ internal static class ChatListModeChecks
             first.IsListExpanded = false;
 
             // 引用胶囊按真实 ReplyToMessageId 定位被回复的那条消息，并且不会顺带展开自己这一行。
-            list.ScrollIntoView(replyToMe);
-            list.UpdateLayout();
-            Pause(250);
-            var replyContainer = list.ItemContainerGenerator.ContainerFromItem(replyToMe) as DependencyObject
-                ?? throw new InvalidOperationException("reply row was not realized");
+            var replyContainer = Realize(replyToMe);
             var quote = Descendants<Button>(replyContainer).FirstOrDefault(button => button.Name == "QuoteCapsule")
                 ?? throw new InvalidOperationException("reply row did not render its quote capsule");
             Assert(quote.IsVisible, "quote capsule is hidden on a reply that has a real reply target");
@@ -635,24 +640,20 @@ internal static class ChatListModeChecks
             myMessage.IsListExpanded = false;
 
             // 只有 thread root 关系的回复没有真实回复目标：它不带引用胶囊。
-            list.ScrollIntoView(rootOnly);
-            list.UpdateLayout();
-            Pause(200);
-            var rootOnlyContainer = list.ItemContainerGenerator.ContainerFromItem(rootOnly) as DependencyObject
-                ?? throw new InvalidOperationException("root-only reply row was not realized");
+            var rootOnlyContainer = Realize(rootOnly);
             Assert(!Descendants<Button>(rootOnlyContainer).Any(button => button.Name == "QuoteCapsule" && button.IsVisible),
                 "a reply without a real ReplyToMessageId still showed a quote capsule");
 
             Assert(Descendants<TextBlock>(rootOnlyContainer).Any(text => text.Name == "ThreadMark" && text.IsVisible),
                 "a thread-only reply did not show its non-interactive label");
-            list.ScrollIntoView(replyToMe);
+            Realize(replyToMe);
             list.UpdateLayout();
             Pause(250);
             Save(window, output, "list-mode-reply-row-light.png");
 
             surface.Filter!.MentionsMe = true;
             Pause(250);
-            var mentioned = list.Items.OfType<MessageItemViewModel>().ToArray();
+            var mentioned = Unpacked().OfType<MessageItemViewModel>().ToArray();
             Assert(mentioned.Length == 2 && mentioned.Contains(mention) && mentioned.Contains(replyToMe),
                 $"涉及我 returned {mentioned.Length} rows instead of the @Exia message and the reply that answers me");
             Assert(!mentioned.Contains(myMessage) && !mentioned.Contains(rootOnly),
@@ -685,7 +686,7 @@ internal static class ChatListModeChecks
             var appended = new MessageItemViewModel(friend, "实时追加：这条消息只验证列表的增量可见性。", now.AddMinutes(6)) { MessageId = Guid.NewGuid() };
             group.AppendTimeline(appended, now.AddMinutes(6));
             Pause(300);
-            Assert(list.Items.Contains(appended), "live message did not appear in the list projection");
+            Assert(Unpacked().Contains(appended), "live message did not appear in the list projection");
 
             // The list control stays alive while bubbles are shown, so a mode switch must not reset its scroll position.
             var scroll = Descendants<ScrollViewer>(list).First();
@@ -1443,9 +1444,9 @@ internal static class ChatListModeChecks
             Assert(history.SequenceEqual(new long[] { 5 }) && feed.Items.Count == 5, "first cursor skipped a superseded observation");
             void CheckRuns()
             {
-                Assert(list.VisibleRows[^3] is ChatListActivityGroupViewModel left && left.Items.Select(item => item.View.ActivityId).SequenceEqual(new[] { "A1", "A2" })
+                Assert(list.VisibleRows[^3] is ChatListActivityGroupViewModel left && left.Items.Cast<ChatListActivityRowViewModel>().Select(item => item.View.ActivityId).SequenceEqual(new[] { "A1", "A2" })
                     && list.VisibleRows[^2] is ChatListActivityRowViewModel middle && middle.View.ActivityId == "B"
-                    && list.VisibleRows[^1] is ChatListActivityGroupViewModel right && right.Items.Select(item => item.View.ActivityId).SequenceEqual(new[] { "A3", "A4" }),
+                    && list.VisibleRows[^1] is ChatListActivityGroupViewModel right && right.Items.Cast<ChatListActivityRowViewModel>().Select(item => item.View.ActivityId).SequenceEqual(new[] { "A3", "A4" }),
                     "equal-time B changed position and joined the two A runs");
             }
             CheckRuns();

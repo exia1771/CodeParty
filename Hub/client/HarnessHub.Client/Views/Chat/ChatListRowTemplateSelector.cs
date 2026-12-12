@@ -65,7 +65,8 @@ public sealed class MentionsSelfVisibilityConverter : IMultiValueConverter
 public sealed class InvolvesSelfVisibilityConverter : IMultiValueConverter
 {
     public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture) =>
-        values.Length >= 2 && values[0] is { } item && values[1] is ChatListFilterViewModel filter && filter.Involves(item)
+        values.Length >= 2 && values[0] is { } item && values[1] is ChatListFilterViewModel filter
+            && (item is ChatListActivityGroupViewModel group ? group.Items.Any(filter.Involves) : filter.Involves(item))
             ? Visibility.Visible
             : Visibility.Collapsed;
 

@@ -2460,6 +2460,32 @@ internal static class ChatRedesignPhase1Checks
         Assert(next.Plan?.Current?.Id == "rewrite", "confirmed same-round plan replacement stayed blocked");
     }
 
+    private static void CheckMixedFont(FontFamily font, string chinese, string english)
+    {
+        Assert(font.FamilyMaps.Count == 2 && font.FamilyMaps[0].Target.StartsWith(chinese + ",", StringComparison.Ordinal)
+            && font.FamilyMaps[1].Target.StartsWith(english + ",", StringComparison.Ordinal),
+            "the mixed script font maps did not reach the control");
+        // A Windows installation without the Chinese language pack can only check the maps.
+        if (chinese != "SimSun") return;
+        var sample = new TextBlock { FontFamily = font, FontSize = 16, Text = "汉字，Code123" };
+        sample.Measure(new Size(280, 40));
+        sample.Arrange(new Rect(0, 0, 280, 40));
+        new RenderTargetBitmap(280, 40, 96, 96, PixelFormats.Pbgra32).Render(sample);
+        static IEnumerable<GlyphRun> Glyphs(Drawing? drawing)
+        {
+            if (drawing is GlyphRunDrawing glyph) yield return glyph.GlyphRun;
+            if (drawing is DrawingGroup group)
+                foreach (var child in group.Children)
+                    foreach (var run in Glyphs(child)) yield return run;
+        }
+        var runs = Glyphs(VisualTreeHelper.GetDrawing(sample)).ToList();
+        foreach (var (text, expected) in new[] { ("汉字，", chinese), ("Code123", english) })
+            Assert(text.All(c => runs.Any(run => run.Characters?.Contains(c) == true &&
+                run.GlyphTypeface.FamilyNames.Values.Contains(expected))), $"mixed glyphs did not use {expected}");
+    }
+
+    private static string ChineseChoice(FontPreference font) => font.Families.Contains("SimSun") ? "SimSun" : "Segoe UI";
+
     private static void CheckFontSettings(Phase1MainWindowFixture fixture, string? output)
     {
         var shell = fixture.Shell;
@@ -2475,8 +2501,16 @@ internal static class ChatRedesignPhase1Checks
             var options = (ItemsControl)window.FindName("FontOptions");
             var nav = (RadioButton)window.FindName("FirstCategory");
             var pickers = Descendants<ComboBox>(options).Where(c => c.Name == "FamilyPicker" && c.IsVisible).ToArray();
+            var chinese = Descendants<ComboBox>(options).Where(c => c.Name == "ChineseFamilyPicker" && c.IsVisible).ToArray();
+            var han = ChineseChoice(settings.MenuFont);
+            var legacy = new FontPreference("Settings.MenuFont", 13);
+            legacy.Restore("Consolas", 15);
+            Assert(legacy.ChineseFamily == "Consolas" && legacy.Family == "Consolas" && legacy.Size == 15,
+                "a legacy font selection did not migrate");
+            legacy.Restore("Arial", 16, string.Empty);
+            Assert(legacy.ChineseFamily == "" && legacy.Family == "Arial", "explicit Chinese system choice was overwritten");
             var inputs = Descendants<TextBox>(options).Where(c => c.Name == "FontPixels").ToArray();
-            Assert(pickers.Length == 3 && inputs.Length == 3 && pickers.All(c => c.SelectedIndex == 0),
+            Assert(pickers.Length == 3 && chinese.Length == 3 && inputs.Length == 3 && pickers.Concat(chinese).All(c => c.SelectedIndex == 0),
                 "font settings did not start on the system choice");
             Phase1MainWindowFixture.SaveElement(window, output, "fonts-default.png");
             void Input(int index, string text)
@@ -2489,27 +2523,34 @@ internal static class ChatRedesignPhase1Checks
             Input(0, "15");
             pickers[0].SelectedItem = "Consolas";
             Drain();
-            Assert(nav.FontSize == 15 && nav.FontFamily.Source.StartsWith("Consolas,", StringComparison.Ordinal)
-                && body.FontSize == 14.5 && settings.TimelineFont.Size == 13, $"settings={settings.MenuFont.Size}/{settings.MenuFont.Family} menu={nav.FontSize}/{nav.FontFamily.Source} chat={body.FontSize} timeline={settings.TimelineFont.Size}");
+            Assert(nav.FontSize == 15 && nav.FontFamily.FamilyMaps[0].Target == ((FontFamily)window.FindResource("Font.Ui")).Source
+                && body.FontSize == 14.5 && settings.TimelineFont.Size == 13, "English font changed another preference");
+            chinese[0].SelectedItem = han;
+            chinese[1].SelectedItem = han;
+            chinese[2].SelectedItem = han;
+            Drain();
+            CheckMixedFont(nav.FontFamily, han, "Consolas");
             Input(1, "16");
             pickers[1].SelectedItem = "Arial";
             Input(2, "14");
             pickers[2].SelectedItem = "Consolas";
             Drain();
-            Assert(body.FontFamily.Source.StartsWith("Arial,", StringComparison.Ordinal) && body.FontSize == 16
-                && body.Document.FontFamily.Source == body.FontFamily.Source && body.LineHeight >= 25
+            CheckMixedFont(body.Document.FontFamily, han, "Arial");
+            CheckMixedFont((FontFamily)window.FindResource("Font.TimelineBody"), han, "Consolas");
+            Assert(body.FontSize == 16 && ReferenceEquals(body.Document.FontFamily, body.FontFamily) && body.LineHeight >= 25
                 && settings.TimelineFont.Size == 14 && nav.FontSize == 15, "font choices were coupled or stale");
             Assert(Equals(code, window.FindResource("Font.Code")), "a font switch replaced the code font");
             Phase1MainWindowFixture.SaveElement(window, output, "fonts-independent.png");
             window.Width = 560;
             Drain();
-            Assert(pickers.All(picker => picker.ActualWidth >= 70), "font selection collapsed at minimum settings width");
+            Assert(pickers.Concat(chinese).All(picker => picker.ActualWidth >= 110), "font selection collapsed at minimum settings width");
             Phase1MainWindowFixture.SaveElement(window, output, "fonts-narrow.png");
             foreach (var font in settings.TextFonts)
             {
                 var reset = Descendants<Button>(options).Single(b => b.Command == font.ResetSize);
                 InvokeButton(reset);
-                Assert(font.Family.Length > 0, "size reset cleared a font selection");
+                Assert(font.Family.Length > 0 && font.ChineseFamily == han, "size reset cleared a font selection");
+                font.ChineseFamily = string.Empty;
                 font.Family = string.Empty;
             }
             Drain();
@@ -2850,7 +2891,7 @@ internal static class ChatRedesignPhase1Checks
         viewInListBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         Drain();
         Assert(chat.IsListMode && aliceR2Live.CurrentMessage is { MessageId: { } messageId, IsListExpanded: true } selected
-            && chat.LastListNavigationTarget?.MessageId == messageId && fixture.ListSurface.VisibleRows.Contains(selected),
+            && chat.LastListNavigationTarget?.MessageId == messageId && ContainsRow(fixture.ListSurface, selected),
             "ViewInListButton did not switch real MainWindow to List mode with stable identity");
 
         var listSurface = fixture.ListSurface;
@@ -2920,8 +2961,9 @@ internal static class ChatRedesignPhase1Checks
         Drain();
         fixture.CaptureWindow(output, "timeline-wide-light.png");
         var run = listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
-            .Single(g => g.Items.Any(item => item.View.ActivityId == "list-read"));
-        Assert(run.Items.Count == 3 && run.Owner == fixture.Alice && !run.IsExpanded, "wrong default group owner or contents");
+            .Single(g => g.Items.OfType<ChatListActivityRowViewModel>().Any(item => item.View.ActivityId == "list-read"));
+        Assert(run.Items.Count == 4 && run.Items[^1] == aliceR2Live.CurrentMessage && run.Owner == fixture.Alice && !run.IsExpanded,
+            "the last message did not join its preceding tools");
         var runContainer = RealizeListRow(run, "activity group");
         var expandRun = Descendants<Button>(runContainer).Single(b => b.Name == "RowButton");
         Assert(expandRun.ToolTip is not null && expandRun.Focusable
@@ -2932,7 +2974,7 @@ internal static class ChatRedesignPhase1Checks
         var toolButton = Descendants<Button>(runContainer).First(b => b.Name == "RowButton" && b.DataContext == run.Items[0]);
         InvokeButton(toolButton);
         Drain();
-        Assert(run.IsExpanded && run.Items[0].IsExpanded
+        Assert(run.IsExpanded && ((ChatListActivityRowViewModel)run.Items[0]).IsExpanded
             && Descendants<Border>(runContainer).Any(b => b.Name == "ActivityDetail" && b.IsVisible),
             "group or tool did not open inline");
         Descendants<ScrollViewer>(listRows).First().ScrollToBottom();
@@ -2960,7 +3002,11 @@ internal static class ChatRedesignPhase1Checks
         Assert(planRow.PlanEntries?.Count == 3 && planRow.StatusIconKind == "Info", "plan snapshot or observed status missing");
         Descendants<ScrollViewer>(listRows).First().ScrollToTop();
         Drain();
+        var firstRun = listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Contains(fixture.DirectReplyToRoot1));
+        firstRun.IsExpanded = true;
+        Drain();
         CheckPlanHierarchy(listRows, planRow);
+        firstRun.IsExpanded = false;
         fixture.CaptureWindow(output, "timeline-plan-light.png");
         InvokeButton(planHeader);
         Drain();
@@ -2997,9 +3043,9 @@ internal static class ChatRedesignPhase1Checks
                 HarnessHub.Client.Localization.Loc.T("Chat.List.OnlyInvolvesMe"), StringComparison.Ordinal));
         involvesSwitch.IsChecked = true;
         Drain();
-        Assert(listSurface.VisibleRows.Contains(fixture.DirectReplyToRoot1),
+        Assert(ContainsRow(listSurface, fixture.DirectReplyToRoot1),
             "direct reply to Exia's root did not match 仅看涉及我 filter");
-        Assert(!listSurface.VisibleRows.Contains(fixture.TopicOnlyReply),
+        Assert(!ContainsRow(listSurface, fixture.TopicOnlyReply),
             "topic-only reply (ParentMessageId without ReplyToMessageId) wrongly matched 仅看涉及我 filter");
         Assert(listSurface.VisibleRows.Contains(fixture.PendingApproval),
             "pending approval card was dropped by 仅看涉及我 filter");
@@ -3011,7 +3057,8 @@ internal static class ChatRedesignPhase1Checks
         toolsSwitch.IsChecked = false;
         Drain();
         Assert(!listSurface.Filter.ShowTools && !listSurface.Filter.ShowSkills
-            && !listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Any()
+            && !listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>().SelectMany(group => group.Items)
+                .OfType<ChatListActivityRowViewModel>().Any()
             && !listSurface.VisibleRows.OfType<ChatListActivityRowViewModel>().Any(r => !r.IsPlan),
             "ChatListFilterPanel Tools & Skills toggle did not filter real activity rows");
 
@@ -3121,11 +3168,17 @@ internal static class ChatRedesignPhase1Checks
         {
             for (var attempt = 0; attempt < 4; attempt++)
             {
-                listRows.ScrollIntoView(item);
+                var group = listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>().FirstOrDefault(g => g.Items.Contains(item));
+                if (group != null) group.IsExpanded = true;
+                listRows.ScrollIntoView(group ?? item);
                 listRows.UpdateLayout();
                 Drain();
-                if (listRows.ItemContainerGenerator.ContainerFromItem(item) is DependencyObject found)
-                    return found;
+                if (listRows.ItemContainerGenerator.ContainerFromItem(group ?? item) is DependencyObject found)
+                {
+                    if (group == null) return found;
+                    if (Descendants<ItemsControl>(found).Single(control => control.Name == "Details")
+                        .ItemContainerGenerator.ContainerFromItem(item) is DependencyObject child) return child;
+                }
             }
             throw new InvalidOperationException($"{label} row not realized in List mode");
         }
@@ -3220,6 +3273,9 @@ internal static class ChatRedesignPhase1Checks
             "opened off-page pending card did not expose live Confirm/Decline actions");
     }
 
+    private static bool ContainsRow(ChatListView surface, object row) => surface.VisibleRows.Contains(row)
+        || surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Any(group => group.Items.Contains(row));
+
     private static void CheckToolHierarchy(ListBox rows, ChatListActivityGroupViewModel run, int indent)
     {
         var root = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(run);
@@ -3233,7 +3289,9 @@ internal static class ChatRedesignPhase1Checks
             var mark = Descendants<Border>(button).Single(b => b.Name == "TypeMark");
             return Left(mark) + mark.ActualWidth / 2;
         }
-        Assert(children.Length == run.Items.Count && children.All(child => child.ActualHeight <= 42
+        Assert(children.Length == run.Items.OfType<ChatListActivityRowViewModel>().Count()
+            && buttons.Skip(1).Select(button => button.DataContext).SequenceEqual(run.Items)
+            && children.All(child => child.ActualHeight <= 42
             && Math.Abs(GlyphLeft(child) - GlyphLeft(parent) - indent) <= 1
             && Math.Abs(MarkerCenter(child) - MarkerCenter(parent)) <= 1),
             $"tool content lost its {indent} DIP indentation or moved the type marker");
@@ -3278,7 +3336,7 @@ internal static class ChatRedesignPhase1Checks
         var name = Descendants<TextBlock>(message).Single(text => text.Name == "MessageAuthor");
         var preview = Descendants<TextBlock>(message).Single(text => text.Name == "BodyPreview");
         Assert(name.FontSize - preview.FontSize is >= 2 and <= 5 && name.FontWeight == FontWeights.Medium
-            && preview.FontWeight == FontWeights.Normal && preview.Foreground == rows.FindResource("Brush.TextMuted"),
+            && preview.FontWeight == FontWeights.Normal && preview.Foreground == rows.FindResource("Brush.TextSubtle"),
             "author no longer stands out from the secondary message");
         var avatar = Descendants<Avatar>(message).First(control => control.IsVisible && control.ImageSource == null);
         var initial = (TextBlock)avatar.Template.FindName("InitialText", avatar);
@@ -3296,8 +3354,9 @@ internal static class ChatRedesignPhase1Checks
             var time = Descendants<TextBlock>(tool).Single(text => text.Name == "OperationTime");
             var icon = Descendants<HubIcon>(tool).Single(control => control.Name == "OperationIcon");
             double Center(FrameworkElement child) => child.TranslatePoint(new Point(0, child.ActualHeight / 2), tool).Y;
-            Assert(owner.FontSize == name.FontSize && label.Foreground == rows.FindResource(brush)
-                && icon.Foreground == label.Foreground && Math.Abs(Center(owner) - Center(label)) <= 1
+            Assert(!owner.IsVisible && label.Foreground == rows.FindResource(brush)
+                && icon.Foreground == label.Foreground && Descendants<TextBlock>(tool)
+                    .Single(text => text.Name == "Preview").Foreground == rows.FindResource("Brush.TextSubtle")
                 && Math.Abs(Center(time) - Center(label)) <= 1 && tool.ActualHeight <= 42,
                 $"timeline owner, time and {id} lost alignment or category color");
         }
@@ -3315,9 +3374,8 @@ internal static class ChatRedesignPhase1Checks
         Assert(plan.PlanEntries!.Select(step => step.OperationCount).SequenceEqual(new[] { 0, 1, 0 })
             && Descendants<TextBlock>(root).Count(text => text.Name == "StepCount" && text.IsVisible) == 1,
             "plan counts included a different revision, or displayed unverified counts");
-        var helper = rows.Items.OfType<ChatListBackgroundRowViewModel>().Single(row => row.Item.Row.Source.Task.Id == "bg-alice-r1");
-        var helperRow = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(helper);
-        Assert(Descendants<TextBlock>(helperRow).Any(text => text.IsVisible && text.Name == "ActivityCount"
+        Assert(Descendants<TextBlock>(rows).Any(text => text.IsVisible && text.Name == "ActivityCount"
+            && text.DataContext is ChatListBackgroundRowViewModel helper && helper.Item.Row.Source.Task.Id == "bg-alice-r1"
             && text.Text == Loc.F("Background.0044", 7)), "the subagent count was not taken from ActivityCount");
         var meter = Descendants<ProgressBar>(root).Single(bar => bar.IsVisible);
         Assert(Math.Abs(meter.Value - 1.0 / 3) < .001, "the plan meter did not reflect reported counts");
@@ -3367,8 +3425,26 @@ internal static class ChatRedesignPhase1Checks
             Phase1MainWindowFixture.SaveElement(pop, output, "timeline-popout-480.png");
 
             var rows = (ListBox)surface.FindName("Rows");
+            var feed = surface.Activities!;
+            var firstTool = feed.Items.Single(row => row.View.ActivityId == "act-read-1").View;
+            var otherTool = feed.Items.Single(row => row.View.ActivityId == "act-cmd-1").View;
+            var extra = Enumerable.Range(0, 60).Select(i =>
+            {
+                var at = firstTool.StartedAt.AddMinutes(3).AddSeconds(5 + i * .7);
+                var duration = 120 + i * 73;
+                var group = i / 3;
+                return (group % 2 == 0 ? firstTool : otherTool) with
+                {
+                    ActivityId = $"long-{i}", Sequence = 11 + i,
+                    Subtype = new[] { "read", "edit", "command", "search", "read", "read", "skill", "fetch" }[(i + group * 2) % 8],
+                    StartedAt = at, ObservedAt = at.AddMilliseconds(duration), EndedAt = at.AddMilliseconds(duration), DurationMs = duration,
+                    Summary = null, TurnKey = null, PlanEntryId = null, SessionTaskId = null
+                };
+            }).ToArray();
+            feed.ApplyPage(new TimelineActivityPage(fixture.ProjectId, fixture.BranchId, extra, false, 70));
+            Drain();
             var run = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(group =>
-                group.Items.Any(item => item.View.ActivityId == "list-read"));
+                group.Items.OfType<ChatListActivityRowViewModel>().Any(item => item.View.ActivityId == "list-read"));
             var plan = surface.Activities!.Items.Single(item => item.View.ActivityId == "act-plan-1");
             Button Header(object row)
             {
@@ -3409,7 +3485,7 @@ internal static class ChatRedesignPhase1Checks
                 Assert(tool.Focus(), "tool could not receive focus");
                 InvokeButton(tool);
                 Drain();
-                Assert(tool.IsKeyboardFocused && run.Items[0].IsExpanded
+                Assert(tool.IsKeyboardFocused && ((ChatListActivityRowViewModel)run.Items[0]).IsExpanded
                     && Descendants<Border>(tool).Single(b => b.Name == "OperationGlyph").BorderThickness.Left == 2,
                     "the opened tool lost focus or its focus indicator");
                 viewer.ScrollToBottom();
@@ -3446,13 +3522,29 @@ internal static class ChatRedesignPhase1Checks
                 }
                 InvokeButton(tool);
                 Drain();
-                Assert(tool.IsKeyboardFocused && !run.Items[0].IsExpanded, "closing a tool moved focus");
+                Assert(tool.IsKeyboardFocused && !((ChatListActivityRowViewModel)run.Items[0]).IsExpanded, "closing a tool moved focus");
                 header.Focus();
                 InvokeButton(header);
                 Drain();
                 Assert(header.IsKeyboardFocused && !run.IsExpanded, "closing the group moved focus");
                 viewer.ScrollToTop();
                 Drain();
+                var mixedGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
+                    .Single(group => group.Items.Contains(fixture.DirectReplyToRoot1));
+                Assert(mixedGroup.Items is [ChatListActivityRowViewModel { View.Subtype: "read" },
+                    ChatListBackgroundRowViewModel { IsSubagent: true }, ChatListActivityRowViewModel { View.Subtype: "edit" },
+                    MessageItemViewModel { ReplyToMessageId: not null }] && !mixedGroup.IsExpanded, "mixed friend run lost order or default collapse");
+                var mixedButton = Header(mixedGroup);
+                Phase1MainWindowFixture.SaveElement(pop, output, $"mixed-closed-{suffix}.png");
+                Assert(mixedButton.Focus(), "mixed header could not receive focus");
+                InvokeButton(mixedButton);
+                Drain();
+                Assert(mixedButton.IsKeyboardFocused && mixedGroup.IsExpanded, "mixed group lost focus on open");
+                var mixedContainer = (DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(mixedGroup);
+                var ordered = Descendants<Button>(mixedContainer).Where(b => b.Name == "RowButton" && b.DataContext != mixedGroup);
+                Assert(ordered.Select(b => b.DataContext).SequenceEqual(mixedGroup.Items) && ordered.All(b => b.ActualHeight <= 42),
+                    "expanded mixed items moved or wrapped");
+                Phase1MainWindowFixture.SaveElement(pop, output, $"mixed-open-{suffix}.png");
                 var planButton = Header(plan);
                 Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-closed-{suffix}.png");
                 Assert(planButton.Focus(), "the plan header could not receive focus");
@@ -3474,21 +3566,25 @@ internal static class ChatRedesignPhase1Checks
                     var jump = (MenuItem)menu.Items[0];
                     Assert(menu.IsOpen && menu.PlacementTarget == planButton && jump.DataContext == plan
                         && jump.IsVisible && jump.Focus(), "plan menu lost keyboard access or attribution");
+                    var han = ChineseChoice(pref);
+                    fixture.Shell.Settings.MenuFont.ChineseFamily = han;
                     fixture.Shell.Settings.MenuFont.Family = "Consolas";
                     fixture.Shell.Settings.MenuFont.Size = 15;
                     Drain();
-                    Assert(jump.FontSize == 15 && jump.FontFamily.Source.StartsWith("Consolas,", StringComparison.Ordinal),
+                    CheckMixedFont(jump.FontFamily, han, "Consolas");
+                    Assert(jump.FontSize == 15,
                         "the open context menu ignored the menu font");
                     menu.IsOpen = false;
+                    fixture.Shell.Settings.MenuFont.ChineseFamily = string.Empty;
                     fixture.Shell.Settings.MenuFont.Family = string.Empty;
                     fixture.Shell.Settings.MenuFont.ResetSize.Execute(null);
+                    pref.ChineseFamily = han;
                     pref.Family = "Consolas";
                     Drain();
                     var mixed = Descendants<TextBlock>(rows).First(block => block.Name == "Preview" && block.IsVisible
                         && block.Text.Contains("xaml", StringComparison.Ordinal));
-                    Assert(mixed.FontFamily.Source.StartsWith("Consolas,", StringComparison.Ordinal)
-                        && mixed.FontFamily.Source.Contains("Microsoft YaHei UI", StringComparison.Ordinal)
-                        && mixed.FontSize == 13 && mixed.TextTrimming == TextTrimming.CharacterEllipsis, "mixed timeline font or fallback missing");
+                    CheckMixedFont(mixed.FontFamily, han, "Consolas");
+                    Assert(mixed.FontSize == 13 && mixed.TextTrimming == TextTrimming.CharacterEllipsis, "mixed timeline font or fallback missing");
                     Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-consolas-{suffix}.png");
                     pref.Size = 16;
                     Drain();
@@ -3497,6 +3593,7 @@ internal static class ChatRedesignPhase1Checks
                         "the narrow font switch wrapped a timeline header");
                     Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-16px-{suffix}.png");
                     pref.Size = 13;
+                    pref.ChineseFamily = string.Empty;
                     pref.Family = string.Empty;
                     Drain();
                     planButton.Focus();
@@ -3504,6 +3601,16 @@ internal static class ChatRedesignPhase1Checks
                 InvokeButton(planButton);
                 Drain();
                 Assert(planButton.IsKeyboardFocused && !plan.IsExpanded, "closing the plan moved focus");
+                InvokeButton(mixedButton);
+                Drain();
+                Assert(surface.NavigateTo(ChatListLocateRequest.FromRow(fixture.DirectReplyToRoot1)) == ChatListLocateResult.Revealed,
+                    "direct reply in collapsed mixed group could not be located");
+                Drain();
+                Assert(mixedGroup.IsExpanded && fixture.DirectReplyToRoot1.IsListExpanded &&
+                    surface.VisibleRows.Contains(fixture.PendingApproval), "locating a reply lost the group or pending card");
+                fixture.DirectReplyToRoot1.IsListExpanded = false;
+                mixedGroup.IsExpanded = false;
+                Drain();
             }
         }
         finally

@@ -16,6 +16,9 @@ public sealed class FontPreference : ObservableObject
 
     private readonly string labelKey;
     private string family = string.Empty;
+    private string chineseFamily = string.Empty;
+    private FontFamily? resolved;
+    private (string Chinese, string Latin, string System) resolvedFor;
     private double size;
 
     public FontPreference(string labelKey, double defaultSize)
@@ -23,22 +26,52 @@ public sealed class FontPreference : ObservableObject
         this.labelKey = labelKey;
         size = defaultSize;
         ResetSize = new RelayCommand(() => Size = defaultSize);
-        ObserveLanguage(nameof(Label), nameof(SizeLabel), nameof(ResetLabel));
+        ObserveLanguage(nameof(Label), nameof(SizeLabel), nameof(ResetLabel), nameof(ChineseLabel), nameof(EnglishLabel));
     }
 
     public string Label => Loc.T(labelKey);
+    public string ChineseLabel => $"{Label} · {Loc.T("Settings.ChineseFont")}";
+    public string EnglishLabel => $"{Label} · {Loc.T("Settings.EnglishFont")}";
     public string SizeLabel => Loc.F("Settings.FontSize", Label);
     public string ResetLabel => Loc.F("Settings.FontReset", Label);
     public RelayCommand ResetSize { get; }
     public IReadOnlyList<string> Families => Installed.Value;
 
+    // Family retains the original preference key for Latin text.
     public string Family
     {
         get => family;
-        set
+        set => SetFamily(ref family, value, nameof(Family));
+    }
+
+    public string ChineseFamily
+    {
+        get => chineseFamily;
+        set => SetFamily(ref chineseFamily, value, nameof(ChineseFamily));
+    }
+
+    private void SetFamily(ref string field, string? value, string property)
+    {
+        if (value is not null) SetProperty(ref field, value.Length == 0 || Families.Contains(value) ? value : string.Empty, property);
+    }
+
+    internal FontFamily Resolve(FontFamily ui)
+    {
+        if (ChineseFamily.Length == 0 && Family.Length == 0) return ui;
+        var key = (ChineseFamily, Family, ui.Source);
+        if (resolved is not null && resolvedFor == key) return resolved;
+        string Target(string name) => name.Length == 0 ? ui.Source : $"{name}, {ui.Source}";
+        // WPF maps each character before doing glyph fallback. Han, CJK punctuation and
+        // full-width forms must win even when the Latin font contains Chinese glyphs.
+        var font = new FontFamily();
+        font.FamilyMaps.Add(new FontFamilyMap
         {
-            if (value is not null) SetProperty(ref family, value.Length == 0 || Families.Contains(value) ? value : string.Empty);
-        }
+            Unicode = "2E80-2FDF,3000-303F,3100-312F,31A0-31BF,31C0-31EF,3400-4DBF,4E00-9FFF,F900-FAFF,FE10-FE1F,FE30-FE4F,FF00-FFEF,20000-2FA1F,30000-323AF",
+            Target = Target(ChineseFamily)
+        });
+        font.FamilyMaps.Add(new FontFamilyMap { Target = Target(Family) });
+        resolvedFor = key;
+        return resolved = font;
     }
 
     public double Size
@@ -47,9 +80,11 @@ public sealed class FontPreference : ObservableObject
         set { if (value is >= 8 and <= 72) SetProperty(ref size, value); }
     }
 
-    public void Restore(string? savedFamily, double? savedSize)
+    public void Restore(string? savedFamily, double? savedSize, string? savedChineseFamily = null)
     {
         Family = savedFamily ?? string.Empty;
+        // A missing key means a legacy single selection. An explicit empty key means system.
+        ChineseFamily = savedChineseFamily ?? Family;
         if (savedSize is { } px) Size = px;
     }
 }

@@ -29,7 +29,7 @@ public sealed class SettingsViewModel : ObservableObject
         foreach (var font in TextFonts)
             font.PropertyChanged += (_, args) =>
             {
-                if (args.PropertyName is nameof(FontPreference.Family) or nameof(FontPreference.Size))
+                if (args.PropertyName is nameof(FontPreference.Family) or nameof(FontPreference.ChineseFamily) or nameof(FontPreference.Size))
                     OnPropertyChanged(nameof(TextFonts));
             };
     }

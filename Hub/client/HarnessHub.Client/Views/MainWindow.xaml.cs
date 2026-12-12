@@ -478,9 +478,9 @@ public partial class MainWindow : Window
         var ui = (FontFamily)Application.Current.FindResource("Font.Ui");
         void Apply(string key, FontPreference preference)
         {
-            var source = preference.Family.Length == 0 ? ui.Source : $"{preference.Family}, {ui.Source}";
-            if ((resources[$"Font.{key}"] as FontFamily)?.Source != source)
-                resources[$"Font.{key}"] = new FontFamily(source);
+            var font = preference.Resolve(ui);
+            if (!ReferenceEquals(resources[$"Font.{key}"], font))
+                resources[$"Font.{key}"] = font;
             if (!Equals(resources[$"Size.{key}"], preference.Size))
             {
                 resources[$"Size.{key}"] = preference.Size;

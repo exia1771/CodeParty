@@ -2,6 +2,8 @@
   "Chat.PastedTextFileName": "Pasted text",
   "Chat.PastedTextDetail": "{0} characters · {1} lines",
   "Chat.RestorePastedText": "Restore as text",
+  "Settings.ChineseFont": "Chinese font",
+  "Settings.EnglishFont": "English font",
   "Settings.MenuFont": "Menu font",
   "Settings.ChatFont": "Chat body font",
   "Settings.TimelineFont": "Timeline body font",

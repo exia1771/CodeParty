@@ -82,7 +82,7 @@ public sealed record ChatListPhaseSegment(bool IsDone, bool IsCurrent);
 /// A background command / subagent row. It wraps the existing authoritative card so status, owner,
 /// times and the existing detail fields are not copied into a second model.
 /// </summary>
-public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel item)
+public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel item) : ObservableObject
 {
     public BackgroundTaskItemViewModel Item { get; } = item;
 
@@ -124,7 +124,10 @@ public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel i
     /// <summary>Proven user anchor for cross-tab locating. The delivered source message is never used as a user root.</summary>
     public Guid? UserAnchorMessageId => attribution?.AnchorMessageId;
 
-    public void AttachAttribution(ActivityTurnAttribution? value) => attribution = value;
+    public void AttachAttribution(ActivityTurnAttribution? value)
+    {
+        if (SetProperty(ref attribution, value, nameof(Attribution))) OnPropertyChanged(nameof(UserAnchorMessageId));
+    }
 }
 
 public sealed record ChatListPlanStep(string Text, string Status, int OperationCount)
@@ -175,19 +178,17 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
         if (PlanEntries is null || !PlanEntries.SequenceEqual(steps)) PlanEntries = steps;
     }
 
-    internal string RunStart { get; set; } = view.ActivityId;
-
-    internal bool SameFriend(ChatListActivityRowViewModel other) =>
-        View.BranchId == other.View.BranchId && (View.AgentId != Guid.Empty
-            ? View.AgentId == other.View.AgentId
-            : other.View.AgentId == Guid.Empty && View.MembershipId != Guid.Empty && View.MembershipId == other.View.MembershipId);
-
     private MemberViewModel? owner;
     public MemberViewModel? Owner
     {
         get => owner;
-        internal set => SetProperty(ref owner, value);
+        internal set
+        {
+            if (SetProperty(ref owner, value)) OnPropertyChanged(nameof(OwnerName));
+        }
     }
+
+    public string? OwnerName => Owner?.Name;
 
     private bool isExpanded;
     public bool IsExpanded
@@ -284,73 +285,96 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
     public string AccessibleText => $"{Owner?.Name} {KindLabel} {Title} {TimeText} {StatusText} {Timing} {MetaText}";
 }
 
-/// <summary>
-/// Consecutive observations by one friend, independent of native turns and chat attribution.
-/// The rows themselves are kept, so expanding shows the original observations in place; nothing is
-/// summarised beyond counts and durations that the observations actually carry.
-/// </summary>
+/// <summary>One consecutive friend run. Keep the original row objects for expansion and locating.</summary>
 public sealed class ChatListActivityGroupViewModel : ObservableObject
 {
     private bool isExpanded;
 
-    public ChatListActivityGroupViewModel(string key, IReadOnlyList<ChatListActivityRowViewModel> items)
+    public ChatListActivityGroupViewModel(string key, IReadOnlyList<object> items)
     {
         Key = key;
         Items = items;
-    }
-
-    public string Key { get; }
-
-    public IReadOnlyList<ChatListActivityRowViewModel> Items { get; }
-
-    public DateTimeOffset StartedAt => Items[0].StartedAt;
-
-    public string TimeText => Items[0].TimeText;
-
-    public string Title => Loc.F("Chat.List.AggregatedTools", Items.Count);
-
-    public ChatListActivityRowViewModel Latest => Items[^1];
-
-    public MemberViewModel? Owner => Latest.Owner;
-
-    public string IconKind => "Layers";
-
-    public string KindLabel => Title;
-
-    public string Preview => Latest.Preview ?? Latest.KindLabel;
-
-    public string? Timing => HasPartialDuration ? Loc.T("Chat.List.PartialDuration") : DurationText;
-
-    public string StatusIconKind => Items.Any(item => item.StatusIconKind == "Warning") ? "Warning"
-        : Items.Any(item => item.IsRunning) ? "Play"
-        : Items.FirstOrDefault(item => !item.IsCompleted)?.StatusIconKind ?? "Check";
-
-    public string StatusText => Loc.T($"Chat.List.Status.{StatusIconKind}");
-
-    /// <summary>Sum of the durations the observations actually reported; null when none of them did.</summary>
-    public string? DurationText
-    {
-        get
+        Owner = items.Select(row => row switch
         {
-            var known = Items.Where(item => item.View.DurationMs is not null).ToList();
-            if (known.Count == 0) return null;
-            var total = known.Sum(item => item.View.DurationMs ?? 0);
-            return total < 1000 ? $"{total}ms" : $"{total / 1000.0:0.0}s";
+            ChatListActivityRowViewModel tool => tool.Owner,
+            MessageItemViewModel message => message.Author,
+            _ => null
+        }).FirstOrDefault(member => member is not null);
+        OwnerName = Owner?.Name ?? items.OfType<ChatListBackgroundRowViewModel>().FirstOrDefault()?.Item.Owner.Name;
+        TimeText = items[0] switch
+        {
+            ChatListActivityRowViewModel tool => tool.TimeText,
+            ChatListBackgroundRowViewModel background => background.TimeText,
+            MessageItemViewModel message => message.TimeText,
+            _ => throw new ArgumentException(nameof(items))
+        };
+        var durations = items.OfType<ChatListActivityRowViewModel>().Select(item => item.View.DurationMs).ToList();
+        if (durations.Count == items.Count && durations.Any(duration => duration.HasValue))
+        {
+            var total = durations.Sum() ?? 0;
+            DurationText = total < 1000 ? $"{total}ms" : $"{total / 1000.0:0.0}s";
+            HasPartialDuration = durations.Any(duration => duration is null);
         }
     }
 
+    public string Key { get; }
+    public IReadOnlyList<object> Items { get; }
+    public MemberViewModel? Owner { get; }
+    public string? OwnerName { get; }
+    public string TimeText { get; }
+    public string Title => Loc.F("Chat.List.AggregatedTools", Items.Count);
+    public string IconKind => "Layers";
+    public string KindLabel => Title;
+    public string Preview => string.Join(" · ", Items.Select(row => row switch
+    {
+        ChatListActivityRowViewModel tool => tool.KindLabel,
+        ChatListBackgroundRowViewModel { IsSubagent: true } => Loc.T("Chat.List.Subagents"),
+        ChatListBackgroundRowViewModel background => background.KindLabel,
+        MessageItemViewModel { ReplyToMessageId: not null } => Loc.T("Chat.0063"),
+        MessageItemViewModel { IsReply: true } => Loc.T("Chat.0174"),
+        _ => Loc.T("Chat.List.Messages")
+    }).CountBy(label => label).Select(pair => pair.Value == 1 ? pair.Key : $"{pair.Key} ×{pair.Value}"));
+
+    public string CompactPreview => Preview.Replace(" · ", "·", StringComparison.Ordinal);
+
+    public string? DurationText { get; }
     public bool HasDuration => DurationText is not null;
-
-    /// <summary>True when at least one observation in the group reported no duration, so the sum is partial.</summary>
-    public bool HasPartialDuration => HasDuration && Items.Any(item => item.View.DurationMs is null);
-
+    public bool HasPartialDuration { get; }
+    public string? Timing => HasPartialDuration ? Loc.T("Chat.List.PartialDuration") : DurationText;
+    public string StatusIconKind
+    {
+        get
+        {
+            var status = "Check";
+            foreach (var row in Items)
+            {
+                var icon = row switch
+                {
+                    ChatListActivityRowViewModel tool => tool.StatusIconKind,
+                    ChatListBackgroundRowViewModel background => background.Item.StatusKey switch
+                    {
+                        ReceiverWorkItemStatuses.Failed => "Warning",
+                        ReceiverWorkItemStatuses.Running => "Play",
+                        ReceiverWorkItemStatuses.Cancelled => "Stop",
+                        ReceiverWorkItemStatuses.Completed => "Check",
+                        _ => "More"
+                    },
+                    MessageItemViewModel { IsFailed: true } => "Warning",
+                    _ => "Check"
+                };
+                if (icon == "Warning") return icon;
+                if (icon == "Play" || status == "Check") status = icon;
+            }
+            return status;
+        }
+    }
+    public string StatusText => Loc.T($"Chat.List.Status.{StatusIconKind}");
     public bool IsExpanded
     {
         get => isExpanded;
         set => SetProperty(ref isExpanded, value);
     }
-
-    public string AccessibleText => $"{Latest.Owner?.Name} {Title} {Latest.Title} {TimeText} {StatusText} {DurationText}";
+    public string AccessibleText => $"{OwnerName} {Title} {Preview} {TimeText} {StatusText} {DurationText}";
 }
 
 /// <summary>

@@ -339,6 +339,8 @@ public partial class AllSettingsWindow : Window
         NavColumn.Width = new GridLength(narrow ? 156 : 206);
         NavRail.Padding = narrow ? new Thickness(8, 8, 8, 12) : new Thickness(12, 10, 12, 14);
         ContentScroll.Padding = narrow ? new Thickness(18, 8, 18, 16) : new Thickness(28, 10, 28, 22);
+        FontOptions.Tag = narrow;
+        FontHeaders.Margin = new Thickness(narrow ? 0 : 100, 0, 108, 1);
         MemoryPanel.ApplyResponsivePadding(narrow);
     }
 }
