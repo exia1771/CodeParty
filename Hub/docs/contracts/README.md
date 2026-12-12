@@ -19,7 +19,7 @@
 | usage-scenarios.json | 前后端共用的计量边界样例，约定输入和预期结果 |
 | direct-conversations.md | 私聊复用 Project 的类型 / 固定好友、打开与选端、定向消息路由、访问隔离和兼容规则；人工契约 |
 | harness-interactions.md | Harness 主动提问 / 选项 / 确认 / 一次工具批准的卡片、状态机、回传与应用确认；人工契约 |
-| acp-participation.md | 定稿（2026-10-23）：自动接收端的交付边界（C0）、接收报告与租约、`MemberView.receiver` 投影、消息按 ID 读取、输出关联查询、Hub 实例标识；人工契约 |
+| [acp-participation.md](acp-participation.md) | 自动接收端契约。§9 规定收件箱唤醒、分支投递、插入回执和连续 ACK，§15 规定运行指标与能力开关。新 Harness 参阅[接入及验收指南](../../../Receiver/docs/contracts/harness-inbox-and-runtime.md)。 |
 | receiver-discovery.md | 接收端发现与凭证（RD-C1，2026-10-24）：团队接收端凭证、`POST /api/v1/receivers/announce` 报到、桌面“发现好友”一键加为好友并绑定接收端自报的 Token、`DISCOVERY_CONFLICT`；人工契约 |
 | conversation-receivers.md | 好友接收端与会话路由：好友配对与端点档案同步、建群选端与目录浏览（`X-HarnessHub-Receiver-Directory-V2: 1`）、既有会话切端与选径（`X-HarnessHub-Conversation-Receiver-Workspaces: 1`）、好友默认接收端 `default_connector_id`（`X-HarnessHub-Friend-Default-Connector: 1`）及旧客户端兼容；人工契约 |
 | conversation-archive.md | 删除群聊 / 隐藏会话 / 置顶（CA-C1，2026-10-24）：`archived_at` / `pinned_at` / `hidden_at`、桌面归档 / 恢复 / 置顶 / 隐藏方法、删除好友连带归档私聊、归档后 404；人工契约 |
@@ -34,7 +34,7 @@
 | receiver-route-model-settings.md | 会话级模型/思考级别覆盖（RC4，2026-11-04；2026-11-07 可选 provider，见 receiver-model-settings.md §Provider）：按（Project, membership）覆盖好友级设置、同步通道route_overrides/route_receipts、桌面选择器读取；人工契约 |
 | receiver-quotas.md | 好友剩余额度（RQ-C1，2026-11-07，Hub 已实现）：账号级额度快照按 Connector 经 `POST /api/v1/receiver-quotas/sync` 整份覆盖（meta `receiver_quotas`）；余额 / 5 小时 / 周额度 / 积分统一为额度项（kind / unit / remaining / limit / resets_at / level / quality）；桌面 `AgentAdminView.quota` / `MemberView.quota` 投影与四处显示槽位；人工契约 |
 | receiver-runtime-metrics.md | **v0.2 草案（2026-10-24）**：Phase 1（`session_usage`、缓存命中、精确上下文）与 Phase 2 第一批（`context.breakdown` / `turn.outcome` / `tools`）的 Hub 侧已实施并写入 `acp-participation.md` §15.1，DSH 接收端已实现并单测通过；Phase 2 其余（performance / compaction / effective model / reasoning tokens）与 Phase 3、patch 语义仍未生效（patch 独立协商，现行整份覆盖行为不变） |
-| receiver-output-throughput.md | 输出吞吐样本（OT-C1，2026-11-09，已定稿）：`runtime.output_throughput` 单样本块、基础 / checkpoints 独立开关、`turn_wall` / `turn_elapsed` / `api_elapsed` / `decode` 计时与 token 口径、Hub 校验和客户端派生 tok/s；阶段样本在命令完成后发布同轮最新快照，不表示命令速度；取代 performance 草案，不启用 patch |
+| [receiver-output-throughput.md](receiver-output-throughput.md) | 输出速度（OT-C1）。工作中按新用量快照上报阶段平均或单次解码，结束后上报整轮平均。含独立开关、五端映射与缺值规则。 |
 
 `seq` 表示同一 span 的快照顺序；不是累计量，也不是 SSE 序号。Schema 必须启用 format 校验，额外使用严格类型校验防止字符串/布尔值被转换为数字。
 

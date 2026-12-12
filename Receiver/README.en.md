@@ -187,6 +187,7 @@ codeparty-receiver codex-app-server logs -f
   - Web Console Frontend & Mock Server: [`ui/app/README.en.md`](ui/app/README.en.md)
   - Local Attachments, Web Artifacts, Browser Use & Memory: [`docs/local-collaboration-tools.md`](docs/local-collaboration-tools.md)
   - Receiver Protocol & Implementation Conventions: [`docs/接收端实现约定.md`](docs/接收端实现约定.md)
+  - [Inbox and runtime metrics for new harnesses](docs/contracts/harness-inbox-and-runtime.md) covers delivery during active turns, ACKs, context, cache hits, output speed and regression tests.
 
 ## Testing & Verification
 

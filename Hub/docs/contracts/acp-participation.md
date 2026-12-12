@@ -424,12 +424,13 @@ Connector / Agent 从认证主体推导，payload 不得携带 `agent_id` / `con
 
 ## 9. 唤醒、收取与 ACK（对既有接口的使用约定）
 
-不新增接口，只把总任务的规则固定成接收端必须遵守的行为：
+接收端负责收取和确认。新 Harness 可直接复用 [Receiver 收件箱与运行指标接入指南](../../../Receiver/docs/contracts/harness-inbox-and-runtime.md) 中的公共实现。
 
-- SSE `GET /projects/{id}/events` 只用于唤醒；实际事项来自本人 inbox。`receiver.reported`、`participation.receipt`、`interaction.delivery` 等事件不进入模型输入，接收端收到这些类型的 SSE 事件时**不必**为此拉取 inbox（它们从不写 inbox 收件人）。
-- inbox 会返回已 ACK 的条目：按 `event_id` 去重，并翻完 `has_more` 再推进本地拉取游标。
-- 先持久化事件唯一键与处理状态，再推进拉取游标；`inbox.ack` 只推进到“所有较早定向事件都已处置（完成 / 失败 / 跳过 / unknown 已记录）”的连续水位。`unknown` 事项可以被 ACK，但必须留在本地记录并计入报告。
-- 默认节奏（可配置）：项目发现 10 秒；无 SSE 时 inbox 2 秒；SSE 到达立即拉取并合并唤醒；连接失败按 1/2/5/10/30 秒加抖动退避，成功后复位；租约 ttl 90 秒、每 30 秒 renew；路由状态变化立即 report。
+- **唤醒**。支持工作区事件流时，Receiver 可在 `GET /api/v1/receiver-workspaces/events?receiver_instance_id=<uuid>` 上追加 `&inbox_wake=true`。事务提交后，`inbox_wake` 只携带 `project_id`，同项目提示可以合并。详见[工作区事件流](receiver-workspaces.md)。项目事件 SSE 也只能作提示。`receiver.reported`、`participation.receipt`、`interaction.delivery` 及运行指标刷新不产生模型输入。
+- **收取**。以当前 Connector 身份调用 `GET /api/v1/projects/{project_id}/inbox?after=<cursor>`。即使连接着 SSE 也保留轮询，覆盖旧 Hub、断线或漏提示。按项目串行拉取，按 `event_id` 去重。消息按 §7 读取，按[分支会话](branch-sessions.md)路由。卡片答复与关闭按原卡归属处理，关闭通知不作为新提示词。
+- **分页与恢复**。`next_cursor` 用于继续本次分页，不能直接用作 ACK 水位。页中可能包含已 ACK 事件。仅在本地游标为零的首次同步中，才将带 `acknowledged_at` 的新见历史记录标为跳过。该判断覆盖本次同步的所有页，之后以本地持久状态为准。
+- **确认**。先持久化事件 ID 和处理状态。项目内所有分支共用连续终态水位，不能越过任何尚未完成的定向事件。`completed`、`failed`、`skipped` 和已记录并纳入报告的 `unknown` 可推进水位。租约有效时发送 `inbox.ack`，载荷为 `{"through_event_cursor":42}`，该例的幂等键为 `ack:{project_id}:42`。失败不标已确认，重试同一水位沿用同一键，不重复提交原生输入。
+- **节奏**。项目发现默认 10 秒，收件轮询默认 2 秒，唤醒可提前触发拉取。连接失败按 1/2/5/10/30 秒加抖动退避，成功后复位。租约默认 90 秒，每 30 秒续租。路由状态变化立即报告。
 - 自身发出的消息、回执、delivery、报告不得唤醒自己；其他好友的定向消息可以回应，但每条链默认最多 6 轮自动往返或 30 分钟，超限报 `chain_limit_reached` 等待用户。
 
 ### 9.1 运行中消息交付
@@ -437,6 +438,8 @@ Connector / Agent 从认证主体推导，payload 不得携带 `agent_id` / `con
 `meta.entries.turn_steering=true` 时，`message.created` 可带 `steer_active_turn:true`。桌面纯文字通过 `messages.send` 明确请求。Hub 自动为 Harness 的定向消息以及桌面未指定 `steer_active_turn` 的定向附件消息添加标记。附件消息可以有正文，也可以只有图片或文件。桌面显式请求也适用于附件消息。接收端按当前成员、分支、代次、租约和活跃原生回合交付。普通广播、分支引用和发布前已入队的未标记消息按常规队列处理。没有活跃回合、原生端不支持或明确拒绝接收时，按普通输入处理。提交结果不确定时不重复发送。
 
 接收端确认原生端接受后，在所属会话报告 `steered_input:{event_id,message_id,received_at}`。Hub 核对当前会话的定向 Inbox 和代次，只向桌面展示。这是原生端收件回执，当前已经开始的模型请求或工具调用仍可完成。回执不保证模型已读，后续审批不继承此前的批量授权。
+
+`steered_input` 确认的是某条补充消息已被原生端接收，`inbox.ack` 确认的是整个项目已处置到哪个游标。两者独立。例如事件 41 仍在执行，事件 42 已收到插入回执，仍不能 ACK 到 42。先按事件 ID 核实丢失的回执。只有确认未接收时才能安全回队，状态仍不明时记录 `unknown`，不得盲目重发。
 
 ## 10. 错误
 
@@ -587,6 +590,7 @@ Task<ActionOutputsView> GetActionOutputsAsync(Guid projectId, string actionId, C
 
 - `model` / `reasoning` / `context` 的字段与取值同 `runtime-report.schema.json` 对应部分（未知不是 0、上下文不累加、`value` 为 null 时 `quality` 不能是 `reported` / `estimated`）。`usage.coverage` 只能是 `self` 或 `unsupported`（`unsupported` 时四个计数都必须是 `value = null` + `quality = unsupported`）。`turn.duration_ms` 是回应用时（墙钟），不是思考时间；`ended_at ≥ started_at`。`observed_at` 不得晚于服务器时间 5 分钟以上。
 - `session_usage` 可选：只有 `meta.entries.receiver_session_usage = true` 时才允许发送，未声明时带上即 422。形状、`coverage` 与计数规则同 `usage`，但作用域是**这条路由的原生会话累计**；`usage` 仍是最近一轮，两者不能相加，也不进任何用量合计。`cached_input_tokens` 是 `input_tokens` 的子集、`reasoning_output_tokens` 是 `output_tokens` 的子集（两者都已知时服务端校验）；缓存命中率由客户端按 `cached_input_tokens / input_tokens` 计算，服务端不派生、不落库。设计见 `receiver-runtime-metrics.md` §4.1。
+- 运行中收到可信用量快照时即可刷新。上下文占用与会话累计分别维护，每次发送完整的已知 `runtime`。缓存命中优先在 `session_usage` 内计算，不可计算时可改用同一轮 `usage` 的一对计数并明确标注“本轮”。仅 `coverage = self`、输入为正、命中数和输入均有效时计算。已包含缓存的输入不重复加，互斥的未缓存、读缓存和写缓存输入先合并。
 - Phase 2（`meta.entries.receiver_runtime_v2 = true` 时才发，未声明时带上即 422；三块各自可选）：`context.breakdown`、`turn.outcome`、`tools`。规则见下：
   - `context.breakdown`：`system_tokens` / `tools_tokens` / `message_tokens` 三个 `CounterValue`，出现时三个齐全；通常 `estimated`，只有原生明确给出精确构成才 `reported`；不要求相加等于 `used_tokens`，也不当账单。
   - `turn.outcome`：`completed` / `max_tokens` / `cancelled` / `blocked` / `error` / `unknown` 之一，只表示这一轮怎么结束，不表示委托是否完成；不带上游错误正文。
@@ -621,17 +625,19 @@ POST /api/v1/projects/{project_id}/commands
 - 输出吞吐（`meta.entries.receiver_output_throughput = true` 时才发）：可选 `runtime.output_throughput`，表达一条完成样本或已协商阶段样本的同一样本 token 数与耗时；不做实时瞬时速度或时间序列。`turn_elapsed` 阶段样本另需 `meta.entries.receiver_output_throughput_checkpoints = true`；单次模型调用 `scope = call` 另需 `meta.entries.receiver_output_throughput_call = true`。完整规则见[接收端输出吞吐样本](receiver-output-throughput.md)。
 
   ```json
-  "output_throughput": {
-    "sample_id": "turn-7f3c2a",
-    "timing_basis": "turn_wall",
-    "scope": "turn",
-    "token_basis": "main_loop_output",
-    "output_tokens": { "value": 1200, "quality": "reported", "source": "codex.thread_token_usage.total_delta" },
-    "elapsed_ms": { "value": 4000, "quality": "reported", "source": "receiver.turn_wall" }
+  {
+    "output_throughput": {
+      "sample_id": "turn-7f3c2a",
+      "timing_basis": "turn_wall",
+      "scope": "turn",
+      "token_basis": "model_output_total",
+      "output_tokens": { "value": 1200, "quality": "reported", "source": "codex.thread_token_usage.total_delta" },
+      "elapsed_ms": { "value": 4000, "quality": "reported", "source": "receiver.turn_wall" }
+    }
   }
   ```
 
-  - `timing_basis` 只能是 `turn_wall` / `turn_elapsed` / `api_elapsed` / `decode`；`turn_wall` 与 `turn_elapsed` 只允许 `scope = turn`，可能含工具、审批与等待，不能称为纯生成速度。`turn_elapsed` 在命令完成后发布本轮起点到最近 Token 快照的累计输出与对应观测墙钟，不能使用命令耗时，也不要求 `runtime.turn` 已完成；另需阶段能力开关。`decode` 的 `elapsed_ms.quality` 必须是 `reported`，估算耗时不能声明纯解码；`scope = call` 只允许 `decode`，表示单次模型调用，不能写成整轮。
+  - `timing_basis` 只能是 `turn_wall` / `turn_elapsed` / `api_elapsed` / `decode`；`turn_wall` 与 `turn_elapsed` 只允许 `scope = turn`，可能含工具、审批与等待，不能称为纯生成速度。`turn_elapsed` 在收到本轮可信用量快照时即可发布，累计输出与从轮次开始到该快照的耗时固定配对，不能使用命令耗时，也不要求 `runtime.turn` 已完成；另需阶段能力开关。`decode` 的 `elapsed_ms.quality` 必须是 `reported`，估算耗时不能声明纯解码；`scope = call` 只允许 `decode`，表示单次模型调用，不能写成整轮。
   - `scope` 只能是 `turn` / `session` / `call`；`token_basis` 只能是 `visible_output` / `output_with_reasoning` / `main_loop_output` / `model_output_total` / `unknown`。有 `output_tokens.value` 时不能是 `unknown`；不同口径不能拼成一个吞吐值。
   - `output_tokens` / `elapsed_ms` 都是 `CounterValue`；`elapsed_ms.value` 出现时必须为正。客户端派生 `output_tokens * 1000 / elapsed_ms`，不落库、不进入 token / 费用账本。`sample_id` 是不透明关联标识（1–64 字符，只允许 `A-Z a-z 0-9 . _ : -`），不含原生路径、Prompt、消息或凭证。
   - 省略块表示这次没有可信样本；`unknown` / `unsupported` 与“未提供”分开显示。新会话 / 新轮次清除旧样本，已有完成样本只显示为“最近完成的一轮”。

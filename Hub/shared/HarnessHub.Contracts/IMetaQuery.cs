@@ -262,8 +262,8 @@ public sealed record MetaEntriesView
     public bool ReceiverOutputThroughput { get; init; }
 
     /// <summary>
-    /// output_throughput accepts turn_elapsed checkpoints published after a tool completes,
-    /// using the latest observed token snapshot and its matching elapsed time. Requires
+    /// output_throughput accepts turn_elapsed checkpoints when a new usage snapshot arrives.
+    /// Each checkpoint pairs the turn's output so far with elapsed time at observation. Requires
     /// receiver_output_throughput; older Hubs must receive only their supported timing bases.
     /// </summary>
     [JsonPropertyName("receiver_output_throughput_checkpoints")]

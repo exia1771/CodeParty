@@ -1,7 +1,7 @@
 # 接收端输出吞吐样本（OT-C1，2026-11-09）
 
 - 日期：2026-11-09
-- 状态：定稿（支持完成轮次与命令完成后发布的阶段样本，不做实时瞬时速度与时间序列）
+- 状态：定稿。2026-12-13 补充工作中的快照上报、降级顺序和五端映射，沿用原有字段与能力开关。
 - 关系：扩展 `acp-participation.md` §15.1 的 `receivers.report.runtime`；不启用 `receiver-runtime-metrics.md` §4.2 C 的草案 `performance` 块，也不启用 `receiver_runtime_patch`。现行 runtime 仍是整份覆盖写。
 - 项目：Code Party（契约 / 服务端 / 客户端）+ 各接收端
 
@@ -17,24 +17,28 @@
 
 ## 2. 样本块
 
-`meta.entries.receiver_output_throughput = true` 时，`receivers.report` 的 `runtime` 可带可选 `output_throughput`；未声明时带上按未知字段 422。旧 Hub 不认识该字段，因此接收端只在看到开关时才发。
+`meta.entries.receiver_runtime` 与 `meta.entries.receiver_output_throughput` 均为 `true` 时，`receivers.report` 的 `runtime` 可带一个 `output_throughput`。未协商的字段在旧 Hub 上可能触发 422。
 
-`turn_elapsed` 另需 `meta.entries.receiver_output_throughput_checkpoints = true`，且同时满足上述基础开关；不能把基础开关当作旧 Hub 已认识新增计时枚举的证据。新增开关未启用时，Receiver 继续只上报既有完成样本。
+`turn_elapsed` 另需 `meta.entries.receiver_output_throughput_checkpoints = true`。该开关与单次调用开关相互独立。
 
 `scope = call`（单次模型调用）另需 `meta.entries.receiver_output_throughput_call = true`，且同时满足基础开关。该范围只接受 `timing_basis = decode`；旧 Hub 不认识该范围，Receiver 未看到开关时继续只发 `turn` / `session`。
 
+以下仅摘录报告中的阶段样本。桌面由同一快照算出约 30 tok/s。发送时还需按 [ACP §15.1](acp-participation.md#151-receiversreport-的-runtime) 组装其余字段。
+
 ```json
-"runtime": {
-  "…": "model / reasoning / context / usage / turn 等现行字段",
-  "output_throughput": {
-    "sample_id": "turn-7f3c2a",
-    "timing_basis": "turn_wall",
-    "scope": "turn",
-    "token_basis": "main_loop_output",
-    "output_tokens": { "value": 1200, "quality": "reported", "source": "codex.thread_token_usage.total_delta" },
-    "elapsed_ms": { "value": 4000, "quality": "reported", "source": "receiver.turn_wall" }
-  },
-  "observed_at": "2026-11-09T12:00:04.000Z"
+{
+  "runtime": {
+    "turn": null,
+    "output_throughput": {
+      "sample_id": "progress-7f3c2a",
+      "timing_basis": "turn_elapsed",
+      "scope": "turn",
+      "token_basis": "model_output_total",
+      "output_tokens": { "value": 120, "quality": "reported", "source": "codex.thread_token_usage.total_delta" },
+      "elapsed_ms": { "value": 4000, "quality": "estimated", "source": "receiver.turn_elapsed" }
+    },
+    "observed_at": "2026-12-13T01:00:04.000Z"
+  }
 }
 ```
 
@@ -52,8 +56,8 @@
 | `timing_basis` | 计算依据 | 显示含义 |
 | --- | --- | --- |
 | `turn_wall` | 同一完整轮次的输出 token 数 / 整轮墙钟耗时 | 整轮平均输出率，可能含工具、审批、网络等待与接收端结算；不是纯生成速度。只允许 `scope = turn`。 |
-| `turn_elapsed` | 本轮起点到最近已报告 Token 快照的累计输出 / 对应观测墙钟间隔；在命令或工具完成后发布这对冻结值 | 本轮采样平均，范围是“本轮截至最近用量快照”。不是该条命令的输出速度、命令耗时或纯生成速度；可能含此前工具、审批与等待，用量更新也可能滞后。只允许 `scope = turn`，并另需阶段样本能力开关。 |
-| `api_elapsed` | 同一批模型请求的输出 token 数 / 对应 API 耗时 | API 平均输出率；可能含首字等待、重试与请求开销，不得声称排除了它们。Claude 不发布该口径（仅发布 `turn_wall`）：`duration_api_ms` 与 `result.usage` 对重试、子 Agent、累计历史的同范围证据不足；Receiver 保留字段采集待核验。 |
+| `turn_elapsed` | 本轮截至最近可信用量快照的累计输出 / 从轮次开始到收到该快照的耗时 | 仅 `scope = turn`，需阶段开关。按接收时间估算时标 `estimated`，可能含工具、审批与网络等待。 |
+| `api_elapsed` | 同一批模型请求的输出 token 数 / 对应 API 耗时 | API 平均输出率；可能含首字等待、重试与请求开销，不得声称排除了它们。Claude 不发布该口径：`duration_api_ms` 与 `result.usage` 对重试、子 Agent、累计历史的同范围证据不足；Receiver 保留字段采集待核验。 |
 | `decode` | 同一次模型调用的输出 token 数 / 对应解码耗时；`scope = call` 表示单次调用，`scope = turn` 表示本轮累计 | 纯生成速度；必须有可靠原生计时或已核实的完整采集。`elapsed_ms.quality` 必须是 `reported`，估算值不能声明 `decode`。单次调用的增量不能标成 `scope = turn`。 |
 
 ### 2.2 Token 口径
@@ -75,13 +79,12 @@
 - 真实 0 输出 token 且正分母显示 0 tok/s；0 分母不显示速度。`unknown` / `unsupported` 与“未提供”分开显示。
 - 只显示最近一个完成样本或已协商的阶段样本；不显示实时瞬时速度、时间序列或跨样本算术平均。阶段样本是本轮累计到采样点，彼此重叠，不能相加。需要会话汇总时只能对互不重叠且范围一致的样本使用总 token / 总耗时。
 
-### 2.4 命令完成后的阶段样本
+### 2.4 工作中的阶段样本
 
-- `turn_elapsed` 的分子必须是当前轮次基线到同轮最近 Token 快照的差值，分母必须截止该快照的观测时刻。不能拿较早的 Token 快照配命令完成时或稍后的时钟，不能把命令执行耗时作为模型输出耗时。
-- 命令完成仅是发布触发点，不自动提供 Token 数或可靠生成计时。若缺同轮基线、Token 快照、正耗时或事件归属证据，则不生成新样本。没有新可用快照时不得伪造新数据；同一采样点保持原样本身份。
-- 发布后冻结 `sample_id`、Token 与耗时；随后到达的 usage 不得重写已经发布的样本。下一次命令完成时可发布新的同轮快照，整轮结束后以 `turn_wall` 完成样本替换。
-- `runtime.turn` 在轮次进行中仍可为 null，不影响合法阶段样本；客户端不能据阶段样本推断轮次已结束。
-- 样本仍仅用于显示，不改变原有 usage / Token / 费用账本，也不需要保留或解析命令正文、参数、结果。
+1. 收到可归属当前会话和轮次的新用量快照时即可上报，工具完成不是前提。分子取原生本轮累计输出、按主循环响应 ID 去重的本轮输出合计，或同一会话累计值减轮前基线。只有明确新建且没有历史的首轮才能从零估算。恢复会话缺历史时，仍可采用明确的本轮计数。
+2. 用单调时钟记录轮次开始和快照到达时刻。分母截止快照到达，接收端估算的耗时标为 `estimated`。快照重放、工具完成、心跳或延迟上报沿用原来的 `sample_id`、计数和耗时。新采样点使用新 ID。缺可靠计数、归属不明、差值回退或耗时非正时不生成样本。
+3. 当前调用有可信解码数据且已协商单次能力时，优先发 `decode / call`。否则有阶段能力和有效快照时发 `turn_elapsed / turn`。两者均不可用时省略速度块，仍可刷新上下文和用量。每次报告最多一个样本。
+4. 工作时 `runtime.turn` 可为 null。轮次结束清除阶段和单次样本，当前五端有有效整轮计数与正耗时时改发 `turn_wall / turn`。阶段样本互相重叠，不能累加、结算或据此判断完成。
 
 ### 2.5 单次模型调用样本
 
@@ -104,7 +107,7 @@
 
 - 每条路由只存最新一份完整 runtime（`receiver_reports.runtime_json`，覆盖写）。新报告带 `output_throughput` 就替换旧样本；省略就按现行整份覆盖清掉。
 - `observed_at` 早于已存值的 runtime 整块丢弃（报告其余部分照常接受）；重复、乱序、跨会话、跨代次、换端和重启不会把旧样本拼到当前轮。
-- 新会话 / 新轮次清除旧样本；已有完成样本只能显示为“最近完成的一轮”，不能显示成当前轮实时速度。阶段样本显示为“本轮截至最近用量快照”，命令完成后可在轮次结束前显示；`call` 样本显示为“最近一次模型调用”，下一次调用替换，轮结束仍由 `turn_wall` 替换。两者都不宣称这是实时生成速度。
+- 切换会话或开始新一轮时清除旧样本。界面区分“本轮截至最近用量快照”“最近一次模型调用”和“最近完成的一轮”。
 - 路由被移出、换端或撤销时随报告清除。
 
 ## 5. 兼容与能力
@@ -116,12 +119,14 @@
 - 新 Hub 接受旧 Receiver 缺块的快照，界面显示“未提供”，行为与之前一致。
 - 契约版本仍是 `contract_version = 1.0`；这是 receiver runtime 的可选块，不改变运行报告 Schema 的必填字段。
 
-## 6. 当前三端能力（2026-11-09 实施基线）
+## 6. 五个接收端的实现对照（2026-12-13）
 
-| Harness | 首版口径 | 来源与限制 |
+| Harness | 阶段与整轮的 `token_basis` | 工作中取数与结算区别 |
 | --- | --- | --- |
-| Codex app-server | `turn_elapsed` 或 `turn_wall` / `turn` / `model_output_total` | 命令完成时可发布当前轮次最新 Token 快照与对应观测墙钟的阶段样本；整轮完成后替换成原 `thread/tokenUsage/updated.total` 轮前基线差值 + 整轮墙钟。均非纯解码，可能含工具与审批等待；缺基线或快照不生成阶段样本。 |
-| Claude Code | `turn_wall` / `turn` / `main_loop_output`（2026-11-10 起） | 分子是本轮由 Hub 输入触发的各个原生 result 的 `usage.output_tokens` 之和（SDK 类型声明为主循环单轮，排除子 Agent 与辅助调用；后台通知轮不计；任一 result 缺计数则不发样本），来源 `claude.sdk.result.usage.output_tokens`；分母是 Receiver 整轮墙钟 `receiver.turn_wall`，含工具与审批等待。不使用主线程累计差值（含后台轮用量），不发 `turn_elapsed` 阶段样本。`duration_api_ms` 的同范围（重试、子 Agent、累计历史）仍未证实，不发布 `api_elapsed`，不声明 `decode`。 |
-| DSH ACP | 完成轮 `turn_wall` / `turn` / `main_loop_output`；协商 `receiver_output_throughput_call` 时另有 `decode` / `call` / `main_loop_output` | 完成轮：projection cache 单轮 token 差值 + 公共 Connector 的整轮墙钟，墙钟**包含**结算等待。单次调用：DSH `sessionStats` 的 `decodeTokens` / `decodeMs` 增量（首个非空 delta → assistant message），profile 挂 `session-stats` 并在每个 assistant message 后强制刷新投影缓存；首轮无基线、缺 stats、无增量或非正耗时都不发。 |
+| Codex app-server | `model_output_total` | `thread/tokenUsage/updated` 通知到达即刷新。用累计输出相对轮前基线的差值估速，确认全新首轮时可用首轮累计。 |
+| Claude Code | `main_loop_output` | 工作中按本轮主线程 assistant 响应 ID 保留最新用量，排除子 Agent 和后台通知轮。结束时改用当前输入触发的各个去重 result 的 `usage.output_tokens` 之和，缺任一计数则省略整轮速度。 |
+| DeepSeek Harness ACP | `main_loop_output` | 收到 `usage_update` 后读同一代投影缓存。只有 `ttftSteps` 前进一次且 `decodeTokens`、`decodeMs` 增量有效时才报单次解码。阶段与整轮用 `tokenUsage` 差值，完成轮需确认结算边界。 |
+| MiniMax Code | `model_output_total` | 工作期间每 2 秒只读当前会话数据库。能配对单次输出和原生解码耗时时发 `decode / call / main_loop_output`，阶段与整轮另取会话输出差值。 |
+| Antigravity | `model_output_total` | ACP 的本轮快照按最新值替换，最终用量不重复相加。历史累计未知时仍可用本轮计数，不能据此补出会话累计。 |
 
-DSH 在协商 `receiver_output_throughput_call` 后按模型调用发布 `decode`；Codex 仍只有 `turn_elapsed` / `turn_wall`，Claude 只发布 `turn_wall`，不发布 `api_elapsed`。任何“纯解码速度”都必须有对应 Harness 的可靠原生计时；`scope = call` 只描述单次调用，不能写成整轮。
+新适配器按自身证据选择口径。接入步骤和验收用例见 [Receiver 接入指南](../../../Receiver/docs/contracts/harness-inbox-and-runtime.md)。

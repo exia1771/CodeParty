@@ -7,7 +7,7 @@
 2026-10-31：RC2费用扩展已单独定稿于[receiver-cost-estimates.md](receiver-cost-estimates.md)，使用独立 `receiver_cost_estimates` gate；不启用本文草案patch语义，现行runtime仍整块覆盖。
 
 - 日期：2026-10-24
-- 状态：草案；Phase 1（`session_usage`）的 Hub 一侧已按本文实施，Phase 2 / 3 与 patch 语义仍是草案、未生效
+- 状态：Phase 1 与 Phase 2 首批（`context.breakdown`、`turn.outcome`、`tools`）已按 [ACP §15](acp-participation.md) 实施。输出速度以[单独定稿的吞吐契约](receiver-output-throughput.md)为准。本文的 `performance`、Phase 3 与 patch 仍是草案。
 - 审查修订：2026-10-24。现行 `acp-participation.md` §15.1 仍是整份覆盖；本文的部分更新必须独立协商，不能据本草案改变已发布行为。
 - 项目：Code Party（契约 / 服务端 / 客户端）+ 各接收端（`dsh-acp`、`codex-app-server`、未来接入）
 - 关系：扩展 `docs/contracts/acp-participation.md` §15.1 的 `receivers.report.runtime`。Phase 1（`session_usage`）已由用户确认；本文从 Phase 2 开始抽象，Phase 3 只登记，不实现。

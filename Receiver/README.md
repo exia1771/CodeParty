@@ -187,6 +187,7 @@ codeparty-receiver codex-app-server logs -f
   - 管理页前端架构与 Mock 演示服务：[`ui/app/README.md`](ui/app/README.md)
   - 本地附件、网页作品、Browser Use 与本地记忆说明：[`docs/local-collaboration-tools.md`](docs/local-collaboration-tools.md)
   - 协议与新接入实现规范：[`docs/接收端实现约定.md`](docs/接收端实现约定.md)
+  - 新 Harness 的[收件箱与运行指标接入指南](docs/contracts/harness-inbox-and-runtime.md)涵盖忙时投递、ACK、上下文、缓存命中和输出速度，附回归测试命令。
 
 ## 测试与验证
 

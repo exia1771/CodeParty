@@ -567,8 +567,8 @@ public sealed record ReceiverRuntime
     public ReceiverTurn? Turn { get; init; }
 
     /// <summary>
-    /// Latest output-throughput sample (receiver-output-throughput.md), completed or a negotiated
-    /// turn_elapsed checkpoint. Display data only:
+    /// Latest output-throughput sample (receiver-output-throughput.md), including negotiated
+    /// turn_elapsed checkpoints and single-call decode samples. Display data only:
     /// the client derives tokens/s from the same sample's tokens and elapsed time; it is never added
     /// to <see cref="Usage"/> or cost totals. Gated by meta entries.receiver_output_throughput.
     /// </summary>
@@ -625,7 +625,7 @@ public sealed record ReceiverOutputThroughput
 public static class ReceiverTimingBases
 {
     public const string TurnWall = "turn_wall";
-    /// <summary>Turn start through the latest observed token snapshot, published after a tool completes.</summary>
+    /// <summary>Turn start through the latest observed token snapshot, independent of tool completion.</summary>
     public const string TurnElapsed = "turn_elapsed";
     public const string ApiElapsed = "api_elapsed";
     public const string Decode = "decode";
