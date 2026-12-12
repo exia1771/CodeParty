@@ -12,6 +12,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
@@ -113,6 +114,75 @@ internal static class DecisionChecks
                 "disabling the experiment was not persisted across re-creation");
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    internal static void CheckPopOutHeader(string? screenshots)
+    {
+        using var fixture = new Fixture(supportsDecisionApi: true, supportsBrowserPreviews: true);
+        var main = fixture.Main;
+        var group = CreateSyntheticGroup(fixture.Team, false, fixture.ProjectId, fixture.BranchId, fixture.AgentA);
+        using var branches = new ConversationBranchesViewModel(main.GatewayForTest, fixture.ProjectId, group, fixture.BranchId);
+        group.SetBranches(branches);
+        group.SetWorkspaceSessions(new ConversationWorkspaceViewModel(main.GatewayForTest, fixture.ProjectId));
+        main.SelectedGroup = group;
+        var model = new ChatWindowViewModel(main, group);
+        var window = new ChatWindow(model) { Height = 680, ShowActivated = false, ShowInTaskbar = false };
+        window.Width = window.MinWidth;
+        var language = AppLocalization.Current.Choice;
+        try
+        {
+            window.Show();
+            Drain();
+            var chat = (ChatView)window.FindName("Chat");
+            var tools = (WrapPanel)chat.FindName("HeaderTools");
+            var decision = (Button)chat.FindName("DecisionRulesButton");
+            var browser = (Button)chat.FindName("BrowserPreviewButton");
+            var invite = (Button)chat.FindName("InviteButton");
+            Assert(!decision.IsVisible && !browser.IsVisible && invite.IsVisible, "default header capability gates");
+            main.AllSettings.IsBrowserUseEnabled = true;
+            main.AllSettings.IsDecisionApiEnabled = true;
+            chat.SetListMode(true);
+            Drain();
+            Assert(decision.IsVisible && browser.IsVisible && !((Button)chat.FindName("BranchPopOutButton")).IsVisible,
+                "pinned group should offer enabled labs but no duplicate pop-out");
+            FlatShellChecks.AssertHeaderHitTargets(window, chat);
+            Save(window, screenshots, "popout-actions.png");
+            Invoke(decision);
+            var rules = window.OwnedWindows.OfType<DecisionProjectRulesWindow>().Single();
+            Assert(rules.IsVisible, "decision rules did not open in the pop-out");
+            rules.Close();
+            Invoke(browser);
+            var preview = window.OwnedWindows.OfType<BrowserPreviewWindow>().Single();
+            Assert(preview.IsVisible, "browser preview did not open in the pop-out");
+            preview.Close();
+            Invoke(invite);
+            Until(() => main.IsInviteOpen);
+            Assert(main.SelectedGroup == group, "pop-out invite targeted another group");
+            main.CloseInviteCommand.Execute(null);
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            Drain();
+            Assert(tools.ActualHeight > 34 && tools.Children.OfType<ButtonBase>().Count(b => b.IsVisible) == 9,
+                $"English minimum width should wrap nine actions, got {tools.RenderSize}");
+            FlatShellChecks.AssertHeaderHitTargets(window, chat);
+            Save(window, screenshots, "popout-actions-en.png");
+            var filter = (ToggleButton)chat.FindName("ListFilterButton");
+            filter.IsChecked = true;
+            filter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Drain();
+            var popup = (Popup)chat.FindName("ListFilterPopup");
+            Assert(group.HeaderStatusText == "1 friend" && popup.IsOpen
+                && filter.TranslatePoint(default, chat.Header).X + popup.HorizontalOffset >= 0,
+                "wrapped filter fell outside the pop-out or the status did not localize");
+            popup.IsOpen = false;
+        }
+        finally
+        {
+            AppLocalization.Current.Apply(language);
+            window.Close();
+            model.Detach();
+            group.SetBranches(null);
+            Drain();
+        }
     }
 
     private static void CheckBrowserUseLabGate(string? screenshots)

@@ -102,14 +102,16 @@ public sealed partial class GroupViewModel
             EnsureHeaderStatusObservation();
             var working = Activity.AllRows.Where(row => row.IsWorking).ToList();
             if (working.Count == 1)
-                return Loc.F("Chat.Header.WorkingMeta", working[0].Name, Math.Max(Members.Count, 1));
+                return Members.Count <= 1
+                    ? Loc.F("Chat.Header.SoloWorking", working[0].Name)
+                    : Loc.F("Chat.Header.WorkingMeta", working[0].Name, Members.Count);
             if (working.Count > 1)
                 return Loc.F("Chat.Header.WorkingCountMeta", working.Count, Math.Max(Members.Count, working.Count));
             if (IsDirect && DirectFriend?.ChatRuntime is { } runtime
                 && (runtime.Snapshot.Model.DisplayName ?? runtime.Snapshot.Model.Id) is { Length: > 0 })
                 return runtime.ModelName;
             if (Members.Count > 0)
-                return Loc.F("Chat.Header.FriendsCount", Members.Count);
+                return Members.Count == 1 ? Loc.T("Chat.Header.OneFriend") : Loc.F("Chat.Header.FriendsCount", Members.Count);
             return null;
         }
     }

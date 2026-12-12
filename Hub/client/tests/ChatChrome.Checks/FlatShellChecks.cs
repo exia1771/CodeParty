@@ -16,6 +16,7 @@ using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.Views;
+using HarnessHub.Client.Views.Chat;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Events;
@@ -181,6 +182,10 @@ internal static class FlatShellChecks
                 && ((Grid)pop.FindName("FrameRoot")).Background is SolidColorBrush { Color.A: 0xFF }
                 && ((FrameworkElement)pop.FindName("CaptionButtons")).IsVisible,
                 "the conversation pop-out did not restore its solid surface and custom caption");
+            pop.Width = pop.MinWidth;
+            pop.Height = 760;
+            Drain();
+            CheckHeaderActions(pop, (ChatView)pop.FindName("Chat"), screenshots);
             pop.Close();
             // Tooltips open above their target so a large pointer never covers them (implicit style must beat Fluent's).
             var tip = new ToolTip { Content = "固定提示", PlacementTarget = maximizeButton };
@@ -191,8 +196,16 @@ internal static class FlatShellChecks
             var extensionsButton = (Button)chat.FindName("ExtensionsButton");
             Assert(chat.FindName("BackgroundTasksSlot") is null,
                 "chat header still contains the moved BackgroundTasksSlot button");
-            Assert(chat.FindName("PanelToggleButton") is null && chat.FindName("FolderInfoButton") is ToggleButton && chat.FindName("ConversationMoreButton") is Button,
-                "Phase 1 header must retire PanelToggleButton and expose FolderInfoButton + ConversationMoreButton");
+            Assert(chat.FindName("PanelToggleButton") is null && chat.FindName("ConversationMoreButton") is null
+                && chat.FindName("FolderInfoButton") is ToggleButton && chat.FindName("MembersAndTasksButton") is Button { IsVisible: true }
+                && chat.FindName("SearchButton") is Button { IsVisible: false },
+                "the project-free group must expose members and folder directly without unavailable search or legacy menu");
+            var invite = (Button)chat.FindName("InviteButton");
+            var decision = (Button)chat.FindName("DecisionRulesButton");
+            Assert(invite.Command == model.OpenInviteCommand && decision.Command == model.OpenDecisionRulesCommand
+                && !invite.IsVisible && !decision.IsVisible, "unavailable actions must stay hidden");
+            Assert(AutomationProperties.GetName(invite) == "邀请好友" && AutomationProperties.GetName(decision) == "Decision 调度规则",
+                "invite or decision button has the wrong accessible label");
             Assert(extensionsButton.ContextMenu is null && AutomationProperties.GetName(extensionsButton) == "会话扩展"
                 && extensionsButton.Content is HubIcon { Kind: "Extensions" }, "extensions must have their own named button");
             Assert(!extensionsButton.IsVisible, "a fixture without a workspace should not expose workspace actions");
@@ -243,13 +256,94 @@ internal static class FlatShellChecks
             Save(window, screenshots, "hub-flat-compact.png");
             var overviewAction = (ToggleButton)navigation.FindName("OverviewAction");
             Assert(!overviewAction.IsVisible, "redundant compact rail overview button should stay hidden now that tiles float at all widths");
+            window.Width = window.MinWidth;
+            Drain();
+            AssertHeaderHitTargets(window, chat);
+            window.Width = ShellLayout.RightPanelCompactWidth - 32;
+            Drain();
             SettingsStabilityChecks.Run(window, model, screenshots);
         }
         finally { window.Close(); model.Shutdown(); }
+        ConversationBranchChecks.CheckBranchTitleTruncationAndClearance(screenshots);
+        DecisionChecks.CheckPopOutHeader(screenshots);
         Console.WriteLine("PASS: flat shell wide/compact layout, light/dark palettes and contextual panel dismissal (synthetic data)");
     }
 
-    private static void AssertTitleDragSurface(MainWindow window, HarnessHub.Client.Views.Chat.ChatView chat)
+    private static void Invoke(Button button)
+    {
+        Assert(button.IsVisible && button.IsEnabled, $"{button.Name} is not available");
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+        Drain();
+    }
+
+    private static void CheckHeaderActions(ChatWindow window, ChatView chat, string? screenshots)
+    {
+        void Click(ToggleButton button)
+        {
+            button.IsChecked = !button.IsChecked;
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Drain();
+        }
+
+        Assert(Math.Abs(window.ActualWidth - window.MinWidth) < 1, "pop-out did not reach minimum width");
+        var tabs = (Panel)chat.FindName("PresentationTabs");
+        var tools = (Panel)chat.FindName("HeaderTools");
+        var filter = (ToggleButton)chat.FindName("ListFilterButton");
+        var timeline = (ToggleButton)chat.FindName("ListTab");
+        var conversation = (ToggleButton)chat.FindName("BubbleTab");
+        Assert(!filter.IsVisible && tabs.Children.Count == 2 && tools.Children.Contains(filter),
+            "timeline filter is shown on the conversation tab or misplaced");
+        AssertHeaderHitTargets(window, chat);
+        Save(window, screenshots, "popout-conversation.png");
+        var members = (Button)chat.FindName("MembersAndTasksButton");
+        Invoke(members);
+        var panel = window.OwnedWindows.OfType<ActivityOverflowWindow>().Single();
+        Invoke(members);
+        Assert(window.OwnedWindows.OfType<ActivityOverflowWindow>().Single() == panel
+            && panel.Layout == chat.ActivityLayout && panel.Group == window.ViewModel.SelectedGroup,
+            "members/tasks did not reuse the pop-out’s own group and activity layout");
+        panel.Close();
+        Drain();
+        Click((ToggleButton)chat.FindName("FolderInfoButton"));
+        var folder = (Popup)chat.FindName("FolderInfoPopup");
+        Assert(folder.IsOpen, "folder button did not open its popup");
+        folder.IsOpen = false;
+        Drain();
+        Click(timeline);
+        Click(timeline);
+        Assert(chat.IsListMode && timeline.IsChecked == true && filter.IsVisible
+            && Descendants<ToggleButton>(chat.Header).Count(b => AutomationProperties.GetName(b) == "筛选") == 1,
+            "timeline tab lost selection or duplicated its filter");
+        AssertHeaderHitTargets(window, chat);
+        Save(window, screenshots, "popout-timeline.png");
+        Click(filter);
+        var popup = (Popup)chat.FindName("ListFilterPopup");
+        Assert(popup.IsOpen && popup.PlacementTarget == filter
+            && Descendants<ChatListFilterPanel>(popup.Child).Single().Filter == ((ChatListView)chat.FindName("ListSurface")).Filter,
+            "the only filter did not bind to this window’s timeline");
+        popup.IsOpen = false;
+        Drain();
+        Click(conversation);
+        Assert(!chat.IsListMode && conversation.IsChecked == true && !filter.IsVisible, "conversation tab retained timeline controls");
+    }
+
+    internal static void AssertHeaderHitTargets(Window window, ChatView chat)
+    {
+        AssertTitleDragSurface(window, chat);
+        var caption = (FrameworkElement)window.FindName("CaptionButtons");
+        AssertCaptionClear(window, caption, chat.Header, "minimum-width header");
+        var heading = (FrameworkElement)chat.FindName("ConversationHeading");
+        Assert(heading.TranslatePoint(new Point(heading.ActualWidth, 0), caption).X <= 0, "title under caption buttons");
+        foreach (var button in Descendants<ButtonBase>(chat.Header).Concat(Descendants<ButtonBase>(caption)).Where(b => b.IsVisible && b.IsEnabled))
+        {
+            var center = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), window);
+            var hit = window.InputHitTest(center) as DependencyObject;
+            Assert(hit is not null && (hit == button || button.IsAncestorOf(hit)) && !WindowDrag.IsDragSurface(chat.Header, hit),
+                $"{button.Name} is occluded or acts as a drag handle at {center}");
+        }
+    }
+
+    private static void AssertTitleDragSurface(Window window, ChatView chat)
     {
         window.UpdateLayout();
         var header = chat.Header;
@@ -269,7 +363,7 @@ internal static class FlatShellChecks
         AssertDragAt(title, new Point(title.ActualWidth / 2, title.ActualHeight / 2), "the title text");
         AssertDragAt(header, new Point(8, header.ActualHeight / 2), "the leading header padding");
         AssertDragAt(header, new Point(header.ActualWidth / 2, 8), "the top header padding");
-        AssertDragAt(header, new Point(header.ActualWidth / 2, header.ActualHeight - 3), "the bottom header padding");
+        AssertDragAt(header, new Point(8, header.ActualHeight - 3), "the bottom leading padding");
         var edit = (Button)chat.FindName("EditGroupButton");
         var editPoint = edit.TranslatePoint(new Point(edit.ActualWidth / 2, edit.ActualHeight / 2), window);
         var editHit = window.InputHitTest(editPoint);

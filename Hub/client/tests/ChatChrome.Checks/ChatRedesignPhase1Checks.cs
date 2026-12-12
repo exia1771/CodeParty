@@ -1275,7 +1275,7 @@ internal static class ChatRedesignPhase1Checks
 
                 var listTab = (ToggleButton)view.FindName("ListTab");
                 var bubbleTab = (ToggleButton)view.FindName("BubbleTab");
-                Assert(Equals(bubbleTab.Content, "聊天") && Equals(listTab.Content, "列表"),
+                Assert(Equals(bubbleTab.Content, "会话") && Equals(listTab.Content, "轨迹"),
                     $"unexpected header tab labels: '{bubbleTab.Content}' / '{listTab.Content}'");
 
                 view.SetListMode(true);
@@ -2040,6 +2040,10 @@ internal static class ChatRedesignPhase1Checks
             while ((controls.IsBusy || live.TurnAction != action) && DateTime.UtcNow < until) { Drain(); Thread.Sleep(5); }
             Drain();
             var button = TurnButton();
+            var icon = Descendants<HubIcon>(button).Single(i => i.Name == "TurnActionIcon");
+            Assert(icon.Parent is Border { Name: "TurnActionRing", ActualWidth: 20, ActualHeight: 20, BorderBrush: not null }
+                && icon.Kind == (action.StartsWith("resum", StringComparison.Ordinal) ? "Play" : "Stop"),
+                $"missing turn icon or circular stroke for {action}");
             Assert(live.TurnAction == action && button.IsVisible && button.IsEnabled == enabled
                 && System.Windows.Automation.AutomationProperties.GetName(button) == live.TurnTip,
                 $"unexpected merged turn state: expected {action}, saw {live.TurnAction}, enabled={button.IsEnabled}");
@@ -2050,6 +2054,10 @@ internal static class ChatRedesignPhase1Checks
         fixture.ConfirmPause();
         WaitTurn("resume", true);
         fixture.CaptureWindow(output, "chat-paused.png");
+        fixture.SetTheme(ThemeChoice.Dark);
+        WaitTurn("resume", true);
+        fixture.CaptureWindow(output, "chat-paused-dark.png");
+        fixture.SetTheme(ThemeChoice.Light);
         InvokeButton(TurnButton());
         WaitTurn("resuming", false);
         Assert(fixture.ResumedSameTurn(), "resume did not use this round's stop receipt");
@@ -2233,6 +2241,24 @@ internal static class ChatRedesignPhase1Checks
         var historical = views.Single(view => ((FriendActivityBubbleViewModel)view.DataContext).IsHistoricalSnapshot);
         var live = views.Single(view => !((FriendActivityBubbleViewModel)view.DataContext).IsHistoricalSnapshot);
         fixture.CaptureWindow(output, "chat-light.png");
+        if (output is not null)
+        {
+            // Compare the same WPF frame without adding a product option.
+            var tabs = (StackPanel)chat.FindName("PresentationTabs");
+            var header = (Border)chat.Header;
+            Grid.SetColumnSpan(tabs, 2);
+            tabs.HorizontalAlignment = HorizontalAlignment.Center;
+            tabs.Margin = new Thickness(0, 0, header.Padding.Left - header.Padding.Right, 0);
+            Drain();
+            var tools = (FrameworkElement)chat.FindName("HeaderTools");
+            Assert(Math.Abs(tabs.TranslatePoint(new Point(tabs.ActualWidth / 2, 0), header).X - header.ActualWidth / 2) <= 1
+                && tabs.TranslatePoint(new Point(tabs.ActualWidth, 0), tools).X < 0, "center comparison overlaps tools");
+            fixture.CaptureWindow(output, "header-center.png");
+            tabs.ClearValue(Grid.ColumnSpanProperty);
+            tabs.ClearValue(FrameworkElement.HorizontalAlignmentProperty);
+            tabs.ClearValue(FrameworkElement.MarginProperty);
+            Drain();
+        }
         InvokeButton((Button)historical.FindName("StepButton"));
         Drain();
         Assert(chat.ActivityFlyoutModel is { Plan.Total: 3, IsHistoricalRound: true }, "snapshot plan missing");
@@ -2280,9 +2306,11 @@ internal static class ChatRedesignPhase1Checks
         {
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
-            Assert(((TextBlock)chat.FindName("ComposerPlaceholder")).Text == "Write a message, @ to mention a friend"
-                && Equals(jump.ToolTip, "View in list")
-                && System.Windows.Automation.AutomationProperties.GetName(jump) == "View in list"
+            Assert(Equals(((ToggleButton)chat.FindName("BubbleTab")).Content, "Conversation")
+                && Equals(((ToggleButton)chat.FindName("ListTab")).Content, "Timeline")
+                && ((TextBlock)chat.FindName("ComposerPlaceholder")).Text == "Write a message, @ to mention a friend"
+                && Equals(jump.ToolTip, "View in timeline")
+                && System.Windows.Automation.AutomationProperties.GetName(jump) == "View in timeline"
                 && markers[1].ToolTip?.ToString()?.Contains("Card", StringComparison.Ordinal) == true,
                 "English composer, history marker or list action did not update");
         }

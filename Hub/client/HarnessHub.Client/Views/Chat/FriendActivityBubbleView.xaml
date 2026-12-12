@@ -1072,24 +1072,27 @@
                                         <TextBlock Text="{Binding LiveStatusText}" VerticalAlignment="Center" MaxWidth="115"
                                                    TextTrimming="CharacterEllipsis" Margin="0,0,7,0"
                                                    Visibility="{Binding LiveStatusText, Converter={StaticResource VisibleWhen}}" />
-                                        <controls:HubIcon x:Name="TurnActionIcon" Width="15" Height="15">
-                                            <controls:HubIcon.Style>
-                                                <Style TargetType="controls:HubIcon">
-                                                    <Setter Property="Kind" Value="Stop" />
-                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding TurnAction}" Value="resume">
-                                                            <Setter Property="Kind" Value="Play" />
-                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
-                                                        </DataTrigger>
-                                                        <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
-                                                            <Setter Property="Kind" Value="Play" />
-                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </controls:HubIcon.Style>
-                                        </controls:HubIcon>
+                                        <Border x:Name="TurnActionRing" Width="20" Height="20" CornerRadius="10" BorderThickness="1"
+                                                BorderBrush="{DynamicResource Brush.BorderStrong}" Background="{DynamicResource Brush.Surface.Card}">
+                                            <controls:HubIcon x:Name="TurnActionIcon" Width="13" Height="13" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <controls:HubIcon.Style>
+                                                    <Style TargetType="controls:HubIcon">
+                                                        <Setter Property="Kind" Value="Stop" />
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding TurnAction}" Value="resume">
+                                                                <Setter Property="Kind" Value="Play" />
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
+                                                                <Setter Property="Kind" Value="Play" />
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </controls:HubIcon.Style>
+                                            </controls:HubIcon>
+                                        </Border>
                                     </StackPanel>
                                 </Button>
                                 <Grid Visibility="{Binding HasTurn, Converter={StaticResource CollapsedWhen}}">

@@ -105,8 +105,19 @@ public partial class ChatView : UserControl
         row.OpenPrimaryRecovery(Window.GetWindow(this), Members.MemberMenu.CaptureHostScope(this, group));
     }
 
+    // A wrapped toolbar can place the anchor near the left edge or above another row.
+    private void PositionHeaderPopup(System.Windows.Controls.Primitives.Popup popup, FrameworkElement anchor)
+    {
+        var card = (FrameworkElement)popup.Child;
+        var width = double.IsNaN(card.Width) ? card.MinWidth : card.Width;
+        var origin = anchor.TranslatePoint(default, HeaderBar);
+        popup.HorizontalOffset = Math.Max(8 - origin.X, anchor.ActualWidth - width);
+        popup.VerticalOffset = HeaderBar.ActualHeight - origin.Y - anchor.ActualHeight;
+    }
+
     private void OnFolderInfoClick(object sender, RoutedEventArgs args)
     {
+        PositionHeaderPopup(FolderInfoPopup, FolderInfoButton);
         FolderInfoPopup.IsOpen = ObservedGroup is not null && FolderInfoButton.IsChecked == true;
     }
 
@@ -133,86 +144,12 @@ public partial class ChatView : UserControl
             await workspace.ChangeFolderAsync(picker.FolderName);
     }
 
-    private void OnConversationMoreClick(object sender, RoutedEventArgs args)
+    private void OnMembersAndTasksClick(object sender, RoutedEventArgs args)
     {
-        if (sender is not Button button || ObservedGroup is not { } group || DataContext is not IChatHost host) return;
-        var menu = new ContextMenu();
-        menu.SetResourceReference(Control.BackgroundProperty, "Brush.Surface.Card");
-        menu.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
-        menu.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
-
-        if (Search?.CanOpen == true)
-        {
-            var searchItem = new MenuItem
-            {
-                Header = Loc.T("Chat.0141"),
-                InputGestureText = "Ctrl+F",
-                Icon = new HubIcon { Kind = "Search", Width = 14, Height = 14 }
-            };
-            searchItem.Click += (_, _) => OpenSearchPalette();
-            menu.Items.Add(searchItem);
-        }
-
-        if (Window.GetWindow(this) is { } owner)
-        {
-            EnsureActivityLayout();
-            if (ActivityLayout is { } layout)
-            {
-                var membersItem = new MenuItem
-                {
-                    Header = Loc.T("Chat.Header.MembersAndTasks"),
-                    Icon = new HubIcon { Kind = "People", Width = 14, Height = 14 }
-                };
-                membersItem.Click += (_, _) => ActivityOverflowWindow.Open(owner, host, group, layout, button);
-                menu.Items.Add(membersItem);
-            }
-        }
-
-        var showsGroupTools = DataContext is MainWindowViewModel { ShowsGroupTools: true }
-            || DataContext is ChatWindowViewModel { ShowsGroupTools: true };
-        var openInvite = (DataContext as MainWindowViewModel)?.OpenInviteCommand
-            ?? (DataContext as ChatWindowViewModel)?.OpenInviteCommand;
-        if (showsGroupTools && openInvite?.CanExecute(null) == true)
-        {
-            var inviteItem = new MenuItem
-            {
-                Header = Loc.T("Shell.0124"),
-                Command = openInvite,
-                Icon = new HubIcon { Kind = "Add", Width = 14, Height = 14 }
-            };
-            menu.Items.Add(inviteItem);
-        }
-
-        var showsDecision = DataContext is MainWindowViewModel { ShowsDecisionGroupTool: true }
-            || DataContext is ChatWindowViewModel { ShowsDecisionGroupTool: true };
-        var openDecision = (DataContext as MainWindowViewModel)?.OpenDecisionRulesCommand
-            ?? (DataContext as ChatWindowViewModel)?.OpenDecisionRulesCommand;
-        if (showsDecision && openDecision?.CanExecute(null) == true)
-        {
-            var decisionItem = new MenuItem
-            {
-                Header = Loc.T("Decision.0011"),
-                Command = openDecision,
-                Icon = new HubIcon { Kind = "Decision", Width = 14, Height = 14 }
-            };
-            menu.Items.Add(decisionItem);
-        }
-
-        if (group.ShowsLegacySessionExtensions)
-        {
-            var extItem = new MenuItem
-            {
-                Header = Loc.T("Chat.0636"),
-                Icon = new HubIcon { Kind = "Extensions", Width = 14, Height = 14 }
-            };
-            extItem.Click += OnOpenExtensions;
-            menu.Items.Add(extItem);
-        }
-
-        if (menu.Items.Count == 0) return;
-        menu.PlacementTarget = button;
-        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
-        menu.IsOpen = true;
+        if (ObservedGroup is not { } group || DataContext is not IChatHost host || Window.GetWindow(this) is not { } owner) return;
+        EnsureActivityLayout();
+        if (ActivityLayout is { } layout)
+            ActivityOverflowWindow.Open(owner, host, group, layout, MembersAndTasksButton);
     }
 
     private void OnAttachFileClick(object sender, RoutedEventArgs args)
@@ -488,9 +425,17 @@ public partial class ChatView : UserControl
     private static void OnIsListModeChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) =>
         ((ChatView)owner).ApplyListMode();
 
-    private void OnBubbleTabClick(object sender, RoutedEventArgs args) => SetListMode(false);
+    private void OnBubbleTabClick(object sender, RoutedEventArgs args)
+    {
+        BubbleTab.IsChecked = true;
+        SetListMode(false);
+    }
 
-    private void OnListTabClick(object sender, RoutedEventArgs args) => SetListMode(true);
+    private void OnListTabClick(object sender, RoutedEventArgs args)
+    {
+        ListTab.IsChecked = true;
+        SetListMode(true);
+    }
 
     /// <summary>Raised when chat requests focusing a stable entity in list mode (used on Chat/List integration).</summary>
     public event Action<ChatNavigationTarget>? ListNavigationRequested;
@@ -652,6 +597,7 @@ public partial class ChatView : UserControl
 
     private void OnListFilterClick(object sender, RoutedEventArgs args)
     {
+        PositionHeaderPopup(ListFilterPopup, ListFilterButton);
         ListFilterPopup.IsOpen = ListSurface.Filter is not null && ListFilterButton.IsChecked == true;
     }
 
