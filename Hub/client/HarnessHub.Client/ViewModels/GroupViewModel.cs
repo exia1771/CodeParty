@@ -1304,7 +1304,7 @@ public sealed partial class GroupViewModel : ObservableObject
     }
 
     public string? ReplyPreview => ReplyTarget is { } target
-        ? Loc.F("Shell.0045", target.AuthorName, Shorten(target.Body, 40))
+        ? Loc.F("Shell.0045", target.AuthorName, target.PreviewLine)
         : null;
 
     public int UnreadCount

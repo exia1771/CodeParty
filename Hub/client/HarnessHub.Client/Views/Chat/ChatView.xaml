@@ -48,6 +48,37 @@
             </Setter>
         </Style>
 
+        <Style x:Key="ComposerReferenceBackground" TargetType="Border">
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style x:Key="ComposerReferenceLabel" TargetType="Border">
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="Margin" Value="0,0,8,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextElement.FontSize" Value="11.5" />
+            <Setter Property="TextElement.FontWeight" Value="SemiBold" />
+        </Style>
+        <Style x:Key="ReferenceAuthor" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="Margin" Value="0,0,7,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="MaxWidth" Value="112" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style x:Key="ReferenceSummary" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextWrapping" Value="NoWrap" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+
         <!-- 平铺回复的引用定位条（对齐 chat-mode.html .quote）：浅灰圆角胶囊，点击跳回并高亮原消息 -->
         <Style x:Key="ChatQuoteButton" TargetType="Button">
             <Setter Property="HorizontalAlignment" Value="Left" />
@@ -74,6 +105,26 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <DataTemplate x:Key="SentQuoteTemplate">
+            <Button x:Name="SentQuote" Style="{StaticResource ChatQuoteButton}" Click="OnQuoteJumpClick"
+                    Background="{DynamicResource Brush.Bubble.MineMentionBg}" MaxWidth="560"
+                    ToolTip="{Binding ToolTipText}" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="{Binding AccessibleName}">
+                <DockPanel>
+                    <controls:HubIcon Kind="Quote" Width="13" Height="13" VerticalAlignment="Center"
+                                      Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,6,0" />
+                    <TextBlock Text="{loc:T Chat.0809}" Style="{StaticResource ReferenceSummary}" Margin="0,0,5,0" />
+                    <TextBlock Text="{Binding AuthorName}" Style="{StaticResource ReferenceAuthor}" />
+                    <TextBlock Text="{Binding PreviewText}" Style="{StaticResource ReferenceSummary}" />
+                </DockPanel>
+            </Button>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding SourceMessageId}" Value="{x:Null}">
+                    <Setter TargetName="SentQuote" Property="IsEnabled" Value="False" />
+                    <Setter TargetName="SentQuote" Property="Cursor" Value="Arrow" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
 
 <DataTemplate x:Key="SpecialThreadAreaTemplate">
 <Grid x:Name="ThreadArea" Margin="20,6,0,0" Visibility="{Binding ShowsThreadArea, Converter={StaticResource VisibleWhen}}">
@@ -501,13 +552,21 @@
                                         ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
                                         AutomationProperties.Name="{Binding ReplyToText}"
                                         Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:HubIcon Kind="Quote" Width="11" Height="11" Margin="0,0,6,0"
-                                                          Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                                        <TextBlock Text="{Binding ReplyToText}" FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}"
-                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="540" VerticalAlignment="Center" />
-                                    </StackPanel>
+                                    <DockPanel MaxWidth="540">
+                                        <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,6,0"
+                                                          Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding ReplyToText}" Style="{StaticResource ReferenceSummary}" />
+                                    </DockPanel>
                                 </Button>
+                                <ItemsControl x:Name="SentQuotes" ItemsSource="{Binding DisplayQuotes}" Focusable="False"
+                                              ItemTemplate="{StaticResource SentQuoteTemplate}"
+                                              Visibility="{Binding DisplayQuotes.Count, Converter={StaticResource VisibleWhen}}">
+                                    <ItemsControl.ItemContainerStyle>
+                                        <Style TargetType="ContentPresenter">
+                                            <Setter Property="Margin" Value="0,0,0,5" />
+                                        </Style>
+                                    </ItemsControl.ItemContainerStyle>
+                                </ItemsControl>
 
                                 <!-- @分支引用 -->
                                 <Grid x:Name="BranchRefs" Margin="0,0,0,6" HorizontalAlignment="Left"
@@ -534,12 +593,12 @@
                                 <StackPanel>
                                     <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}"
                                                                 FontSize="13.5" LineHeight="22"
-                                                                behaviors:RichText.Text="{Binding Body}" behaviors:RichText.IsPlainText="{Binding IsMine}"
+                                                                behaviors:RichText.Text="{Binding DisplayBody}" behaviors:RichText.IsPlainText="{Binding IsMine}"
                                                                 AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
                                                                 behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                                 behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                                 behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                                Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
+                                                                Visibility="{Binding HasDisplayBody, Converter={StaticResource VisibleWhen}}" />
                                     <ContentControl Content="{Binding BubbleAttachments}" ContentTemplate="{StaticResource AttachmentGalleryTemplate}"
                                                     HorizontalContentAlignment="Stretch"
                                                     Visibility="{Binding HasBubbleAttachments, Converter={StaticResource VisibleWhen}}" />
@@ -2068,9 +2127,9 @@
                             <!-- 正在回复与待发送引用：各自独立展示与配色，回复用绿色主题条、引用用信息蓝条与独立标签 -->
                             <StackPanel Grid.Row="0" Grid.ColumnSpan="2">
                                 <!-- 正在回复：右键“回复”进入，有回复目标才占位；发出后作为缩进气泡跟在它下面 -->
-                                <Grid x:Name="ComposerReply" Margin="2,2,2,4" behaviors:Motion.RevealOffsetY="6"
+                                <Grid x:Name="ComposerReply" Margin="2,2,2,2" behaviors:Motion.RevealOffsetY="6"
                                       Visibility="{Binding SelectedGroup.ReplyPreview, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                    <Border CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
+                                    <Border Style="{StaticResource ComposerReferenceBackground}" />
                                     <Border Width="3.5" HorizontalAlignment="Left" CornerRadius="8,0,0,8" Background="{DynamicResource Brush.Hero.Accent}" />
                                     <DockPanel Margin="10,4,4,4">
                                         <Button x:Name="CancelReplyButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26" VerticalAlignment="Center"
@@ -2078,9 +2137,18 @@
                                                 Command="{Binding SelectedGroup.CancelReplyCommand}" ToolTip="{loc:T Chat.0677}" AutomationProperties.Name="{loc:T Chat.0678}">
                                             <controls:HubIcon Kind="Close" Width="14" Height="14" />
                                         </Button>
-                                        <TextBlock Text="&#xE97A;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                        <TextBlock Text="{Binding SelectedGroup.ReplyPreview}" FontSize="12.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                                   Foreground="{DynamicResource Brush.Text}" behaviors:LiveRegion.IsLive="True" />
+                                        <Border DockPanel.Dock="Left" Style="{StaticResource ComposerReferenceLabel}"
+                                                Background="{DynamicResource Brush.AccentSoft}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="&#xE97A;" Style="{StaticResource Text.Icon}" FontSize="11" Margin="0,0,4,0"
+                                                           VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                                <TextBlock Text="{loc:T Chat.0063}" Foreground="{DynamicResource Brush.AccentStrong}" />
+                                            </StackPanel>
+                                        </Border>
+                                        <TextBlock Text="{Binding SelectedGroup.ReplyTarget.AuthorName, FallbackValue=''}"
+                                                   Style="{StaticResource ReferenceAuthor}" />
+                                        <TextBlock x:Name="ReplySummary" Text="{Binding SelectedGroup.ReplyTarget.PreviewLine, FallbackValue=''}"
+                                                   Style="{StaticResource ReferenceSummary}" behaviors:LiveRegion.IsLive="True" />
                                     </DockPanel>
                                 </Grid>
                                 <!-- 待发送引用：不把 Markdown 粘进草稿，支持多条叠放与单独关闭；发送时复用 FormatQuote 拼入完整原文 -->
@@ -2093,8 +2161,7 @@
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <Grid Margin="0,2,0,2" ToolTip="{Binding ToolTipText}" AutomationProperties.Name="{Binding AccessibleName}">
-                                                    <Border CornerRadius="8" Background="{DynamicResource Brush.Surface.Sunken}"
-                                                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
+                                                    <Border Style="{StaticResource ComposerReferenceBackground}" />
                                                     <Border Width="3.5" HorizontalAlignment="Left" CornerRadius="8,0,0,8"
                                                             Background="{DynamicResource Brush.Hero.Info}" />
                                                     <DockPanel Margin="10,4,4,4">
@@ -2106,22 +2173,17 @@
                                                                 AutomationProperties.Name="{Binding RemoveAccessibleName}">
                                                             <controls:HubIcon Kind="Close" Width="13" Height="13" />
                                                         </Button>
-                                                        <Border DockPanel.Dock="Left" CornerRadius="4" Padding="5,1.5,6,1.5" Margin="0,0,7,0" VerticalAlignment="Center"
+                                                        <Border DockPanel.Dock="Left" Style="{StaticResource ComposerReferenceLabel}"
                                                                 Background="{DynamicResource Brush.InfoSoft}">
                                                             <StackPanel Orientation="Horizontal">
-                                                                <controls:HubIcon Kind="Quote" Width="11" Height="11" Margin="0,0,4,0" VerticalAlignment="Center"
-                                                                                  Foreground="{DynamicResource Brush.Info}" />
-                                                                <TextBlock Text="{loc:T Chat.0809}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"
-                                                                           Foreground="{DynamicResource Brush.Info}" />
+                                                                <controls:HubIcon Kind="Quote" Width="12" Height="12" Margin="0,0,4,0"
+                                                                                  VerticalAlignment="Center" Foreground="{DynamicResource Brush.Info}" />
+                                                                <TextBlock Text="{loc:T Chat.0809}" Foreground="{DynamicResource Brush.Info}" />
                                                             </StackPanel>
                                                         </Border>
-                                                        <TextBlock DockPanel.Dock="Left" Text="{Binding AuthorName}" FontSize="12" FontWeight="SemiBold"
-                                                                   MaxWidth="110" Margin="0,0,6,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                                                   Foreground="{DynamicResource Brush.Text}"
+                                                        <TextBlock Text="{Binding AuthorName}" Style="{StaticResource ReferenceAuthor}"
                                                                    Visibility="{Binding HasAuthor, Converter={StaticResource VisibleWhen}}" />
-                                                        <TextBlock Text="{Binding PreviewText}" FontSize="12.5" VerticalAlignment="Center"
-                                                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                                                                   Foreground="{DynamicResource Brush.TextSubtle}" />
+                                                        <TextBlock Text="{Binding PreviewText}" Style="{StaticResource ReferenceSummary}" />
                                                     </DockPanel>
                                                 </Grid>
                                             </DataTemplate>

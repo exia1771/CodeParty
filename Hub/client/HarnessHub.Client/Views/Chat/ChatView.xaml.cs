@@ -1456,7 +1456,13 @@ public partial class ChatView : UserControl
 
     private void OnQuoteJumpClick(object sender, RoutedEventArgs args)
     {
-        if (sender is not FrameworkElement { DataContext: MessageItemViewModel { QuoteJumpTargetId: { } targetId } }) return;
+        var source = (sender as FrameworkElement)?.DataContext switch
+        {
+            MessageItemViewModel reply => reply.QuoteJumpTargetId,
+            ComposerQuoteViewModel quote => quote.SourceMessageId,
+            _ => null
+        };
+        if (source is not { } targetId) return;
         args.Handled = true;
         _ = JumpToMessageByIdSafeAsync(targetId);
     }

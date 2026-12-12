@@ -861,8 +861,8 @@ internal static class WindowComposerChecks
             var replyBar = (FrameworkElement)chat.FindName("ComposerReply");
             // 2026-11-16 定稿（0706aa3e）：移除附件与表情按钮，保留简短附件入口提示、保留粘贴/拖入与拖高；按钮尺寸 +20%；宽列单行、窄列两行。
             Assert(chat.FindName("AttachButton") is null && chat.FindName("EmojiButton") is null, "attach/emoji buttons must be removed from the composer");
-            Assert(!chips.IsVisible && !replyBar.IsVisible && placeholder.Text.Contains("粘贴", StringComparison.Ordinal) && placeholder.Text.Contains("拖入", StringComparison.Ordinal),
-                "empty composer must hide reply/chips and explain paste/drop attachment entry");
+            Assert(!chips.IsVisible && !replyBar.IsVisible && placeholder.Text == "输入消息，@ 提及好友",
+                "empty group composer must hide reply/chips and show the @ mention hint");
             Assert(send.ActualWidth >= 32 && send.ActualHeight >= 32, $"Phase 1 send button shrank below 34×34 target ({send.ActualWidth:0}×{send.ActualHeight:0})");
             var toolbar = (FrameworkElement)chat.FindName("ComposerToolbar");
             Assert(chat.FindName("ComposerLeftSlot") is Panel && chat.FindName("ComposerRightSlot") is Panel

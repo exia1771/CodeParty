@@ -806,7 +806,7 @@
   "Shell.0036": "Receiver blocked",
   "Shell.0037": "Receiver selected · Waiting for ack",
   "Shell.0038": "Message {0}…",
-  "Shell.0039": "Write a message…",
+  "Shell.0039": "Write a message, @ to mention a friend",
   "Shell.0040": "Loading friends…",
   "Shell.0041": "Receiver default workspace",
   "Shell.0042": "Files",

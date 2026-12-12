@@ -61,6 +61,7 @@ internal static class ChatRedesignPhase1Checks
         CheckDurableSnapshotsFoldedReplyAndUnloadedAnchor(output);
         CheckSnapshotIncrementalContinuationAndHistoryEdge();
         CheckChatContentNavigation(output);
+        CheckQuotePresentation(output);
         CheckMergedTurnAndSnapshots(output);
         using (var statusFirst = Phase1MainWindowFixture.Open(width: 906, height: 980, theme: ThemeChoice.Light, railExpanded: false))
             CheckRoundOrder(statusFirst, workFirst: false);
@@ -2089,6 +2090,93 @@ internal static class ChatRedesignPhase1Checks
             ((TextBlock)sparse.FindName("StepNameText")).Text == "B", "completed count was mistaken for a step index");
     }
 
+    private static void CheckQuotePresentation(string? output)
+    {
+        using var fixture = Phase1MainWindowFixture.Open(906, 1050, ThemeChoice.Light, railExpanded: false);
+        var group = fixture.Group;
+        var chat = fixture.ChatView;
+        var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
+        var hint = (TextBlock)chat.FindName("ComposerPlaceholder");
+        Assert(hint.IsVisible && hint.Text == "\u8f93\u5165\u6d88\u606f\uff0c@ \u63d0\u53ca\u597d\u53cb", "group placeholder mismatch");
+
+        const string longText = "\u5ba1\u6279\u548c\u56de\u6267\u8981\u5206\u5f00\u68c0\u67e5\u3002\u8bf7\u5148\u786e\u8ba4\u65e7\u7248\u6d88\u606f\u4e5f\u80fd\u6309\u5b9e\u9645\u5bbd\u5ea6\u663e\u793a\u6458\u8981\uff0c\u7136\u540e\u518d\u6838\u5bf9\u6d45\u8272\u3001\u6df1\u8272\u4ee5\u53ca\u7a84\u7a97\u53e3\u4e0b\u7684\u6309\u94ae\u4f4d\u7f6e\u548c\u952e\u76d8\u7126\u70b9\u3002";
+        var now = DateTimeOffset.Now;
+        var source = new MessageItemViewModel(fixture.Bob, longText, now) { MessageId = Guid.NewGuid() };
+        group.AppendTimeline(source, now);
+        const string wire = "> \u540e\u7aef \u00b7 \u77f3\u78d0\uff1a\n> \u5ba1\u6279\u548c\u56de\u6267\u8981\u5206\u5f00\u68c0\u67e5\u3002\n> \u4fdd\u7559\u6bcf\u6761\u8bb0\u5f55\u7684\u65f6\u95f4\u548c\u6765\u6e90\u3002\n\n\u8fd9\u4e24\u9879\u5df2\u52a0\u5165\u56de\u5f52\u6e05\u5355\u3002";
+        var old = ContractMapping.ToMessage(new MessageView
+        {
+            MessageId = Guid.NewGuid(), ProjectId = fixture.ProjectId, ThreadId = Guid.NewGuid(), Kind = "text",
+            AuthorPrincipalId = "local-user", AuthorName = "Exia", Body = wire, Mentions = [], Attachments = [], CreatedAt = now
+        }, _ => null);
+        group.AppendTimeline(old, now);
+        group.RefreshChatStream();
+        Drain();
+        var live = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.Member == fixture.Alice && !b.IsHistoricalSnapshot);
+        live.SelectEntry(0);
+        var quoted = live.CurrentMessage!;
+        group.QuoteCommand.Execute(quoted);
+        group.Draft = "@\u524d\u7aef \u00b7 \u7075\u96c0 \u8bf7\u6838\u5bf9\u65e7\u7248\u5f15\u7528\u7684\u663e\u793a\u3002";
+        InvokeButton((Button)chat.FindName("SendButton"));
+        Drain();
+        var sent = group.Items.OfType<MessageItemViewModel>().Last();
+        Assert(sent != old && sent.DisplayQuotes.Single().SourceMessageId == quoted.MessageId && sent.DisplayBody.StartsWith("@\u524d\u7aef")
+            && sent.Body.StartsWith("> ") && sent.IsStored, "composer did not deliver the full quote and separate the preview");
+        list.ScrollIntoView(sent);
+        Drain();
+        Button QuoteFor(MessageItemViewModel message)
+        {
+            var row = (DependencyObject)list.ItemContainerGenerator.ContainerFromItem(message);
+            return Descendants<Button>(row).Single(b => b.Name == "SentQuote");
+        }
+        Assert(!QuoteFor(old).IsEnabled && old.Body == wire && old.DisplayBody == "\u8fd9\u4e24\u9879\u5df2\u52a0\u5165\u56de\u5f52\u6e05\u5355\u3002",
+            "legacy preview invented a jump or repeated its quotation");
+        live.JumpToLatestCommand.Execute(null);
+        Drain();
+        InvokeButton(QuoteFor(sent));
+        Drain();
+        Assert(live.CurrentMessage == quoted, "known quote did not reveal its exact source in the friend bubble");
+        var friendView = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == live);
+        Assert(((Button)friendView.FindName("BubbleQuoteButton")).IsVisible && quoted.QuoteJumpTargetId == fixture.Root2.MessageId,
+            "the friend reply lost its direct jump target");
+        list.ScrollIntoView(sent);
+        Drain();
+
+        group.ReplyCommand.Execute(source);
+        group.QuoteCommand.Execute(old);
+        group.QuoteCommand.Execute(source);
+        Drain();
+        var summary = (TextBlock)chat.FindName("ReplySummary");
+        var close = (Button)chat.FindName("CancelReplyButton");
+        var quotes = (ItemsControl)chat.FindName("ComposerQuotes");
+        var wide = summary.ActualWidth;
+        Assert(summary.Text == longText && summary.Text.Length > 40 && quotes.Items.Count == 2 && hint.IsVisible,
+            "reply summary was pre-truncated or combined composer previews disappeared");
+        fixture.CaptureWindow(output, "quotes-light.png");
+        fixture.SetViewport(560, 950, railExpanded: false);
+        fixture.SetTheme(ThemeChoice.Dark);
+        Assert(summary.ActualWidth < wide && summary.Text == longText && close.IsVisible
+            && summary.TranslatePoint(new Point(summary.ActualWidth, 0), close).X <= 1,
+            "narrow reply text did not yield to the cancel button");
+        fixture.CaptureWindow(output, "quotes-dark.png");
+        var language = AppLocalization.Current.Choice;
+        try
+        {
+            AppLocalization.Current.Apply(LanguageChoice.EnUs);
+            Drain();
+            Assert(hint.IsVisible && hint.Text == "Write a message, @ to mention a friend" && hint.ActualWidth >= hint.DesiredSize.Width - 1,
+                "English group placeholder is missing or clipped");
+            fixture.CaptureWindow(output, "quotes-en.png");
+        }
+        finally { AppLocalization.Current.Apply(language); Drain(); }
+        InvokeButton(Descendants<Button>(quotes).First(b => b.IsVisible));
+        Drain();
+        Assert(group.PendingQuotes.Count == 1 && group.ReplyTarget == source, "removing a quote changed the reply target");
+        InvokeButton(close);
+        Drain();
+        Assert(group.ReplyTarget is null && group.PendingQuotes.Count == 1, "canceling the reply removed a quote");
+    }
+
     private static void CheckChatContentNavigation(string? output)
     {
         using var fixture = Phase1MainWindowFixture.Open(width: 906, height: 1110, theme: ThemeChoice.Light, railExpanded: false);
@@ -2145,7 +2233,7 @@ internal static class ChatRedesignPhase1Checks
         {
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
-            Assert(((TextBlock)chat.FindName("ComposerPlaceholder")).Text == "Write a message…"
+            Assert(((TextBlock)chat.FindName("ComposerPlaceholder")).Text == "Write a message, @ to mention a friend"
                 && Equals(jump.ToolTip, "View in list")
                 && System.Windows.Automation.AutomationProperties.GetName(jump) == "View in list"
                 && markers[1].ToolTip?.ToString()?.Contains("Card", StringComparison.Ordinal) == true,

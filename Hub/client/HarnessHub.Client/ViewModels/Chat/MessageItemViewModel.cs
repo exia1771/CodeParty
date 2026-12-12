@@ -192,6 +192,22 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 
     public string Body { get; }
 
+    // Keep the transport body intact for copying, mentions, retries and re-quoting.
+    private (IReadOnlyList<ComposerQuoteViewModel> Quotes, string Text)? presentation;
+    private (IReadOnlyList<ComposerQuoteViewModel> Quotes, string Text) Presentation =>
+        presentation ??= ComposerDraftBody is not null
+            ? (ComposerQuotes, ComposerDraftBody)
+            : IsMine && MessageId is not null && SendState == SendState.Received
+                ? ComposerQuoteViewModel.RestoreDisplay(Body)
+                : ([], Body);
+
+    public IReadOnlyList<ComposerQuoteViewModel> DisplayQuotes => Presentation.Quotes;
+    public string DisplayBody => Presentation.Text;
+    public bool HasDisplayBody => DisplayBody.Length > 0;
+    public string PreviewLine => HasDisplayBody
+        ? DisplayBody == Body ? BodyLine : OneLine(DisplayBody)
+        : DisplayQuotes.FirstOrDefault()?.PreviewText ?? ListAttachmentText ?? Loc.T("Chat.0063");
+
     /// <summary>
     /// The body on one line (line breaks and runs of spaces collapsed) for one-line previews such as the pinned reply
     /// card. A TextBlock with NoWrap still breaks at "\n"; 2026-11-08 Exia：“这个回复悬浮框太大了，只需要显示一行就够了”.

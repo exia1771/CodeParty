@@ -909,13 +909,13 @@
                                         ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
                                         AutomationProperties.Name="{Binding CurrentMessage.ReplyToText}"
                                         Visibility="{Binding CurrentMessage.ReplyToText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <controls:HubIcon Kind="Quote" Width="11" Height="11" Margin="0,0,6,0"
-                                                          Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                                        <TextBlock Text="{Binding CurrentMessage.ReplyToText}" FontSize="12"
-                                                   Foreground="{DynamicResource Brush.TextSubtle}"
-                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="540" VerticalAlignment="Center" />
-                                    </StackPanel>
+                                    <DockPanel MaxWidth="540">
+                                        <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,6,0"
+                                                          Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding CurrentMessage.ReplyToText}" FontSize="12.5"
+                                                   Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis"
+                                                   TextWrapping="NoWrap" VerticalAlignment="Center" />
+                                    </DockPanel>
                                 </Button>
 
                                 <!-- @branch & @extension refs -->

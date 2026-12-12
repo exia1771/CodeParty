@@ -472,12 +472,6 @@ public sealed class ThreadViewModel : ObservableObject
         reply.ReplyToText = target is not null ? QuoteOf(target) : Loc.T("Chat.0505");
     }
 
-    private static string QuoteOf(MessageItemViewModel target)
-    {
-        var line = target.BodyLine;
-        var summary = string.IsNullOrEmpty(line)
-            ? target.ListAttachmentText ?? Loc.T("Chat.0063")
-            : line.Length > 48 ? line[..48] + "…" : line;
-        return Loc.F("Shell.0045", target.AuthorName, summary);
-    }
+    private static string QuoteOf(MessageItemViewModel target) =>
+        Loc.F("Shell.0045", target.AuthorName, target.PreviewLine);
 }
