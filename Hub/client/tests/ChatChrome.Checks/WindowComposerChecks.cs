@@ -276,9 +276,9 @@ internal static class WindowComposerChecks
                 $"optional panels consumed the activity band and gutter budget at {width}");
             Assert(!plan.RightDocked || plan.RightWidth >= 300, "a docked panel received less than its 300-DIP minimum");
         }
-        foreach (var area in new[] { 640d, 900d, 1400d, 2560d })
-            Assert(Math.Abs(ChatView.ColumnFor(area) - Math.Floor(Math.Min(ShellLayout.ChatColumnMaxWidth, Math.Max(0, area - 2 * ShellLayout.ChatColumnGutter)))) < .5,
-                $"Phase 1 reading width does not match {ShellLayout.ChatColumnMaxWidth}px max / 24px gutters at {area}");
+        Assert(ChatView.ColumnFor(679) == 631 && ChatView.ColumnFor(680) == 552
+            && ChatView.ColumnFor(900) == 772 && ChatView.ColumnFor(1400) == ShellLayout.ChatColumnMaxWidth,
+            "reading width did not make room for navigation at its visibility threshold");
         Assert(ChatView.ColumnFor(560) == 512 && ChatView.ColumnFor(432) == 384
             && ChatView.ColumnFor(400) == 352 && ChatView.ColumnFor(320) == 272,
             "narrow reading width did not preserve 24px gutters");
@@ -601,9 +601,9 @@ internal static class WindowComposerChecks
                 window.Width = width;
                 Drain();
                 var column = chat.ChatColumnWidth;
-                var expectedColumn = Math.Floor(Math.Min(ShellLayout.ChatColumnMaxWidth, Math.Max(0, list.ActualWidth - 2 * ShellLayout.ChatColumnGutter)));
+                var expectedColumn = ChatView.ColumnFor(list.ActualWidth);
                 Assert(Math.Abs(column - expectedColumn) <= 1 && column <= ShellLayout.ChatColumnMaxWidth,
-                    $"Phase 1 reading column did not match {ShellLayout.ChatColumnMaxWidth}px max / 24px gutters (got {column}, expected {expectedColumn})");
+                    $"reading column did not match the width available next to navigation (got {column}, expected {expectedColumn})");
                 var listCentre = list.ActualWidth / 2;
                 var shortBubble = Bubble(0);
                 var mineBubble = Bubble(1);

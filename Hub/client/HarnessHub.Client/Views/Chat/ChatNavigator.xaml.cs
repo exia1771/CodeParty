@@ -28,6 +28,9 @@ public partial class ChatNavigator : UserControl
     private const double BigCueSize = 44;
     /// <summary>Anchors live in a column this wide at the right edge of the overlay; the rest of the overlay is click-through.</summary>
     private const double RailWidth = 52;
+    internal const double MinimumVisibleAreaWidth = 680;
+    // Include the overlay's four-DIP right inset and eight DIPs of space beside its click targets.
+    internal const double ReadingColumnGutter = RailWidth + 12;
     /// <summary>Space kept free above the bottom edge for the “N 条新消息” capsule.</summary>
     private const double CapsuleClearance = 58;
     private static readonly TimeSpan SeenAfter = TimeSpan.FromSeconds(1.6);

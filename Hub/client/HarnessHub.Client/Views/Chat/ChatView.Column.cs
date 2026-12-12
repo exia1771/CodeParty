@@ -3,7 +3,7 @@ using System.Windows;
 namespace HarnessHub.Client.Views.Chat;
 
 /// <summary>
-/// The chat stream and shared composer align to a centered reading column (max 1080 DIP, 24 DIP side gutters),
+/// The chat stream and shared composer align to a centered reading column that leaves room for navigation,
 /// adapting gracefully down to narrow 420 DIP windows without horizontal clipping.
 /// </summary>
 public partial class ChatView
@@ -45,11 +45,12 @@ public partial class ChatView
     /// <summary>The reading column width for an available chat area <paramref name="area"/> DIPs wide.</summary>
     public static double ColumnFor(double area) => ColumnFor(area, area);
 
-    /// <summary>Computes the centered reading column (max 1080 DIP, 24 DIP gutters on each side).</summary>
+    /// <summary>Computes the centered reading column with a 1080 DIP maximum.</summary>
     public static double ColumnFor(double area, double referenceArea)
     {
         if (!double.IsFinite(area) || area <= 0) return ColumnMinWidth;
-        var inner = Math.Max(0, area - 2 * ColumnGutter);
+        var gutter = area >= ChatNavigator.MinimumVisibleAreaWidth ? ChatNavigator.ReadingColumnGutter : ColumnGutter;
+        var inner = Math.Max(0, area - 2 * gutter);
         return Math.Floor(Math.Min(ColumnMaxWidth, inner));
     }
 
@@ -75,9 +76,11 @@ public partial class ChatView
         if (Math.Abs(column - ChatColumnWidth) >= 0.5) ChatColumnWidth = column;
         if (Math.Abs(column - ActivityWidth) >= 0.5) ActivityWidth = column;
         if (Navigator is not null)
-            Navigator.Opacity = area >= 680 ? 1 : 0;
-        if (Navigator is not null)
-            Navigator.IsHitTestVisible = area >= 680;
+        {
+            var showsNavigator = area >= ChatNavigator.MinimumVisibleAreaWidth;
+            Navigator.Opacity = showsNavigator ? 1 : 0;
+            Navigator.IsHitTestVisible = showsNavigator;
+        }
         UpdateActivityCapacity();
     }
 
