@@ -112,7 +112,8 @@
         </ResourceDictionary>
     </UserControl.Resources>
 
-    <Grid x:Name="FlyoutRoot" Width="400" MinWidth="320" MinHeight="220" Margin="14,14,14,8" PreviewKeyDown="OnKeyDown" AutomationProperties.Name="{Binding AccessibleName}"
+    <!-- MaxHeight：活动再长也不会把窗口撑到满屏，超出的部分在列表里滚动（2026-12-13 Exia：“活动(命令/后台等)那个窗口也是增加最大高度”）。 -->
+    <Grid x:Name="FlyoutRoot" Width="400" MinWidth="320" MinHeight="220" MaxHeight="640" Margin="14,14,14,8" PreviewKeyDown="OnKeyDown" AutomationProperties.Name="{Binding AccessibleName}"
           KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained">
         <Border CornerRadius="16" Background="{DynamicResource Brush.Card.Underlay}" Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False" />
         <controls:LiquidBorder CornerRadius="16" Background="{DynamicResource Brush.Liquid.Floating}" BorderBrush="{DynamicResource Brush.Liquid.Rim}" BorderThickness="1">
