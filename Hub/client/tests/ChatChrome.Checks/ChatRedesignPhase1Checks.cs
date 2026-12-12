@@ -587,7 +587,7 @@ internal static class ChatRedesignPhase1Checks
                 {
                     AgentId = aliceId, AgentName = alice.Name, MembershipId = aliceMem, SessionKey = "sess-alice-1",
                     Revision = revision, ReceivedAt = at, Current = true,
-                    Snapshot = new ReceiverWorkSnapshot { UpdatedAt = at, Files = [], Plan = entries, Steps = workSteps }
+                    Snapshot = new ReceiverWorkSnapshot { UpdatedAt = at, PlanUpdatedAt = at, Files = [], Plan = entries, Steps = workSteps }
                 }]
             }, new Dictionary<Guid, WorkOwner> { [aliceId] = aliceOwner });
         }
@@ -746,6 +746,29 @@ internal static class ChatRedesignPhase1Checks
             "finished Round 2 did not persist cleanly as a historical snapshot without live metrics");
         Assert(!afterFinishItems.Contains(aliceM3) && !afterFinishItems.Contains(aliceM4) && !afterFinishItems.Contains(aliceM5),
             "finished Round 2 collapsed or duplicated messages outside its snapshot");
+
+        // A matching plan version can arrive after the old bubble has frozen the same Work object.
+        var reusedPlan = group.Work.FindPlan(aliceId)!;
+        Assert(aliceR2FinishedSnap.Plan == reusedPlan, "expected a plan reference retained by the previous round");
+        var nextEvent = Guid.NewGuid();
+        var nextAction = ReceiverKeys.ActionId(nextEvent);
+        var nextTurn = new ActivityTurnAttribution(aliceMem, aliceId, nextAction, nextEvent, root2Id, root2Id);
+        alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = nextAction, StartedAt = now.AddMinutes(9) },
+            ReportedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+        group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(projectId, Guid.Empty,
+            [new ChatActivitySnapshotView
+            {
+                Attribution = nextTurn,
+                Plan = new ChatActivityPlanSnapshot("next-plan", null, now.AddMinutes(9), 1, 0, 1, Entries: null)
+            }], HasMore: false, LatestSequence: 1));
+        group.RefreshChatStream();
+        var attributed = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == nextAction);
+        Assert(!attributed.IsHistoricalSnapshot && attributed.Plan == reusedPlan && attributed.StepBadge == "Step 1 of 1",
+            "old bubble reference overrode explicit PlanUpdatedAt attribution to the new round");
 
         // CLOSE & REOPEN / FRESH PROJECTION RECOVERY:
         // Reconstruct a brand-new GroupViewModel + ChatStreamProjection from the exact same messages & real GetActivityAttributionsAsync!
