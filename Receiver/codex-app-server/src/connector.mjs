@@ -1,9 +1,9 @@
 // Codex app-server adapter: the Hub orchestration core is shared by every receiver
 // (../../common/connector.mjs); this module only supplies Codex's native descriptor.
-import { lstat, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CloneSupervisor } from '../../common/clone-supervisor.mjs';
+import { availableCloneFiles, CloneSupervisor } from '../../common/clone-supervisor.mjs';
 import { Connector as SharedConnector, acquireStateLock,
   createConnector as createSharedConnector } from '../../common/connector.mjs';
 import { harnessVersion } from '../../common/discovery.mjs';
@@ -26,14 +26,7 @@ export const CODEX_HARNESS = Object.freeze({
     if (!config.hub.token || !config.configFile) return null;
 
     // Use only the chosen profile's native login files. Session history stays in the source home.
-    const copyHomeFiles = [];
-    for (const name of ['auth.json', 'config.toml']) {
-      const info = await lstat(path.join(config.codex.home, name)).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-        return null;
-      });
-      if (info?.isFile()) copyHomeFiles.push(name);
-    }
+    const copyHomeFiles = await availableCloneFiles(config.codex.home, ['auth.json', 'config.toml']);
     return new CloneSupervisor({
       hub: { base_url: config.hub.baseUrl, token_env: config.hub.tokenEnv, credential_env: config.hub.credentialEnv },
       source_receiver_instance_id: instanceId,

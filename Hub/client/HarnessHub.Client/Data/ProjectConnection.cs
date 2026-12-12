@@ -617,6 +617,8 @@ public sealed partial class ProjectConnection : IDisposable
         {
             await gateway.AdminAsync(admin => admin.RemoveProjectMemberAsync(projectId, agentId,
                 new CommandOptions { IdempotencyKey = $"leave-{key}" }));
+            // The removal event may arrive after a same-name replacement has been created.
+            branchMembersCache = null;
             await gateway.AdminAsync(admin => admin.SetAgentProjectAccessAsync(projectId, agentId,
                 new SetAgentProjectAccessCommand { Granted = false }, new CommandOptions { IdempotencyKey = $"revoke-{key}" }));
             await RefreshAsync();

@@ -22,6 +22,18 @@ function log(level, event, fields = {}) {
   process.stdout.write(`${JSON.stringify({ ts: new Date().toISOString(), level, event, ...fields })}\n`);
 }
 
+export async function availableCloneFiles(home, names) {
+  const files = [];
+  for (const name of names) {
+    try {
+      if ((await lstat(path.join(home, name))).isFile()) files.push(name);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return files;
+}
+
 /**
  * A controlled source-host launcher for branch clones.
  *
@@ -191,7 +203,7 @@ export class CloneSupervisor {
     const workspace = requestedWorkspace === null ? null : workspacePath(requestedWorkspace);
     const config = JSON.parse(await readFile(this.config.launch.config_template, 'utf8'));
     const templateAuth = config.hub ?? {};
-    const native = config.dsh ?? config.codex ?? config.antigravity;
+    const native = config.dsh ?? config.codex ?? config.antigravity ?? config.minimax ?? config.claude;
     if (!native || typeof native !== 'object') throw fail('CONFIG_INVALID', 'Unsupported clone harness configuration');
     const windowsNative = wsl && native === config.codex && /\.exe$/i.test(native.executable ?? '');
     const cloneHome = windowsNative
@@ -230,6 +242,10 @@ export class CloneSupervisor {
       .map(name => [name, process.env[name]]));
     env.HARNESSHUB_TOKEN = state.token;
     env.HARNESSHUB_CLONE_RECEIVER_INSTANCE_ID = cloneInstanceId;
+    // A replacement can have the same display name as a retired clone. Pin discovery
+    // to this claim, without persisting the binding in the template or native home.
+    const membershipId = claim.membership_id ?? intent.clone_membership_id;
+    if (UUID.test(membershipId)) env.HARNESSHUB_CLONE_MEMBERSHIP_ID = membershipId;
     const args = this.config.launch.args.map(value => String(value).replaceAll('{config}', configPath));
     log('info', 'clone-spawning', { agentId: intent.agent_id, connectorId: claim.connector_id, branchId: intent.branch_id });
     return this.spawn(this.config.launch.command, args, {

@@ -240,6 +240,8 @@ internal static class FriendCloneChecks
             Assert(secondWindow.IsVisible && secondVm.Error!.Contains("刚有变化", StringComparison.Ordinal),
                 "BRANCH_CONFLICT closed dialog or lost localized message");
             secondWindow.Close();
+            hub.ReserveName2AndForceConflict = false;
+            CheckCloneReplacement(window, group, source, connection, hub);
 
             // 6. Verify branch-enabled direct conversation cloning (pinned pop-out + main direct chat), 80-char emoji names,
             //    and C09 canonical effort sorting + Standard ("default") service tier default/submission.
@@ -255,6 +257,36 @@ internal static class FriendCloneChecks
             window.Close();
             SetPalette("Light");
         }
+    }
+
+    private static void CheckCloneReplacement(Window owner, GroupViewModel group, MemberViewModel source,
+        ProjectConnection connection, CloneHub hub)
+    {
+        FriendCloneResult Create(string expectedName)
+        {
+            var dialog = CloneFriendWindow.Open(owner, group, source)!;
+            var model = (CloneFriendViewModel)dialog.DataContext;
+            WaitFor(() => model.CanCreate, "repeated clone preview");
+            Assert(model.Name == expectedName, "wrong default name after repeated creation or removal");
+            model.CreateCommand.Execute(null);
+            WaitFor(() => !dialog.IsVisible && model.CreatedResult is not null, "repeated clone creation");
+            return model.CreatedResult!;
+        }
+
+        var first = Create("小岚 - 2");
+        var removed = Create("小岚 - 3");
+        var third = Create("小岚 - 4");
+        Pump(connection.RefreshAsync());
+        var removal = group.RemoveMemberAsync(group.Members.Single(item => item.AgentId == removed.AgentId));
+        Pump(removal);
+        Assert(removal.Result is null && group.MentionMembers.All(member => member.AgentId != removed.AgentId),
+            "deleted clone still receives mentions while the member removal event is delayed");
+        var replacement = Create(removed.Name);
+        Assert(replacement.AgentId != removed.AgentId &&
+            group.ResolveMentions("@小岚 - 3").SequenceEqual([replacement.AgentId]) &&
+            group.ResolveMentions("@小岚 - 2").SequenceEqual([first.AgentId]) &&
+            group.ResolveMentions("@小岚 - 4").SequenceEqual([third.AgentId]),
+            "same-name replacement or sibling mentions routed to the wrong identity");
     }
 
     private static void CheckCloseFocus(Window chat, GroupViewModel group, MemberViewModel source)
@@ -692,6 +724,11 @@ internal static class FriendCloneChecks
             {
                 nameof(IAdminService.GetFriendClonePreviewAsync) => Task.FromResult(BuildPreview((FriendClonePreviewQuery)args![1]!)),
                 nameof(IAdminService.CreateFriendCloneAsync) => Task.FromResult(CreateClone((CreateFriendCloneCommand)args![1]!)),
+                nameof(IAdminService.RemoveProjectMemberAsync) => Task.FromResult(RemoveClone((Guid)args![1]!)),
+                nameof(IAdminService.SetAgentProjectAccessAsync) => Task.FromResult(new CommandResult<OkResult>
+                {
+                    RequestId = "revoke", CommandId = Guid.NewGuid(), Data = new OkResult { Ok = true }
+                }),
                 nameof(IAdminService.GetTeamRolesAsync) => Task.FromResult(RolesResult()),
                 nameof(IAdminService.GetRouteModelSettingsAsync) => Task.FromResult(ModelSettings((Guid)args![1]!, (Guid?)args[2])),
                 nameof(IAdminService.GetBranchSessionsAsync) => Task.FromResult(new BranchSessionListView
@@ -863,6 +900,12 @@ internal static class FriendCloneChecks
                 NameAvailable = true,
                 Warnings = []
             };
+        }
+
+        private CommandResult<OkResult> RemoveClone(Guid agentId)
+        {
+            Assert(cloneMembers.RemoveAll(item => item.AgentId == agentId) == 1, "missing clone to remove");
+            return new() { RequestId = "remove", CommandId = Guid.NewGuid(), Data = new OkResult { Ok = true } };
         }
 
         private CommandResult<FriendCloneResult> CreateClone(CreateFriendCloneCommand command)
@@ -1039,7 +1082,7 @@ internal static class FriendCloneChecks
                     ActiveBranchId = BranchA,
                     BranchRevision = branchRevision
                 },
-                Members = baseMembers.ToArray(),
+                Members = AllMembers,
                 RecentMessages = branchMessages[BranchA],
                 Tasks = [],
                 ActiveRuns = [],

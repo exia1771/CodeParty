@@ -357,6 +357,9 @@ public sealed partial class ProjectConnection
             seen.Add(cachedMember.AgentId);
         }
 
+        // A newer branch read already excludes removed clones. Reapplying an older
+        // runtime snapshot must not put those identities back into the mention list.
+        if (snapshotReadOrder <= cached.ReadOrder) return merged;
         foreach (var snapMember in scopedSnapshot)
         {
             if (!seen.Contains(snapMember.AgentId) && snapMember.ScopeBranchId == branchId)

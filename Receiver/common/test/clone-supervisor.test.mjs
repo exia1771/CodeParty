@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import { access, chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { release, tmpdir } from 'node:os';
@@ -107,6 +108,75 @@ test('stopping the supervisor cancels an in-flight pending request', async t => 
 });
 
 const secondAgent = '77777777-7777-4777-8777-777777777777';
+
+test('three live clones and a same-name replacement keep separate processes and identities', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-siblings-'));
+  const template = await writeTemplate(dir);
+  const reports = [];
+  const spawned = [];
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub' }, source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    launch: { command: 'node', args: ['{config}'], config_template: template },
+  }, {
+    sourceToken: 'synthetic', fetchImpl: fakeHub({ agents: [], reports, calls: [] }),
+    spawnImpl: (_, [file], { env }) => {
+      const value = child();
+      spawned.push({ file, value, membership: env.HARNESSHUB_CLONE_MEMBERSHIP_ID });
+      return value;
+    },
+  });
+  t.after(async () => { await supervisor.stopChildren(); await rm(dir, { recursive: true, force: true }); });
+  const intents = [2, 3, 4, 3].map(number => ({
+    agent_id: randomUUID(), clone_membership_id: randomUUID(), name: `Synthetic - ${number}`,
+  }));
+  for (const [index, intent] of intents.entries()) {
+    if (index === 3) spawned[1].value.emit('exit', 3, null);
+    await supervisor.launch(intent);
+    await supervisor.markReady(supervisor.children.get(intent.agent_id));
+  }
+  assert.deepEqual(spawned.map(item => item.membership), intents.map(item => item.clone_membership_id));
+  assert.equal(new Set(spawned.map(item => item.file)).size, 4);
+  assert.equal(new Set(reports.filter(item => item.state === 'ready').map(item => item.receiver_instance_id)).size, 4);
+  assert.deepEqual([...supervisor.children.keys()], [intents[0], intents[2], intents[3]].map(item => item.agent_id));
+});
+
+for (const kind of ['claude', 'minimax']) {
+  test(`${kind} clone uses its own home and only the selected login files`, async t => {
+    const { CLAUDE_HARNESS } = await import('../../claude-code/src/harness.mjs');
+    const { MINIMAX_HARNESS } = await import('../../minimax-code/src/harness.mjs');
+    const harness = kind === 'claude' ? CLAUDE_HARNESS : MINIMAX_HARNESS;
+    const { loadConfig } = await import(`../../${kind}-code/src/config.mjs`);
+    const dir = await mkdtemp(path.join(tmpdir(), 'clone-profile-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const home = path.join(dir, 'home');
+    const workspace = path.join(dir, 'work');
+    const login = kind === 'claude' ? '.credentials.json' : 'auth/prod/cn/mcode-public/auth-state.json';
+    await mkdir(path.dirname(path.join(home, login)), { recursive: true });
+    await writeFile(path.join(home, login), '{"status":"authenticated"}');
+    await writeFile(path.join(home, 'history.jsonl'), '');
+    const template = cloneTemplate(dir);
+    await writeFile(template, JSON.stringify({ hub: { base_url: 'http://127.0.0.1:5617' },
+      [kind]: { home, workspace }, state_dir: path.join(dir, 'state') }));
+    const config = await loadConfig(template, { HARNESSHUB_TOKEN: 'synthetic' });
+    const supervisor = await harness.createCloneSupervisor({ config, instanceId: sourceInstance });
+    supervisor.fetch = fakeHub({ agents: [], reports: [], calls: [] });
+    let launch;
+    supervisor.spawn = (_, args, options) => { launch = { args, options }; return child(); };
+    try {
+      await supervisor.launch({ agent_id: agentId, workspace });
+      const file = launch.args[launch.args.indexOf('--config') + 1];
+      const clone = await loadConfig(file, launch.options.env);
+      assert.notEqual(clone[kind].home, home);
+      assert.notEqual(clone.stateDir, config.stateDir);
+      assert.equal(clone[kind].workspace, workspace);
+      await access(path.join(clone[kind].home, login));
+      await assert.rejects(access(path.join(clone[kind].home, 'history.jsonl')), { code: 'ENOENT' });
+    } finally {
+      await supervisor.stopChildren();
+    }
+  });
+}
 
 function cloneTemplate(dir) {
   return path.join(dir, 'clone-template.json');

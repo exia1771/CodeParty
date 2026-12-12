@@ -113,6 +113,28 @@ async function setup(t, { hub = fakeHub(), runtime = new Native(), before, onAut
   return { instance, store, hub, runtime, dir, config };
 }
 
+test('a Codex clone binds only its claimed membership and receives input even after name reuse', async t => {
+  const hub = fakeHub();
+  const get = hub.get.bind(hub);
+  const probed = [];
+  hub.get = async (url, query) => {
+    if (url.endsWith('/members')) return { members: [ids[7], ids[8], ids[9], membershipId]
+      .map(id => ({ membership_id: id, name: 'Synthetic' })) };
+    if (url.endsWith('/participation/context')) probed.push(query.membership_id);
+    return get(url, query);
+  };
+  t.mock.property(process, 'env', { ...process.env, HARNESSHUB_CLONE_RECEIVER_INSTANCE_ID: ids[10],
+    HARNESSHUB_CLONE_MEMBERSHIP_ID: membershipId });
+  hub.message();
+  const { runtime } = await setup(t, { hub });
+  await until(() => runtime.prompts.length === 1);
+  assert.deepEqual([...new Set(probed)], [membershipId]);
+  assert.ok(hub.reports.some(item => item.membership_id === membershipId && item.receiver_instance_id === ids[10]));
+
+  hub.visible = false;
+  await assert.rejects(setup(t, { hub }), { code: 'PARTICIPATION_STALE' });
+});
+
 test('Codex starts the clone supervisor for the current source lease and drains it on shutdown', async t => {
   const hub = fakeHub();
   const baseMeta = hub.meta;

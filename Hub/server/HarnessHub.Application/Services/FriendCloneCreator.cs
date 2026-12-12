@@ -87,12 +87,23 @@ internal static class FriendCloneCreator
         var launchWorkspace = WorkspaceBindings.DesiredMemberPath(session, sourceMember, project, branch.BranchId, branchRoute)
             ?? branch.WorkspacePath ?? branchRoute?.RequestedWorkspace
             ?? WorkspaceBindings.DesiredPath(sourceMember, project);
-        var launchHost = sourceConnector is null ? null : session.Query<ReceiverLease>()
-            .SingleOrDefault(lease => lease.ConnectorId == sourceConnector.Id)?.InstallationId.ToString("D");
+        // Only the original Receiver runs a supervisor. Keep the immediate source for
+        // configuration and provenance, but route launches through its original host.
+        var launcherId = sourceConnector?.Id ?? Guid.Empty;
+        if (sourceMember.ScopeBranchId is not null)
+        {
+            // Older clones can point at another clone, including a retired parent.
+            while (launcherId != Guid.Empty && session.QueryNoTracking<FriendCloneState>().SingleOrDefault(item =>
+                       item.ProjectId == project.Id && item.BranchId == branch.BranchId &&
+                       item.CloneConnectorId == launcherId) is { } parent)
+                launcherId = parent.SourceConnectorId;
+        }
+        var launchHost = session.Query<ReceiverLease>()
+            .SingleOrDefault(lease => lease.ConnectorId == launcherId)?.InstallationId.ToString("D");
         var clone = FriendCloneState.Create(agent.Id, project.TeamId, project.Id, branch.BranchId,
             source.Id, sourceMember.MembershipId, member.MembershipId, member.MembershipId, null, now,
             FriendCloneStartStates.Pending, launchHost, launchWorkspace,
-            connector.Id, sourceConnector?.Id ?? Guid.Empty, now.AddMinutes(10));
+            connector.Id, launcherId, now.AddMinutes(10));
         session.Add(clone);
         // Older versions left retired clones' name rows in place. The visible-name check
         // above ruled out active owners in this same write transaction.

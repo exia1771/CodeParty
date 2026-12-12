@@ -214,6 +214,7 @@ export class Connector {
       throw Object.assign(new Error('Invalid managed clone instance ID.'), { code: 'CONFIG_INVALID' });
     }
     this.instanceId = cloneInstanceId ?? randomUUID();
+    this.cloneMembershipId = cloneInstanceId ? process.env.HARNESSHUB_CLONE_MEMBERSHIP_ID : undefined;
     // Prototype request for the explicit CLI/Skill mode. It is enabled only after
     // the Hub declares the builtin/author_kind negotiation; old Hubs keep all tools.
     this.explicitWebCliRequested = config.explicitWebCli === true || process.env.HARNESSHUB_EXPLICIT_WEB_CLI === '1';
@@ -507,6 +508,9 @@ export class Connector {
     this.configureModelSettings(meta);
     await this.store.ensureInstallationId(() => randomUUID());
     await this.discover();
+    // A managed clone without its claimed membership cannot receive any input.
+    // Let the supervisor report failure and retry instead of announcing readiness.
+    if (this.cloneMembershipId && !this.routes.size) throw fault('PARTICIPATION_STALE');
     if (this.workSync.enabled) await this.workStore.prune(key => this.routes.has(key.split(':')[0]));
     // A restarted nonzero generation must not send an incomplete workspace
     // report: the Hub would reject it as stale and revoke the saved route.
@@ -722,7 +726,7 @@ export class Connector {
       try {
         const members = (await this.hub.get(`/api/v1/projects/${id}/members`)).members ?? [];
         for (const member of members) {
-          if (!member.membership_id) continue;
+          if (!member.membership_id || (this.cloneMembershipId && member.membership_id !== this.cloneMembershipId)) continue;
           try {
             const context = await this.hub.get(`/api/v1/projects/${id}/participation/context`, { membership_id: member.membership_id,
               ...(this.branchSessionsOn() && UUID.test(member.workspace?.branch_id ?? previous?.binding.workspace?.branch_id)

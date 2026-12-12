@@ -46,7 +46,11 @@ for (const followsNative of [false, true]) {
         if (url.pathname === '/api/v1/meta') return send({ contract_version: '1.0', entries: { friend_clones: true } });
         if (!isClone && request.headers.authorization !== `Bearer ${sourceToken}`) return send({}, 401);
         if (url.pathname === '/api/v1/projects') return send({ projects: [project] });
-        if (url.pathname.endsWith('/members')) return send({ members: [{ membership_id: membershipId }] });
+        if (url.pathname.endsWith('/members')) return send({ members: [
+          { membership_id: sourceMember }, { membership_id: cloneMember },
+        ] });
+        if (url.pathname.endsWith('/participation/context') && url.searchParams.get('membership_id') !== membershipId)
+          return send({}, 500);
         if (url.pathname.endsWith('/participation/context')) return send({ project, membership_id: membershipId,
           agent_id: isClone ? cloneId : sourceId, connector_id: isClone ? cloneConnector : sourceConnector,
           context_version: '1', permissions: ['messages.send', 'runs.execute'] });
@@ -65,7 +69,7 @@ for (const followsNative of [false, true]) {
         }
         if (!isClone && url.pathname === '/api/v1/receiver-launches/claim') {
           claim = body;
-          return send({ connector_id: cloneConnector, access_token: cloneToken, workspace: branchWorkspace });
+          return send({ connector_id: cloneConnector, membership_id: cloneMember, access_token: cloneToken, workspace: branchWorkspace });
         }
         if (isClone && url.pathname === '/api/v1/receiver-launches/state') {
           send({});

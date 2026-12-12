@@ -3,7 +3,8 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CloneSupervisor } from '../../common/clone-supervisor.mjs';
+import { availableCloneFiles, CloneSupervisor } from '../../common/clone-supervisor.mjs';
+import { readMinimaxAuthState, resolveActiveOAuthRegion } from './native/sign-in.mjs';
 import { extensionSecretNames } from '../../common/extensions.mjs';
 import { MiniMaxInsights } from './context.mjs';
 import { spawnCommand } from './native/peer.mjs';
@@ -88,9 +89,16 @@ export const MINIMAX_HARNESS = Object.freeze({
     return model;
   },
   createRuntime: options => new NativeRuntime(options),
-  createCloneSupervisor({ config, instanceId }) {
+  async createCloneSupervisor({ config, instanceId }) {
     if (!config.hub.token || !config.configFile) return null;
     const { baseUrl, tokenEnv, credentialEnv, token } = config.hub;
+    const { home, region } = config.minimax;
+    const auth = await readMinimaxAuthState(home);
+    const active = auth.modelSource !== 'minimax_api_key' && !auth.apiKeyEnvName && !auth.inlineKeyPresent
+      && resolveActiveOAuthRegion(auth, region);
+    const loginFiles = active ? await availableCloneFiles(home, [
+      `auth/prod/${active}/mcode-public/auth-state.json`, `auth/prod/${active}/mcode-public/auth.json`,
+    ]) : [];
     return new CloneSupervisor({
       hub: { base_url: baseUrl, token_env: tokenEnv, credential_env: credentialEnv },
       source_receiver_instance_id: instanceId,
@@ -103,6 +111,8 @@ export const MINIMAX_HARNESS = Object.freeze({
           '--clone-source-config', config.configFile,
         ],
         config_template: config.configFile,
+          copy_home_from: home,
+          copy_home_files: loginFiles,
         passthrough_env: [
           config.minimax.apiKeyEnv,
           'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',

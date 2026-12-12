@@ -322,6 +322,77 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
         _ = await commands.SendMessageAsync(world.Project.ProjectId, send with { BranchId = branchA }, fixture.Options());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Source_launcher_handles_siblings_descendants_and_reused_names(bool chain)
+    {
+        var world = await fixture.CreateWorldAsync(includeReviewer: false);
+        var projectId = world.Project.ProjectId;
+        var branchId = world.Project.ActiveBranchId!.Value;
+        var source = (await Queries.GetMembersAsync(projectId)).Members
+            .Single(member => member.AgentId == world.Developer.Agent.AgentId);
+        var launcher = world.Developer.Client;
+        var sourceInstance = Guid.NewGuid();
+        await RenewReceiverAsync(launcher, sourceInstance);
+
+        async Task<FriendCloneResult> CreateAsync(Guid membershipId, string? name = null) =>
+            (await Admin.CreateFriendCloneAsync(projectId, new CreateFriendCloneCommand
+            {
+                SourceMembershipId = membershipId, BranchId = branchId,
+                ExpectedBranchRevision = world.Project.BranchRevision, Name = name
+            }, fixture.Options())).Data;
+
+        async Task StartAndDeliverAsync(FriendCloneResult clone)
+        {
+            using var pending = await fixture.GetJsonAsync(launcher, "/api/v1/receiver-launches/pending");
+            var intents = pending.RootElement.GetProperty("data").Deserialize<ReceiverLaunchIntent[]>(HarnessJson.Options)!;
+            var intent = Assert.Single(intents);
+            Assert.Equal(clone.AgentId, intent.AgentId);
+            Assert.Equal(clone.SourceAgentId, intent.SourceAgentId);
+            var instance = Guid.NewGuid();
+            using var response = await launcher.PostAsJsonAsync("/api/v1/receiver-launches/claim",
+                new ReceiverLaunchClaim { AgentId = clone.AgentId, SourceReceiverInstanceId = sourceInstance,
+                    CloneReceiverInstanceId = instance }, HarnessJson.Options);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var envelope = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var claim = envelope.RootElement.GetProperty("data").Deserialize<ReceiverLaunchClaimResult>(HarnessJson.Options)!;
+            Assert.Equal(clone.MembershipId, claim.MembershipId);
+            using var client = fixture.CreateClient(claim.AccessToken);
+            await RenewReceiverAsync(client, instance);
+            using var ready = await client.PostAsJsonAsync("/api/v1/receiver-launches/state",
+                new ReceiverLaunchStateReport { AgentId = clone.AgentId, ReceiverInstanceId = instance,
+                    State = ReceiverLaunchStates.Ready }, HarnessJson.Options);
+            Assert.True(ready.IsSuccessStatusCode);
+            var sent = await fixture.GetService<ICommandService>().SendMessageAsync(projectId, new SendMessageCommand
+            {
+                BranchId = branchId, Body = "Synthetic input", ClientMessageId = Guid.NewGuid().ToString("N"),
+                Mentions = [clone.AgentId]
+            }, fixture.Options());
+            using var inbox = await fixture.GetJsonAsync(client, $"/api/v1/projects/{projectId:D}/inbox");
+            var item = Assert.Single(inbox.RootElement.GetProperty("data")
+                .Deserialize<PageResult<InboxItemView>>(HarnessJson.Options)!.Items, x => x.EntityId == sent.Data.MessageId);
+            var replyKey = $"act:{ReceiverKeys.ActionId(item.EventId)}:1";
+            var reply = await fixture.SendCommandAsync<SendMessageResult>(client, projectId, CommandOperations.MessagesSend,
+                new SendMessageCommand { MembershipId = clone.MembershipId, Body = "Synthetic reply", ClientMessageId = replyKey },
+                replyKey);
+            Assert.Contains((await Queries.GetBranchMessagesAsync(projectId, branchId, null, null)).Items,
+                x => x.MessageId == reply.Data.MessageId && x.AuthorAgentId == clone.AgentId);
+        }
+
+        var first = await CreateAsync(source.MembershipId);
+        await StartAndDeliverAsync(first);
+        var second = await CreateAsync(chain ? first.MembershipId : source.MembershipId);
+        await StartAndDeliverAsync(second);
+        var third = await CreateAsync(chain ? second.MembershipId : source.MembershipId);
+        Assert.Equal(chain ? second.AgentId : source.AgentId, third.SourceAgentId);
+        await StartAndDeliverAsync(third);
+        await Admin.RemoveProjectMemberAsync(projectId, second.AgentId, fixture.Options());
+        var replacement = await CreateAsync(chain ? third.MembershipId : source.MembershipId, second.Name);
+        Assert.NotEqual(second.AgentId, replacement.AgentId);
+        await StartAndDeliverAsync(replacement);
+    }
+
     [Fact]
     public async Task Source_connector_claims_the_clone_and_reports_its_own_ready_state()
     {

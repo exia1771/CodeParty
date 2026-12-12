@@ -1,8 +1,8 @@
 // The Antigravity descriptor for the shared receiver connector.
-import { lstat, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CloneSupervisor } from '../../common/clone-supervisor.mjs';
+import { availableCloneFiles, CloneSupervisor } from '../../common/clone-supervisor.mjs';
 import { harnessVersion } from '../../common/discovery.mjs';
 import { NativeRuntime } from './native/runtime.mjs';
 import { RouteInsights } from '../../codex-app-server/src/insights.mjs';
@@ -77,14 +77,7 @@ export const ANTIGRAVITY_HARNESS = Object.freeze({
     if (!config.hub.token || !config.configFile) return null;
 
     const { home, apiKey } = config.antigravity;
-    const copyHomeFiles = [];
-    for (const name of apiKey ? [] : GOOGLE_LOGIN_FILES) {
-      const info = await lstat(path.join(home, name)).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-        return null;
-      });
-      if (info?.isFile()) copyHomeFiles.push(name);
-    }
+    const copyHomeFiles = await availableCloneFiles(home, apiKey ? [] : GOOGLE_LOGIN_FILES);
 
     return new CloneSupervisor({
       hub: { base_url: config.hub.baseUrl, token_env: config.hub.tokenEnv, credential_env: config.hub.credentialEnv },

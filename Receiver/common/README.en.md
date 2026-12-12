@@ -63,6 +63,8 @@ In the web console's **Logs** tab or via `scripts/service.sh <target> logs -f`, 
 
 Clone-capable receivers (such as Codex and Antigravity) holding an active lease can automatically claim branch clone requests and launch clone processes with isolated connector identities, state directories, and native home directories.
 
+The original receiver launches each clone, including clones made from other clones. Each child binds to the membership ID returned by its claim. Reusing a deleted clone’s name starts a separate session. Older Hubs that omit the ID continue to use member discovery.
+
 To run the clone supervisor standalone from `Receiver/`:
 
 ```bash
