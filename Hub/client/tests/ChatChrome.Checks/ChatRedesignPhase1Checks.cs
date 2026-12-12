@@ -66,8 +66,9 @@ internal static class ChatRedesignPhase1Checks
         using (var statusFirst = Phase1MainWindowFixture.Open(width: 906, height: 980, theme: ThemeChoice.Light, railExpanded: false))
             CheckRoundOrder(statusFirst, workFirst: false);
         CheckBubbleLocateAndWidths(output);
+        CheckTrajectoryDescriptions(output);
         CheckUnifiedShellFolderAndThemes(output);
-        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, 1080/660/900 DIP widths + 48 DIP avatars + bubble locate-in-chat, unified MainWindow chat+list light/dark & narrow).");
+        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, 1080/660/900 DIP widths + 48 DIP avatars + bubble locate-in-chat, trajectory descriptions & fallbacks, unified MainWindow chat+list light/dark & narrow).");
     }
 
     private static void CheckRealAttributionLoaderAndNoFalseFallbacks()
@@ -4244,6 +4245,316 @@ internal static class ChatRedesignPhase1Checks
                 Assert(group.TimelineItems.Count == beforeCount + 1 && string.IsNullOrEmpty(group.Draft),
                     $"sending message from composer failed at {narrowWidth} DIP");
                 Phase1MainWindowFixture.SaveElement(window, output, $"chat-narrow-{narrowWidth:0}.png");
+            }
+        }
+        finally { window.Close(); Drain(); }
+    }
+
+    private static void CheckTrajectoryDescriptions(string? output)
+    {
+        var now = DateTimeOffset.Now.AddMinutes(-10);
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var otherBranchId = Guid.NewGuid();
+        var aliceId = Guid.NewGuid();
+        var aliceMem = Guid.NewGuid();
+        var aliceConn = Guid.NewGuid();
+        var bobId = Guid.NewGuid();
+        var bobMem = Guid.NewGuid();
+
+        var alice = new MemberViewModel("前端 · 灵雀", "frontend", Color.FromRgb(0xC0, 0x73, 0x8A), Color.FromRgb(0xA6, 0x5B, 0x72), Presence.Working, "", [])
+        { AgentId = aliceId, MembershipId = aliceMem, ParticipationConnectorId = aliceConn };
+        alice.ApplyThoughtPreference(confirmed: true, hiding: false);
+        var bob = new MemberViewModel("后端 · 石磐", "backend", Color.FromRgb(0x3B, 0x82, 0xF6), Color.FromRgb(0x25, 0x63, 0xEB), Presence.Idle, "", [])
+        { AgentId = bobId, MembershipId = bobMem };
+
+        var group = new GroupViewModel("轨迹说明核对", "合成数据", [Colors.SeaGreen], [alice, bob], new Channel());
+        group.SetUserCallName("Exia");
+
+        var gateway = new ServiceGateway(
+            ContextMenuServiceProxy.Make<IQueryService>((m, _) => m.Name == nameof(IQueryService.GetConversationBranchesAsync)
+                ? Task.FromResult(new ConversationBranchesView
+                {
+                    ProjectId = projectId, ActiveBranchId = branchId, BranchRevision = 1,
+                    Branches = [new ConversationBranchView { BranchId = branchId, ProjectId = projectId, Ordinal = 1, Title = "主线", IsActive = true, MessageCount = 4, CreatedAt = now, LastActiveAt = now, Version = 1 }]
+                })
+                : throw new NotSupportedException(m.Name)),
+            ContextMenuServiceProxy.Make<ICommandService>((m, _) => throw new NotSupportedException(m.Name)),
+            ContextMenuServiceProxy.Make<IAdminService>((m, _) => throw new NotSupportedException(m.Name)),
+            ContextMenuServiceProxy.Make<IEventStreamService>((m, _) => throw new NotSupportedException(m.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ConversationBranches = true });
+
+        using var branches = new ConversationBranchesViewModel(gateway, projectId, group, branchId);
+        branches.ApplyProject(branchId, 1);
+        Phase1MainWindowFixture.PumpTask(branches.EnsureListAsync());
+        group.SetBranches(branches);
+
+        static string ToolHash(Guid pid, Guid mid, Guid bid, Guid cid, string sess, string itemId) =>
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+                string.Join('\0', pid.ToString("N"), mid.ToString("N"), bid.ToString("N"), cid.ToString("N"), sess, "tool", itemId))));
+
+        var hashCmdStarted = now.AddSeconds(10);
+        var uniqEditStarted = now.AddSeconds(15);
+        var planUpdated = now.AddSeconds(20);
+        var thoughtStarted = now.AddSeconds(12);
+        const string secretThought = "内部思考正文绝不能泄漏到聚合摘要";
+        var hashActivityId = ToolHash(projectId, aliceMem, branchId, aliceConn, "sess-main", "work-cmd-hash");
+
+        var aliceOwner = new WorkOwner(aliceId, alice.Name, alice.Initial, alice.StartColor, alice.EndColor, null, true);
+        var bobOwner = new WorkOwner(bobId, bob.Name, bob.Initial, bob.StartColor, bob.EndColor, null, true);
+        group.Work.Apply(new ReceiverWorkListView
+        {
+            ProjectId = projectId,
+            Items =
+            [
+                new ReceiverWorkView
+                {
+                    AgentId = aliceId, AgentName = alice.Name, MembershipId = aliceMem, BranchId = branchId,
+                    SessionKey = "sess-main", Revision = 2, ReceivedAt = now.AddSeconds(25), Current = true,
+                    Snapshot = new ReceiverWorkSnapshot
+                    {
+                        UpdatedAt = now.AddSeconds(25), PlanUpdatedAt = planUpdated, Files = [],
+                        Plan =
+                        [
+                            new ReceiverWorkPlanEntry { Id = "p1", Text = "读取轨迹模板结构", Status = ReceiverWorkPlanStatuses.Completed },
+                            new ReceiverWorkPlanEntry { Id = "p2", Text = "补全轨迹行短说明与回退", Status = ReceiverWorkPlanStatuses.InProgress }
+                        ],
+                        Steps =
+                        [
+                            new ReceiverWorkStep
+                            {
+                                PlanEntryId = "p2",
+                                Items =
+                                [
+                                    new ReceiverWorkItem { Id = "work-cmd-hash", Kind = ReceiverWorkItemKinds.Command, Status = ReceiverWorkItemStatuses.Completed, StartedAt = hashCmdStarted, EndedAt = hashCmdStarted.AddMilliseconds(850), DurationMs = 850, Command = "dotnet test --filter TimelineActivities" },
+                                    new ReceiverWorkItem { Id = "work-thought", Kind = ReceiverWorkItemKinds.Thought, Status = ReceiverWorkItemStatuses.Running, StartedAt = thoughtStarted, Title = "Model thinking", Text = secretThought },
+                                    new ReceiverWorkItem { Id = "work-edit-uniq", Kind = ReceiverWorkItemKinds.Edit, Status = ReceiverWorkItemStatuses.Completed, StartedAt = uniqEditStarted, EndedAt = uniqEditStarted.AddMilliseconds(420), DurationMs = 420, Title = "修改 ChatListView.xaml" }
+                                ]
+                            }
+                        ]
+                    }
+                },
+                new ReceiverWorkView
+                {
+                    AgentId = bobId, AgentName = bob.Name, MembershipId = bobMem, BranchId = otherBranchId,
+                    SessionKey = "sess-bob", Revision = 1, ReceivedAt = now.AddSeconds(30), Current = true,
+                    Snapshot = new ReceiverWorkSnapshot
+                    {
+                        UpdatedAt = now.AddSeconds(30), Files = [], Plan = [], Steps = [],
+                        UnplannedActivity = new ReceiverWorkActivity
+                        {
+                            Items = [new ReceiverWorkItem { Id = "other-branch-cmd", Kind = ReceiverWorkItemKinds.Command, Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(40), DurationMs = 1500, Command = "跨分支命令绝不能串用" }]
+                        }
+                    }
+                }
+            ]
+        }, new Dictionary<Guid, WorkOwner> { [aliceId] = aliceOwner, [bobId] = bobOwner });
+
+        var attachOnly = new MessageItemViewModel(null, "", now.AddSeconds(5))
+        {
+            MessageId = Guid.NewGuid(),
+            Attachments =
+            [
+                new MessageAttachmentViewModel("image", "preview.png", "image/png", 1024, 320, 200, null, null),
+                new MessageAttachmentViewModel("file", "report.log", "text/plain", 512, null, null, null, null)
+            ]
+        };
+        var codeOnly = new MessageItemViewModel(null, "", now.AddSeconds(8))
+        {
+            MessageId = Guid.NewGuid(),
+            CodeBlock = "var a = 1;\nvar b = 2;\nreturn a + b;"
+        };
+        var aliceReply = new MessageItemViewModel(alice, "已完成同分支快照匹配并补充旧记录回退。", now.AddSeconds(18))
+        {
+            MessageId = Guid.NewGuid(),
+            ReplyToMessageId = attachOnly.MessageId,
+            ReplyToText = "回复 Exia：1 张图片 · 1 个文件"
+        };
+        group.AppendTimeline(attachOnly, attachOnly.CreatedAt);
+        group.AppendTimeline(codeOnly, codeOnly.CreatedAt);
+        group.AppendTimeline(aliceReply, aliceReply.CreatedAt);
+
+        using var feed = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
+        feed.ApplyPage(new TimelineActivityPage(projectId, branchId,
+        [
+            new TimelineActivityView
+            {
+                Sequence = 1, ActivityId = hashActivityId, AgentId = aliceId, MembershipId = aliceMem, BranchId = branchId,
+                SessionKey = "sess-main", Kind = "tool", Subtype = "command", Summary = null,
+                Status = ReceiverWorkItemStatuses.Completed, StartedAt = hashCmdStarted, EndedAt = hashCmdStarted.AddMilliseconds(850),
+                ObservedAt = hashCmdStarted.AddMilliseconds(850), DurationMs = 850, TimeSource = "receiver_observed"
+            },
+            new TimelineActivityView
+            {
+                Sequence = 2, ActivityId = "non-hash-edit-id", AgentId = aliceId, MembershipId = aliceMem, BranchId = branchId,
+                SessionKey = "sess-main", Kind = "tool", Subtype = "edit", Summary = null,
+                Status = ReceiverWorkItemStatuses.Completed, StartedAt = uniqEditStarted, EndedAt = uniqEditStarted.AddMilliseconds(420),
+                ObservedAt = uniqEditStarted.AddMilliseconds(420), DurationMs = 420, TimeSource = "receiver_observed"
+            },
+            new TimelineActivityView
+            {
+                Sequence = 3, ActivityId = "plan-hydrated", AgentId = aliceId, MembershipId = aliceMem, BranchId = branchId,
+                SessionKey = "sess-main", Kind = "plan", Subtype = "adjustment", Summary = null,
+                Status = "observed", StartedAt = planUpdated, ObservedAt = planUpdated,
+                PlanUpdatedAt = planUpdated, StepsTotal = 2, StepsCompleted = 1, StepsInProgress = 1, TimeSource = "receiver_observed"
+            },
+            new TimelineActivityView
+            {
+                Sequence = 4, ActivityId = "plan-legacy", AgentId = aliceId, MembershipId = aliceMem, BranchId = branchId,
+                SessionKey = "sess-old", Kind = "plan", Subtype = "adjustment", Summary = null,
+                Status = "observed", StartedAt = now.AddSeconds(28), ObservedAt = now.AddSeconds(28),
+                StepsTotal = 4, StepsCompleted = 2, StepsInProgress = 0, TimeSource = "hub_observed"
+            },
+            new TimelineActivityView
+            {
+                Sequence = 5, ActivityId = "plan-cleared", AgentId = aliceId, MembershipId = aliceMem, BranchId = branchId,
+                SessionKey = "sess-old", Kind = "plan", Subtype = "cleared", Summary = null,
+                Status = "observed", StartedAt = now.AddSeconds(32), ObservedAt = now.AddSeconds(32),
+                StepsTotal = 0, StepsCompleted = 0, StepsInProgress = 0, TimeSource = "hub_observed"
+            },
+            new TimelineActivityView
+            {
+                Sequence = 6, ActivityId = "bob-cross-branch-cmd", AgentId = bobId, MembershipId = bobMem, BranchId = branchId,
+                SessionKey = "sess-bob", Kind = "tool", Subtype = "command", Summary = null,
+                Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(40), EndedAt = now.AddSeconds(41).AddMilliseconds(500),
+                ObservedAt = now.AddSeconds(41).AddMilliseconds(500), DurationMs = 1500, TimeSource = "receiver_observed"
+            },
+            new TimelineActivityView
+            {
+                Sequence = 7, ActivityId = "bob-hist-cmd", AgentId = bobId, MembershipId = bobMem, BranchId = branchId,
+                SessionKey = "sess-bob-old", Kind = "tool", Subtype = "command", Summary = null,
+                Status = ReceiverWorkItemStatuses.Failed, StartedAt = now.AddSeconds(44), EndedAt = now.AddSeconds(46).AddMilliseconds(400),
+                ObservedAt = now.AddSeconds(46).AddMilliseconds(400), DurationMs = 2400, TimeSource = "receiver_observed"
+            },
+            new TimelineActivityView
+            {
+                Sequence = 8, ActivityId = "bob-hist-skill", AgentId = bobId, MembershipId = bobMem, BranchId = branchId,
+                SessionKey = "sess-bob-old", Kind = "tool", Subtype = "skill", Summary = "Skill",
+                Status = ReceiverWorkItemStatuses.Completed, StartedAt = now.AddSeconds(48), EndedAt = now.AddSeconds(49),
+                ObservedAt = now.AddSeconds(49), DurationMs = 1000, TimeSource = "receiver_observed"
+            }
+        ], HasMore: false, LatestSequence: 8));
+        group.SetTimelineActivities(feed);
+
+        var chatView = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(chatView, 1100, 860);
+        try
+        {
+            chatView.SetListMode(true);
+            Drain();
+            var listSurface = (ChatListView)chatView.FindName("ListSurface");
+            var rows = (ListBox)listSurface.FindName("Rows");
+            listSurface.Filter!.ShowThoughts = true;
+            Drain();
+
+            var hashRow = feed.Items.Single(r => r.View.ActivityId == hashActivityId);
+            var uniqRow = feed.Items.Single(r => r.View.ActivityId == "non-hash-edit-id");
+            var bobCrossRow = feed.Items.Single(r => r.View.ActivityId == "bob-cross-branch-cmd");
+            var bobFailRow = feed.Items.Single(r => r.View.ActivityId == "bob-hist-cmd");
+            var bobSkillRow = feed.Items.Single(r => r.View.ActivityId == "bob-hist-skill");
+            Assert(hashRow.HasExplicitSummary && hashRow.Preview == "dotnet test --filter TimelineActivities",
+                $"SHA-256 snapshot match failed: preview='{hashRow.Preview}'");
+            Assert(uniqRow.HasExplicitSummary && uniqRow.Preview == "修改 ChatListView.xaml",
+                $"unique same-branch snapshot match failed: preview='{uniqRow.Preview}'");
+            Assert(!bobCrossRow.HasExplicitSummary && !bobCrossRow.Preview!.Contains("跨分支", StringComparison.Ordinal)
+                && bobCrossRow.Preview == "命令 · 已完成 · 1.5s",
+                $"cross-branch snapshot leaked or fallback wrong: preview='{bobCrossRow.Preview}'");
+            Assert(!bobFailRow.HasExplicitSummary && bobFailRow.Preview == "命令 · 失败 · 2.4s",
+                $"historical failed command fallback wrong: preview='{bobFailRow.Preview}'");
+            Assert(!bobSkillRow.HasExplicitSummary && bobSkillRow.Preview == "Skill · 已完成 · 1.0s",
+                $"historical Skill fallback wrong: preview='{bobSkillRow.Preview}'");
+
+            var hydratedPlan = feed.Items.Single(r => r.View.ActivityId == "plan-hydrated");
+            var legacyPlan = feed.Items.Single(r => r.View.ActivityId == "plan-legacy");
+            var clearedPlan = feed.Items.Single(r => r.View.ActivityId == "plan-cleared");
+            Assert(hydratedPlan.PlanEntries?.Count == 2 && hydratedPlan.Preview == "补全轨迹行短说明与回退",
+                $"plan did not hydrate step summary eagerly: count={hydratedPlan.PlanEntries?.Count}, preview='{hydratedPlan.Preview}'");
+            Assert(legacyPlan.Preview == $"计划调整 · {Loc.F("Work.0159", 2, 4)} · 已观察" && legacyPlan.DetailSummary == legacyPlan.Preview,
+                $"legacy plan fallback mismatch: preview='{legacyPlan.Preview}'");
+            Assert(clearedPlan.Preview == "计划清空 · 已观察" && clearedPlan.DetailSummary == clearedPlan.Preview,
+                $"cleared plan fallback mismatch: preview='{clearedPlan.Preview}'");
+
+            rows.ScrollIntoView(hydratedPlan);
+            rows.UpdateLayout();
+            Drain();
+            var hydratedPlanContainer = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(hydratedPlan);
+            Assert(Descendants<TextBlock>(hydratedPlanContainer).Any(t => t.Name == "PlanPreview" && t.IsVisible && t.Text == "补全轨迹行短说明与回退")
+                && Descendants<System.Windows.Shapes.Rectangle>(hydratedPlanContainer).Any(r => r.Name == "PlanLine" && r.IsVisible && r.ActualWidth > 12),
+                "hydrated plan row did not show both PlanPreview and PlanLine");
+
+            rows.ScrollIntoView(attachOnly);
+            rows.UpdateLayout();
+            Drain();
+            var attachContainer = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(attachOnly);
+            var attachBodyPreview = Descendants<TextBlock>(attachContainer).Single(t => t.Name == "BodyPreview");
+            var attachMeta = Descendants<TextBlock>(attachContainer).Single(t => t.Name == "AttachmentMeta");
+            Assert(attachBodyPreview.IsVisible && attachBodyPreview.Text == "1 张图片 · 1 个文件" && !attachMeta.IsVisible,
+                $"attachment-only message row mismatch: preview='{attachBodyPreview.Text}', metaVisible={attachMeta.IsVisible}");
+            Assert(codeOnly.ListPreviewLine == "代码片段（3 行）", $"code-only preview mismatch: '{codeOnly.ListPreviewLine}'");
+
+            var aliceGroup = listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Contains(aliceReply));
+            var bobGroup = listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Contains(bobSkillRow));
+            Assert(aliceGroup.HasSummaryPreview && aliceGroup.SummaryPreview == aliceReply.ListPreviewLine
+                && !aliceGroup.SummaryPreview!.Contains(secretThought, StringComparison.Ordinal)
+                && !aliceGroup.PreviewTip.Contains(secretThought, StringComparison.Ordinal)
+                && !aliceGroup.AccessibleText.Contains(secretThought, StringComparison.Ordinal),
+                $"Alice group summary missing or leaked thought: summary='{aliceGroup.SummaryPreview}'");
+            Assert(bobGroup.HasSummaryPreview && bobGroup.SummaryPreview == "失败 · 4.9s",
+                $"Bob fallback group summary mismatch: summary='{bobGroup.SummaryPreview}'");
+
+            rows.ScrollIntoView(aliceGroup);
+            rows.UpdateLayout();
+            Drain();
+            var aliceGroupContainer = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(aliceGroup);
+            var aliceGroupSummary = Descendants<TextBlock>(aliceGroupContainer).Single(t => t.Name == "GroupSummary");
+            Assert(aliceGroupSummary.IsVisible && aliceGroupSummary.Text == aliceReply.ListPreviewLine,
+                "GroupSummary was not visible on wide aggregated group");
+
+            Phase1MainWindowFixture.SaveElement(window, output, "timeline-descriptions-wide.png");
+
+            aliceGroup.IsExpanded = true;
+            aliceReply.IsListExpanded = true;
+            bobGroup.IsExpanded = true;
+            Drain();
+            rows.ScrollIntoView(aliceGroup);
+            rows.UpdateLayout();
+            Drain();
+            var aliceReplyHeader = Descendants<Button>(aliceGroupContainer).Single(b => b.Name == "RowButton" && ReferenceEquals(b.DataContext, aliceReply));
+            var expandedReplyPreview = Descendants<TextBlock>(aliceReplyHeader).Single(t => t.Name == "BodyPreview");
+            Assert(expandedReplyPreview.IsVisible && expandedReplyPreview.Text == aliceReply.ListPreviewLine,
+                "expanding a message row inside an aggregated group hid BodyPreview and left the header blank");
+            Phase1MainWindowFixture.SaveElement(window, output, "timeline-descriptions-expanded.png");
+
+            alice.ApplyThoughtPreference(confirmed: false, hiding: false);
+            Drain();
+            Assert(!listSurface.VisibleRows.SelectMany(r => r is ChatListActivityGroupViewModel g ? g.Items : [r]).OfType<ChatListThoughtRowViewModel>().Any(),
+                "disabling friend show_thoughts did not remove thought rows from trajectory");
+            var aliceGroupAfterOff = listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Contains(aliceReply));
+            Assert(aliceGroupAfterOff.SummaryPreview == aliceReply.ListPreviewLine && hashRow.Preview == "dotnet test --filter TimelineActivities",
+                "toggling friend show_thoughts disturbed non-thought descriptions");
+
+            window.Width = 480;
+            Drain();
+            rows.ScrollIntoView(hydratedPlan);
+            rows.UpdateLayout();
+            Drain();
+            var narrowPlanContainer = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(hydratedPlan);
+            Assert(Descendants<System.Windows.Shapes.Rectangle>(narrowPlanContainer).Any(r => r.Name == "PlanLine" && r.IsVisible && r.ActualWidth > 12),
+                "narrow 480 DIP plan row clipped PlanLine");
+
+            var prevLang = AppLocalization.Current.Choice;
+            try
+            {
+                AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                Drain();
+                Assert(bobFailRow.Preview == "Command · Failed · 2.4s" && bobSkillRow.Preview == "Skill · Completed · 1.0s"
+                    && codeOnly.ListPreviewLine == "Code snippet (3 lines)",
+                    $"en-US trajectory description fallback mismatch: cmd='{bobFailRow.Preview}', skill='{bobSkillRow.Preview}', code='{codeOnly.ListPreviewLine}'");
+            }
+            finally
+            {
+                AppLocalization.Current.Apply(prevLang);
+                Drain();
             }
         }
         finally { window.Close(); Drain(); }

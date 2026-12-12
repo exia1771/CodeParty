@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -980,6 +982,115 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                 ? owners.GetValueOrDefault(row.View.AgentId)
                 : group.Members.FirstOrDefault(member => row.View.MembershipId != Guid.Empty && member.MembershipId == row.View.MembershipId);
         }
+        HydrateActivityDescriptions(group, feed);
+    }
+
+    /// <summary>
+    /// Hydrates plan steps and same-branch confirmed live work summaries for activity rows without
+    /// mutating server contracts or pulling any text from thought entries.
+    /// </summary>
+    private static void HydrateActivityDescriptions(GroupViewModel group, TimelineActivitiesViewModel feed)
+    {
+        var snapshots = group.TurnAnchorResolver.GetSnapshots(group);
+        var plans = group.Work.Plans;
+        var currentBranchId = group.Branches?.ViewedBranchId ?? Guid.Empty;
+        foreach (var row in feed.Items)
+        {
+            if (row.IsPlan)
+            {
+                RefreshPlanSteps(row, feed, snapshots, plans, currentBranchId);
+            }
+            else if (row.HasOwnSummary)
+            {
+                row.AttachSnapshotSummary(null);
+            }
+            else
+            {
+                row.AttachSnapshotSummary(ResolveSnapshotSummary(group, row, plans, currentBranchId));
+            }
+        }
+    }
+
+    private static bool MatchesWorkScope(TimelineActivityView view, WorkPlanViewModel plan, Guid currentBranchId)
+    {
+        if (currentBranchId != Guid.Empty)
+        {
+            if (view.BranchId != Guid.Empty && view.BranchId != currentBranchId) return false;
+            if (plan.BranchId != Guid.Empty && plan.BranchId != currentBranchId) return false;
+        }
+        if (plan.BranchId != view.BranchId) return false;
+        if (string.IsNullOrEmpty(view.SessionKey) || !string.Equals(plan.SessionKey, view.SessionKey, StringComparison.Ordinal))
+            return false;
+        if (plan.MembershipId != Guid.Empty && view.MembershipId != Guid.Empty)
+            return plan.MembershipId == view.MembershipId;
+        return view.AgentId != Guid.Empty && plan.Owner.AgentId == view.AgentId;
+    }
+
+    private static bool MatchesWorkItemSubtype(string workKind, string activitySubtype)
+    {
+        if (string.Equals(workKind, ReceiverWorkItemKinds.Thought, StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.Equals(activitySubtype, "command", StringComparison.OrdinalIgnoreCase))
+            return string.Equals(workKind, ReceiverWorkItemKinds.Command, StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(activitySubtype, "edit", StringComparison.OrdinalIgnoreCase))
+            return string.Equals(workKind, ReceiverWorkItemKinds.Edit, StringComparison.OrdinalIgnoreCase);
+        return !string.Equals(workKind, ReceiverWorkItemKinds.Command, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(workKind, ReceiverWorkItemKinds.Edit, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ComputeToolActivityId(Guid projectId, Guid membershipId, Guid branchId, Guid connectorId, string sessionKey, string itemId) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0',
+            projectId.ToString("N"), membershipId.ToString("N"), branchId.ToString("N"), connectorId.ToString("N"), sessionKey, "tool", itemId))));
+
+    private static string? ResolveSnapshotSummary(GroupViewModel group, ChatListActivityRowViewModel row,
+        IReadOnlyList<WorkPlanViewModel> plans, Guid currentBranchId)
+    {
+        var view = row.View;
+        if (plans.Count == 0 || string.IsNullOrEmpty(view.SessionKey)) return null;
+
+        var connectorId = row.Owner?.ParticipationConnectorId ?? Guid.Empty;
+        var canHash = group.ProjectId is { } projectId && projectId != Guid.Empty
+            && view.MembershipId != Guid.Empty && view.BranchId != Guid.Empty && connectorId != Guid.Empty;
+
+        WorkItemViewModel? uniqueMatch = null;
+        var candidateCount = 0;
+
+        foreach (var plan in plans)
+        {
+            if (!MatchesWorkScope(view, plan, currentBranchId)) continue;
+            var timelines = plan.UnplannedActivity is { } extra ? plan.Entries.Append(extra) : plan.Entries;
+            foreach (var item in timelines.SelectMany(entry => entry.Items))
+            {
+                if (item.IsThought) continue;
+                if (canHash && string.Equals(
+                        ComputeToolActivityId(group.ProjectId!.Value, view.MembershipId, view.BranchId, connectorId, view.SessionKey, item.Id),
+                        view.ActivityId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return SelectWorkSummary(item, row);
+                }
+
+                if (!MatchesWorkItemSubtype(item.Kind, view.Subtype)) continue;
+                if (item.StartedAt != view.StartedAt) continue;
+                if (view.EndedAt is { } endedAt && item.Source.EndedAt is { } itemEnded && itemEnded != endedAt) continue;
+                if (view.DurationMs is { } durationMs && item.Source.DurationMs is { } itemDuration && itemDuration != durationMs) continue;
+
+                uniqueMatch = item;
+                candidateCount++;
+            }
+        }
+
+        return candidateCount == 1 && uniqueMatch is not null ? SelectWorkSummary(uniqueMatch, row) : null;
+    }
+
+    private static string? SelectWorkSummary(WorkItemViewModel item, ChatListActivityRowViewModel row)
+    {
+        if (item.IsThought) return null;
+        var summary = item.SummaryText?.Trim();
+        if (string.IsNullOrWhiteSpace(summary)) return null;
+        if (string.Equals(summary, row.KindLabel, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(summary, item.KindLabel, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(row.View.Subtype) && string.Equals(summary, row.View.Subtype, StringComparison.OrdinalIgnoreCase)))
+            return null;
+        return summary;
     }
 
     /// <summary>
@@ -1419,10 +1530,32 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private void RefreshPlanSteps(ChatListActivityRowViewModel row)
     {
         if (Group is not { } group || Activities is not { } feed) return;
-        var plan = group.TurnAnchorResolver.GetSnapshots(group).FirstOrDefault(snapshot =>
+        RefreshPlanSteps(row, feed, group.TurnAnchorResolver.GetSnapshots(group), group.Work.Plans, group.Branches?.ViewedBranchId ?? Guid.Empty);
+    }
+
+    private static void RefreshPlanSteps(ChatListActivityRowViewModel row, TimelineActivitiesViewModel feed,
+        IReadOnlyList<ChatActivitySnapshotView> snapshots, IReadOnlyList<WorkPlanViewModel> plans, Guid currentBranchId)
+    {
+        var plan = snapshots.FirstOrDefault(snapshot =>
             snapshot.Attribution.MembershipId == row.View.MembershipId
             && snapshot.Plan?.ActivityId == row.View.ActivityId)?.Plan;
-        if (plan?.Entries is { } entries) row.RefreshPlanSteps(entries, feed.Items);
+        if (plan?.Entries is { Count: > 0 } entries)
+        {
+            row.RefreshPlanSteps(entries, feed.Items);
+            return;
+        }
+        if (row.PlanEntries is { Count: > 0 } || row.View.PlanUpdatedAt is not { } updatedAt) return;
+        var matched = plans.FirstOrDefault(candidate =>
+            MatchesWorkScope(row.View, candidate, currentBranchId)
+            && candidate.PlanUpdatedAt == updatedAt
+            && candidate.Entries.Count > 0);
+        if (matched is not null)
+        {
+            var workEntries = matched.Entries
+                .Select(entry => new ReceiverWorkPlanEntry { Id = entry.Id, Text = entry.Text, Status = entry.Status })
+                .ToArray();
+            row.RefreshPlanSteps(workEntries, feed.Items);
+        }
     }
 
     private void OnRowClick(object sender, RoutedEventArgs args)

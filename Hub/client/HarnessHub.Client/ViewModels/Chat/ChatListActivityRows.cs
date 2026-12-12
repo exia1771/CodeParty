@@ -153,9 +153,18 @@ public sealed record ChatListPlanStep(string Text, string Status, int OperationC
 /// A tool observation or an observed plan change from the bounded timeline contract. Summary is the
 /// only display text; when it is absent the fixed subtype label is used, never a raw command or prompt.
 /// </summary>
-public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : ObservableObject
+public sealed class ChatListActivityRowViewModel : ObservableObject
 {
-    public TimelineActivityView View { get; } = view;
+    private string? snapshotSummary;
+
+    public ChatListActivityRowViewModel(TimelineActivityView view)
+    {
+        View = view;
+        FirstSequence = view.Sequence;
+        AppLocalization.Current.RegisterWeak(this, static target => ((ChatListActivityRowViewModel)target).RefreshLabels());
+    }
+
+    public TimelineActivityView View { get; }
 
     public DateTimeOffset StartedAt => View.StartedAt == default ? View.ObservedAt : View.StartedAt;
 
@@ -168,13 +177,49 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
     public bool IsTool => !IsPlan && !IsSkill;
 
     // The newest version supplies status. Equal timestamps retain the first observation's order.
-    internal long FirstSequence { get; set; } = view.Sequence;
+    internal long FirstSequence { get; set; }
 
     private IReadOnlyList<ChatListPlanStep>? planEntries;
     public IReadOnlyList<ChatListPlanStep>? PlanEntries
     {
         get => planEntries;
-        internal set => SetProperty(ref planEntries, value);
+        internal set
+        {
+            if (!SetProperty(ref planEntries, value)) return;
+            OnPropertyChanged(nameof(Preview));
+            OnPropertyChanged(nameof(PreviewTip));
+            OnPropertyChanged(nameof(DetailSummary));
+            OnPropertyChanged(nameof(Title));
+            OnPropertyChanged(nameof(AccessibleText));
+        }
+    }
+
+    internal void AttachSnapshotSummary(string? value)
+    {
+        var normalized = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        if (string.Equals(snapshotSummary, normalized, StringComparison.Ordinal)) return;
+        snapshotSummary = normalized;
+        OnPropertyChanged(nameof(HasExplicitSummary));
+        OnPropertyChanged(nameof(Preview));
+        OnPropertyChanged(nameof(PreviewTip));
+        OnPropertyChanged(nameof(DetailSummary));
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(AccessibleText));
+    }
+
+    private void RefreshLabels()
+    {
+        OnPropertyChanged(nameof(KindLabel));
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(StepsText));
+        OnPropertyChanged(nameof(Timing));
+        OnPropertyChanged(nameof(MetaText));
+        OnPropertyChanged(nameof(HasExplicitSummary));
+        OnPropertyChanged(nameof(Preview));
+        OnPropertyChanged(nameof(PreviewTip));
+        OnPropertyChanged(nameof(DetailSummary));
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(AccessibleText));
     }
 
     internal void RefreshPlanSteps(IReadOnlyList<ReceiverWorkPlanEntry> entries, IEnumerable<ChatListActivityRowViewModel> loaded)
@@ -246,8 +291,65 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
         ? $"{StartedAt.ToLocalTime():HH:mm:ss} – {end.ToLocalTime():HH:mm:ss}"
         : StartedAt.ToLocalTime().ToString("HH:mm:ss");
 
+    private bool IsRedundantSummary(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        var trimmed = text.Trim();
+        return string.Equals(trimmed, KindLabel, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(View.Subtype) && string.Equals(trimmed, View.Subtype, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>True when the persisted observation carries a non-generic summary beyond its own kind label.</summary>
+    public bool HasOwnSummary => !IsRedundantSummary(View.Summary);
+
+    private string? ExplicitSummary => HasOwnSummary
+        ? OneLine(View.Summary!)
+        : !IsRedundantSummary(snapshotSummary) ? OneLine(snapshotSummary!) : null;
+
+    /// <summary>True when either the observation itself or a confirmed same-branch work snapshot supplied a concrete summary.</summary>
+    public bool HasExplicitSummary => ExplicitSummary is not null;
+
+    private string? PlanStepSummary
+    {
+        get
+        {
+            if (!IsPlan || PlanEntries is not { Count: > 0 } entries) return null;
+            var chosen = entries.FirstOrDefault(e => string.Equals(e.Status, ReceiverWorkPlanStatuses.InProgress, StringComparison.OrdinalIgnoreCase))
+                ?? entries.LastOrDefault(e => string.Equals(e.Status, ReceiverWorkPlanStatuses.Completed, StringComparison.OrdinalIgnoreCase))
+                ?? entries[0];
+            return string.IsNullOrWhiteSpace(chosen.Text) ? null : OneLine(chosen.Text);
+        }
+    }
+
+    private string BuildFallbackSummary(bool includeSteps)
+    {
+        var parts = new List<string>(4) { KindLabel };
+        if (includeSteps && View.StepsTotal is > 0 && StepsText is { Length: > 0 } steps) parts.Add(steps);
+        if (!string.IsNullOrWhiteSpace(StatusText)) parts.Add(StatusText);
+        if (DurationText is { Length: > 0 } duration) parts.Add(duration);
+        return string.Join(" · ", parts);
+    }
+
+    private static string OneLine(string text)
+    {
+        var line = MessageItemViewModel.OneLine(text);
+        return line.Length > 140 ? line[..140] + "…" : line;
+    }
+
     public string? PreviewTip => Preview;
-    public string? Preview => IsPlan ? StepsText : View.Summary == KindLabel ? null : View.Summary;
+
+    /// <summary>
+    /// Row short description: prefers explicit summary, then confirmed same-branch snapshot / plan step,
+    /// and falls back to type, status and duration when historical records lack a summary.
+    /// </summary>
+    public string? Preview => IsPlan
+        ? HasOwnSummary ? OneLine(View.Summary!) : PlanStepSummary ?? BuildFallbackSummary(includeSteps: true)
+        : ExplicitSummary ?? BuildFallbackSummary(includeSteps: false);
+
+    /// <summary>Expanded detail summary: shows full explicit text for tools, or fallback summary for plans without recorded entries.</summary>
+    public string? DetailSummary => IsPlan
+        ? (PlanEntries is { Count: > 0 } ? null : Preview)
+        : HasOwnSummary ? View.Summary!.Trim() : !IsRedundantSummary(snapshotSummary) ? snapshotSummary!.Trim() : null;
 
     public string? Timing => StepsText ?? DurationText;
 
@@ -255,7 +357,9 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
         ? (double)View.StepsCompleted.Value / View.StepsTotal.Value
         : null;
 
-    public string Title => string.IsNullOrWhiteSpace(View.Summary) ? KindLabel : View.Summary!;
+    public string Title => IsPlan
+        ? (HasOwnSummary ? OneLine(View.Summary!) : PlanStepSummary ?? KindLabel)
+        : ExplicitSummary ?? KindLabel;
 
     public bool IsCompleted => string.Equals(View.Status, ReceiverWorkItemStatuses.Completed, StringComparison.OrdinalIgnoreCase);
 
@@ -376,6 +480,8 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
         }).FirstOrDefault(member => member is not null);
         foreach (var background in items.OfType<ChatListBackgroundRowViewModel>())
             PropertyChangedEventManager.AddHandler(background.Item, OnActivityChanged, nameof(BackgroundTaskItemViewModel.Row));
+        foreach (var activity in items.OfType<ChatListActivityRowViewModel>())
+            PropertyChangedEventManager.AddHandler(activity, OnActivityChanged, nameof(ChatListActivityRowViewModel.Preview));
         foreach (var thought in items.OfType<ChatListThoughtRowViewModel>())
             PropertyChangedEventManager.AddHandler(thought, OnActivityChanged, nameof(ChatListThoughtRowViewModel.StatusIconKind));
         var durations = items.OfType<ChatListActivityRowViewModel>().Select(item => item.View.DurationMs).ToList();
@@ -407,6 +513,9 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
         RefreshTags();
         OnPropertyChanged(nameof(StatusIconKind));
         OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(SummaryPreview));
+        OnPropertyChanged(nameof(HasSummaryPreview));
+        OnPropertyChanged(nameof(PreviewTip));
         OnPropertyChanged(nameof(AccessibleText));
     }
 
@@ -416,6 +525,9 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
         OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(KindLabel));
         OnPropertyChanged(nameof(CompactCount));
+        OnPropertyChanged(nameof(SummaryPreview));
+        OnPropertyChanged(nameof(HasSummaryPreview));
+        OnPropertyChanged(nameof(PreviewTip));
         OnPropertyChanged(nameof(AccessibleText));
     }
 
@@ -426,14 +538,49 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
         Tags = next;
         OnPropertyChanged(nameof(Tags));
         OnPropertyChanged(nameof(Preview));
+        OnPropertyChanged(nameof(PreviewTip));
     }
 
     public string Title => Loc.F("Chat.List.AggregatedTools", Items.Count);
     public string IconKind => "Layers";
     public string KindLabel => Title;
     public string CompactCount => Loc.F("Chat.List.ActivityCountShort", Items.Count);
-    public string PreviewTip => Preview;
     public string Preview => string.Join(" · ", Tags.Select(tag => tag.Text));
+
+    /// <summary>
+    /// Short non-thought summary shown beside the group's tags when space allows. Never reads from
+    /// <see cref="ChatListThoughtRowViewModel"/> so thought disclosure and accessibility boundaries stay intact.
+    /// </summary>
+    public string? SummaryPreview
+    {
+        get
+        {
+            for (var index = Items.Count - 1; index >= 0; index--)
+            {
+                if (Items[index] is MessageItemViewModel message && !string.IsNullOrWhiteSpace(message.ListPreviewLine))
+                    return message.ListPreviewLine;
+            }
+            foreach (var item in Items)
+            {
+                if (item is ChatListBackgroundRowViewModel background && !string.IsNullOrWhiteSpace(background.Title))
+                    return background.Title;
+            }
+            foreach (var item in Items)
+            {
+                if (item is ChatListActivityRowViewModel activity && activity.HasExplicitSummary && !string.IsNullOrWhiteSpace(activity.Preview))
+                    return activity.Preview;
+            }
+            if (Items.Any(item => item is ChatListActivityRowViewModel))
+            {
+                var suffix = DurationText ?? Timing;
+                return string.IsNullOrWhiteSpace(suffix) ? StatusText : $"{StatusText} · {suffix}";
+            }
+            return null;
+        }
+    }
+
+    public bool HasSummaryPreview => !string.IsNullOrWhiteSpace(SummaryPreview);
+    public string PreviewTip => HasSummaryPreview ? $"{Preview} — {SummaryPreview}" : Preview;
 
     public IReadOnlyList<ChatListActivityTag> Tags { get; private set; }
 

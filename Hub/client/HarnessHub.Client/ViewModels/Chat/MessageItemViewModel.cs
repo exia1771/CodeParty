@@ -208,6 +208,30 @@ public sealed class MessageItemViewModel : ChatItemViewModel
         ? DisplayBody == Body ? BodyLine : OneLine(DisplayBody)
         : DisplayQuotes.FirstOrDefault()?.PreviewText ?? ListAttachmentText ?? Loc.T("Chat.0063");
 
+    /// <summary>Single-line trajectory preview: prefers text/quote, then attachment counts, code snippet, or generic message fallback.</summary>
+    public string ListPreviewLine
+    {
+        get
+        {
+            if (HasDisplayBody)
+            {
+                var line = DisplayBody == Body ? BodyLine : OneLine(DisplayBody);
+                if (!string.IsNullOrWhiteSpace(line)) return line;
+            }
+            if (!string.IsNullOrWhiteSpace(BodyLine)) return BodyLine;
+            if (DisplayQuotes.FirstOrDefault()?.PreviewText is { Length: > 0 } quote && !string.IsNullOrWhiteSpace(quote))
+                return quote;
+            if (ListAttachmentText is { Length: > 0 } attachments) return attachments;
+            if (HasCode) return Loc.F("Chat.List.CodeSnippet", CodeLineCount);
+            return Loc.T("Chat.List.Messages");
+        }
+    }
+
+    /// <summary>Shows the right-side attachment count only when the left preview already displays body/quote text.</summary>
+    public bool ShowListAttachmentMeta => HasAttachments
+        && (!string.IsNullOrWhiteSpace(HasDisplayBody ? (DisplayBody == Body ? BodyLine : OneLine(DisplayBody)) : BodyLine)
+            || DisplayQuotes.Any(q => !string.IsNullOrWhiteSpace(q.PreviewText)));
+
     /// <summary>
     /// The body on one line (line breaks and runs of spaces collapsed) for one-line previews such as the pinned reply
     /// card. A TextBlock with NoWrap still breaks at "\n"; 2026-11-08 Exia：“这个回复悬浮框太大了，只需要显示一行就够了”.
