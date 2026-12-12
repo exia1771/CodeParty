@@ -247,19 +247,41 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public Guid? AnchorRootMessageId
     {
         get => anchorRootMessageId;
-        internal set => SetProperty(ref anchorRootMessageId, value);
+        internal set
+        {
+            if (SetProperty(ref anchorRootMessageId, value))
+                RaiseLocateTargetProperties();
+        }
     }
 
     public Guid? TriggerMessageId
     {
         get => triggerMessageId;
-        internal set => SetProperty(ref triggerMessageId, value);
+        internal set
+        {
+            if (SetProperty(ref triggerMessageId, value))
+                RaiseLocateTargetProperties();
+        }
     }
 
     public Guid? UnloadedAnchorMessageId
     {
         get => unloadedAnchorMessageId;
-        internal set => SetProperty(ref unloadedAnchorMessageId, value);
+        internal set
+        {
+            if (SetProperty(ref unloadedAnchorMessageId, value))
+            {
+                OnPropertyChanged(nameof(HasUnloadedAnchor));
+                RaiseLocateTargetProperties();
+            }
+        }
+    }
+
+    private void RaiseLocateTargetProperties()
+    {
+        OnPropertyChanged(nameof(LocateMessageTargetId));
+        OnPropertyChanged(nameof(CanLocateInChat));
+        OnPropertyChanged(nameof(ShowInlineLocateAction));
     }
 
     public string? ActionId
@@ -587,6 +609,20 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool HasFooter => HasActivitySnapshot || HasStep || HasTurn || HasUnloadedAnchor || ShowsHistoryNavigation || HasCurrentHistoryCard
         || (!HasPendingInteractions && HasLiveStatus) || HasTools || HasSubagents || HasBackgroundCommands
         || HasElapsed || HasRuntimeMetrics || HasRecordedUsage;
+    private static Guid? ValidMessageId(Guid? id) => id is { } value && value != Guid.Empty ? value : null;
+
+    /// <summary>
+    /// Target message in the conversation stream to locate from this bubble:
+    /// triggering source message, loaded anchor, unloaded anchor, or direct replied-to message.
+    /// </summary>
+    public Guid? LocateMessageTargetId =>
+        ValidMessageId(TriggerMessageId)
+        ?? ValidMessageId(AnchorRootMessageId)
+        ?? ValidMessageId(UnloadedAnchorMessageId)
+        ?? ValidMessageId(CurrentMessage?.QuoteJumpTargetId);
+
+    public bool CanLocateInChat => LocateMessageTargetId is not null;
+    public bool ShowInlineLocateAction => HasCurrentMessage && !HasFooter && CanLocateInChat;
     public bool CanViewInList => BuildListNavigationTarget().HasStableIdentity;
     public bool ShowInlineListAction => HasCurrentMessage && !HasFooter && CanViewInList;
     public string? CurrentTaskTitle => !isHistoricalSnapshot ? Plan?.CurrentTask?.Title : frozenHistoricalPlan?.CurrentTask?.Title;

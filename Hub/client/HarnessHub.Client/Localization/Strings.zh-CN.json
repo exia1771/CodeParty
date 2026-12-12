@@ -4740,6 +4740,7 @@
   "Chat.Activity.BackgroundTip": "后台任务 · {0}",
   "Chat.Activity.OpenAllBackground": "查看全部后台任务",
   "Chat.Activity.ViewInList": "在轨迹中查看",
+  "Chat.Activity.LocateInChat": "定位到会话正文",
   "Chat.Activity.PopOutDetails": "独立窗口查看",
   "Chat.Activity.ToolsCount": "{0} 次工具",
   "Chat.Activity.SubagentsCount": "{0} 个子代理",

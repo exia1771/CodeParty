@@ -65,8 +65,9 @@ internal static class ChatRedesignPhase1Checks
         CheckMergedTurnAndSnapshots(output);
         using (var statusFirst = Phase1MainWindowFixture.Open(width: 906, height: 980, theme: ThemeChoice.Light, railExpanded: false))
             CheckRoundOrder(statusFirst, workFirst: false);
+        CheckBubbleLocateAndWidths(output);
         CheckUnifiedShellFolderAndThemes(output);
-        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, centered 525 DIP composer, unified MainWindow chat+list light/dark & narrow).");
+        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, 1080/660/900 DIP widths + 48 DIP avatars + bubble locate-in-chat, unified MainWindow chat+list light/dark & narrow).");
     }
 
     private static void CheckRealAttributionLoaderAndNoFalseFallbacks()
@@ -1290,15 +1291,20 @@ internal static class ChatRedesignPhase1Checks
                     && group.Composer.Items.Count == 1 && ReferenceEquals(group.ReplyTarget, root),
                     "switching back to Chat tab lost composer draft, attachment, or reply target");
 
-                var listLink = Descendants<Button>(view).FirstOrDefault(b => b.Name == "ViewInListButton" && b.IsVisible);
-                if (listLink is not null)
+                var locateBtn = Descendants<Button>(view).FirstOrDefault(b => b.Name == "LocateInChatButton" && b.IsVisible);
+                if (locateBtn is not null)
                 {
-                    listLink.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                    Drain();
-                    Assert(view.IsListMode && view.LastListNavigationTarget is { HasStableIdentity: true },
-                        "ViewInListButton did not switch to List mode with stable identity target");
-                    view.SetListMode(false);
-                    Drain();
+                    Guid? jumped = null;
+                    RoutedEventHandler capture = (_, e) => jumped = ((MessageIdRoutedEventArgs)e).MessageId;
+                    view.AddHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent, capture, handledEventsToo: true);
+                    try
+                    {
+                        locateBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                        Drain();
+                        Assert(!view.IsListMode && jumped is { } id && id != Guid.Empty,
+                            "LocateInChatButton did not request jumping to the corresponding conversation message in Chat mode");
+                    }
+                    finally { view.RemoveHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent, capture); }
                 }
             }
             finally
@@ -2256,7 +2262,7 @@ internal static class ChatRedesignPhase1Checks
                     "composer reference close button is clipped or occluded");
             }
         }
-        CheckReferences(525);
+        CheckReferences(ShellLayout.ComposerMaxWidth);
         var wide = summary.ActualWidth;
         Assert(summary.Text == longText && summary.Text.Length > 40 && quotes.Items.Count == 2 && hint.IsVisible,
             "reply summary was pre-truncated or combined composer previews disappeared");
@@ -2339,8 +2345,8 @@ internal static class ChatRedesignPhase1Checks
         Drain();
         Assert(!Shape(markers[1]).HasAnimatedProperties && Shape(markers[1]).ActualWidth == 19,
             "reduced motion retained the previous marker animation");
-        var jump = (Button)live.FindName("ViewInListButton");
-        Assert(Descendants<HubIcon>(jump).Any(icon => icon.Kind == "List") && jump.Focus(), "list action is not a focusable icon");
+        var jump = (Button)live.FindName("LocateInChatButton");
+        Assert(Descendants<HubIcon>(jump).Any(icon => icon.Kind == "Chat") && jump.Focus(), "locate-in-chat action is not a focusable Chat icon");
         var language = AppLocalization.Current.Choice;
         try
         {
@@ -2349,17 +2355,29 @@ internal static class ChatRedesignPhase1Checks
             Assert(Equals(((ToggleButton)chat.FindName("BubbleTab")).Content, "Conversation")
                 && Equals(((ToggleButton)chat.FindName("ListTab")).Content, "Timeline")
                 && ((TextBlock)chat.FindName("ComposerPlaceholder")).Text == "Write a message, @ to mention a friend"
-                && Equals(jump.ToolTip, "View in timeline")
-                && System.Windows.Automation.AutomationProperties.GetName(jump) == "View in timeline"
+                && Equals(jump.ToolTip, "Jump to message in conversation")
+                && System.Windows.Automation.AutomationProperties.GetName(jump) == "Jump to message in conversation"
                 && markers[1].ToolTip?.ToString()?.Contains("Card", StringComparison.Ordinal) == true,
-                "English composer, history marker or list action did not update");
+                "English composer, history marker or locate-in-chat action did not update");
         }
         finally
         {
             AppLocalization.Current.Apply(language);
             Drain();
         }
-        InvokeButton(jump);
+        Guid? located = null;
+        RoutedEventHandler locateCapture = (_, e) => located = ((MessageIdRoutedEventArgs)e).MessageId;
+        chat.AddHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent, locateCapture, handledEventsToo: true);
+        try
+        {
+            InvokeButton(jump);
+            Drain();
+        }
+        finally { chat.RemoveHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent, locateCapture); }
+        Assert(!chat.IsListMode && located == bubble.LocateMessageTargetId && located == fixture.Root2.MessageId,
+            $"LocateInChatButton did not jump to the conversation anchor message: listMode={chat.IsListMode}, located={located}");
+
+        chat.NavigateToList(bubble.BuildListNavigationTarget());
         Drain();
         Assert(chat.IsListMode && chat.LastListNavigationTarget?.InteractionId == card.InteractionId
             && fixture.ListSurface.VisibleRows.Contains(card) && card.IsListExpanded, "list did not reveal the selected history card");
@@ -2435,8 +2453,8 @@ internal static class ChatRedesignPhase1Checks
         if (!workFirst)
         {
             var statusOnly = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == next);
-            Assert(!next.HasStep && !((Button)statusOnly.FindName("ViewInListButton")).IsVisible,
-                "status-only round reused the old plan or exposed an untargeted list action");
+            Assert(!next.HasStep && !next.CanLocateInChat && !((Button)statusOnly.FindName("LocateInChatButton")).IsVisible,
+                "status-only round reused the old plan or exposed an untargeted locate action");
             NextWork();
         }
         var popup = (FrameworkElement)chat.FindName("ActivityFlyoutContent");
@@ -2451,8 +2469,8 @@ internal static class ChatRedesignPhase1Checks
         list.UpdateLayout();
         Drain();
         var nextView = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == next);
-        Assert(((Button)nextView.FindName("StepButton")).IsVisible && !next.BuildListNavigationTarget().HasStableIdentity
-            && !((Button)nextView.FindName("ViewInListButton")).IsVisible, "Step-only bubble exposed an untargeted list action");
+        Assert(((Button)nextView.FindName("StepButton")).IsVisible && !next.CanLocateInChat
+            && !((Button)nextView.FindName("LocateInChatButton")).IsVisible, "Step-only bubble exposed an untargeted locate action");
 
         SendWork(5, [new ReceiverWorkPlanEntry { Id = "rewrite", Text = "Replacement", Status = ReceiverWorkPlanStatuses.InProgress }]);
         Assert(next.Plan?.Current?.Id == "p1", "unconfirmed full replacement applied too soon");
@@ -2781,15 +2799,20 @@ internal static class ChatRedesignPhase1Checks
         bubbleSurface.ContextMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
         Assert(bubbleSurface.ContextMenu.Items.Count >= 2, "BubbleSurface message context menu missing Reply/Quote/Copy");
 
-        // 3. Verify centered narrower composer (525 DIP on wide window, centered horizontally) + ALL 5 retained composer controls!
+        // 3. Verify centered composer (660 DIP on wide window, centered horizontally) + 48 DIP bubble avatars + ALL 5 retained composer controls!
         var inputField = (FrameworkElement)chat.FindName("InputField");
         var composerHost = (FrameworkElement)chat.FindName("ComposerCardHost");
         var composerLeft = composerHost.TranslatePoint(new Point(0, 0), chat).X;
         var composerRight = chat.ActualWidth - (composerLeft + composerHost.ActualWidth);
-        Assert(Math.Abs(composerHost.ActualWidth - 525) <= 1 && Math.Abs(inputField.ActualWidth - 525) <= 1
+        Assert(Math.Abs(composerHost.ActualWidth - ShellLayout.ComposerMaxWidth) <= 1 && Math.Abs(inputField.ActualWidth - ShellLayout.ComposerMaxWidth) <= 1
             && composerHost.ActualWidth < chat.ChatColumnWidth - 50
             && Math.Abs(composerLeft - composerRight) <= 4,
-            $"wide composer not narrowed & centered to 525 DIP: hostW={composerHost.ActualWidth:F1}, inputW={inputField.ActualWidth:F1}, colW={chat.ChatColumnWidth:F1}, left={composerLeft:F1}, right={composerRight:F1}");
+            $"wide composer not widened & centered to {ShellLayout.ComposerMaxWidth} DIP: hostW={composerHost.ActualWidth:F1}, inputW={inputField.ActualWidth:F1}, colW={chat.ChatColumnWidth:F1}, left={composerLeft:F1}, right={composerRight:F1}");
+        var firstBubbleAvatar = Descendants<Avatar>(r2View).First(a => a.IsVisible);
+        var r2ContextRing = (FrameworkElement)r2View.FindName("BubbleContextRing");
+        Assert(Math.Abs(firstBubbleAvatar.Size - 48) < 0.5 && Math.Abs(firstBubbleAvatar.ActualWidth - 48) <= 1
+            && Math.Abs(r2ContextRing.ActualWidth - 56) <= 1,
+            $"bubble avatar/ring not restored to 48/56 DIP: avatar={firstBubbleAvatar.Size}/{firstBubbleAvatar.ActualWidth:F1}, ring={r2ContextRing.ActualWidth:F1}");
 
         var modelBtn = (FrameworkElement)chat.FindName("ModelButton");
         var permBtn = (FrameworkElement)chat.FindName("SessionPermissionsButton");
@@ -2876,7 +2899,7 @@ internal static class ChatRedesignPhase1Checks
         folderPopup.IsOpen = false;
         Drain();
 
-        // 8. Chat quote click + cross-tab ViewInListButton -> List mode integration on the SAME MainWindow!
+        // 8. Chat quote click + LocateInChatButton (stays in Chat and jumps to corresponding message) + List tab switch on the SAME MainWindow!
         InvokeButton(r2SegButtons[0]);
         Drain();
         var chatQuoteBtn = (Button)r2View.FindName("BubbleQuoteButton");
@@ -2886,13 +2909,24 @@ internal static class ChatRedesignPhase1Checks
         InvokeButton(r2SegButtons[2]);
         Drain();
 
-        var viewInListBtn = (Button)r2View.FindName("ViewInListButton");
-        Assert(viewInListBtn.IsVisible, "ViewInListButton not visible on Alice R2 bubble");
-        viewInListBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        var locateInChatBtn = (Button)r2View.FindName("LocateInChatButton");
+        Assert(locateInChatBtn.IsVisible && aliceR2Live.LocateMessageTargetId == fixture.Root2.MessageId,
+            $"LocateInChatButton missing or wrong target on Alice R2 bubble: visible={locateInChatBtn.IsVisible}, target={aliceR2Live.LocateMessageTargetId}");
+        Guid? locatedTarget = null;
+        RoutedEventHandler locateWatcher = (_, e) => locatedTarget = ((MessageIdRoutedEventArgs)e).MessageId;
+        chat.AddHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent, locateWatcher, handledEventsToo: true);
+        try
+        {
+            locateInChatBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Drain();
+        }
+        finally { chat.RemoveHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent, locateWatcher); }
+        Assert(!chat.IsListMode && locatedTarget == fixture.Root2.MessageId
+            && ((TextBlock)chat.FindName("ChatLocateFeedback")).Visibility == Visibility.Collapsed,
+            $"LocateInChatButton did not locate Root2 in Chat mode: listMode={chat.IsListMode}, target={locatedTarget}");
+
+        fixture.SwitchToListTab();
         Drain();
-        Assert(chat.IsListMode && aliceR2Live.CurrentMessage is { MessageId: { } messageId, IsListExpanded: true } selected
-            && chat.LastListNavigationTarget?.MessageId == messageId && ContainsRow(fixture.ListSurface, selected),
-            "ViewInListButton did not switch real MainWindow to List mode with stable identity");
 
         var listSurface = fixture.ListSurface;
         var listRows = (ListBox)listSurface.FindName("Rows");
@@ -3998,6 +4032,256 @@ internal static class ChatRedesignPhase1Checks
     private static void Assert(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException("ChatRedesignPhase1Checks: " + message);
+    }
+
+    private static void CheckBubbleLocateAndWidths(string? output)
+    {
+        // 1. Wide 1400 DIP full reading column (1080 DIP) + composer (660 DIP) + 48 DIP avatars + 900 DIP pending bar
+        using (var wide = Phase1MainWindowFixture.Open(width: 1400, height: 1050, theme: ThemeChoice.Light, railExpanded: false))
+        {
+            var chat = wide.ChatView;
+            var composerHost = (FrameworkElement)chat.FindName("ComposerCardHost");
+            Assert(Math.Abs(chat.ChatColumnWidth - 1080) <= 1 && Math.Abs(composerHost.ActualWidth - 660) <= 1,
+                $"1400 DIP collapsed-rail chat did not hit 1080/660 DIP: col={chat.ChatColumnWidth:F1}, composer={composerHost.ActualWidth:F1}");
+            var avatars = Descendants<Avatar>(chat).Where(a => a.IsVisible && a.Size >= 40).ToList();
+            Assert(avatars.Count > 0 && avatars.All(a => Math.Abs(a.Size - 48) < 0.5 && Math.Abs(a.ActualWidth - 48) <= 1),
+                "wide chat bubble avatars were not restored to 48 DIP");
+            wide.CaptureWindow(output, "chat-wide-1400-after.png");
+        }
+
+        // 2. Priority order + inline/footer parity + current-page, history-load, deleted, cross-branch & no-target locate
+        var now = DateTimeOffset.Now.AddMinutes(-10);
+        var member = new MemberViewModel("前端 · 灵雀", "frontend", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        { AgentId = Guid.NewGuid(), MembershipId = Guid.NewGuid() };
+        var inlineMember = new MemberViewModel("测试 · 蓝雀", "qa", Colors.Teal, Colors.SeaGreen, Presence.Idle, "", [])
+        { AgentId = Guid.NewGuid(), MembershipId = Guid.NewGuid() };
+        var channel = new Channel();
+        var group = new GroupViewModel("定位与窄窗核对", "合成数据", [Colors.CadetBlue], [member, inlineMember], channel)
+        { ProjectId = Guid.NewGuid() };
+
+        var currentRootId = Guid.NewGuid();
+        var triggerId = Guid.NewGuid();
+        var unloadedAnchorId = Guid.NewGuid();
+        var deletedId = Guid.NewGuid();
+        var otherBranchId = Guid.NewGuid();
+        var quotedId = Guid.NewGuid();
+
+        var currentRoot = new MessageItemViewModel(null, "当前页锚点消息，用于验证活动气泡内定位按钮直达正文。", now) { MessageId = currentRootId };
+        var quotedMsg = new MessageItemViewModel(null, "被引用消息，用于验证无归属时回退到被回复消息。", now.AddSeconds(10)) { MessageId = quotedId };
+        var friendCurrent = new MessageItemViewModel(member, "有触发消息和底栏的活动气泡。", now.AddSeconds(20)) { MessageId = Guid.NewGuid() };
+        var friendInline = new MessageItemViewModel(inlineMember, "无底栏时的内联定位按钮。", now.AddSeconds(30))
+        {
+            MessageId = Guid.NewGuid(),
+            ReplyToMessageId = quotedId,
+            ReplyToText = "回复 我：被引用消息"
+        };
+        var friendNoTarget = new MessageItemViewModel(member, "无可定位目标的旧消息。", now.AddSeconds(40)) { MessageId = Guid.NewGuid() };
+
+        // Priority unit assertions on FriendActivityBubbleViewModel
+        var priorityBubble = new FriendActivityBubbleViewModel(group, member, member.AgentId!.Value.ToString("N"), "prio");
+        priorityBubble.UpdateState([friendInline], [], [], null, null, [], historical: true, new Dictionary<Guid, MessageItemViewModel>());
+        Assert(priorityBubble.LocateMessageTargetId == quotedId && priorityBubble.CanLocateInChat && priorityBubble.ShowInlineLocateAction,
+            "fallback to QuoteJumpTargetId failed when trigger/anchor are null");
+        priorityBubble.UnloadedAnchorMessageId = unloadedAnchorId;
+        Assert(priorityBubble.LocateMessageTargetId == unloadedAnchorId, "UnloadedAnchorMessageId did not precede QuoteJumpTargetId");
+        priorityBubble.AnchorRootMessageId = currentRootId;
+        Assert(priorityBubble.LocateMessageTargetId == currentRootId, "AnchorRootMessageId did not precede UnloadedAnchorMessageId");
+        priorityBubble.TriggerMessageId = triggerId;
+        Assert(priorityBubble.LocateMessageTargetId == triggerId, "TriggerMessageId did not take highest priority");
+        var emptyBubble = new FriendActivityBubbleViewModel(group, member, member.AgentId!.Value.ToString("N"), "empty");
+        emptyBubble.UpdateState([friendNoTarget], [], [], null, null, [], historical: true, new Dictionary<Guid, MessageItemViewModel>());
+        Assert(emptyBubble.LocateMessageTargetId is null && !emptyBubble.CanLocateInChat && !emptyBubble.ShowInlineLocateAction,
+            "bubble without any target still exposed locate-in-chat action");
+
+        // Live ChatView navigation host supporting: current page, history load, deleted, cross-branch
+        group.AppendTimeline(currentRoot, now);
+        group.AppendTimeline(quotedMsg, now.AddSeconds(10));
+        group.AppendTimeline(friendInline, now.AddSeconds(30));
+
+        var loadedHistoryTargets = new List<Guid>();
+        var olderLoaded = new MessageItemViewModel(null, "更早历史页里的原始触发消息。", now.AddMinutes(-30)) { MessageId = unloadedAnchorId };
+        var navHost = new LocateTestHost(group, async (id, ct) =>
+        {
+            loadedHistoryTargets.Add(id);
+            await Task.Yield();
+            if (id == unloadedAnchorId)
+            {
+                if (!group.TimelineItems.Contains(olderLoaded))
+                {
+                    group.PrependTimeline([(olderLoaded, olderLoaded.CreatedAt)], 0);
+                    group.RefreshChatStream();
+                }
+                return new MessageNavigationTarget(group, olderLoaded, null, olderLoaded);
+            }
+            if (id == deletedId)
+                throw new HarnessHubBusinessException(BusinessErrorCodes.NotFound, "not found");
+            if (id == otherBranchId)
+                throw new InvalidOperationException(Loc.F("Conn.0003", "旧设计分支"));
+            throw new InvalidOperationException(Loc.T("Conn.0004"));
+        });
+
+        var actionCurrent = ReceiverKeys.ActionId(Guid.NewGuid());
+        var actionUnloaded = ReceiverKeys.ActionId(Guid.NewGuid());
+        var actionDeleted = ReceiverKeys.ActionId(Guid.NewGuid());
+        var actionOtherBranch = ReceiverKeys.ActionId(Guid.NewGuid());
+        var msgUnloaded = new MessageItemViewModel(member, "原触发消息在更早历史页里。", now.AddSeconds(50)) { MessageId = Guid.NewGuid() };
+        var msgDeleted = new MessageItemViewModel(member, "原触发消息已被删除。", now.AddSeconds(60)) { MessageId = Guid.NewGuid() };
+        var msgOtherBranch = new MessageItemViewModel(member, "原触发消息在另一分支。", now.AddSeconds(70)) { MessageId = Guid.NewGuid() };
+        group.AppendTimeline(friendCurrent, now.AddSeconds(20));
+        group.AppendTimeline(msgUnloaded, now.AddSeconds(50));
+        group.AppendTimeline(msgDeleted, now.AddSeconds(60));
+        group.AppendTimeline(msgOtherBranch, now.AddSeconds(70));
+        group.TurnAnchorResolver = new StaticLocateResolver(new Dictionary<Guid, FriendTurnAttribution>
+        {
+            [friendCurrent.MessageId!.Value] = new(AnchorRootMessageId: currentRootId, SourceMessageId: currentRootId, ActionId: actionCurrent, MembershipId: member.MembershipId, AgentId: member.AgentId, IsConfirmed: true),
+            [msgUnloaded.MessageId!.Value] = new(AnchorRootMessageId: null, SourceMessageId: null, ActionId: actionUnloaded, MembershipId: member.MembershipId, AgentId: member.AgentId, UnloadedAnchorMessageId: unloadedAnchorId, IsConfirmed: true),
+            [msgDeleted.MessageId!.Value] = new(AnchorRootMessageId: null, SourceMessageId: deletedId, ActionId: actionDeleted, MembershipId: member.MembershipId, AgentId: member.AgentId, UnloadedAnchorMessageId: deletedId, IsConfirmed: true),
+            [msgOtherBranch.MessageId!.Value] = new(AnchorRootMessageId: null, SourceMessageId: otherBranchId, ActionId: actionOtherBranch, MembershipId: member.MembershipId, AgentId: member.AgentId, UnloadedAnchorMessageId: otherBranchId, IsConfirmed: true)
+        });
+        group.RefreshChatStream();
+
+        static void WaitUntil(Func<bool> predicate, string reason)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!predicate() && DateTime.UtcNow < deadline) { Drain(); Thread.Sleep(10); }
+            Assert(predicate(), reason);
+        }
+
+        var view = new ChatView { DataContext = navHost };
+        var window = Show(view, 900, 720);
+        try
+        {
+            Drain();
+            var list = ((ChatHistoryHost)view.FindName("MessageHistory")).ActiveList!;
+            var feedback = (TextBlock)view.FindName("ChatLocateFeedback");
+            var notice = (FrameworkElement)view.FindName("BarSessionNotice");
+
+            FriendActivityBubbleView RealizeBubble(MessageItemViewModel msg)
+            {
+                var vm = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.CurrentMessage == msg);
+                list.ScrollIntoView(vm);
+                list.UpdateLayout();
+                Drain();
+                return Descendants<FriendActivityBubbleView>(view).Single(v => ReferenceEquals(v.DataContext, vm));
+            }
+
+            // (a) Current page jump via footer LocateInChatButton
+            var currentView = RealizeBubble(friendCurrent);
+            var currentBtn = (Button)currentView.FindName("LocateInChatButton");
+            Assert(currentBtn.IsVisible && !((Button)currentView.FindName("InlineLocateInChatButton")).IsVisible,
+                "footer bubble did not show LocateInChatButton cleanly");
+            InvokeButton(currentBtn);
+            Drain();
+            Assert(!view.IsListMode && feedback.Visibility == Visibility.Collapsed && loadedHistoryTargets.Count == 0,
+                "current-page locate should resolve via fast path without error feedback");
+
+            // (b) Inline locate button when !HasFooter (replied message fallback)
+            var inlineVm = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.CurrentMessage == friendInline);
+            var inlineView = RealizeBubble(friendInline);
+            var inlineBtn = (Button)inlineView.FindName("InlineLocateInChatButton");
+            Assert(!inlineVm.HasFooter && inlineBtn.IsVisible, "footerless bubble did not expose InlineLocateInChatButton");
+            InvokeButton(inlineBtn);
+            Drain();
+            Assert(!view.IsListMode && feedback.Visibility == Visibility.Collapsed,
+                "inline locate button failed on current-page quoted message");
+
+            // (c) History loading via LocateInChatButton & UnloadedAnchorChip (same path)
+            var unloadedView = RealizeBubble(msgUnloaded);
+            var unloadedChip = (Button)unloadedView.FindName("UnloadedAnchorChip");
+            var unloadedBtn = (Button)unloadedView.FindName("LocateInChatButton");
+            Assert(unloadedChip.IsVisible && unloadedBtn.IsVisible, "unloaded-anchor bubble must keep both UnloadedAnchorChip and LocateInChatButton");
+            InvokeButton(unloadedBtn);
+            WaitUntil(() => loadedHistoryTargets.Contains(unloadedAnchorId) && group.TimelineItems.Contains(olderLoaded),
+                "history-loading locate did not trigger NavigateToMessageAsync and load older anchor");
+            Drain();
+            Assert(feedback.Visibility == Visibility.Collapsed && group.ChatItems.Contains(olderLoaded),
+                "history-loading locate did not load and project the older anchor message");
+
+            // (d) Deleted target -> readable feedback visible
+            var deletedView = RealizeBubble(msgDeleted);
+            InvokeButton((Button)deletedView.FindName("LocateInChatButton"));
+            WaitUntil(() => feedback.Visibility == Visibility.Visible, "deleted locate target did not show feedback");
+            Drain();
+            Assert(notice.Visibility == Visibility.Visible && feedback.Text == Loc.T("Chat.0161"),
+                $"deleted locate target did not show readable feedback: '{feedback.Text}'");
+
+            // (e) Cross-branch target -> readable branch feedback visible
+            var otherView = RealizeBubble(msgOtherBranch);
+            InvokeButton((Button)otherView.FindName("LocateInChatButton"));
+            WaitUntil(() => feedback.Text.Contains("旧设计分支", StringComparison.Ordinal),
+                "cross-branch locate target did not show branch feedback");
+            Drain();
+            Assert(feedback.Visibility == Visibility.Visible && notice.Visibility == Visibility.Visible,
+                $"cross-branch locate target did not show branch feedback: '{feedback.Text}'");
+
+            // (f) Next successful jump clears previous error feedback
+            InvokeButton((Button)RealizeBubble(friendCurrent).FindName("LocateInChatButton"));
+            Drain();
+            Assert(feedback.Visibility == Visibility.Collapsed, "subsequent jump did not clear previous locate error");
+
+            // 3. Narrow 480 DIP and 420 DIP boundary + interactive composer input verification
+            foreach (var narrowWidth in new[] { 480d, 420d })
+            {
+                window.Width = narrowWidth;
+                window.Height = 680;
+                Drain();
+                var host = (FrameworkElement)view.FindName("ComposerCardHost");
+                var input = (FrameworkElement)view.FindName("InputField");
+                var composer = (TextBox)view.FindName("Composer");
+                var send = (Button)view.FindName("SendButton");
+                var reading = (FrameworkElement)view.FindName("ReadingArea");
+                var expectedCol = ChatView.ColumnFor(reading.ActualWidth);
+                Assert(Math.Abs(view.ChatColumnWidth - expectedCol) <= 1 && Math.Abs(host.ActualWidth - view.ChatColumnWidth) <= 1
+                    && input.ActualWidth <= reading.ActualWidth - 40,
+                    $"narrow {narrowWidth} DIP width mismatch: area={reading.ActualWidth:F1}, col={view.ChatColumnWidth:F1}, expected={expectedCol:F1}, host={host.ActualWidth:F1}");
+                var beforeCount = group.TimelineItems.Count;
+                composer.Focus();
+                group.Draft = $"窄窗 {narrowWidth:0} 输入验证";
+                Drain();
+                Assert(send.IsEnabled && send.IsVisible, $"SendButton disabled or hidden at {narrowWidth} DIP");
+                InvokeButton(send);
+                Drain();
+                Assert(group.TimelineItems.Count == beforeCount + 1 && string.IsNullOrEmpty(group.Draft),
+                    $"sending message from composer failed at {narrowWidth} DIP");
+                Phase1MainWindowFixture.SaveElement(window, output, $"chat-narrow-{narrowWidth:0}.png");
+            }
+        }
+        finally { window.Close(); Drain(); }
+    }
+
+    private sealed class LocateTestHost(GroupViewModel group, Func<Guid, CancellationToken, Task<MessageNavigationTarget>> navigate) : IChatHost
+    {
+        public GroupViewModel SelectedGroup => group;
+        public bool HasGroup => true;
+        public bool ShowFirstRun => false;
+        public bool IsLoading => false;
+        public bool ShowsDirectSetup => false;
+        public string? ServiceErrorText => null;
+        public SettingsViewModel Settings { get; } = new();
+        public Task<MessageNavigationTarget> NavigateToMessageAsync(Guid messageId, CancellationToken cancellationToken = default) =>
+            navigate(messageId, cancellationToken);
+    }
+
+    private sealed class StaticLocateResolver(IReadOnlyDictionary<Guid, FriendTurnAttribution> map) : IFriendTurnAnchorResolver
+    {
+        public FriendTurnAttribution ResolveAnchor(GroupViewModel group, MemberViewModel member,
+            IReadOnlyList<MessageItemViewModel> friendMessages, IReadOnlyList<InteractionCardViewModel> pendingInteractions,
+            ActivityRowViewModel? activityRow) =>
+            new(null);
+
+        public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, MessageItemViewModel message) =>
+            message.MessageId is { } id && map.TryGetValue(id, out var attr) ? attr : null;
+
+        public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, Guid messageId) =>
+            map.TryGetValue(messageId, out var attr) ? attr : null;
+
+        public Guid? ResolveMessageAnchor(GroupViewModel group, MessageItemViewModel message) =>
+            message.MessageId is { } id && map.TryGetValue(id, out var attr) ? attr.AnchorRootMessageId : null;
+
+        public FriendTurnAttribution? ResolveBackgroundTaskAttribution(GroupViewModel group, BackgroundTaskItemViewModel task) => null;
+
+        public IReadOnlyList<OldRoundBackgroundAttachment> ResolveOldRoundBackgroundTasks(GroupViewModel group,
+            IReadOnlyDictionary<Guid, Guid?> currentAnchors, IReadOnlyDictionary<Guid, string?> currentActionIds) => [];
     }
 
     private sealed class ChatFixture(GroupViewModel group) : IChatHost

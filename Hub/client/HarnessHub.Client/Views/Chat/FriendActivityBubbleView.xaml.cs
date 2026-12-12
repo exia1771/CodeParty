@@ -395,10 +395,10 @@ public partial class FriendActivityBubbleView : UserControl
         menu.IsOpen = true;
     }
 
-    private void OnViewInListClick(object sender, RoutedEventArgs args)
+    private void OnLocateInChatClick(object sender, RoutedEventArgs args)
     {
-        if (Bubble is not { } bubble) return;
-        RaiseEvent(new NavigationTargetRoutedEventArgs(ViewInListRequestedEvent, bubble.BuildListNavigationTarget()));
+        if (Bubble?.LocateMessageTargetId is not { } targetId) return;
+        RaiseEvent(new MessageIdRoutedEventArgs(JumpToMessageRequestedEvent, targetId));
     }
 
     private void OnQuoteClick(object sender, RoutedEventArgs args)

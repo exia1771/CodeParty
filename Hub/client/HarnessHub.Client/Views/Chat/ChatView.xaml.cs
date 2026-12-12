@@ -373,6 +373,7 @@ public partial class ChatView : UserControl
 
     private void OnViewedBranchResetAttachmentsScroll()
     {
+        ClearLocateFeedback();
         RefreshWebDraftScope();
         CancelComposerPosition();
         if (FindAttachmentScroller() is { } scroller) scroller.ScrollToHorizontalOffset(0);
@@ -591,6 +592,7 @@ public partial class ChatView : UserControl
         if (IsListMode)
         {
             navigation?.Cancel();
+            ClearLocateFeedback();
             ConversationLocationHighlight.Clear(this);
             StickyRoot.Visibility = Visibility.Collapsed;
             ListSurface.Activate();
@@ -669,6 +671,7 @@ public partial class ChatView : UserControl
         Unloaded += (_, _) =>
         {
             CancelComposerPosition();
+            ClearLocateFeedback();
             StopObservingOwner();
             ObservedGroup?.Activity.SetShown(this, false);
             ObservedGroup?.Work.SetWatched(this, false);
@@ -813,6 +816,7 @@ public partial class ChatView : UserControl
         previous?.Work.SetWatched(this, false);
         SetActivityLayout(next);
         if (BarSessionFeedback is not null) BarSessionFeedback.Visibility = Visibility.Collapsed;
+        ClearLocateFeedback();
         ListFilterPopup.IsOpen = false;
         FolderInfoPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
@@ -1434,9 +1438,54 @@ public partial class ChatView : UserControl
         _ = JumpToMessageByIdSafeAsync(targetId);
     }
 
+    private DispatcherTimer? locateFeedbackTimer;
+
+    private void ShowLocateFeedback(string message)
+    {
+        if (ChatLocateFeedback is null || string.IsNullOrWhiteSpace(message)) return;
+        ChatLocateFeedback.Text = message;
+        ChatLocateFeedback.ToolTip = message;
+        ChatLocateFeedback.Visibility = Visibility.Visible;
+        if (locateFeedbackTimer is null)
+        {
+            locateFeedbackTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
+            locateFeedbackTimer.Tick += (_, _) => ClearLocateFeedback();
+        }
+        locateFeedbackTimer.Stop();
+        locateFeedbackTimer.Start();
+    }
+
+    private void ClearLocateFeedback()
+    {
+        locateFeedbackTimer?.Stop();
+        if (ChatLocateFeedback is null) return;
+        ChatLocateFeedback.Visibility = Visibility.Collapsed;
+        ChatLocateFeedback.Text = string.Empty;
+        ChatLocateFeedback.ToolTip = null;
+    }
+
+    private static string FormatLocateError(Exception exception) => exception switch
+    {
+        HarnessHubBusinessException business => business.Code switch
+        {
+            BusinessErrorCodes.NotFound or BusinessErrorCodes.Forbidden => Loc.T("Chat.0161"),
+            BusinessErrorCodes.InvalidCursor => Loc.T("Chat.0162"),
+            BusinessErrorCodes.ValidationError => Loc.T("Chat.0163"),
+            _ => Loc.T("Chat.0164")
+        },
+        InvalidOperationException invalid when !string.IsNullOrWhiteSpace(invalid.Message) => invalid.Message,
+        _ => Loc.T("Chat.0783")
+    };
+
     private async Task JumpToMessageByIdSafeAsync(Guid messageId, CancellationToken cancellationToken = default)
     {
         if (ObservedGroup is not { } group) return;
+        ClearLocateFeedback();
+        if (messageId == Guid.Empty)
+        {
+            ShowLocateFeedback(Loc.T("Conn.0004"));
+            return;
+        }
         if (IsListMode) SetListMode(false);
 
         // Fast-path: if target is already projected in ChatItems (or inside an anchored friend bubble),
@@ -1447,14 +1496,23 @@ public partial class ChatView : UserControl
         {
             CancelComposerPosition();
             navigation?.Cancel();
+            using var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            navigation = source;
+            var token = source.Token;
             try
             {
-                await ChatScroll.ScrollToItemAsync(list, displayItem, cancellationToken,
-                    () => ReferenceEquals(ObservedGroup, group) && ReferenceEquals(MessageHistory.ActiveList, list), smooth: true);
+                await ChatScroll.ScrollToItemAsync(list, displayItem, token,
+                    () => !token.IsCancellationRequested && !IsListMode && list.IsVisible
+                        && ReferenceEquals(ObservedGroup, group) && ReferenceEquals(MessageHistory.ActiveList, list),
+                    smooth: true);
                 return;
             }
             catch (OperationCanceledException) { return; }
-            catch (InvalidOperationException) { }
+            catch (InvalidOperationException)
+            {
+                if (token.IsCancellationRequested || IsListMode || !ReferenceEquals(ObservedGroup, group)) return;
+            }
+            finally { if (ReferenceEquals(navigation, source)) navigation = null; }
         }
 
         // Otherwise load via host navigation (which may load older history or unfold a thread).
@@ -1463,7 +1521,11 @@ public partial class ChatView : UserControl
             await OnJumpRequestedAsync(messageId, cancellationToken);
         }
         catch (OperationCanceledException) { }
-        catch (InvalidOperationException) { }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(ObservedGroup, group))
+                ShowLocateFeedback(FormatLocateError(ex));
+        }
     }
     /// <summary>Call before a theme swap re-templates the messages.</summary>
     public void HoldReadingPosition()
@@ -1571,6 +1633,7 @@ public partial class ChatView : UserControl
     private void OnConversationChanging(GroupViewModel? group)
     {
         CancelComposerPosition();
+        ClearLocateFeedback();
         navigation?.Cancel();
         ConversationLocationHighlight.Clear(this);
         ListFilterPopup.IsOpen = false;
@@ -1600,6 +1663,8 @@ public partial class ChatView : UserControl
     {
         if (DataContext is not IChatHost owner || owner.SelectedGroup is not { } group)
             throw new InvalidOperationException(Loc.T("Shell.0070"));
+        ClearLocateFeedback();
+        if (IsListMode) SetListMode(false);
         CancelComposerPosition();
         navigation?.Cancel();
         ConversationLocationHighlight.Clear(this);
@@ -1607,7 +1672,7 @@ public partial class ChatView : UserControl
         navigation = source;
         var token = source.Token;
         using var hold = MessageHistory.ActiveList is { } initial ? ChatScroll.HoldNavigation(initial, source.Cancel) : null;
-        bool Current() => !token.IsCancellationRequested && IsLoaded && ReferenceEquals(DataContext, owner) &&
+        bool Current() => !token.IsCancellationRequested && !IsListMode && IsLoaded && ReferenceEquals(DataContext, owner) &&
             ReferenceEquals(owner.SelectedGroup, group) && hold?.IsCurrent != false;
         try
         {
@@ -1643,14 +1708,26 @@ public partial class ChatView : UserControl
                     // Threads unfold flat under the root: bring the target reply into view and highlight it.
                     if (!group.ContainsInlineThread(target.Thread)) throw new OperationCanceledException(token);
                     if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list &&
-                        IsChatItemsSource(list.ItemsSource, group) && target.Thread is { } thread && !thread.IsLoading &&
-                        await RevealInlineReplyAsync(list, thread, target.Item, token, () => Current() &&
+                        IsChatItemsSource(list.ItemsSource, group) && target.Thread is { } thread && !thread.IsLoading)
+                    {
+                        if (!list.Items.Contains(target.Item)
+                            && group.ChatStream.ResolveDisplayItem(messageId) is { } resolved
+                            && list.Items.Contains(resolved))
+                        {
+                            await ChatScroll.ScrollToElementAsync(list, resolved, null, token, () => Current() &&
+                                !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list) &&
+                                IsChatItemsSource(list.ItemsSource, group), highlightItem: resolved, navigation: hold);
+                            Window.GetWindow(this)?.Activate();
+                            return;
+                        }
+                        if (await RevealInlineReplyAsync(list, thread, target.Item, token, () => Current() &&
                             !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list) &&
                             IsChatItemsSource(list.ItemsSource, group) && group.ContainsInlineThread(thread),
                             ReplyTopInset, hold))
-                    {
-                        Window.GetWindow(this)?.Activate();
-                        return;
+                        {
+                            Window.GetWindow(this)?.Activate();
+                            return;
+                        }
                     }
                 }
                 await Task.Delay(16, token);

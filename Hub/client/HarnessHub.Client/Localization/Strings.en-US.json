@@ -4740,6 +4740,7 @@
   "Chat.Activity.BackgroundTip": "Background tasks · {0}",
   "Chat.Activity.OpenAllBackground": "View all background tasks",
   "Chat.Activity.ViewInList": "View in timeline",
+  "Chat.Activity.LocateInChat": "Jump to message in conversation",
   "Chat.Activity.PopOutDetails": "Open in window",
   "Chat.Activity.ToolsCount": "{0} tools",
   "Chat.Activity.SubagentsCount": "{0} subagents",

@@ -56,12 +56,12 @@
             <Setter Property="Height" Value="30" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="ToolTip" Value="{loc:T Chat.Activity.ViewInList}" />
-            <Setter Property="AutomationProperties.Name" Value="{loc:T Chat.Activity.ViewInList}" />
+            <Setter Property="ToolTip" Value="{loc:T Chat.Activity.LocateInChat}" />
+            <Setter Property="AutomationProperties.Name" Value="{loc:T Chat.Activity.LocateInChat}" />
             <Setter Property="ContentTemplate">
                 <Setter.Value>
                     <DataTemplate>
-                        <controls:HubIcon Kind="List" Width="19" Height="19" />
+                        <controls:HubIcon Kind="Chat" Width="17" Height="17" />
                     </DataTemplate>
                 </Setter.Value>
             </Setter>
@@ -367,8 +367,8 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- Left 32px friend avatar wrapped by live-only 38px ContextRing (negative left margin keeps 32px avatar at X=0 and bubble at exact 44px gutter) -->
-        <Grid Grid.Column="0" Width="38" Height="38" VerticalAlignment="Top" Margin="-3,0,9,0">
+        <!-- Left 48px friend avatar wrapped by live-only 56px ContextRing (negative left margin keeps 48px avatar at X=0 and bubble at exact 60px gutter) -->
+        <Grid Grid.Column="0" Width="56" Height="56" VerticalAlignment="Top" Margin="-4,0,8,0">
             <Button x:Name="FriendAvatarButton" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}"
                     Click="OnAvatarClick"
                     ContextMenu="{StaticResource ActivityAvatarMenu}"
@@ -383,8 +383,8 @@
                         <ContentPresenter />
                     </ControlTemplate>
                 </Button.Template>
-                <Grid Width="38" Height="38">
-                    <controls:ContextRing x:Name="BubbleContextRing" Thickness="2.5" Width="38" Height="38"
+                <Grid Width="56" Height="56">
+                    <controls:ContextRing x:Name="BubbleContextRing" Thickness="3.5" Width="56" Height="56"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"
                                           Value="{Binding LiveContextRingValue, FallbackValue=NaN}"
                                           TrackBrush="{DynamicResource Brush.Ring.Track}"
@@ -392,7 +392,7 @@
                                           SwitchBrush="{DynamicResource Brush.AccentStrong}"
                                           AutomationProperties.Name="{Binding LiveContextAccessibleText}"
                                           Visibility="{Binding ShowsContextRing, Converter={StaticResource VisibleWhen}}" />
-                    <controls:Avatar Size="32" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    <controls:Avatar Size="48" HorizontalAlignment="Center" VerticalAlignment="Center"
                                      Initial="{Binding Member.Initial}"
                                      StartColor="{Binding Member.StartColor}"
                                      EndColor="{Binding Member.EndColor}"
@@ -423,10 +423,10 @@
                            Visibility="{Binding DisplayTimeText, Converter={StaticResource VisibleWhen}}" />
             </WrapPanel>
 
-            <!-- Priority Pending Approval / Interaction Bar (direct sibling, compact horizontal .pcard matching width:100% max-width:720px left-aligned) -->
+            <!-- Priority Pending Approval / Interaction Bar (direct sibling, compact horizontal .pcard matching width:100% max-width:900px left-aligned) -->
             <Grid Visibility="{Binding HasPendingInteractions, Converter={StaticResource VisibleWhen}}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" MaxWidth="720" />
+                    <ColumnDefinition Width="*" MaxWidth="900" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel x:Name="PendingInteractionArea" Grid.Column="0" HorizontalAlignment="Stretch">
@@ -922,7 +922,7 @@
                                         ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
                                         AutomationProperties.Name="{Binding CurrentMessage.ReplyToText}"
                                         Visibility="{Binding CurrentMessage.ReplyToText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                                    <DockPanel MaxWidth="540">
+                                    <DockPanel MaxWidth="675">
                                         <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,6,0"
                                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                                         <TextBlock Text="{Binding CurrentMessage.ReplyToText}" FontSize="12.5"
@@ -1022,9 +1022,9 @@
                                        Visibility="{Binding HasCurrentContent, Converter={StaticResource CollapsedWhen}}" />
                         </StackPanel>
 
-                        <Button Grid.Column="2" Style="{StaticResource ListAction}" Margin="0,0,8,0"
-                                Click="OnViewInListClick"
-                                Visibility="{Binding ShowInlineListAction, Converter={StaticResource VisibleWhen}}" />
+                        <Button x:Name="InlineLocateInChatButton" Grid.Column="2" Style="{StaticResource ListAction}" Margin="0,0,8,0"
+                                Click="OnLocateInChatClick"
+                                Visibility="{Binding ShowInlineLocateAction, Converter={StaticResource VisibleWhen}}" />
                     </Grid>
 
                     <!-- Section C: Workspace Failure Recovery Banner -->
@@ -1053,9 +1053,9 @@
                             Padding="12,6,10,6" Visibility="{Binding HasFooter, Converter={StaticResource VisibleWhen}}">
                         <StackPanel>
                             <DockPanel x:Name="RoundHeader">
-                                <Button x:Name="ViewInListButton" DockPanel.Dock="Right" Style="{StaticResource ListAction}"
-                                        Visibility="{Binding CanViewInList, Converter={StaticResource VisibleWhen}}"
-                                        Click="OnViewInListClick" />
+                                <Button x:Name="LocateInChatButton" DockPanel.Dock="Right" Style="{StaticResource ListAction}"
+                                        Visibility="{Binding CanLocateInChat, Converter={StaticResource VisibleWhen}}"
+                                        Click="OnLocateInChatClick" />
                                 <StackPanel x:Name="SnapshotBadge" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,9,0"
                                             ToolTip="{loc:T Chat.Activity.SnapshotLabel}" AutomationProperties.Name="{loc:T Chat.Activity.SnapshotLabel}"
                                             Visibility="{Binding HasActivitySnapshot, Converter={StaticResource VisibleWhen}}">
