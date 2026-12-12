@@ -110,7 +110,9 @@ public sealed class ChatListBackgroundRowViewModel : ObservableObject
 
     public string TimesText => Item.TimesText;
 
-    public string KindLabel => Item.KindLabel;
+    public string KindLabel => IsSubagent ? Loc.T("Chat.List.Subagents") : Item.KindLabel;
+
+    public string TagIcon => IsSubagent ? "Bot" : "Terminal";
 
     public string IconKind => Item.IsSubagent ? "Bot" : Item.IsCommand ? "Prompt" : Item.KindIcon;
 
@@ -297,6 +299,11 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : Ob
     public string AccessibleText => $"{Owner?.Name} {KindLabel} {Title} {TimeText} {StatusText} {Timing} {MetaText}";
 }
 
+public sealed record ChatListActivityTag(string IconKind, string Label, int Count)
+{
+    public string Text => Count > 1 ? $"{Label} ×{Count}" : Label;
+}
+
 /// <summary>One consecutive friend run. Keep the original row objects for expansion and locating.</summary>
 public sealed class ChatListActivityGroupViewModel : ObservableObject
 {
@@ -306,6 +313,8 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
     {
         Key = key;
         Items = items;
+        Tags = BuildTags();
+        AppLocalization.Current.RegisterWeak(this, static target => ((ChatListActivityGroupViewModel)target).RefreshLabels());
         Owner = items.Select(row => row switch
         {
             ChatListActivityRowViewModel tool => tool.Owner,
@@ -339,27 +348,48 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(OwnerName));
         OnPropertyChanged(nameof(TimeText));
-        OnPropertyChanged(nameof(Preview));
-        OnPropertyChanged(nameof(CompactPreview));
+        RefreshTags();
         OnPropertyChanged(nameof(StatusIconKind));
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(AccessibleText));
     }
 
+    private void RefreshLabels()
+    {
+        RefreshTags();
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(KindLabel));
+        OnPropertyChanged(nameof(CompactCount));
+        OnPropertyChanged(nameof(AccessibleText));
+    }
+
+    private void RefreshTags()
+    {
+        var next = BuildTags();
+        if (Tags.SequenceEqual(next)) return;
+        Tags = next;
+        OnPropertyChanged(nameof(Tags));
+        OnPropertyChanged(nameof(Preview));
+    }
+
     public string Title => Loc.F("Chat.List.AggregatedTools", Items.Count);
     public string IconKind => "Layers";
     public string KindLabel => Title;
-    public string Preview => string.Join(" · ", Items.Select(row => row switch
-    {
-        ChatListActivityRowViewModel tool => tool.KindLabel,
-        ChatListBackgroundRowViewModel { IsSubagent: true } => Loc.T("Chat.List.Subagents"),
-        ChatListBackgroundRowViewModel background => background.KindLabel,
-        MessageItemViewModel { ReplyToMessageId: not null } => Loc.T("Chat.0063"),
-        MessageItemViewModel { IsReply: true } => Loc.T("Chat.0174"),
-        _ => Loc.T("Chat.List.Messages")
-    }).CountBy(label => label).Select(pair => pair.Value == 1 ? pair.Key : $"{pair.Key} ×{pair.Value}"));
+    public string CompactCount => Loc.F("Chat.List.ActivityCountShort", Items.Count);
+    public string Preview => string.Join(" · ", Tags.Select(tag => tag.Text));
 
-    public string CompactPreview => Preview.Replace(" · ", "·", StringComparison.Ordinal);
+    public IReadOnlyList<ChatListActivityTag> Tags { get; private set; }
+
+    // Count by category in first-occurrence order. The original Items stay in chronological order.
+    private ChatListActivityTag[] BuildTags() => Items.Select(row => row switch
+    {
+        ChatListActivityRowViewModel tool => (tool.IconKind, tool.KindLabel),
+        ChatListBackgroundRowViewModel background => (background.TagIcon, background.KindLabel),
+        MessageItemViewModel { ReplyToMessageId: not null } => ("Reply", Loc.T("Chat.0063")),
+        MessageItemViewModel { IsReply: true } => ("Reply", Loc.T("Chat.0174")),
+        _ => ("Chat", Loc.T("Chat.List.Messages"))
+    }).CountBy(category => category)
+      .Select(pair => new ChatListActivityTag(pair.Key.Item1, pair.Key.Item2, pair.Value)).ToArray();
 
     public string? DurationText { get; }
     public bool HasDuration => DurationText is not null;

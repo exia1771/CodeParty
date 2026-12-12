@@ -3276,6 +3276,32 @@ internal static class ChatRedesignPhase1Checks
     private static bool ContainsRow(ChatListView surface, object row) => surface.VisibleRows.Contains(row)
         || surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Any(group => group.Items.Contains(row));
 
+    private static void CheckSummaryTags(Button header, bool expectOverflow)
+    {
+        var tags = Descendants<Border>(header).Where(b => b.Name == "SummaryTag" && b.IsVisible).ToArray();
+        var more = Descendants<TextBlock>(header).Single(b => b.Name == "MoreTags");
+        var status = Descendants<HubIcon>(header).Single(i => i.Name == "Status");
+        var toggle = Descendants<HubIcon>(header).Single(i => i.Kind is "ChevronUp" or "ChevronDown");
+        double Left(FrameworkElement item) => item.TranslatePoint(default, header).X;
+        var toggleBounds = toggle.TransformToAncestor(header).TransformBounds(new Rect(toggle.RenderSize));
+        Assert(tags.Length > 0 && header.ActualHeight <= 42 && status.IsVisible && toggle.IsVisible
+            && Left(tags[^1]) + tags[^1].ActualWidth <= Left(status)
+            && toggleBounds.Left >= Left(status) + status.ActualWidth && toggleBounds.Right <= header.ActualWidth,
+            "summary tags wrapped or covered the status or disclosure");
+        if (expectOverflow)
+        {
+            Assert(tags.Length < 4 && more.IsVisible && more.Text == $"+{4 - tags.Length}"
+                && Left(tags[^1]) + tags[^1].ActualWidth <= Left(more), "overflow count missing or overlapping");
+            return;
+        }
+        Assert(!more.IsVisible && tags.Select(tag => tag.Tag).SequenceEqual(new[] { "Search", "Bot", "Edit", "Reply" }),
+            $"mixed group should fit four ordered tags, got {tags.Length} at {header.ActualWidth}");
+        var brushes = new[] { "Brush.InfoSoft", "Brush.Timeline.SubagentSoft", "Brush.AccentSoft", "Brush.Timeline.SkillSoft" };
+        for (var i = 0; i < tags.Length; i++)
+            Assert(tags[i].Background == header.FindResource(brushes[i]) && tags[i].CornerRadius.TopLeft >= 9,
+                "summary tag lost its category color or rounded shape");
+    }
+
     private static void CheckTimelineMarkers(ListBox rows, DependencyObject group, int indent)
     {
         var marks = Descendants<Border>(rows).Where(b => b.Name == "TypeMark" && b.IsVisible).ToList();
@@ -3323,7 +3349,7 @@ internal static class ChatRedesignPhase1Checks
         var tool = children.First();
         var label = Descendants<TextBlock>(tool).Single(text => text.Name == "OperationKind");
         var detail = Descendants<TextBlock>(root).Single(text => text.Name == "ActivityStatus" && text.IsVisible);
-        Assert(Math.Abs(Left(label) - Left(detail)) <= 1, "tool detail did not align under its own body");
+        Assert(Math.Abs(Left((Border)label.Parent) - Left(detail)) <= 1, "tool detail did not align under its own body");
         Assert(Descendants<Border>(root).Count(border => border.IsVisible && border.Tag is true && border.BorderThickness.Left > 0) == 1,
             "an expanded tool added a second frame inside the group");
         Assert(children.All(button => button.ContextMenu is null),
@@ -3468,6 +3494,9 @@ internal static class ChatRedesignPhase1Checks
             }).ToArray();
             feed.ApplyPage(new TimelineActivityPage(fixture.ProjectId, fixture.BranchId, extra, false, 70));
             Drain();
+            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Any(group =>
+                group.Tags is [{ Count: 2, Text: var label }, { Count: 1 }] && label.EndsWith("×2", StringComparison.Ordinal)),
+                "repeated activity type was not counted in a single tag");
             var run = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(group =>
                 group.Items.OfType<ChatListActivityRowViewModel>().Any(item => item.View.ActivityId == "list-read"));
             var plan = surface.Activities!.Items.Single(item => item.View.ActivityId == "act-plan-1");
@@ -3560,6 +3589,7 @@ internal static class ChatRedesignPhase1Checks
                     ChatListBackgroundRowViewModel { IsSubagent: true }, ChatListActivityRowViewModel { View.Subtype: "edit" },
                     MessageItemViewModel { ReplyToMessageId: not null }] && !mixedGroup.IsExpanded, "mixed friend run lost order or default collapse");
                 var mixedButton = Header(mixedGroup);
+                CheckSummaryTags(mixedButton, expectOverflow: false);
                 Phase1MainWindowFixture.SaveElement(pop, output, $"mixed-closed-{suffix}.png");
                 Assert(mixedButton.Focus(), "mixed header could not receive focus");
                 InvokeButton(mixedButton);
@@ -3570,8 +3600,19 @@ internal static class ChatRedesignPhase1Checks
                 Assert(ordered.Select(b => b.DataContext).SequenceEqual(mixedGroup.Items) && ordered.All(b => b.ActualHeight <= 42),
                     "expanded mixed items moved or wrapped");
                 CheckTimelineMarkers(rows, mixedContainer, width == 480 ? 20 : 32);
+                CheckSummaryTags(mixedButton, expectOverflow: false);
+                var summaries = Descendants<Border>(mixedButton).Where(b => b.Name == "SummaryTag").ToArray();
+                var labels = ordered.Select(button => Descendants<Border>(button)
+                    .Single(b => b.IsVisible && b.Name is "OperationTag" or "BackgroundTag" or "ReplyTag")).ToArray();
+                Assert(labels.Select(tag => tag.Background).SequenceEqual(summaries.Select(tag => tag.Background))
+                    && labels.Select(tag => tag.Tag).SequenceEqual(summaries.Select(tag => tag.Tag)),
+                    "expanded rows lost their summary tag colors or order");
                 Phase1MainWindowFixture.SaveElement(pop, output, $"mixed-open-{suffix}.png");
                 var planButton = Header(plan);
+                Assert(Descendants<Border>(planButton).Any(tag => tag.Name == "OperationTag"
+                    && tag.Background == rows.FindResource("Brush.Timeline.PlanSoft"))
+                    && Descendants<Border>(rows).Any(tag => tag.Name == "ThreadTag" && tag.IsVisible
+                        && tag.Background == rows.FindResource("Brush.Timeline.SkillSoft")), "plan or topic tag missing");
                 Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-closed-{suffix}.png");
                 Assert(planButton.Focus(), "the plan header could not receive focus");
                 InvokeButton(planButton);
@@ -3617,6 +3658,7 @@ internal static class ChatRedesignPhase1Checks
                     CheckTimelineTypography(rows);
                     Assert(mixed.FontSize == 16 && mixed.ActualHeight < 32 && planButton.ActualHeight <= 42,
                         "the narrow font switch wrapped a timeline header");
+                    CheckSummaryTags(mixedButton, expectOverflow: true);
                     Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-16px-{suffix}.png");
                     pref.Size = 13;
                     pref.ChineseFamily = string.Empty;

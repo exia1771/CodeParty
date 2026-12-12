@@ -4782,6 +4782,7 @@
   "Chat.List.Granularity": "展示粒度",
   "Chat.List.Granularity.Aggregated": "按好友聚合",
   "Chat.List.Granularity.Expanded": "全部展开",
+  "Chat.List.ActivityCountShort": "{0} 项",
   "Chat.List.AggregatedTools": "{0} 项活动",
   "Chat.List.Collapse": "收起",
   "Chat.List.Status.Check": "已完成",

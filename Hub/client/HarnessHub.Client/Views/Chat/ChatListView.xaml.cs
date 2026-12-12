@@ -389,7 +389,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             if (current is not ChatListActivityGroupViewModel) return;
             Rows.UpdateLayout();
             if (Rows.ItemContainerGenerator.ContainerFromItem(current) is DependencyObject container
-                && FindDescendant<ItemsControl>(container)?.ItemContainerGenerator.ContainerFromItem(row) is FrameworkElement child)
+                && FindGroupDetails(container)?.ItemContainerGenerator.ContainerFromItem(row) is FrameworkElement child)
                 child.BringIntoView();
         });
         return true;
@@ -1470,13 +1470,13 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         if (edge?.LoadCommand.CanExecute(null) == true) edge.LoadCommand.Execute(null);
     }
 
-    private static T? FindDescendant<T>(DependencyObject parent) where T : DependencyObject
+    private static ItemsControl? FindGroupDetails(DependencyObject parent)
     {
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
         {
             var child = VisualTreeHelper.GetChild(parent, index);
-            if (child is T match) return match;
-            if (FindDescendant<T>(child) is { } nested) return nested;
+            if (child is ItemsControl { Name: "Details" } details) return details;
+            if (FindGroupDetails(child) is { } nested) return nested;
         }
         return null;
     }

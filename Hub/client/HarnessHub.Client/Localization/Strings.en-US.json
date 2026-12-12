@@ -4782,6 +4782,7 @@
   "Chat.List.Granularity": "Detail level",
   "Chat.List.Granularity.Aggregated": "Group by friend",
   "Chat.List.Granularity.Expanded": "Expand all",
+  "Chat.List.ActivityCountShort": "×{0}",
   "Chat.List.AggregatedTools": "{0} activities",
   "Chat.List.Collapse": "Collapse",
   "Chat.List.Status.Check": "Completed",
