@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Chat;
 
 namespace HarnessHub.Client.Controls;
 
@@ -421,6 +422,7 @@ public sealed class ChatHistoryHost : Decorator
             }
             var context = new HistoryContext(group, PopOutCommand);
             list.DataContext = context;
+            VirtualizingStackPanel.AddCleanUpVirtualizedItemHandler(list, KeepRecentBubble);
             NotifyCollectionChangedEventHandler reset = (_, change) =>
             {
                 // A delayed Reset from the outgoing list can arrive while the new selection is
@@ -451,6 +453,27 @@ public sealed class ChatHistoryHost : Decorator
             ChatScroll.ScrollToEnd(entry.List);
             scrolledTransition = transitionVersion;
         }
+    }
+
+    // Rebuilding the activity template on every return to recent messages is expensive.
+    // Retain at most the newest realized activity row, and only for an idle text message.
+    private static void KeepRecentBubble(object sender, CleanUpVirtualizedItemEventArgs args)
+    {
+        if (sender is not ListBox list || args.Value is not FriendActivityBubbleViewModel
+            {
+                HasLiveStatus: false, HasRunningBackgroundTasks: false,
+                CurrentMessage: { HasAttachments: false, HasCode: false, Body.Length: > 0 and <= RichText.ProgressiveFirstCharacters }
+            } || args.UIElement is not ListBoxItem row ||
+            VisualTreeHelper.GetParent(row) is not VirtualizingStackPanel panel) return;
+
+        var generator = list.ItemContainerGenerator;
+        var index = generator.IndexFromContainer(row);
+        if (index < 0) return;
+        foreach (UIElement child in panel.Children)
+            if (child is ListBoxItem { Content: FriendActivityBubbleViewModel } &&
+                generator.IndexFromContainer(child) > index) return;
+
+        args.Cancel = true;
     }
 
     private void SetActive(ListBox? list)

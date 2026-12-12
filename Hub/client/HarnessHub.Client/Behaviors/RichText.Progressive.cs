@@ -14,7 +14,7 @@ namespace HarnessHub.Client.Behaviors;
 
 public static partial class RichText
 {
-    private const int ProgressiveFirstCharacters = 4096;
+    internal const int ProgressiveFirstCharacters = 4096;
     private const int ProgressiveSliceCharacters = 512;
 
     private static async Task PrepareLongMarkdownAsync(WeakReference<SelectableMessage> reference, RenderState state,
