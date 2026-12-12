@@ -359,6 +359,13 @@ internal static class FlatShellChecks
             $"tabs are not centered clear of actions: center={center}, actions={toolsBottom}, stacked={stacked}");
     }
 
+    private static int NativeHit(Window window, Point point)
+    {
+        var screen = window.PointToScreen(point);
+        var coordinates = unchecked(((int)screen.Y & 0xffff) << 16 | ((int)screen.X & 0xffff));
+        return (int)SendMessage(new WindowInteropHelper(window).Handle, 0x0084, IntPtr.Zero, (IntPtr)coordinates);
+    }
+
     internal static void AssertHeaderHitTargets(Window window, ChatView chat)
     {
         AssertTitleDragSurface(window, chat);
@@ -372,7 +379,8 @@ internal static class FlatShellChecks
         {
             var center = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), window);
             var hit = window.InputHitTest(center) as DependencyObject;
-            Assert(hit is not null && (hit == button || button.IsAncestorOf(hit)) && !WindowDrag.IsDragSurface(chat.Header, hit),
+            Assert(NativeHit(window, center) == 1 && hit is not null && (hit == button || button.IsAncestorOf(hit))
+                && !WindowDrag.IsDragSurface(chat.Header, hit),
                 $"{button.Name} is occluded or acts as a drag handle at {center}");
         }
     }
@@ -387,11 +395,21 @@ internal static class FlatShellChecks
         var bottom = divider.TranslatePoint(default, window).Y;
         var titleCenter = title.TranslatePoint(new Point(0, title.ActualHeight / 2), window);
         Assert(Math.Abs(titleCenter.Y - (top + bottom) / 2) <= 0.51, $"title={titleCenter}, top={top}, bottom={bottom}");
+        if (window.WindowState == WindowState.Normal)
+        {
+            // Probe over the chat header itself even when the rail is expanded.
+            var x = header.TranslatePoint(new Point(header.ActualWidth / 2, 0), window).X;
+            var upper = NativeHit(window, new Point(x, 2));
+            var lower = NativeHit(window, new Point(x, window.ActualHeight - 3));
+            Console.WriteLine($"{window.GetType().Name} {window.ActualWidth:F0} DIP: native top/bottom {upper}/{lower}");
+            Assert(upper == 12 && lower == 15, $"chat stole the native resize edges: {upper}/{lower}");
+        }
         var caption = (FrameworkElement)window.FindName("CaptionButtons");
         foreach (var button in Descendants<Button>(caption))
         {
             var center = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), window);
-            Assert(window.InputHitTest(center) is DependencyObject hit && (hit == button || button.IsAncestorOf(hit)),
+            Assert(NativeHit(window, center) == 1 && window.InputHitTest(center) is DependencyObject hit
+                && (hit == button || button.IsAncestorOf(hit)),
                 $"{button.Name} is occluded at {center}");
         }
         Console.WriteLine($"Header {window.GetType().Name} {window.ActualWidth:F0} DIP: title={titleCenter.Y:F1}, header={(top + bottom) / 2:F1}, top={top:F1}, divider={bottom:F1}");
@@ -401,10 +419,7 @@ internal static class FlatShellChecks
         void AssertDragAt(FrameworkElement element, Point point, string area)
         {
             Assert(IsDragAt(element, point), $"{area} is not a drag handle");
-            var screen = element.PointToScreen(point);
-            var coordinates = unchecked(((int)screen.Y & 0xffff) << 16 | ((int)screen.X & 0xffff));
-            var hwnd = new WindowInteropHelper(window).Handle;
-            Assert(SendMessage(hwnd, 0x0084, IntPtr.Zero, (IntPtr)coordinates) == (IntPtr)1,
+            Assert(NativeHit(window, element.TranslatePoint(point, window)) == 1,
                 $"the native chrome prevents {area} from receiving client mouse input");
         }
         AssertDragAt(title, new Point(title.ActualWidth / 2, title.ActualHeight / 2), "the title text");

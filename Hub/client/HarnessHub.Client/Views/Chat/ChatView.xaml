@@ -1583,7 +1583,8 @@
             <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="12,0,12,0" Background="{DynamicResource Brush.Chat.Base}"
                     behaviors:WindowDrag.IsEnabled="True" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                 <StackPanel Background="Transparent">
-                    <chatViews:ChatHeaderPanel x:Name="TitleRow" Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="True">
+                    <!-- Keep the native resize edge above the title. Only the action and tab strips opt into chrome input. -->
+                    <chatViews:ChatHeaderPanel x:Name="TitleRow" Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="False">
                         <StackPanel x:Name="ConversationHeading" Margin="16,0,0,0" VerticalAlignment="Center" Background="Transparent">
                             <StackPanel.ContextMenu>
                                 <ContextMenu x:Name="DirectHeaderMenu" Opened="OnDirectHeaderMenuOpened" />
@@ -1593,13 +1594,13 @@
                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
                                        ToolTip="{Binding SelectedGroup.HeaderTitle}" />
                         </StackPanel>
-                        <StackPanel x:Name="PresentationTabs" Orientation="Horizontal" VerticalAlignment="Bottom">
+                        <StackPanel x:Name="PresentationTabs" Orientation="Horizontal" VerticalAlignment="Bottom" WindowChrome.IsHitTestVisibleInChrome="True">
                             <ToggleButton x:Name="BubbleTab" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.Header.TabChat}"
                                           IsChecked="True" Click="OnBubbleTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabChat}" />
                             <ToggleButton x:Name="ListTab" Margin="0" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.Header.TabList}"
                                           Click="OnListTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabList}" />
                         </StackPanel>
-                        <WrapPanel x:Name="HeaderTools" Margin="0,0,0,4">
+                        <WrapPanel x:Name="HeaderTools" Margin="0,0,0,4" WindowChrome.IsHitTestVisibleInChrome="True">
                             <Button x:Name="SearchButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Command="ApplicationCommands.Find" CommandTarget="{Binding ElementName=Root}"
                                     Visibility="{Binding Search.CanOpen, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
