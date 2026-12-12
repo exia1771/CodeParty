@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Localization;
@@ -1144,6 +1145,22 @@ internal static class ChatRedesignPhase1Checks
                 Assert(bubble.CurrentMessage?.MessageId == additions[2].MessageId && y >= -1 && y + viewport.ActualHeight <= history.ActualHeight,
                     $"long message jump lost navigation: y={y}, viewport={history.ActualHeight}");
                 Phase1MainWindowFixture.SaveElement(window, output, "chat-overflow.png");
+                var outer = Descendants<ScrollViewer>(history.ActiveList).First();
+                double Wheel(UIElement source)
+                {
+                    var before = outer.VerticalOffset;
+                    source.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
+                        { RoutedEvent = Mouse.MouseWheelEvent });
+                    Drain();
+                    return outer.VerticalOffset - before;
+                }
+                var markerDelta = Wheel(longMarker);
+                var bodyDelta = Wheel((FrameworkElement)bubbleView.FindName("BodyText"));
+                Console.WriteLine($"History wheel offset: marker={markerDelta}, body={bodyDelta}");
+                Assert(markerDelta > 0 && Math.Abs(markerDelta - bodyDelta) <= 1,
+                    $"outer wheel mismatch: marker={markerDelta}, body={bodyDelta}");
+                outer.ScrollToVerticalOffset(outer.VerticalOffset - markerDelta - bodyDelta);
+                Drain();
                 InvokeButton(latest);
                 Drain();
                 CheckSelected(49);
@@ -2059,6 +2076,17 @@ internal static class ChatRedesignPhase1Checks
             "snapshot without fields borrowed live state or invented metrics");
         fixture.SetViewport(906, 1250, railExpanded: false);
         fixture.CaptureWindow(output, "chat-snapshots.png");
+
+        var gap = new ChatActivityPlanSnapshot("gap", null, message.CreatedAt, 3, 1, 0,
+            [new() { Id = "a", Text = "A", Status = ReceiverWorkPlanStatuses.Pending },
+             new() { Id = "b", Text = "B", Status = ReceiverWorkPlanStatuses.Completed },
+             new() { Id = "c", Text = "C", Status = ReceiverWorkPlanStatuses.Pending }]);
+        group.DefaultTurnAnchorResolver.ApplySnapshotPage(new ChatActivitySnapshotPage(fixture.ProjectId, fixture.BranchId,
+            [new ChatActivitySnapshotView { Attribution = attr, Sequence = 12, Plan = gap }], false, 12));
+        group.RefreshChatStream();
+        Drain();
+        Assert(old.StepBadge == "Step 2 of 3" && old.PlanFractionText == "1/3" &&
+            ((TextBlock)sparse.FindName("StepNameText")).Text == "B", "completed count was mistaken for a step index");
     }
 
     private static void CheckChatContentNavigation(string? output)
@@ -2080,14 +2108,36 @@ internal static class ChatRedesignPhase1Checks
         var markers = Descendants<Button>((ItemsControl)live.FindName("HistorySegmentsBar")).ToArray();
         var bubble = (FriendActivityBubbleViewModel)live.DataContext;
         var card = bubble.HistoryEntries.Single(entry => entry.IsCard).Card!;
+        static Border Shape(Button target) => (Border)target.Template.FindName("Marker", target);
+        var positions = markers.Select(m => m.TranslatePoint(default, live).X).ToArray();
+        Assert(!Shape(markers[2]).HasAnimatedProperties && Shape(markers[2]).ActualWidth == 19
+            && !((FrameworkElement)markers[2].Template.FindName("LatestHint", markers[2])).IsVisible,
+            "selected latest item should only show the pill");
         Assert(markers[0].Focus() && markers[0].MoveFocus(new System.Windows.Input.TraversalRequest(
             System.Windows.Input.FocusNavigationDirection.Right)) && markers[1].IsKeyboardFocused,
             "right arrow did not move focus to the adjacent card");
         InvokeButton(markers[1]);
         Drain();
         Assert(bubble.CurrentHistoryCard == card && markers[1].IsKeyboardFocused, "card selection lost its target or focus");
+        Assert(Shape(markers[1]).ActualWidth == 19 && Shape(markers[1]).CornerRadius.TopLeft == 4
+            && Shape(markers[2]).ActualWidth == 7 && ((FrameworkElement)markers[2].Template.FindName("LatestHint", markers[2])).IsVisible
+            && markers.Select(m => m.TranslatePoint(default, live).X).SequenceEqual(positions),
+            "selection did not move the pill in place or lost the separate latest hint");
         fixture.SetViewport(906, 1166, railExpanded: false);
         fixture.CaptureWindow(output, "chat-card.png");
+        fixture.Shell.Settings.IsReducedMotion = false;
+        InvokeButton(markers[2]);
+        Drain();
+        Assert(Shape(markers[2]).HasAnimatedProperties == !Motion.IsReduced, "history animation ignored motion preference");
+        var until = DateTime.UtcNow.AddSeconds(2);
+        while (Shape(markers[2]).ActualWidth != 19 && DateTime.UtcNow < until) { Drain(); Thread.Sleep(5); }
+        Assert(Shape(markers[2]).ActualWidth == 19 && markers.Select(m => m.TranslatePoint(default, live).X).SequenceEqual(positions),
+            "animated pill moved neighboring buttons or missed final width");
+        fixture.Shell.Settings.IsReducedMotion = true;
+        InvokeButton(markers[1]);
+        Drain();
+        Assert(!Shape(markers[1]).HasAnimatedProperties && Shape(markers[1]).ActualWidth == 19,
+            "reduced motion retained the previous marker animation");
         var jump = (Button)live.FindName("ViewInListButton");
         Assert(Descendants<HubIcon>(jump).Any(icon => icon.Kind == "List") && jump.Focus(), "list action is not a focusable icon");
         var language = AppLocalization.Current.Choice;

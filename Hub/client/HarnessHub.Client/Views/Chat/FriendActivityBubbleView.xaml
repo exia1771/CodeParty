@@ -169,23 +169,30 @@
         </Style>
 
         <!-- Fixed hit areas keep the targets still when the selection changes. -->
+        <Style x:Key="HistoryFocus" TargetType="Control">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border VerticalAlignment="Bottom" Width="12" Height="2" CornerRadius="1" Margin="0,0,0,3"
+                                Background="{DynamicResource Brush.FocusRing}" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="HistorySegmentBtn" TargetType="Button">
             <Setter Property="Width" Value="26" />
             <Setter Property="Height" Value="28" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource HistoryFocus}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="HitArea" CornerRadius="6" Background="Transparent"
-                                BorderBrush="Transparent" BorderThickness="1">
-                                <Grid>
-                                    <Border x:Name="LatestRing" Width="19" Height="16" CornerRadius="8" BorderThickness="1.5"
-                                            BorderBrush="{DynamicResource Brush.Accent}" Visibility="Collapsed" />
-                                    <Border x:Name="Marker" Width="7" Height="7" CornerRadius="3.5"
-                                            Background="{DynamicResource Brush.TextFaint}" Opacity="0.62" />
-                                </Grid>
-                        </Border>
+                        <Grid Background="Transparent">
+                            <Path x:Name="LatestHint" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,3,0,0"
+                                  Data="M 0 0 L 3.5 3.5 L 7 0 Z" Fill="{DynamicResource Brush.TextMuted}" Visibility="Collapsed" />
+                            <Border x:Name="Marker" Width="7" Height="7" CornerRadius="4"
+                                    Background="{DynamicResource Brush.TextFaint}" Opacity="0.65" />
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <DataTrigger Binding="{Binding MentionsMe}" Value="True">
                                 <Setter TargetName="Marker" Property="Background" Value="{DynamicResource Brush.Presence.Working}" />
@@ -196,21 +203,23 @@
                                 <Setter TargetName="Marker" Property="CornerRadius" Value="1.5" />
                                 <Setter TargetName="Marker" Property="Opacity" Value="1" />
                             </DataTrigger>
-                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                <Setter TargetName="Marker" Property="Width" Value="13" />
-                                <Setter TargetName="Marker" Property="Opacity" Value="1" />
-                            </DataTrigger>
                             <DataTrigger Binding="{Binding IsLatest}" Value="True">
-                                <Setter TargetName="LatestRing" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="LatestHint" Property="Visibility" Value="Visible" />
                             </DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="HitArea" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter TargetName="Marker" Property="Opacity" Value="1" />
+                                <Setter TargetName="Marker" Property="behaviors:Motion.IndicatorWidth" Value="10" />
                             </Trigger>
+                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                <Setter TargetName="LatestHint" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="Marker" Property="behaviors:Motion.IndicatorWidth" Value="19" />
+                                <Setter TargetName="Marker" Property="Height" Value="8" />
+                                <Setter TargetName="Marker" Property="CornerRadius" Value="4" />
+                                <Setter TargetName="Marker" Property="Background" Value="{DynamicResource Brush.Accent}" />
+                                <Setter TargetName="Marker" Property="Opacity" Value="1" />
+                            </DataTrigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="HitArea" Property="Background" Value="{DynamicResource Brush.Pressed}" />
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="HitArea" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                                <Setter TargetName="Marker" Property="Opacity" Value="0.78" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -817,7 +826,7 @@
                                 AutomationProperties.Name="{loc:T Chat.Activity.PrevMessage}">
                             <controls:HubIcon Kind="ChevronLeft" Width="16" Height="16" />
                         </Button>
-                        <ScrollViewer x:Name="HistoryViewport" Grid.Column="1" Focusable="False"
+                        <chatViews:HistoryMarkerScroller x:Name="HistoryViewport" Grid.Column="1" Focusable="False"
                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
                                       ScrollChanged="OnHistoryScrollChanged">
                             <ScrollViewer.Template>
@@ -849,7 +858,7 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                        </ScrollViewer>
+                        </chatViews:HistoryMarkerScroller>
                         <Button x:Name="NextMessageButton" Grid.Column="2" Style="{StaticResource HistoryArrow}"
                                 Command="{Binding NextMessageCommand}" ToolTip="{loc:T Chat.Activity.NextMessage}"
                                 AutomationProperties.Name="{loc:T Chat.Activity.NextMessage}">

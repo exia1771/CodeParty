@@ -14,6 +14,18 @@ using HarnessHub.Client.Views.Members;
 
 namespace HarnessHub.Client.Views.Chat;
 
+/// <summary>Keep the vertical wheel bubbling to the conversation, even over a marker.</summary>
+public sealed class HistoryMarkerScroller : ScrollViewer
+{
+    protected override void OnMouseWheel(MouseWheelEventArgs e)
+    {
+        if (Keyboard.Modifiers != ModifierKeys.Shift || ScrollableWidth <= 0) return;
+        if (e.Delta < 0) LineRight();
+        else LineLeft();
+        e.Handled = true;
+    }
+}
+
 public sealed class NavigationTargetRoutedEventArgs(RoutedEvent routedEvent, ChatNavigationTarget target) : RoutedEventArgs(routedEvent)
 {
     public ChatNavigationTarget Target { get; } = target;

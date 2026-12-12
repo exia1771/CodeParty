@@ -475,7 +475,7 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
         Total = total;
         CompletedCount = Entries.Count(entry => entry.IsCompleted);
         var current = Entries.FirstOrDefault(entry => entry.IsInProgress);
-        StepNumber = current?.Index ?? CompletedCount;
+        StepNumber = current?.Index ?? Entries.LastOrDefault(entry => entry.IsCompleted)?.Index ?? 0;
         Current = current;
         PlanUpdatedAt = snapshot.PlanUpdatedAt;
         UpdatedAt = snapshot.PlanUpdatedAt ?? snapshot.UpdatedAt;
@@ -503,7 +503,7 @@ public sealed class WorkPlanViewModel : HarnessHub.Client.Behaviors.IStableItem
     public bool CanCollapse => HasPlan || HasUnplannedActivity || HasHistory;
     public int Total { get; }
     public int CompletedCount { get; }
-    /// <summary>Index of the in-progress entry, or the completed count when none is in progress.</summary>
+    /// <summary>Index of the in-progress entry, otherwise the last completed entry in plan order.</summary>
     public int StepNumber { get; }
     public WorkPlanEntryViewModel? Current { get; }
 

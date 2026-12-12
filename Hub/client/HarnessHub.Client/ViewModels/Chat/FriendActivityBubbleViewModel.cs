@@ -1062,25 +1062,20 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             if (durablePlan.Entries is { Count: > 0 } entries)
             {
                 var total = entries.Count;
-                var activeIndex = -1;
-                string? activeText = null;
-                var completed = 0;
+                var stepNum = 0;
                 for (var i = 0; i < total; i++)
                 {
+                    if (string.Equals(entries[i].Status, ReceiverWorkPlanStatuses.InProgress, StringComparison.OrdinalIgnoreCase))
+                    {
+                        stepNum = i + 1;
+                        break;
+                    }
                     if (string.Equals(entries[i].Status, ReceiverWorkPlanStatuses.Completed, StringComparison.OrdinalIgnoreCase))
-                    {
-                        completed++;
-                    }
-                    else if (activeIndex < 0 && string.Equals(entries[i].Status, ReceiverWorkPlanStatuses.InProgress, StringComparison.OrdinalIgnoreCase))
-                    {
-                        activeIndex = i + 1;
-                        activeText = entries[i].Text;
-                    }
+                        stepNum = i + 1;
                 }
-                var stepNum = activeIndex > 0 ? activeIndex : completed;
                 stepBadge = $"Step {stepNum} of {total}";
                 stepShortBadge = $"Step {stepNum}";
-                stepText = activeText ?? (stepNum > 0 ? entries[Math.Clamp(stepNum - 1, 0, total - 1)].Text : null);
+                stepText = stepNum > 0 ? entries[stepNum - 1].Text : null;
                 return;
             }
 
