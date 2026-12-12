@@ -82,13 +82,17 @@ node .\scripts\windows-service.mjs minimax-code status
 | 权限模式 / 审批 | 受限，未宣称原生会话权限 | 原生 `permissionMode` 是 process 作用域，`sessionPermissionModes = false`；启动时只接受并校验原生 `default`，不宣称 `session_permission_modes` / `live_permission_modes` supported，也不把审批卡等同于完整工作区沙箱。通道 MCP 工具自动放行；其余实际触发权限请求的工具走接受/拒绝（accept → `allow_once`，decline → 优先 `reject_once`），绝不提供 `allow_always`。原生策略可能在没有回调时自动放行部分工具，Receiver 只约束实际触发审批的调用 |
 | 任务清单 / 计划 | 假 peer 已验证 | 解析 `todowrite` 与 ACP `plan` 到工作面板 |
 | 本地记忆 | 0.8.2 + 本地模拟模型已验证 | 会话绑定有效且记忆域启用时，`harnesshub_local` 提供保存、列出、搜索、读取、删除五项工具。实测首个模型请求已包含五项，`tool_search("memory")` 仍返回零命中。可直接调用 `mcp__harnesshub_local__memory_list` 核对。 |
-| 后台命令 / 子代理 | 0.8.2 + 本地模拟模型已验证 | `bash` 和 `task` 均接受 `run_in_background: true`。实测可用 `task_query` 查任务、`task_output` 读取命令和子代理结果。Receiver 将调用上报为工作步骤，独立后台任务面板尚未接入。 |
+| 后台命令 / 子代理 | 0.8.2 + 本地模拟模型已验证 | Hub 的「后台任务」面板按当前会话和分支显示后台 `bash` 命令及 `task` 子代理。可查看命令退出码、结果、子代理操作和文件目标。MiniMax 仍可用 `task_query` 查询、`task_output` 读取结果。 |
 | 原生扩展目录 | 不支持 | `extensionsSupported() = false`；不提供扩展商店或全局扩展目录。共享 MCP 本机绑定不属于原生扩展目录 |
 | 独立配额查询 | 按量余额与订阅额度 | API Key 模式查询该地区的钱包余额。官方账号登录后，读取实例当前区域的 OAuth 授权，查询通用模型的 5 小时与每周剩余额度。订阅额度已通过模拟协议测试，尚未在本项目使用真实账号联调。 |
 | `structured_question` | 不支持 | 未声明 |
 | 回合内插入定向消息 | 文本已验证 | Hub 启用 `turn_steering` 且原生声明 `mcode/session/steer` 时，文本插入当前活跃回合。已用 0.8.2 和 0.8.5 搭配本机模拟模型验证。附件提供读取入口，未声明该方法时走常规队列 |
 | 图片 / 多模态 | 未实机验证 | 协议声明 `image: true`，未跑真实图片回合 |
 | 跟随本机 `~/.minimax` 配置 | 不支持 | 不读取或复用用户原生配置；没有 `follow` 入口 |
+
+### 后台任务状态来源
+
+Hub 声明支持后台任务时，Receiver 根据 ACP 工具回执跟踪任务，并以只读方式查询实例目录中的 `v2/sqlite/runtime-state.sqlite`。命令进入后台后才会显示在面板中。父回合等待子代理时也能看到进度，成功后 Receiver 从对应任务的 `summary.txt` 读取结果摘要。原生存储格式可能随版本变化，无法核实结束状态时显示「状态未知」。
 
 ## 配置
 

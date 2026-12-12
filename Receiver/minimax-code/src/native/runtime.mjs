@@ -19,6 +19,7 @@ import { countLineDiff, countTextLines } from '../../../common/work-log.mjs';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS, normalizeRegion } from '../config.mjs';
 import { readContextSnapshot } from '../context.mjs';
 import { fetchMiniMaxBalance, fetchMiniMaxCodingPlan, resolvePaygRegion } from '../quotas.mjs';
+import { MiniMaxBackground } from './background.mjs';
 import { buildMcodeEnv, ensureIsolatedHome } from './environment.mjs';
 import { extensionsSupported, formatConfiguredExtensionServers, formatHttpMcpServer, formatStdioMcpServer } from './extensions.mjs';
 import { AcpPeer } from './peer.mjs';
@@ -331,6 +332,19 @@ export class NativeRuntime extends EventEmitter {
 
   setEntries(entries) {
     this.#entries = entries && typeof entries === 'object' ? entries : {};
+    for (const thread of this.#threads.values()) this.#configureBackground(thread);
+  }
+
+  #configureBackground(thread) {
+    if (this.#entries.receiver_work !== true || this.#entries.receiver_background_tasks !== true) {
+      thread.background?.close();
+      thread.background = null;
+      return;
+    }
+    thread.background ??= new MiniMaxBackground({
+      home: this.#contextHome, sessionId: thread.sessionId, pollMs: this.options.backgroundPollMs,
+      emit: data => this.emit('background', data),
+    });
   }
 
   configureLiveActivity({ enabled = true, showThoughts = false } = {}) {
@@ -343,6 +357,7 @@ export class NativeRuntime extends EventEmitter {
   beginShutdown() {
     this.#shuttingDown = true;
     for (const thread of this.#threads.values()) {
+      thread.background?.close();
       for (const cancelPending of thread.pendingApprovals) cancelPending('receiver_stopped');
     }
   }
@@ -775,7 +790,9 @@ export class NativeRuntime extends EventEmitter {
       pendingApprovals: new Set(),
       closedCleanup: false,
     };
+    this.#threads.get(sessionId)?.background?.close();
     this.#threads.set(sessionId, thread);
+    this.#configureBackground(thread);
     if (resumeError) this.#resumeErrors.set(sessionId, resumeError);
     if (resumed) this.#threadHistory.add(sessionId);
 
@@ -1003,6 +1020,7 @@ export class NativeRuntime extends EventEmitter {
       }
       this.#threadHistory.add(threadId);
       timing?.finish(status);
+      await thread.background?.endTurn(turnId);
       this.emit('native-turn-completed', { threadId, turnId, status });
       if (status === 'completed') {
         const snapshot = await readContextSnapshot(this.#contextHome, threadId, turn.startedAt);
@@ -1014,6 +1032,7 @@ export class NativeRuntime extends EventEmitter {
       turn.steerable = false;
       this.#finishActiveTurnStreams(threadId, turn, 'failed');
       timing?.finish('failed');
+      await thread.background?.endTurn(turnId);
       this.emit('native-turn-completed', { threadId, turnId, status: 'failed' });
       if (isAuthRpcError(error)) {
         throw coded('MINIMAX_AUTH_REQUIRED', 'MiniMax Code authentication required.');
@@ -1086,6 +1105,7 @@ export class NativeRuntime extends EventEmitter {
     const thread = this.#threads.get(threadId);
     if (!thread) return;
     thread.closed = true;
+    thread.background?.close();
     for (const cancelPending of thread.pendingApprovals) cancelPending('session_closed');
     if (this.#peer && !this.#peer.closed && !keepNative) {
       await this.#peer.request('session/close', { sessionId: threadId }, { timeoutMs: 10_000 }).catch(() => {});
@@ -1312,6 +1332,7 @@ export class NativeRuntime extends EventEmitter {
     }
 
     if (tracked) {
+      thread.background?.observe(turn, tracked, tracked.name || name, update, now);
       const plan = projectTodoWrite(update, name || tracked.name);
       if (plan) tracked.plan = plan;
       if (status === 'completed' && tracked.plan) {
@@ -1452,6 +1473,7 @@ export class NativeRuntime extends EventEmitter {
 
   #handlePeerExit(info) {
     for (const thread of this.#threads.values()) {
+      thread.background?.close();
       for (const cancelPending of thread.pendingApprovals) cancelPending('peer_exited');
     }
     if (!this.#shuttingDown) {

@@ -10,16 +10,22 @@ const COMPONENT_FIELDS = new Map([
   ['MESSAGES', 'message_tokens'],
 ]);
 
+/** The instance owns this path. Never follow a database link outside its home. */
+export async function openRuntimeDatabase(home) {
+  if (!home) return null;
+  const file = await realpath(path.join(home, 'v2', 'sqlite', 'runtime-state.sqlite'));
+  const relative = path.relative(home, file);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
+  const { DatabaseSync } = await import('node:sqlite');
+  return new DatabaseSync(file, { readOnly: true });
+}
+
 /** Read only the context counters from the Receiver-owned MiniMax runtime SQLite store. */
 export async function readContextSnapshot(home, sessionId, startedAt) {
-  if (!home) return null;
   let database;
   try {
-    const file = await realpath(path.join(home, 'v2', 'sqlite', 'runtime-state.sqlite'));
-    const relative = path.relative(home, file);
-    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
-    const { DatabaseSync } = await import('node:sqlite');
-    database = new DatabaseSync(file, { readOnly: true });
+    database = await openRuntimeDatabase(home);
+    if (!database) return null;
     // Some MiniMax versions persist this field while the ACP context read and notification omit it.
     // Use assistant rows from this turn and select the context value only, never the message body.
     const row = database.prepare(`

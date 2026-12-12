@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -23,7 +23,7 @@ async function until(condition, ms = 4000) {
   }
 }
 
-function createFakeHub({ autoApprove = true, workspace = null, steering = false } = {}) {
+function createFakeHub({ autoApprove = true, workspace = null, steering = false, background = false } = {}) {
   let outputs = [];
   return {
     reports: [],
@@ -49,6 +49,10 @@ function createFakeHub({ autoApprove = true, workspace = null, steering = false 
           action_outputs: true,
           message_lookup: true,
           receiver_work: true,
+          ...(background ? {
+            receiver_background_tasks: true, receiver_background_task_history: true,
+            receiver_background_task_details: true, receiver_background_task_targets: true,
+          } : {}),
           receiver_work_unplanned_activity: true,
           receiver_thoughts: true,
           receiver_turn_controls: true,
@@ -338,6 +342,109 @@ test('Connector runs MiniMax Code end-to-end with honest capability report, appr
   peer.sendUpdate(session, { sessionUpdate: 'usage_update', used: 3200, size: 200000 });
   await until(() => hub.reports.some(r => r.runtime?.context?.used_tokens?.value === 3200));
   assert.equal(hub.reports.findLast(r => r.runtime?.context?.used_tokens?.value === 3200).runtime.context.breakdown, undefined);
+});
+
+test('MiniMax syncs native commands and helpers to the Hub panel and observes completion after the parent turn', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcode-panel-'));
+  const home = path.join(dir, 'home');
+  const sqliteDir = path.join(home, 'v2', 'sqlite');
+  await mkdir(sqliteDir, { recursive: true });
+  const db = new DatabaseSync(path.join(sqliteDir, 'runtime-state.sqlite'));
+  let connector;
+  t.after(async () => {
+    await connector?.stop();
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  db.exec(`
+    CREATE TABLE local_runtime_background_tasks (
+      task_id TEXT PRIMARY KEY, owner_session_id TEXT, kind TEXT, status TEXT, created_at_ms INTEGER,
+      ended_at_ms INTEGER, record_json TEXT, is_deleted INTEGER DEFAULT 0
+    );
+    CREATE TABLE local_runtime_message_rows (
+      id INTEGER PRIMARY KEY, session_id TEXT, turn_id TEXT, role TEXT, created_at_ms INTEGER, data_json TEXT
+    )`);
+  const insert = db.prepare(`INSERT INTO local_runtime_background_tasks
+    (task_id, owner_session_id, kind, status, created_at_ms, record_json) VALUES (?, ?, ?, 'running', ?, ?)`);
+  const hub = createFakeHub({ background: true });
+  const held = Promise.withResolvers();
+  let prompts = 0;
+  const peer = new FakeMinimaxPeer({
+    async onPrompt(p, { sessionId }, cancelled) {
+      if (++prompts === 1) {
+        const started = Date.now();
+        const helper = { toolCallId: 'helper', metadata: { childSessionId: 'child', subTurnId: 'sub-turn' } };
+        insert.run('bg_cmd', sessionId, 'bash', started, JSON.stringify({ toolCallId: 'shell' }));
+        insert.run('bg_helper', sessionId, 'subagent', started, JSON.stringify(helper));
+        insert.run('bg_foreign', 'different-session', 'subagent', started + 1, JSON.stringify(helper));
+        const addCall = db.prepare("INSERT INTO local_runtime_message_rows VALUES (NULL, ?, ?, 'assistant', ?, ?)");
+        const activity = (id, file) => JSON.stringify({ tool_calls: [{
+          tool_call_id: id, tool_name: 'read', tool_call_status: 2, tool_call_args: JSON.stringify({ path: file }),
+          tool_call_result_data: JSON.stringify({ content: [{ text: 'private fixture body' }] }),
+        }] });
+        addCall.run('child', 'sub-turn', started + 1, activity('read-1', 'src/example.mjs'));
+        addCall.run('child', 'another-turn', started + 2, activity('unrelated', 'foreign.txt'));
+        addCall.run('other-child', 'sub-turn', started + 3, activity('other', 'foreign.txt'));
+        const launch = (toolCallId, name, rawInput, details) => {
+          p.sendUpdate(sessionId, { sessionUpdate: 'tool_call', toolCallId, name, title: name });
+          p.sendUpdate(sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress', rawInput });
+          p.sendUpdate(sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', rawOutput: { details } });
+        };
+        launch('ordinary', 'bash', { command: 'pwd' }, { status: 'succeeded', task_id: 'bg_ordinary' });
+        launch('shell', 'bash', { command: 'echo sample', description: 'Check build', run_in_background: true },
+          { status: 'started', task_id: 'bg_cmd' });
+        launch('helper', 'task', { description: 'Inspect files', prompt: 'private fixture input', run_in_background: true },
+          { status: 'started', task_id: 'bg_helper', agent_display_name: 'Explore', sub_session_id: 'child' });
+        await Promise.race([held.promise, cancelled]);
+      }
+      hub.markReply();
+      return { stopReason: 'end_turn' };
+    },
+  });
+  const store = await Store.open(path.join(dir, 'state'));
+  const baseUrl = 'https://127.0.0.1:7443';
+  const runtime = new NativeRuntime({ home, workspace: dir, hubUrl: baseUrl,
+    token: 'synthetic-token', stateDir: store.dir, peer, backgroundPollMs: 25 });
+  connector = await createConnector({ runtime, store, hub, log, config: {
+    harness: MINIMAX_HARNESS, hub: { baseUrl, mode: 'token', token: 'synthetic-token' },
+    minimax: { executable: 'mcode', home, workspace: dir }, memoryRoot: path.join(dir, 'memory'),
+    stateDir: store.dir, models: [], prices: [], extensions: [],
+    poll: { inboxMs: 20, discoveryMs: 5000, backoffMs: [20], permissionTimeoutMs: 5000, messageLookupPages: 5 },
+  } });
+  const original = hub.pushMessage('Inspect fixture');
+  const tasks = () => hub.work.at(-1)?.snapshot.background_tasks ?? [];
+  await until(() => tasks().some(task => task.operations?.length));
+  assert.deepEqual(tasks().map(task => task.kind).sort(), ['command', 'subagent']);
+  assert.ok(tasks().every(task => task.status === 'running'));
+  const helper = tasks().find(task => task.kind === 'subagent');
+  assert.equal(helper.agent_label, 'Explore');
+  assert.equal(helper.title, 'Inspect files');
+  assert.equal(helper.activity_count, 1);
+  assert.equal(helper.operations[0].status, 'completed');
+  assert.deepEqual(helper.operations[0].files, [{ path: 'src/example.mjs', kind: 'read' }]);
+  held.resolve();
+  await until(() => store.event(original.eventId)?.state === 'completed');
+  assert.ok(tasks().every(task => task.status === 'running'));
+  const summary = path.join(home, 'background-tasks', 'bg_helper');
+  await mkdir(summary, { recursive: true });
+  await writeFile(path.join(summary, 'summary.txt'), 'Checked fixture');
+  db.prepare("UPDATE local_runtime_background_tasks SET status = 'succeeded', ended_at_ms = ? WHERE task_id = 'bg_helper'").run(Date.now());
+  await until(() => tasks().some(task => task.result === 'Checked fixture'));
+  assert.equal(prompts, 1);
+  db.prepare("UPDATE local_runtime_background_tasks SET status = 'failed', ended_at_ms = ?, record_json = ? WHERE task_id = 'bg_cmd'")
+    .run(Date.now(), JSON.stringify({ toolCallId: 'shell', metadata: { durationMs: 777, bashDetails: {
+      execution: { exitCode: 7 }, processOutput: { stderr: 'fixture failure synthetic-token', stderrTruncated: true },
+    } } }));
+  await until(() => tasks().some(task => task.exit_code === 7));
+  const command = tasks().find(task => task.kind === 'command');
+  assert.equal(command.detail, 'echo sample');
+  assert.equal(command.status, 'failed');
+  assert.equal(command.duration_ms, 777);
+  assert.equal(command.result_truncated, true);
+  assert.match(command.result, /fixture failure/);
+  assert.doesNotMatch(JSON.stringify(hub.work), /private fixture|foreign.txt|synthetic-token/);
+  await until(() => prompts === 2);
+  assert.equal(tasks().find(task => task.kind === 'subagent').activity_count, 1);
 });
 
 test('Connector enforces approval card decline and cancels active turn on stop request', async t => {

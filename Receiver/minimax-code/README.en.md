@@ -82,13 +82,17 @@ Signing out clears the isolated home's OAuth state and the API-key reference in 
 | Permission modes / approvals | Limited; no native session-permission claim | Native `permissionMode` is process-scoped and `sessionPermissionModes = false`. Startup accepts and verifies native `default` only; the receiver does not claim `session_permission_modes` / `live_permission_modes` supported, and treats approval cards as tool approvals rather than a complete workspace sandbox. Channel MCP tools are auto-allowed; other tools that actually raise a permission request use accept/decline (accept → `allow_once`, decline → `reject_once` preferred), never `allow_always`. Native policy may auto-allow some tools without a callback; the receiver only constrains calls that actually request approval |
 | Tasks / plan | Verified with a fake peer | Parses `todowrite` and ACP `plan` into the work panel |
 | Local memory | Verified with 0.8.2 and a local mock model | A valid session binding with an enabled memory scope exposes five tools on `harnesshub_local` to save, list, search, read and delete notes. The first model request included all five even when `tool_search("memory")` returned zero hits. Call `mcp__harnesshub_local__memory_list` directly to check. |
-| Background commands and subagents | Verified with 0.8.2 and a local mock model | Both `bash` and `task` accept `run_in_background: true`. The probe queried both tasks with `task_query` and retrieved their results with `task_output`. The Receiver reports tool calls as work steps. Integration with the dedicated background task panel is pending. |
+| Background commands and subagents | Verified with 0.8.2 and a local mock model | The Hub Background Tasks panel shows background `bash` commands and `task` subagents for the current conversation and branch. It includes exit codes, results, helper operations and file targets. MiniMax can also query tasks with `task_query` and retrieve results with `task_output`. |
 | Native extension catalog | Not supported | `extensionsSupported() = false`; no extension store or global catalog. Shared MCP bindings are not the native extension catalog |
 | Standalone quota query | PAYG balance and subscription quota | API-key mode queries the regional wallet balance. Official account sign-in uses the instance's regional OAuth authorization to query the remaining 5-hour and weekly general-model quota. The subscription path has fixture coverage and still needs a live account check in Code Party. |
 | `structured_question` | Not supported | Not declared |
 | Directed input during a turn | Text verified | When the Hub enables `turn_steering` and the native CLI advertises `mcode/session/steer`, the receiver sends text into the active turn. Verified with 0.8.2 and 0.8.5 against a local mock model. Attachments use the existing read tools. Versions without the method use the normal queue |
 | Images / multimodal | Unverified | The protocol advertises `image: true`; no live image turn has run |
 | Following local `~/.minimax` | Not supported | The native user configuration is never read or reused; there is no `follow` entry |
+
+### Background task status
+
+When the Hub advertises background tasks, the Receiver tracks ACP tool receipts and reads the instance's `v2/sqlite/runtime-state.sqlite` in read-only mode. Commands appear once they enter the background. Subagent progress is visible while the parent waits. On success the Receiver reads a bounded result from the task's `summary.txt`. Native storage formats may change across versions. The panel shows an unconfirmed status when completion cannot be verified.
 
 ## Configuration
 
