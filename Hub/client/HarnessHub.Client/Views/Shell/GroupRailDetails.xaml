@@ -102,7 +102,7 @@
              2026-11-17 Exia：去掉灰色卡片边框与不同色底纹，统一中性灰/白；查看中/未读只用灰阶文字深浅 + 字重区分，
              不再画独立卡片描边或彩色底纹。状态不只靠颜色：运行中实心、后台半实心环、未开启空心环，悬停说明与读屏都写明状态。 -->
         <DataTemplate x:Key="DetailBranchRow" DataType="{x:Type branches:ConversationBranchItemViewModel}">
-            <Grid x:Name="BranchRow" Height="38" Background="Transparent">
+            <Grid x:Name="BranchRow" MinHeight="38" Background="Transparent">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -113,7 +113,7 @@
                 <Button x:Name="BranchMain" Grid.Column="0" Grid.ColumnSpan="2" Style="{StaticResource RailBranchButton}" Margin="1,1,1,1"
                         Click="OnRailBranchClick" ToolTip="{Binding TokenTip}"
                         AutomationProperties.Name="{Binding AccessibleName}" AutomationProperties.HelpText="{loc:T Shell.0191}">
-                    <DockPanel>
+                    <DockPanel Margin="0,3">
                         <TextBlock x:Name="BranchStatus" DockPanel.Dock="Right" Text="{Binding SessionText}" FontSize="11" Margin="8,0,0,0"
                                    MaxWidth="122" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                                    Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
@@ -260,7 +260,7 @@
 
             <ScrollViewer x:Name="DetailScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                 <StackPanel Margin="10,2,10,10">
-                    <!-- 群与私聊共用38DIP分支行；不在私聊中额外显示介绍/最后消息摘要。 -->
+                    <!-- 群与私聊共用自适应分支行；不在私聊中额外显示介绍/最后消息摘要。 -->
                     <StackPanel x:Name="BranchList" DataContext="{Binding SelectedRailEntry.Conversation}"
                                 Visibility="{Binding Converter={StaticResource VisibleWhen}}">
                         <ItemsControl x:Name="BranchItems" ItemsSource="{Binding RailBranchesShown}"
@@ -321,12 +321,12 @@
                         <ItemsControl ItemsSource="{Binding TaskConversations}" AutomationProperties.Name="{loc:T Work.0048}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Button Style="{StaticResource DetailRowButton}" Height="34" Click="OnOpenTaskConversation"
+                                    <Button Style="{StaticResource DetailRowButton}" MinHeight="34" Click="OnOpenTaskConversation"
                                             AutomationProperties.Name="{loc:F Shell.0202, Path=Name}">
-                                        <StackPanel Orientation="Horizontal">
+                                        <DockPanel Margin="0,4">
                                             <controls:HubIcon Kind="Chat" Width="12" Height="12" Margin="0,0,8,0" VerticalAlignment="Center" />
                                             <TextBlock Text="{Binding Name}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
+                                        </DockPanel>
                                     </Button>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>

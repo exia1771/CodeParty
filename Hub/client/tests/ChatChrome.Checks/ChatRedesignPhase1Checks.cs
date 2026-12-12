@@ -3258,7 +3258,7 @@ internal static class ChatRedesignPhase1Checks
             && Descendants<HubIcon>(commandRow).Any(icon => icon.Kind == "Prompt")
             && Math.Abs(MarkerCenter(skillRow) - MarkerCenter(parent)) <= 1, "A/B/A category markers are missing or misaligned");
         Assert(new[] { commandRow, parent, skillRow }.All(button => button.Background is not LinearGradientBrush)
-            && label.FontWeight == FontWeights.Normal, "a friend gradient or bold type label returned");
+            && label.FontWeight == FontWeights.Medium, "friend tint or incorrect tool label weight");
         var approval = rows.Items.OfType<InteractionCardViewModel>().Single(row => row.IsPending);
         var card = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(approval);
         var cardHeader = Descendants<Button>(card).Single(button => button.Name == "RowButton");
@@ -3269,6 +3269,40 @@ internal static class ChatRedesignPhase1Checks
             cardDivider.BorderThickness == divider.BorderThickness && divider.BorderThickness.Top == 1 &&
             cardDivider.Padding.Top == divider.Padding.Top && cardDivider.Padding.Bottom == divider.Padding.Bottom,
             $"approval/group: open={approval.IsListExpanded}, padding={cardDivider.Padding}/{divider.Padding}, markers={MarkerCenter(cardHeader)}/{MarkerCenter(parent)}");
+    }
+
+    private static void CheckTimelineTypography(ListBox rows)
+    {
+        var message = Descendants<Button>(rows).First(button => button.Name == "RowButton" && button.IsVisible
+            && button.DataContext is MessageItemViewModel { IsMine: false, IsListExpanded: false });
+        var name = Descendants<TextBlock>(message).Single(text => text.Name == "MessageAuthor");
+        var preview = Descendants<TextBlock>(message).Single(text => text.Name == "BodyPreview");
+        Assert(name.FontSize - preview.FontSize is >= 2 and <= 5 && name.FontWeight == FontWeights.Medium
+            && preview.FontWeight == FontWeights.Normal && preview.Foreground == rows.FindResource("Brush.TextMuted"),
+            "author no longer stands out from the secondary message");
+        var avatar = Descendants<Avatar>(message).First(control => control.IsVisible && control.ImageSource == null);
+        var initial = (TextBlock)avatar.Template.FindName("InitialText", avatar);
+        Assert(initial.IsVisible && initial.FontWeight == FontWeights.Normal
+            && (SystemParameters.HighContrast || initial.Foreground is SolidColorBrush { Color: var color } && color == Colors.White)
+            && initial.Foreground == rows.FindResource("Brush.AvatarText")
+            && ((Border)avatar.Template.FindName("Disc", avatar)).Background is SolidColorBrush,
+            "timeline avatar lost the shared initial style");
+        foreach (var (id, brush) in new[] { ("act-read-1", "Brush.Info"), ("act-edit-1", "Brush.AccentStrong") })
+        {
+            var tool = Descendants<Button>(rows).Single(b => b.Name == "RowButton"
+                && b.DataContext is ChatListActivityRowViewModel activity && activity.View.ActivityId == id);
+            var label = Descendants<TextBlock>(tool).Single(text => text.Name == "OperationKind");
+            var owner = Descendants<TextBlock>(tool).Single(text => text.Name == "OperationOwner");
+            var time = Descendants<TextBlock>(tool).Single(text => text.Name == "OperationTime");
+            var icon = Descendants<HubIcon>(tool).Single(control => control.Name == "OperationIcon");
+            double Center(FrameworkElement child) => child.TranslatePoint(new Point(0, child.ActualHeight / 2), tool).Y;
+            Assert(owner.FontSize == name.FontSize && label.Foreground == rows.FindResource(brush)
+                && icon.Foreground == label.Foreground && Math.Abs(Center(owner) - Center(label)) <= 1
+                && Math.Abs(Center(time) - Center(label)) <= 1 && tool.ActualHeight <= 42,
+                $"timeline owner, time and {id} lost alignment or category color");
+        }
+        Assert(Descendants<TextBlock>(rows).Any(text => text.IsVisible && text.Name == "ThreadMark"
+            && text.Foreground == rows.FindResource("Brush.Timeline.Skill")), "missing colored topic label");
     }
 
     private static void CheckPlanHierarchy(ListBox rows, ChatListActivityRowViewModel plan)
@@ -3428,6 +3462,7 @@ internal static class ChatRedesignPhase1Checks
                 rows.ScrollIntoView(plan);
                 Drain();
                 CheckPlanHierarchy(rows, plan);
+                CheckTimelineTypography(rows);
                 Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-{suffix}.png");
                 if (width == 480 && fixture.Shell.Settings.TimelineFont.Families.Contains("Consolas"))
                 {
@@ -3457,6 +3492,7 @@ internal static class ChatRedesignPhase1Checks
                     Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-consolas-{suffix}.png");
                     pref.Size = 16;
                     Drain();
+                    CheckTimelineTypography(rows);
                     Assert(mixed.FontSize == 16 && mixed.ActualHeight < 32 && planButton.ActualHeight <= 42,
                         "the narrow font switch wrapped a timeline header");
                     Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-16px-{suffix}.png");

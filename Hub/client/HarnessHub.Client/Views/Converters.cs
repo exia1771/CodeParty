@@ -167,3 +167,22 @@ public sealed class MentionsSelfVisibleConverter : IMultiValueConverter
     public object[] ConvertBack(object? value, Type[] targetTypes, object? parameter, CultureInfo culture) =>
         throw new NotSupportedException();
 }
+
+/// <summary>Mute the identity color while keeping small white initials readable.</summary>
+public sealed class AvatarBrushConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (value is not Color source || SystemParameters.HighContrast) return SystemColors.WindowBrush;
+        // Normalize linear luminance to 0.18 (white contrast > 4.5:1), retaining the hue.
+        var light = .2126f * source.ScR + .7152f * source.ScG + .0722f * source.ScB;
+        var scale = Math.Min(.72f, .18f / Math.Max(.18f, light));
+        float Tone(float channel) => .18f + scale * (channel - light);
+        var result = new SolidColorBrush(Color.FromScRgb(1, Tone(source.ScR), Tone(source.ScG), Tone(source.ScB)));
+        result.Freeze();
+        return result;
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}

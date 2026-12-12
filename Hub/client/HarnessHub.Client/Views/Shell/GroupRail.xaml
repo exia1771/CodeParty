@@ -343,9 +343,15 @@
                                                Foreground="{DynamicResource Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                             </Grid>
-                            <TextBlock Grid.Row="1" Text="{Binding Name}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Margin="1,2,1,0" TextAlignment="Center"
-                                       TextWrapping="Wrap" MaxHeight="{Binding FontSize, RelativeSource={RelativeSource Self}, Converter={StaticResource Scale}, ConverterParameter=2.6}"
-                                       TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}" />
+                            <!-- Keep two readable lines in the fixed avatar track even when the
+                                 selected menu font is wider than the track itself. -->
+                            <Viewbox Grid.Row="1" Margin="1,2,1,0" StretchDirection="DownOnly">
+                                <TextBlock x:Name="EntryName" Text="{Binding Name}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
+                                           TextAlignment="Center" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                           MinWidth="62" Width="{Binding FontSize, RelativeSource={RelativeSource Self}, Converter={StaticResource Scale}, ConverterParameter=2.5}"
+                                           MaxHeight="{Binding FontSize, RelativeSource={RelativeSource Self}, Converter={StaticResource Scale}, ConverterParameter=2.9}"
+                                           Foreground="{DynamicResource Brush.TextMuted}" />
+                            </Viewbox>
                         </Grid>
                         <DataTemplate.Triggers>
                             <DataTrigger Binding="{Binding IsHidden}" Value="True">

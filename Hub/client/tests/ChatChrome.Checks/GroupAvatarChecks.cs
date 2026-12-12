@@ -76,6 +76,10 @@ internal static class GroupAvatarChecks
                 Assert(panel.Clip is EllipseGeometry, "montage cells are not clipped to a circle");
                 var cells = panel.Children.Cast<UIElement>().ToArray();
                 Assert(cells.Length == count, $"montage drew {cells.Length} cells for {count} friends");
+                var initials = Descendants(panel).OfType<TextBlock>().Where(text => text.IsVisible).ToArray();
+                Assert(initials.Length == count && initials.All(text => text.FontWeight == FontWeights.Normal
+                    && text.Foreground == avatar.FindResource("Brush.AvatarText")),
+                    "a default montage cell did not use the shared initial style");
                 AssertInsideCircle(panel, cells, 104, count);
                 if (count == 2)
                 {

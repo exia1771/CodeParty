@@ -13,30 +13,6 @@
         <chatViews:InvolvesSelfVisibilityConverter x:Key="InvolvesSelfVisibility" />
         <chatViews:TrueToVisibilityConverter x:Key="VisibleWhenTrue" />
         <chatViews:NarrowRowConverter x:Key="NarrowRow" />
-        <chatViews:TimelineAvatarBrushConverter x:Key="AvatarDisc" />
-        <Style x:Key="ListAvatar" TargetType="controls:Avatar" BasedOn="{StaticResource {x:Type controls:Avatar}}">
-            <Style.Triggers>
-                <Trigger Property="ImageSource" Value="{x:Null}">
-                    <Setter Property="Template">
-                        <Setter.Value>
-                            <ControlTemplate TargetType="controls:Avatar">
-                                <Border Width="{TemplateBinding Size}" Height="{TemplateBinding Size}" CornerRadius="13"
-                                        Background="{Binding StartColor, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource AvatarDisc}}">
-                                    <TextBlock x:Name="InitialText" Text="{TemplateBinding Initial}" FontWeight="Normal"
-                                               Foreground="White" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Border>
-                                <ControlTemplate.Triggers>
-                                    <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
-                                        <Setter TargetName="InitialText" Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" />
-                                    </DataTrigger>
-                                </ControlTemplate.Triggers>
-                            </ControlTemplate>
-                        </Setter.Value>
-                    </Setter>
-                </Trigger>
-            </Style.Triggers>
-        </Style>
-
         <!-- 胶囊按钮：回复数量、定位这类行内次要操作，沿用凹陷面与既有圆角。 -->
         <Style x:Key="CapsuleButton" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
@@ -103,8 +79,8 @@
         </Style>
 
         <Style x:Key="RowName" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.TimelineName}" />
+            <Setter Property="FontWeight" Value="Medium" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
@@ -116,8 +92,9 @@
         </Style>
 
         <Style x:Key="RowTime" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="12" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="TextAlignment" Value="Right" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Margin" Value="20,0,12,0" />
@@ -274,7 +251,7 @@
                     <TextBlock Grid.Column="1" Text="{Binding ExtensionMentionsText}" Style="{StaticResource Text.Caption}"
                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="560" VerticalAlignment="Center" />
                 </Grid>
-                <controls:SelectableMessage FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" LineHeight="{DynamicResource Line.TimelineBody}" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}"
+                <controls:SelectableMessage FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" LineHeight="{DynamicResource Line.TimelineBody}" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.TextMuted}" FontWeight="Normal"
                                             behaviors:RichText.Text="{Binding Body}" behaviors:RichText.IsPlainText="{Binding IsMine}"
                                             AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
                                             behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
@@ -336,7 +313,7 @@
                             <Border x:Name="TypeMark" Style="{StaticResource DotMark}" Background="{DynamicResource Brush.Accent}" />
                             <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
                             <Grid Grid.Column="1">
-                                <controls:Avatar Style="{StaticResource ListAvatar}" Size="26" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
+                                <controls:Avatar Size="26" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
                                                  EndColor="{Binding Author.EndColor}" ImageSource="{Binding Author.AvatarImage}"
                                                  Visibility="{Binding IsMine, Converter={StaticResource CollapsedWhen}}" />
                                 <Border Width="26" Height="26" CornerRadius="13" Background="{DynamicResource Brush.AccentSoft}"
@@ -347,8 +324,8 @@
                             </Grid>
                             <Grid Grid.Column="2" Margin="12,0,12,0" VerticalAlignment="Center">
                                 <DockPanel LastChildFill="True">
-                                    <TextBlock Text="{Binding AuthorName}" Style="{StaticResource RowName}" MaxWidth="128" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="ThreadMark" Text="{loc:T Chat.0174}" Style="{StaticResource RowMeta}" Margin="6,0,0,0" Visibility="Collapsed" />
+                                    <TextBlock x:Name="MessageAuthor" Text="{Binding AuthorName}" Style="{StaticResource RowName}" MaxWidth="128" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="ThreadMark" Text="{loc:T Chat.0174}" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Timeline.Skill}" Margin="8,0,0,0" Visibility="Collapsed" />
                                     <!-- 引用胶囊：只认真实 ReplyToMessageId，点击定位被回复的那条消息。 -->
                                     <Button x:Name="QuoteCapsule" Style="{StaticResource CapsuleButton}" Margin="8,0,0,0" MaxWidth="156"
                                             Click="OnReplyQuoteClick" ToolTip="{Binding ReplyToText}" AutomationProperties.Name="{Binding ReplyToText}"
@@ -356,7 +333,8 @@
                                         <TextBlock Text="{Binding ReplyToText}" FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" Foreground="{DynamicResource Brush.TextSubtle}"
                                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                                     </Button>
-                                    <TextBlock x:Name="BodyPreview" Text="{Binding BodyLine}" Margin="8,0,0,0" FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" Foreground="{DynamicResource Brush.Text}"
+                                    <TextBlock x:Name="BodyPreview" Text="{Binding BodyLine}" Margin="8,0,0,0" FontWeight="Normal"
+                                               FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" Foreground="{DynamicResource Brush.TextMuted}"
                                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" />
                                 </DockPanel>
                             </Grid>
@@ -758,13 +736,13 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Border x:Name="TypeMark" Style="{StaticResource DotMark}" Background="{DynamicResource Brush.TextSubtle}" />
-                <TextBlock Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
+                <TextBlock x:Name="OperationTime" Text="{Binding TimeText}" Style="{StaticResource RowTime}" />
                 <Border x:Name="OperationGlyph" Grid.Column="1" Style="{StaticResource RowGlyph}">
                     <controls:HubIcon x:Name="OperationIcon" Kind="{Binding IconKind}" Width="18" Height="18" Foreground="{DynamicResource Brush.AccentStrong}"
                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
                 <DockPanel Grid.Column="2" Margin="12,0,12,0" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding Owner.Name}" MaxWidth="112" TextTrimming="CharacterEllipsis" Margin="0,0,8,0">
+                    <TextBlock x:Name="OperationOwner" Text="{Binding Owner.Name}" MaxWidth="112" TextTrimming="CharacterEllipsis" Margin="0,0,8,0">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock" BasedOn="{StaticResource RowName}">
                                 <Style.Triggers>
@@ -778,7 +756,9 @@
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
-                    <TextBlock x:Name="OperationKind" Text="{Binding KindLabel}" TextTrimming="CharacterEllipsis" FontWeight="Normal" FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                    <TextBlock x:Name="OperationKind" Text="{Binding KindLabel}" TextTrimming="CharacterEllipsis" FontWeight="Medium"
+                               FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}"
+                               Foreground="{Binding Foreground, ElementName=OperationIcon}" VerticalAlignment="Center" />
                     <Grid>
                         <Rectangle x:Name="PlanLine" Visibility="Collapsed" Height="1" Fill="{DynamicResource Brush.BorderStrong}"
                                VerticalAlignment="Center" Margin="12,0,0,0" />
@@ -815,18 +795,23 @@
                     </MultiDataTrigger.Conditions>
                     <Setter TargetName="TimeColumn" Property="Width" Value="84" />
                 </MultiDataTrigger>
+                <DataTrigger Binding="{Binding IconKind}" Value="Search">
+                    <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.InfoSoft}" />
+                    <Setter TargetName="OperationIcon" Property="Foreground" Value="{DynamicResource Brush.Info}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IconKind}" Value="Edit">
+                    <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding IconKind}" Value="Layers">
                     <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Accent}" />
                     <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource PillMark}" />
                     <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                    <Setter TargetName="OperationKind" Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IconKind}" Value="Sparkle">
                     <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource SquareMark}" />
                     <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Timeline.Skill}" />
                     <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.Timeline.SkillSoft}" />
                     <Setter TargetName="OperationIcon" Property="Foreground" Value="{DynamicResource Brush.Timeline.Skill}" />
-                    <Setter TargetName="OperationKind" Property="Foreground" Value="{DynamicResource Brush.Timeline.Skill}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IconKind}" Value="Tasks">
                     <Setter TargetName="Preview" Property="Visibility" Value="Collapsed" />
@@ -834,7 +819,6 @@
                     <Setter TargetName="OperationKind" Property="FontWeight" Value="SemiBold" />
                     <Setter TargetName="TypeMark" Property="Style" Value="{StaticResource PillMark}" />
                     <Setter TargetName="TypeMark" Property="Background" Value="{DynamicResource Brush.Timeline.Plan}" />
-                    <Setter TargetName="OperationKind" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
                     <Setter TargetName="Progress" Property="Content" Value="{Binding}" />
                     <Setter TargetName="Progress" Property="Visibility" Value="{Binding PlanProgress, Converter={StaticResource VisibleWhen}}" />
                     <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.Timeline.PlanSoft}" />

@@ -87,7 +87,7 @@
     <SolidColorBrush x:Key="Brush.SelectedOutline" Color="Transparent" />
     <SolidColorBrush x:Key="Brush.SwitchThumb" Color="White" />
     <!-- 头像与好友头图：普通主题用成员自己的渐变，盖层透明 -->
-    <SolidColorBrush x:Key="Brush.AvatarText" Color="#263445" />
+    <SolidColorBrush x:Key="Brush.AvatarText" Color="#FFFFFF" />
     <SolidColorBrush x:Key="Brush.MemberOverlay" Color="Transparent" />
     <SolidColorBrush x:Key="Brush.MemberOutline" Color="Transparent" />
 

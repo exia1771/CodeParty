@@ -490,6 +490,7 @@ public partial class MainWindow : Window
         Apply("Menu", settings.MenuFont);
         Apply("ChatBody", settings.ChatFont);
         Apply("TimelineBody", settings.TimelineFont);
+        resources["Size.TimelineName"] = settings.TimelineFont.Size + 2;
     }
 
     private void OnSettingsChanged(object? sender, PropertyChangedEventArgs eventArgs)

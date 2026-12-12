@@ -45,7 +45,7 @@ public sealed class SelectableMessage : RichTextBox
     private TextPointer? _linkSelectionStart;
     private WidthCache? _widthCache;
     private (Span Span, InlineMessageBox Box)[] _inlineBoxes = [];
-    private (TextPointer Start, TextPointer End, EmojiGlyph Glyph, double FontSize)[] _emoji = [];
+    private (TextPointer Start, TextPointer End, EmojiGlyph Glyph)[] _emoji = [];
     private static readonly FontFamily EmojiFontFamily = new("Segoe UI Emoji");
     private bool _hasUnsupportedPresentationSelector;
     private readonly EmojiLayer _emojiLayer;
@@ -346,7 +346,7 @@ public sealed class SelectableMessage : RichTextBox
             _hasUnsupportedPresentationSelector = false;
             return;
         }
-        var found = new List<(TextPointer, TextPointer, EmojiGlyph, double)>();
+        var found = new List<(TextPointer, TextPointer, EmojiGlyph)>();
         var hasUnmatchedSelector = false;
         if (appendedFrom is not null) found.AddRange(_emoji);
         for (var pointer = appendedFrom ?? Document.ContentStart; pointer is not null; pointer = pointer.GetNextContextPosition(LogicalDirection.Forward))
@@ -364,14 +364,13 @@ public sealed class SelectableMessage : RichTextBox
                 break;
             }
             if (emoji.Count == 0) continue;
-            var size = pointer.Parent is TextElement element ? element.FontSize : FontSize;
             foreach (var (start, length, glyph) in emoji)
             {
                 if (pointer.GetPositionAtOffset(start) is not { } from || from.GetPositionAtOffset(length) is not { } to) continue;
-                found.Add((from, to, glyph, size));
+                found.Add((from, to, glyph));
             }
         }
-        foreach (var (from, to, _, _) in found.Skip(appendedFrom is null ? 0 : _emoji.Length))
+        foreach (var (from, to, _) in found.Skip(appendedFrom is null ? 0 : _emoji.Length))
         {
             var range = new TextRange(from, to);
             range.ApplyPropertyValue(TextElement.FontFamilyProperty, EmojiFontFamily);
@@ -392,9 +391,11 @@ public sealed class SelectableMessage : RichTextBox
     {
         if (_emoji.Length == 0 || RenderSize.Width <= 0 || RenderSize.Height <= 0) return;
         drawingContext.PushClip(new RectangleGeometry(new Rect(RenderSize)));
-        foreach (var (start, end, glyph, size) in _emoji)
+        foreach (var (start, end, glyph) in _emoji)
         {
             if (!start.HasValidLayout || !end.HasValidLayout) continue;
+            // Font changes reflow the existing document without re-marking its emoji.
+            var size = start.Parent is TextElement element ? element.FontSize : FontSize;
             var leading = start.GetCharacterRect(LogicalDirection.Forward);
             var trailing = end.GetCharacterRect(LogicalDirection.Backward);
             if (leading.IsEmpty || trailing.IsEmpty) continue;

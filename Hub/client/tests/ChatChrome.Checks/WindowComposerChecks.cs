@@ -688,6 +688,28 @@ internal static class WindowComposerChecks
             }
             // Window.Content excludes the window's adorner layer; capture the whole window visual so overlays are included.
             if (screenshots is not null) SaveElement((FrameworkElement)VisualTreeHelper.GetChild(window, 0), screenshots, "emoji-bubble-composer.png");
+
+            // Resize the same rendered message, including the emoji inside inline code.
+            static IEnumerable<ImageDrawing> Images(DrawingGroup drawing)
+            {
+                foreach (var child in drawing.Children)
+                    if (child is ImageDrawing image) yield return image;
+                    else if (child is DrawingGroup nested)
+                        foreach (var nestedImage in Images(nested)) yield return nestedImage;
+            }
+            var expected = ColorEmoji.Find(new TextRange(bubbleBody.Document.ContentStart, bubbleBody.Document.ContentEnd).Text);
+            foreach (var size in new[] { 32d, 12d })
+            {
+                window.Resources["Size.ChatBody"] = size;
+                window.Resources["Line.ChatBody"] = Math.Round(size * 1.6);
+                Drain();
+                window.UpdateLayout();
+                var images = Images(VisualTreeHelper.GetDrawing((Visual)lastChild)).ToArray();
+                Assert(bubbleBody.FontSize == size && images.Length == expected.Count && images.Length >= 5
+                    && images.Select((image, i) => Math.Abs(image.Rect.Height - expected[i].Glyph.HeightEm * size) < .1).All(ok => ok),
+                    $"emoji resize: body={bubbleBody.FontSize}, expected={size}, drawn={string.Join(",", images.Select(image => image.Rect.Height))}");
+                Save(window, screenshots, $"emoji-resize-{size}.png");
+            }
         }
         finally { window.Close(); }
         Console.WriteLine("PASS: colour emoji (COLR layers, ccmp sequences, text untouched for copy/selection, composer overlay on an opaque surface), system fallback to Segoe UI Emoji in every text font (emoji button removed)");

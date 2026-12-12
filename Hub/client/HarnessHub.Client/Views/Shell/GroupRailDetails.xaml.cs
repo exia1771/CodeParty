@@ -17,9 +17,6 @@ namespace HarnessHub.Client.Views.Shell;
 /// </summary>
 public partial class GroupRailDetails : UserControl
 {
-    /// <summary>Branch row height (the row template is fixed at 38 DIP).</summary>
-    private const double BranchRowPitch = 38d;
-
     /// <summary>The content StackPanel's top 2 + bottom 10 margins inside the viewport.</summary>
     private const double BranchListChrome = 12d;
 
@@ -43,6 +40,7 @@ public partial class GroupRailDetails : UserControl
                 Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => UpdateBranchCapacity());
             }
         };
+        BranchItems.SizeChanged += (_, _) => UpdateBranchCapacity();
         DetailScroll.SizeChanged += (_, _) => UpdateBranchCapacity();
         DetailScroll.ScrollChanged += (_, args) =>
         {
@@ -71,15 +69,15 @@ public partial class GroupRailDetails : UserControl
     }
 
     /// <summary>
-    /// Tells the selected group how many 38-DIP rows the details viewport can show. The model keeps one row of
+    /// Use the measured row pitch so changing menu fonts also updates the visible branch count. Keep one row of
     /// room for 显示更多 when some rows are still hidden, so the button never pushes the list past the viewport.
     /// </summary>
     private void UpdateBranchCapacity()
     {
         if (Group is not { } group) return;
         var viewport = DetailScroll.ViewportHeight;
-        if (viewport <= 0) return;
-        var rows = (int)Math.Floor(Math.Max(0, viewport - BranchListChrome) / BranchRowPitch);
+        if (viewport <= 0 || BranchItems.ItemContainerGenerator.ContainerFromIndex(0) is not FrameworkElement { ActualHeight: > 0 } first) return;
+        var rows = (int)Math.Floor(Math.Max(0, viewport - BranchListChrome) / first.ActualHeight);
         group.SetRailVisibleCapacity(Math.Max(1, rows));
     }
 

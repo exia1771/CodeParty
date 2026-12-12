@@ -51,6 +51,7 @@ internal static class DualRailChecks
             Assert(chatColumn.ActualWidth >= ShellLayout.ChatWidthBudget(((FrameworkElement)window.FindName("Root")).ActualWidth) - 1,
                 "wide layout did not reserve the preferred reading column and its gutters");
             Save(window, screenshots, "dual-rail-wide.png");
+            CheckMenuSizes(window, model, details, screenshots);
 
             model.IsRailExpanded = false;
             Drain();
@@ -112,6 +113,77 @@ internal static class DualRailChecks
             Motion.SetUserReduced(false);
         }
         Console.WriteLine("PASS: synchronized rail/chat width budgets, permanent track, narrow overlay, reversal, history reflow anchor and reduced motion (synthetic WPF)");
+    }
+
+    private static void CheckMenuSizes(MainWindow window, MainWindowViewModel model, FrameworkElement details, string? output)
+    {
+        var group = model.SelectedRailEntry!.Conversation!;
+        var task = new GroupViewModel("旧任务", "", [Colors.Teal, Colors.SteelBlue], [], new SyntheticChannel())
+            { ProjectId = Guid.NewGuid(), IsTaskConversation = true };
+        var project = group.ProjectId ?? Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var branches = Enumerable.Range(1, 24).Select(index => new ConversationBranchView
+        {
+            BranchId = Guid.NewGuid(), ProjectId = project, Ordinal = index, Title = $"分支 {index}",
+            IsActive = index == 1, MessageCount = 0, CreatedAt = now, LastActiveAt = now.AddMinutes(-index), Version = 1
+        }).ToArray();
+        void Populate(int count)
+        {
+            group.ApplyRailBranches(new ConversationBranchesView
+            {
+                ProjectId = project, ActiveBranchId = branches[0].BranchId, BranchRevision = 1, Branches = branches.Take(count).ToArray()
+            }, now);
+            Drain();
+        }
+
+        var width = window.Width;
+        window.Width = 1520;
+        model.Groups.Add(task);
+        Populate(branches.Length);
+        var normalCount = group.RailBranchesShown.Count;
+        foreach (var size in new[] { 72d, 13d })
+        {
+            model.Settings.MenuFont.Size = size;
+            Drain();
+            var shown = group.RailBranchesShown.Count;
+            var entry = Descendants<Grid>(window).First(grid => grid.Name == "EntryRoot");
+            var caption = Descendants<TextBlock>(entry).Single(text => text.Name == "EntryName");
+            var bounds = caption.TransformToAncestor(entry).TransformBounds(new Rect(caption.RenderSize));
+            Assert(caption.ActualWidth >= size && bounds.Left >= 0 && bounds.Right <= entry.ActualWidth + 1,
+                "the fixed avatar track cropped the selected menu font");
+            var branchRow = Descendants<Grid>(details).First(grid => grid.Name == "BranchRow");
+            var title = Descendants<TextBlock>(branchRow).Single(text => text.Name == "BranchTitle");
+            var taskButton = Descendants<Button>(details).Single(button => button.DataContext == task);
+            var taskTitle = Descendants<TextBlock>(taskButton).Single(text => text.Text == task.Name);
+            Console.WriteLine($"Menu {size}px: branch {branchRow.ActualHeight}, task {taskButton.ActualHeight}, shown {shown}");
+            foreach (var (text, row) in new[] { (title, (FrameworkElement)branchRow), (taskTitle, taskButton) })
+            {
+                var natural = new TextBlock { Text = text.Text, FontFamily = text.FontFamily, FontSize = size, FontWeight = text.FontWeight };
+                natural.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Assert(text.FontSize == size && text.ActualHeight + 1 >= natural.DesiredSize.Height
+                    && row.ActualHeight + 1 >= natural.DesiredSize.Height && text.ActualWidth <= row.ActualWidth,
+                    $"menu text clipped at {size}px: natural={natural.DesiredSize}, text={text.RenderSize}, row={row.RenderSize}");
+            }
+            if (size == 72)
+            {
+                Assert(shown > 0 && shown < normalCount, "large menu text kept the default branch capacity");
+                Populate(2);
+                Save(window, output, "rail-menu-72.png");
+                Populate(branches.Length);
+            }
+            else
+            {
+                Assert(shown == normalCount && Math.Abs(branchRow.ActualHeight - 38) <= 1
+                    && Math.Abs(taskButton.ActualHeight - 34) <= 1,
+                    "restoring menu size did not recover row heights or branch capacity");
+                Populate(2);
+                Save(window, output, "rail-menu-13.png");
+            }
+        }
+        Populate(0);
+        model.Groups.Remove(task);
+        window.Width = width;
+        Drain();
     }
 
     private static void CheckBudgets()

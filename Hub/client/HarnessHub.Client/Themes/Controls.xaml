@@ -137,7 +137,16 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <!-- 头像：有图片时按头像形状裁切、居中铺满（不拉伸），否则渐变 + 首字母。
+    <views:AvatarBrushConverter x:Key="AvatarDisc" />
+    <Style x:Key="AvatarInitial" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Ui}" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.AvatarText}" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!-- 头像：优先显示原图，缺图时用柔色底和首字母。
          右下角的点表示接入状态（连没连上），形状 + 悬停 / 读屏文字一起表达，不只靠颜色：
          空心灰圈 = 未接入 / 没连上 / 失联 / 演示；实心绿 = 已连上；暖色带内点 = 忙；黄底小钟 = 等你决定；红底叹号 = 受阻 -->
     <Style TargetType="controls:Avatar">
@@ -147,28 +156,13 @@
             <Setter.Value>
                 <ControlTemplate TargetType="controls:Avatar">
                     <Grid Width="{TemplateBinding Size}" Height="{TemplateBinding Size}">
-                        <Border x:Name="Disc" CornerRadius="999">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                    <GradientStop Offset="0" Color="{Binding StartColor, RelativeSource={RelativeSource TemplatedParent}}" />
-                                    <GradientStop Offset="1" Color="{Binding EndColor, RelativeSource={RelativeSource TemplatedParent}}" />
-                                </LinearGradientBrush>
-                            </Border.Background>
-                        </Border>
-                        <Border x:Name="Gloss" CornerRadius="999" IsHitTestVisible="False" Visibility="Collapsed">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,0.7">
-                                    <GradientStop Offset="0" Color="#80FFFFFF" />
-                                    <GradientStop Offset="1" Color="#00FFFFFF" />
-                                </LinearGradientBrush>
-                            </Border.Background>
-                        </Border>
-                        <!-- 高对比度：盖住成员渐变和高光，画系统色描边 -->
+                        <Border x:Name="Disc" CornerRadius="999"
+                                Background="{Binding StartColor, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource AvatarDisc}}" />
                         <Border x:Name="Overlay" CornerRadius="999" IsHitTestVisible="False" Background="{DynamicResource Brush.MemberOverlay}"
                                 BorderThickness="1.5" BorderBrush="{DynamicResource Brush.MemberOutline}" />
-                        <TextBlock x:Name="InitialText" Visibility="Collapsed" Text="{TemplateBinding Initial}" Foreground="{DynamicResource Brush.AvatarText}" FontWeight="SemiBold"
-                                   FontSize="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.42}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <TextBlock x:Name="InitialText" Visibility="Collapsed" Text="{TemplateBinding Initial}"
+                                   Style="{StaticResource AvatarInitial}"
+                                   FontSize="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.46}" />
                         <!-- 头像图片是内容，高对比度下照常显示，外加系统色描边 -->
                         <Border x:Name="Photo" CornerRadius="999" IsHitTestVisible="False">
                             <Border.Background>
@@ -203,17 +197,14 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsSquare" Value="True">
                             <Setter TargetName="Disc" Property="CornerRadius" Value="14" />
-                            <Setter TargetName="Gloss" Property="CornerRadius" Value="14" />
                             <Setter TargetName="Overlay" Property="CornerRadius" Value="14" />
                             <Setter TargetName="Photo" Property="CornerRadius" Value="14" />
                             <Setter TargetName="PhotoOutline" Property="CornerRadius" Value="14" />
                         </Trigger>
-                        <!-- 没有图片（无头像、文件丢失或解码失败）：回到渐变 + 首字母 -->
                         <Trigger Property="ImageSource" Value="{x:Null}">
                             <Setter TargetName="Photo" Property="Visibility" Value="Collapsed" />
                             <Setter TargetName="PhotoOutline" Property="Visibility" Value="Collapsed" />
                             <Setter TargetName="InitialText" Property="Visibility" Value="Visible" />
-                            <Setter TargetName="Gloss" Property="Visibility" Value="Visible" />
                         </Trigger>
                         <Trigger Property="Connection" Value="{x:Static members:ConnectionState.NotConnected}">
                             <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
@@ -267,31 +258,25 @@
     </Style>
 
     <!-- 群头像（2026-11-08）：自定义图优先；没有时把最多四位好友按名字拼成一个圆；再没有就群名首字。
-         每个格子没有图片时保留自己的渐变 + 首字，不会被第五位顶替。 -->
+         每个格子没有图片时保留自己的底色和首字。 -->
     <DataTemplate x:Key="GroupAvatarCellTemplate">
         <Grid ClipToBounds="True">
-            <Border>
-                <Border.Background>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Offset="0" Color="{Binding StartColor}" />
-                        <GradientStop Offset="1" Color="{Binding EndColor}" />
-                    </LinearGradientBrush>
-                </Border.Background>
-            </Border>
-            <TextBlock Text="{Binding Initial}" Foreground="{DynamicResource Brush.AvatarText}" FontWeight="SemiBold"
-                       HorizontalAlignment="Center" VerticalAlignment="Center"
-                       FontSize="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Grid}, Converter={StaticResource Scale}, ConverterParameter=0.42}">
-                <TextBlock.Style>
-                    <Style TargetType="TextBlock">
-                        <Setter Property="Visibility" Value="Collapsed" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding HasImage}" Value="False">
-                                <Setter Property="Visibility" Value="Visible" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </TextBlock.Style>
-            </TextBlock>
+            <Border Background="{Binding StartColor, Converter={StaticResource AvatarDisc}}" />
+            <Viewbox StretchDirection="DownOnly">
+                <TextBlock Text="{Binding Initial}"
+                           FontSize="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Grid}, Converter={StaticResource Scale}, ConverterParameter=0.46}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource AvatarInitial}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding HasImage}" Value="False">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Viewbox>
             <Image Source="{Binding Image}" Stretch="UniformToFill" />
         </Grid>
     </DataTemplate>
@@ -302,14 +287,8 @@
             <Setter.Value>
                 <ControlTemplate TargetType="controls:GroupAvatar">
                     <Grid Width="{TemplateBinding Size}" Height="{TemplateBinding Size}">
-                        <Border x:Name="Disc" CornerRadius="999">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                    <GradientStop Offset="0" Color="{Binding StartColor, RelativeSource={RelativeSource TemplatedParent}}" />
-                                    <GradientStop Offset="1" Color="{Binding EndColor, RelativeSource={RelativeSource TemplatedParent}}" />
-                                </LinearGradientBrush>
-                            </Border.Background>
-                        </Border>
+                        <Border x:Name="Disc" CornerRadius="999"
+                                Background="{Binding StartColor, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource AvatarDisc}}" />
                         <ItemsControl x:Name="CellsHost" ItemsSource="{TemplateBinding Cells}"
                                       ItemTemplate="{StaticResource GroupAvatarCellTemplate}"
                                       Focusable="False" IsHitTestVisible="False">
@@ -326,9 +305,9 @@
                                 <ImageBrush ImageSource="{Binding ImageSource, RelativeSource={RelativeSource TemplatedParent}}" Stretch="UniformToFill" />
                             </Border.Background>
                         </Border>
-                        <TextBlock x:Name="InitialText" Text="{TemplateBinding Initial}" Foreground="{DynamicResource Brush.AvatarText}" FontWeight="SemiBold"
-                                   FontSize="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.42}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+                        <TextBlock x:Name="InitialText" Visibility="Collapsed" Text="{TemplateBinding Initial}"
+                                   Style="{StaticResource AvatarInitial}"
+                                   FontSize="{Binding Size, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource Scale}, ConverterParameter=0.46}" />
                         <Border x:Name="Outline" CornerRadius="999" IsHitTestVisible="False"
                                 BorderThickness="1.5" BorderBrush="{DynamicResource Brush.MemberOutline}" />
                     </Grid>
