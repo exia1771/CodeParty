@@ -23,7 +23,7 @@ public enum ChatListAggregation
 }
 
 /// <summary>
-/// How much the list folds: adjacent observations of one activity and earlier finished phases are
+/// How much the list folds: consecutive observations by one friend and earlier finished phases are
 /// folded into single lines (<see cref="Aggregated"/>), or everything is shown expanded in place.
 /// </summary>
 public enum ChatListGranularity

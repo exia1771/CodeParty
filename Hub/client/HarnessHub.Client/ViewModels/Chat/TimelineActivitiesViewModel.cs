@@ -147,7 +147,7 @@ public sealed class TimelineActivitiesViewModel : IDisposable
                 if (item.Sequence > existing.View.Sequence)
                 {
                     var index = Items.IndexOf(existing);
-                    Items[index] = new ChatListActivityRowViewModel(item);
+                    Items[index] = new ChatListActivityRowViewModel(item) { IsExpanded = existing.IsExpanded };
                 }
                 continue;
             }

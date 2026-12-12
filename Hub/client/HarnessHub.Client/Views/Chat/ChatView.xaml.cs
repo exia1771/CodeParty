@@ -599,6 +599,17 @@ public partial class ChatView : UserControl
     {
         PositionHeaderPopup(ListFilterPopup, ListFilterButton);
         ListFilterPopup.IsOpen = ListSurface.Filter is not null && ListFilterButton.IsChecked == true;
+        if (ListFilterPopup.IsOpen && ListFilterButton.IsKeyboardFocused && InputManager.Current.MostRecentInputDevice is KeyboardDevice)
+            ListFilterPanel.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+    }
+
+    private void OnListFilterKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Escape) return;
+        args.Handled = true;
+        ListFilterButton.IsChecked = false;
+        ListFilterPopup.IsOpen = false;
+        ListFilterButton.Focus();
     }
 
     private void OnListFilterPopupClosed(object? sender, EventArgs args) => ListFilterButton.IsChecked = false;

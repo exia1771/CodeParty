@@ -72,8 +72,10 @@
 
     <StackPanel DataContext="{Binding Filter, ElementName=Root}">
         <DockPanel LastChildFill="True">
-            <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="{loc:T Chat.List.Reset}"
-                    Click="OnResetClick" Padding="8,2" MinHeight="26" />
+            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
+                    ToolTip="{loc:T Chat.List.Reset}" AutomationProperties.Name="{loc:T Chat.List.Reset}" Click="OnResetClick">
+                <controls:HubIcon Kind="Refresh" Width="15" Height="15" />
+            </Button>
             <TextBlock Text="{loc:T Chat.List.FilterTitle}" FontSize="13" FontWeight="SemiBold"
                        Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
         </DockPanel>

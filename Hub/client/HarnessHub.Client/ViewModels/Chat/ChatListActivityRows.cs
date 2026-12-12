@@ -1,3 +1,4 @@
+using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Background;
@@ -130,7 +131,7 @@ public sealed class ChatListBackgroundRowViewModel(BackgroundTaskItemViewModel i
 /// A tool observation or an observed plan change from the bounded timeline contract. Summary is the
 /// only display text; when it is absent the fixed subtype label is used, never a raw command or prompt.
 /// </summary>
-public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
+public sealed class ChatListActivityRowViewModel(TimelineActivityView view) : ObservableObject
 {
     public TimelineActivityView View { get; } = view;
 
@@ -144,17 +145,26 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
 
     public bool IsTool => !IsPlan && !IsSkill;
 
-    /// <summary>
-    /// Strict native-turn discriminator for folding adjacent observations: branch, membership, session and
-    /// the receiver's own turn key. It is null when no turn was reported, and a null key never folds — an
-    /// empty turn key means the turn is unknown (old receiver, restored or trimmed history, or a protocol
-    /// that did not report one), not that nearby rows belong together. A confirmed action from the
-    /// attribution query is deliberately not used here: one action can span several native turns.
-    /// The key is never treated as a message id, an execution id or a link to a user message.
-    /// </summary>
-    public string? GroupKey => string.IsNullOrEmpty(View.TurnKey)
-        ? null
-        : $"{View.BranchId:N}|{View.MembershipId:N}|{View.SessionKey}|{View.TurnKey}";
+    internal string RunStart { get; set; } = view.ActivityId;
+
+    internal bool SameFriend(ChatListActivityRowViewModel other) =>
+        View.BranchId == other.View.BranchId && (View.AgentId != Guid.Empty
+            ? View.AgentId == other.View.AgentId
+            : other.View.AgentId == Guid.Empty && View.MembershipId != Guid.Empty && View.MembershipId == other.View.MembershipId);
+
+    private MemberViewModel? owner;
+    public MemberViewModel? Owner
+    {
+        get => owner;
+        internal set => SetProperty(ref owner, value);
+    }
+
+    private bool isExpanded;
+    public bool IsExpanded
+    {
+        get => isExpanded;
+        set => SetProperty(ref isExpanded, value);
+    }
 
     private ActivityTurnAttribution? attribution;
 
@@ -164,10 +174,15 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
     /// <summary>True when no confirmed mapping exists; the row stays at its own time position.</summary>
     public bool IsUnattributed => attribution is null;
 
-    /// <summary>Real chat anchor: the proven user-triggered root, otherwise the delivered source message.</summary>
+    /// <summary>Only a confirmed user root supports navigation back to chat.</summary>
     public Guid? UserAnchorMessageId => attribution?.AnchorMessageId;
 
-    public void AttachAttribution(ActivityTurnAttribution? value) => attribution = value;
+    public void AttachAttribution(ActivityTurnAttribution? value)
+    {
+        if (attribution == value) return;
+        attribution = value;
+        OnPropertyChanged(nameof(UserAnchorMessageId));
+    }
 
     public string IconKind => IsPlan ? "Decision"
         : IsSkill ? "Sparkle"
@@ -182,14 +197,28 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
 
     public string KindLabel => IsPlan ? Loc.T($"Chat.List.Plan.{View.Subtype}") : Loc.T($"Chat.List.Tool.{View.Subtype}");
 
+    public string TimeRange => View.EndedAt is { } end
+        ? $"{StartedAt.ToLocalTime():HH:mm:ss} – {end.ToLocalTime():HH:mm:ss}"
+        : StartedAt.ToLocalTime().ToString("HH:mm:ss");
+
+    public string? Preview => View.Summary;
+
+    public string? Timing => DurationText;
+
     public string Title => string.IsNullOrWhiteSpace(View.Summary) ? KindLabel : View.Summary!;
 
     public bool IsCompleted => string.Equals(View.Status, ReceiverWorkItemStatuses.Completed, StringComparison.OrdinalIgnoreCase);
 
     public bool IsRunning => string.Equals(View.Status, ReceiverWorkItemStatuses.Running, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Status glyph for the right column: a check when the observation finished, a play while it runs.</summary>
-    public string StatusIconKind => IsCompleted ? "Check" : IsRunning ? "Play" : "More";
+    public string StatusIconKind => View.Status switch
+    {
+        ReceiverWorkItemStatuses.Failed => "Warning",
+        ReceiverWorkItemStatuses.Cancelled => "Stop",
+        _ => IsCompleted ? "Check" : IsRunning ? "Play" : "More"
+    };
+
+    public string StatusText => Loc.T($"Chat.List.Status.{StatusIconKind}");
 
     public string? DurationText => View.DurationMs is { } duration
         ? duration < 1000 ? $"{duration}ms" : $"{duration / 1000.0:0.0}s"
@@ -218,11 +247,11 @@ public sealed class ChatListActivityRowViewModel(TimelineActivityView view)
         }
     }
 
-    public string AccessibleText => $"{KindLabel}，{Title}，{TimeText}" + (MetaText is { } meta ? "，" + meta : string.Empty);
+    public string AccessibleText => $"{Owner?.Name} {KindLabel} {Title} {TimeText} {StatusText} {MetaText}";
 }
 
 /// <summary>
-/// Adjacent observations of one real activity (same agent, session and turn) folded into a single row.
+/// Consecutive observations by one friend, independent of native turns and chat attribution.
 /// The rows themselves are kept, so expanding shows the original observations in place; nothing is
 /// summarised beyond counts and durations that the observations actually carry.
 /// </summary>
@@ -246,11 +275,23 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
 
     public string Title => Loc.F("Chat.List.AggregatedTools", Items.Count);
 
-    public string IconKind => Items[0].IconKind;
+    public ChatListActivityRowViewModel Latest => Items[^1];
 
-    public bool AllCompleted => Items.All(item => item.IsCompleted);
+    public MemberViewModel? Owner => Latest.Owner;
 
-    public string StatusIconKind => AllCompleted ? "Check" : "Play";
+    public string IconKind => "Activity";
+
+    public string KindLabel => Title;
+
+    public string Preview => Latest.Title;
+
+    public string? Timing => HasPartialDuration ? Loc.T("Chat.List.PartialDuration") : DurationText;
+
+    public string StatusIconKind => Items.Any(item => item.StatusIconKind == "Warning") ? "Warning"
+        : Items.Any(item => item.IsRunning) ? "Play"
+        : Items.FirstOrDefault(item => !item.IsCompleted)?.StatusIconKind ?? "Check";
+
+    public string StatusText => Loc.T($"Chat.List.Status.{StatusIconKind}");
 
     /// <summary>Sum of the durations the observations actually reported; null when none of them did.</summary>
     public string? DurationText
@@ -275,7 +316,7 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
         set => SetProperty(ref isExpanded, value);
     }
 
-    public string AccessibleText => $"{Title}，{TimeText}" + (DurationText is { } duration ? "，" + duration : string.Empty);
+    public string AccessibleText => $"{Latest.Owner?.Name} {Title} {Latest.Title} {TimeText} {StatusText} {DurationText}";
 }
 
 /// <summary>

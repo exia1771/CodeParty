@@ -32,7 +32,8 @@ internal static class ChatListModeChecks
 {
     public static void Run(string? output)
     {
-        var friend = new MemberViewModel("合成好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []);
+        var agentId = Guid.NewGuid();
+        var friend = new MemberViewModel("合成好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []) { AgentId = agentId };
         var group = new GroupViewModel("列表模式候选", "固定合成数据", [Colors.CadetBlue, Colors.SteelBlue], [friend], new Channel());
         group.SetUserCallName("Exia");
         var now = DateTimeOffset.Now.AddMinutes(-40);
@@ -138,7 +139,6 @@ internal static class ChatListModeChecks
                 "a stored reply that is already a timeline row was shown twice");
 
             // Existing authoritative SessionTask + BackgroundTask data: phase header and background row.
-            var agentId = Guid.NewGuid();
             var membershipId = Guid.NewGuid();
             var branchId = Guid.NewGuid();
             var projectId = Guid.NewGuid();
@@ -319,7 +319,7 @@ internal static class ChatListModeChecks
                     StartedAt = now.AddMinutes(-1), EndedAt = now, ObservedAt = now, DurationMs = 800,
                     TimeSource = "receiver_observed", TurnKey = "synthetic-turn-1"
                 },
-                // 同一 action 的另一个 native turn：相邻也不能并进上一组。
+            // A new turn does not end a consecutive run.
                 new TimelineActivityView
                 {
                     Sequence = 3, ActivityId = "synth-tool-other-turn", AgentId = agentId, MembershipId = membershipId,
@@ -328,7 +328,7 @@ internal static class ChatListModeChecks
                     StartedAt = now.AddMinutes(-1), EndedAt = now, ObservedAt = now, DurationMs = 300,
                     TimeSource = "receiver_observed", TurnKey = "synthetic-turn-2"
                 },
-                // 没有 TurnKey：轮次未知，邻近也不聚合。
+            // A missing turn key does not erase the stable friend ID.
                 new TimelineActivityView
                 {
                     Sequence = 4, ActivityId = "synth-unturned", AgentId = agentId, MembershipId = membershipId,
@@ -382,7 +382,9 @@ internal static class ChatListModeChecks
                     BranchId = branchId, SessionKey = "synthetic-session", Kind = "tool", Subtype = "command",
                     Summary = "运行验证命令", Status = ReceiverWorkItemStatuses.Completed,
                     StartedAt = now.AddMinutes(-3), ObservedAt = now.AddMinutes(-3), TimeSource = "receiver_observed"
-                }
+                },
+                page.Items[0] with { ActivityId = "synth-head", Sequence = 0, StartedAt = now.AddSeconds(-90),
+                    TurnKey = null, SessionKey = "previous-session" }
             ], false, 8, null, "partial");
             var never = SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name));
             var admin = SearchChecksProxy.Make<IAdminService>((method, args) =>
@@ -398,18 +400,11 @@ internal static class ChatListModeChecks
                 entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, TimelineActivities = true });
             surface.UseActivityFeed(new TimelineActivitiesViewModel(gateway, projectId, () => branchId));
             Pause(500);
-            var observed = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().ToArray();
             var groups = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().ToArray();
-            Assert(groups.Length == 1 && groups[0].Items.Count == 2
-                && groups[0].Items.Any(row => row.IsSkill) && groups[0].Items.Any(row => row.IsTool),
-                "adjacent observations of one real native turn were not folded into a single group row");
-            // 另一个 native turn 的行、以及没有 TurnKey 的行，都不并入上一组。
-            Assert(groups.All(group => group.Items.All(row => row.View.ActivityId is "synth-tool" or "synth-skill")),
-                "rows of another turn, or rows without a turn key, were folded together");
-            Assert(observed.Any(row => row.View.ActivityId == "synth-tool-other-turn")
-                && observed.Any(row => row.View.ActivityId == "synth-unturned")
-                && observed.Any(row => row.IsPlan),
-                "another turn's row, an unturned row and the plan observation must stay their own rows");
+            Assert(groups.Length == 1 && !groups[0].IsExpanded && groups[0].Owner == friend
+                && groups[0].Items.Select(row => row.View.ActivityId).SequenceEqual(
+                    new[] { "synth-tool", "synth-skill", "synth-tool-other-turn", "synth-unturned", "synth-plan" }),
+                "tools, skills and plans across turns did not retain their order in one friend group");
             // 只有真正绑定阶段的观测被折进阶段摘要；两位好友重叠的阶段各折各的，其余行留在原时间位置。
             folded = surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().ToArray();
             Assert(folded.Length == 2, "each finished phase must fold exactly its own bound rows");
@@ -436,8 +431,9 @@ internal static class ChatListModeChecks
             Assert(!surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().Any()
                 && surface.VisibleRows.OfType<ChatListPhaseRowViewModel>().Count() == 3,
                 "全部展开 did not restore the folded phase header and its rows");
-            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().All(group => group.IsExpanded),
-                "全部展开 did not expand the aggregated activity rows");
+            Assert(!surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Any()
+                && surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Count() == 8,
+                "expanded mode must expose every observation once");
             surface.Filter.Granularity = ChatListGranularity.Aggregated;
             Pause(250);
             Assert(surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().Count() == 2,
@@ -445,6 +441,7 @@ internal static class ChatListModeChecks
 
             // 聚合行原位展开：子行是原始观测，不是新造的摘要。
             var activityGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
+            Assert(!activityGroup.IsExpanded, "expanded mode changed the saved group state");
             activityGroup.IsExpanded = true;
             Pause(150);
             var expandedGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
@@ -474,12 +471,16 @@ internal static class ChatListModeChecks
 
             surface.Filter!.ShowSkills = false;
             Pause(220);
-            Assert(surface.VisibleRows.OfType<ChatListActivityRowViewModel>().All(row => !row.IsSkill),
+            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single().Items.Count == 4
+                && surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().SelectMany(g => g.Items)
+                    .Concat(surface.VisibleRows.OfType<ChatListActivityRowViewModel>()).All(row => !row.IsSkill),
                 "Skill filter did not hide the real Skill row");
             surface.Filter!.ShowSkills = true;
             Pause(150);
 
             Assert(surface.Activities!.HasMoreHistory, "initial page did not expose older history");
+            surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single().IsExpanded = true;
+            Pause(150);
             var pagingScroll = Descendants<ScrollViewer>(list).First();
             pagingScroll.ScrollToTop();
             list.UpdateLayout();
@@ -487,14 +488,56 @@ internal static class ChatListModeChecks
             var beforeOffset = pagingScroll.VerticalOffset;
             Pump(surface.Activities.LoadOlderAsync());
             Pause(250);
-            Assert(surface.Activities.Items.Count == 9 && surface.Activities.Items.Any(row => row.View.ActivityId == "synth-older"),
+            Assert(surface.Activities.Items.Count == 10 && surface.Activities.Items.Any(row => row.View.ActivityId == "synth-older"),
                 "NextSequence history page did not prepend the older observation");
+            var extended = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
+            Assert(extended.IsExpanded && extended.Items.Count == 6 && extended.Items[0].View.ActivityId == "synth-head"
+                && extended.Items[1].View.ActivityId == "synth-tool", "history prepend split or collapsed the open run");
             Assert(pagingScroll.ScrollableHeight <= 1 || pagingScroll.VerticalOffset > beforeOffset + 1,
                 "older page did not keep the reader's viewport anchored");
             surface.Activities.Reset();
             Pause(500);
             Assert(surface.Activities.Items.Count == 8 && surface.Activities.Items.All(row => row.View.ActivityId != "synth-older"),
                 "history reset kept a row from the previous generation");
+
+            // A A / B / A A, identical timestamps. B disappears under the plan filter.
+            var sample = page.Items[0];
+            TimelineActivityView Live(long sequence, bool other = false) => sample with
+            {
+                ActivityId = $"live-{sequence}", Sequence = sequence, AgentId = other ? otherAgentId : agentId,
+                Kind = other ? "plan" : "tool", Subtype = other ? "adjustment" : "read",
+                StartedAt = now.AddMinutes(20), TurnKey = $"turn-{sequence}", SessionKey = $"session-{sequence}"
+            };
+            var feed = surface.Activities;
+            void Append(params TimelineActivityView[] items) =>
+                feed.ApplyPage(new TimelineActivityPage(projectId, branchId, items, false, items[^1].Sequence));
+            Append(Live(9), Live(10));
+            var left = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Last();
+            Assert(left.Key == "live-9" && left.Items.Count == 2, "first live pair was not grouped");
+            left.IsExpanded = true;
+            Append(Live(11, true), Live(12), Live(13));
+            Assert(surface.VisibleRows[^3] == left && surface.VisibleRows[^2] is ChatListActivityRowViewModel { IsPlan: true }
+                && surface.VisibleRows[^1] is ChatListActivityGroupViewModel { Items.Count: 2 },
+                "interleaved friends did not produce three consecutive runs");
+            surface.Filter.ShowPlanChanges = false;
+            Assert(surface.VisibleRows[^2] == left && left.IsExpanded
+                && surface.VisibleRows[^1] is ChatListActivityGroupViewModel { Key: "live-12", Items.Count: 2 },
+                "filtering out B merged the two A groups");
+            Append(Live(14) with { Status = ReceiverWorkItemStatuses.Failed });
+            Assert(surface.VisibleRows[^1] is ChatListActivityGroupViewModel { Items.Count: 3, StatusIconKind: "Warning" },
+                "appending to the last run lost a failure or started a new group");
+            Assert(surface.NavigateTo(new ChatListLocateRequest(ActivityId: "live-13")) == ChatListLocateResult.Revealed
+                && feed.Items.Single(item => item.View.ActivityId == "live-13").IsExpanded,
+                "navigation failed to reveal an individual tool inside the second group");
+            Append(Live(15));
+            Assert(surface.VisibleRows[^1] is ChatListActivityGroupViewModel { IsExpanded: true, Items.Count: 4 },
+                "live append collapsed the open group");
+            Append(Live(13) with { Sequence = 16, Status = ReceiverWorkItemStatuses.Completed });
+            Assert(feed.Items.Single(item => item.View.ActivityId == "live-13").IsExpanded,
+                "a newer revision of a tool closed its detail");
+            surface.Filter.ShowPlanChanges = true;
+            feed.Reset();
+            Pause(400);
 
             var popup = (Popup)view.FindName("ListFilterPopup");
             popup.IsOpen = true;
@@ -570,7 +613,8 @@ internal static class ChatListModeChecks
             Assert(!Descendants<Button>(rootOnlyContainer).Any(button => button.Name == "QuoteCapsule" && button.IsVisible),
                 "a reply without a real ReplyToMessageId still showed a quote capsule");
 
-            // 回复行自己的样子：整行缩进一档，带引用胶囊。
+            Assert(Descendants<TextBlock>(rootOnlyContainer).Any(text => text.Name == "ThreadMark" && text.IsVisible),
+                "a thread-only reply did not show its non-interactive label");
             list.ScrollIntoView(replyToMe);
             list.UpdateLayout();
             Pause(250);
@@ -646,6 +690,8 @@ internal static class ChatListModeChecks
             }
 
             window.Width = 440;
+            Assert(filterButton.IsVisible && filterButton.Focusable && filterButton.ToolTip is not null,
+                "narrow window lost the accessible filter entry");
             Pause(350);
             // 窄窗：两个原操作排到说明下方，标题和说明保留整行宽度，不再被挤成细列。
             list.ScrollIntoView(pendingCard);
@@ -797,7 +843,8 @@ internal static class ChatListModeChecks
 
                 surface.Filter.ShowToolsAndSkills = false;
                 Pause(150);
-                var reset = Descendants<Button>(panel).First(button => Mentions(button.Content as string, "重置", "Reset"));
+                var reset = Descendants<Button>(panel).First(button =>
+                    System.Windows.Automation.AutomationProperties.GetName(button) == Loc.T("Chat.List.Reset"));
                 reset.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Pause(150);
                 Assert(!surface.Filter.HasFilters, "重置 did not restore the default filter state");
@@ -1089,7 +1136,6 @@ internal static class ChatListModeChecks
                     new ActivityTurnAttribution(membershipId, agentId, actionId, sourceEventId, sourceId, anchorId)),
                 new ActivityItemAttribution("synth-skill",
                     new ActivityTurnAttribution(membershipId, agentId, actionId, sourceEventId, sourceId, null)),
-                // 同一个 action 的另一个 native turn：归属相同也不能并进同一组。
                 new ActivityItemAttribution("synth-tool-other-turn",
                     new ActivityTurnAttribution(membershipId, agentId, actionId, sourceEventId, sourceId, null))
             ], []));
@@ -1111,11 +1157,10 @@ internal static class ChatListModeChecks
                 "an unmapped activity must stay unattributed instead of being derived by the list");
             Assert(!otherTurnRow.IsUnattributed && otherTurnRow.Attribution!.ActionId == actionId,
                 "the other native turn of the same action was not attributed");
-            // 聚合仍只看 native turn：同一 action 的另一个 turn 不并入同一组。
             var actionGroups = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().ToArray();
-            Assert(actionGroups.Any(group => group.Items.Contains(toolRow) && group.Items.Contains(skillRow))
-                && actionGroups.All(group => !group.Items.Contains(otherTurnRow)),
-                "a confirmed action was used to fold observations of different native turns together");
+            Assert(actionGroups.Any(group => group.Items.Contains(toolRow) && group.Items.Contains(skillRow)
+                && group.Items.Contains(otherTurnRow) && group.Items.Contains(planRow)),
+                "independent per-item attribution changed consecutive friend grouping");
 
             // Turns 按 (MembershipId, ActionId) 查：同一次广播里两位好友的同一 action 各是各的一轮。
             surface.Attributions.Apply(new ActivityAttributionPage(projectId, branchId,

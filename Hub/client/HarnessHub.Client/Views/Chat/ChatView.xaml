@@ -1763,7 +1763,9 @@
                     <Popup x:Name="ListFilterPopup" PlacementTarget="{Binding ElementName=ListFilterButton}" Placement="Bottom"
                            StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
                            Closed="OnListFilterPopupClosed">
-                        <controls:GlassCard HasShadow="True" Width="Auto" MinWidth="328" Padding="14,12,14,10" DataContext="{Binding Filter, ElementName=ListSurface}">
+                        <controls:GlassCard HasShadow="True" Width="Auto" MinWidth="328" Padding="14,12,14,10"
+                                            PreviewKeyDown="OnListFilterKeyDown" KeyboardNavigation.TabNavigation="Cycle"
+                                            DataContext="{Binding Filter, ElementName=ListSurface}">
                             <ScrollViewer MaxHeight="640" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                                 <chatViews:ChatListFilterPanel x:Name="ListFilterPanel" Filter="{Binding Filter, ElementName=ListSurface}" />
                             </ScrollViewer>

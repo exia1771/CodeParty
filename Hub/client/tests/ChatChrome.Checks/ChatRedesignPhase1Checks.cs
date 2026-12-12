@@ -2811,7 +2811,49 @@ internal static class ChatRedesignPhase1Checks
             && listSurface.HasOffPagePending && listSurface.ShowOffPagePendingBanner,
             $"initial full pending scan mismatch: hasScan={listSurface.Filter.HasPendingScan}, complete={listSurface.Filter.IsPendingScanComplete}, count={listSurface.Filter.PendingScanCount}, chip='{listSurface.Filter.PendingChipText}', offPage={listSurface.HasOffPagePending}");
 
+        // Add consecutive observations to the list feed only. The shared chat fixture
+        // deliberately interleaves each original observation with another record.
+        aliceR2Live.CurrentMessage!.IsListExpanded = false;
+        var listFeed = listSurface.Activities!;
+        var original = listFeed.Items.Single(row => row.View.ActivityId == "timeline-p4").View;
+        var at = fixture.PendingApproval.CreatedAt.AddSeconds(-25);
+        listFeed.ApplyPage(new TimelineActivityPage(fixture.ProjectId, fixture.BranchId,
+        [
+            original with { Sequence = 7, ActivityId = "list-read", StartedAt = at, ObservedAt = at.AddMilliseconds(420), EndedAt = at.AddMilliseconds(420),
+                DurationMs = 420, Summary = "读取会话与轨迹的布局定义", TurnKey = "list-first" },
+            original with { Sequence = 8, ActivityId = "list-edit", StartedAt = at.AddSeconds(1), ObservedAt = at.AddSeconds(2),
+                EndedAt = at.AddSeconds(2), DurationMs = 1000, Subtype = "edit", Summary = "对齐回复引用与正文", TurnKey = "list-second" },
+            original with { Sequence = 9, ActivityId = "list-test", StartedAt = at.AddSeconds(3), ObservedAt = at.AddSeconds(6),
+                EndedAt = at.AddSeconds(6), DurationMs = 3000, Subtype = "command", Summary = "完成窄窗布局检查", TurnKey = null }
+        ], false, 9));
+        Drain();
         // 9. Sole header ListFilterPopup hosts ChatListFilterPanel (Light + Dark wide screenshots with filter open & expanded approval visible)
+        listRows.ScrollIntoView(fixture.PendingApproval);
+        listRows.UpdateLayout();
+        Drain();
+        fixture.CaptureWindow(output, "timeline-wide-light.png");
+        var run = listSurface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
+            .Single(g => g.Items.Any(item => item.View.ActivityId == "list-read"));
+        Assert(run.Items.Count == 3 && run.Owner == fixture.Alice && !run.IsExpanded, "wrong default group owner or contents");
+        var runContainer = RealizeListRow(run, "activity group");
+        var expandRun = Descendants<Button>(runContainer).Single(b => b.Name == "RowButton");
+        Assert(expandRun.ToolTip is not null && expandRun.Focusable
+            && !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(expandRun)),
+            "group expander lost its keyboard name or tip");
+        InvokeButton(expandRun);
+        Drain();
+        var toolButton = Descendants<Button>(runContainer).First(b => b.Name == "RowButton" && b.DataContext == run.Items[0]);
+        InvokeButton(toolButton);
+        Drain();
+        Assert(run.IsExpanded && run.Items[0].IsExpanded
+            && Descendants<Border>(runContainer).Any(b => b.Name == "ActivityDetail" && b.IsVisible),
+            "group or tool did not open inline");
+        toolButton.BringIntoView();
+        Drain();
+        fixture.CaptureWindow(output, "timeline-tool-light.png");
+        InvokeButton(toolButton);
+        InvokeButton(expandRun);
+        Drain();
         listRows.ScrollIntoView(fixture.PendingApproval);
         listRows.UpdateLayout();
         Drain();
@@ -2871,7 +2913,8 @@ internal static class ChatRedesignPhase1Checks
             "ChatListFilterPanel granularity radio did not switch to Expanded");
 
         var resetBtn = Descendants<Button>(filterPanel!).First(b =>
-            string.Equals(b.Content as string, HarnessHub.Client.Localization.Loc.T("Chat.List.Reset"), StringComparison.Ordinal));
+            string.Equals(System.Windows.Automation.AutomationProperties.GetName(b),
+                HarnessHub.Client.Localization.Loc.T("Chat.List.Reset"), StringComparison.Ordinal));
         resetBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         Drain();
         Assert(!listSurface.Filter.HasFilters && listSurface.Filter.Granularity == ChatListGranularity.Aggregated,
@@ -2916,6 +2959,7 @@ internal static class ChatRedesignPhase1Checks
         listRows.UpdateLayout();
         Drain();
         fixture.CaptureWindow(output, "integration-narrow-list-dark.png");
+        CheckTimelinePopout(fixture, output);
 
         fixture.SwitchToChatTab();
         fixture.SetTheme(ThemeChoice.Light);
@@ -3064,6 +3108,39 @@ internal static class ChatRedesignPhase1Checks
             ReferenceEquals(b.Command, fixture.OffPagePendingApproval.DeclineCommand) && b.IsVisible && b.IsEnabled);
         Assert(offPageConfirm is not null && offPageDecline is not null,
             "opened off-page pending card did not expose live Confirm/Decline actions");
+    }
+
+    private static void CheckTimelinePopout(Phase1MainWindowFixture fixture, string? output)
+    {
+        var pop = new ChatWindow(new ChatWindowViewModel(fixture.Shell, fixture.Group))
+            { Width = 480, Height = 820, ShowActivated = false, ShowInTaskbar = false };
+        pop.Show();
+        try
+        {
+            var chat = (ChatView)pop.FindName("Chat");
+            chat.SetListMode(true);
+            Drain();
+            var filter = (ToggleButton)chat.FindName("ListFilterButton");
+            var popup = (Popup)chat.FindName("ListFilterPopup");
+            Assert(Math.Abs(pop.ActualWidth - 480) < 1 && filter.IsVisible && filter.Focusable
+                && filter.ToolTip is not null && Descendants<ToggleButton>(chat).Count(b => b.Name == "ListFilterButton") == 1,
+                "480 DIP chat window did not expose one accessible filter");
+            filter.IsChecked = true;
+            filter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Drain();
+            Assert(popup.IsOpen && Descendants<RadioButton>(popup.Child).Count(r => r.IsVisible) == 2,
+                "480 DIP chat window lost its granularity choices");
+            Descendants<RadioButton>(popup.Child).First().RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(filter), 0, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Drain();
+            Assert(!popup.IsOpen && filter.IsChecked == false, $"Escape did not close the filter (open={popup.IsOpen}, checked={filter.IsChecked})");
+            Phase1MainWindowFixture.SaveElement(pop, output, "timeline-popout-480.png");
+        }
+        finally
+        {
+            pop.Close();
+            Drain();
+        }
     }
 
     private static MainWindowViewModel CreateShellModel(string dataDir) =>
