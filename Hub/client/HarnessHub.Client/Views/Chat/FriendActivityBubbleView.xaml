@@ -564,6 +564,30 @@
                             </StackPanel>
                         </DockPanel>
 
+                        <!-- Native session-scope choices stay on the card face (released behaviour): only rendered when the Harness offered a verified native scope. -->
+                        <ItemsControl x:Name="PendingApprovalScopes" ItemsSource="{Binding ApprovalOptions}" Margin="40,8,0,0" Focusable="False"
+                                      AutomationProperties.Name="{loc:T Chat.0616}"
+                                      Visibility="{Binding ShowsApprovalOptions, Converter={StaticResource VisibleWhen}}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border CornerRadius="8" Padding="10,7" Margin="0,0,0,6"
+                                            Background="{DynamicResource Brush.Surface.Card}"
+                                            BorderBrush="{DynamicResource Brush.PendingCard.Border}" BorderThickness="1">
+                                        <StackPanel>
+                                            <TextBox Text="{Binding Description, Mode=OneWay}" Style="{StaticResource SelectableText}"
+                                                     FontSize="12" Foreground="{DynamicResource Brush.PendingCard.Subtext}"
+                                                     AutomationProperties.Name="{loc:T Chat.0617}" />
+                                            <Button Style="{StaticResource PendingSecondaryBtn}" Margin="0,6,0,0" HorizontalAlignment="Left"
+                                                    Command="{Binding ApproveCommand}" ToolTip="{Binding Description}"
+                                                    AutomationProperties.Name="{Binding AccessibleText}">
+                                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" MaxWidth="420" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
                         <!-- Expandable details & complex form area (only shown for forms, danger notices, or when user clicks "详情") -->
                         <StackPanel x:Name="PendingExpandedSection" Margin="40,10,0,0"
                                     Visibility="{Binding DataContext.ShowsPendingExpandedArea, ElementName=BubbleRoot, Converter={StaticResource VisibleWhen}}">
@@ -631,18 +655,6 @@
                                         <TextBlock Text="{loc:T Chat.0614}" />
                                     </Button>
                                 </WrapPanel>
-                                <ItemsControl ItemsSource="{Binding ApprovalOptions}" Margin="0,2,0,0" Focusable="False"
-                                              Visibility="{Binding ShowsApprovalOptions, Converter={StaticResource VisibleWhen}}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Button Style="{StaticResource PendingSecondaryBtn}" Margin="0,4,0,0" HorizontalAlignment="Left"
-                                                    Command="{Binding ApproveCommand}" ToolTip="{Binding Description}"
-                                                    AutomationProperties.Name="{Binding AccessibleText}">
-                                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" MaxWidth="420" />
-                                            </Button>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
                             </StackPanel>
 
                             <!-- Single choice options -->
