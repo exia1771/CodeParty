@@ -2161,6 +2161,18 @@ export class NativeRuntime extends EventEmitter {
     // since a native rejection can precede the previous RPC's completion.
     replacement.catch(() => {});
     turn.promptPromise = replacement;
+    // agy 1.5.29 no longer echoes live input. It acknowledges a replacement
+    // by ending the displaced RPC without usage while the new one stays open.
+    // A normal result with usage, cancellation or a stale token proves nothing.
+    if (this.agentInfo?.version === '1.5.29') {
+      previous.then(result => {
+        if (result?.stopReason !== 'end_turn' || result.usage !== undefined || turn.stopping
+          || turn.steerReceipt !== receipt || turn.promptPromise !== replacement
+          || !token.active || this.peer.activePrompt(threadId) !== token) return;
+        receipt.accepted = true;
+        receipt.resolve(true);
+      }, () => {}); // _followPrompt owns RPC errors.
+    }
     try {
       return await completion.promise;
     } finally {

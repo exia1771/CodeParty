@@ -1502,7 +1502,9 @@ export class DshNativeRuntime extends EventEmitter {
     }
     if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       this.#toolActivityOf(projectId).note({ toolCallId: update.toolCallId, kind: update.kind, status: update.status });
-      this.emit('metric-item', { threadId: sessionId, tool: { toolCallId: update.toolCallId, kind: update.kind, status: update.status } });
+      this.emit('metric-item', { threadId: sessionId, turnId: turn?.turnId, itemId: update.toolCallId,
+        phase: ['completed', 'failed', 'cancelled'].includes(update.status) ? 'completed' : 'started',
+        tool: { toolCallId: update.toolCallId, kind: update.kind, status: update.status } });
     } else if (update.sessionUpdate === 'config_option_update') {
       if (session) session.configOptions = update.configOptions;
       const metadata = { configOptions: update.configOptions,

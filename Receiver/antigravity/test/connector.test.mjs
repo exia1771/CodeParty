@@ -39,8 +39,8 @@ function fakeHub({ autoApprove = true, showThoughts = true, workspace = null, ba
     work: [],
     thoughts: [],
     workspace,
-    markReply() {
-      repliedOutputs = [{ counts_as_reply: true, kind: 'message' }];
+    markReply(output = { counts_as_reply: true, kind: 'message' }) {
+      repliedOutputs = [output];
     },
     async loadContractVersion() {},
     async meta() {
@@ -206,6 +206,109 @@ test('Antigravity handles the latest directed update ahead of the queued chat ba
   assert.match(prompts[0], /Latest directed update/);
   assert.match(prompts[1], /Earlier directed request/);
   assert.match(prompts[1], /以已收到的最新信息为准/);
+});
+
+async function busyUserQuestion(t) {
+  const f = await recoveryFixture(t, fakeHub({ steering: true }));
+  const done = Promise.withResolvers();
+  const token = { active: true };
+  const prompts = [], steers = [];
+  let thread;
+  f.peer.onPrompt = async (_peer, params) => {
+    thread = params.sessionId;
+    prompts.push(params.prompt[0].text);
+    if (prompts.length === 1) return done.promise;
+    return { stopReason: 'end_turn' };
+  };
+  f.peer.activePrompt = () => token;
+  f.peer.steerPrompt = (sessionId, input) => {
+    steers.push(input[0].text);
+    f.peer.sendUpdate(sessionId, { sessionUpdate: 'user_message_chunk', content: input[0] });
+    return done.promise;
+  };
+  f.hub.message();
+  await until(() => thread);
+  const output = when => {
+    f.hub.messages.set(ids[13], { message_id: ids[13], parent_message_id: null });
+    f.hub.markReply({ entity_kind: 'message', entity_id: ids[13], counts_as_reply: true, created_at: when });
+  };
+  output('2026-11-01T00:00:00Z');
+  f.hub.messages.set(ids[11], { message_id: ids[11], kind: 'text', author_kind: 'user', author_agent_id: null,
+    body: 'Synthetic user question', created_at: '2026-11-01T00:01:00Z' });
+  f.hub.events.push({ event_id: ids[10], event_seq: 2, event_type: 'message.created',
+    payload: JSON.stringify({ message_id: ids[11], steer_active_turn: true }), acknowledged_at: null });
+  await until(() => f.store.event(ids[10])?.reason === 'native_steered');
+  const tool = n => f.peer.sendUpdate(thread, { sessionUpdate: 'tool_call', toolCallId: 'read-' + n,
+    title: 'Read', kind: 'read', status: 'completed' });
+  const finish = async (stopReason = 'end_turn') => {
+    done.resolve({ stopReason });
+    await until(() => !f.instance.routes.get(projectId).executing);
+    assert.equal(f.store.event(ids[10]).reason, 'native_steered');
+  };
+  return { ...f, prompts, steers, output, tool, finish };
+}
+
+test('busy Antigravity checks a user question after tools and never creates a second Inbox receipt', async t => {
+  const f = await busyUserQuestion(t);
+  f.tool(1);
+  f.tool(2);
+  await until(() => f.steers.length === 2);
+  assert.ok(f.steers[1].includes(ids[11]));
+  assert.match(f.steers[1], /messages_send/);
+  assert.doesNotMatch(f.steers[1], /Synthetic user question/);
+  assert.ok(f.steers[1].length < 360);
+  f.tool(3);
+  f.tool(4);
+  f.output('2026-11-01T00:02:00Z');
+  await f.finish();
+  assert.equal(f.steers.length, 2);
+  assert.equal(f.prompts.length, 1);
+  assert.equal(f.logs.filter(entry => entry.event === 'turn-steered').length, 1);
+  assert.equal(f.logs.filter(entry => entry.event === 'turn-steer-reminder').length, 1);
+  assert.ok(!JSON.stringify(f.logs).includes('Synthetic user question'));
+});
+
+test('a pending reply check cannot steer through an approval or a stopped turn', async t => {
+  const f = await busyUserQuestion(t);
+  const route = f.instance.routes.get(projectId);
+  let reading = false;
+  const release = Promise.withResolvers();
+  const get = f.hub.get.bind(f.hub);
+  f.hub.get = async (url, ...args) => {
+    if (url.includes('/actions/')) {
+      reading = true;
+      await release.promise;
+    }
+    return get(url, ...args);
+  };
+  f.tool(1);
+  f.tool(2);
+  await until(() => reading);
+  route.waiting.add(cardId);
+  release.resolve();
+  await until(() => !route.steering.deliveries.size);
+  assert.equal(f.steers.length, 1);
+  route.steering.execution.stopRequested = true;
+  route.waiting.delete(cardId);
+  await f.finish('cancelled');
+  assert.equal(f.store.event(eventId).state, 'unknown');
+  assert.equal(f.prompts.length, 1);
+  assert.equal(f.steers.length, 1);
+});
+
+for (const outcome of ['missed', 'answered', 'cancelled']) test(`Antigravity checks steered user input on completion: ${outcome}`, async t => {
+  const f = await busyUserQuestion(t);
+  if (outcome === 'answered') f.output('2026-11-01T00:02:00Z');
+  await f.finish(outcome === 'cancelled' ? 'cancelled' : 'end_turn');
+  assert.ok(f.logs.some(entry => entry.event === 'turn-done'
+    && entry.status === (outcome === 'cancelled' ? 'interrupted' : 'completed')));
+  assert.equal(f.steers.length, 1);
+  assert.equal(f.prompts.length, outcome === 'missed' ? 2 : 1);
+  if (outcome === 'missed') {
+    assert.ok(f.prompts[1].includes(ids[11]));
+    assert.match(f.prompts[1], /仅核对答复/);
+    assert.doesNotMatch(f.prompts[1], /Synthetic user question/);
+  }
 });
 
 for (const stopped of [false, true]) test(`Antigravity steers busy inputs without replay after ${stopped ? 'stop' : 'completion'}`, async t => {

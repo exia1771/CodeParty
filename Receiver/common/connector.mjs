@@ -30,6 +30,7 @@ import { MemorySettingsSync } from './memory-settings-sync.mjs';
 import { enabledMemoryScopes, readMemorySettings } from './memory-settings.mjs';
 import { QuotaSync } from './quota-sync.mjs';
 import { TurnControls } from './turn-controls.mjs';
+import { SteeringReplies } from './steering-replies.mjs';
 import { WorkLog, WorkStore, WorkSync, workSessionKey, timelineTurnKey } from './work-log.mjs';
 import { LiveActivity } from './live-activity.mjs';
 import { hasInteractionOutput, PLAN_CONTINUATION_PROMPT, planContinuationAllowed } from './plan-continuation.mjs';
@@ -391,6 +392,8 @@ export class Connector {
             route.operation.turn.rebind = false;
           }
           route.insights[method](data);
+          if (event === 'metric-item' && data.turnId && route.steering?.turnId === data.turnId) route.steering.replies.tool(data);
+          if (event === 'native-turn-started' && route.steering) route.steering.turnId = data.turnId;
           if (this.runtimeReports && (this.runtimeV2Reports || this.harness.midTurnReport === true
             || this.outputThroughputCheckpoints) && !route.metricReportScheduled) {
             route.metricReportScheduled = true;
@@ -3667,13 +3670,14 @@ export class Connector {
     return received;
   }
 
-  startSteering(route, source, threadId, execution, operationRef = null) {
+  startSteering(route, source, threadId, execution, operationRef, replies) {
     if (this.interactionEntries?.turn_steering !== true || this.runtime.steeringUnsupported || typeof this.runtime.steer !== 'function'
       || typeof this.runtime.steerTarget !== 'function') return null;
     const workspace = route.binding.workspace;
     const state = { threadId, source, after: this.store.cursor(source.projectId), rejected: new Set(), operationRef,
-      gate: null, releaseGate: null,
+      gate: null, releaseGate: null, replies, execution,
       workspace: workspace && { generation: workspace.generation, branchId: workspace.branch_id, requestId: workspace.request_id } };
+    replies.beginTurn();
     route.steering = state;
     const current = () => this.interactionEntries?.turn_steering === true && this.current(route)
       && route.steering === state && route.threadId === threadId && this.turnControls.current(route, execution)
@@ -3732,10 +3736,13 @@ export class Connector {
   }
 
   async trySteer(route, state, current) {
-    if (state.deliveries?.size) return;
+    // Only a native inbox with independent receipts can admit another input
+    // before the preceding receipt arrives. Keep grant changes serialized.
+    const overlap = this.harness.concurrentSteering === true && state.gate && !state.pendingWebGrant;
+    if (state.deliveries?.size && !overlap) return;
     const { threadId, source } = state;
     const turnId = this.runtime.steerTarget(threadId);
-    const canSubmit = () => current() && this.leaseValid() && !route.waiting.size && !state.gate
+    const canSubmit = () => current() && this.leaseValid() && !route.waiting.size && (!state.gate || overlap)
       && this.runtime.steerTarget(threadId) === turnId;
     if (!turnId || !canSubmit()) return;
     const projectId = route.binding.project.project_id;
@@ -3744,7 +3751,11 @@ export class Connector {
         && item.payload?.steer_active_turn === true && !state.rejected.has(item.eventId)
         && item.seq > (route.binding.workspace?.history_after_event_seq ?? 0) && this.ownsItem(route, item))
       .sort((left, right) => left.seq - right.seq)[0];
-    if (!item) return;
+    if (!item) {
+      if (!state.deliveries?.size && state.replies.due())
+        this.trackSteer(state, this.remindSteeredInput(route, state, turnId, canSubmit));
+      return;
+    }
     if (messageDelivery({ binding: route.binding, project: route.binding.project, recipients: item.payload.ambient_recipients }) !== 'directed') {
       state.rejected.add(item.eventId);
       return;
@@ -3761,6 +3772,7 @@ export class Connector {
     }
     const webSkill = await this.prepareWebSkill(route, message, { steer: true, writeGrant: false, mutateGrant: false,
       eventId: item.eventId, replyActionId: actionIdOf(source.eventId) });
+    if (webSkill.grant && state.deliveries?.size) return;
     if (webSkill.blocked) {
       // Unsafe to bind this steer; keep the source message for the normal queue and
       // do not retry the same steer on every inbox tick.
@@ -3789,10 +3801,9 @@ export class Connector {
       message.parent_message_id
         ? `回复这条消息时带 parent_message_id=${message.message_id}，留在原话题里。`
         : '如果需要公开回复，发一条新的主楼消息。',
-      ...(['deepseek', 'antigravity'].includes(this.harness.kind) ? [
-        `若需回应，下一次工具调用先用 messages_send 公开答复（优先于 ${this.harness.kind === 'antigravity' ? 'task.md' : 'todo_write'} 或原任务后续工具）；能直接答就答，否则说明已知进展、调整或阻塞后继续，不等整项任务结束。无需回应则静默，不发占位确认。`,
-      ] : []),
-      ...(this.harness.kind === 'minimax-code' ? ['若需回应，下一次工具调用先用 messages_send 公开答复，再继续原任务。能直接答就答，否则说明已知进展或阻塞。'] : []),
+      ['deepseek', 'antigravity'].includes(this.harness.kind)
+        ? `若需回应，下一次工具调用先用 messages_send 公开答复（优先于 ${this.harness.kind === 'antigravity' ? 'task.md' : 'todo_write'} 或原任务后续工具）；能直接答就答，否则说明已知进展、调整或阻塞后继续，不等整项任务结束。无需回应则静默，不发占位确认。`
+        : '若需回应，下一次工具调用先用 messages_send 公开答复，再继续原任务。能直接答就答，否则说明已知进展或阻塞。',
       ...(webSkill.promptBlock ? [webSkill.promptBlock] : []),
     ].join('\n');
     const acceptsImages = this.runtime.acceptsSteeringImages === true;
@@ -3805,15 +3816,57 @@ export class Connector {
       input = { prompt: `${body}\n附件图片自动下载超时。如需内容，请按附件清单中的读取方式获取。`, images: [] };
     }
     if (!canSubmit()) return;
+    this.trackSteer(state, this.deliverSteer(route, state, item, turnId, input, canSubmit, current, webSkill, message));
+  }
+
+  trackSteer(state, delivery) {
     state.deliveries ??= new Set();
-    const delivery = this.deliverSteer(route, state, item, turnId, input, canSubmit, current, webSkill);
     state.deliveries.add(delivery);
     state.delivery = Promise.allSettled([...state.deliveries]);
     this.track(delivery.finally(() => state.deliveries.delete(delivery))
       .then(outcome => { if (outcome !== 'retry_later') state.nudge?.(); }).catch(error => this.handleFailure(error)));
   }
 
-  async deliverSteer(route, state, item, turnId, { prompt, images }, canSubmit, current, webSkill = null) {
+  async pendingSteerReplies(source, replies, outputs = null) {
+    const signal = AbortSignal.timeout(2000);
+    try {
+      outputs ??= await loadActionOutputs(this.hub, source.projectId, actionIdOf(source.eventId), { signal });
+      return await replies.unanswered(outputs, id => loadMessage(this.hub, source.projectId, id, { signal }));
+    } catch (error) {
+      // An optional check must not fail the real turn or assume silence on a read error.
+      this.log.warn('turn-steer-reply-check-failed', { eventId: source.eventId, code: safeCode(error) });
+      return null;
+    }
+  }
+
+  async remindSteeredInput(route, state, turnId, canSubmit) {
+    const { replies, source, threadId, execution } = state;
+    const ready = () => canSubmit() && !execution.permissionDenied && !execution.nativeEnded
+      && !this.queueCounts(route).queued && replies.due();
+    if (!ready() || await this.programMaintenanceActive()) return 'retry_later';
+    const pending = await this.pendingSteerReplies(source, replies);
+    if (!ready()) return 'retry_later';
+    replies.liveAttempted = true;
+    if (!pending) return;
+    replies.pending = pending;
+    const fresh = pending.filter(entry => !entry.reminded);
+    if (!fresh.length) return;
+    // This is a hint on the existing action, not another Inbox delivery. Never
+    // publish a receipt or change the operation grant. Native dedup needs a
+    // distinct request id, even for a hint about a single message.
+    const text = replies.reminder(fresh, actionIdOf(source.eventId), route.binding);
+    for (const entry of fresh) entry.reminded = true;
+    try {
+      const accepted = await this.runtime.steer(threadId, turnId, text, {
+        eventId: randomUUID(), sourceDigest: createHash('sha256').update(text).digest('hex'),
+      });
+      this.log.info('turn-steer-reminder', { eventId: source.eventId, count: fresh.length, accepted: !!accepted });
+    } catch (error) {
+      this.log.warn('turn-steer-reminder-failed', { eventId: source.eventId, code: safeCode(error) });
+    }
+  }
+
+  async deliverSteer(route, state, item, turnId, { prompt, images }, canSubmit, current, webSkill, message) {
     await this.store.updateEvent(item.eventId, { state: 'in_flight', attempts: item.attempts + 1 });
     const defer = async () => {
       state.rejected.add(item.eventId);
@@ -3831,6 +3884,7 @@ export class Connector {
     state.releaseGate?.('superseded');
     const completion = Promise.withResolvers();
     state.scopeOutcome = 'pending';
+    state.pendingWebGrant = Boolean(webSkill.grant);
     state.gate = completion.promise;
     const releaseGate = state.releaseGate = (outcome = 'cancelled') => {
       if (state.gate !== completion.promise) return;
@@ -3857,7 +3911,10 @@ export class Connector {
       // A transport failure after ACP submission can hide an accepted input. Preserve the
       // uncertain delivery for inspection without creating a second native turn for it.
       const ambiguous = error?.code === 'STEER_UNCONFIRMED';
-      if (ambiguous) state.submitted = true;
+      if (ambiguous) {
+        state.submitted = true;
+        state.replies.pending = [];
+      }
       await this.store.updateEvent(item.eventId, { state: ambiguous ? 'unknown' : 'queued',
         attempts: item.attempts + 1, reason: 'steering_unconfirmed' });
       this.log.warn('turn-steer-unconfirmed', { eventId: item.eventId, code: safeCode(error) });
@@ -3874,6 +3931,7 @@ export class Connector {
       && route.binding.workspace?.generation === state.workspace?.generation
       && route.binding.workspace?.branch_id === state.workspace?.branchId
       && route.binding.workspace?.request_id === state.workspace?.requestId;
+    if (bindingValid) state.replies.accepted(message, item.seq);
     await this.settleSteerWebSkill(webSkill, { accepted: true, valid: bindingValid })
       .catch(error => this.log.warn('web-skill-steer-grant-failed', { eventId: item.eventId, code: safeCode(error) }));
     this.recordPersonaSeen(route, personaInput.receipt);
@@ -4557,6 +4615,7 @@ export class Connector {
     let operationState = 'failed';
     let sourceStopped = false;
     let steerMayHaveSubmitted = false;
+    const steeringReplies = new SteeringReplies();
     let permissionDenied = false;
     let lastExecution = null;
     let reconcilingOutputs = false;
@@ -4574,6 +4633,7 @@ export class Connector {
       reconcilingOutputs = false;
       return outputs;
     };
+    let reviewingSteers = false;
     const promptOnce = async (text, threadId, generation, recovery = null) => {
       if (recovery && !recovery.isCurrent()) return { status: 'interrupted' };
       if (!nativeInputSubmitted && !followup && await this.programMaintenanceActive())
@@ -4664,11 +4724,11 @@ export class Connector {
         if (this.branchesOn() && route.branch && this.store.binding(this.routeKey(route))?.branchSessions?.[route.branch.branchId]?.noHistory === true) {
           await this.rememberBranchThread(route, threadId, { noHistory: false });
         }
-        steering = this.startSteering(route, item, threadId, execution, followup ? null : operationRef);
+        steering = this.startSteering(route, item, threadId, execution, followup ? null : operationRef, steeringReplies);
         // A message's own pictures go with its first input. Follow-up text keeps the original list and status.
-        const { prompt: promptText, images, attachmentStatus } = followup
+        const { prompt: promptText, images, attachmentStatus } = followup && !reviewingSteers
           ? { prompt: this.followupAttachmentNote(route, text), images: [] }
-          : recovery
+          : recovery || reviewingSteers
             ? { prompt: text, images: [] }
             : await this.withMessageImages(item.projectId, route.sourceMessage, text);
         if (attachmentStatus) route.attachmentStatus = attachmentStatus;
@@ -5100,20 +5160,35 @@ export class Connector {
       // Something was published early (e.g. "starting"), then work and an answer that never left the session.
       const afterSend = replied && !route.sourcePeerHandoff && result.answeredAfterSend === true;
       const remind = route.sourcePeerHandoff ? reviewHandoff : result.finalAnswer === true || afterSend;
-      if (!sourceStopped && !steerMayHaveSubmitted && (!replied || afterSend) && result.status === 'completed' && remind && !hasInteractionOutput(outputs)) {
-        if (reviewHandoff && operation) {
+      const canReviewSteers = () => canReviewHandoff() && !permissionDenied && !route.frozen && this.workspaceReady(route)
+        && (route.permissionEpoch ?? 0) === inputPermissionEpoch && this.interactionEntries.turn_steering === true;
+      const pending = steeringReplies.pending.length && result.status === 'completed' && canReviewSteers()
+        ? await this.pendingSteerReplies(item, steeringReplies, outputs) : null;
+      const reviewSteers = pending?.length > 0 && canReviewSteers();
+      if (reviewSteers || (!sourceStopped && !steerMayHaveSubmitted && (!replied || afterSend)
+        && result.status === 'completed' && remind && !hasInteractionOutput(outputs))) {
+        if ((reviewSteers || reviewHandoff) && operation) {
           const approval = operation.approval;
           if (route.operation === operation) route.operation = null;
           operation = null;
           await approval.close('completed');
         }
-        if (!reviewHandoff || canReviewHandoff()) {
+        if (reviewSteers ? canReviewSteers() : !reviewHandoff || canReviewHandoff()) {
           nudged = true;
           const reminder = reviewHandoff ? peerHandoffReviewPrompt : unpublishedReplyPrompt;
-          if (reviewHandoff) this.log.info('peer-handoff-review', { eventId: item.eventId });
-          result = await prompt(reminder({ binding: route.binding, eventId: item.eventId, taskId: route.sourceTaskId,
-            entries: this.interactionEntries, harnessKind: this.harness.kind, afterSend: !reviewHandoff && afterSend,
-            message: route.sourceMessage ?? route.currentSource?.message }), inputThread, inputGeneration);
+          let reviewText;
+          if (reviewSteers) {
+            this.log.info('turn-steer-reply-review', { eventId: item.eventId, count: pending.length });
+            reviewText = steeringReplies.reminder(pending, turnActionId, route.binding, true);
+            reviewingSteers = true;
+            steeringReplies.pending = [];
+          } else {
+            if (reviewHandoff) this.log.info('peer-handoff-review', { eventId: item.eventId });
+            reviewText = reminder({ binding: route.binding, eventId: item.eventId, taskId: route.sourceTaskId,
+              entries: this.interactionEntries, harnessKind: this.harness.kind, afterSend: !reviewHandoff && afterSend,
+              message: route.sourceMessage ?? route.currentSource?.message });
+          }
+          result = await prompt(reviewText, inputThread, inputGeneration);
           replied = replies(await readOutputs()) > repliedBefore;
           if (!this.current(route)) return;
         }

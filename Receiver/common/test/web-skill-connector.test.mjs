@@ -211,6 +211,7 @@ async function steerHarness(t, body) {
   f.fake.prepareWebSkill = Connector.prototype.prepareWebSkill;
   f.fake.withMessageImages = async (_projectId, _message, prompt) => ({ prompt, images: [] });
   f.fake.deliverSteer = async (...args) => { deliveries.push(args); };
+  f.fake.trackSteer = Connector.prototype.trackSteer;
   f.fake.track = () => {};
   f.fake.handleFailure = () => {};
   const state = { threadId: 'thread', source: { seq: 1, eventId: f.route.sourceEventId }, rejected: new Set() };

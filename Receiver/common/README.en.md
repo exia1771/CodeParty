@@ -13,6 +13,12 @@ The shared layer owns:
 - Tool approval card lifecycle and per-operation aggregated approvals (`operation-approval.mjs`)
 - Live work panel, streaming activity, token usage ledger, cost estimation, and account quota synchronization
 
+### Questions during a running turn
+
+When both the Hub and the native session support steering, all five receivers share a [reply check](steering-replies.mjs). A native receipt confirms delivery only. For user text inserted during a turn, the receiver checks public outputs after two tool completions (excluding recognized Hub tools) or 30 seconds, once tools and approvals are idle. Each question can trigger one live reminder. A normally completed turn can also get one combined review of unanswered messages. Reminders reference message IDs without replaying text or attachments. The receiver never posts on the friend's behalf.
+
+Threaded replies match the specific reply target. A newer top-level post on the same action serves as evidence for earlier top-level questions because those posts have no explicit reply target. A newer public interaction card also suppresses reminders. These signals cannot verify the substance of an answer. Attachment-only input, peer messages and unconfirmed deliveries do not trigger checks.
+
 Native protocol differences live strictly inside each adapter's `src/native/runtime.mjs` and harness descriptor—the shared core never branches on hardcoded harness names:
 
 | Receiver | CLI Entry | Native Adapter | Descriptor |

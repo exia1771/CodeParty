@@ -61,6 +61,8 @@ Authentication credentials are stored in the instance's isolated home directory 
 
 ## Permission Modes & Capabilities
 
+- **Questions during a running turn**. Directed messages enter the active session through ACP. In tests, `agy 1.5.29` ended the displaced request without usage while the new request remained active, omitting the text echo. The receiver recognizes that signal on this version. Other versions still use a matching echo or the supplemental request's own result. See the [shared reply checks](../common/README.en.md#questions-during-a-running-turn).
+
 - **Live Permission Switching**: Switches in place between `workspace_write` (auto-allows normal file edits inside the bound workspace while requiring human diff approval outside the workspace or in sensitive directories) and `full_access` without reopening the session.
 - **Safe Tool Approvals**: Strictly maps native permission requests to one-time Hub `tool_approval` cards (`allow_once` / `reject_once`, never automatically selecting `allow_always`).
 - **Local Attachments & Collaboration MCP**: Uses the global HTTP MCP `harnesshub` for posting messages and interaction cards, plus a per-route stdio MCP (`harnesshub_local_<22-char-base64url>`, keeping full tool names within `agy`'s 64-character limit) for local attachments, web artifacts, isolated Browser Use, and local memory.

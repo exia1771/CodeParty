@@ -80,7 +80,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 const spawnNative = () => spawn(executable, ['acp', '--stdio', '--disable-telemetry', '--gemini-dir', path.join(home, '.gemini'),
     '--app-data-dir', 'antigravity-cli', '--cloud_code_endpoint', base, '--log-file', path.join(home, 'agy.log')], {
-    cwd: home, env: { HOME: home, PATH: process.env.PATH, GEMINI_API_KEY: 'synthetic-loopback-key',
+    cwd: home, env: { HOME: home, PATH: process.env.PATH, AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_API_KEY: 'synthetic-loopback-key',
       GOOGLE_GEMINI_BASE_URL: base, NO_PROXY: '127.0.0.1,localhost', HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -137,7 +137,10 @@ async function probeRawText() {
   stage.echoBeforeMainResult = stage.wireOrder.indexOf('supplement-echo') < stage.wireOrder.indexOf('main-result');
   assert.equal(mainFinished, true);
   assert.equal(steerFinished, false);
-  assert.equal(stage.steerEchoWhileModelHeld, true);
+  if (evidence.version === '1.5.29') {
+    assert.equal(stage.hasSteerInModelInput, true);
+    assert.deepEqual(stage.wireOrder, ['main-result']);
+  } else assert.equal(stage.steerEchoWhileModelHeld, true);
   stage.release();
   await Promise.all([main, steer]);
   assert.equal(stage.mainResultValues.stopReason, 'end_turn');
@@ -259,7 +262,12 @@ async function probeAdapter() {
   await until(() => stage.release);
   const ownedTurn = runtime.steerTarget(adapterSession);
   assert.equal(typeof ownedTurn, 'string');
-  stage.firstAccepted = await runtime.steer(adapterSession, ownedTurn, 'Synthetic adapter supplemental input one.');
+  let firstAccepted = null;
+  const firstReceipt = runtime.steer(adapterSession, ownedTurn, 'Synthetic adapter supplemental input one.')
+    .then(accepted => { firstAccepted = accepted; });
+  await until(() => firstAccepted !== null);
+  await firstReceipt;
+  stage.firstAccepted = firstAccepted;
   assert.equal(stage.firstAccepted, true);
   assert.equal(adapterFinished, false);
   assert.equal(runtime.steerTarget(adapterSession), ownedTurn);
@@ -272,7 +280,7 @@ async function probeAdapter() {
   stage.secondHoldMs = process.argv.includes('--long-hold') ? 11000 : 700;
   await delay(stage.secondHoldMs);
   stage.secondAcceptedWhileHeld = secondAccepted;
-  assert.equal(secondAccepted, null);
+  assert.equal(secondAccepted, evidence.version === '1.5.29' ? true : null);
   assert.equal(adapterFinished, false);
   assert.equal(runtime.threads.get(adapterSession).active?.id, ownedTurn);
   stage.sameOwnedTurnWhileHeld = true;
@@ -280,6 +288,7 @@ async function probeAdapter() {
   stage.release();
   await Promise.all([adapterMain, secondReceipt]);
   assert.equal(stage.secondAccepted, true);
+  assert.ok(stage.modelInputFlags.some(input => input.firstAdapterSupplement && input.secondAdapterSupplement));
   stage.turnsStarted = started - adapterStart;
   stage.turnsCompleted = completed - adapterCompletion;
   stage.finalUsage = lastUsage;

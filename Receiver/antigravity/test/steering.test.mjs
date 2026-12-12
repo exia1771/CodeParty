@@ -93,9 +93,9 @@ for (const failure of ['rejected', 'timeout']) {
   });
 }
 
-async function runtimeFixture(t) {
+async function runtimeFixture(t, version) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'agy-steering-'));
-  const fake = new FakeAcpPeer();
+  const fake = new FakeAcpPeer({ version });
   const runtime = new NativeRuntime({ home, workspace: home, peer: fake });
   t.after(async () => { await runtime.stop(); await rm(home, { recursive: true, force: true }); });
   await runtime.start();
@@ -260,6 +260,34 @@ test('two supplemental inputs keep one logical turn through the last native resu
   assert.equal((await main).status, 'completed');
   assert.equal(completed, 1);
   assert.equal(usage.inputTokens, 17);
+});
+
+test('agy 1.5.29 releases successive steers on displaced RPCs without a user echo', async t => {
+  const f = await runtimeFixture(t, '1.5.29');
+  const main = f.runtime.prompt(f.threadId, 'Synthetic main');
+  await until(() => f.runtime.steerTarget(f.threadId));
+  const turnId = f.runtime.steerTarget(f.threadId);
+  for (const text of ['one', 'two', 'three']) {
+    const prior = f.sent.at(-1).id;
+    const accepted = f.runtime.steer(f.threadId, turnId, text);
+    f.reply(prior, { stopReason: 'end_turn' });
+    await until(() => f.runtime.steerTarget(f.threadId) === turnId);
+    assert.equal(await accepted, true);
+  }
+  f.reply(f.sent.at(-1).id, { stopReason: 'end_turn', usage: { inputTokens: 17, outputTokens: 3 } });
+  assert.equal((await main).status, 'completed');
+});
+
+test('agy 1.5.29 normal completion with usage cannot acknowledge a rejected steer', async t => {
+  const f = await runtimeFixture(t, '1.5.29');
+  const main = f.runtime.prompt(f.threadId, 'Synthetic main');
+  await until(() => f.runtime.steerTarget(f.threadId));
+  const accepted = f.runtime.steer(f.threadId, f.runtime.steerTarget(f.threadId), 'one');
+  f.reply(f.sent[0].id, { stopReason: 'end_turn', usage: { inputTokens: 17, outputTokens: 3 } });
+  await new Promise(resolve => setImmediate(resolve));
+  f.receive({ id: f.sent.at(-1).id, error: { code: -32602, message: 'Synthetic rejection' } });
+  assert.equal(await accepted, false);
+  assert.equal((await main).status, 'completed');
 });
 
 test('a rejected supplement restores the original prompt and can be tried as a later input', async t => {

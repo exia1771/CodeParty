@@ -61,6 +61,8 @@
 
 ## 权限模式与主要能力
 
+- **运行中追问**：通过 ACP 在当前会话追加定向消息。已验证的 `agy 1.5.29` 不回显追加文本，接收端通过旧请求结束且新请求仍活跃的切换信号确认收件。其他版本保留文本回显或追加请求自身结束的确认方式。收件后按[公共规则](../common/README.md#运行中追问)检查公开答复。
+
 - **原位权限切换（Live Permission）**：支持在不重开会话的前提下即时切换 `workspace_write`（仅自动放行当前工作目录内普通文件修改，目录外及敏感目录需人工审查 diff）与 `full_access`。
 - **安全工具审批**：将原生权限请求严格映射为 Hub 一次性 `tool_approval` 卡片的 `allow_once` / `reject_once`（绝不自动选用 `allow_always`）。
 - **本机附件与本地协作 MCP**：全局 HTTP MCP `harnesshub` 用于发布消息与交互卡；每路由绑定独立命名的 stdio MCP（`harnesshub_local_<22字符base64url>`，保证完整工具名不超过 `agy` 的 64 字符上限）用于本机附件收发、网页作品、独立 Browser Use 与本地记忆。

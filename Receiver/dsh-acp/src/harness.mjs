@@ -33,6 +33,9 @@ export const DSH_HARNESS = Object.freeze({
   kind: 'deepseek', name: 'DeepSeek Harness', configKey: 'dsh', implementation: 'harnesshub-dsh-acp-connector',
   profileId: 'deepseek-harness-acp', insightsSource: 'dsh', routeContext: true, approvalKeyPrefix: 'dsh-perm', newThreadsHaveHistory: true,
   activeTurnAfterNativeStart: true, inFlightBeforeNativeIsQueued: true,
+  // The private inbox identifies each admission by event id while an earlier
+  // one is still queued. The most recent gate owns the next approval scope.
+  concurrentSteering: true,
   codes: Object.freeze({ auth: 'AUTH_REQUIRED', requestFailed: 'ACP_REQUEST_FAILED', unsupported: 'ACP_UNSUPPORTED' }),
   // DSH's ordinary native tool requests have no command review; they still get a one-time card.
   allowUnreviewedApproval: true,
