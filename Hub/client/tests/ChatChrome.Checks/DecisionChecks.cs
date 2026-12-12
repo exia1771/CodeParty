@@ -161,8 +161,8 @@ internal static class DecisionChecks
             main.CloseInviteCommand.Execute(null);
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
-            Assert(tools.ActualHeight > 34 && tools.Children.OfType<ButtonBase>().Count(b => b.IsVisible) == 9,
-                $"English minimum width should wrap nine actions, got {tools.RenderSize}");
+            Assert(tools.ActualHeight == invite.ActualHeight && tools.Children.OfType<ButtonBase>().Count(b => b.IsVisible) == 9,
+                $"English minimum width should place all nine actions on their own row, got {tools.RenderSize}");
             FlatShellChecks.AssertHeaderHitTargets(window, chat);
             Save(window, screenshots, "popout-actions-en.png");
             var filter = (ToggleButton)chat.FindName("ListFilterButton");
@@ -174,6 +174,12 @@ internal static class DecisionChecks
                 && filter.TranslatePoint(default, chat.Header).X + popup.HorizontalOffset >= 0,
                 "wrapped filter fell outside the pop-out or the status did not localize");
             popup.IsOpen = false;
+            window.Width = 700;
+            Drain();
+            FlatShellChecks.AssertCenteredTabs(chat, stacked: true);
+            window.Width = 906;
+            Drain();
+            FlatShellChecks.AssertCenteredTabs(chat, stacked: false);
         }
         finally
         {

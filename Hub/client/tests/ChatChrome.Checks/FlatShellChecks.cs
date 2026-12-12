@@ -327,9 +327,21 @@ internal static class FlatShellChecks
         Assert(!chat.IsListMode && conversation.IsChecked == true && !filter.IsVisible, "conversation tab retained timeline controls");
     }
 
+    internal static void AssertCenteredTabs(ChatView chat, bool stacked)
+    {
+        var tabs = (FrameworkElement)chat.FindName("PresentationTabs");
+        var tools = (FrameworkElement)chat.FindName("HeaderTools");
+        var center = tabs.TranslatePoint(new Point(tabs.ActualWidth / 2, 0), chat.Header);
+        var toolsBottom = tools.TranslatePoint(new Point(0, tools.ActualHeight), chat.Header);
+        Assert(Math.Abs(center.X - chat.Header.ActualWidth / 2) <= 0.51
+            && (stacked ? toolsBottom.Y <= center.Y : toolsBottom.Y > center.Y && toolsBottom.X > center.X + tabs.ActualWidth / 2),
+            $"tabs are not centered clear of actions: center={center}, actions={toolsBottom}, stacked={stacked}");
+    }
+
     internal static void AssertHeaderHitTargets(Window window, ChatView chat)
     {
         AssertTitleDragSurface(window, chat);
+        AssertCenteredTabs(chat, stacked: true);
         var caption = (FrameworkElement)window.FindName("CaptionButtons");
         AssertCaptionClear(window, caption, chat.Header, "minimum-width header");
         var heading = (FrameworkElement)chat.FindName("ConversationHeading");

@@ -2023,6 +2023,32 @@ internal static class ChatRedesignPhase1Checks
             : new ChatActivitySnapshotPage(projectId, branchId, [], HasMore: false, LatestSequence: 30, NextSequence: null);
     }
 
+    private static void AssertFooterAlignment(FriendActivityBubbleView view)
+    {
+        static void Centered(FrameworkElement parent, FrameworkElement child)
+        {
+            var center = child.TranslatePoint(new Point(0, child.ActualHeight / 2), parent).Y;
+            Assert(Math.Abs(center - parent.ActualHeight / 2) <= 0.51,
+                $"{child.Name} ({child.GetType().Name}) off center in {parent.Name}: {center} vs {parent.ActualHeight / 2}");
+        }
+
+        var step = (Button)view.FindName("StepButton");
+        var badge = (TextBlock)view.FindName("StepBadgeText");
+        var name = (TextBlock)view.FindName("StepNameText");
+        Centered(step, badge);
+        Centered(step, name);
+        Assert(badge.FontFamily.Equals(name.FontFamily) && badge.FontSize == name.FontSize,
+            "step text has inconsistent font metrics");
+        var metrics = (WrapPanel)view.FindName("RoundMetrics");
+        var chips = metrics.Children.OfType<FrameworkElement>().Where(c => c.IsVisible).ToList();
+        Assert(chips.Count == 6, $"expected six live metrics, got {chips.Count}");
+        foreach (var chip in chips)
+        {
+            Centered(chip, Descendants<HubIcon>(chip).Single());
+            Centered(chip, Descendants<TextBlock>(chip).Single());
+        }
+    }
+
     private static void CheckMergedTurnAndSnapshots(string? output)
     {
         using var fixture = Phase1MainWindowFixture.Open(906, 1130, ThemeChoice.Light, railExpanded: false);
@@ -2044,6 +2070,12 @@ internal static class ChatRedesignPhase1Checks
             Assert(icon.Parent is Border { Name: "TurnActionRing", ActualWidth: 20, ActualHeight: 20, BorderBrush: not null }
                 && icon.Kind == (action.StartsWith("resum", StringComparison.Ordinal) ? "Play" : "Stop"),
                 $"missing turn icon or circular stroke for {action}");
+            var ring = (Border)icon.Parent;
+            var bounds = VisualTreeHelper.GetContentBounds(icon);
+            var center = icon.TranslatePoint(new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2), ring);
+            // GetContentBounds includes the rounded stroke joins at the tip of the play triangle.
+            Assert(!bounds.IsEmpty && Math.Abs(center.X - ring.ActualWidth / 2) < 0.2
+                && Math.Abs(center.Y - ring.ActualHeight / 2) < 0.2, $"{icon.Kind} outline is off center: {center}");
             Assert(live.TurnAction == action && button.IsVisible && button.IsEnabled == enabled
                 && System.Windows.Automation.AutomationProperties.GetName(button) == live.TurnTip,
                 $"unexpected merged turn state: expected {action}, saw {live.TurnAction}, enabled={button.IsEnabled}");
@@ -2056,7 +2088,10 @@ internal static class ChatRedesignPhase1Checks
         fixture.CaptureWindow(output, "chat-paused.png");
         fixture.SetTheme(ThemeChoice.Dark);
         WaitTurn("resume", true);
+        fixture.SetViewport(560, 1000, railExpanded: false);
+        WaitTurn("resume", true);
         fixture.CaptureWindow(output, "chat-paused-dark.png");
+        fixture.SetViewport(906, 1130, railExpanded: false);
         fixture.SetTheme(ThemeChoice.Light);
         InvokeButton(TurnButton());
         WaitTurn("resuming", false);
@@ -2240,25 +2275,9 @@ internal static class ChatRedesignPhase1Checks
             .Where(view => view.DataContext is FriendActivityBubbleViewModel b && b.Member == fixture.Alice).ToList();
         var historical = views.Single(view => ((FriendActivityBubbleViewModel)view.DataContext).IsHistoricalSnapshot);
         var live = views.Single(view => !((FriendActivityBubbleViewModel)view.DataContext).IsHistoricalSnapshot);
+        FlatShellChecks.AssertCenteredTabs(chat, stacked: false);
+        AssertFooterAlignment(live);
         fixture.CaptureWindow(output, "chat-light.png");
-        if (output is not null)
-        {
-            // Compare the same WPF frame without adding a product option.
-            var tabs = (StackPanel)chat.FindName("PresentationTabs");
-            var header = (Border)chat.Header;
-            Grid.SetColumnSpan(tabs, 2);
-            tabs.HorizontalAlignment = HorizontalAlignment.Center;
-            tabs.Margin = new Thickness(0, 0, header.Padding.Left - header.Padding.Right, 0);
-            Drain();
-            var tools = (FrameworkElement)chat.FindName("HeaderTools");
-            Assert(Math.Abs(tabs.TranslatePoint(new Point(tabs.ActualWidth / 2, 0), header).X - header.ActualWidth / 2) <= 1
-                && tabs.TranslatePoint(new Point(tabs.ActualWidth, 0), tools).X < 0, "center comparison overlaps tools");
-            fixture.CaptureWindow(output, "header-center.png");
-            tabs.ClearValue(Grid.ColumnSpanProperty);
-            tabs.ClearValue(FrameworkElement.HorizontalAlignmentProperty);
-            tabs.ClearValue(FrameworkElement.MarginProperty);
-            Drain();
-        }
         InvokeButton((Button)historical.FindName("StepButton"));
         Drain();
         Assert(chat.ActivityFlyoutModel is { Plan.Total: 3, IsHistoricalRound: true }, "snapshot plan missing");
@@ -2902,6 +2921,8 @@ internal static class ChatRedesignPhase1Checks
             && narrowTurn.IsVisible && narrowTurn.IsEnabled && narrowStep.ActualWidth < narrow.ActualWidth,
             "narrow step and turn action were clipped or lost the full task tip");
         CheckSpeedIcon(narrow, "LightningFast");
+        FlatShellChecks.AssertCenteredTabs(chat, stacked: true);
+        AssertFooterAlignment(narrow);
         fixture.CaptureWindow(output, "chat-dark.png");
 
         // 12. Return to Wide Light List for REAL interactive clicks:

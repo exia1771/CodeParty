@@ -133,7 +133,7 @@
         <Style x:Key="CountChipBtn" TargetType="Button">
             <Setter Property="Height" Value="28" />
             <Setter Property="Padding" Value="8,0" />
-            <Setter Property="Margin" Value="0,1.5,6,1.5" />
+            <Setter Property="Margin" Value="0,2,6,2" />
             <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
@@ -222,7 +222,7 @@
         <Style x:Key="Metric" TargetType="Border">
             <Setter Property="CornerRadius" Value="6" />
             <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Margin" Value="0,1.5,6,1.5" />
+            <Setter Property="Margin" Value="0,2,6,2" />
             <Setter Property="Padding" Value="8,0" />
             <Setter Property="Height" Value="28" />
             <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
@@ -1072,15 +1072,21 @@
                                         <TextBlock Text="{Binding LiveStatusText}" VerticalAlignment="Center" MaxWidth="115"
                                                    TextTrimming="CharacterEllipsis" Margin="0,0,7,0"
                                                    Visibility="{Binding LiveStatusText, Converter={StaticResource VisibleWhen}}" />
-                                        <Border x:Name="TurnActionRing" Width="20" Height="20" CornerRadius="10" BorderThickness="1"
+                                        <Border x:Name="TurnActionRing" UseLayoutRounding="False" Width="20" Height="20" CornerRadius="10" BorderThickness="1"
                                                 BorderBrush="{DynamicResource Brush.BorderStrong}" Background="{DynamicResource Brush.Surface.Card}">
-                                            <controls:HubIcon x:Name="TurnActionIcon" Width="13" Height="13" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <controls:HubIcon x:Name="TurnActionIcon" Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
                                                 <controls:HubIcon.Style>
                                                     <Style TargetType="controls:HubIcon">
                                                         <Setter Property="Kind" Value="Stop" />
                                                         <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
                                                         <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding TurnAction}" Value="resume">
+                                                            <!-- Play spans x=7..20 on the 24-unit canvas. Center its outline in the 14 DIP slot. -->
+                                                        <Trigger Property="Kind" Value="Play">
+                                                            <Setter Property="RenderTransform">
+                                                                <Setter.Value><TranslateTransform X="-0.875" /></Setter.Value>
+                                                            </Setter>
+                                                        </Trigger>
+                                                        <DataTrigger Binding="{Binding TurnAction}" Value="resume">
                                                                 <Setter Property="Kind" Value="Play" />
                                                                 <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
                                                             </DataTrigger>
@@ -1163,17 +1169,16 @@
                                         </StackPanel>
                                     </Border>
                                 </Grid>
-                                <Button x:Name="StepButton" Style="{StaticResource RoundButton}" Margin="0,0,5,0"
+                                <Button x:Name="StepButton" Style="{StaticResource RoundButton}" FontSize="13" Margin="0,0,5,0"
                                         HorizontalAlignment="Left" VerticalAlignment="Center"
                                         Click="OnStepClick" ToolTip="{Binding StepTip}"
                                         AutomationProperties.Name="{Binding StepAccessibleName}"
                                         AutomationProperties.HelpText="{loc:T Chat.0676}"
                                         Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}">
                                     <DockPanel>
-                                        <TextBlock x:Name="StepBadgeText" Text="{Binding StepBadge}" VerticalAlignment="Center"
-                                                   FontFamily="{StaticResource Font.Code}" />
+                                        <TextBlock x:Name="StepBadgeText" Text="{Binding StepBadge}" VerticalAlignment="Center" />
                                         <TextBlock x:Name="StepNameText" Text="{Binding StepName}" TextTrimming="CharacterEllipsis"
-                                                   FontSize="12" FontWeight="Normal" VerticalAlignment="Center" Margin="8,0,0,0"
+                                                   FontWeight="Normal" VerticalAlignment="Center" Margin="8,0,0,0"
                                                    Foreground="{DynamicResource Brush.TextMuted}"
                                                    Visibility="{Binding StepName, Converter={StaticResource VisibleWhen}}" />
                                     </DockPanel>
@@ -1187,7 +1192,7 @@
                                         Visibility="{Binding HasTools, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <controls:HubIcon Kind="Terminal" Style="{StaticResource MetricIcon}" />
-                                        <TextBlock Text="{Binding RealToolCount}" FontFamily="{StaticResource Font.Code}" FontSize="12.5" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RealToolCount}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
 
@@ -1200,7 +1205,7 @@
                                         Visibility="{Binding HasSubagents, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <controls:HubIcon Kind="People" Style="{StaticResource MetricIcon}" />
-                                        <TextBlock Text="{Binding RealSubagentCount}" FontFamily="{StaticResource Font.Code}" FontSize="12.5" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RealSubagentCount}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
 
@@ -1213,7 +1218,7 @@
                                         Visibility="{Binding HasBackgroundCommands, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <controls:HubIcon Kind="Tasks" Style="{StaticResource MetricIcon}" />
-                                        <TextBlock Text="{Binding RealBackgroundCommandCount}" FontFamily="{StaticResource Font.Code}" FontSize="12.5" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RealBackgroundCommandCount}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
 
