@@ -15,7 +15,8 @@
     "reasoning_effort": null,
     "sandbox": "read-only",
     "approval_policy": "on-request",
-    "multi_agent": true
+    "multi_agent": true,
+    "concurrent_reasoning_summaries": false
   },
   "state_dir": "/absolute/path/to/connector-state",
   "poll": {

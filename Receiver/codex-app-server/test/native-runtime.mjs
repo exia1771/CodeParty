@@ -432,6 +432,21 @@ test('a native version without quota support clears its previous source', async 
   assert.equal(await runtime.readQuotaSnapshot(), null);
 });
 
+test('summary preference reaches new and resumed Codex threads without changing older CLIs', async t => {
+  for (const [mode, preference, expected] of [['desktop', undefined, false], ['desktop', true, true],
+    ['desktop', false, false], ['normal', true, undefined]]) {
+    const { runtime, events } = await setup(t, mode, { concurrentReasoningSummaries: preference, multiAgent: true });
+    await runtime.start();
+    const id = await runtime.open();
+    await runtime.close(id);
+    await runtime.open({ savedThreadId: id });
+    await runtime.close(id);
+    const requests = (await events()).filter(event => 'multiAgent' in event);
+    assert.deepEqual(requests.map(event => event.concurrentSummaries), [expected, expected]);
+    assert.ok(requests.every(event => event.multiAgent && event.mcpConfigured));
+  }
+});
+
 test('multi_agent turns on Codex sub-agents for started and resumed threads only when configured', async t => {
   const on = await setup(t, 'normal', { multiAgent: true });
   await on.runtime.start();

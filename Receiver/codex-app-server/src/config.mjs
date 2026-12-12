@@ -138,7 +138,7 @@ export async function loadConfig(file, environment = process.env, { wsl = detect
   try { browseRoots = normalizeConfiguredBrowseRoots(hub.browse_roots); } catch (error) { fail(error.message); }
   const codex = object(raw.codex, 'codex');
   keys(codex, ['executable', 'home', 'workspace', 'model', 'reasoning_effort', 'sandbox', 'approval_policy', 'multi_agent',
-    'service_tier', 'model_speeds', 'default_speed', 'context_window_tokens', 'auto_compact_token_limit'], 'codex');
+    'service_tier', 'model_speeds', 'default_speed', 'concurrent_reasoning_summaries', 'context_window_tokens', 'auto_compact_token_limit'], 'codex');
   const located = await desktopExecutable(absolute(codex.executable, 'codex.executable'));
   const executable = located.executable;
   const privateHome = absolute(codex.home, 'codex.home');
@@ -169,6 +169,8 @@ export async function loadConfig(file, environment = process.env, { wsl = detect
   // Codex sub-agents (`[features] multi_agent = true`, user 2026-11-07): on by default so long work can use helpers.
   if (codex.multi_agent !== undefined && typeof codex.multi_agent !== 'boolean') fail('codex.multi_agent must be true or false.');
   const multiAgent = codex.multi_agent ?? true;
+  if (codex.concurrent_reasoning_summaries !== undefined && typeof codex.concurrent_reasoning_summaries !== 'boolean')
+    fail('codex.concurrent_reasoning_summaries must be true or false.');
   if (codex.sandbox !== undefined && codex.sandbox !== 'read-only') fail('This prototype only supports codex.sandbox read-only.');
   if (codex.approval_policy !== undefined && codex.approval_policy !== 'on-request') fail('codex.approval_policy must be on-request.');
   const stateDir = absolute(raw.state_dir ?? path.join(privateHome, 'connector-state'), 'state_dir');
@@ -196,6 +198,7 @@ export async function loadConfig(file, environment = process.env, { wsl = detect
     hub: { baseUrl: parsed.origin + parsed.pathname.replace(/\/$/, ''), mode: token ? 'token' : 'discovery', token, tokenEnv, credential, credentialEnv, suggestedName, browseRoots },
     codex: { executable, home, workspace, model: followedHome ? null : model, reasoningEffort: followedHome ? null : reasoningEffort,
       sandbox: 'read-only', approvalPolicy: 'on-request', windows, multiAgent, attachmentReadRoots,
+      concurrentReasoningSummaries: codex.concurrent_reasoning_summaries ?? false,
       ...(contextWindowTokens !== null ? { contextWindowTokens } : {}),
       ...(autoCompactTokenLimit !== null ? { autoCompactTokenLimit } : {}),
       ...(customEnv.names.length ? { customEnvNames: customEnv.names } : {}),

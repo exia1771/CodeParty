@@ -38,6 +38,55 @@ test('Codex adapter streams readable summary sections and aligns canonical compl
   assert.equal(live().length, before, 'an item terminal fence rejects late deltas before reading them');
 });
 
+test('empty completions preserve only the streamed summary for the matching reasoning item', () => {
+  const { runtime, live } = setup();
+  const delta = (itemId, summaryIndex, text) =>
+    runtime._notification('item/reasoning/summaryTextDelta', params({ itemId, summaryIndex, delta: text }));
+  const finish = (id, summary) => runtime._notification('item/completed', params({ item: {
+    id, type: 'reasoning', summary, get content() { return secretGetter(); },
+  } }));
+  delta('first', 0, 'one');
+  delta('second', 0, 'another');
+  delta('first', 1, 'two');
+  finish('second', [' ', '']);
+  finish('first', []);
+  finish('empty', []);
+  assert.deepEqual(live().filter(e => e.type === 'complete').map(e => [e.activity_id, e.text]),
+    [['second', 'another'], ['first', 'one\n\ntwo'], ['empty', '']]);
+});
+
+test('late public summaries stay separate from replies and closed empty reasoning until the turn ends', () => {
+  const { runtime, live } = setup();
+  runtime._notification('item/completed', params({ item: { type: 'reasoning', id: 'empty', summary: [] } }));
+  runtime._notification('item/started', params({ item: { type: 'agentMessage', id: 'reply' } }));
+  const delta = (itemId, summaryIndex, text) =>
+    runtime._notification('item/reasoning/summaryTextDelta', params({ itemId, summaryIndex, delta: text }));
+  delta('empty', 0, 'late');
+  delta('reply', 0, 'one');
+  delta('empty', 0, ' summary');
+  delta('reply', 1, 'two');
+  runtime._notification('item/completed', params({ item: { type: 'agentMessage', id: 'reply' } }));
+  runtime._notification('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } });
+  const extra = live().filter(e => e.activity_id && !['empty', 'reply'].includes(e.activity_id));
+  assert.deepEqual(extra.filter(e => e.type === 'start').map(e => e.kind), ['thought', 'thought']);
+  assert.deepEqual(extra.filter(e => e.type === 'complete').map(e => [e.text, e.status]),
+    [['one\n\ntwo', 'completed'], ['late summary', 'completed']]);
+  assert.ok(live().filter(e => ['empty', 'reply'].includes(e.activity_id)).every(e => !e.text));
+  assert.equal(live().at(-1).type, 'end');
+  runtime._notification('item/reasoning/summaryTextDelta', params({ itemId: 'empty', summaryIndex: 0, get delta() { return secretGetter(); } }));
+});
+
+test('delayed summaries respect visibility changes without reading hidden text', () => {
+  const { runtime, live } = setup();
+  runtime._notification('item/started', params({ item: { type: 'commandExecution', id: 'cmd' } }));
+  runtime._notification('item/reasoning/summaryTextDelta', params({ itemId: 'cmd', summaryIndex: 0, delta: 'visible' }));
+  runtime.configureLiveActivity({ enabled: true, showThoughts: () => false });
+  runtime._notification('item/reasoning/summaryTextDelta', params({ itemId: 'cmd', summaryIndex: 0, get delta() { return secretGetter(); } }));
+  runtime.configureLiveActivity({ enabled: true, showThoughts: () => true });
+  runtime._notification('item/completed', params({ item: { type: 'commandExecution', id: 'cmd', status: 'completed' } }));
+  assert.ok(live().filter(e => e.type === 'complete').every(e => !e.text));
+});
+
 test('hidden summaries, reply bodies, raw reasoning and progress output are never read or forwarded', () => {
   const { runtime, live } = setup({ visible: false });
   runtime._notification('item/reasoning/summaryTextDelta', params({ itemId: 'hidden', summaryIndex: 0, get delta() { return secretGetter(); } }));

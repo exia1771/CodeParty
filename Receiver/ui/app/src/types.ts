@@ -20,6 +20,7 @@ export interface Settings {
   auto_compact_token_limit?: number | null;
   models?: ModelEntry[]; prices?: PriceEntry[];
   service_tier?: string | null; model_speeds?: ModelSpeed[]; default_speed?: string | null;
+  concurrent_reasoning_summaries?: boolean;
   version: string | null; invalid?: boolean;
 }
 

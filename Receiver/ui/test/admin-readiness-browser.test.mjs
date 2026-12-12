@@ -116,7 +116,12 @@ for (const section of ['codex', 'minimax']) {
     await withPage(t, f, async (page, base) => {
       await page.goto(base + `#/${f.target.target}/models`);
       const window = page.getByLabel('alpha Context window', { exact: true });
+      const summaries = page.getByRole('switch', { name: 'Concurrent reasoning summaries' });
       if (codex) {
+        assert.equal(await summaries.isChecked(), false);
+        await summaries.focus();
+        await page.keyboard.press('Space');
+        assert.equal(await summaries.isChecked(), true);
         await window.fill('400000');
         await page.getByLabel('alpha Auto-compact at', { exact: true }).fill('350000');
       } else {
@@ -135,9 +140,12 @@ for (const section of ['codex', 'minimax']) {
       assert.equal(f.target.settings.models[0].context_window_tokens, 400_000);
       assert.equal(f.target.settings.models[1].context_window_tokens, undefined);
       assert.equal(f.target.settings.models[0].auto_compact_token_limit, codex ? 350_000 : undefined);
+      assert.equal(f.target.settings.concurrent_reasoning_summaries, codex ? true : undefined);
       await page.reload();
       assert.equal(await window.inputValue(), '400000');
       assert.equal(await preview.first().textContent(), '400,000');
+      if (codex) assert.equal(await summaries.isChecked(), true);
+      else assert.equal(await summaries.count(), 0);
     });
   });
 }

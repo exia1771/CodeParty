@@ -36,6 +36,7 @@ export interface SettingsForm {
   prices: PriceRow[];
   serviceTier?: string | null;
   defaultSpeed?: string | null;
+  concurrentReasoningSummaries?: boolean;
   modelSpeeds?: ModelSpeed[];
   importedSpeed?: { tier: string | null; confirmed: boolean };
   /** Effort columns added by hand that no model has ticked yet. */
@@ -47,6 +48,7 @@ export interface SettingsPayload {
   context_window_tokens?: number | null;
   auto_compact_token_limit?: number | null;
   service_tier?: string | null; model_speeds?: ModelSpeed[]; default_speed?: string | null;
+  concurrent_reasoning_summaries?: boolean;
 }
 
 export const MAX_MODELS = 32;
@@ -99,6 +101,7 @@ export function settingsToForm(settings: Settings | null): SettingsForm {
     autoCompactTokenLimit: settings?.auto_compact_token_limit,
     serviceTier: settings?.service_tier,
     defaultSpeed: settings?.default_speed,
+    concurrentReasoningSummaries: settings?.concurrent_reasoning_summaries,
     modelSpeeds: settings?.model_speeds,
     models: (settings?.models ?? []).map(model => ({
       key: rowKey(), provider: model.provider ?? '', model_id: model.model_id,
@@ -192,6 +195,7 @@ export function formToSettings(form: SettingsForm): SettingsPayload {
     models,
     ...(tier !== undefined ? { service_tier: tier } : {}),
     ...(form.defaultSpeed !== undefined ? { default_speed: form.defaultSpeed } : {}),
+    ...(form.concurrentReasoningSummaries !== undefined ? { concurrent_reasoning_summaries: form.concurrentReasoningSummaries } : {}),
     ...(form.modelSpeeds !== undefined ? { model_speeds: form.modelSpeeds.filter(item => identities.has(modelImportKey(item, form.dsh))) } : {}),
     prices: form.prices.map(row => ({
       model_id: row.model_id.trim(),
@@ -213,7 +217,7 @@ export function jsonToSettingsForm(text: string, section: Settings['section'], l
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: langMsg('顶层应是对象：{ "model", "reasoning_effort", "models", "prices" }', 'Top-level value must be an object: { "model", "reasoning_effort", "models", "prices" }', lang) };
   const raw = value as Record<string, unknown>;
   const allowed = ['model', 'reasoning_effort', 'models', 'prices'];
-  if (section === 'codex') allowed.push('service_tier', 'model_speeds', 'default_speed', 'auto_compact_token_limit');
+  if (section === 'codex') allowed.push('service_tier', 'model_speeds', 'default_speed', 'concurrent_reasoning_summaries', 'auto_compact_token_limit');
   if (section === 'codex' || section === 'minimax') allowed.push('context_window_tokens');
   const unknown = Object.keys(raw).filter(key => !allowed.includes(key));
   if (unknown.length) return { error: langMsg(`不认识的字段：${unknown.join('、')}`, `Unknown fields: ${unknown.join(', ')}`, lang) };
@@ -247,6 +251,9 @@ export function jsonToSettingsForm(text: string, section: Settings['section'], l
     || raw.default_speed !== raw.default_speed.trim() || raw.default_speed.length > 64 || CONTROL.test(raw.default_speed))) {
     return { error: langMsg('default_speed 应是有效的速度档位或 null', 'default_speed must be a valid speed tier or null', lang) };
   }
+  if (raw.concurrent_reasoning_summaries !== undefined && typeof raw.concurrent_reasoning_summaries !== 'boolean') {
+    return { error: langMsg('concurrent_reasoning_summaries 应为 true 或 false', 'concurrent_reasoning_summaries must be true or false', lang) };
+  }
   const speeds = raw.model_speeds;
   if (speeds !== undefined && (!Array.isArray(speeds) || !speeds.every(item => item && typeof item.model_id === 'string'
     && (item.provider == null || typeof item.provider === 'string') && Array.isArray(item.service_tiers)
@@ -263,6 +270,7 @@ export function jsonToSettingsForm(text: string, section: Settings['section'], l
     models: models as ModelEntry[],
     service_tier: raw.service_tier as string | null | undefined,
     default_speed: raw.default_speed as string | null | undefined,
+    concurrent_reasoning_summaries: raw.concurrent_reasoning_summaries,
     model_speeds: speeds as ModelSpeed[] | undefined,
     prices: (prices as Partial<PriceEntry>[]).map(item => ({
       model_id: item.model_id!, currency: typeof item.currency === 'string' ? item.currency : '',

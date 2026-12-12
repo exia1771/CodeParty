@@ -394,7 +394,7 @@ export class NativeRuntime extends EventEmitter {
   constructor({ executable, home, workspace, model = null, reasoningEffort = null, defaultSpeed = null, token, hubUrl,
     contextWindowTokens = null, autoCompactTokenLimit = null, models = [],
     sandbox = 'read-only', approvalPolicy = 'on-request', log, args = [], windows = null, extensions = [], multiAgent = false,
-    stateDir = null, cacheDir = null, attachmentReadRoots = [], harnessAttachmentRoots = [], followNative = false, customEnvNames = [] }) {
+    concurrentReasoningSummaries = false, stateDir = null, cacheDir = null, attachmentReadRoots = [], harnessAttachmentRoots = [], followNative = false, customEnvNames = [] }) {
     super();
     if (!executable || !isAbsolute(home ?? '') || !isAbsolute(workspace ?? '')) {
       throw nativeError('CODEX_UNSUPPORTED', 'Codex executable and absolute dedicated home/workspace are required');
@@ -413,6 +413,7 @@ export class NativeRuntime extends EventEmitter {
       ? models : null;
     this.options = { executable, home, workspace, model, reasoningEffort, defaultSpeed, contextWindowTokens, autoCompactTokenLimit, token,
       hubUrl: hubUrl.replace(/\/$/, ''), sandbox, approvalPolicy, args, windows, multiAgent: multiAgent === true,
+      concurrentReasoningSummaries,
       stateDir, cacheDir, attachmentReadRoots, harnessAttachmentRoots, followNative, customEnvNames };
     // Codex app-server's turn/start accepts image inputs as data URLs; the model's own vision
     // capability is verified separately and is not inferred from this protocol support.
@@ -557,6 +558,7 @@ export class NativeRuntime extends EventEmitter {
       // 0.170+ confirms thread/settings/update; earlier builds (and thread/resume on 0.172)
       // do not apply a model/effort change to an existing history thread.
       this.supportsThreadSettingsUpdate = major > 0 || major === 0 && minor >= 172;
+      this.supportsConcurrentSummaries = major > 0 || major === 0 && minor >= 143;
       this.version = version;
       this._send({ method: 'initialized' });
       const readConfig = () => this._request('config/read', { includeLayers: false });
@@ -684,7 +686,11 @@ export class NativeRuntime extends EventEmitter {
           ...(o.reasoningEffort !== null ? { model_reasoning_effort: o.reasoningEffort } : {}),
           // Sub-agents ([features] multi_agent): their threads are tracked as background helpers of the route
           // (_background) and their approvals go to the route's card (_serverRequest).
-          ...(o.multiAgent ? { features: { ...(extensionState?.config.features ?? {}), multi_agent: true } } : {}),
+          ...(o.multiAgent || this.supportsConcurrentSummaries ? { features: {
+            ...extensionState?.config.features,
+            ...(o.multiAgent ? { multi_agent: true } : {}),
+            ...(this.supportsConcurrentSummaries ? { concurrent_reasoning_summaries: o.concurrentReasoningSummaries } : {}),
+          } } : {}),
           // The Hub's task list (receiver-work) comes from turn/plan/updated. Codex 0.152+ registers update_plan only with
           // tools.update_plan.enabled (2026-11-07: every Codex session showed 无计划活动, the tool was never offered); in
           // code mode it is reached as tools.update_plan inside exec and still emits the event. Older builds ignore the key.

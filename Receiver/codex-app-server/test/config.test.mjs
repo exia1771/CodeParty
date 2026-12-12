@@ -27,7 +27,7 @@ test('token mode uses safe defaults and does not require or inspect a model API 
   assert.equal(config.hub.token, TOKEN.HARNESSHUB_TOKEN);
   assert.equal(config.hub.credential, null);
   assert.equal(config.hub.baseUrl, 'http://127.0.0.1:5617');
-  assert.deepEqual(config.codex, { executable: process.execPath, home: path.join(dir, 'home'), workspace: path.join(dir, 'workspace'), model: null, reasoningEffort: null, sandbox: 'read-only', approvalPolicy: 'on-request', windows: null, multiAgent: true, attachmentReadRoots: [] });
+  assert.deepEqual(config.codex, { executable: process.execPath, home: path.join(dir, 'home'), workspace: path.join(dir, 'workspace'), model: null, reasoningEffort: null, sandbox: 'read-only', approvalPolicy: 'on-request', windows: null, multiAgent: true, concurrentReasoningSummaries: false, attachmentReadRoots: [] });
   assert.equal(config.experimental, null);
   assert.equal(config.stateDir, path.join(dir, 'home', 'connector-state'));
   assert.equal(config.poll.promptTimeoutMs, null);
@@ -164,12 +164,18 @@ for (const [name, change] of [
   ['long reasoning effort', raw => { raw.codex.reasoning_effort = 'x'.repeat(65); }],
   ['control characters in reasoning effort', raw => { raw.codex.reasoning_effort = 'high\n'; }],
   ['non-boolean multi_agent', raw => { raw.codex.multi_agent = 'yes'; }],
+  ['non-boolean concurrent summaries', raw => { raw.codex.concurrent_reasoning_summaries = 'false'; }],
 ]) {
   test(`rejects ${name} before checking auth and never reflects configuration values`, async t => {
     const { file } = await fixture(t, change);
     await assert.rejects(() => loadConfig(file, {}), error => error.code === 'CONFIG_INVALID' && !error.message.includes('synthetic-secret'));
   });
 }
+
+test('Codex concurrent summaries are opt-in per receiver', async t => {
+  const { file } = await fixture(t, raw => { raw.codex.concurrent_reasoning_summaries = true; });
+  assert.equal((await loadConfig(file, TOKEN)).codex.concurrentReasoningSummaries, true);
+});
 
 test('codex.multi_agent defaults on and can be turned off (user 2026-11-07: [features] multi_agent = true)', async t => {
   assert.equal((await loadConfig((await fixture(t)).file, TOKEN)).codex.multiAgent, true);

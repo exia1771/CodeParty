@@ -70,6 +70,7 @@
 - **工具审批卡**：需要人工确认的命令会在 Hub 聊天流生成一次性 `tool_approval` 卡片；支持按会话记住批准或按单次操作聚合批准。
 - **模型、Provider 与速度档位**：支持从 Codex 导入原生模型目录与速度档位（`codex.default_speed` / `serviceTierForTurn`），支持按 `(provider, model_id)` 切换模型与思考级别。
 - **实时工作台与额度同步**：同步 `live.work.v1` 实时流摘要、文件改动行数、后台终端/子代理状态，以及通过 `account/rateLimits/read` 同步 5 小时/周剩余额度与积分；支持分支好友克隆。
+- **并发思考摘要** 在「模型与费用 → 本机初始配置」中设置，保存并在空闲时重启接收端生效。默认关闭（`codex.concurrent_reasoning_summaries: false`），优先显示摘要。开启后，Codex 可能先返回操作，部分摘要可能缺失。两种模式都会在好友允许显示思考时接收本回合内晚到的公开摘要，无法确定对应步骤时单独显示。旧版 Codex 不支持此开关时沿用原有方式。
 
 - **上下文用量**：显示 Codex 原生报告的上下文占用和窗口大小。已核对 `codex-cli 0.177.0-alpha.2.1` 的 app-server 协议与隔离会话的 rollout 用量记录，两者均未提供系统、工具和消息各占多少 token。此版本的上下文卡片保留总量，不从聊天正文推算分类。
 - **上下文设置**：在「模型与费用 → 提供给 Hub 的模型」逐行设置上下文窗口和自动压缩阈值（Token），在「本机初始配置」选择模型即可查看引用值。保存后空闲重启接收端。窗口和阈值按 Provider 与模型 ID 匹配，写入本机 `models[]` 的 `context_window_tokens` 和 `auto_compact_token_limit`。缺省继承旧的 `codex` 设置，清空为 `null` 时沿用原生配置。切换到不同限制的模型时，已有历史的会话通过原生 fork 保留历史。实际窗口与压缩行为以 Codex 为准。

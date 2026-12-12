@@ -1,6 +1,7 @@
 // Codex app-server -> harness-neutral live.work.v1. Only readable summary text
 // may cross this boundary. Raw reasoning, reply text, tool output and progress
 // message bodies are deliberately never inspected.
+import { randomUUID } from 'node:crypto';
 import { StreamingText } from '../../../common/live-activity.mjs';
 import { msg } from '../../../common/locale.mjs';
 
@@ -66,6 +67,25 @@ export class CodexLiveActivity {
     return entry.text.value;
   }
 
+  #summaryEntry(id, method) {
+    const source = this.#items.get(id);
+    if (!source || source.kind === 'thought' && !source.closed) return this.#entry(id, 'thought');
+    // Codex can tag delayed summary deltas with the current reply/tool ID.
+    // Keep a separate display item without reopening or guessing a previous step.
+    if (source.closed && !source.emptySummary) return null;
+    if (!source.extraSummary && method === 'item/reasoning/summaryTextDelta' && this.showThoughts() === true) {
+      source.extraSummary = this.#entry(randomUUID(), 'thought');
+    }
+    return source.extraSummary;
+  }
+
+  #finishSummary(entry, status) {
+    if (!entry || entry.closed) return;
+    this.#send('complete', entry, { status, ...(this.#visible(entry) ? { text: this.#snapshot(entry) } : {}) });
+    entry.closed = true;
+    entry.text.clear();
+  }
+
   /** Clear summaries immediately if display permission changes during a turn. */
   refreshVisibility() {
     if (this.showThoughts() !== true) for (const item of this.#items.values()) item.text?.clear();
@@ -82,10 +102,13 @@ export class CodexLiveActivity {
       if (method === 'item/started') return true;
       let canonical;
       if (kind === 'thought' && this.#visible(entry) && Array.isArray(item.summary)) {
-        const parts = item.summary.slice(0, 64).filter(part => typeof part === 'string');
-        entry.text.replace(parts.join('\n\n'));
+        const summary = item.summary.slice(0, 64).filter(part => typeof part === 'string').join('\n\n');
+        // Codex can stream public summary deltas and still complete with an empty summary.
+        if (summary.trim()) entry.text.replace(summary);
         canonical = this.#snapshot(entry);
+        entry.emptySummary = !canonical.trim();
       }
+      this.#finishSummary(entry.extraSummary, 'completed');
       this.#send('complete', entry, { status: Object.hasOwn(statuses, item.status) ? statuses[item.status]
         : displayKinds.has(kind) || ['imageView', 'webSearch'].includes(item.type) ? 'completed' : 'unknown',
         ...(canonical !== undefined ? { text: canonical } : {}) });
@@ -95,7 +118,7 @@ export class CodexLiveActivity {
     }
     if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/summaryPartAdded') {
       if (!count(params?.summaryIndex)) return false;
-      const entry = this.#entry(params.itemId, 'thought');
+      const entry = this.#summaryEntry(params.itemId, method);
       if (!entry) return false;
       let snapshot;
       if (this.#visible(entry)) {
@@ -125,6 +148,7 @@ export class CodexLiveActivity {
 
   end(status = 'unknown') {
     if (this.#closed) return;
+    for (const entry of this.#items.values()) this.#finishSummary(entry.extraSummary, status);
     this.#send('end', null, { status });
     this.clear();
   }

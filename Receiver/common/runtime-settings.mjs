@@ -123,7 +123,7 @@ function tokenLimitFields(section) {
 
 function optionalSettingsFields(section) {
   const limits = tokenLimitFields(section);
-  return section === 'codex' ? ['service_tier', 'model_speeds', 'default_speed', ...limits] : limits;
+  return section === 'codex' ? ['service_tier', 'model_speeds', 'default_speed', 'concurrent_reasoning_summaries', ...limits] : limits;
 }
 
 function savedOptionalSettings(values, section) {
@@ -156,6 +156,10 @@ export function validateSettings(value, section) {
     result.service_tier = value.service_tier;
   }
   if (value.model_speeds !== undefined) result.model_speeds = normalizeModelSpeeds(value.model_speeds);
+  if (value.concurrent_reasoning_summaries !== undefined) {
+    if (typeof value.concurrent_reasoning_summaries !== 'boolean') invalid();
+    result.concurrent_reasoning_summaries = value.concurrent_reasoning_summaries;
+  }
   if (value.default_speed !== undefined) {
     if (value.default_speed !== null && !validServiceTier(value.default_speed)) invalid();
     result.default_speed = value.default_speed;

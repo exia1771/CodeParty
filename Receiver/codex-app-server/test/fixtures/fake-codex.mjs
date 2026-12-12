@@ -186,6 +186,7 @@ input.on('line', line => {
     configSafe: !JSON.stringify(request.params).includes('synthetic-secret'),
     sandbox: request.params.sandbox, approvalsReviewer: request.params.approvalsReviewer,
     multiAgent: request.params.config?.features?.multi_agent === true,
+    concurrentSummaries: request.params.config?.features?.concurrent_reasoning_summaries,
     updatePlan: request.params.config?.tools?.update_plan?.enabled === true });
     let metadata = mode === 'metadata-private'
       ? { model: 'synthetic-secret', modelProvider: 'bad\nprovider', reasoningEffort: 'x'.repeat(65) }

@@ -8,6 +8,17 @@ import { followVersion } from '../../common/native-harness.mjs';
 import * as settingsUi from '../app/src/lib/settings.ts';
 import { modelCatalogReader } from '../app/src/lib/native-model-catalog.ts';
 
+test('only Codex accepts boolean concurrent summaries in the JSON and table editors', () => {
+  for (const enabled of [true, false]) {
+    const json = JSON.stringify({ concurrent_reasoning_summaries: enabled });
+    const { form } = settingsUi.jsonToSettingsForm(json, 'codex');
+    assert.equal(form.concurrentReasoningSummaries, enabled);
+    assert.equal(JSON.parse(settingsUi.settingsToJson(form)).concurrent_reasoning_summaries, enabled);
+    assert.ok(settingsUi.jsonToSettingsForm(json, 'dsh').error);
+  }
+  assert.ok(settingsUi.jsonToSettingsForm('{"concurrent_reasoning_summaries":"false"}', 'codex').error);
+});
+
 test('reopening the DSH catalog shares a running read and only reuses a recent success', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   let calls = 0;

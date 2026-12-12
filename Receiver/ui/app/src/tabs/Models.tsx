@@ -7,7 +7,7 @@ import {
 } from '../lib/settings.ts';
 import { Icon } from '../components/icons.tsx';
 import { RestartNotice } from '../components/AppliedState.tsx';
-import { Button, Field, IconButton, JsonEditor, Notice, SaveBar, Section, Segmented } from '../components/ui.tsx';
+import { Button, Field, IconButton, JsonEditor, Notice, SaveBar, Section, Segmented, Switch } from '../components/ui.tsx';
 import { resolvedLang, t } from '../i18n.ts';
 import { notify, run } from '../store.ts';
 import type { Integration, Target } from '../types.ts';
@@ -375,6 +375,11 @@ export function Models({ integration, target }: { integration: Integration; targ
               {codex && <Field label={t('自动压缩阈值', 'Auto-compact at')}>
                 <output class="input mono model-reference">{formatLimit(initial.compact)}</output>
               </Field>}
+              {codex && <div class="field">
+                <Switch label={t('并发思考摘要', 'Concurrent reasoning summaries')} checked={form.concurrentReasoningSummaries ?? false}
+                  onChange={checked => update({ ...form, concurrentReasoningSummaries: checked })} />
+                <span class="field-hint">{t('关闭时优先显示摘要。开启后摘要可能晚到或缺失。旧版不支持时沿用原有方式。', 'Off prioritizes summary visibility. When on, summaries may arrive late or be missing. Older versions without support keep their original behavior.')}</span>
+              </div>}
               {codex && <Field label={t('默认速度', 'Default speed')} hint={t('保存并空闲重启后用于该实例的新回合。加速可能消耗更多额度或费用。', 'Used on new turns after saving and an idle restart. Faster tiers may consume more quota/cost.')}>
                 <select class="input" aria-label={t('Codex 默认速度', 'Codex default speed')} value={selectedSpeed}
                   onChange={event => update({ ...form, defaultSpeed: event.currentTarget.value || null })}>

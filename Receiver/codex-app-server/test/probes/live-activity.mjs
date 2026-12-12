@@ -23,8 +23,8 @@ const until = async predicate => {
 let release, requestCount = 0, stage = 'setup';
 const logs = [], events = [], completeEvents = [];
 const evidence = { realModelCalls: 0, isolatedHome: true, syntheticRequests: 0, version: null,
-  summaryBeforeCompletion: false, multipleSummaryUpdates: false, canonicalSummaryAligned: false,
-  replyAndRawReasoningOmitted: false, hiddenSummaryOmitted: false, activityEnded: false };
+  summaryBeforeCompletion: false, multipleSummaryUpdates: false, canonicalSummaryAligned: false, streamedSummaryRetained: false,
+  lateSummaryRetained: false, replyAndRawReasoningOmitted: false, hiddenSummaryOmitted: false, activityEnded: false };
 const server = createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk;
@@ -51,18 +51,25 @@ const server = createServer(async (request, response) => {
     status: 'completed', output: [reasoning, message], usage: { input_tokens: 1, output_tokens: 3, total_tokens: 4 } };
   send('response.created', { response: { ...result, status: 'in_progress', output: [] } });
   send('response.output_item.added', { output_index: 0, item: { ...reasoning, summary: [], content: [] } });
+  const startReply = () => {
+    send('response.output_item.done', { output_index: 0, item: reasoning });
+    send('response.output_item.added', { output_index: 1, item: { ...message, status: 'in_progress', content: [] } });
+  };
+  if (stage === 'late' || stage === 'stream-only') reasoning.summary = [];
+  if (stage === 'late') startReply();
   send('response.reasoning_summary_part.added', { item_id: reasonId, output_index: 0, summary_index: 0,
     part: { type: 'summary_text', text: '' } });
-  send('response.reasoning_summary_text.delta', { item_id: reasonId, output_index: 0, summary_index: 0, delta: 'SYNTHETIC_PARTIAL_SUMMARY' });
+  send('response.reasoning_summary_text.delta', { item_id: reasonId, output_index: 0, summary_index: 0, delta: 'SYNTHETIC_PARTIAL_SUMMARY ' + stage });
   await new Promise(resolve => { release = resolve; });
   for (let index = 0; index < 4; index++) {
     send('response.reasoning_summary_text.delta', { item_id: reasonId, output_index: 0, summary_index: 0, delta: ` part${index}` });
     await sleep(100);
   }
-  send('response.reasoning_summary_text.done', { item_id: reasonId, output_index: 0, summary_index: 0, text: 'SYNTHETIC_CANONICAL_SUMMARY' });
-  send('response.reasoning_summary_part.done', { item_id: reasonId, output_index: 0, summary_index: 0, part: reasoning.summary[0] });
-  send('response.output_item.done', { output_index: 0, item: reasoning });
-  send('response.output_item.added', { output_index: 1, item: { ...message, status: 'in_progress', content: [] } });
+  if (reasoning.summary.length) {
+    send('response.reasoning_summary_text.done', { item_id: reasonId, output_index: 0, summary_index: 0, text: 'SYNTHETIC_CANONICAL_SUMMARY' });
+    send('response.reasoning_summary_part.done', { item_id: reasonId, output_index: 0, summary_index: 0, part: reasoning.summary[0] });
+  }
+  if (stage !== 'late') startReply();
   send('response.content_part.added', { output_index: 1, item_id: messageId, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } });
   send('response.output_text.delta', { output_index: 1, item_id: messageId, content_index: 0, delta: 'SYNTHETIC_PRIVATE_REPLY' });
   send('response.output_text.done', { output_index: 1, item_id: messageId, content_index: 0, text: 'SYNTHETIC_PRIVATE_REPLY' });
@@ -83,7 +90,7 @@ try {
     '',
   ].join('\n'));
   runtime = new NativeRuntime({ executable, home, workspace, token: 'FIXED_FAKE_PROBE_TOKEN', hubUrl: url,
-    args: ['-c', 'features.apps=false'], log: (...value) => logs.push(value) });
+    concurrentReasoningSummaries: true, args: ['-c', 'features.apps=false'], log: (...value) => logs.push(value) });
   evidence.version = (await runtime.start()).version;
   const threadId = await runtime.open();
   let visible = true;
@@ -100,9 +107,10 @@ try {
     live?.apply(frame.event);
   });
   runtime.on('native-turn-completed', event => completeEvents.push(event));
-  for (const show of [true, false]) {
+  for (const variant of ['visible', 'stream-only', 'late', 'hidden']) {
+    stage = variant;
+    const show = stage !== 'hidden';
     visible = show; work.showThoughts = show;
-    stage = show ? 'visible' : 'hidden';
     const offset = events.length, completed = completeEvents.length;
     const prompt = runtime.prompt(threadId, 'Synthetic offline live-activity experiment.');
     void prompt.catch(() => {});
@@ -115,17 +123,21 @@ try {
     const result = await prompt;
     assert.equal(result.status, 'completed');
     const turnEvents = events.slice(offset);
+    const snapshot = work.snapshot();
+    const all = [...snapshot.steps.flatMap(step => step.items), ...(snapshot.unplanned_activity?.items ?? [])];
     if (show) {
       assert.ok(turnEvents.filter(event => event.type === 'update' && event.text).length > 1);
       evidence.multipleSummaryUpdates = true;
-      assert.ok(turnEvents.some(event => event.type === 'complete' && event.text === 'SYNTHETIC_CANONICAL_SUMMARY'));
-      evidence.canonicalSummaryAligned = true;
+      const expected = stage === 'visible' ? 'SYNTHETIC_CANONICAL_SUMMARY' : `SYNTHETIC_PARTIAL_SUMMARY ${stage} part0 part1 part2 part3`;
+      assert.ok(turnEvents.some(event => event.type === 'complete' && event.text === expected));
+      assert.equal(all.filter(item => item.kind === 'thought' && item.status === 'completed' && item.text === expected).length, 1);
+      if (stage === 'stream-only') evidence.streamedSummaryRetained = true;
+      else if (stage === 'late') evidence.lateSummaryRetained = true;
+      else evidence.canonicalSummaryAligned = true;
     } else {
       assert.ok(turnEvents.every(event => event.text === undefined));
       evidence.hiddenSummaryOmitted = true;
     }
-    const snapshot = work.snapshot();
-    const all = [...snapshot.steps.flatMap(step => step.items), ...(snapshot.unplanned_activity?.items ?? [])];
     assert.ok(all.every(item => item.status !== 'running'));
     assert.equal(live.closed, true);
   }

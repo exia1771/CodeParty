@@ -198,6 +198,25 @@ test('largest allowed Unicode directory stays below the 256 KiB transport limit'
 const pricesForSettings = [{ model_id: 'fixed-model', currency: 'USD', input_per_million: '1.250000',
   output_per_million: '2', cache_read_per_million: '0', cache_write_per_million: null }];
 
+test('Codex summary preference persists, changes the settings version and survives older editors', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'codex-summary-settings-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'config.json');
+  const defaults = { model: null, reasoning_effort: null };
+  let config = { codex: defaults };
+  await writeFile(file, JSON.stringify(config));
+  for (const enabled of [true, false]) {
+    const version = settingsVersion(config, 'codex');
+    await saveSettings(file, 'codex', { ...defaults, concurrent_reasoning_summaries: enabled }, version);
+    await saveSettings(file, 'codex', defaults);
+    config = JSON.parse(await readFile(file, 'utf8'));
+    assert.notEqual(settingsVersion(config, 'codex'), version);
+    assert.equal(configuredSettings(config, 'codex').concurrent_reasoning_summaries, enabled);
+  }
+  assert.throws(() => validateSettings({ ...defaults, concurrent_reasoning_summaries: null }, 'codex'), { status: 400 });
+  assert.throws(() => validateSettings({ ...defaults, concurrent_reasoning_summaries: true }, 'claude'), { status: 400 });
+});
+
 test('Codex speed imports round-trip locally and omitted speed defaults survive CAS saves', async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'codex-speed-settings-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
