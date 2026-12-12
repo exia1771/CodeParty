@@ -29,6 +29,11 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     private IReadOnlyList<PlanSegmentItem> historicalPlanSegments = [];
     private (string SessionKey, string Id)? pinned;
     private bool disposed;
+    private bool showsAllItems;
+    private (string SessionKey, string Id)? displayScope;
+
+    /// <summary>How many activities a timeline lists before the reader asks for the rest.</summary>
+    public const int InitialItemLimit = 12;
 
     public ActivityFlyoutViewModel(GroupViewModel group, MemberViewModel member, ActivityFlyoutMode mode, FriendActivityBubbleViewModel? sourceBubble = null)
     {
@@ -73,6 +78,15 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     public WorkPlanEntryViewModel? Entry { get; private set; }
     public bool HasEntry => Entry is not null;
     public bool HasItems => Entry?.HasActivity == true;
+    /// <summary>The activities actually listed: the newest <see cref="InitialItemLimit"/> until the reader expands the rest.</summary>
+    public IReadOnlyList<WorkItemViewModel> DisplayItems { get; private set; } = [];
+    public int TotalItemCount => Entry?.Items.Count ?? 0;
+    public int HiddenItemCount => Math.Max(0, TotalItemCount - DisplayItems.Count);
+    public bool HasHiddenItems => HiddenItemCount > 0;
+    /// <summary>A long timeline keeps its total on screen, folded or not.</summary>
+    public bool ShowsItemCount => TotalItemCount > InitialItemLimit;
+    public string TotalItemsText => Loc.F("Chat.Activity.TotalItems", TotalItemCount);
+    public string ShowAllItemsText => Loc.F("Chat.Activity.ShowAllItems", HiddenItemCount);
     /// <summary>Back to the task list from a step's activity.</summary>
     public bool CanShowPlan => IsActivityMode && (HasPlan || HasPlanEntriesNotRecorded);
 
@@ -108,6 +122,31 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
         Refresh();
     }
 
+    /// <summary>Lists the activities the first screen left out (2026-12-13 用户：“命令窗口打开全部的活动…限制首屏展开量”).</summary>
+    public void ShowAllItems()
+    {
+        if (showsAllItems) return;
+        showsAllItems = true;
+        Refresh();
+    }
+
+    /// <summary>Publishes the timeline and the folded view of it. Another timeline starts folded again.</summary>
+    private void Publish()
+    {
+        var scope = Entry is { } entry ? (entry.SessionKey, entry.Id) : ((string, string)?)null;
+        if (scope != displayScope)
+        {
+            displayScope = scope;
+            showsAllItems = false;
+        }
+
+        var items = Entry?.Items ?? [];
+        DisplayItems = showsAllItems || items.Count <= InitialItemLimit
+            ? items
+            : items.Skip(items.Count - InitialItemLimit).ToArray();
+        OnPropertyChanged(string.Empty);
+    }
+
     private void Refresh()
     {
         if (disposed) return;
@@ -129,7 +168,7 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
             Entry = pinned is { } histKey
                 ? WithStepActivity(Plan?.Entries.FirstOrDefault(step => step.Id == histKey.Id), now)
                 : historicalActivityEntry;
-            OnPropertyChanged(string.Empty);
+            Publish();
             return;
         }
 
@@ -138,7 +177,7 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
         {
             Entry = WithStepActivity(Plan?.Entries.FirstOrDefault(step => step.SessionKey == key.SessionKey && step.Id == key.Id), now);
             foreach (var item in Entry?.Items ?? []) item.Tick(now);
-            OnPropertyChanged(string.Empty);
+            Publish();
             return;
         }
         // Between two steps no step is active for a moment; falling back to the unplanned activity then swapped the whole
@@ -158,7 +197,7 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
         if (Entry is not { HasActivity: true } && sourceBubble is { AttributedTimelineActivities.Count: > 0 })
             Entry = BuildAttributedActivityEntry(sourceBubble, live: true, now);
         foreach (var item in Entry?.Items ?? []) item.Tick(now);
-        OnPropertyChanged(string.Empty);
+        Publish();
     }
 
     private WorkPlanEntryViewModel? WithStepActivity(WorkPlanEntryViewModel? step, DateTimeOffset now)

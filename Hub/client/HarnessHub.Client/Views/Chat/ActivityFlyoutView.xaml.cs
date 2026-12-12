@@ -28,6 +28,7 @@ public partial class ActivityFlyoutView : UserControl
     private double anchorViewportY;
     private bool followBottom = true;
     private bool restoringAnchor;
+    private bool keepAnchorOnce;
     private bool programmaticScroll;
     private int newCount;
     private bool dragging;
@@ -198,6 +199,18 @@ public partial class ActivityFlyoutView : UserControl
         }
     }
 
+    /// <summary>Lists the activities the first screen left out, keeping the rows the reader is looking at where they are.</summary>
+    private void OnShowAllActivityClick(object sender, RoutedEventArgs args)
+    {
+        if (Model is not { HasHiddenItems: true } model) return;
+        CaptureAnchor();
+        model.ShowAllItems();
+        keepAnchorOnce = true;
+        if (restoringAnchor) return; // the model change already queued one
+        restoringAnchor = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, RestoreAnchor);
+    }
+
     private void OnNewActivityClick(object sender, RoutedEventArgs args)
     {
         followBottom = true;
@@ -243,9 +256,10 @@ public partial class ActivityFlyoutView : UserControl
     /// <summary>Remember the first visible stable activity and its viewport offset before a refresh.</summary>
     private void CaptureAnchor()
     {
-        if (Model?.Entry is not { } entry || ActivityScroll is not { ViewportHeight: > 0 } scroll) return;
+        if (Model is not { } model || ActivityScroll is not { ViewportHeight: > 0 } scroll) return;
+        var items = model.DisplayItems;
         (string Id, int Index, double Top)? partial = null;
-        for (var index = 0; index < entry.Items.Count; index++)
+        for (var index = 0; index < items.Count; index++)
         {
             if (ActivityItems.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement container) continue;
             var top = container.TransformToAncestor(scroll).Transform(new Point(0, 0)).Y;
@@ -255,13 +269,13 @@ public partial class ActivityFlyoutView : UserControl
             // is a poor anchor: its top can stay while its new height pushes everything below it.
             if (top >= 0 && bottom <= scroll.ViewportHeight)
             {
-                anchorId = entry.Items[index].Id;
+                anchorId = items[index].Id;
                 anchorIndex = index;
                 anchorViewportY = top;
                 return;
             }
 
-            partial ??= (entry.Items[index].Id, index, top);
+            partial ??= (items[index].Id, index, top);
         }
 
         // Reading inside a row taller than the viewport (an unfolded thought) leaves no fully visible row. Anchor on the
@@ -282,10 +296,20 @@ public partial class ActivityFlyoutView : UserControl
     /// <summary>Keep the same visible activity at the same viewport coordinate when rows above change.</summary>
     private void RestoreAnchor()
     {
-        if (!restoringAnchor) return; // cancelled by the reader's own scroll
-        if (followBottom || anchorId is null || Model?.Entry is not { } entry || ActivityScroll is not { } scroll) { restoringAnchor = false; return; }
-        var item = entry.Items.FirstOrDefault(candidate => candidate.Id == anchorId)
-            ?? entry.Items.ElementAtOrDefault(anchorIndex);
+        if (!restoringAnchor) { keepAnchorOnce = false; return; } // cancelled by the reader's own scroll
+        // keepAnchorOnce: the reader asked for the folded activities; the rows above appear and the view must not jump,
+        // even when it was following the bottom.
+        if ((followBottom && !keepAnchorOnce) || anchorId is null || Model is not { } model || ActivityScroll is not { } scroll)
+        {
+            restoringAnchor = false;
+            keepAnchorOnce = false;
+            return;
+        }
+
+        keepAnchorOnce = false;
+        var items = model.DisplayItems;
+        var item = items.FirstOrDefault(candidate => candidate.Id == anchorId)
+            ?? items.ElementAtOrDefault(anchorIndex);
         if (item is null) { anchorId = null; restoringAnchor = false; return; }
         ActivityItems.UpdateLayout();
         if (ContainerFor(item) is not { } container) { restoringAnchor = false; return; }

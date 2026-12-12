@@ -6,6 +6,7 @@
              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
              xmlns:chat="clr-namespace:HarnessHub.Client.ViewModels.Chat"
              xmlns:chatViews="clr-namespace:HarnessHub.Client.Views.Chat"
+             xmlns:views="clr-namespace:HarnessHub.Client.Views"
              x:Name="BubbleRoot">
     <UserControl.Resources>
         <DataTemplate x:Key="TaskMenuHeader">
@@ -16,6 +17,60 @@
             </StackPanel>
         </DataTemplate>
 
+        <!-- 第二行徽标里会变的数字：按“同形状、每位换成 9、至少 N 位”预留宽度，跨位数（9→10、99→100）时宽度不变；
+             没有数字时不预留，徽标只占图标本身（2026-12-13 用户反馈）。 -->
+        <views:DigitSlotConverter x:Key="DigitSlot" />
+        <Style x:Key="MetricValue" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="MinWidth">
+                <Setter.Value>
+                    <MultiBinding Converter="{StaticResource DigitSlot}" ConverterParameter="3">
+                        <Binding Path="Text" RelativeSource="{RelativeSource Self}" />
+                        <Binding Path="FontFamily" RelativeSource="{RelativeSource Self}" />
+                        <Binding Path="FontSize" RelativeSource="{RelativeSource Self}" />
+                        <Binding Path="FontWeight" RelativeSource="{RelativeSource Self}" />
+                    </MultiBinding>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- 耗时 / 速率这类只会到两位数的值：至少留两位。 -->
+        <Style x:Key="MetricValueCompact" TargetType="TextBlock" BasedOn="{StaticResource MetricValue}">
+            <Setter Property="MinWidth">
+                <Setter.Value>
+                    <MultiBinding Converter="{StaticResource DigitSlot}" ConverterParameter="2">
+                        <Binding Path="Text" RelativeSource="{RelativeSource Self}" />
+                        <Binding Path="FontFamily" RelativeSource="{RelativeSource Self}" />
+                        <Binding Path="FontSize" RelativeSource="{RelativeSource Self}" />
+                        <Binding Path="FontWeight" RelativeSource="{RelativeSource Self}" />
+                    </MultiBinding>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 停止 / 继续：只有这个圆形按钮可点、可聚焦；外层状态药丸仅显示。 -->
+        <Style x:Key="TurnRingButton" TargetType="Button">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="Transparent">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="CompactGhostBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
@@ -116,15 +171,22 @@
             </Setter>
         </Style>
 
-        <Style x:Key="TurnAction" TargetType="Button" BasedOn="{StaticResource RoundButton}">
+        <!-- 状态药丸本身只是显示：等待 / 受阻仍按语义给文字上色，不再承担点击。 -->
+        <Style x:Key="TurnStatusBorder" TargetType="Border">
+            <Setter Property="Margin" Value="0,0,8,0" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="Padding" Value="11,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+            <Setter Property="BorderThickness" Value="1" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding IsWaiting}" Value="True">
-                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                    <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.Warning}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsBlocked}" Value="True">
-                    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                    <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.Danger}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -1088,43 +1150,58 @@
                                                MaxWidth="106" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}"
                                                ToolTip="{Binding SnapshotStatus}" Visibility="{Binding SnapshotStatus, Converter={StaticResource VisibleWhen}}" />
                                 </StackPanel>
-                                <Button x:Name="TurnActionButton" Style="{StaticResource TurnAction}" Margin="0,0,8,0"
-                                        Command="{Binding ToggleTurnCommand}" ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True"
-                                        AutomationProperties.Name="{Binding TurnTip}"
+                                <!-- 「工作中」这类状态只是显示：只有右侧的停止 / 继续按钮响应点击和键盘
+                                     （2026-12-13 用户：“工作中这个按钮触发区域只有中间的按钮才是，其他地方不会触发点击，仅作为显示”）。 -->
+                                <Border x:Name="TurnStatusPill" Style="{StaticResource TurnStatusBorder}"
                                         Visibility="{Binding HasTurn, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel x:Name="LiveStatusPill" Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding LiveStatusText}" VerticalAlignment="Center" MaxWidth="115"
-                                                   TextTrimming="CharacterEllipsis" Margin="0,0,7,0"
+                                                   TextTrimming="CharacterEllipsis" Margin="0,0,7,0" IsHitTestVisible="False"
                                                    Visibility="{Binding LiveStatusText, Converter={StaticResource VisibleWhen}}" />
-                                        <Border x:Name="TurnActionRing" UseLayoutRounding="False" Width="20" Height="20" CornerRadius="10" BorderThickness="1"
-                                                BorderBrush="{DynamicResource Brush.BorderStrong}" Background="{DynamicResource Brush.Surface.Card}">
-                                            <controls:HubIcon x:Name="TurnActionIcon" Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                <controls:HubIcon.Style>
-                                                    <Style TargetType="controls:HubIcon">
-                                                        <Setter Property="Kind" Value="Stop" />
-                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                        <Button x:Name="TurnActionButton" Style="{StaticResource TurnRingButton}"
+                                                Command="{Binding ToggleTurnCommand}" ToolTip="{Binding TurnTip}" ToolTipService.ShowOnDisabled="True"
+                                                AutomationProperties.Name="{Binding TurnTip}">
+                                            <Border x:Name="TurnActionRing" UseLayoutRounding="False" Width="20" Height="20" CornerRadius="10" BorderThickness="1">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                                        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
                                                         <Style.Triggers>
-                                                            <!-- Play spans x=7..20 on the 24-unit canvas. Center its outline in the 14 DIP slot. -->
-                                                        <Trigger Property="Kind" Value="Play">
-                                                            <Setter Property="RenderTransform">
-                                                                <Setter.Value><TranslateTransform X="-0.875" /></Setter.Value>
-                                                            </Setter>
-                                                        </Trigger>
-                                                        <DataTrigger Binding="{Binding TurnAction}" Value="resume">
-                                                                <Setter Property="Kind" Value="Play" />
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
-                                                                <Setter Property="Kind" Value="Play" />
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
-                                                            </DataTrigger>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                                                <Setter Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                                            </Trigger>
                                                         </Style.Triggers>
                                                     </Style>
-                                                </controls:HubIcon.Style>
-                                            </controls:HubIcon>
-                                        </Border>
+                                                </Border.Style>
+                                                <controls:HubIcon x:Name="TurnActionIcon" Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <controls:HubIcon.Style>
+                                                        <Style TargetType="controls:HubIcon">
+                                                            <Setter Property="Kind" Value="Stop" />
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                            <Style.Triggers>
+                                                                <!-- Play spans x=7..20 on the 24-unit canvas. Center its outline in the 14 DIP slot. -->
+                                                                <Trigger Property="Kind" Value="Play">
+                                                                    <Setter Property="RenderTransform">
+                                                                        <Setter.Value><TranslateTransform X="-0.875" /></Setter.Value>
+                                                                    </Setter>
+                                                                </Trigger>
+                                                                <DataTrigger Binding="{Binding TurnAction}" Value="resume">
+                                                                    <Setter Property="Kind" Value="Play" />
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding TurnAction}" Value="resuming">
+                                                                    <Setter Property="Kind" Value="Play" />
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </controls:HubIcon.Style>
+                                                </controls:HubIcon>
+                                            </Border>
+                                        </Button>
                                     </StackPanel>
-                                </Button>
+                                </Border>
                                 <Grid Visibility="{Binding HasTurn, Converter={StaticResource CollapsedWhen}}">
                                     <Border CornerRadius="10" Padding="8,4" Margin="0,1,6,1" VerticalAlignment="Center"
                                             Visibility="{Binding LiveStatusText, Converter={StaticResource VisibleWhen}}">
@@ -1216,7 +1293,7 @@
                                         Visibility="{Binding HasTools, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <controls:HubIcon Kind="Terminal" Style="{StaticResource MetricIcon}" />
-                                        <TextBlock Text="{Binding RealToolCount}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RealToolCount}" Style="{StaticResource MetricValue}" />
                                     </StackPanel>
                                 </Button>
 
@@ -1229,7 +1306,7 @@
                                         Visibility="{Binding HasSubagents, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <controls:HubIcon Kind="People" Style="{StaticResource MetricIcon}" />
-                                        <TextBlock Text="{Binding RealSubagentCount}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RealSubagentCount}" Style="{StaticResource MetricValue}" />
                                     </StackPanel>
                                 </Button>
 
@@ -1242,7 +1319,7 @@
                                         Visibility="{Binding HasBackgroundCommands, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <controls:HubIcon Kind="Tasks" Style="{StaticResource MetricIcon}" />
-                                        <TextBlock Text="{Binding RealBackgroundCommandCount}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RealBackgroundCommandCount}" Style="{StaticResource MetricValue}" />
                                     </StackPanel>
                                 </Button>
 
@@ -1250,7 +1327,7 @@
                                         Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal">
                                         <controls:HubIcon Kind="Clock" Style="{StaticResource MetricIcon}" />
-                                        <TextBlock Text="{Binding ElapsedText}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding ElapsedText}" Style="{StaticResource MetricValueCompact}" />
                                     </StackPanel>
                                 </Border>
                                 <Border x:Name="LiveContextMetric" Style="{StaticResource Metric}"
@@ -1259,23 +1336,35 @@
                                         Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal">
                                         <controls:HubIcon Kind="Token" Style="{StaticResource MetricIcon}" />
-                                        <TextBlock Text="{Binding LiveContextText}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding LiveContextText}" Style="{StaticResource MetricValue}" />
                                     </StackPanel>
                                 </Border>
                                 <Border x:Name="LiveThroughputMetric" Style="{StaticResource SpeedMetric}"
                                         ToolTip="{Binding LiveThroughputToolTip}" AutomationProperties.Name="{Binding LiveThroughputToolTip}"
                                         Visibility="{Binding ShowsSpeedMetric, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal">
-                                        <controls:HubIcon x:Name="ModelSpeedIcon" Kind="{Binding ModelSpeedIcon}" Style="{StaticResource MetricIcon}"
-                                                          AutomationProperties.Name="{Binding ModelSpeedName}" />
-                                        <TextBlock Text="{Binding LiveThroughputText}" VerticalAlignment="Center" />
+                                        <controls:HubIcon x:Name="ModelSpeedIcon" Kind="{Binding ModelSpeedIcon}"
+                                                          AutomationProperties.Name="{Binding ModelSpeedName}">
+                                            <controls:HubIcon.Style>
+                                                <Style TargetType="controls:HubIcon" BasedOn="{StaticResource MetricIcon}">
+                                                    <Style.Triggers>
+                                                        <!-- 没有速率数字时只显示图标本身，不留右侧间距
+                                                             （2026-12-13 用户：“闪电图标如果不显示数字，那么应该只显示图标自己，而不会有多出来的空白间距”）。 -->
+                                                        <DataTrigger Binding="{Binding LiveThroughputText}" Value="{x:Null}">
+                                                            <Setter Property="Margin" Value="0" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </controls:HubIcon.Style>
+                                        </controls:HubIcon>
+                                        <TextBlock Text="{Binding LiveThroughputText}" Style="{StaticResource MetricValueCompact}" />
                                     </StackPanel>
                                 </Border>
                                 <Border Style="{StaticResource SpeedMetric}" ToolTip="{loc:T Chat.Activity.LastSpeed}"
                                         Visibility="{Binding RecordedSpeed, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal">
                                         <controls:HubIcon Kind="Speedometer" Style="{StaticResource MetricIcon}" />
-                                        <TextBlock Text="{Binding RecordedSpeed}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RecordedSpeed}" Style="{StaticResource MetricValueCompact}" />
                                     </StackPanel>
                                 </Border>
                                 <Border x:Name="RecordedUsageMetric" Style="{StaticResource Metric}"
@@ -1284,7 +1373,7 @@
                                         Visibility="{Binding HasRecordedUsage, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal">
                                         <controls:HubIcon Kind="BarChart" Style="{StaticResource MetricIcon}" />
-                                        <TextBlock Text="{Binding RecordedUsageCountText}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding RecordedUsageCountText}" Style="{StaticResource MetricValue}" />
                                     </StackPanel>
                                 </Border>
                                 <!-- Pending model switch indicator -->
