@@ -527,7 +527,7 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                 Sequence = 3, ActivityId = "act-plan-1", AgentId = aliceId, MembershipId = aliceMem,
                 BranchId = branchId, SessionKey = "sess-alice-1", Kind = "plan", Subtype = "adjustment",
                 Status = "observed", StartedAt = now.AddMinutes(3), ObservedAt = now.AddMinutes(3),
-                TimeSource = "receiver_observed", SessionTaskId = sessionTaskId, StepsTotal = 3, StepsCompleted = 2, StepsInProgress = 1
+                TimeSource = "receiver_observed", SessionTaskId = sessionTaskId, StepsTotal = 3, StepsCompleted = 1, StepsInProgress = 1
             },
             new TimelineActivityView
             {
@@ -613,13 +613,13 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                 SessionTaskId: sessionTaskId,
                 PlanUpdatedAt: now.AddMinutes(3),
                 StepsTotal: 3,
-                StepsCompleted: 2,
+                StepsCompleted: 1,
                 StepsInProgress: 1,
                 Entries:
                 [
                     new ReceiverWorkPlanEntry { Id = "r1p1", Text = "定位令牌并发刷新竞态", Status = ReceiverWorkPlanStatuses.Completed },
-                    new ReceiverWorkPlanEntry { Id = "r1p2", Text = "隔离旧轮重连退避并对齐中性底色", Status = ReceiverWorkPlanStatuses.Completed },
-                    new ReceiverWorkPlanEntry { Id = "r1p3", Text = "持续运行并发压测帮手", Status = ReceiverWorkPlanStatuses.InProgress }
+                    new ReceiverWorkPlanEntry { Id = "r1p2", Text = "隔离旧轮重连退避并对齐中性底色", Status = ReceiverWorkPlanStatuses.InProgress },
+                    new ReceiverWorkPlanEntry { Id = "r1p3", Text = "整理并发测试结果", Status = ReceiverWorkPlanStatuses.Pending }
                 ]),
             Usage =
             [

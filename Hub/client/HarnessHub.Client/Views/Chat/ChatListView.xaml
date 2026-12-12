@@ -44,6 +44,7 @@
 
         <Style x:Key="ListRowButton" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="MinHeight" Value="40" />
@@ -59,6 +60,9 @@
                             <ContentPresenter />
                         </Border>
                         <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                                <Setter TargetName="Face" Property="CornerRadius" Value="9,9,0,0" />
+                            </DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
                             </Trigger>
@@ -66,7 +70,7 @@
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -115,6 +119,13 @@
                     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
                     <Setter Property="Margin" Value="0,3,0,5" />
                 </DataTrigger>
+                <!-- The group owns the only contour, including when a child is open. -->
+                <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
+                    <Setter Property="Background" Value="Transparent" />
+                    <Setter Property="BorderBrush" Value="Transparent" />
+                    <Setter Property="BorderThickness" Value="0" />
+                    <Setter Property="Margin" Value="0" />
+                </DataTrigger>
             </Style.Triggers>
         </Style>
         <Style x:Key="RowDetailHost" TargetType="Border">
@@ -137,6 +148,19 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
+        <Style x:Key="ActivityHeading" TargetType="Button" BasedOn="{StaticResource RecordHeading}">
+            <!-- Focus lives on the operation glyph, so it does not draw a second card inside the group. -->
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource Brush.Surface.SelectedRow}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
+                    <Setter Property="Background" Value="Transparent" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="RecordChevron" TargetType="controls:HubIcon">
             <Setter Property="Width" Value="14" />
             <Setter Property="Height" Value="14" />
@@ -146,6 +170,7 @@
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
                     <Setter Property="behaviors:Motion.Turn" Value="180" />
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -702,8 +727,8 @@
                         </TextBlock.Style>
                     </TextBlock>
                     <TextBlock x:Name="OperationKind" Text="{Binding KindLabel}" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
-                    <TextBlock x:Name="Preview" Text="{Binding Preview}" Margin="8,0,0,0" FontSize="13" Foreground="{DynamicResource Brush.Text}"
-                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <TextBlock x:Name="Preview" Text="{Binding Preview}" ToolTip="{Binding Preview}" Margin="8,0,0,0"
+                               FontSize="13" Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                 </DockPanel>
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Timing}" Style="{StaticResource RowMeta}" Margin="0,0,8,0"
@@ -717,7 +742,6 @@
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsExpanded}" Value="True">
                     <Setter TargetName="Preview" Property="FontWeight" Value="SemiBold" />
-                    <Setter TargetName="Preview" Property="TextWrapping" Value="Wrap" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IconKind}" Value="Sparkle">
                     <Setter TargetName="OperationGlyph" Property="Background" Value="{DynamicResource Brush.Timeline.SkillSoft}" />
@@ -737,61 +761,101 @@
                 <DataTrigger Binding="{Binding StatusIconKind}" Value="Play">
                     <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+                    <Setter TargetName="OperationGlyph" Property="BorderBrush" Value="{DynamicResource Brush.FocusRing}" />
+                    <Setter TargetName="OperationGlyph" Property="BorderThickness" Value="2" />
+                </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
         <DataTemplate x:Key="ActivityRow">
             <Border Style="{StaticResource Record}" Tag="{Binding IsExpanded}">
-            <StackPanel>
-                <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Tag="{Binding IsExpanded}" Click="OnRowClick"
-                        Content="{Binding}" ContentTemplate="{StaticResource ActivityHeader}" />
-                <Border x:Name="ActivityDetail" Style="{StaticResource RowDetailHost}" Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
-                    <DockPanel>
-                        <Button DockPanel.Dock="Right" Style="{StaticResource ChatJump}" Click="OnLocateInChatClick"
-                                Visibility="{Binding UserAnchorMessageId, Converter={StaticResource VisibleWhen}}" />
+                <StackPanel>
+                    <Button x:Name="RowButton" Style="{StaticResource ActivityHeading}" Tag="{Binding IsExpanded}" Click="OnRowClick"
+                            Content="{Binding}" ContentTemplate="{StaticResource ActivityHeader}" />
+                    <!-- Same body inset as the header: 4 + 44 (time) + 28 (icon) + 12. -->
+                    <Border x:Name="ActivityDetail" Style="{StaticResource RowDetailHost}" Padding="88,5,4,9"
+                            IsVisibleChanged="OnActivityDetailVisibilityChanged"
+                            Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
                         <StackPanel>
-                            <WrapPanel>
-                                <TextBlock Text="{Binding StatusText}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.TextMuted}" Style="{StaticResource RowMeta}" />
-                                <TextBlock Text="{Binding TimeRange}" Margin="8,0,0,0" Style="{StaticResource RowMeta}" />
-                                <TextBlock Text="{Binding MetaText}" Margin="8,0,0,0" Style="{StaticResource RowMeta}" />
-                            </WrapPanel>
-                            <ItemsControl ItemsSource="{Binding PlanEntries}" Focusable="False">
+                            <DockPanel x:Name="ActivityMetadata">
+                                <Button x:Name="ActivityJump" DockPanel.Dock="Right" Style="{StaticResource ChatJump}" Click="OnLocateInChatClick"
+                                        Visibility="{Binding UserAnchorMessageId, Converter={StaticResource VisibleWhen}}" />
+                                <WrapPanel VerticalAlignment="Center">
+                                    <TextBlock x:Name="ActivityStatus" Text="{Binding StatusText}" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.TextMuted}" Style="{StaticResource RowMeta}" />
+                                    <TextBlock Text="{Binding TimeRange}" Margin="8,0,0,0" Style="{StaticResource RowMeta}" />
+                                    <TextBlock Text="{Binding MetaText}" Margin="8,0,0,0" Style="{StaticResource RowMeta}" />
+                                </WrapPanel>
+                            </DockPanel>
+                            <ItemsControl ItemsSource="{Binding PlanEntries}" Focusable="False" Margin="0,0,16,0">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <DockPanel Margin="0,5,0,0">
-                                            <controls:HubIcon x:Name="Step" Kind="Clock" Width="13" Height="13" Margin="0,0,8,0"
-                                                              Foreground="{DynamicResource Brush.TextMuted}" />
-                                            <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
-                                        </DockPanel>
+                                        <Border x:Name="StepBand" CornerRadius="6" Padding="8,5" Margin="0,1">
+                                            <DockPanel>
+                                                <controls:HubIcon x:Name="Step" Kind="Clock" Width="14" Height="14" Margin="0,0,9,0"
+                                                                  ToolTip="{loc:T Work.0226}" AutomationProperties.Name="{loc:T Work.0226}"
+                                                                  Foreground="{DynamicResource Brush.TextSubtle}" />
+                                                <TextBlock x:Name="StepText" Text="{Binding Text}" FontSize="13"
+                                                           TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                            </DockPanel>
+                                        </Border>
                                         <DataTemplate.Triggers>
                                             <DataTrigger Binding="{Binding Status}" Value="completed">
                                                 <Setter TargetName="Step" Property="Kind" Value="Check" />
+                                                <Setter TargetName="Step" Property="ToolTip" Value="{loc:T Chat.List.Status.Check}" />
+                                                <Setter TargetName="Step" Property="AutomationProperties.Name" Value="{loc:T Chat.List.Status.Check}" />
                                                 <Setter TargetName="Step" Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+                                                <Setter TargetName="StepText" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding Status}" Value="in_progress">
+                                                <Setter TargetName="StepBand" Property="Background" Value="{DynamicResource Brush.Timeline.PlanSoft}" />
                                                 <Setter TargetName="Step" Property="Kind" Value="Play" />
-                                                <Setter TargetName="Step" Property="Foreground" Value="{DynamicResource Brush.Presence.Working}" />
+                                                <Setter TargetName="Step" Property="ToolTip" Value="{loc:T Ui.0053}" />
+                                                <Setter TargetName="Step" Property="AutomationProperties.Name" Value="{loc:T Ui.0053}" />
+                                                <Setter TargetName="Step" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
+                                                <Setter TargetName="StepText" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
+                                                <Setter TargetName="StepText" Property="FontWeight" Value="SemiBold" />
                                             </DataTrigger>
                                         </DataTemplate.Triggers>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                         </StackPanel>
-                    </DockPanel>
-                </Border>
-            </StackPanel>
+                    </Border>
+                </StackPanel>
             </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
+                    <Setter TargetName="ActivityDetail" Property="BorderThickness" Value="0" />
+                    <Setter TargetName="ActivityDetail" Property="Padding" Value="88,0,4,7" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
-
         <DataTemplate x:Key="ActivityGroupRow">
-            <StackPanel>
-                <Button x:Name="RowButton" Style="{StaticResource RecordHeading}" Tag="{Binding IsExpanded}" Click="OnRowClick"
-                        Content="{Binding}" ContentTemplate="{StaticResource ActivityHeader}" />
-                <Grid>
-                    <Border Width="2" HorizontalAlignment="Left" Background="{DynamicResource Brush.AccentSoft}" Margin="0" />
-                    <ItemsControl x:Name="Details" Focusable="False" ItemTemplate="{StaticResource ActivityRow}" />
-                </Grid>
-            </StackPanel>
+            <Border Style="{StaticResource Record}" Tag="{Binding IsExpanded}">
+                <StackPanel>
+                    <Button x:Name="RowButton" Style="{StaticResource ActivityHeading}" Tag="{Binding IsExpanded}"
+                            Click="OnRowClick" Content="{Binding}" ContentTemplate="{StaticResource ActivityHeader}" />
+                    <Grid Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}"
+                          IsVisibleChanged="OnActivityDetailVisibilityChanged" Margin="0,2,0,4">
+                        <Border Width="2" CornerRadius="1" HorizontalAlignment="Left" Margin="10,5"
+                                Background="{DynamicResource Brush.AccentSoft}" />
+                        <ItemsControl x:Name="Details" Focusable="False" ItemTemplate="{StaticResource ActivityRow}">
+                            <ItemsControl.Style>
+                                <Style TargetType="ItemsControl">
+                                    <Setter Property="Margin" Value="32,0,0,0" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True">
+                                            <Setter Property="Margin" Value="20,0,0,0" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ItemsControl.Style>
+                        </ItemsControl>
+                    </Grid>
+                </StackPanel>
+            </Border>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsExpanded}" Value="True">
                     <Setter TargetName="Details" Property="ItemsSource" Value="{Binding Items}" />

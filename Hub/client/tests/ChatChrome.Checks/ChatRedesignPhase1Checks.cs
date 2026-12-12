@@ -2477,7 +2477,7 @@ internal static class ChatRedesignPhase1Checks
         var daveBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == fixture.Dave.AgentId);
 
         Assert(aliceR1Snap.AnchorRootMessageId == fixture.Root1.MessageId && aliceR1Snap.IsHistoricalBackgroundRunning
-            && aliceR1Snap.HasPlanProgress && aliceR1Snap.PlanFractionText == "2/3" && aliceR1Snap.RealToolCount == 2
+            && aliceR1Snap.HasPlanProgress && aliceR1Snap.PlanFractionText == "1/3" && aliceR1Snap.RealToolCount == 2
             && aliceR1Snap.HasActivitySnapshot && aliceR1Snap.SnapshotStatus == "已回复" && aliceR1Snap.HasElapsed
             && aliceR1Snap.HasRecordedUsage && aliceR1Snap.RecordedUsageSamples.Count == 2
             && !aliceR1Snap.ShowsContextRing && !aliceR1Snap.HasLiveContext && !aliceR1Snap.HasLiveThroughput && !aliceR1Snap.HasTurn
@@ -2565,12 +2565,12 @@ internal static class ChatRedesignPhase1Checks
             "status and action were not combined or the metrics were not on their own row");
 
         Assert(!((FrameworkElement)r1View.FindName("BubbleContextRing")).IsVisible
-            && r1StepBtn.IsVisible && ((TextBlock)r1View.FindName("StepBadgeText")).Text == "Step 3 of 3"
+            && r1StepBtn.IsVisible && ((TextBlock)r1View.FindName("StepBadgeText")).Text == "Step 2 of 3"
             && !r1TurnBtn.IsVisible
             && !((FrameworkElement)r1View.FindName("LiveContextMetric")).IsVisible
             && !((FrameworkElement)r1View.FindName("LiveThroughputMetric")).IsVisible
             && ((FrameworkElement)r1View.FindName("SnapshotBadge")).IsVisible,
-            "historical Alice R1 snapshot view missing Step 3 of 3 or leaked live ring/stop/metrics");
+            "historical Alice R1 snapshot view missing Step 2 of 3 or leaked live ring/stop/metrics");
 
         var content = (FrameworkElement)chat.FindName("ActivityFlyoutContent");
         void OpenStep(string stepId)
@@ -2609,7 +2609,7 @@ internal static class ChatRedesignPhase1Checks
 
         Assert(((TextBlock)chat.FindName("ComposerPlaceholder")).Text == group.ComposerHint, "unexpected composer hint");
 
-        // Real click on HISTORICAL Round 1 Step 3 of 3 -> opens Round 1's own 3-step plan (NEVER Round 2's 4 steps)!
+        // Real click on HISTORICAL Round 1 Step 2 of 3 -> opens Round 1's own 3-step plan (NEVER Round 2's 4 steps)!
         r1StepBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         Drain();
         Assert(chat.ActivityFlyoutModel is { IsPlanMode: true, IsHistoricalRound: true, CanPopOut: false, Plan.Total: 3 }
@@ -2831,7 +2831,7 @@ internal static class ChatRedesignPhase1Checks
         listRows.ScrollIntoView(fixture.PendingApproval);
         listRows.UpdateLayout();
         Drain();
-        Assert(listSurface.RowWidth / listSurface.ActualWidth is >= .80 and <= .85, "wide timeline side margins are outside 15-20%");
+        Assert(listSurface.RowWidth / listSurface.ActualWidth is >= .75 and <= .77, "wide timeline did not narrow to 76%");
         var approvalRow = Descendants<Button>(RealizeListRow(fixture.PendingApproval, "approval")).Single(b => b.Name == "RowButton");
         Assert(fixture.PendingApproval.IsListExpanded && approvalRow.IsVisible, "pending card did not open under its row");
         InvokeButton(approvalRow);
@@ -2869,6 +2869,7 @@ internal static class ChatRedesignPhase1Checks
             "group or tool did not open inline");
         Descendants<ScrollViewer>(listRows).First().ScrollToBottom();
         Drain();
+        CheckToolHierarchy(listRows, run, 32);
         fixture.CaptureWindow(output, "timeline-tool-light.png");
         InvokeButton(toolButton);
         var command = listSurface.VisibleRows.OfType<ChatListBackgroundRowViewModel>()
@@ -2891,6 +2892,7 @@ internal static class ChatRedesignPhase1Checks
         Assert(planRow.PlanEntries?.Count == 3 && planRow.StatusIconKind == "Info", "plan snapshot or observed status missing");
         Descendants<ScrollViewer>(listRows).First().ScrollToTop();
         Drain();
+        CheckPlanHierarchy(listRows, planRow);
         fixture.CaptureWindow(output, "timeline-plan-light.png");
         InvokeButton(planHeader);
         Drain();
@@ -3150,6 +3152,46 @@ internal static class ChatRedesignPhase1Checks
             "opened off-page pending card did not expose live Confirm/Decline actions");
     }
 
+    private static void CheckToolHierarchy(ListBox rows, ChatListActivityGroupViewModel run, int indent)
+    {
+        var root = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(run);
+        var buttons = Descendants<Button>(root).Where(button => button.Name == "RowButton").ToArray();
+        var parent = buttons.Single(button => button.DataContext == run);
+        var children = buttons.Where(button => button.DataContext is ChatListActivityRowViewModel).ToArray();
+        double Left(FrameworkElement element) => element.TranslatePoint(default, rows).X;
+        Assert(children.Length == run.Items.Count && children.All(child => child.ActualHeight <= 42
+            && Math.Abs(Left(child) - Left(parent) - indent) <= 1),
+            $"tool headers lost their single-line {indent} DIP indentation");
+        var tool = children.First();
+        var label = Descendants<TextBlock>(tool).Single(text => text.Name == "OperationKind");
+        var detail = Descendants<TextBlock>(root).Single(text => text.Name == "ActivityStatus" && text.IsVisible);
+        Assert(Math.Abs(Left(label) - Left(detail)) <= 1, "tool detail did not align under its own body");
+        Assert(Descendants<Border>(root).Count(border => border.IsVisible && border.Tag is true && border.BorderThickness.Left > 0) == 1,
+            "an expanded tool added a second frame inside the group");
+        Assert(!Descendants<Button>(root).Any(b => b.Name == "ActivityJump" && b.IsVisible),
+            "a tool without a confirmed anchor acquired a jump action");
+        var background = rows.Items.OfType<ChatListBackgroundRowViewModel>().Single(row => row.Item.Row.Source.Task.Id == "bg-alice-cmd1");
+        var command = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(background);
+        var commandRow = Descendants<Button>(command).Single(button => button.Name == "RowButton");
+        Assert(Math.Abs(Left(commandRow) - Left(parent)) <= 1, "group header shifted away from the independent background row");
+    }
+
+    private static void CheckPlanHierarchy(ListBox rows, ChatListActivityRowViewModel plan)
+    {
+        var root = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(plan);
+        var jump = Descendants<Button>(root).Single(button => button.Name == "ActivityJump" && button.IsVisible);
+        var status = Descendants<TextBlock>(root).Single(text => text.Name == "ActivityStatus");
+        double CenterY(FrameworkElement element) => element.TranslatePoint(new Point(0, element.ActualHeight / 2), root).Y;
+        Assert(plan.UserAnchorMessageId is not null && Math.Abs(CenterY(jump) - CenterY(status)) <= 1
+            && root.ActualWidth - jump.TranslatePoint(new Point(jump.ActualWidth, 0), root).X <= 10,
+            "plan jump did not sit at the right end of the metadata row");
+        var steps = Descendants<HubIcon>(root).Where(icon => icon.Name == "Step").ToArray();
+        Assert(steps.Select(icon => icon.Kind).SequenceEqual(new[] { "Check", "Play", "Clock" })
+            && Descendants<TextBlock>(root).Single(text => text.Name == "StepText" && text.FontWeight == FontWeights.SemiBold)
+                .DataContext is ReceiverWorkPlanEntry { Status: ReceiverWorkPlanStatuses.InProgress },
+            "the current plan step is not distinct from completed and pending steps");
+    }
+
     private static void CheckTimelinePopout(Phase1MainWindowFixture fixture, string? output)
     {
         var pop = new ChatWindow(new ChatWindowViewModel(fixture.Shell, fixture.Group))
@@ -3158,6 +3200,10 @@ internal static class ChatRedesignPhase1Checks
         try
         {
             var chat = (ChatView)pop.FindName("Chat");
+            var surface = (ChatListView)chat.FindName("ListSurface");
+            // The fixture uses a synthetic channel without a project ID. Resolve the same
+            // project/branch attribution as the main window, without fabricating an anchor.
+            surface.UseAttributionSource(new ChatListGatewayAttributionSource(fixture.Gateway), fixture.ProjectId, fixture.BranchId);
             chat.SetListMode(true);
             Drain();
             var filter = (ToggleButton)chat.FindName("ListFilterButton");
@@ -3183,6 +3229,73 @@ internal static class ChatRedesignPhase1Checks
             Drain();
             Assert(!popup.IsOpen && filter.IsChecked == false, "Escape on the trigger did not close the pointer-opened popup");
             Phase1MainWindowFixture.SaveElement(pop, output, "timeline-popout-480.png");
+
+            var rows = (ListBox)surface.FindName("Rows");
+            var viewer = Descendants<ScrollViewer>(rows).First();
+            var run = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(group =>
+                group.Items.Any(item => item.View.ActivityId == "list-read"));
+            var plan = surface.Activities!.Items.Single(item => item.View.ActivityId == "act-plan-1");
+            Button Header(object row)
+            {
+                rows.ScrollIntoView(row);
+                rows.UpdateLayout();
+                Drain();
+                var container = (DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(row);
+                return Descendants<Button>(container).Single(button => button.Name == "RowButton" && button.DataContext == row);
+            }
+            pop.Activate();
+            foreach (var width in new[] { 480, 1100 })
+            {
+                pop.Width = width;
+                Drain();
+                viewer.ScrollToBottom();
+                Drain();
+                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-closed-{width}.png");
+                var header = Header(run);
+                Assert(header.Focus(), "group header could not receive focus");
+                InvokeButton(header);
+                Drain();
+                Assert(header.IsKeyboardFocused && run.IsExpanded, "expanding the group moved focus");
+                var tool = Descendants<Button>((DependencyObject)rows.ItemContainerGenerator.ContainerFromItem(run))
+                    .Single(button => button.Name == "RowButton" && button.DataContext == run.Items[0]);
+                Assert(tool.Focus(), "tool could not receive focus");
+                InvokeButton(tool);
+                Drain();
+                Assert(tool.IsKeyboardFocused && run.Items[0].IsExpanded
+                    && Descendants<Border>(tool).Single(b => b.Name == "OperationGlyph").BorderThickness.Left == 2,
+                    "the opened tool lost focus or its focus indicator");
+                viewer.ScrollToBottom();
+                Drain();
+                var column = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(run);
+                Assert(Math.Abs(column.ActualWidth - surface.RowWidth) <= 1 &&
+                    (width == 480 ? column.ActualWidth >= 430 : column.ActualWidth is >= 822 and <= 849),
+                    $"reading width {column.ActualWidth} at {pop.ActualWidth} DIP");
+                Console.WriteLine($"Timeline {pop.ActualWidth} DIP: column {column.ActualWidth} DIP");
+                CheckToolHierarchy(rows, run, width == 480 ? 20 : 32);
+                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-tools-{width}.png");
+                InvokeButton(tool);
+                Drain();
+                Assert(tool.IsKeyboardFocused && !run.Items[0].IsExpanded, "closing a tool moved focus");
+                header.Focus();
+                InvokeButton(header);
+                Drain();
+                Assert(header.IsKeyboardFocused && !run.IsExpanded, "closing the group moved focus");
+                viewer.ScrollToTop();
+                Drain();
+                var planButton = Header(plan);
+                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-closed-{width}.png");
+                Assert(planButton.Focus(), "the plan header could not receive focus");
+                InvokeButton(planButton);
+                Drain();
+                Assert(planButton.IsKeyboardFocused && plan.IsExpanded, "opening the plan moved focus");
+                rows.ScrollIntoView(plan);
+                Drain();
+                CheckPlanHierarchy(rows, plan);
+                Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-plan-{width}.png");
+                InvokeButton(planButton);
+                Drain();
+                Assert(planButton.IsKeyboardFocused && !plan.IsExpanded, "closing the plan moved focus");
+            }
         }
         finally
         {

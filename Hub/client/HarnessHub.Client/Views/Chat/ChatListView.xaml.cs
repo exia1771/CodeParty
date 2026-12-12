@@ -1308,8 +1308,14 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private void UpdateRowWidth()
     {
         if (ActualWidth <= 0) return;
-        // Center a single reading column. Keep compact windows usable at the minimum width.
-        RowWidth = Math.Floor(ActualWidth >= 640 ? ActualWidth * .83 : Math.Min(ActualWidth - 36, 532));
+        // Keep the compact gutters; grow beyond the existing 532 DIP compact column at 76%.
+        RowWidth = Math.Floor(Math.Min(ActualWidth - 36, Math.Max(532, ActualWidth * .76)));
+    }
+
+    private void OnActivityDetailVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (args.NewValue is true && sender is FrameworkElement { IsLoaded: true } detail)
+            Motion.Enter(detail, offsetY: -4, duration: Motion.Feedback);
     }
 
     private void SetActivityExpanded(ChatListActivityRowViewModel row, bool expanded)
