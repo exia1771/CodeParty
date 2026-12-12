@@ -77,7 +77,13 @@ public sealed partial class GroupViewModel
         var last = -1;
         for (var i = thread.Replies.Count - 1; i >= 0; i--)
         {
-            var idx = items.IndexOf(thread.Replies[i]);
+            var reply = thread.Replies[i];
+            var idx = items.IndexOf(reply);
+            if (idx < 0 && reply is MessageItemViewModel { MessageId: { } replyId }
+                && ChatStream.ResolveDisplayItem(replyId) is { } hosted)
+            {
+                idx = items.IndexOf(hosted);
+            }
             if (idx > rootIndex)
             {
                 last = idx;

@@ -271,7 +271,10 @@ public partial class ChatNavigator : UserControl
         if (scroll is null || group.FindInlineThread(cue.RootId) is not { } thread || thread.Root.IsThreadFolded) return false;
         var reply = thread.Replies.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId == cue.ReplyMessageId);
         if (reply is null) return false;
-        if (list.ItemContainerGenerator.ContainerFromItem(reply) is not FrameworkElement { IsVisible: true } target) return false;
+        object? displayItem = list.Items.Contains(reply)
+            ? reply
+            : cue.ReplyMessageId is { } rid ? group.ChatStream.ResolveDisplayItem(rid) : null;
+        if (displayItem is null || list.ItemContainerGenerator.ContainerFromItem(displayItem) is not FrameworkElement { IsVisible: true } target) return false;
         var top = target.TranslatePoint(default, scroll).Y;
         return top >= 56 && top + Math.Min(32, target.ActualHeight) <= scroll.ViewportHeight;
     }

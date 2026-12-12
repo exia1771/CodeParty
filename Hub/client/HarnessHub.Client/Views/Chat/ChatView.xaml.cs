@@ -1208,13 +1208,21 @@ public partial class ChatView : UserControl
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
                 if (!Current()) return;
                 if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list
-                    && IsChatItemsSource(list.ItemsSource, group)
-                    && await RevealInlineReplyAsync(list, thread, reply, token, () => Current()
+                    && IsChatItemsSource(list.ItemsSource, group))
+                {
+                    object revealTarget = reply;
+                    if (!list.Items.Contains(reply) && reply.MessageId is { } replyId
+                        && group.ChatStream.ResolveDisplayItem(replyId) is { } hosted && list.Items.Contains(hosted))
+                    {
+                        revealTarget = hosted;
+                    }
+                    if (await RevealInlineReplyAsync(list, thread, revealTarget, token, () => Current()
                         && !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list)
                         && IsChatItemsSource(list.ItemsSource, group),
                         ReplyTopInset, hold, markLocation: false))
-                {
-                    return;
+                    {
+                        return;
+                    }
                 }
                 await Task.Delay(16, token);
             }
@@ -1710,6 +1718,12 @@ public partial class ChatView : UserControl
                     if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list &&
                         IsChatItemsSource(list.ItemsSource, group) && target.Thread is { } thread && !thread.IsLoading)
                     {
+                        if (thread.Root.IsThreadFolded)
+                        {
+                            thread.Root.IsThreadFolded = false;
+                            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
+                            if (!Current()) throw new OperationCanceledException(token);
+                        }
                         if (!list.Items.Contains(target.Item)
                             && group.ChatStream.ResolveDisplayItem(messageId) is { } resolved
                             && list.Items.Contains(resolved))
