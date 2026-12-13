@@ -382,7 +382,10 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
             _ => "Activity"
         };
 
-    public string KindLabel => IsPlan ? Loc.T($"Chat.List.Plan.{View.Subtype}") : Loc.T($"Chat.List.Tool.{View.Subtype}");
+    public string KindLabel => KindLabelFor(View);
+
+    internal static string KindLabelFor(TimelineActivityView view) => string.Equals(view.Kind, "plan", StringComparison.OrdinalIgnoreCase)
+        ? Loc.T($"Chat.List.Plan.{view.Subtype}") : Loc.T($"Chat.List.Tool.{view.Subtype}");
 
     public string TimeRange => View.EndedAt is { } end && end - StartedAt >= TimeSpan.FromSeconds(1)
         ? $"{StartedAt.ToLocalTime():HH:mm:ss} – {end.ToLocalTime():HH:mm:ss}"

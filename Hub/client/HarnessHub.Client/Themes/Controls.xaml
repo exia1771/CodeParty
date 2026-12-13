@@ -464,6 +464,21 @@
         <Setter Property="FontSize" Value="12" />
     </Style>
 
+    <Style x:Key="MessageBodyDisclosure" TargetType="ToggleButton" BasedOn="{StaticResource GhostButton}">
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="Margin" Value="-6,4,0,0" />
+        <Setter Property="Padding" Value="6,3" />
+        <Setter Property="Visibility" Value="Collapsed" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+        <Setter Property="Content" Value="{loc:T Chat.Thread.ExpandAll}" />
+        <Style.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+                <Setter Property="Content" Value="{loc:T Chat.Activity.CollapseBody}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- 卡片里的主决策：实心强调色 + 反白字，一眼能看出“这是要你点的”；悬停微亮、按下下沉。
          不可用时退成下沉底 + 浅字，不再用半透明强调色冒充可点。 -->
     <Style x:Key="CardPrimaryButton" TargetType="ButtonBase">

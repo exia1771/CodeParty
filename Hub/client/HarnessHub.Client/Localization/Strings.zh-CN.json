@@ -4733,6 +4733,7 @@
   "Chat.Activity.MarkerCard": "卡片",
   "Chat.Activity.MarkerReplyToMe": "回复你",
   "Chat.Activity.SnapshotLabel": "历史快照",
+  "Chat.Activity.JumpToBubble": "跳转到活动气泡",
   "Chat.Activity.ContextLabel": "上下文",
   "Chat.Activity.LastDuration": "最近一次记录的耗时",
   "Chat.Activity.LastSpeed": "最近一次记录的速率",

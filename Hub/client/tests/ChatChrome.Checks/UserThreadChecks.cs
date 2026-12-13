@@ -230,7 +230,8 @@ internal static class UserThreadChecks
                 }
                 return button;
             }
-            CheckLocate(false);
+            Check(activity.CurrentMessage == after, "folded activity did not show its latest reply");
+            CheckLocate(true);
             var segment = activity.HistoryEntries.Single();
             SelectHistory(segment.SelectCommand);
             CheckLocate(true);
@@ -241,8 +242,9 @@ internal static class UserThreadChecks
             Toggle(b);
             Check(!rows.Contains(after) && activity.CurrentEntry == segment, "folding reset the selected message");
             SelectHistory(activity.JumpToLatestCommand);
-            Check(activity.CurrentEntry is null && activity.IsViewingLatest, "current activity did not restore progress");
-            CheckLocate(false);
+            Check(activity.CurrentEntry is null && activity.IsViewingLatest && activity.CurrentMessage == after,
+                "returning to the current activity did not restore its latest reply");
+            CheckLocate(true);
             var jump = chat.NavigateFromListAsync(new ChatNavigationTarget(MessageId: after.MessageId));
             var until = DateTime.UtcNow.AddSeconds(5);
             while (!jump.IsCompleted && DateTime.UtcNow < until) { Drain(); Thread.Sleep(8); }
@@ -546,9 +548,10 @@ internal static class UserThreadChecks
                 var view = View();
                 Check(chain.All(rows.Contains) && !bubble.CanReply && !bubble.ShowsBodyArea
                     && !((TextBlock)view.FindName("LiveOnlyBodyText")).IsVisible
-                    && !((TextBlock)view.FindName("SnapshotStatusText")).IsVisible
+                    && view.FindName("SnapshotStatusText") is TextBlock { IsVisible: true } status
+                    && status.Text == bubble.SnapshotTip
                     && view.FindName("HistoryStatusIcon") is Border { IsVisible: true, ToolTip: "已完成 · 无公开回复" },
-                    "silent completion lost the replies or displayed its outcome outside the icon");
+                    "silent completion lost the replies, its visible status, or hid the wrong row");
                 Phase1MainWindowFixture.SaveElement(window, output, "flat-silent.png");
             }
             finally { window.Close(); }

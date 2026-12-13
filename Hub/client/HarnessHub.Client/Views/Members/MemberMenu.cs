@@ -31,6 +31,7 @@ public static class MemberMenu
         var failure = FindWorkspaceFailure(group, member);
         if (group is not null)
         {
+            AddJumpToActivity(menu, group, member);
             AddSideQuestion(menu, group, member, sourceMessageId);
             AddModelPicker(menu, group, member, openModelPicker);
             AddReceiverPicker(menu, group, member, failure);
@@ -41,16 +42,17 @@ public static class MemberMenu
 
         var action = MemberSessionAction.For(group, member);
         var useFailureRetry = !action.CanRetryResume && failure is { HasReceiptFailure: true, CanRetry: true };
+        var retryTip = failure is { HasReceiptFailure: true } ? failure.AccessibleText : action.RetryResumeReason;
         var retryResume = new MenuItem
         {
             Header = MemberSessionAction.RetryResumeTitle,
             IsEnabled = action.CanRetryResume || (useFailureRetry && failure!.RetryCommand.CanExecute(null)),
-            ToolTip = useFailureRetry ? failure!.Detail : action.RetryResumeReason,
+            ToolTip = retryTip,
             Icon = new HubIcon { Kind = "Refresh", Width = 14, Height = 14 }
         };
         ToolTipService.SetShowOnDisabled(retryResume, true);
         AutomationProperties.SetName(retryResume, Loc.F("Member.0565", member.Name));
-        AutomationProperties.SetHelpText(retryResume, (useFailureRetry ? failure!.Detail : action.RetryResumeReason) ?? string.Empty);
+        AutomationProperties.SetHelpText(retryResume, retryTip ?? string.Empty);
         retryResume.Click += (_, _) =>
         {
             if (action.CanRetryResume)
@@ -139,20 +141,42 @@ public static class MemberMenu
                 menu.Items.Add(deleteItem);
             }
         }
+    }
 
-        menu.Items.Add(new Separator());
-        menu.Items.Add(InfoItem(Loc.T("Member.0566") + action.StatusText));
-        if (failure is not null)
+    private static void AddJumpToActivity(ContextMenu menu, GroupViewModel group, MemberViewModel member)
+    {
+        var chat = ResolveChatView(menu.PlacementTarget);
+        if (chat?.FindMemberActivity(group, member) is null) return;
+
+        var branch = group.Branches?.ViewedBranchId;
+        var item = new MenuItem
         {
-            menu.Items.Add(InfoItem(failure.Title));
-            menu.Items.Add(InfoItem(failure.Detail));
-            if (!string.IsNullOrWhiteSpace(failure.Error))
-                menu.Items.Add(InfoItem(failure.Error));
+            Header = Loc.T("Chat.Activity.JumpToBubble"),
+            Icon = new HubIcon { Kind = "JumpToEnd", Width = 14, Height = 14 }
+        };
+        item.Click += async (_, _) =>
+        {
+            if (group.Branches?.ViewedBranchId == branch)
+                await chat.JumpToMemberActivityAsync(group, member);
+        };
+        menu.Items.Add(item);
+    }
+
+    private static Chat.ChatView? ResolveChatView(DependencyObject? target)
+    {
+        var owner = target is not null ? Window.GetWindow(target) : null;
+        for (var current = target; current is not null;
+             current = VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current))
+        {
+            if (current is Chat.ChatView chat) return chat;
+            if (current is Chat.ActivityOverflowView { FallbackHostWindow: { } host }) owner = host;
         }
-        if (!action.CanRetryResume && action.RetryResumeReason is { Length: > 0 } retryReason)
-            menu.Items.Add(InfoItem(retryReason));
-        else if (!action.CanRestart && action.Reason is { Length: > 0 } reason)
-            menu.Items.Add(InfoItem(reason));
+        for (var window = owner; window is not null; window = window.Owner)
+        {
+            if (window is MainWindow main) return main.ChatView;
+            if (window is Chat.ChatWindow conversation) return conversation.Chat;
+        }
+        return null;
     }
 
     private static void AddSideQuestion(ContextMenu menu, GroupViewModel group, MemberViewModel member, Guid? sourceMessageId)
@@ -326,10 +350,4 @@ public static class MemberMenu
         return null;
     }
 
-    /// <summary>A read-only line in the menu; disabled so it is not an action, still read by screen readers.</summary>
-    private static MenuItem InfoItem(string text) => new()
-    {
-        Header = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 240 },
-        IsEnabled = false
-    };
 }

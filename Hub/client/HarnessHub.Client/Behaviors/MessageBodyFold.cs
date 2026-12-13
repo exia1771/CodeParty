@@ -7,7 +7,7 @@ using HarnessHub.Client.Controls;
 
 namespace HarnessHub.Client.Behaviors;
 
-internal static class ActivityBodyFold
+internal static class MessageBodyFold
 {
     private const int PreviewLines = 10;
 
@@ -54,6 +54,7 @@ internal static class ActivityBodyFold
         };
         toggle.Checked += OnToggled;
         toggle.Unchecked += OnToggled;
+        Schedule();
         void OnToggled(object sender, RoutedEventArgs args)
         {
             if (!toggle.IsVisible) return;

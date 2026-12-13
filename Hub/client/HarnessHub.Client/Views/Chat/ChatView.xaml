@@ -653,14 +653,19 @@
                                 <ContentControl x:Name="MessageReferences" Focusable="False" IsTabStop="False"
                                                 HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
                                 <StackPanel>
-                                    <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}"
-                                                                FontFamily="{DynamicResource Font.ChatBody}" FontSize="{DynamicResource Size.ChatBody}" LineHeight="{DynamicResource Line.ChatBody}"
-                                                                behaviors:RichText.Text="{Binding DisplayBody}" behaviors:RichText.IsPlainText="{Binding IsMine}"
-                                                                AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
-                                                                behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                                behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                                behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                                Visibility="{Binding HasDisplayBody, Converter={StaticResource VisibleWhen}}" />
+                                    <StackPanel x:Name="BodyViewport" ClipToBounds="True" VerticalAlignment="Top">
+                                        <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}"
+                                                                    FontFamily="{DynamicResource Font.ChatBody}" FontSize="{DynamicResource Size.ChatBody}" LineHeight="{DynamicResource Line.ChatBody}"
+                                                                    behaviors:RichText.Text="{Binding DisplayBody}" behaviors:RichText.IsPlainText="{Binding IsMine}"
+                                                                    AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
+                                                                    behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                                    behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                                    behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                                    Visibility="{Binding HasDisplayBody, Converter={StaticResource VisibleWhen}}" />
+                                    </StackPanel>
+                                    <ToggleButton x:Name="BodyToggle" Style="{StaticResource MessageBodyDisclosure}"
+                                                  Tag="{Binding ElementName=BodyText}" Loaded="OnMessageBodyToggleLoaded"
+                                                  IsChecked="{Binding IsBodyExpanded, Mode=TwoWay}" />
                                     <ContentControl Content="{Binding BubbleAttachments}" ContentTemplate="{StaticResource AttachmentGalleryTemplate}"
                                                     HorizontalContentAlignment="Stretch"
                                                     Visibility="{Binding HasBubbleAttachments, Converter={StaticResource VisibleWhen}}" />

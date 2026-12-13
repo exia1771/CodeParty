@@ -26,6 +26,13 @@ namespace HarnessHub.Client.Views.Chat;
 
 public partial class ChatView : UserControl
 {
+    private void OnMessageBodyToggleLoaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ToggleButton { Tag: SelectableMessage { Parent: StackPanel viewport } body } toggle) return;
+        toggle.Loaded -= OnMessageBodyToggleLoaded;
+        MessageBodyFold.Attach(body, viewport, toggle);
+    }
+
     /// <summary>
     /// Keyboard path for the avatar runtime card (2026-11-08): tabbing to the avatar opens the same ToolTip the pointer
     /// uses, Esc closes it, and Enter / Space still reach the Button command untouched.
@@ -1669,6 +1676,34 @@ public partial class ChatView : UserControl
         if (DataContext is not IChatHost owner || !ReferenceEquals(owner.SelectedGroup, expectedGroup))
             throw new InvalidOperationException(Loc.T("Chat.0711"));
         return OnJumpRequestedAsync(messageId, cancellationToken);
+    }
+
+    internal FriendActivityBubbleViewModel? FindMemberActivity(GroupViewModel group, ViewModels.Members.MemberViewModel member)
+    {
+        if (!ReferenceEquals((DataContext as IChatHost)?.SelectedGroup, group)) return null;
+        var key = ActivityBarViewModel.MemberKey(member);
+        var bubbles = group.ChatItems.OfType<FriendActivityBubbleViewModel>();
+        return bubbles.LastOrDefault(bubble => bubble.MemberKey == key && !bubble.IsHistoricalSnapshot)
+            ?? bubbles.LastOrDefault(bubble => bubble.MemberKey == key);
+    }
+
+    internal async Task JumpToMemberActivityAsync(GroupViewModel group, ViewModels.Members.MemberViewModel member)
+    {
+        var branch = group.Branches?.ViewedBranchId;
+        if (FindMemberActivity(group, member) is null) return;
+        ClearLocateFeedback();
+        if (IsListMode) SetListMode(false);
+        CancelComposerPosition();
+        navigation?.Cancel();
+        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        if (group.Branches?.ViewedBranchId != branch || FindMemberActivity(group, member) is not { } bubble
+            || MessageHistory.ActiveList is not { } list || !list.Items.Contains(bubble)) return;
+
+        bool Current() => IsLoaded && !IsListMode && ReferenceEquals((DataContext as IChatHost)?.SelectedGroup, group)
+            && group.Branches?.ViewedBranchId == branch && ReferenceEquals(MessageHistory.ActiveList, list);
+        try { await ChatScroll.ScrollToItemAsync(list, bubble, CancellationToken.None, Current, smooth: true); }
+        catch (OperationCanceledException) { }
+        catch (InvalidOperationException) { if (Current()) ShowLocateFeedback(Loc.T("Chat.0001")); }
     }
 
     private async Task OnJumpRequestedAsync(Guid messageId, CancellationToken cancellationToken)

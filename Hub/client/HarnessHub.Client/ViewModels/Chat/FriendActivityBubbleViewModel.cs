@@ -216,7 +216,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private string? stepShortBadge;
     private string? stepText;
     private BubbleHistoryEntryViewModel? currentEntry;
-    private BubbleHistoryEntryViewModel? completedEntry;
+    private BubbleHistoryEntryViewModel? latestEntry;
+    private TimelineActivityView? latestTimelineActivity;
     private int selectedIndex = -1;
     private Guid? historyRoot;
     private ReceiverOutcome? recordedOutcome;
@@ -354,8 +355,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public BubbleHistoryEntryViewModel? CurrentEntry => currentEntry;
     public IReadOnlyList<MessageItemViewModel> Messages => messages;
 
-    // Manual history selection takes precedence over the completed round preview.
-    private BubbleHistoryEntryViewModel? DisplayEntry => isViewingCurrentRound ? completedEntry : currentEntry;
+    // Manual history selection takes precedence over the latest message of the round.
+    private BubbleHistoryEntryViewModel? DisplayEntry => isViewingCurrentRound ? latestEntry : currentEntry;
     public MessageItemViewModel? CurrentMessage => DisplayEntry?.Message;
     public InteractionCardViewModel? CurrentHistoryCard => currentEntry?.Card;
     public bool HasCurrentMessage => CurrentMessage is not null;
@@ -482,7 +483,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public bool ShowsPendingExpandedArea => HasPendingInteractions && (PendingRequiresFormArea || IsPendingDetailsExpanded);
 
     /// <summary>False when this bubble only hosts a pending approval row with no message/card, active status, plan, or footer.</summary>
-    public bool HasBubbleSurface => HasCurrentContent || HasFooter || HasWorkspaceWarning || IsWorking || !HasPendingInteractions;
+    public bool HasBubbleSurface => ShowsBodyArea || HasFooter || HasWorkspaceWarning || IsWorking || !HasPendingInteractions;
 
     // Header & status (strictly truthful: historical snapshots never borrow live turn status or live runtime).
     public string? ConnectorOrModelText =>
@@ -497,14 +498,33 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? HistoricalOutcomeText => ResolveHistoricalOutcomeText(durableSnapshot, recordedOutcome);
     public bool HasActivitySnapshot => isHistoricalSnapshot && (durableSnapshot is not null
         || !string.IsNullOrEmpty(ActionId) || frozenHistoricalPlan is not null || HasTools || backgroundTasks.Count > 0);
-    private bool IsSilentCompletion => (durableSnapshot?.LastOutcome ?? recordedOutcome)?.Outcome == ReceiverOutcomes.NoPublicReply;
-    public bool ShowsBodyArea => !isHistoricalSnapshot || HasCurrentContent || (!HasCurrentRoundMessages && !IsSilentCompletion);
-    public string? SnapshotStatus => HasActivitySnapshot && !IsSilentCompletion && (HasCurrentContent || HasCurrentRoundMessages) ? HistoricalOutcomeText : null;
+    public bool ShowsBodyArea => HasCurrentContent || EmptyBodyFallbackText is not null;
+    public string? SnapshotStatus => HasActivitySnapshot ? SnapshotTip : null;
     public string SnapshotTip => HistoricalOutcomeText ?? Loc.T("Chat.Activity.SnapshotLabel");
     public bool HasHistoricalOutcome => isHistoricalSnapshot && !string.IsNullOrEmpty(HistoricalOutcomeText);
-    public string EmptyBodyFallbackText => isHistoricalSnapshot
-        ? SingleLineSummary(HistoricalOutcomeText ?? Loc.T("Chat.Activity.SnapshotLabel")) ?? string.Empty
-        : CurrentActivityText ?? SingleLineSummary(Loc.T("Chat.Activity.LiveStatusOnly")) ?? string.Empty;
+    public string? EmptyBodyFallbackText => HasCurrentContent || HasCurrentRoundMessages ? null
+        : SingleLineSummary(activityRow?.ActivityText) ?? SingleLineSummary(activityRow?.StepText)
+          ?? LatestRecordedActivityText();
+
+    private string? LatestRecordedActivityText()
+    {
+        var latestTime = DateTimeOffset.MinValue;
+        string? text = null;
+        if (latestTimelineActivity is { } timeline)
+        {
+            latestTime = timeline.StartedAt == default ? timeline.ObservedAt : timeline.StartedAt;
+            text = string.IsNullOrWhiteSpace(timeline.Summary) ? ChatListActivityRowViewModel.KindLabelFor(timeline) : timeline.Summary;
+        }
+        if (detailRecentOperations.LastOrDefault() is { } operation && operation.SortAt > latestTime)
+        {
+            latestTime = operation.SortAt;
+            text = operation.Title;
+        }
+        if (backgroundTasks.MaxBy(task => task.Row.Source.Task.StartedAt) is { } background
+            && background.Row.Source.Task.StartedAt >= latestTime)
+            text = background.Title;
+        return SingleLineSummary(text);
+    }
     public bool HasRunningBackgroundTasks => backgroundTasks.Any(task => task.IsLiveRunning);
     public bool IsHistoricalBackgroundRunning => isHistoricalSnapshot && HasRunningBackgroundTasks;
     public string Status => isHistoricalSnapshot
@@ -959,7 +979,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         Guid? rootId,
         IReadOnlyList<MessageItemViewModel>? replies,
         IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex,
-        IReadOnlyDictionary<Guid, MemberViewModel>? recipients)
+        IReadOnlyDictionary<Guid, MemberViewModel>? recipients,
+        bool showLatestMessage = true)
     {
         if (historyRoot != rootId) isViewingCurrentRound = true;
         historyRoot = rootId;
@@ -1009,7 +1030,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             else historyEntries[i] = entry;
         }
 
-        completedEntry = isHistoricalSnapshot && LatestMessage is { } last
+        latestEntry = (isHistoricalSnapshot || showLatestMessage) && LatestMessage is { } last
             ? historyEntries.LastOrDefault(entry => entry.Message == last) : null;
 
         // Current activity is a separate position after the historical entries.
@@ -1185,6 +1206,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         realSubagentCount = subagentTasks.Count;
         realBackgroundCommandCount = backgroundCommandTasks.Count;
 
+        latestTimelineActivity = attributedActivities?
+            .Where(activity => activity.Kind is "tool" or "plan" && activity.Subtype != "thought")
+            .MaxBy(activity => (activity.StartedAt == default ? activity.ObservedAt : activity.StartedAt, activity.Sequence));
         UpdateTools(activePlan, attributedActivities);
 
         // 2. Plan progress & checklist: on historical snapshots, prefer official persisted ChatActivitySnapshotView.Plan
@@ -1248,10 +1272,13 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     internal void RefreshTools(IReadOnlyDictionary<TimelineActivityView, TimelineActivityView> revisions)
     {
+        var previousPreview = EmptyBodyFallbackText;
+        if (latestTimelineActivity is { } latest)
+            latestTimelineActivity = revisions.GetValueOrDefault(latest, latest);
         var next = attributedTimelineActivities.Select(item => revisions.GetValueOrDefault(item, item)).ToArray();
         var previousCount = realToolCount;
         UpdateTools(Plan, next);
-        if (realToolCount == previousCount)
+        if (realToolCount == previousCount && previousPreview == EmptyBodyFallbackText)
             OnPropertyChanged(nameof(AttributedTimelineActivities));
         else
         {

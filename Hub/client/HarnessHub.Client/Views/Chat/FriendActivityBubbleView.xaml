@@ -1051,20 +1051,8 @@
                                                                 FocusVisualStyle="{x:Null}"
                                                                 Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                                 </StackPanel>
-                                <ToggleButton x:Name="BodyToggle" HorizontalAlignment="Left" Margin="-6,4,0,0" Padding="6,3"
-                                              Visibility="Collapsed" FontSize="12.5" Foreground="{DynamicResource Brush.AccentStrong}"
-                                              IsChecked="{Binding CurrentMessage.IsBodyExpanded, Mode=TwoWay, FallbackValue=False}">
-                                    <ToggleButton.Style>
-                                        <Style TargetType="ToggleButton" BasedOn="{StaticResource GhostButton}">
-                                            <Setter Property="Content" Value="{loc:T Chat.Thread.ExpandAll}" />
-                                            <Style.Triggers>
-                                                <Trigger Property="IsChecked" Value="True">
-                                                    <Setter Property="Content" Value="{loc:T Chat.Activity.CollapseBody}" />
-                                                </Trigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </ToggleButton.Style>
-                                </ToggleButton>
+                                <ToggleButton x:Name="BodyToggle" Style="{StaticResource MessageBodyDisclosure}"
+                                              IsChecked="{Binding CurrentMessage.IsBodyExpanded, Mode=TwoWay, FallbackValue=False}" />
 
                                 <ContentControl Content="{Binding CurrentMessage.BubbleAttachments}"
                                                 ContentTemplate="{DynamicResource AttachmentGalleryTemplate}"
@@ -1104,12 +1092,11 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Truthful fallback line when no public message/card is selected (live progress or other historical outcome) -->
                             <TextBlock x:Name="LiveOnlyBodyText" Text="{Binding EmptyBodyFallbackText}"
                                        FontSize="13" LineHeight="21" LineStackingStrategy="BlockLineHeight"
                                        Foreground="{DynamicResource Brush.TextMuted}"
                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                                       Visibility="{Binding HasCurrentContent, Converter={StaticResource CollapsedWhen}}" />
+                                       Visibility="{Binding EmptyBodyFallbackText, Converter={StaticResource VisibleWhen}}" />
                         </StackPanel>
 
                         <Button x:Name="LocateInChatButton" Grid.Column="2" Style="{StaticResource ListAction}"
@@ -1147,14 +1134,14 @@
                                 <Border x:Name="SnapshotBadge" Style="{StaticResource TurnStatusBorder}"
                                         Visibility="{Binding HasActivitySnapshot, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock x:Name="SnapshotStatusText" Text="{Binding SnapshotStatus}" MaxWidth="115"
-                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,7,0"
-                                                   Visibility="{Binding SnapshotStatus, Converter={StaticResource VisibleWhen}}" />
                                         <Border x:Name="HistoryStatusIcon" Width="24" Height="24" Background="Transparent"
-                                                ToolTip="{Binding SnapshotTip}" AutomationProperties.Name="{Binding SnapshotTip}">
+                                                ToolTip="{Binding SnapshotTip}">
                                             <controls:HubIcon Kind="History" Width="17" Height="17"
                                                               Foreground="{DynamicResource Brush.TextMuted}" />
                                         </Border>
+                                        <TextBlock x:Name="SnapshotStatusText" Text="{Binding SnapshotStatus}" MaxWidth="220"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="3,0,1,0"
+                                                   ToolTip="{Binding SnapshotTip}" />
                                     </StackPanel>
                                 </Border>
                                 <!-- 「工作中」这类状态只是显示：只有右侧的停止 / 继续按钮响应点击和键盘

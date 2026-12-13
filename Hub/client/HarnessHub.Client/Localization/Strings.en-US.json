@@ -4733,6 +4733,7 @@
   "Chat.Activity.MarkerCard": "Card",
   "Chat.Activity.MarkerReplyToMe": "Replied",
   "Chat.Activity.SnapshotLabel": "Snapshot",
+  "Chat.Activity.JumpToBubble": "Jump to activity bubble",
   "Chat.Activity.ContextLabel": "Context",
   "Chat.Activity.LastDuration": "Last recorded turn duration",
   "Chat.Activity.LastSpeed": "Last recorded turn throughput",

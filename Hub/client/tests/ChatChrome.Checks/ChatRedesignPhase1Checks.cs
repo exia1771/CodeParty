@@ -2,8 +2,11 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
@@ -981,7 +984,49 @@ internal static class ChatRedesignPhase1Checks
             Space();
             Check(3, true);
             Check(0, false);
-            Console.WriteLine("PASS: 10/11 rendered lines, wrapping, font changes, keyboard toggle, history, attachment and long Markdown");
+
+            var ordinary = new MessageItemViewModel(friend, texts[1], now.AddMinutes(1))
+                { MessageId = Guid.NewGuid(), Attachments = messages[1].Attachments };
+            group.AppendTimeline(ordinary, ordinary.CreatedAt);
+            var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
+            list.ScrollIntoView(ordinary);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            var row = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(ordinary);
+            var ordinaryBody = Descendants<SelectableMessage>(row).Single(item => item.Name == "BodyText");
+            var ordinaryViewport = (StackPanel)ordinaryBody.Parent;
+            var ordinaryToggle = Descendants<ToggleButton>(row).Single(item => item.Name == "BodyToggle");
+            Assert(ordinaryToggle.IsVisible && Math.Abs(ordinaryViewport.MaxHeight - ten) <= 2
+                && Descendants<AttachmentGallery>(row).Any(item => item.IsVisible),
+                "ordinary message did not share the ten-line preview or clipped its attachment");
+            var toggleProvider = (IToggleProvider)new ToggleButtonAutomationPeer(ordinaryToggle).GetPattern(PatternInterface.Toggle)!;
+            toggleProvider.Toggle();
+            Drain();
+            Assert(ordinary.IsBodyExpanded && double.IsPositiveInfinity(ordinaryViewport.MaxHeight),
+                "ordinary message did not expand its full body");
+            toggleProvider.Toggle();
+            Drain();
+            Assert(!ordinary.IsBodyExpanded && Math.Abs(ordinaryViewport.MaxHeight - ten) <= 2,
+                "ordinary message did not restore its preview height");
+
+            var avatar = Descendants<Button>(row).Single(item => item.Name == "Avatar");
+            var menu = avatar.ContextMenu!;
+            menu.PlacementTarget = avatar;
+            menu.IsOpen = true;
+            Drain();
+            var jump = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, Loc.T("Chat.Activity.JumpToBubble")));
+            Assert(menu.Items.OfType<MenuItem>().All(item => item.Header is not TextBlock), "avatar menu still shows read-only session information");
+            ((IInvokeProvider)new MenuItemAutomationPeer(jump).GetPattern(PatternInterface.Invoke)!).Invoke();
+            menu.IsOpen = false;
+            var jumpDeadline = Environment.TickCount64 + 3500;
+            bool Highlighted() => list.ItemContainerGenerator.ContainerFromItem(bubble) is FrameworkElement container
+                && AdornerLayer.GetAdornerLayer(list)?.GetAdorners(list)?.Any(adorner => adorner.GetType().Name == "LocationAdorner") == true
+                && container.TranslatePoint(default, list).Y < list.ActualHeight;
+            while (!Highlighted() && Environment.TickCount64 < jumpDeadline) { Drain(); Thread.Sleep(10); }
+            Assert(Highlighted(), "avatar menu did not locate the member's activity bubble");
+            Phase1MainWindowFixture.SaveElement(chat, output, "activity-avatar-location.png");
+            Console.WriteLine("PASS: shared ten-line preview, wrapping, expansion, attachments, long Markdown and avatar navigation");
         }
         finally { window.Close(); Drain(); }
     }
@@ -1046,7 +1091,7 @@ internal static class ChatRedesignPhase1Checks
         };
 
         var revision = 0;
-        void ApplyActivity(string title, string kind = ReceiverWorkItemKinds.Read, string? command = null)
+        void ApplyActivity(string title, string kind = ReceiverWorkItemKinds.Read, string? command = null, bool hasActivity = true)
         {
             revision++;
             var item = new ReceiverWorkItem
@@ -1077,8 +1122,8 @@ internal static class ChatRedesignPhase1Checks
                             {
                                 UpdatedAt = now.AddSeconds(revision),
                                 Files = [],
-                                Plan = planEntries,
-                                Steps = [new ReceiverWorkStep { PlanEntryId = "p1", Items = [item] }]
+                                Plan = hasActivity ? planEntries : [],
+                                Steps = hasActivity ? [new ReceiverWorkStep { PlanEntryId = "p1", Items = [item] }] : []
                             }
                         }
                     ]
@@ -1204,13 +1249,10 @@ internal static class ChatRedesignPhase1Checks
                 $"wide short activity update changed bubble height (surface {wideBubbleHeight:F2}->{surface.ActualHeight:F2})");
 
             // 空白活动文本退回默认单行提示，也不引起高度变化。
-            ApplyActivity("   \r\n\t  ");
+            ApplyActivity("   \r\n\t  ", hasActivity: false);
             Settle();
-            Assert(!string.IsNullOrWhiteSpace(summary.Text) && !summary.Text.Contains('\n')
-                   && Math.Abs(summary.ActualHeight - wideSummaryHeight) <= 0.5
-                   && Math.Abs(surface.ActualHeight - wideBubbleHeight) <= 0.5
-                   && Math.Abs(view.ActualHeight - wideViewHeight) <= 0.5,
-                $"blank activity fallback changed bubble height (text='{summary.Text}', surface {wideBubbleHeight:F2}->{surface.ActualHeight:F2})");
+            Assert(!summary.IsVisible && !bodyArea.IsVisible && surface.ActualHeight < wideBubbleHeight,
+                "an empty round kept its content row visible");
 
             // 窄窗（420 DIP）下同样核对单行截断与更新不改高度。
             window.Width = 420;
@@ -1257,7 +1299,7 @@ internal static class ChatRedesignPhase1Checks
                    && Math.Abs(view.ActualHeight - narrowViewHeight) <= 0.5,
                 $"narrow short activity update changed bubble height (surface {narrowBubbleHeight:F2}->{surface.ActualHeight:F2})");
 
-            // Public content now lives below the user root, separately from the live summary.
+            // The current live round uses its last message while replies are folded.
             const string publicReplyBody =
                 "第一段公开正文：无公开消息时的活动摘要已经固定为单行截断。\n\n"
                 + "第二段公开正文：同一好友随后发出公开消息后，这里应恢复完整多行正文排版，不再被单行省略号截断。\n\n"
@@ -1276,9 +1318,10 @@ internal static class ChatRedesignPhase1Checks
             Settle();
             var liveView = Descendants<FriendActivityBubbleView>(chat).Single(item => item.DataContext == bubble);
             var liveSummary = (TextBlock)liveView.FindName("LiveOnlyBodyText");
-            Assert(!group.ChatItems.Contains(publicReply) && bubble.CurrentEntry is null && liveSummary.IsVisible
+            Assert(!group.ChatItems.Contains(publicReply) && bubble.CurrentEntry is null && !liveSummary.IsVisible
+                && bubble.CurrentMessage == publicReply && ((SelectableMessage)liveView.FindName("BodyText")).IsVisible
                 && bubble.HistoryEntries.Single().Message == publicReply && bubble.ShowsHistoryNavigation,
-                $"folded progress or history missing (standalone={group.ChatItems.Contains(publicReply)}, selected={bubble.SelectedIndex}, visible={liveSummary.IsVisible}, count={bubble.TotalEntryCount})");
+                "the folded activity did not prefer its latest public message over the live update");
             group.ChatStream.ExpandForNavigation(publicReply.MessageId.Value);
             var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
             list.ScrollIntoView(publicReply);
@@ -1321,6 +1364,23 @@ internal static class ChatRedesignPhase1Checks
                    && renderedWide.Contains("第三段公开正文", StringComparison.Ordinal),
                 $"public message did not render normally in wide window (bodyH={body.ActualHeight:F1})");
             Phase1MainWindowFixture.SaveElement(chat, output, "activity-summary-wide-message.png");
+
+            var finished = new FriendActivityBubbleViewModel(group, friend, ActivityBarViewModel.MemberKey(friend));
+            TimelineActivityView Activity(long sequence, string kind, string title) => new()
+            {
+                Sequence = sequence, ActivityId = $"summary-{sequence}", AgentId = friendId, MembershipId = membership,
+                BranchId = Guid.Empty, SessionKey = "summary", Kind = kind, Subtype = kind, Summary = title,
+                Status = "completed", StartedAt = now.AddSeconds(sequence), ObservedAt = now, TimeSource = "hub_observed"
+            };
+            finished.UpdateState([], [], [], null, null, [], historical: true, new Dictionary<Guid, MessageItemViewModel>(),
+                attributedActivities: [Activity(1, "tool", "first activity"), Activity(2, "plan", "last activity"), Activity(3, "thought", "hidden thought")]);
+            Assert(finished.ShowsBodyArea && finished.EmptyBodyFallbackText == "last activity",
+                "finished activity did not pick the last public activity when it had no message");
+            finished.UpdateState([], [], [], null, null, [], historical: true, new Dictionary<Guid, MessageItemViewModel>(),
+                attributedActivities: [Activity(1, "tool", "first activity"), Activity(2, "tool", "") with { Subtype = "read" }]);
+            Assert(finished.EmptyBodyFallbackText == Loc.T("Chat.List.Tool.read"),
+                "a recent activity without a summary lost its own type label");
+            finished.Detach();
 
             Console.WriteLine($"PASS: fixed activity frame (wide={widths[1280]:F1}, narrow={widths[420]:F1}), single-line truncation and full reply body");
         }
@@ -2085,8 +2145,8 @@ internal static class ChatRedesignPhase1Checks
         // 5. Observed execution with LastOutcome==null MUST NOT claim completed or enable Stop!
         Assert(observedBubble.IsHistoricalSnapshot && !observedBubble.HasTurn
             && observedBubble.AnchorRootMessageId == foldedReplyId
-            && observedBubble.EmptyBodyFallbackText == "已观察执行（结束状态未知）",
-            $"observed-no-outcome bubble falsely claimed completed or enabled Stop: '{observedBubble.EmptyBodyFallbackText}'");
+            && !observedBubble.ShowsBodyArea && observedBubble.SnapshotStatus == Loc.T("Chat.Activity.ObservedNoOutcome"),
+            "observed-no-outcome bubble falsely claimed completed, showed an empty row, or enabled Stop");
 
         // 6. Real WPF verification of UnloadedAnchorChip click & counts-only Step flyout (PlanEntriesNotRecorded) + snapshot screenshot!
         var snapTempDir = Path.Combine(Path.GetTempPath(), $"phase1-snap-{Guid.NewGuid():N}");
@@ -2115,9 +2175,9 @@ internal static class ChatRedesignPhase1Checks
                 // Click Step 3 of 4 on counts-only silent snapshot -> opens classic ActivityFlyout with PlanEntriesNotRecorded!
                 var silentView = Descendants<FriendActivityBubbleView>(chat).Single(v => ReferenceEquals(v.DataContext, silentBubble));
                 Assert(!((TextBlock)silentView.FindName("LiveOnlyBodyText")).IsVisible
-                    && !((TextBlock)silentView.FindName("SnapshotStatusText")).IsVisible
+                    && ((TextBlock)silentView.FindName("SnapshotStatusText")).IsVisible
                     && silentView.FindName("HistoryStatusIcon") is Border { IsVisible: true, ToolTip: "已完成 · 无公开回复" },
-                    "silent completion should only expose its outcome on the history icon");
+                    "silent completion should show its outcome beside the history icon and hide the empty body");
                 var silentStepBtn = (Button)silentView.FindName("StepButton");
                 Assert(silentStepBtn.IsVisible && ((TextBlock)silentView.FindName("StepBadgeText")).Text == "Step 3 of 4",
                     $"counts-only silent snapshot StepButton mismatch: visible={silentStepBtn.IsVisible}, content='{silentStepBtn.Content}'");
@@ -2626,7 +2686,7 @@ internal static class ChatRedesignPhase1Checks
         var old = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.CurrentMessage == message);
         var sparse = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == old);
         Assert(((FrameworkElement)sparse.FindName("SnapshotBadge")).IsVisible && old.HasActivitySnapshot
-            && !old.HasTurn && !old.HasRecordedUsage && !old.HasRuntimeMetrics && old.SnapshotStatus is null
+            && !old.HasTurn && !old.HasRecordedUsage && !old.HasRuntimeMetrics && old.SnapshotStatus == Loc.T("Chat.Activity.SnapshotLabel")
             && !old.HasStep && !old.HasElapsed && old.RecordedSpeed is null,
             "snapshot without fields borrowed live state or invented metrics");
         fixture.SetViewport(906, 1250, railExpanded: false);

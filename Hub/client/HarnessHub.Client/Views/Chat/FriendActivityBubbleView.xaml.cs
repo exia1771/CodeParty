@@ -155,7 +155,7 @@ public partial class FriendActivityBubbleView : UserControl
     public FriendActivityBubbleView()
     {
         InitializeComponent();
-        ActivityBodyFold.Attach(BodyText, BodyViewport, BodyToggle);
+        MessageBodyFold.Attach(BodyText, BodyViewport, BodyToggle);
         Unloaded += (_, _) => DetachMetricHost();
     }
 

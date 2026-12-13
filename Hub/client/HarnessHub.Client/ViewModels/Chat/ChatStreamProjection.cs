@@ -933,7 +933,10 @@ public sealed class ChatStreamProjection : IDisposable
                 if (messages.TryGetValue(rootId, out var root) && children.TryGetValue(root, out var replies))
                     entries.AddRange(replies);
             }
-            bubble.UpdateHistory(topic, entries, messages, recipients);
+            // The latest reply already has its own row while this live thread is expanded.
+            var latestIsVisibleReply = bubble.LatestMessage?.MessageId is { } latestId
+                && displayParents.TryGetValue(latestId, out var latestRoot) && IsExpanded(latestRoot);
+            bubble.UpdateHistory(topic, entries, messages, recipients, showLatestMessage: !latestIsVisibleReply);
             var source = bubble.CurrentMessage;
             bubble.IsChatChild = source?.MessageId is { } selectedId
                 && displayParents.TryGetValue(selectedId, out var selectedRoot) && IsExpanded(selectedRoot);
