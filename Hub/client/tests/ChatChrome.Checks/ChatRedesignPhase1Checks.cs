@@ -3462,7 +3462,7 @@ internal static class ChatRedesignPhase1Checks
 
         // 7. The locked folder belongs to group settings.
         Assert(chat.FindName("FolderInfoButton") is null, "folder button remained in the header");
-        // This offline fixture has no project ID. The real header command is covered by ChatWindowEditChecks.
+        // This offline fixture has no project ID. ChatWindowEditChecks covers the conversation list menu.
         fixture.Shell.GroupSettings.Load(group);
         fixture.Shell.IsGroupSettingsOpen = true;
         Drain();

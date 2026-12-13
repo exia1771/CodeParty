@@ -167,8 +167,10 @@ internal static class DecisionChecks
             preview.Close();
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
-            Assert(tools.ActualHeight == browser.ActualHeight && tools.Children.OfType<ButtonBase>().Count(b => b.IsVisible) == 6,
-                $"English minimum width should place all six actions on their own row, got {tools.RenderSize}");
+            var actions = tools.Children.OfType<ButtonBase>().Where(b => b.IsVisible).Select(b => b.Name);
+            Assert(tools.ActualHeight == browser.ActualHeight && actions.SequenceEqual(
+                ["SearchButton", "MembersAndTasksButton", "ExtensionsButton", "BrowserPreviewButton", "ListFilterButton"]),
+                $"English minimum width should keep the pinned group actions on one row, got {tools.RenderSize}, {string.Join(", ", actions)}");
             FlatShellChecks.AssertHeaderHitTargets(window, chat);
             Save(window, screenshots, "popout-actions-en.png");
             var filter = (ToggleButton)chat.FindName("ListFilterButton");

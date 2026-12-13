@@ -1660,12 +1660,6 @@
                                           Click="OnListTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabList}" />
                         </StackPanel>
                         <WrapPanel x:Name="HeaderTools" Margin="0,0,0,4" WindowChrome.IsHitTestVisibleInChrome="True">
-                            <Button x:Name="SideQuestionsButton" Style="{StaticResource IconButton}" Width="34" Height="34"
-                                    Click="OnSideQuestionsClick" ToolTip="{loc:T Chat.SideQuestion}"
-                                    Visibility="{Binding SelectedGroup.Branches.HasSideQuestions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                                    AutomationProperties.Name="{loc:T Chat.SideQuestion}">
-                                <controls:HubIcon Kind="Chat" Width="16" Height="16" />
-                            </Button>
                             <Button x:Name="SearchButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Command="ApplicationCommands.Find" CommandTarget="{Binding ElementName=Root}"
                                     CommandParameter="{Binding RelativeSource={RelativeSource Self}}"
@@ -1675,13 +1669,15 @@
                             </Button>
                             <Button x:Name="MembersAndTasksButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Click="OnMembersAndTasksClick" ToolTip="{loc:T Chat.Header.MembersAndTasks}"
+                                    Visibility="{Binding SelectedGroup.Branches.ViewedBranch.IsSideQuestion, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}"
                                     AutomationProperties.Name="{loc:T Chat.Header.MembersAndTasks}">
                                 <controls:HubIcon Kind="People" Width="16" Height="16" />
                             </Button>
-                            <Button x:Name="EditGroupButton" Style="{StaticResource IconButton}" Width="34" Height="34"
-                                    ToolTip="{loc:T Shell.0122}" AutomationProperties.Name="{loc:T Shell.0122}" Command="{Binding OpenGroupSettingsCommand}"
-                                    Visibility="{Binding ShowsGroupTools, Converter={StaticResource VisibleWhen}}">
-                                <controls:HubIcon Kind="Edit" Width="16" Height="16" />
+                            <Button x:Name="SideQuestionsButton" Style="{StaticResource IconButton}" Width="34" Height="34"
+                                    Click="OnSideQuestionsClick" ToolTip="{loc:T Chat.SideQuestion}"
+                                    Visibility="{Binding SelectedGroup.Branches.HasSideQuestions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                                    AutomationProperties.Name="{loc:T Chat.SideQuestion}">
+                                <controls:HubIcon Kind="Chat" Width="16" Height="16" />
                             </Button>
                             <Button x:Name="ExtensionsButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Click="OnOpenExtensions" ToolTip="{loc:T Chat.0636}" AutomationProperties.Name="{loc:T Chat.0637}"

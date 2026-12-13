@@ -29,7 +29,7 @@ internal static class ChatWindowEditChecks
         CheckPopOutChatWindowEditDoesNotMinimizeOrActivateMain();
         CheckBranchChatWindowEditOwnedByBranchAndPreservesMainFlow();
         CheckDialogHostIgnoresMinimizedOwner();
-        Console.WriteLine("PASS: pop-out & branch ChatWindow EditGroupButton keeps source ChatWindow visible/unminimized, sets Owner to invoking ChatWindow without activating MainWindow, preserves non-modal/modal & focus return");
+        Console.WriteLine("PASS: conversation list opens group settings, pop-out and branch settings commands preserve ownership and focus");
     }
 
     private static T Child<T>(DependencyObject parent) where T : DependencyObject =>
@@ -166,7 +166,7 @@ internal static class ChatWindowEditChecks
                     InvokeButton(open);
                     WaitUntil(() => panel.IsVisible);
                     Assert(layout.GetTileRect(role) == expected, "reopening lost placement");
-                    InvokeButton((Button)chat.FindName("EditGroupButton"));
+                    OpenSettingsFromRail(main, a);
                     WaitUntil(() => main.FindOpenDialogWindow("group-settings") is not null);
                     var mainEditor = main.FindOpenDialogWindow("group-settings")!;
                     VerifyInvite(main, mainEditor, (Button)Child<GroupSettingsDialog>(mainEditor).FindName("InviteButton"), a, output, "main-editor");
@@ -190,7 +190,7 @@ internal static class ChatWindowEditChecks
                     Assert(new Rect(narrow.RenderSize).Contains(bounds) && narrowPanel.EffectiveGroup == b, "members escaped narrow chat");
                     FlatShellChecks.Save(pop, output, "pop-members.png");
                     VerifyInvite(main, pop, (Button)narrowPanel.FindName("InviteButton"), b, output, "pop");
-                    InvokeButton(FindEditGroupButton(pop));
+                    pop.ViewModel.OpenGroupSettingsCommand.Execute(null);
                     WaitUntil(() => main.FindOpenDialogWindow("group-settings") is not null);
                     var editor = main.FindOpenDialogWindow("group-settings")!;
                     var settings = Child<GroupSettingsDialog>(editor);
@@ -229,23 +229,20 @@ internal static class ChatWindowEditChecks
                     ?? throw new InvalidOperationException("pop-out ChatWindow did not open");
                 Assert(chatWindow.IsVisible, "pop-out ChatWindow did not open");
 
-                // Verify EditGroupButton never overlaps MinimizeButton in ChatWindow chrome.
-                VerifyEditDoesNotOverlapMinimize(chatWindow);
+                VerifyGroupHeader(chatWindow);
 
-                // Minimize MainWindow to prove clicking Edit in ChatWindow neither minimizes ChatWindow nor wakes MainWindow.
+                // Exercise the window command independently of the removed toolbar entry.
                 mainWindow.WindowState = WindowState.Minimized;
                 Drain();
                 Assert(mainWindow.WindowState == WindowState.Minimized, "MainWindow setup minimized");
                 Assert(chatWindow.WindowState != WindowState.Minimized && chatWindow.IsVisible, "ChatWindow stays visible while MainWindow is minimized");
 
-                var editButton = FindEditGroupButton(chatWindow);
-                Assert(editButton.IsVisible && editButton.IsEnabled, "EditGroupButton must be visible and enabled on pop-out group window");
-                InvokeButton(editButton);
+                chatWindow.ViewModel.OpenGroupSettingsCommand.Execute(null);
                 WaitUntil(() => mainWindow.FindOpenDialogWindow("group-settings") is not null);
                 Drain();
 
                 var dialog = mainWindow.FindOpenDialogWindow("group-settings")!;
-                Assert(activateRequests == 0, $"clicking Edit in pop-out ChatWindow must not raise ActivateRequested (got {activateRequests})");
+                Assert(activateRequests == 0, $"pop-out settings must not raise ActivateRequested (got {activateRequests})");
                 Assert(mainWindow.WindowState == WindowState.Minimized, "MainWindow must stay minimized when editing from pop-out ChatWindow");
                 Assert(ReferenceEquals(vm.SelectedGroup, groupA), "MainWindow SelectedGroup must not be hijacked");
                 Assert(chatWindow.IsVisible && chatWindow.WindowState != WindowState.Minimized, "pop-out ChatWindow must stay visible and un-minimized");
@@ -309,41 +306,38 @@ internal static class ChatWindowEditChecks
                 var input = (FrameworkElement)branchChat.FindName("ComposerCardHost");
                 Assert(Math.Abs(input.ActualWidth - branchChat.ChatColumnWidth) <= 1,
                     "minimum-width branch pop-out lost usable input width");
-                VerifyEditDoesNotOverlapMinimize(branchWindow);
+                VerifyGroupHeader(branchWindow);
 
-                var editButton = FindEditGroupButton(branchWindow);
-                Assert(editButton.IsVisible && editButton.IsEnabled, "EditGroupButton must be visible and enabled on branch window");
-                InvokeButton(editButton);
+                var settings = branchWindow.ViewModel.OpenGroupSettingsCommand;
+                settings.Execute(null);
                 WaitUntil(() => mainWindow.FindOpenDialogWindow("group-settings") is not null);
                 Drain();
 
                 var dialog = mainWindow.FindOpenDialogWindow("group-settings")!;
-                Assert(activateRequests == 0, $"clicking Edit in branch ChatWindow must not raise ActivateRequested (got {activateRequests})");
+                Assert(activateRequests == 0, $"branch settings must not raise ActivateRequested (got {activateRequests})");
                 Assert(ReferenceEquals(vm.SelectedGroup, groupA), "MainWindow SelectedGroup must stay on groupA");
                 Assert(branchWindow.IsVisible && branchWindow.WindowState != WindowState.Minimized, "branch ChatWindow must not be minimized");
                 Assert(ReferenceEquals(dialog.Owner, branchWindow), "GroupSettings dialog must be owned by the invoking branch ChatWindow");
                 Assert(ReferenceEquals(vm.GroupSettings.Group, groupB), "GroupSettings must edit the branch window's listed group");
 
-                // Re-clicking Edit in branch ChatWindow reuses the same dialog without losing Owner or activating MainWindow.
-                InvokeButton(editButton);
+                settings.Execute(null);
                 Drain();
-                Assert(ReferenceEquals(mainWindow.FindOpenDialogWindow("group-settings"), dialog), "re-clicking Edit reuses the open dialog");
-                Assert(ReferenceEquals(dialog.Owner, branchWindow) && activateRequests == 0, "re-clicking Edit keeps branchWindow Owner");
+                Assert(ReferenceEquals(mainWindow.FindOpenDialogWindow("group-settings"), dialog), "reopening settings reuses the open dialog");
+                Assert(ReferenceEquals(dialog.Owner, branchWindow) && activateRequests == 0, "reopening settings keeps branchWindow Owner");
 
                 dialog.Close();
                 WaitUntil(() => mainWindow.FindOpenDialogWindow("group-settings") is null && !vm.IsGroupSettingsOpen);
                 Drain();
 
                 // Opening GroupSettings from MainWindow afterward still uses MainWindow as Owner.
-                vm.OpenGroupSettingsCommand.Execute(groupA);
+                OpenSettingsFromRail(mainWindow, groupA);
                 WaitUntil(() => mainWindow.FindOpenDialogWindow("group-settings") is not null);
                 Drain();
                 var mainDialog = mainWindow.FindOpenDialogWindow("group-settings")!;
                 Assert(ReferenceEquals(mainDialog.Owner, mainWindow), "GroupSettings opened from MainWindow must still be owned by MainWindow");
                 Assert(ReferenceEquals(vm.GroupSettings.Group, groupA), "GroupSettings opened from MainWindow loads groupA");
 
-                // Clicking Edit in branchWindow while dialog is already open from MainWindow re-parents cleanly to branchWindow.
-                InvokeButton(editButton);
+                settings.Execute(null);
                 Drain();
                 Assert(ReferenceEquals(mainDialog.Owner, branchWindow), "re-invoking from branchWindow re-parents open non-modal dialog to branchWindow");
                 Assert(branchWindow.IsVisible && branchWindow.WindowState != WindowState.Minimized, "branchWindow stays visible after re-parent");
@@ -395,22 +389,36 @@ internal static class ChatWindowEditChecks
         }
     }
 
-    private static Button FindEditGroupButton(ChatWindow chatWindow)
+    private static void OpenSettingsFromRail(MainWindow main, GroupViewModel group)
     {
-        var chatView = (ChatView)chatWindow.FindName("Chat");
-        return (Button)chatView.FindName("EditGroupButton");
+        var model = (MainWindowViewModel)main.DataContext;
+        var rail = (GroupRail)main.FindName("Rail");
+        var list = (ListBox)rail.FindName("RailList");
+        var entry = model.RailEntries.Single(item => item.Group == group);
+        var row = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(entry);
+        var menu = row.ContextMenu!;
+        menu.PlacementTarget = row;
+        menu.IsOpen = true;
+        Drain();
+        var edit = menu.Items.OfType<MenuItem>().Single(item => item.Command == model.OpenGroupSettingsCommand);
+        Assert(edit.IsVisible && edit.IsEnabled && edit.CommandParameter == group, "group row lost its edit action");
+        ((IInvokeProvider)new MenuItemAutomationPeer(edit).GetPattern(PatternInterface.Invoke)!).Invoke();
+        Drain();
+        menu.IsOpen = false;
     }
 
-    private static void VerifyEditDoesNotOverlapMinimize(ChatWindow chatWindow)
+    private static void VerifyGroupHeader(ChatWindow chatWindow)
     {
         chatWindow.UpdateLayout();
         Drain();
+        var chat = (ChatView)chatWindow.FindName("Chat");
+        var members = (Button)chat.FindName("MembersAndTasksButton");
+        Assert(chat.FindName("EditGroupButton") is null && members.IsVisible && members.IsEnabled,
+            "ordinary group windows should expose members without an edit button");
         var minBtn = (Button)chatWindow.FindName("MinimizeButton");
-        var editBtn = FindEditGroupButton(chatWindow);
-        if (!minBtn.IsVisible || !editBtn.IsVisible) return;
         var minRect = new Rect(minBtn.TranslatePoint(new Point(0, 0), chatWindow), new Size(minBtn.ActualWidth, minBtn.ActualHeight));
-        var editRect = new Rect(editBtn.TranslatePoint(new Point(0, 0), chatWindow), new Size(editBtn.ActualWidth, editBtn.ActualHeight));
-        Assert(!minRect.IntersectsWith(editRect), $"EditGroupButton ({editRect}) must not intersect MinimizeButton ({minRect})");
+        var membersRect = new Rect(members.TranslatePoint(default, chatWindow), members.RenderSize);
+        Assert(!minRect.IntersectsWith(membersRect), $"members ({membersRect}) must not intersect minimize ({minRect})");
     }
 
     private static void InvokeButton(Button button)
@@ -463,6 +471,8 @@ internal static class ChatWindowEditChecks
         var window = new MainWindow(vm) { ShowActivated = false, ShowInTaskbar = false };
         window.Show();
         Drain();
+        vm.Groups.Add(groupA);
+        vm.Groups.Add(groupB);
         return (window, vm, groupA, groupB);
     }
 

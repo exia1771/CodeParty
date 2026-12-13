@@ -8,7 +8,9 @@
 
 活动条状态：`ChatChrome.Checks -- --activity-bar-only` 验证工作态文字/强调边、等待/受阻的文字+警告/危险语义、结束低强调、空闲无身份洗色/指标、紧凑 +N 打开现有全部成员窗口、固定 78 DIP 高度与 420 窄窗；截图导出 `activity-states-light/dark/highcontrast/narrow.png`、`activity-idle-light.png`、`activity-ended-light.png` 和 `activity-bar-with-plus-n.png`。
 
-设置稳定性：`ChatChrome.Checks -- --flat-shell-only` 包含底部菜单移除/群编辑直接入口、提示字体、两种关闭偏好下6次关闭重开、120次连续打开、最小化恢复、12次快捷关闭方式和36次双向主题UIA选择；验证共享主题控件尺寸、各自单选同步、选中字对比度、全部设置无关闭项残留、主题缓存复用及资源数不增长。主题计时仅为合成调度耗时，不代表桌面帧率。
+会话顶栏与群设置检查使用 `ChatChrome.Checks`。运行 `--chat-window-edit-only` 验证从会话列表右键打开群设置、独立窗口的成员列表和对话框焦点。运行 `--side-question-only` 验证旁问按钮紧跟成员列表、旁问窗口隐藏成员列表和编辑按钮，以及从顶栏和气泡重新打开旁问。
+
+设置稳定性：`ChatChrome.Checks -- --flat-shell-only` 包含底部菜单和会话顶栏群编辑按钮移除、提示字体、两种关闭偏好下6次关闭重开、120次连续打开、最小化恢复、12次快捷关闭方式和36次双向主题UIA选择；验证共享主题控件尺寸、各自单选同步、选中字对比度、全部设置无关闭项残留、主题缓存复用及资源数不增长。主题计时仅为合成调度耗时，不代表桌面帧率。
 
 卡片展开：`ChatScroll.Checks/CardExpansionChecks`使用实际ChatList/CardHeaderToggle，检查鼠标/焦点与UIA点击展开首3帧标题Y不变、历史收起保持位置、新消息不强制追底，以及主动回底后恢复正常跟随。
 

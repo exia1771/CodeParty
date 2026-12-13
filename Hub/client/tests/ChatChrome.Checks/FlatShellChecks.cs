@@ -200,7 +200,7 @@ internal static class FlatShellChecks
                 && chat.FindName("FolderInfoButton") is null && chat.FindName("MembersAndTasksButton") is Button { IsVisible: true }
                 && chat.FindName("SearchButton") is Button { IsVisible: false },
                 "the project-free group must expose members directly without unavailable search or legacy menu");
-            Assert(chat.FindName("InviteButton") is null && chat.FindName("DecisionRulesButton") is null,
+            Assert(chat.FindName("EditGroupButton") is null && chat.FindName("InviteButton") is null && chat.FindName("DecisionRulesButton") is null,
                 "group editor actions still appear in the header");
             Assert(extensionsButton.ContextMenu is null && AutomationProperties.GetName(extensionsButton) == "会话扩展"
                 && extensionsButton.Content is HubIcon { Kind: "Extensions" }, "extensions must have their own named button");
@@ -216,19 +216,8 @@ internal static class FlatShellChecks
                 }
             }
             extensionsButton.ClearValue(FrameworkElement.DataContextProperty);
-            var editGroup = (Button)chat.FindName("EditGroupButton");
-            Assert(ReferenceEquals(editGroup.Command, model.OpenGroupSettingsCommand) && editGroup.ContextMenu is null
-                && AutomationProperties.GetName(editGroup) == "编辑群信息", "group edit must directly invoke the group form");
-            var edits = 0;
-            var groupHeader = new { ShowsGroupTools = true, SelectedGroup = model.SelectedGroup,
-                OpenGroupSettingsCommand = new HarnessHub.Client.Mvvm.RelayCommand(() => edits++) };
-            editGroup.DataContext = groupHeader; Drain();
-            Assert(editGroup.IsVisible, "group header lost direct editing");
+            Drain();
             AssertTitleDragSurface(window, chat);
-            ((IInvokeProvider)new ButtonAutomationPeer(editGroup).GetPattern(PatternInterface.Invoke)!).Invoke(); Drain();
-            Assert(edits == 1, "group edit entry did not invoke its command once");
-            Save(window, screenshots, "group-edit-entry.png");
-            editGroup.ClearValue(FrameworkElement.DataContextProperty); Drain();
             AssertCaptionClear(window, caption, chat, "wide chat header");
 
             // Delegation is retired (2026-11-05): the synthetic timeline has no task card, and no visible text uses the retired words.
@@ -416,11 +405,9 @@ internal static class FlatShellChecks
         AssertDragAt(header, new Point(8, header.ActualHeight / 2), "the leading header padding");
         AssertDragAt(header, new Point(header.ActualWidth / 2, 8), "the top header padding");
         AssertDragAt(header, new Point(8, header.ActualHeight - 3), "the bottom leading padding");
-        var edit = (Button)chat.FindName("EditGroupButton");
-        var editPoint = edit.TranslatePoint(new Point(edit.ActualWidth / 2, edit.ActualHeight / 2), window);
-        var editHit = window.InputHitTest(editPoint);
-        Assert(!edit.IsVisible || !edit.IsEnabled || !IsDragAt(edit, new Point(edit.ActualWidth / 2, edit.ActualHeight / 2)),
-            $"a header command button was swallowed by window dragging: size={edit.RenderSize}, point={editPoint}, hit={editHit}");
+        var members = (Button)chat.FindName("MembersAndTasksButton");
+        Assert(members.IsVisible && members.IsEnabled && !IsDragAt(members, new Point(members.ActualWidth / 2, members.ActualHeight / 2)),
+            "the members button is missing or acts as a drag handle");
         var close = (Button)window.FindName("CloseButton");
         Assert(!IsDragAt(close, new Point(close.ActualWidth / 2, close.ActualHeight / 2)), "the close button became a drag handle");
     }

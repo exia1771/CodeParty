@@ -83,6 +83,13 @@ internal static partial class ConversationBranchChecks
             }
 
             var header = (Button)chat.FindName("SideQuestionsButton");
+            var members = (Button)chat.FindName("MembersAndTasksButton");
+            void CheckSideHeader(ChatWindow window)
+            {
+                var sideChat = (ChatView)window.FindName("Chat");
+                Assert(sideChat.FindName("MembersAndTasksButton") is Button { Visibility: Visibility.Collapsed }
+                    && sideChat.FindName("EditGroupButton") is null, "side question exposed members or group editing");
+            }
             var ordinary = branches.OrdinaryBranches.Select(row => row.BranchId).ToArray();
             void CheckLists()
             {
@@ -229,6 +236,7 @@ internal static partial class ConversationBranchChecks
                 "retry changed the request identity");
             var firstId = Commit(3);
             var first = main.FindOpenBranchWindow(hub.ProjectId, firstId)!;
+            CheckSideHeader(first);
             Assert(!draft.IsLoaded && group.Thinking.IsVisible && hub.CreateCalls.Count == 0
                 && hub.SwitchCalls.Count == 0 && group.Draft == "主窗口保留的草稿" && !group.HasPendingQuotes
                 && branches.ViewedBranchId == hub.B2 && branches.SideQuestions.Count == 1, "source or primary branch changed");
@@ -236,6 +244,9 @@ internal static partial class ConversationBranchChecks
             Button BarButton(string name) => Descendants<Button>(Realize(Bar())).Single(button => button.Name == name);
             Assert(header.IsVisible && header.Content is HubIcon { Kind: "Chat", IsVisible: true } && Equals(header.ToolTip, "旁问") && Bar().HasSideQuestions,
                 "missing header icon, tooltip or divider");
+            var offset = header.TranslatePoint(default, members);
+            Assert(members.IsVisible && Math.Abs(offset.X - members.ActualWidth) < 1 && Math.Abs(offset.Y) < 1,
+                "side questions must appear immediately to the right of members");
             CheckLists();
             first.Close();
             WaitFor(() => main.FindOpenBranchWindow(hub.ProjectId, firstId) is null, "close first question");
@@ -245,6 +256,7 @@ internal static partial class ConversationBranchChecks
             Choose(header.ContextMenu!.Items.OfType<MenuItem>().Single(item => item.CommandParameter is ConversationBranchItemViewModel));
             WaitFor(() => main.FindOpenBranchWindow(hub.ProjectId, firstId) is { IsLoaded: true }, "reopen from header");
             first = main.FindOpenBranchWindow(hub.ProjectId, firstId)!;
+            CheckSideHeader(first);
             Save(first, screenshots, "side-question-first.png");
 
             // A reply and the existing side questions share the divider. Only the count
