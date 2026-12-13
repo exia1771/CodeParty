@@ -5,13 +5,16 @@ using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Contracts.Interactions;
+using HarnessHub.Contracts.Receivers;
 
 internal static class ApprovalRunChecks
 {
     public static void Run()
     {
+        CheckActivityHistory();
         var group = new GroupViewModel("固定审批记录", "合成测试", [Colors.CadetBlue], [], new Channel());
         var cards = Enumerable.Range(0, 8).Select(index => Card(index)).ToArray();
         foreach (var card in cards) group.Items.Add(card);
@@ -68,6 +71,68 @@ internal static class ApprovalRunChecks
         CheckCardColumns(false);
         CheckCardColumns(true);
         Console.WriteLine("Approval run grouping, pending visibility, splitting, navigation and visual lifecycle passed.");
+    }
+
+    private static void CheckActivityHistory()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var friend = WorkPanelChecks.Friend("Synthetic reviewer", Colors.Teal, Colors.SteelBlue);
+        var group = new GroupViewModel("Approval history", "", [Colors.Teal], [friend], new Channel());
+        var root = new MessageItemViewModel(null, "Review", now) { MessageId = Guid.NewGuid() };
+        group.Append(root);
+        var member = friend.MembershipId!.Value;
+        var agent = friend.AgentId!.Value;
+        const string action = "review";
+        group.DefaultTurnAnchorResolver.SetTurnAttribution(null, member, agent, action, root.MessageId, root.MessageId);
+        friend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = action, StartedAt = now },
+            ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        group.Thinking.Update(group.Members);
+        var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single();
+        var cards = Enumerable.Range(0, 5).Select(i => new InteractionCardViewModel(Guid.NewGuid(), Guid.NewGuid(),
+            friend, $"Synthetic approval {i}", now.AddSeconds(i + 1), (_, _) => Task.CompletedTask)).ToArray();
+        void Attribute(int index) => group.DefaultTurnAnchorResolver.SetMessageAttribution(null,
+            cards[index].MessageId, member, agent, action, root.MessageId, root.MessageId);
+        Attribute(0);
+        foreach (var card in cards)
+        {
+            card.Apply(View(card, false, 1) with { RequesterAgentId = agent });
+            group.Append(card);
+        }
+        var run = group.TimelineItems.OfType<ApprovalRunViewModel>().Single();
+        Assert(run.Cards.Count == 5 && group.ChatItems.OfType<ApprovalRunViewModel>().Single().Cards.SequenceEqual(cards.Skip(1))
+            && bubble.CurrentEntry is null && bubble.HistoryEntries.Single().Card == cards[0]
+            && bubble.ShowsHistoryNavigation && !group.ChatItems.Contains(cards[0]), "one answered approval replaced progress or broke a mixed run");
+        Assert(group.ChatStream.ResolveDisplayItem(cards[0].MessageId) == bubble && bubble.CurrentHistoryCard == cards[0],
+            "exact approval message did not select history");
+        Attribute(1);
+        Attribute(2);
+        group.RefreshChatStream();
+        Assert(bubble.CurrentHistoryCard == cards[0] && group.ChatItems.OfType<InteractionCardViewModel>().SequenceEqual(cards.Skip(3))
+            && run.Cards.Count == 5, "late attribution reset selection or hid unrelated approvals");
+        Attribute(3);
+        Attribute(4);
+        group.RefreshChatStream();
+        Assert(bubble.TotalEntryCount == 5 && !group.ChatItems.Any(row => row is InteractionCardViewModel or ApprovalRunViewModel)
+            && group.TimelineItems.Contains(run), "fully attributed approval run remained in chat or disappeared from the timeline");
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Content = chat, Width = 640, Height = 700, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            Phase1MainWindowFixture.PumpTask(chat.NavigateFromListAsync(new ChatNavigationTarget(InteractionId: cards[3].InteractionId)));
+            Drain();
+            Assert(bubble.CurrentHistoryCard == cards[3] && Descendants<Border>(chat)
+                .Any(b => b.Name == "HistoryCardPanel" && b.DataContext == cards[3] && b.IsVisible),
+                "timeline navigation failed to render the recorded tool approval");
+            bubble.JumpToLatestCommand.Execute(null);
+            Assert(bubble.CurrentEntry is null && bubble.IsViewingLatest, "returning to activity selected an approval");
+        }
+        finally { window.Close(); }
     }
 
     private static void CheckCardColumns(bool hideAuthors)

@@ -500,6 +500,19 @@
         <!-- 普通行不创建引用控件。回复摘要或分支资料补到时再由模板触发器装入。 -->
         <DataTemplate x:Key="MessageReferencesTemplate">
             <StackPanel>
+                <Button x:Name="ChatRootLink" Style="{StaticResource ChatQuoteButton}" Margin="0,0,0,6"
+                        Click="OnChatRootClick" ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
+                        AutomationProperties.Name="{loc:F Chat.0656, Path=ChatRoot.PreviewLine}"
+                        Visibility="{Binding ShowsChatRoot, Converter={StaticResource VisibleWhen}}">
+                    <DockPanel MaxWidth="420">
+                        <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,5,0"
+                                          Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center" />
+                        <TextBlock Text="{loc:T Chat.0563}" Style="{StaticResource ReferenceSummary}" Margin="0,0,5,0"
+                                   Foreground="{DynamicResource Brush.AccentStrong}" />
+                        <TextBlock Text="{Binding ChatRoot.TimeText}" Style="{StaticResource ReferenceSummary}" Margin="0,0,7,0" />
+                        <TextBlock Text="{Binding ChatRoot.PreviewLine}" Style="{StaticResource ReferenceSummary}" />
+                    </DockPanel>
+                </Button>
                 <!-- 可点击定位的引用条（平铺回复 / 引用，对齐 chat-mode.html .quote） -->
                 <Button x:Name="Quote" Style="{StaticResource ChatQuoteButton}" Margin="0,0,0,7"
                         Click="OnQuoteJumpClick"
@@ -1857,7 +1870,7 @@
                       Visibility="Collapsed" behaviors:Motion.RevealOffsetY="-6">
                     <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
                         <DockPanel Margin="4">
-                            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Click="OnStickyFold"
+                            <Button x:Name="StickyFold" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Click="OnStickyFold"
                                     ToolTip="{loc:T Chat.0321}" AutomationProperties.Name="{loc:T Chat.0321}">
                                 <controls:HubIcon Kind="ChevronDown" Width="16" Height="16" RenderTransformOrigin="0.5,0.5">
                                     <controls:HubIcon.RenderTransform><RotateTransform Angle="180" /></controls:HubIcon.RenderTransform>
@@ -1884,9 +1897,9 @@
                                     <TextBlock Grid.Column="2" Text="{Binding AuthorName}" MaxWidth="120" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"
                                                Foreground="{DynamicResource Brush.Text}" Margin="0,0,8,0" />
                                     <!-- BodyLine 已把换行折叠成空格（NoWrap 遇到 \n 仍会换行） -->
-                                    <TextBlock Grid.Column="3" Text="{Binding BodyLine}" MaxWidth="380" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" FontWeight="Normal"
+                                    <TextBlock Grid.Column="3" Text="{Binding PreviewLine}" MaxWidth="380" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" FontWeight="Normal"
                                                FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    <TextBlock Grid.Column="4" Text="{Binding ThreadSummary, StringFormat=· {0}}" FontWeight="Normal" FontSize="13" Margin="8,0,4,0"
+                                    <TextBlock x:Name="StickyCount" DataContext="{x:Null}" Grid.Column="4" Text="{Binding CountText, StringFormat=· {0}}" FontWeight="Normal" FontSize="13" Margin="8,0,4,0"
                                                VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
                                 </Grid>
                             </Button>

@@ -52,8 +52,36 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     // Attention events must identify the message's actual branch, not whichever branch happens to be on screen.
     internal bool HasAttentionBranch { get; set; }
     internal Guid? AttentionBranchId { get; set; }
-    /// <summary>Server commit timestamp once confirmed; preserves displayed local clock time while letting gap insertion compare server order.</summary>
-    internal DateTimeOffset? ServerCreatedAt { get; set; }
+    private DateTimeOffset? serverCreatedAt;
+    internal DateTimeOffset? ServerCreatedAt
+    {
+        get => serverCreatedAt;
+        set
+        {
+            var previous = ChatTime;
+            serverCreatedAt = value;
+            if (ChatTime == previous) return;
+            OnPropertyChanged(nameof(TimeText));
+            OnPropertyChanged(nameof(ChatTime));
+        }
+    }
+    internal DateTimeOffset ChatTime => ServerCreatedAt ?? CreatedAt;
+
+    // Desktop attribution may move a reply without changing its delivery or direct quote target.
+    private MessageItemViewModel? chatRoot;
+    public MessageItemViewModel? ChatRoot
+    {
+        get => chatRoot;
+        internal set
+        {
+            if (!SetProperty(ref chatRoot, value)) return;
+            OnPropertyChanged(nameof(ShowsChatRoot));
+            OnPropertyChanged(nameof(HasMessageReferences));
+            OnPropertyChanged(nameof(HasBubbleContent));
+        }
+    }
+    public bool ShowsChatRoot => ChatRoot is { MessageId: { } id }
+        && (ReplyToMessageId != id || string.IsNullOrEmpty(ReplyToText));
 
     public override bool CanReply => true;
 
@@ -296,11 +324,11 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 
     public bool HasWebAttachments => WebAttachments.Count > 0;
 
-    public bool HasMessageReferences => !string.IsNullOrEmpty(ReplyToText) || DisplayQuotes.Count > 0
+    public bool HasMessageReferences => ShowsChatRoot || !string.IsNullOrEmpty(ReplyToText) || DisplayQuotes.Count > 0
         || !string.IsNullOrEmpty(ContextBranchText) || HasExtensionReferences;
 
     /// <summary>False when a message only carries standalone HTML preview cards so no empty bubble frame is rendered.</summary>
-    public bool HasBubbleContent => HasBody || HasCode || HasBubbleAttachments
+    public bool HasBubbleContent => HasBody || HasCode || HasBubbleAttachments || ShowsChatRoot
         || !string.IsNullOrEmpty(ReplyToText) || !string.IsNullOrEmpty(ContextBranchText) || HasExtensionReferences;
 
     /// <summary>
@@ -369,7 +397,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 
     public DateTimeOffset CreatedAt { get; }
 
-    public string TimeText => CreatedAt.ToLocalTime().ToString("HH:mm");
+    public string TimeText => ChatTime.ToLocalTime().ToString("HH:mm");
 
     /// <summary>"回复 名字：开头…" above the bubble; filled in later when the answered reply loads.</summary>
     public string? ReplyToText
@@ -379,6 +407,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
         {
             if (SetProperty(ref replyToText, value))
             {
+                OnPropertyChanged(nameof(ShowsChatRoot));
                 OnPropertyChanged(nameof(HasMessageReferences));
                 OnPropertyChanged(nameof(HasBubbleContent));
             }

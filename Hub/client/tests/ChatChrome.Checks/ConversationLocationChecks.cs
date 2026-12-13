@@ -212,7 +212,16 @@ internal static class ConversationLocationChecks
                     { MessageId = Guid.NewGuid(), ParentMessageId = card.MessageId });
             group.Thread = cardThread;
             var cardReply = cardThread.Replies.OfType<MessageItemViewModel>().ElementAt(6);
-            Assert(group.ChatItems.Skip(group.ChatItems.IndexOf(card) + 1).SequenceEqual(cardThread.Replies),
+            bool HasOrderedCardReplies(ChatItemViewModel owner)
+            {
+                var messages = group.ChatItems.OfType<MessageItemViewModel>().ToArray();
+                return group.ChatItems.IndexOf(owner) >= 0
+                    && group.ChatItems.IndexOf(owner) < group.ChatItems.IndexOf(cardReply)
+                    && messages.Where(m => m.ParentMessageId == card.MessageId).SequenceEqual(cardThread.Replies)
+                    && messages.SequenceEqual(messages.OrderBy(m => m.ChatTime))
+                    && !group.ChatItems.OfType<FlatThreadBarViewModel>().Any(bar => bar.Root.MessageId == card.MessageId);
+            }
+            Assert(HasOrderedCardReplies(card),
                 "a card must project its replies once in order, without an extra thread bar");
             Assert(await ChatView.RevealInlineReplyAsync(list, cardThread, cardReply, CancellationToken.None, () => true), "card-owned reply could not be revealed through its outer row");
             await Layout();
@@ -232,7 +241,7 @@ internal static class ConversationLocationChecks
             group.Items.Add(ApprovalRunChecks.Card(1));
             group.Items.Add(ApprovalRunChecks.Card(2));
             var run = group.ChatItems.OfType<ApprovalRunViewModel>().Single();
-            Assert(cardThread.TimelineRoot == run && group.ChatItems.Skip(group.ChatItems.IndexOf(run) + 1).SequenceEqual(cardThread.Replies),
+            Assert(cardThread.TimelineRoot == run && HasOrderedCardReplies(run),
                 "regrouping approvals lost or duplicated the original card thread");
             reboundCardRoot.IsThreadFolded = true;
             await Layout();

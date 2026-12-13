@@ -168,16 +168,7 @@ public partial class FriendActivityBubbleView : UserControl
         if (args.OriginalSource is Button) KeepHistoryVisible();
     }
 
-    private void KeepHistoryVisible()
-    {
-        ChatScroll.HoldExpansion(HistoryNavigation);
-        var owner = Bubble;
-        Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
-        {
-            if (Bubble == owner && HistoryNavigation.IsVisible)
-                HistoryNavigation.BringIntoView(new Rect(0, -36, HistoryNavigation.ActualWidth, HistoryNavigation.ActualHeight + 80));
-        });
-    }
+    private void KeepHistoryVisible() => ChatScroll.HoldExpansion(HistoryNavigation);
 
     private void OnHistoryKeyDown(object sender, KeyEventArgs args)
     {
@@ -214,7 +205,7 @@ public partial class FriendActivityBubbleView : UserControl
 
     private void RevealSelectedMarker()
     {
-        if (Bubble is not { ShowsHistoryNavigation: true } bubble || HistoryViewport.ScrollableWidth <= 0 ||
+        if (Bubble is not { ShowsHistoryNavigation: true, SelectedIndex: >= 0 } bubble || HistoryViewport.ScrollableWidth <= 0 ||
             HistorySegmentsBar.ItemContainerGenerator.ContainerFromIndex(bubble.SelectedIndex) is not FrameworkElement marker) return;
         var x = marker.TranslatePoint(default, HistorySegmentsBar).X;
         if (x < HistoryViewport.HorizontalOffset)
