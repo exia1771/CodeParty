@@ -44,6 +44,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     private string? overflowText;
     private string accessibleText = string.Empty;
     private bool refreshing;
+    private int memberUpdateDepth;
     private bool branchSwitchPending;
     private bool refreshQueued;
     private bool disposed;
@@ -256,9 +257,25 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             plan?.CurrentTask?.Title ?? step?.Text, null, null, null, string.Empty, statusKind);
     }
 
+    // A runtime snapshot supplies all members, thinking entries and controls together.
+    // Read the final state once, synchronously, before the caller returns to WPF.
+    internal IDisposable BeginMemberUpdate()
+    {
+        memberUpdateDepth++;
+        return new MemberUpdate(this);
+    }
+
+    private sealed class MemberUpdate(ActivityBarViewModel owner) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (--owner.memberUpdateDepth == 0) owner.Refresh();
+        }
+    }
+
     private void Refresh()
     {
-        if (disposed || refreshing || branchSwitchPending) return;
+        if (disposed || refreshing || branchSwitchPending || memberUpdateDepth > 0) return;
         refreshing = true;
         try
         {

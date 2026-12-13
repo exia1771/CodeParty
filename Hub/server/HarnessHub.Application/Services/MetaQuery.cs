@@ -108,6 +108,7 @@ public sealed class MetaQuery : IMetaQuery
                 TimelineActivities = true,
                 ActivityAttributions = true,
                 ChatActivitySnapshots = true,
+                ChatActivitySnapshotContext = true,
                 UsageCacheHits = true,
                 ReceiverMemorySettings = true,
                 ReceiverEndpointProfiles = true,

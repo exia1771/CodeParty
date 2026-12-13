@@ -1,5 +1,7 @@
+using System.Text.Json;
 using HarnessHub.Application.Commands;
 using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Serialization;
 using HarnessHub.Domain;
 
 namespace HarnessHub.Application.Services;
@@ -10,7 +12,7 @@ internal static class ChatActivityTurns
     public const int RetainedPerRoute = 2000;
 
     public static void Observe(CommandContext context, ProjectMember member, IRouteSession route,
-        Guid branchId, Guid connectorId, ReceiverActiveTurn? active, ReceiverOutcome? outcome)
+        Guid branchId, Guid connectorId, ReceiverActiveTurn? active, ReceiverOutcome? outcome, ReceiverRuntime? runtime)
     {
         if (!BranchSessions.IsOpen(route) || branchId == Guid.Empty) return;
         var activeEvent = ActivitySourceResolver.EventId(active?.ActionId);
@@ -41,7 +43,12 @@ internal static class ChatActivityTurns
                 row.NativeProgressAt is null && execution.NativeProgressAt is not null);
             var outcomeChanged = result is not null && (row?.LastOutcomeAt is null ||
                 result.At.ToUnixTimeMilliseconds() > row.LastOutcomeAt.Value.ToUnixTimeMilliseconds());
-            if (!executionChanged && !outcomeChanged) continue;
+            // A runtime report describes the route at its observation time. Record context only while
+            // the same report identifies the active execution of this action.
+            var contextChanged = execution is not null && runtime?.Context is not null
+                && runtime.ObservedAt >= execution.StartedAt
+                && (row?.ContextObservedAt is not { } previous || runtime.ObservedAt > previous);
+            if (!executionChanged && !outcomeChanged && !contextChanged) continue;
             // Validate delivery and branch visibility, even for an outcome-only report.
             // No implicit source from the current user/message, clock or an inbox entry alone.
             resolver ??= new ActivitySourceResolver(context.Session, member.ProjectId, branchId);
@@ -57,6 +64,9 @@ internal static class ChatActivityTurns
             if (execution is not null)
                 row.ObserveExecution(execution.ExecutionId, execution.StartedAt, execution.NativeProgressAt, context.Now);
             if (result is not null) row.ObserveOutcome(result.Outcome, result.At, context.Now);
+            if (contextChanged && runtime is { Context: { } observedContext })
+                row.ObserveContext(JsonSerializer.Serialize(observedContext with { PublicSummary = null }, HarnessJson.Options),
+                    runtime.ObservedAt, context.Now);
         }
         if (added == 0) return;
         var excess = scope.Count() + added - RetainedPerRoute;

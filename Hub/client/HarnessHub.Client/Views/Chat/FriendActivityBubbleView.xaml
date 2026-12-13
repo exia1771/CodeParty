@@ -1115,8 +1115,9 @@
 
                             <!-- Truthful fallback line when no public message/card is selected (live progress OR silent historical outcome) -->
                             <TextBlock x:Name="LiveOnlyBodyText" Text="{Binding EmptyBodyFallbackText}"
-                                       FontSize="13" LineHeight="21" Foreground="{DynamicResource Brush.TextMuted}"
-                                       TextWrapping="Wrap"
+                                       FontSize="13" LineHeight="21" LineStackingStrategy="BlockLineHeight"
+                                       Foreground="{DynamicResource Brush.TextMuted}"
+                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                        Visibility="{Binding HasCurrentContent, Converter={StaticResource CollapsedWhen}}" />
                         </StackPanel>
 
@@ -1335,7 +1336,10 @@
                                     </StackPanel>
                                 </Button>
 
+                                <!-- 状态栏徽标：悬浮只给一行用途说明，详情改为点击浮窗（2026-12-13 Exia：“这些状态栏不要使用悬浮提示了……
+                                     改为一种 popup 点击提示，增加对应的图标等富文本，排列整齐”）。 -->
                                 <Border x:Name="ElapsedMetric" Style="{StaticResource Metric}" ToolTip="{Binding ElapsedTip}"
+                                        Cursor="Hand" MouseLeftButtonUp="OnElapsedClick"
                                         Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal">
                                         <controls:HubIcon Kind="Clock" Style="{StaticResource MetricIcon}" />
@@ -1344,15 +1348,48 @@
                                 </Border>
                                 <Border x:Name="LiveContextMetric" Style="{StaticResource Metric}"
                                         Background="{DynamicResource Brush.InfoSoft}" TextElement.Foreground="{DynamicResource Brush.Info}"
-                                        ToolTip="{Binding LiveContextDetail}" AutomationProperties.Name="{Binding LiveContextAccessibleText}"
+                                        ToolTip="{loc:T Chat.Activity.ContextLabel}" AutomationProperties.Name="{Binding LiveContextAccessibleText}"
+                                        Cursor="Hand" MouseLeftButtonUp="OnContextClick"
                                         Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal">
                                         <controls:HubIcon Kind="Token" Style="{StaticResource MetricIcon}" />
                                         <TextBlock Text="{Binding LiveContextText}" Style="{StaticResource MetricValue}" />
                                     </StackPanel>
                                 </Border>
+                                <Border x:Name="LiveCacheHitMetric" Style="{StaticResource Metric}"
+                                        Background="{DynamicResource Brush.InfoSoft}" TextElement.Foreground="{DynamicResource Brush.Info}"
+                                        ToolTip="{loc:T Chat.Activity.CacheHitLabel}" AutomationProperties.Name="{Binding LiveCacheHitAccessibleText}"
+                                        Cursor="Hand" MouseLeftButtonUp="OnCacheHitClick"
+                                        Visibility="{Binding HasLiveCacheHit, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <controls:HubIcon Kind="Cache" Style="{StaticResource MetricIcon}" />
+                                        <TextBlock Text="{Binding LiveCacheHitText}" Style="{StaticResource MetricValueCompact}" />
+                                    </StackPanel>
+                                </Border>
+                                <!-- 快照气泡的数值：沿用上面的徽标样式，数值只来自这一轮自己的记录。 -->
+                                <Border x:Name="SnapshotContextMetric" Style="{StaticResource Metric}"
+                                        Background="{DynamicResource Brush.InfoSoft}" TextElement.Foreground="{DynamicResource Brush.Info}"
+                                        ToolTip="{loc:T Chat.Activity.ContextLabel}" AutomationProperties.Name="{Binding SnapshotContextAccessibleText}"
+                                        Cursor="Hand" MouseLeftButtonUp="OnSnapshotContextClick"
+                                        Visibility="{Binding HasSnapshotContext, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <controls:HubIcon Kind="Token" Style="{StaticResource MetricIcon}" />
+                                        <TextBlock Text="{Binding SnapshotContextText}" Style="{StaticResource MetricValue}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border x:Name="SnapshotCacheHitMetric" Style="{StaticResource Metric}"
+                                        Background="{DynamicResource Brush.InfoSoft}" TextElement.Foreground="{DynamicResource Brush.Info}"
+                                        ToolTip="{loc:T Chat.Activity.CacheHitLabel}" AutomationProperties.Name="{Binding SnapshotCacheHitAccessibleText}"
+                                        Cursor="Hand" MouseLeftButtonUp="OnSnapshotCacheHitClick"
+                                        Visibility="{Binding HasSnapshotCacheHit, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <controls:HubIcon Kind="Cache" Style="{StaticResource MetricIcon}" />
+                                        <TextBlock Text="{Binding SnapshotCacheHitText}" Style="{StaticResource MetricValueCompact}" />
+                                    </StackPanel>
+                                </Border>
                                 <Border x:Name="LiveThroughputMetric" Style="{StaticResource SpeedMetric}"
-                                        ToolTip="{Binding LiveThroughputToolTip}" AutomationProperties.Name="{Binding LiveThroughputToolTip}"
+                                        ToolTip="{loc:T Chat.Activity.SpeedLabel}" AutomationProperties.Name="{Binding LiveThroughputToolTip}"
+                                        Cursor="Hand" MouseLeftButtonUp="OnThroughputClick"
                                         Visibility="{Binding ShowsSpeedMetric, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal">
                                         <controls:HubIcon x:Name="ModelSpeedIcon" Kind="{Binding ModelSpeedIcon}"
@@ -1372,7 +1409,8 @@
                                         <TextBlock Text="{Binding LiveThroughputText}" Style="{StaticResource MetricValueCompact}" />
                                     </StackPanel>
                                 </Border>
-                                <Border Style="{StaticResource SpeedMetric}" ToolTip="{loc:T Chat.Activity.LastSpeed}"
+                                <Border x:Name="RecordedSpeedMetric" Style="{StaticResource SpeedMetric}" ToolTip="{loc:T Chat.Activity.LastSpeed}"
+                                        Cursor="Hand" MouseLeftButtonUp="OnRecordedSpeedClick"
                                         Visibility="{Binding RecordedSpeed, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal">
                                         <controls:HubIcon Kind="Speedometer" Style="{StaticResource MetricIcon}" />
@@ -1381,7 +1419,8 @@
                                 </Border>
                                 <Border x:Name="RecordedUsageMetric" Style="{StaticResource Metric}"
                                         Background="{DynamicResource Brush.Timeline.SkillSoft}" TextElement.Foreground="{DynamicResource Brush.Timeline.Skill}"
-                                        ToolTip="{Binding RecordedUsageToolTip}" AutomationProperties.Name="{Binding RecordedUsageSummaryText}"
+                                        ToolTip="{loc:T Chat.Activity.RecordedUsageLabel}" AutomationProperties.Name="{Binding RecordedUsageSummaryText}"
+                                        Cursor="Hand" MouseLeftButtonUp="OnRecordedUsageClick"
                                         Visibility="{Binding HasRecordedUsage, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal">
                                         <controls:HubIcon Kind="BarChart" Style="{StaticResource MetricIcon}" />
@@ -1391,7 +1430,7 @@
                                 <!-- Pending model switch indicator -->
                                 <Border x:Name="PendingModelSwitchBadge" CornerRadius="5" Padding="6,1" Margin="0,0,6,0"
                                         VerticalAlignment="Center" Background="{DynamicResource Brush.Timeline.SkillSoft}"
-                                        ToolTip="{Binding PendingModelSwitchTip}"
+                                        ToolTip="{loc:T Chat.Activity.ModelSwitchLabel}" Cursor="Hand" MouseLeftButtonUp="OnPendingModelSwitchClick"
                                         Visibility="{Binding HasPendingModelSwitch, Converter={StaticResource VisibleWhen}}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <Ellipse Width="5.5" Height="5.5" Margin="0,0,4,0" VerticalAlignment="Center"

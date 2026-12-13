@@ -48,6 +48,10 @@ public sealed class TimelineActivitiesViewModel : IDisposable
     /// <summary>Raised after a page is applied or the collection is reset.</summary>
     public event Action? Changed;
 
+    // Null indicates a structural change. Revisions map the previously displayed
+    // observations to replacements without retaining a second copy of the feed.
+    internal event Action<IReadOnlyDictionary<TimelineActivityView, TimelineActivityView>?>? PageApplied;
+
     public void Start()
     {
         if (disposed || active || !IsSupported) return;
@@ -74,6 +78,7 @@ public sealed class TimelineActivitiesViewModel : IDisposable
         HasMoreHistory = false;
         Coverage = "partial";
         Items.Clear();
+        PageApplied?.Invoke(null);
         Changed?.Invoke();
         if (active) _ = RefreshAsync();
     }
@@ -86,9 +91,10 @@ public sealed class TimelineActivitiesViewModel : IDisposable
         try
         {
             // History and polling walk independent cursors. Do not drop a user's click during a poll.
-            var page = await gateway.AdminAsync(gateway.Generation, cancellationToken, admin =>
-                admin.GetTimelineActivitiesAsync(projectId, id,
-                    new TimelineActivityQuery(BeforeSequence: oldest, Limit: TimelineActivityLimits.MaxPageSize), cancellationToken));
+            var before = oldest;
+            var page = await gateway.AdminAsync(gateway.Generation, cancellationToken, async admin =>
+                Prepare(await admin.GetTimelineActivitiesAsync(projectId, id,
+                    new TimelineActivityQuery(BeforeSequence: before, Limit: TimelineActivityLimits.MaxPageSize), cancellationToken)));
             cancellationToken.ThrowIfCancellationRequested();
             if (version == generation) Apply(page, prepend: true);
         }
@@ -98,7 +104,7 @@ public sealed class TimelineActivitiesViewModel : IDisposable
         }
     }
 
-    public void ApplyPage(TimelineActivityPage page) => Apply(page, prepend: false);
+    public void ApplyPage(TimelineActivityPage page) => Apply(Prepare(page), prepend: false);
 
     /// <summary>Initial page uses no cursor; later reads use the largest observed sequence.</summary>
     internal async Task RefreshAsync()
@@ -112,11 +118,12 @@ public sealed class TimelineActivitiesViewModel : IDisposable
             {
                 var after = newest;
                 var query = new TimelineActivityQuery(AfterSequence: after == 0 ? null : after, Limit: TimelineActivityLimits.MaxPageSize);
-                var page = await gateway.AdminAsync(admin => admin.GetTimelineActivitiesAsync(projectId, id, query));
+                var batch = await gateway.AdminAsync(async admin =>
+                    Prepare(await admin.GetTimelineActivitiesAsync(projectId, id, query)));
                 if (version != generation) return;
-                Apply(page, prepend: false, initial: after == 0);
+                Apply(batch, prepend: false, initial: after == 0);
                 // HasMore on the descending first page points into history, not the live tail.
-                if (after == 0 || !page.HasMore || newest <= after) break;
+                if (after == 0 || !batch.Page.HasMore || newest <= after) break;
             }
         }
         catch (Exception)
@@ -129,8 +136,31 @@ public sealed class TimelineActivitiesViewModel : IDisposable
         }
     }
 
-    private void Apply(TimelineActivityPage page, bool prepend, bool initial = false)
+    private sealed record PreparedPage(TimelineActivityPage Page,
+        Dictionary<string, (TimelineActivityView Latest, long First)> Rows, long MinSequence, long MaxSequence);
+
+    // ServiceGateway runs the read delegate on the thread pool. Only immutable observations
+    // cross this boundary. The visible rows may change while an older page is in flight.
+    private static PreparedPage Prepare(TimelineActivityPage page)
     {
+        var rows = new Dictionary<string, (TimelineActivityView Latest, long First)>(StringComparer.Ordinal);
+        long min = long.MaxValue, max = 0;
+        foreach (var item in page.Items)
+        {
+            min = Math.Min(min, item.Sequence);
+            max = Math.Max(max, item.Sequence);
+            if (rows.TryGetValue(item.ActivityId, out var prior))
+                rows[item.ActivityId] = (item.Sequence > prior.Latest.Sequence ? item : prior.Latest,
+                    Math.Min(prior.First, item.Sequence));
+            else
+                rows.Add(item.ActivityId, (item, item.Sequence));
+        }
+        return new PreparedPage(page, rows, min, max);
+    }
+
+    private void Apply(PreparedPage batch, bool prepend, bool initial = false)
+    {
+        var page = batch.Page;
         if (page.ProjectId != projectId || page.BranchId != branchId()) return;
         Coverage = string.IsNullOrWhiteSpace(page.Coverage) ? "partial" : page.Coverage;
         // The raw page boundary may be a superseded version absent from the displayed items.
@@ -138,43 +168,60 @@ public sealed class TimelineActivitiesViewModel : IDisposable
         {
             HasMoreHistory = page.HasMore;
             if (page.NextSequence is { } next) oldest = Math.Min(oldest, next);
-            else if (page.Items.Count > 0) oldest = Math.Min(oldest, page.Items.Min(item => item.Sequence));
+            else if (page.Items.Count > 0) oldest = Math.Min(oldest, batch.MinSequence);
         }
         if (!prepend)
         {
-            if (page.Items.Count > 0) newest = Math.Max(newest, page.Items.Max(item => item.Sequence));
+            if (page.Items.Count > 0) newest = Math.Max(newest, batch.MaxSequence);
             if (!initial && page.NextSequence is { } next) newest = Math.Max(newest, next);
         }
         if (page.Items.Count == 0 && !prepend && !initial) return;
 
-        foreach (var item in page.Items)
+        var indices = new Dictionary<string, int>(Items.Count, StringComparer.Ordinal);
+        for (var i = 0; i < Items.Count; i++) indices[Items[i].View.ActivityId] = i;
+        var reorder = false;
+        Dictionary<TimelineActivityView, TimelineActivityView>? revisions = new(ReferenceEqualityComparer.Instance);
+        foreach (var (id, (item, first)) in batch.Rows)
         {
-            var existing = Items.FirstOrDefault(row => row.View.ActivityId == item.ActivityId);
-            if (existing is not null)
+            if (!indices.TryGetValue(id, out var index))
             {
-                existing.FirstSequence = Math.Min(existing.FirstSequence, item.Sequence);
-                if (item.Sequence > existing.View.Sequence)
-                {
-                    var index = Items.IndexOf(existing);
-                    Items[index] = new ChatListActivityRowViewModel(item)
-                    {
-                        FirstSequence = existing.FirstSequence,
-                        PlanEntries = existing.PlanEntries,
-                        IsExpanded = existing.IsExpanded
-                    };
-                }
+                Items.Add(new ChatListActivityRowViewModel(item) { FirstSequence = first });
+                reorder = true;
+                revisions = null;
                 continue;
             }
-            Items.Add(new ChatListActivityRowViewModel(item));
+
+            var existing = Items[index];
+            reorder |= first < existing.FirstSequence;
+            existing.FirstSequence = Math.Min(existing.FirstSequence, first);
+            if (item.Sequence <= existing.View.Sequence) continue;
+            var replacement = new ChatListActivityRowViewModel(item)
+            {
+                FirstSequence = existing.FirstSequence,
+                PlanEntries = existing.PlanEntries,
+                IsExpanded = existing.IsExpanded
+            };
+            reorder |= replacement.StartedAt != existing.StartedAt;
+            var old = existing.View;
+            if (old.Kind != "tool" || item.Kind != "tool" || old.MembershipId != item.MembershipId
+                || old.AgentId != item.AgentId || old.BranchId != item.BranchId
+                || old.SessionKey != item.SessionKey || old.TurnKey != item.TurnKey)
+                revisions = null;
+            revisions?.Add(old, item);
+            Items[index] = replacement;
         }
 
-        var ordered = Items.OrderBy(row => row.StartedAt).ThenBy(row => row.FirstSequence).ToArray();
-        if (!ordered.SequenceEqual(Items))
+        if (reorder)
         {
-            Items.Clear();
-            foreach (var row in ordered) Items.Add(row);
+            var ordered = Items.OrderBy(row => row.StartedAt).ThenBy(row => row.FirstSequence).ToArray();
+            if (!ordered.SequenceEqual(Items))
+            {
+                Items.Clear();
+                foreach (var row in ordered) Items.Add(row);
+            }
         }
 
+        PageApplied?.Invoke(reorder ? null : revisions);
         Changed?.Invoke();
     }
 

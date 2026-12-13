@@ -59,6 +59,7 @@ internal static class ChatRedesignPhase1Checks
         CheckRealAttributionLoaderAndNoFalseFallbacks();
         CheckAnchoringMigrationRelayAndOldRoundTasks(output);
         CheckBodyFolding(output);
+        CheckActivityOnlySingleLineSummary(output);
         CheckHistoryPagingNewArrivalsAndPriorityPending(output);
         CheckFlatThreadsQuotesAndTabPreservation();
         CheckDurableSnapshotsFoldedReplyAndUnloadedAnchor(output);
@@ -69,10 +70,11 @@ internal static class ChatRedesignPhase1Checks
         using (var statusFirst = Phase1MainWindowFixture.Open(width: 906, height: 980, theme: ThemeChoice.Light, railExpanded: false))
             CheckRoundOrder(statusFirst, workFirst: false);
         CheckBubbleLocateAndWidths(output);
+        CheckTimelineDetailCopy();
         CheckTrajectoryDescriptions(output);
         CheckThreadCollapseExpandAndFriendReplies(output);
         CheckUnifiedShellFolderAndThemes(output);
-        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, 1080/660/900 DIP widths + 48 DIP avatars + bubble locate-in-chat, trajectory descriptions & fallbacks, thread collapse/expand with friend activity bubbles, unified MainWindow chat+list light/dark & narrow).");
+        Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, 1080/780/900 DIP widths + 48 DIP avatars + bubble locate-in-chat, trajectory descriptions & fallbacks, thread collapse/expand with friend activity bubbles, unified MainWindow chat+list light/dark & narrow).");
     }
 
     private static void CheckRealAttributionLoaderAndNoFalseFallbacks()
@@ -974,6 +976,319 @@ internal static class ChatRedesignPhase1Checks
             Console.WriteLine("PASS: 10/11 rendered lines, wrapping, font changes, keyboard toggle, history, attachment and long Markdown");
         }
         finally { window.Close(); Drain(); }
+    }
+
+    internal static void CheckActivityOnlySingleLineSummary(string? output)
+    {
+        var projectId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var friendId = Guid.NewGuid();
+        var membership = Guid.NewGuid();
+        var friend = new MemberViewModel("活动摘要助手", "developer", Colors.SeaGreen, Colors.Teal, Presence.Working, "", [])
+            { AgentId = friendId, MembershipId = membership };
+        var group = new GroupViewModel("活动气泡单行摘要", "合成数据", [Colors.SeaGreen], [friend], new Channel())
+            { ProjectId = projectId };
+        var root = new MessageItemViewModel(null, "请汇总当前任务进度并汇报最终结果。", now.AddSeconds(-30))
+            { MessageId = Guid.NewGuid() };
+        group.AppendTimeline(root, root.CreatedAt);
+
+        var turn = Guid.NewGuid();
+        var actionId = ReceiverKeys.ActionId(turn);
+        var attr = new ActivityTurnAttribution(membership, friendId, actionId, turn, root.MessageId, root.MessageId);
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, [attr], [], [], []));
+
+        var runtime = new ReceiverRuntime
+        {
+            ObservedAt = now,
+            Model = new RuntimeModel { Id = "synthetic-model", Basis = ModelBasis.Effective },
+            Context = new ReceiverRuntimeContext
+            {
+                UsedTokens = new CounterValue { Value = 48_000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                WindowTokens = new WindowValue { Value = 128_000, Quality = MetricQuality.Reported },
+                Basis = ContextBasis.ExactWindow
+            },
+            OutputThroughput = new ReceiverOutputThroughput
+            {
+                SampleId = "syn-summary-1",
+                TimingBasis = ReceiverTimingBases.TurnElapsed,
+                Scope = ReceiverThroughputScopes.Turn,
+                TokenBasis = ReceiverTokenBases.VisibleOutput,
+                OutputTokens = new CounterValue { Value = 620, Quality = MetricQuality.Estimated, Source = "synthetic" },
+                ElapsedMs = new CounterValue { Value = 10_000, Quality = MetricQuality.Estimated, Source = "synthetic" }
+            }
+        };
+        friend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = actionId, StartedAt = now.AddSeconds(-20) },
+            Runtime = runtime,
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        group.Thinking.Update([friend]);
+
+        var owner = new WorkOwner(friendId, friend.Name, friend.Initial, friend.StartColor, friend.EndColor, friend.AvatarImage, IsCurrent: true);
+        var owners = new Dictionary<Guid, WorkOwner> { [friendId] = owner };
+        var planEntries = new[]
+        {
+            new ReceiverWorkPlanEntry { Id = "p1", Text = "核对活动摘要单行截断", Status = ReceiverWorkPlanStatuses.InProgress, StartedAt = now.AddSeconds(-20) },
+            new ReceiverWorkPlanEntry { Id = "p2", Text = "核对公开消息正文恢复", Status = ReceiverWorkPlanStatuses.Pending }
+        };
+
+        var revision = 0;
+        void ApplyActivity(string title, string kind = ReceiverWorkItemKinds.Read, string? command = null)
+        {
+            revision++;
+            var item = new ReceiverWorkItem
+            {
+                Id = "act-item-1",
+                Kind = kind,
+                Title = title,
+                Command = command,
+                Status = ReceiverWorkItemStatuses.Running,
+                StartedAt = now.AddSeconds(-15)
+            };
+            group.Work.Apply(
+                new ReceiverWorkListView
+                {
+                    ProjectId = projectId,
+                    Items =
+                    [
+                        new ReceiverWorkView
+                        {
+                            AgentId = friendId,
+                            AgentName = friend.Name,
+                            MembershipId = membership,
+                            SessionKey = "sess-summary-1",
+                            Revision = revision,
+                            ReceivedAt = now.AddSeconds(revision),
+                            Current = true,
+                            Snapshot = new ReceiverWorkSnapshot
+                            {
+                                UpdatedAt = now.AddSeconds(revision),
+                                Files = [],
+                                Plan = planEntries,
+                                Steps = [new ReceiverWorkStep { PlanEntryId = "p1", Items = [item] }]
+                            }
+                        }
+                    ]
+                },
+                owners);
+            group.RefreshChatStream();
+        }
+
+        const string shortSummary = "读取项目结构";
+        var longSummary = "合成长活动文本：" + string.Concat(Enumerable.Repeat("正在检查无公开消息时活动气泡单行摘要在宽窗与窄窗下的截断表现以及高度稳定性/Hub/client/Views/Chat/FriendActivityBubbleView.xaml ", 5));
+        var multiLineSummary = "第一行合成活动：扫描工作区\r\n第二行合成活动：校验 FriendActivityBubbleView.xaml 单行约束\n第三行合成活动：" + string.Concat(Enumerable.Repeat("持续更新摘要内容也不应引起气泡高度跳动 ", 6));
+        const string shortSummary2 = "整理验证结果";
+
+        ApplyActivity(shortSummary);
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window
+        {
+            Width = 1280,
+            Height = 760,
+            Content = chat,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "HarnessHub synthetic activity-only summary"
+        };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        try
+        {
+            Drain();
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+
+            var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == friendId);
+            var view = Descendants<FriendActivityBubbleView>(chat).Single(v => ReferenceEquals(v.DataContext, bubble));
+            var surface = (Border)view.FindName("BubbleSurface");
+            var bodyArea = (StackPanel)view.FindName("MessageBodyArea");
+            var summary = (TextBlock)view.FindName("LiveOnlyBodyText");
+            var body = (SelectableMessage)view.FindName("BodyText");
+            var bubbleColumn = (FrameworkElement)surface.Parent;
+
+            double MeasureNaturalWidth(TextBlock textBlock)
+            {
+                var dpi = VisualTreeHelper.GetDpi(textBlock);
+                var formatted = new FormattedText(
+                    textBlock.Text ?? string.Empty,
+                    System.Globalization.CultureInfo.CurrentUICulture,
+                    textBlock.FlowDirection,
+                    new Typeface(textBlock.FontFamily, textBlock.FontStyle, textBlock.FontWeight, textBlock.FontStretch),
+                    textBlock.FontSize,
+                    Brushes.Black,
+                    dpi.PixelsPerDip);
+                return formatted.WidthIncludingTrailingWhitespace;
+            }
+
+            void Settle()
+            {
+                Drain();
+                window.UpdateLayout();
+                Drain();
+            }
+
+            Settle();
+            Assert(!bubble.HasCurrentContent && summary.IsVisible && !body.IsVisible,
+                "activity-only bubble did not show its summary fallback before a public message");
+            Assert(summary.TextWrapping == TextWrapping.NoWrap && summary.TextTrimming == TextTrimming.CharacterEllipsis,
+                $"activity summary must be single-line truncated (wrapping={summary.TextWrapping}, trimming={summary.TextTrimming})");
+            Assert(summary.Text == shortSummary, $"initial activity summary mismatch: '{summary.Text}'");
+
+            var wideSummaryHeight = summary.ActualHeight;
+            var wideBubbleHeight = surface.ActualHeight;
+            var wideViewHeight = view.ActualHeight;
+            Assert(Math.Abs(wideSummaryHeight - 21.0) <= 0.5,
+                $"wide single-line summary height drifted from 21 DIP: {wideSummaryHeight:F2}");
+
+            // 宽窗下连续更新短/长/多行/短活动：活动仍显示、长文截断且气泡高度全程不变。
+            ApplyActivity(longSummary);
+            Settle();
+            var wideLongNatural = MeasureNaturalWidth(summary);
+            var wideLongWidth = summary.ActualWidth;
+            Assert(summary.IsVisible && summary.Text.StartsWith("合成长活动文本：", StringComparison.Ordinal),
+                "wide window hid or lost the live activity summary");
+            Assert(wideLongNatural > wideLongWidth + 100 && wideLongWidth <= bodyArea.ActualWidth + 0.5
+                   && surface.ActualWidth <= bubbleColumn.ActualWidth + 0.5,
+                $"wide long activity did not truncate within bubble bounds (natural={wideLongNatural:F1}, summaryW={wideLongWidth:F1}, areaW={bodyArea.ActualWidth:F1}, surfaceW={surface.ActualWidth:F1}, colW={bubbleColumn.ActualWidth:F1})");
+            Assert(Math.Abs(summary.ActualHeight - wideSummaryHeight) <= 0.5
+                   && Math.Abs(surface.ActualHeight - wideBubbleHeight) <= 0.5
+                   && Math.Abs(view.ActualHeight - wideViewHeight) <= 0.5,
+                $"wide long activity changed bubble height (summary {wideSummaryHeight:F2}->{summary.ActualHeight:F2}, surface {wideBubbleHeight:F2}->{surface.ActualHeight:F2}, view {wideViewHeight:F2}->{view.ActualHeight:F2})");
+            Phase1MainWindowFixture.SaveElement(view, output, "activity-summary-wide-long.png");
+
+            ApplyActivity(multiLineSummary);
+            Settle();
+            Assert(!summary.Text.Contains('\r') && !summary.Text.Contains('\n')
+                   && summary.Text.Contains("第一行合成活动", StringComparison.Ordinal)
+                   && summary.Text.Contains("第二行合成活动", StringComparison.Ordinal),
+                $"multi-line activity was not flattened to a single line: '{summary.Text}'");
+            Assert(Math.Abs(summary.ActualHeight - wideSummaryHeight) <= 0.5
+                   && Math.Abs(surface.ActualHeight - wideBubbleHeight) <= 0.5
+                   && Math.Abs(view.ActualHeight - wideViewHeight) <= 0.5,
+                $"wide multi-line activity changed bubble height (summary {wideSummaryHeight:F2}->{summary.ActualHeight:F2}, surface {wideBubbleHeight:F2}->{surface.ActualHeight:F2}, view {wideViewHeight:F2}->{view.ActualHeight:F2})");
+
+            ApplyActivity(shortSummary2);
+            Settle();
+            Assert(summary.Text == shortSummary2
+                   && Math.Abs(summary.ActualHeight - wideSummaryHeight) <= 0.5
+                   && Math.Abs(surface.ActualHeight - wideBubbleHeight) <= 0.5
+                   && Math.Abs(view.ActualHeight - wideViewHeight) <= 0.5,
+                $"wide short activity update changed bubble height (surface {wideBubbleHeight:F2}->{surface.ActualHeight:F2})");
+
+            // 空白活动文本退回默认单行提示，也不引起高度变化。
+            ApplyActivity("   \r\n\t  ");
+            Settle();
+            Assert(!string.IsNullOrWhiteSpace(summary.Text) && !summary.Text.Contains('\n')
+                   && Math.Abs(summary.ActualHeight - wideSummaryHeight) <= 0.5
+                   && Math.Abs(surface.ActualHeight - wideBubbleHeight) <= 0.5
+                   && Math.Abs(view.ActualHeight - wideViewHeight) <= 0.5,
+                $"blank activity fallback changed bubble height (text='{summary.Text}', surface {wideBubbleHeight:F2}->{surface.ActualHeight:F2})");
+
+            // 窄窗（420 DIP）下同样核对单行截断与更新不改高度。
+            window.Width = 420;
+            ApplyActivity(shortSummary);
+            Settle();
+            var narrowSummaryHeight = summary.ActualHeight;
+            var narrowBubbleHeight = surface.ActualHeight;
+            var narrowViewHeight = view.ActualHeight;
+            Assert(Math.Abs(narrowSummaryHeight - wideSummaryHeight) <= 0.5,
+                $"narrow single-line summary height differed from wide: {narrowSummaryHeight:F2} vs {wideSummaryHeight:F2}");
+
+            ApplyActivity(longSummary);
+            Settle();
+            var narrowLongNatural = MeasureNaturalWidth(summary);
+            var narrowLongWidth = summary.ActualWidth;
+            Assert(summary.IsVisible && summary.Text.StartsWith("合成长活动文本：", StringComparison.Ordinal),
+                "narrow window hid or lost the live activity summary");
+            Assert(narrowLongWidth < wideLongWidth - 200
+                   && narrowLongNatural > narrowLongWidth + 100
+                   && narrowLongWidth <= bodyArea.ActualWidth + 0.5
+                   && surface.ActualWidth <= bubbleColumn.ActualWidth + 0.5
+                   && surface.ActualWidth <= chat.ChatColumnWidth + 0.5,
+                $"narrow long activity did not truncate tighter within narrow bounds (wideW={wideLongWidth:F1}, narrowW={narrowLongWidth:F1}, natural={narrowLongNatural:F1}, surfaceW={surface.ActualWidth:F1}, colW={chat.ChatColumnWidth:F1})");
+            Assert(Math.Abs(summary.ActualHeight - narrowSummaryHeight) <= 0.5
+                   && Math.Abs(surface.ActualHeight - narrowBubbleHeight) <= 0.5
+                   && Math.Abs(view.ActualHeight - narrowViewHeight) <= 0.5,
+                $"narrow long activity changed bubble height (summary {narrowSummaryHeight:F2}->{summary.ActualHeight:F2}, surface {narrowBubbleHeight:F2}->{surface.ActualHeight:F2}, view {narrowViewHeight:F2}->{view.ActualHeight:F2})");
+            Phase1MainWindowFixture.SaveElement(view, output, "activity-summary-narrow-long.png");
+
+            ApplyActivity(multiLineSummary);
+            Settle();
+            Assert(!summary.Text.Contains('\r') && !summary.Text.Contains('\n')
+                   && Math.Abs(summary.ActualHeight - narrowSummaryHeight) <= 0.5
+                   && Math.Abs(surface.ActualHeight - narrowBubbleHeight) <= 0.5
+                   && Math.Abs(view.ActualHeight - narrowViewHeight) <= 0.5,
+                $"narrow multi-line activity changed bubble height (surface {narrowBubbleHeight:F2}->{surface.ActualHeight:F2})");
+
+            ApplyActivity(shortSummary2);
+            Settle();
+            Assert(summary.Text == shortSummary2
+                   && Math.Abs(summary.ActualHeight - narrowSummaryHeight) <= 0.5
+                   && Math.Abs(surface.ActualHeight - narrowBubbleHeight) <= 0.5
+                   && Math.Abs(view.ActualHeight - narrowViewHeight) <= 0.5,
+                $"narrow short activity update changed bubble height (surface {narrowBubbleHeight:F2}->{surface.ActualHeight:F2})");
+
+            // 同一好友发出公开消息后：单行摘要收起，完整多行正文在窄窗和宽窗正常显示，后续活动更新不覆盖正文。
+            const string publicReplyBody =
+                "第一段公开正文：无公开消息时的活动摘要已经固定为单行截断。\n\n"
+                + "第二段公开正文：同一好友随后发出公开消息后，这里应恢复完整多行正文排版，不再被单行省略号截断。\n\n"
+                + "第三段公开正文：同时在窄窗与宽窗中都可以正常换行阅读。";
+            var publicReply = new MessageItemViewModel(friend, publicReplyBody, now.AddSeconds(30))
+                { MessageId = Guid.NewGuid() };
+            group.AppendTimeline(publicReply, publicReply.CreatedAt);
+            group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
+                projectId, Guid.Empty, [attr], [new ActivityMessageAttribution(publicReply.MessageId!.Value, attr)], [], []));
+            group.RefreshChatStream();
+
+            void WaitBodyReady()
+            {
+                Settle();
+                var deadline = Environment.TickCount64 + 10000;
+                while (RichText.GetIsPreparing(body) && Environment.TickCount64 < deadline)
+                {
+                    Drain();
+                    Thread.Sleep(10);
+                }
+                Settle();
+            }
+
+            WaitBodyReady();
+            var renderedNarrow = new System.Windows.Documents.TextRange(body.Document.ContentStart, body.Document.ContentEnd).Text;
+            Assert(bubble.HasCurrentMessage && ReferenceEquals(bubble.CurrentMessage, publicReply)
+                   && !summary.IsVisible && summary.Visibility == Visibility.Collapsed
+                   && body.IsVisible && body.ActualHeight > narrowSummaryHeight * 2.5
+                   && surface.ActualHeight > narrowBubbleHeight + 20
+                   && renderedNarrow.Contains("第一段公开正文", StringComparison.Ordinal)
+                   && renderedNarrow.Contains("第三段公开正文", StringComparison.Ordinal),
+                $"public message did not render normally in narrow window (summaryVis={summary.Visibility}, bodyVis={body.IsVisible}, bodyH={body.ActualHeight:F1}, surfaceH={surface.ActualHeight:F1})");
+            Phase1MainWindowFixture.SaveElement(view, output, "activity-summary-narrow-message.png");
+
+            // 发出公开消息后继续更新活动，正文保持可见、摘要不重新抢占。
+            ApplyActivity(longSummary);
+            WaitBodyReady();
+            Assert(!summary.IsVisible && body.IsVisible && ReferenceEquals(bubble.CurrentMessage, publicReply),
+                "subsequent activity update hid or replaced the public message body");
+
+            window.Width = 1280;
+            WaitBodyReady();
+            var renderedWide = new System.Windows.Documents.TextRange(body.Document.ContentStart, body.Document.ContentEnd).Text;
+            Assert(!summary.IsVisible && body.IsVisible && body.ActualHeight > wideSummaryHeight * 2.0
+                   && renderedWide.Contains("第一段公开正文", StringComparison.Ordinal)
+                   && renderedWide.Contains("第三段公开正文", StringComparison.Ordinal),
+                $"public message did not render normally in wide window (bodyH={body.ActualHeight:F1})");
+            Phase1MainWindowFixture.SaveElement(view, output, "activity-summary-wide-message.png");
+
+            Console.WriteLine($"PASS: activity-only bubble summary stays single-line truncated with constant height (wideW={wideLongWidth:F1}, narrowW={narrowLongWidth:F1}, lineH={wideSummaryHeight:F1}) and displays full body after friend replies");
+        }
+        finally
+        {
+            window.Close();
+            Drain();
+        }
     }
 
     private static void CheckHistoryPagingNewArrivalsAndPriorityPending(string? output)
@@ -2406,6 +2721,8 @@ internal static class ChatRedesignPhase1Checks
                     "composer reference close button is clipped or occluded");
             }
         }
+        CheckReferences(chat.ChatColumnWidth);
+        fixture.SetViewport(1100, 1050, railExpanded: false);
         CheckReferences(ShellLayout.ComposerMaxWidth);
         var wide = summary.ActualWidth;
         Assert(summary.Text == longText && summary.Text.Length > 40 && quotes.Items.Count == 2 && hint.IsVisible,
@@ -2947,7 +3264,7 @@ internal static class ChatRedesignPhase1Checks
         bubbleSurface.ContextMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
         Assert(bubbleSurface.ContextMenu.Items.Count >= 2, "BubbleSurface message context menu missing Reply/Quote/Copy");
 
-        // 3. Verify centered composer (660 DIP on wide window, centered horizontally) + 48 DIP bubble avatars + ALL 5 retained composer controls!
+        // 3. Verify centered composer + 48 DIP bubble avatars + ALL 5 retained composer controls!
         var inputField = (FrameworkElement)chat.FindName("InputField");
         var composerHost = (FrameworkElement)chat.FindName("ComposerCardHost");
         var composerLeft = composerHost.TranslatePoint(new Point(0, 0), chat).X;
@@ -3125,8 +3442,10 @@ internal static class ChatRedesignPhase1Checks
         listRows.ScrollIntoView(fixture.PendingApproval);
         listRows.UpdateLayout();
         Drain();
-        Assert(listSurface.RowWidth / listSurface.ActualWidth is >= .75 and <= .77, "wide timeline did not narrow to 76%");
-        var approvalRow = Descendants<Button>(RealizeListRow(fixture.PendingApproval, "approval")).Single(b => b.Name == "RowButton");
+        var wideApprovalContainer = (FrameworkElement)RealizeListRow(fixture.PendingApproval, "approval");
+        Assert(Math.Abs(wideApprovalContainer.ActualWidth - chat.ChatColumnWidth) <= 1,
+            $"timeline approval width {wideApprovalContainer.ActualWidth} differs from chat column {chat.ChatColumnWidth}");
+        var approvalRow = Descendants<Button>(wideApprovalContainer).Single(b => b.Name == "RowButton");
         Assert(fixture.PendingApproval.IsListExpanded && approvalRow.IsVisible, "pending card did not open under its row");
         InvokeButton(approvalRow);
         Drain();
@@ -3174,7 +3493,7 @@ internal static class ChatRedesignPhase1Checks
         Drain();
         Descendants<ScrollViewer>(listRows).First().ScrollToBottom();
         Drain();
-        Assert(command.Item.IsExpanded && Descendants<TextBlock>(listRows).Any(text => text.IsVisible && text.Text == command.Item.Detail),
+        Assert(command.Item.IsExpanded && Descendants<TextBox>(listRows).Any(text => text.IsVisible && text.IsReadOnly && text.Text == command.Item.Detail),
             "reported command detail missing from the expanded row");
         fixture.CaptureWindow(output, "timeline-expanded-light.png");
         InvokeButton(commandHeader);
@@ -3544,7 +3863,7 @@ internal static class ChatRedesignPhase1Checks
             $"tool content lost its {indent} DIP indentation or left the type marker behind");
         var tool = children.First();
         var label = Descendants<TextBlock>(tool).Single(text => text.Name == "OperationKind");
-        var detail = Descendants<TextBlock>(root).Single(text => text.Name == "ActivityStatus" && text.IsVisible);
+        var detail = Descendants<TextBox>(root).Single(text => text.Name == "ActivityStatus" && text.IsVisible);
         Assert(Math.Abs(Left((Border)label.Parent) - Left(detail)) <= 1, "tool detail did not align under its own body");
         Assert(Descendants<Border>(root).Count(border => border.IsVisible && border.Tag is true && border.BorderThickness.Left > 0) == 1,
             "an expanded tool added a second frame inside the group");
@@ -3611,6 +3930,89 @@ internal static class ChatRedesignPhase1Checks
             && text.Foreground == rows.FindResource("Brush.Timeline.Skill")), "missing colored topic label");
     }
 
+    internal static void CheckTimelineDetailCopy()
+    {
+        using var fixture = Phase1MainWindowFixture.Open(width: 1100, height: 980, theme: ThemeChoice.Light, railExpanded: false);
+        var pop = new ChatWindow(new ChatWindowViewModel(fixture.Shell, fixture.Group))
+            { Width = 1100, Height = 820, ShowActivated = false, ShowInTaskbar = false };
+        pop.Show();
+        try
+        {
+            var chat = (ChatView)pop.FindName("Chat");
+            var surface = (ChatListView)chat.FindName("ListSurface");
+            surface.UseAttributionSource(new ChatListGatewayAttributionSource(fixture.Gateway), fixture.ProjectId, fixture.BranchId);
+            chat.SetListMode(true);
+            Drain();
+            var rows = (ListBox)surface.FindName("Rows");
+            var feed = surface.Activities!;
+            var sample = feed.Items.First(item => item.View.Kind == "tool").View;
+            const string requested = "copy this part";
+            const string summary = "Synthetic command output: " + requested + " from the expanded timeline row.";
+            var startedAt = feed.Items.Max(item => item.StartedAt).AddMinutes(1);
+            var report = sample with
+            {
+                ActivityId = "detail-copy-check",
+                Sequence = feed.Items.Max(item => item.View.Sequence) + 1,
+                Summary = summary,
+                StartedAt = startedAt,
+                ObservedAt = startedAt.AddSeconds(1),
+                EndedAt = startedAt.AddSeconds(1),
+                SessionTaskId = null,
+                PlanEntryId = null,
+                TurnKey = null
+            };
+            feed.ApplyPage(new TimelineActivityPage(fixture.ProjectId, fixture.BranchId, [report], false, report.Sequence));
+            Drain();
+            var activity = feed.Items.Single(item => item.View.ActivityId == report.ActivityId);
+            var parent = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>()
+                .SingleOrDefault(group => group.Items.Contains(activity));
+            if (parent is not null) parent.IsExpanded = true;
+            var listItem = (object?)parent ?? activity;
+            rows.ScrollIntoView(listItem);
+            rows.UpdateLayout();
+            Drain();
+            var container = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(listItem);
+            var button = Descendants<Button>(container).Single(item => item.Name == "RowButton" && item.DataContext == activity);
+            InvokeButton(button);
+            Drain();
+
+            foreach (var (width, theme) in new[] { (1100, ThemeChoice.Light), (480, ThemeChoice.Dark) })
+            {
+                fixture.SetTheme(theme);
+                pop.Width = width;
+                Drain();
+                var text = Descendants<TextBox>(container).Single(item => item.Name == "FullSummary" && item.IsVisible);
+                Assert(text.Text == summary && text.IsReadOnly && activity.IsExpanded,
+                    "expanded tool text was unavailable or editable");
+                var start = text.Text.IndexOf(requested, StringComparison.Ordinal);
+                var glyph = text.GetRectFromCharacterIndex(start);
+                Assert(!glyph.IsEmpty && text.InputHitTest(new Point(glyph.Left + 1, glyph.Top + glyph.Height / 2)) is not null,
+                    "expanded tool text could not be reached with the mouse");
+                text.Select(start, requested.Length);
+                string? copied = null;
+                DataObjectCopyingEventHandler capture = (_, args) =>
+                {
+                    copied = args.DataObject.GetData(DataFormats.UnicodeText) as string;
+                    args.CancelCommand();
+                };
+                DataObject.AddCopyingHandler(text, capture);
+                try
+                {
+                    Assert(ApplicationCommands.Copy.CanExecute(null, text), "timeline text had no copy command for its selection");
+                    ApplicationCommands.Copy.Execute(null, text);
+                    Assert(copied == requested && activity.IsExpanded, "copy lost the selected text or collapsed its row");
+                }
+                finally { DataObject.RemoveCopyingHandler(text, capture); }
+            }
+
+            InvokeButton(button);
+            Drain();
+            Assert(!activity.IsExpanded, "selectable detail stopped the normal row from collapsing");
+            Console.WriteLine("PASS: wide light and narrow dark timeline details accept a text selection and copy that selection");
+        }
+        finally { pop.Close(); }
+    }
+
     private static void CheckPlanHierarchy(ListBox rows, ChatListActivityRowViewModel plan)
     {
         var root = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(plan);
@@ -3619,7 +4021,7 @@ internal static class ChatRedesignPhase1Checks
             && Descendants<System.Windows.Shapes.Rectangle>(header).Any(line => line.Name == "PlanLine" && line.ActualWidth > 12),
             "plan boundary or keyboard menu missing");
         Assert(plan.PlanEntries!.Select(step => step.OperationCount).SequenceEqual(new[] { 0, 1, 0 })
-            && Descendants<TextBlock>(root).Count(text => text.Name == "StepCount" && text.IsVisible) == 1,
+            && Descendants<TextBox>(root).Count(text => text.Name == "StepCount" && text.IsVisible) == 1,
             "plan counts included a different revision, or displayed unverified counts");
         Assert(Descendants<TextBlock>(rows).Any(text => text.IsVisible && text.Name == "ActivityCount"
             && text.DataContext is ChatListBackgroundRowViewModel helper && helper.Item.Row.Source.Task.Id == "bg-alice-r1"
@@ -3628,7 +4030,7 @@ internal static class ChatRedesignPhase1Checks
         Assert(Math.Abs(meter.Value - 1.0 / 3) < .001, "the plan meter did not reflect reported counts");
         var steps = Descendants<HubIcon>(root).Where(icon => icon.Name == "Step").ToArray();
         Assert(steps.Select(icon => icon.Kind).SequenceEqual(new[] { "Check", "Play", "Clock" })
-            && Descendants<TextBlock>(root).Single(text => text.Name == "StepText" && text.FontWeight == FontWeights.SemiBold)
+            && Descendants<TextBox>(root).Single(text => text.Name == "StepText" && text.FontWeight == FontWeights.SemiBold)
                 .DataContext is ChatListPlanStep { Status: ReceiverWorkPlanStatuses.InProgress },
             "the current plan step is not distinct from completed and pending steps");
     }
@@ -3795,9 +4197,8 @@ internal static class ChatRedesignPhase1Checks
                 viewer.ScrollToBottom();
                 Drain();
                 var column = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(run);
-                Assert(Math.Abs(column.ActualWidth - surface.RowWidth) <= 1 &&
-                    (width == 480 ? column.ActualWidth >= 430 : column.ActualWidth is >= 822 and <= 849),
-                    $"reading width {column.ActualWidth} at {pop.ActualWidth} DIP");
+                Assert(Math.Abs(column.ActualWidth - chat.ChatColumnWidth) <= 1,
+                    $"timeline width {column.ActualWidth} differs from chat column {chat.ChatColumnWidth} at {pop.ActualWidth} DIP");
                 Console.WriteLine($"Timeline {pop.ActualWidth} DIP: column {column.ActualWidth} DIP");
                 CheckToolHierarchy(rows, run, width == 480 ? 20 : 32);
                 Phase1MainWindowFixture.SaveElement(pop, output, $"timeline-tools-{suffix}.png");
@@ -4008,7 +4409,7 @@ internal static class ChatRedesignPhase1Checks
             SendRowKey(button, Key.Enter);
             Apply(4, detail);
             Assert(Thoughts().Single() == thought && thought.IsExpanded && button.IsKeyboardFocused && thought.Preview is null
-                && Descendants<TextBlock>(rows).Any(text => text.Name == "ThoughtText" && text.IsVisible && text.Text == detail
+                && Descendants<TextBox>(rows).Any(text => text.Name == "ThoughtText" && text.IsVisible && text.Text == detail
                     && text.Foreground == rows.FindResource("Brush.TextSubtle")), "expanded thought lost live content or focus");
             CheckActivityFocus(button);
             foreach (var (theme, width) in new[] { (ThemeChoice.Light, 1100), (ThemeChoice.Dark, 480) })
@@ -4061,7 +4462,7 @@ internal static class ChatRedesignPhase1Checks
             Descendants<ScrollViewer>(rows).First().ScrollToTop();
             active.IsExpanded = true;
             Drain();
-            Assert(Descendants<TextBlock>(rows).Any(block => block.IsVisible && block.Name == "ThoughtText" && block.Text == detail),
+            Assert(Descendants<TextBox>(rows).Any(block => block.IsVisible && block.Name == "ThoughtText" && block.Text == detail),
                 "restored work was not readable before switch-off");
             preferences.Friend = new MemberViewModel(alice.Name, "frontend", alice.StartColor, alice.EndColor, Presence.Working, "", [])
                 { AgentId = alice.AgentId, Version = 1 };
@@ -4069,7 +4470,7 @@ internal static class ChatRedesignPhase1Checks
             Assert(preferences.IsBusy && !Thoughts().Any() && active.Detail is null && active.Preview is null,
                 "switch-off did not immediately suppress a separate conversation member");
             Apply(8, detail);
-            Assert(!Thoughts().Any() && !Descendants<TextBlock>(rows).Any(block => block.Name == "ThoughtText" && block.IsVisible),
+            Assert(!Thoughts().Any() && !Descendants<TextBox>(rows).Any(block => block.Name == "ThoughtText" && block.IsVisible),
                 "an incoming update redisplayed a thought while saving");
             Phase1MainWindowFixture.SaveElement(pop, output, "thought-off-480.png");
             fixture.ConfirmThoughtSwitchOff();
@@ -4187,17 +4588,26 @@ internal static class ChatRedesignPhase1Checks
 
     private static void CheckBubbleLocateAndWidths(string? output)
     {
-        // 1. Wide 1400 DIP full reading column (1080 DIP) + composer (660 DIP) + 48 DIP avatars + 900 DIP pending bar
+        // 1. Wide 1400 DIP full reading column (1080 DIP) + composer (780 DIP) + 48 DIP avatars + 900 DIP pending bar
         using (var wide = Phase1MainWindowFixture.Open(width: 1400, height: 1050, theme: ThemeChoice.Light, railExpanded: false))
         {
             var chat = wide.ChatView;
             var composerHost = (FrameworkElement)chat.FindName("ComposerCardHost");
-            Assert(Math.Abs(chat.ChatColumnWidth - 1080) <= 1 && Math.Abs(composerHost.ActualWidth - 660) <= 1,
-                $"1400 DIP collapsed-rail chat did not hit 1080/660 DIP: col={chat.ChatColumnWidth:F1}, composer={composerHost.ActualWidth:F1}");
+            Assert(Math.Abs(chat.ChatColumnWidth - 1080) <= 1 && Math.Abs(composerHost.ActualWidth - 780) <= 1,
+                $"1400 DIP collapsed-rail chat did not hit 1080/780 DIP: col={chat.ChatColumnWidth:F1}, composer={composerHost.ActualWidth:F1}");
             var avatars = Descendants<Avatar>(chat).Where(a => a.IsVisible && a.Size >= 40).ToList();
             Assert(avatars.Count > 0 && avatars.All(a => Math.Abs(a.Size - 48) < 0.5 && Math.Abs(a.ActualWidth - 48) <= 1),
                 "wide chat bubble avatars were not restored to 48 DIP");
             wide.CaptureWindow(output, "chat-wide-1400-after.png");
+            var bubbleMaxWidth = Descendants<Border>(chat).First(b => b.Name == "Bubble" && b.IsVisible).MaxWidth;
+            wide.SwitchToListTab();
+            var rows = (ListBox)wide.ListSurface.FindName("Rows");
+            rows.ScrollIntoView(wide.PendingApproval);
+            rows.UpdateLayout();
+            Drain();
+            var row = (FrameworkElement)rows.ItemContainerGenerator.ContainerFromItem(wide.PendingApproval);
+            Assert(Math.Abs(row.ActualWidth - bubbleMaxWidth) <= 1,
+                $"wide timeline row {row.ActualWidth} differs from bubble maximum {bubbleMaxWidth}");
         }
 
         // 2. Priority order + inline/footer parity + current-page, history-load, deleted, cross-branch & no-target locate

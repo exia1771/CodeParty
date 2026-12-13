@@ -309,6 +309,10 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ChatActivitySnapshots { get; init; }
 
+    [JsonPropertyName("chat_activity_snapshot_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ChatActivitySnapshotContext { get; init; }
+
     [JsonPropertyName("receiver_memory_settings")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReceiverMemorySettings { get; init; }

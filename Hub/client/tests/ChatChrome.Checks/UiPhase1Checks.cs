@@ -493,6 +493,19 @@ internal static class UiPhase1Checks
             // the event pump uses — until its bubble is on screen, and it is cleared by a real click on the avatar.
             var cues = (Canvas)navigator.FindName("Cues");
             var rootId = root.MessageId!.Value;
+            var laterRoot = list.Items.OfType<MessageItemViewModel>().ElementAt(15).MessageId!.Value;
+            scroll.ScrollToHome();
+            Pause(250);
+            group.NoteFriendReply(laterRoot, friend);
+            Pause(400);
+            Assert(group.ReplyCues.Count == 1 && !CueShown(cues), "a reply cue flashed below the viewport");
+            scroll.ScrollToEnd();
+            WaitFor(() => CueShown(cues));
+            Assert(Canvas.GetTop(cues.Children.OfType<Grid>().Single()) <= 14,
+                "the deferred cue did not appear when its root moved above the viewport");
+            group.DismissReplyCue(laterRoot);
+            WaitFor(() => cues.Children.Count == 0);
+
             var poolClock = Stopwatch.StartNew();
             window.Dispatcher.InvokeAsync(() => group.NoteFriendReply(rootId, friend));
             WaitFor(() => CueShown(cues));

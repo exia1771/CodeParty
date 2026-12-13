@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using HarnessHub.Contracts.Receivers;
 using HarnessHub.Client.ViewModels.Chat;
 
 namespace HarnessHub.Client.ViewModels;
@@ -24,18 +25,18 @@ public sealed partial class GroupViewModel
     {
         if (ReferenceEquals(timelineActivities, feed)) return;
         if (timelineActivities is not null)
-            timelineActivities.Changed -= OnTimelineActivitiesChanged;
+            timelineActivities.PageApplied -= OnTimelineActivitiesChanged;
         timelineActivities = feed;
         if (timelineActivities is not null)
-            timelineActivities.Changed += OnTimelineActivitiesChanged;
+            timelineActivities.PageApplied += OnTimelineActivitiesChanged;
         OnPropertyChanged(nameof(TimelineActivities));
-        OnTimelineActivitiesChanged();
+        OnTimelineActivitiesChanged(null);
     }
 
-    private void OnTimelineActivitiesChanged()
+    private void OnTimelineActivitiesChanged(IReadOnlyDictionary<TimelineActivityView, TimelineActivityView>? revisions)
     {
         TimelineActivitiesChanged?.Invoke();
-        chatStream?.Refresh();
+        chatStream?.RefreshActivities(revisions);
     }
 
     /// <summary>Default deterministic attribution store aligned with Sol's 4-map contract.</summary>
@@ -52,7 +53,6 @@ public sealed partial class GroupViewModel
             if (ReferenceEquals(turnAnchorResolver, next)) return;
             turnAnchorResolver = next;
             OnPropertyChanged();
-            chatStream?.Refresh();
         }
     }
 

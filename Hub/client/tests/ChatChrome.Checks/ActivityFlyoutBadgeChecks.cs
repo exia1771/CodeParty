@@ -33,7 +33,11 @@ internal static class ActivityFlyoutBadgeChecks
         CheckTurnPillHitAreas(screenshots);
         CheckMetricBadges(screenshots);
         CheckMetricSlotWidths(screenshots);
-        Console.WriteLine("PASS: long activity flyouts fold to the first screen with a total and an expand entry, the working status only acts through its stop/continue button, icon-only badges take icon width, and dynamic numbers keep their width across digit changes");
+        CheckStatusBarPopupAndCacheHit(screenshots);
+        CheckStatusPopupMouseClose(screenshots);
+        CheckSnapshotBubbleMetrics(screenshots);
+        CheckSnapshotPagingRefresh(screenshots);
+        Console.WriteLine("PASS: long activity flyouts fold to the first screen with a total and an expand entry, the working status only acts through its stop/continue button, icon-only badges take icon width, dynamic numbers keep their width across digit changes, and the status popup opens and closes by mouse");
     }
 
     // ---------- 第 1 项：活动弹层首屏折叠 ----------
@@ -333,6 +337,91 @@ internal static class ActivityFlyoutBadgeChecks
         finally { window.Close(); }
     }
 
+    // ---------- 2026-12-13 第二轮：缓存命中率徽标、点击浮窗、悬浮只留一行用途说明 ----------
+
+    private static void CheckStatusBarPopupAndCacheHit(string? screenshots)
+    {
+        using var fixture = Phase1MainWindowFixture.Open(906, 1130, ThemeChoice.Light, railExpanded: false);
+        var chat = fixture.ChatView;
+        var live = fixture.Group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(bubble => bubble.Member == fixture.Alice && !bubble.IsHistoricalSnapshot);
+        var view = Descendants<FriendActivityBubbleView>(chat).Single(candidate => ReferenceEquals(candidate.DataContext, live));
+        var context = (Border)view.FindName("LiveContextMetric");
+        var cache = (Border)view.FindName("LiveCacheHitMetric");
+
+        Assert(context.IsVisible && !cache.IsVisible, "the cache-hit badge showed without any cache data");
+        Assert(context.ToolTip is string tip && tip.Length <= 12,
+            $"the context badge still hovers a long text instead of one purpose line ({context.ToolTip})");
+
+        // 点击浮窗：图标 + 三列对齐的明细，不再靠悬浮提示。
+        Click(context);
+        var card = OpenPopupCard();
+        Assert(card is not null, "clicking a status badge did not open its popup");
+        var grid = (Grid)card!.Child;
+        Assert(grid.ColumnDefinitions.Count == 3 && grid.RowDefinitions.Count >= 2,
+            "the status popup is not laid out in aligned icon / name / value columns");
+        Save(fixture.Window, screenshots, "status-badge-popup.png");
+
+        // 有缓存数据时，命中率徽标出现在上下文徽标右边。
+        fixture.Alice.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActivitySince = DateTimeOffset.UtcNow.AddMinutes(-5), ReportedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            Runtime = new ReceiverRuntime
+            {
+                ObservedAt = DateTimeOffset.UtcNow,
+                Model = new RuntimeModel { Id = "gpt-5.4", Basis = ModelBasis.Effective },
+                Context = new ReceiverRuntimeContext
+                {
+                    UsedTokens = new CounterValue { Value = 64_000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    WindowTokens = new WindowValue { Value = 100_000, Quality = MetricQuality.Reported },
+                    Basis = ContextBasis.ExactWindow
+                },
+                Usage = new ReceiverRuntimeUsage
+                {
+                    Coverage = "self",
+                    InputTokens = new CounterValue { Value = 20_000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    CachedInputTokens = new CounterValue { Value = 12_400, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    OutputTokens = new CounterValue { Value = 1_200, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                }
+            }
+        }, true, DateTimeOffset.UtcNow));
+        fixture.Group.RefreshChatStream();
+        Drain();
+
+        var after = Descendants<FriendActivityBubbleView>(chat).Single(candidate => candidate.DataContext is FriendActivityBubbleViewModel vm
+            && ReferenceEquals(vm.Member, fixture.Alice) && !vm.IsHistoricalSnapshot);
+        var contextAfter = (Border)after.FindName("LiveContextMetric");
+        var cacheAfter = (Border)after.FindName("LiveCacheHitMetric");
+        Assert(cacheAfter.IsVisible, "the cache-hit badge did not appear with cache data");
+        Assert(cacheAfter.TranslatePoint(default, after).X >= contextAfter.TranslatePoint(default, after).X,
+            "the cache-hit badge is not to the right of the context badge");
+        Save(fixture.Window, screenshots, "status-badge-cache-hit.png");
+        Console.WriteLine($"INFO: status badge popup opened with {grid.RowDefinitions.Count - 1} aligned rows; cache-hit badge sits right of the context badge");
+    }
+
+    /// <summary>The open popup's card, found through its own window (a popup is not part of the bubble's visual tree).</summary>
+    private static Border? OpenPopupCard()
+    {
+        var roots = new List<DependencyObject>();
+        foreach (var candidate in System.Windows.Interop.HwndSource.CurrentSources)
+        {
+            if (candidate is System.Windows.Interop.HwndSource { RootVisual: DependencyObject root }) roots.Add(root);
+        }
+
+        foreach (var root in roots)
+        {
+            foreach (var border in Descendants<Border>(root))
+            {
+                if (border.Child is Grid { ColumnDefinitions.Count: 3 }) return border;
+            }
+        }
+
+        Console.WriteLine("INFO: popup sources=" + string.Join(", ", roots.Select(root => root.GetType().Name)));
+        return null;
+    }
+
     // ---------- helpers ----------
 
     private static void Invoke(Button button) =>
@@ -372,6 +461,390 @@ internal static class ActivityFlyoutBadgeChecks
     private static void Assert(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+
+    // ---------- 2026-12-13 第三轮：徽标展示、鼠标点击打开、鼠标点击关闭 ----------
+
+    private static void CheckStatusPopupMouseClose(string? screenshots)
+    {
+        using var fixture = Phase1MainWindowFixture.Open(906, 1130, ThemeChoice.Light, railExpanded: false);
+        var chat = fixture.ChatView;
+        var live = fixture.Group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(bubble => bubble.Member == fixture.Alice && !bubble.IsHistoricalSnapshot);
+        var view = Descendants<FriendActivityBubbleView>(chat).Single(candidate => ReferenceEquals(candidate.DataContext, live));
+        var context = (Border)view.FindName("LiveContextMetric");
+        var speed = (Border)view.FindName("LiveThroughputMetric");
+
+        // 展示 + 点击打开：浮窗是点击外部即收起的那一种。
+        Click(context);
+        var popup = MetricPopup(view);
+        var card = popup?.Child as Border;
+        Assert(popup is { IsOpen: true } && !popup.StaysOpen && card is not null,
+            "a mouse click did not open the status popup as a light-dismiss popup");
+        var contextText = CardText(card!);
+        Save(fixture.Window, screenshots, "status-popup-mouse-open.png");
+
+        // 关闭一：浮窗还开着时再点同一个徽标。
+        Click(context);
+        Assert(Closed(popup) && MetricPopup(view) is not { IsOpen: true },
+            "clicking the badge that owns the open popup did not close it");
+
+        // 关闭二：StaysOpen=False 先收起，再把这次点击交给徽标——不能立刻重开。
+        Click(context);
+        var reopened = MetricPopup(view);
+        Assert(reopened is { IsOpen: true }, "the badge did not reopen after it was closed");
+        Dismiss(reopened);
+        Click(context);
+        Assert(Closed(reopened) && MetricPopup(view) is not { IsOpen: true },
+            "the press that dismissed the popup reopened it instead of leaving it closed");
+
+        // 换一个徽标：旧浮窗收起，只剩新浮窗，内容换成新徽标的。
+        Wait(350);
+        Click(context);
+        var third = MetricPopup(view);
+        Assert(third is { IsOpen: true }, "the badge did not reopen after the toggle window passed");
+        Click(speed);
+        var switched = MetricPopup(view);
+        var switchedCard = switched?.Child as Border;
+        Assert(Closed(third) && switched is { IsOpen: true } && switchedCard is not null && CardText(switchedCard) != contextText,
+            "clicking another badge did not replace the popup");
+
+        // 关闭三：点在浮窗外面、没有任何徽标接手这次点击时，浮窗保持收起。
+        Dismiss(switched);
+        Assert(Closed(switched) && MetricPopup(view) is not { IsOpen: true }, "an outside press left the status popup open");
+
+        // 缓存命中率：未上报的用量不画徽标；上报后出现在上下文徽标右边，点击打开带命中率的浮窗。
+        fixture.Alice.UpdateReceiver(ReceiverStatusViewModel.From(CacheStatus(reported: false), true, DateTimeOffset.UtcNow));
+        fixture.Group.RefreshChatStream();
+        Drain();
+        var unreported = LiveBubbleView(chat, fixture);
+        Assert(!((Border)unreported.FindName("LiveCacheHitMetric")).IsVisible,
+            "an unreported cache sample still drew the cache-hit badge");
+
+        fixture.Alice.UpdateReceiver(ReceiverStatusViewModel.From(CacheStatus(reported: true), true, DateTimeOffset.UtcNow));
+        fixture.Group.RefreshChatStream();
+        Drain();
+        var reported = LiveBubbleView(chat, fixture);
+        var cache = (Border)reported.FindName("LiveCacheHitMetric");
+        var contextAfter = (Border)reported.FindName("LiveContextMetric");
+        Assert(cache.IsVisible && cache.TranslatePoint(default, reported).X >= contextAfter.TranslatePoint(default, reported).X,
+            "a reported cache sample did not put the cache-hit badge right of the context badge");
+        Click(cache);
+        var cachePopup = MetricPopup(reported);
+        var cacheCard = cachePopup?.Child as Border;
+        var cacheText = ((FriendActivityBubbleViewModel)reported.DataContext).LiveCacheHitText;
+        Assert(cachePopup is { IsOpen: true } && cacheCard is not null && !string.IsNullOrEmpty(cacheText) && CardText(cacheCard).Contains(cacheText),
+            "clicking the cache-hit badge did not open a popup carrying its hit rate");
+        Save(fixture.Window, screenshots, "status-popup-cache-hit-mouse.png");
+        Console.WriteLine($"INFO: status popup opens and closes by mouse (toggle, dismiss-then-click, badge switch); cache-hit popup shows {cacheText}");
+
+        ReceiverStatusView CacheStatus(bool reported) => new()
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActivitySince = DateTimeOffset.UtcNow.AddMinutes(-5), ReportedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            Runtime = new ReceiverRuntime
+            {
+                ObservedAt = DateTimeOffset.UtcNow,
+                Model = new RuntimeModel { Id = "gpt-5.4", Basis = ModelBasis.Effective },
+                Context = new ReceiverRuntimeContext
+                {
+                    UsedTokens = new CounterValue { Value = 64_000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    WindowTokens = new WindowValue { Value = 100_000, Quality = MetricQuality.Reported },
+                    Basis = ContextBasis.ExactWindow
+                },
+                Usage = new ReceiverRuntimeUsage
+                {
+                    Coverage = "self",
+                    InputTokens = new CounterValue { Value = 20_000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    CachedInputTokens = reported
+                        ? new CounterValue { Value = 12_400, Quality = MetricQuality.Reported, Source = "synthetic" }
+                        : new CounterValue { Quality = MetricQuality.Unknown },
+                    OutputTokens = new CounterValue { Value = 1_200, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                }
+            }
+        };
+    }
+
+    // ---------- 2026-12-13 第四轮：快照气泡的数值展示（有历史数据 / 缺失数据） ----------
+
+    private static void CheckSnapshotBubbleMetrics(string? screenshots)
+    {
+        using var fixture = Phase1MainWindowFixture.Open(906, 1130, ThemeChoice.Light, railExpanded: false);
+        var now = DateTimeOffset.UtcNow;
+        var attribution = new ActivityTurnAttribution(Guid.NewGuid(), fixture.Alice.AgentId ?? Guid.NewGuid(), "snapshot-metrics", Guid.NewGuid(), null, null);
+
+        // 有历史数据：上下文、缓存命中率、速度都只来自这一轮自己的记录。
+        var withData = SnapshotBubble(fixture, new ChatActivitySnapshotView
+        {
+            Attribution = attribution,
+            ObservedAt = now,
+            Context = new ReceiverRuntimeContext
+            {
+                UsedTokens = new CounterValue { Value = 64_000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                WindowTokens = new WindowValue { Value = 100_000, Quality = MetricQuality.Reported },
+                Basis = ContextBasis.ExactWindow
+            },
+            Usage =
+            [
+                UsageSample("u-1", now, 20_000, 12_400, MetricQuality.Reported, null),
+                UsageSample("u-2", now.AddSeconds(5), 10_000, 2_500, MetricQuality.Reported,
+                    new ReceiverOutputThroughput
+                    {
+                        SampleId = "s-2", TimingBasis = ReceiverTimingBases.TurnWall, Scope = ReceiverThroughputScopes.Turn,
+                        TokenBasis = ReceiverTokenBases.OutputWithReasoning,
+                        OutputTokens = new CounterValue { Value = 1_200, Quality = MetricQuality.Reported, Source = "synthetic" },
+                        ElapsedMs = new CounterValue { Value = 30_000, Quality = MetricQuality.Reported, Source = "synthetic" }
+                    })
+            ]
+        });
+
+        try
+        {
+            var view = withData.View;
+            var bubble = withData.Bubble;
+            var context = (Border)view.FindName("SnapshotContextMetric");
+            var cache = (Border)view.FindName("SnapshotCacheHitMetric");
+            var speed = (Border)view.FindName("RecordedSpeedMetric");
+
+            Assert(bubble.IsHistoricalSnapshot && !bubble.HasLiveContext && !bubble.HasLiveCacheHit,
+                "the snapshot bubble borrowed live runtime metrics");
+            Assert(context.IsVisible && cache.IsVisible && speed.IsVisible,
+                $"a snapshot with data did not show its context / cache-hit / speed badges (context={context.IsVisible}, cache={cache.IsVisible}, speed={speed.IsVisible})");
+            Assert(!((Border)view.FindName("LiveContextMetric")).IsVisible && !((Border)view.FindName("LiveCacheHitMetric")).IsVisible,
+                "the snapshot bubble showed the live badges");
+            Assert(Descendants<TextBlock>(context).Single().Text == "64k / 100k",
+                $"the snapshot context badge read '{Descendants<TextBlock>(context).Single().Text}'");
+            Assert(bubble.SnapshotCacheHitText == "49.7%",
+                $"the snapshot cache-hit rate read '{bubble.SnapshotCacheHitText}' instead of this round's 14900/30000");
+            Assert(Descendants<TextBlock>(speed).Single().Text == "40.0 tok/s",
+                $"the snapshot speed badge read '{Descendants<TextBlock>(speed).Single().Text}' instead of the round's last sample");
+
+            // 点击浮窗与活动气泡同一套：图标 · 名称 · 值三列。
+            Click(cache);
+            var popup = MetricPopup(view);
+            var card = popup?.Child as Border;
+            Assert(popup is { IsOpen: true } && card is not null && CardText(card).Contains("49.7%"),
+                "clicking the snapshot cache-hit badge did not open a popup carrying its rate");
+            Save(withData.Window, screenshots, "snapshot-bubble-metrics.png");
+            Dismiss(popup);
+            Console.WriteLine("INFO: snapshot bubble shows this round's context, cache-hit rate (14900/30000) and speed; missing data stays unknown");
+        }
+        finally { withData.Window.Close(); }
+
+        // 缺失数据：没有上下文、没有有效配对的缓存样本、没有吞吐样本——什么都不画，也不补成 0%。
+        var missing = SnapshotBubble(fixture, new ChatActivitySnapshotView
+        {
+            Attribution = attribution,
+            ObservedAt = now,
+            Context = null,
+            Usage = [UsageSample("u-missing", now, 9_500, null, MetricQuality.Unknown, null)]
+        });
+
+        try
+        {
+            var view = missing.View;
+            var bubble = missing.Bubble;
+            Assert(!((Border)view.FindName("SnapshotContextMetric")).IsVisible
+                && !((Border)view.FindName("SnapshotCacheHitMetric")).IsVisible
+                && !((Border)view.FindName("RecordedSpeedMetric")).IsVisible,
+                "a snapshot without context / paired cache samples / throughput still drew badges");
+            Assert(!bubble.HasSnapshotContext && !bubble.HasSnapshotCacheHit && bubble.SnapshotCacheHitText is null,
+                "missing snapshot data was turned into a value instead of staying unknown");
+            Save(missing.Window, screenshots, "snapshot-bubble-missing.png");
+            Console.WriteLine("INFO: a snapshot without context, paired cache samples or throughput draws no value badges");
+        }
+        finally { missing.Window.Close(); }
+
+        // 样本被截断（UsageHasMore）：浮窗必须写明命中率只基于已展示样本；未截断时不写这句话。
+        var truncated = SnapshotBubble(fixture, new ChatActivitySnapshotView
+        {
+            Attribution = attribution,
+            ObservedAt = now,
+            Usage = [UsageSample("u-truncated", now, 20_000, 12_400, MetricQuality.Reported, null)],
+            UsageHasMore = true
+        });
+
+        try
+        {
+            var note = HarnessHub.Client.Localization.Loc.F("Chat.Activity.CacheHitShownSamplesOnly", "1");
+            Assert(truncated.Bubble.SnapshotCacheHitDetail is { } detail && detail.Contains(note),
+                "a truncated snapshot did not say its hit rate only covers the shown samples");
+            Assert(withData.Bubble.SnapshotCacheHitDetail is { } full && !full.Contains(note),
+                "an untruncated snapshot claimed its samples were truncated");
+            Click((Border)truncated.View.FindName("SnapshotCacheHitMetric"));
+            var popup = MetricPopup(truncated.View);
+            var card = popup?.Child as Border;
+            Assert(popup is { IsOpen: true } && card is not null && CardText(card).Contains(note),
+                "the truncated snapshot's popup did not carry the shown-samples note");
+            Dismiss(popup);
+            Console.WriteLine("INFO: a truncated snapshot's popup says its hit rate only covers the samples shown");
+        }
+        finally { truncated.Window.Close(); }
+    }
+
+    private static (Window Window, FriendActivityBubbleView View, FriendActivityBubbleViewModel Bubble) SnapshotBubble(
+        Phase1MainWindowFixture fixture, ChatActivitySnapshotView snapshot)
+    {
+        var bubble = new FriendActivityBubbleViewModel(fixture.Group, fixture.Alice, "snapshot-metrics");
+        bubble.UpdateState(
+            Array.Empty<MessageItemViewModel>(),
+            Array.Empty<InteractionCardViewModel>(),
+            Array.Empty<InteractionCardViewModel>(),
+            null, null,
+            Array.Empty<HarnessHub.Client.ViewModels.Background.BackgroundTaskItemViewModel>(),
+            historical: true,
+            new Dictionary<Guid, MessageItemViewModel>(),
+            snapshot);
+        var view = new FriendActivityBubbleView { DataContext = bubble };
+        var window = new Window
+        {
+            Content = view, Width = 906, Height = 420, ShowActivated = false, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic snapshot bubble metrics"
+        };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        Drain();
+        return (window, view, bubble);
+    }
+
+    private static ChatActivityUsageView UsageSample(string entryId, DateTimeOffset at, long input, long? cached,
+        MetricQuality cachedQuality, ReceiverOutputThroughput? throughput) =>
+        new(entryId, at, at,
+            new ReceiverUsageModel { Provider = "openai", ModelId = "gpt-5.4" },
+            new ReceiverRuntimeUsage
+            {
+                Coverage = "self",
+                InputTokens = new CounterValue { Value = input, Quality = MetricQuality.Reported, Source = "synthetic" },
+                OutputTokens = new CounterValue { Value = 620, Quality = MetricQuality.Reported, Source = "synthetic" },
+                CachedInputTokens = cached is { } value
+                    ? new CounterValue { Value = value, Quality = cachedQuality, Source = "synthetic" }
+                    : new CounterValue { Quality = cachedQuality },
+                ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+            },
+            12_000, throughput, null);
+
+    // ---------- 2026-12-13 第五轮：翻页刷新把新数值更新到原来的历史气泡 ----------
+
+    private static void CheckSnapshotPagingRefresh(string? screenshots)
+    {
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var attribution = new ActivityTurnAttribution(membershipId, Guid.NewGuid(), "act-refresh", Guid.NewGuid(), null, null);
+
+        ChatActivitySnapshotView WithoutContext(DateTimeOffset at) => new()
+        {
+            Attribution = attribution,
+            Sequence = 1,
+            ObservedAt = at,
+            Usage = [UsageSample("u-1", at, 20_000, 12_400, MetricQuality.Reported, null)]
+        };
+
+        ChatActivitySnapshotView WithContext(DateTimeOffset at) => WithoutContext(at) with
+        {
+            Context = new ReceiverRuntimeContext
+            {
+                UsedTokens = new CounterValue { Value = 80_000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                WindowTokens = new WindowValue { Value = 200_000, Quality = MetricQuality.Reported },
+                Basis = ContextBasis.ExactWindow
+            }
+        };
+
+        ChatActivitySnapshotView WithNewUsage(DateTimeOffset at) => WithContext(at) with
+        {
+            Usage = [UsageSample("u-1", at, 20_000, 5_000, MetricQuality.Reported, null)]
+        };
+
+        // 解析器：只多了上下文、或只改了样本数值的刷新页，必须被当成变化并覆盖旧快照。
+        var resolver = new DefaultFriendTurnAnchorResolver();
+        resolver.ApplySnapshotPage(new ChatActivitySnapshotPage(projectId, branchId, [WithoutContext(now)], HasMore: false, LatestSequence: 1));
+        var contextChanged = resolver.ApplySnapshotPage(new ChatActivitySnapshotPage(projectId, branchId, [WithContext(now)], HasMore: false, LatestSequence: 1));
+        Assert(contextChanged && resolver.TryGetSnapshot(branchId, membershipId, "act-refresh", out var withContext) && withContext.Context is not null,
+            "a refresh that only added context was dropped as unchanged");
+        var usageChanged = resolver.ApplySnapshotPage(new ChatActivitySnapshotPage(projectId, branchId, [WithNewUsage(now)], HasMore: false, LatestSequence: 1));
+        Assert(usageChanged && resolver.TryGetSnapshot(branchId, membershipId, "act-refresh", out var withUsage)
+            && withUsage.Usage[0].Usage.CachedInputTokens.Value == 5_000,
+            "a refresh that only changed a usage sample was dropped as unchanged");
+
+        // 同一个历史气泡实例：刷新后上下文与命中率就地更新，不新建徽标。
+        using var fixture = Phase1MainWindowFixture.Open(906, 1130, ThemeChoice.Light, railExpanded: false);
+        var bubble = new FriendActivityBubbleViewModel(fixture.Group, fixture.Alice, "snapshot-refresh");
+        var view = new FriendActivityBubbleView { DataContext = bubble };
+        var window = new Window
+        {
+            Content = view, Width = 906, Height = 420, ShowActivated = false, ShowInTaskbar = false,
+            Title = "HarnessHub synthetic snapshot refresh"
+        };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        Drain();
+
+        void Apply(ChatActivitySnapshotView snapshot)
+        {
+            bubble.UpdateState(
+                Array.Empty<MessageItemViewModel>(),
+                Array.Empty<InteractionCardViewModel>(),
+                Array.Empty<InteractionCardViewModel>(),
+                null, null,
+                Array.Empty<HarnessHub.Client.ViewModels.Background.BackgroundTaskItemViewModel>(),
+                historical: true,
+                new Dictionary<Guid, MessageItemViewModel>(),
+                snapshot);
+            Drain();
+        }
+
+        try
+        {
+            Apply(WithoutContext(now));
+            var context = (Border)view.FindName("SnapshotContextMetric");
+            Assert(!context.IsVisible, "a snapshot without context drew a context badge");
+
+            Apply(WithContext(now));
+            Assert(ReferenceEquals(view.DataContext, bubble) && context.IsVisible
+                && Descendants<TextBlock>(context).Single().Text == "80k / 200k",
+                "a refreshed snapshot did not update the context on the original historical bubble");
+            Assert(Descendants<Border>(view).Count(border => border.Name == "SnapshotContextMetric") == 1,
+                "the refresh duplicated the snapshot context badge");
+
+            Apply(WithNewUsage(now));
+            Assert(bubble.SnapshotCacheHitText == "25.0%",
+                $"a refreshed usage sample did not update the cache-hit rate ({bubble.SnapshotCacheHitText})");
+            Save(window, screenshots, "snapshot-bubble-refreshed.png");
+            Console.WriteLine("INFO: a refreshed snapshot updates context and cache-hit rate on the original historical bubble");
+        }
+        finally { window.Close(); }
+    }
+
+    private static FriendActivityBubbleView LiveBubbleView(ChatView chat, Phase1MainWindowFixture fixture) =>
+        Descendants<FriendActivityBubbleView>(chat).Single(candidate => candidate.DataContext is FriendActivityBubbleViewModel bubble
+            && ReferenceEquals(bubble.Member, fixture.Alice) && !bubble.IsHistoricalSnapshot);
+
+    /// <summary>The status popup the bubble owns right now (a popup is not part of the bubble's visual tree).</summary>
+    private static Popup? MetricPopup(FriendActivityBubbleView view) =>
+        (Popup?)typeof(FriendActivityBubbleView)
+            .GetField("metricPopup", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(view);
+
+    /// <summary>What a light-dismiss popup does on a press outside it.</summary>
+    private static void Dismiss(Popup? popup)
+    {
+        if (popup is null) return;
+        popup.IsOpen = false;
+        Drain();
+    }
+
+    /// <summary>A popup counts as closed once it no longer reports itself open.</summary>
+    private static bool Closed(Popup? popup) => popup is null || !popup.IsOpen;
+
+    private static string CardText(Border card) =>
+        string.Join(" | ", Descendants<TextBlock>(card).Select(text => text.Text));
+
+    private static void Wait(int milliseconds)
+    {
+        System.Threading.Thread.Sleep(milliseconds);
+        Drain();
     }
 
     private sealed class Channel : IMessageChannel

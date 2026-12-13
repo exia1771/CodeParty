@@ -2045,7 +2045,7 @@
                                Foreground="{DynamicResource Brush.Warning}" behaviors:LiveRegion.IsLive="True" />
                 </StackPanel>
                 <!-- 宽窗输入卡居中，窄窗用满阅读列。回复与引用跟随输入卡内宽。 -->
-                <Grid x:Name="ComposerCardHost" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="660" HorizontalAlignment="Center">
+                <Grid x:Name="ComposerCardHost" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}" MaxWidth="{x:Static views:ShellLayout.ComposerMaxWidth}" HorizontalAlignment="Center">
                     <!-- 输入框是一张浮起的卡片：阴影在同级层，输入文字保持 ClearType -->
                     <!-- 透视玻璃时：阴影层变薄（Brush.Card.Underlay），卡片换成磨砂白（Brush.Composer.Fill），顶部叠一层柔光 -->
                     <Border CornerRadius="14" Margin="0" Background="{DynamicResource Brush.Card.Underlay}"

@@ -129,6 +129,7 @@ public sealed partial class ProjectConnection
     {
         if (Lifetime.IsCancellationRequested) return;
         var scoped = branches.ActivityMembers;
+        using var memberUpdate = group.BeginMemberUpdate();
         foreach (var member in scoped)
         {
             if (!members.TryGetValue(member.AgentId, out var model)) continue;

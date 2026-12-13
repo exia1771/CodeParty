@@ -47,6 +47,13 @@ public interface IFriendTurnAnchorResolver
         IReadOnlyList<InteractionCardViewModel> pendingInteractions,
         ActivityRowViewModel? activityRow);
 
+    FriendTurnAttribution ResolveAnchor(
+        GroupViewModel group, MemberViewModel member,
+        IReadOnlyList<MessageItemViewModel> friendMessages,
+        IReadOnlyList<InteractionCardViewModel> pendingInteractions,
+        ActivityRowViewModel? activityRow, IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex) =>
+        ResolveAnchor(group, member, friendMessages, pendingInteractions, activityRow);
+
     /// <summary>
     /// Returns the confirmed attribution (including <c>MembershipId</c>, <c>ActionId</c>, and loaded anchor)
     /// for a single message, or null when unattributed.
@@ -75,13 +82,25 @@ public interface IFriendTurnAnchorResolver
     /// <summary>Returns the confirmed attribution for a background task using its exact <c>(BranchId, MembershipId, SessionKey, TaskId)</c> key.</summary>
     FriendTurnAttribution? ResolveBackgroundTaskAttribution(GroupViewModel group, BackgroundTaskItemViewModel task);
 
+    FriendTurnAttribution? ResolveBackgroundTaskAttribution(GroupViewModel group, BackgroundTaskItemViewModel task,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex) =>
+        ResolveBackgroundTaskAttribution(group, task);
+
     /// <summary>Returns the confirmed attribution for a single <see cref="TimelineActivityView"/> observation, if known.</summary>
     FriendTurnAttribution? ResolveActivityAttribution(GroupViewModel group, TimelineActivityView activity) => null;
+
+    FriendTurnAttribution? ResolveActivityAttribution(GroupViewModel group, TimelineActivityView activity,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex) =>
+        ResolveActivityAttribution(group, activity);
 
     /// <summary>Projects a confirmed <see cref="ActivityTurnAttribution"/> against the currently loaded messages/replies.</summary>
     FriendTurnAttribution ProjectAttribution(GroupViewModel group, ActivityTurnAttribution stored) =>
         new(stored.AnchorMessageId, stored.SourceMessageId, stored.ActionId, stored.MembershipId, stored.AgentId,
             stored.SourceEventId == Guid.Empty ? null : stored.SourceEventId, IsConfirmed: true);
+
+    FriendTurnAttribution ProjectAttribution(GroupViewModel group, ActivityTurnAttribution stored,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex) =>
+        ProjectAttribution(group, stored);
 
     /// <summary>Returns all confirmed durable <see cref="ChatActivitySnapshotView"/> observations cached for the viewed branch.</summary>
     IReadOnlyList<ChatActivitySnapshotView> GetSnapshots(GroupViewModel group) => [];
@@ -277,14 +296,37 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         && a.ObservedAt == b.ObservedAt
         && Equals(a.LastExecution, b.LastExecution)
         && Equals(a.LastOutcome, b.LastOutcome)
+        && Equals(a.Context, b.Context)
         && a.UsageHasMore == b.UsageHasMore
-        && a.Usage.Count == b.Usage.Count
+        && UsageEquals(a.Usage, b.Usage)
         && a.Plan?.ActivityId == b.Plan?.ActivityId
         && a.Plan?.PlanUpdatedAt == b.Plan?.PlanUpdatedAt
         && a.Plan?.StepsTotal == b.Plan?.StepsTotal
         && a.Plan?.StepsCompleted == b.Plan?.StepsCompleted
         && a.Plan?.StepsInProgress == b.Plan?.StepsInProgress
         && (a.Plan?.Entries?.Count ?? -1) == (b.Plan?.Entries?.Count ?? -1);
+
+    private static bool UsageEquals(IReadOnlyList<ChatActivityUsageView> left, IReadOnlyList<ChatActivityUsageView> right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left.Count != right.Count) return false;
+        for (var i = 0; i < left.Count; i++)
+        {
+            var a = left[i];
+            var b = right[i];
+            if (a.EntryId != b.EntryId || a.OccurredAt != b.OccurredAt || a.ObservedAt != b.ObservedAt
+                || a.Model != b.Model || a.Usage != b.Usage || a.TurnDurationMs != b.TurnDurationMs
+                || a.OutputThroughput != b.OutputThroughput || !CostEquals(a.Cost, b.Cost))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool CostEquals(ReceiverCostEstimate? a, ReceiverCostEstimate? b) =>
+        ReferenceEquals(a, b)
+        || a is not null && b is not null && a.Quality == b.Quality && a.Completeness == b.Completeness
+            && a.Source == b.Source && a.ModelId == b.ModelId && a.PricingVersion == b.PricingVersion
+            && a.Amounts.SequenceEqual(b.Amounts);
 
     /// <summary>Returns all confirmed turn attributions cached for the given branch (deduplicated by logical key).</summary>
     public IReadOnlyList<ActivityTurnAttribution> GetConfirmedTurns(Guid branchId) =>
@@ -376,10 +418,16 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         MemberViewModel member,
         IReadOnlyList<MessageItemViewModel> friendMessages,
         IReadOnlyList<InteractionCardViewModel> pendingInteractions,
-        ActivityRowViewModel? activityRow)
+        ActivityRowViewModel? activityRow) =>
+        ResolveAnchor(group, member, friendMessages, pendingInteractions, activityRow, BuildMessageIndex(group));
+
+    public FriendTurnAttribution ResolveAnchor(
+        GroupViewModel group, MemberViewModel member,
+        IReadOnlyList<MessageItemViewModel> friendMessages,
+        IReadOnlyList<InteractionCardViewModel> pendingInteractions,
+        ActivityRowViewModel? activityRow, IReadOnlyDictionary<Guid, MessageItemViewModel> byId)
     {
         var branchKey = BranchKeyOf(group);
-        var byId = BuildMessageIndex(group);
         var membershipId = member.MembershipId ?? Guid.Empty;
         var activeActionId = ActiveActionOf(group, member);
 
@@ -478,12 +526,12 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         {
             var latest = friendMessages[^1];
             if (latest.ReplyToMessageId is { } replyToId
-                && ResolveLoadedAnchor(replyToId, group) is { } exactReplyAnchor)
+                && ResolveLoadedAnchor(replyToId, group, byId) is { } exactReplyAnchor)
             {
                 return new FriendTurnAttribution(exactReplyAnchor, replyToId, AgentId: member.AgentId, MembershipId: member.MembershipId, IsConfirmed: true);
             }
             if (latest.ParentMessageId is { } parentId
-                && ResolveLoadedAnchor(parentId, group) is { } exactParentAnchor)
+                && ResolveLoadedAnchor(parentId, group, byId) is { } exactParentAnchor)
             {
                 return new FriendTurnAttribution(exactParentAnchor, latest.ReplyToMessageId ?? parentId, AgentId: member.AgentId, MembershipId: member.MembershipId, IsConfirmed: true);
             }
@@ -519,7 +567,11 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         return null;
     }
 
-    public FriendTurnAttribution? ResolveActivityAttribution(GroupViewModel group, TimelineActivityView activity)
+    public FriendTurnAttribution? ResolveActivityAttribution(GroupViewModel group, TimelineActivityView activity) =>
+        ResolveActivityAttribution(group, activity, BuildMessageIndex(group));
+
+    public FriendTurnAttribution? ResolveActivityAttribution(GroupViewModel group, TimelineActivityView activity,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex)
     {
         if (string.IsNullOrEmpty(activity.ActivityId)) return null;
         var branchKey = BranchKeyOf(group);
@@ -527,11 +579,15 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
             return null;
         if (!activityAttributions.TryGetValue((branchKey, activity.ActivityId), out var stored))
             return null;
-        return ProjectStored(stored, BuildMessageIndex(group), group);
+        return ProjectStored(stored, messageIndex, group);
     }
 
     public FriendTurnAttribution ProjectAttribution(GroupViewModel group, ActivityTurnAttribution stored) =>
-        ProjectStored(stored, BuildMessageIndex(group), group);
+        ProjectAttribution(group, stored, BuildMessageIndex(group));
+
+    public FriendTurnAttribution ProjectAttribution(GroupViewModel group, ActivityTurnAttribution stored,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messageIndex) =>
+        ProjectStored(stored, messageIndex, group);
 
     public FriendTurnAttribution? ResolveMessageAttribution(GroupViewModel group, Guid messageId) =>
         ResolveMessageAttribution(group, messageId, BuildMessageIndex(group));
@@ -549,7 +605,11 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
     public Guid? ResolveMessageAnchor(GroupViewModel group, MessageItemViewModel message) =>
         ResolveMessageAttribution(group, message)?.AnchorRootMessageId;
 
-    public FriendTurnAttribution? ResolveBackgroundTaskAttribution(GroupViewModel group, BackgroundTaskItemViewModel task)
+    public FriendTurnAttribution? ResolveBackgroundTaskAttribution(GroupViewModel group, BackgroundTaskItemViewModel task) =>
+        ResolveBackgroundTaskAttribution(group, task, BuildMessageIndex(group));
+
+    public FriendTurnAttribution? ResolveBackgroundTaskAttribution(GroupViewModel group, BackgroundTaskItemViewModel task,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> byId)
     {
         var branchKey = BranchKeyOf(group);
         var source = task.Row.Source;
@@ -561,8 +621,6 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         var rawTaskId = source.Task.Id?.Trim() ?? string.Empty;
         if (membershipId == Guid.Empty)
             return null;
-
-        var byId = BuildMessageIndex(group);
 
         if (!string.IsNullOrEmpty(sessionKey) && !string.IsNullOrEmpty(rawTaskId)
             && backgroundAttributions.TryGetValue((branchKey, membershipId, sessionKey, rawTaskId), out var exact))

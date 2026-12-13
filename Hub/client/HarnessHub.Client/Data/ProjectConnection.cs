@@ -2795,6 +2795,7 @@ public sealed partial class ProjectConnection : IDisposable
                     .ToList());
 
         var scoped = branches.ActivityMembers;
+        using var memberUpdate = group.BeginMemberUpdate();
         var current = new List<MemberViewModel>();
         foreach (var member in scoped.Where(member => !member.Archived))
         {

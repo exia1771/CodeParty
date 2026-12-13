@@ -31,8 +31,6 @@ public partial class ChatNavigator : UserControl
     internal const double MinimumVisibleAreaWidth = 680;
     // Include the overlay's four-DIP right inset and eight DIPs of space beside its click targets.
     internal const double ReadingColumnGutter = RailWidth + 12;
-    /// <summary>Space kept free above the bottom edge for the “N 条新消息” capsule.</summary>
-    private const double CapsuleClearance = 58;
     private static readonly TimeSpan SeenAfter = TimeSpan.FromSeconds(1.6);
     /// <summary>
     /// A reply cue waits this long before it appears, so a burst of replies shows one bubble instead of flickering
@@ -233,7 +231,7 @@ public partial class ChatNavigator : UserControl
             cueInstances.Remove(gone);
             cueFeedback.Remove(gone);
         }
-        int above = 0, below = 0;
+        int above = 0;
         foreach (var cue in live.Reverse())
         {
             var index = IndexOfRoot(list, cue.RootId);
@@ -246,6 +244,16 @@ public partial class ChatNavigator : UserControl
                 Dispatcher.BeginInvoke(DispatcherPriority.Background, async () => { await Task.Delay(SeenAfter); Schedule(); });
             }
             else visibleSince.Remove(cue.RootId);
+
+            // Live turns can briefly put the root below the viewport before attribution moves it
+            // into the thread. Wait for a visible or above-viewport root before showing the cue.
+            if (first < 0 || index > last)
+            {
+                if (cues.TryGetValue(cue.RootId, out var waiting))
+                    waiting.Visibility = Visibility.Collapsed;
+                continue;
+            }
+
             if (!cues.TryGetValue(cue.RootId, out var element))
             {
                 element = CreateCue(cue, list);
@@ -265,7 +273,7 @@ public partial class ChatNavigator : UserControl
             double x, y;
             var arrow = (Path)((Grid)element).Children[0];
             var pitch = BigCueSize + 10;
-            if (index < 0 || first >= 0 && index < first)
+            if (index < first)
             {
                 // Above the viewport: centred near the top, several side by side.
                 x = ActualWidth / 2 - BigCueSize / 2 + Spread(above++) * pitch;
@@ -273,15 +281,6 @@ public partial class ChatNavigator : UserControl
                 arrow.Visibility = Visibility.Visible;
                 arrow.RenderTransform = new RotateTransform(180, 6, 3);
                 arrow.VerticalAlignment = VerticalAlignment.Top;
-            }
-            else if (first >= 0 && index > last)
-            {
-                // Below: centred above the “N 条新消息” capsule so the two never overlap.
-                x = ActualWidth / 2 - BigCueSize / 2 + Spread(below++) * pitch;
-                y = ActualHeight - CapsuleClearance - (BigCueSize + 6);
-                arrow.Visibility = Visibility.Visible;
-                arrow.RenderTransform = null;
-                arrow.VerticalAlignment = VerticalAlignment.Bottom;
             }
             else
             {
@@ -292,6 +291,7 @@ public partial class ChatNavigator : UserControl
             }
             Canvas.SetLeft(element, Math.Clamp(x, 0, Math.Max(0, ActualWidth - BigCueSize)));
             Canvas.SetTop(element, Math.Clamp(y, -4, Math.Max(0, ActualHeight - BigCueSize)));
+            element.Visibility = Visibility.Visible;
         }
     }
 

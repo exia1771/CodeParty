@@ -62,7 +62,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private ChatListFilterViewModel? filter;
     private GroupViewModel? observedGroup;
     private ConversationBranchesViewModel? observedBranches;
-    private double rowWidth = 880;
     private bool scrollPending;
     private bool dirty;
     private bool isEmpty;
@@ -74,7 +73,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     public ChatListView()
     {
         InitializeComponent();
-        SizeChanged += (_, _) => UpdateRowWidth();
         IsVisibleChanged += (_, _) =>
         {
             if (!IsVisible)
@@ -342,18 +340,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(OffPagePendingError)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(OffPagePendingTitle)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(OffPagePendingButtonText)));
-    }
-
-    /// <summary>Narrower than the reading column cap, so long rows stay readable on wide windows.</summary>
-    public double RowWidth
-    {
-        get => rowWidth;
-        private set
-        {
-            if (Math.Abs(rowWidth - value) < 0.5) return;
-            rowWidth = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RowWidth)));
-        }
     }
 
     /// <summary>Entered or became visible: build if dirty and reveal the latest item when this is a new branch.</summary>
@@ -689,7 +675,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         if (filter is not null || Group is not { } group) return;
         Filter = new ChatListFilterViewModel(group);
-        UpdateRowWidth();
         dirty = true;
         scrollPending = true;
     }
@@ -1768,13 +1753,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         {
             if (IsVisible && VisibleRows.Count > 0) Rows.ScrollIntoView(VisibleRows[^1]);
         });
-    }
-
-    private void UpdateRowWidth()
-    {
-        if (ActualWidth <= 0) return;
-        // Keep the compact gutters; grow beyond the existing 532 DIP compact column at 76%.
-        RowWidth = Math.Floor(Math.Min(ActualWidth - 36, Math.Max(532, ActualWidth * .76)));
     }
 
     private void OnActivityDetailVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)

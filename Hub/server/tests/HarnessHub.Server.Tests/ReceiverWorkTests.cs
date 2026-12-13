@@ -13,6 +13,7 @@ using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Contracts.Sessions;
+using HarnessHub.Contracts.Telemetry;
 using HarnessHub.Domain;
 using HarnessHub.Remote;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -454,7 +455,20 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
         var actionA = ReceiverKeys.ActionId(a.EventId);
         var actionB = ReceiverKeys.ActionId(b.EventId);
         var first = new ReceiverActiveTurn { ActionId = actionA, ExecutionId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow };
-        await ReportAsync(route, first);
+        ReceiverRuntime Runtime(long used, DateTimeOffset at) => new()
+        {
+            ObservedAt = at,
+            Context = new ReceiverRuntimeContext
+            {
+                UsedTokens = new() { Value = used, Quality = MetricQuality.Reported, Source = "fixed.test" },
+                WindowTokens = new() { Value = 1000, Quality = MetricQuality.Reported, Source = "fixed.test" },
+                Basis = ContextBasis.ExactWindow,
+                PublicSummary = "Synthetic context summary"
+            }
+        };
+        await ReportAsync(route, first, runtime: Runtime(100, first.StartedAt));
+        await ReportAsync(route, first, runtime: Runtime(250, first.StartedAt.AddSeconds(2)));
+        await ReportAsync(route, first, runtime: Runtime(150, first.StartedAt.AddSeconds(1)));
         var command = Command(route, "snapshot-history", 1) with
         {
             TimelinePlanTurnKey = new string('a', 64), TimelinePlanSourceEventId = a.EventId
@@ -462,7 +476,7 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
         Assert.True((await SyncAsync(route, command)).Accepted);
         var second = new ReceiverActiveTurn { ActionId = actionB, ExecutionId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow };
         var outcome = new ReceiverOutcome { EventId = a.EventId, ActionId = actionA, Outcome = ReceiverOutcomes.NoPublicReply, At = fixture.Clock.UtcNow };
-        await ReportAsync(route, second, outcome);
+        await ReportAsync(route, second, outcome, runtime: Runtime(700, second.StartedAt.AddMilliseconds(-1)));
         var planB = command.Snapshot.Plan.Select(entry => entry with { Text = "Fixed replacement checklist", Status = "completed" }).ToArray();
         Assert.True((await SyncAsync(route, command with { Revision = 2,
             TimelinePlanTurnKey = new string('b', 64), TimelinePlanSourceEventId = b.EventId,
@@ -470,29 +484,39 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
         await ReportAsync(route, second, outcome);
         await ReportAsync(route, outcome: new ReceiverOutcome { EventId = deliveredOnly.EventId,
             Outcome = ReceiverOutcomes.Unknown, At = fixture.Clock.UtcNow });
-        var one = await Admin.GetChatActivitySnapshotsAsync(project, branch, new() { Limit = 1 });
+        var one = await Admin.GetChatActivitySnapshotsAsync(project, branch, new() { Limit = 1, IncludeContext = true });
         Assert.True(one.HasMore);
         Assert.Equal("partial", one.Coverage);
         var itemB = Assert.Single(one.Items);
         Assert.Equal(b.MessageId, itemB.Attribution.AnchorMessageId);
         Assert.Equal(second, itemB.LastExecution);
         Assert.Null(itemB.LastOutcome);
+        Assert.Null(itemB.Context);
         Assert.Equal("Fixed replacement checklist", itemB.Plan!.Entries![0].Text);
-        var two = await Admin.GetChatActivitySnapshotsAsync(project, branch, new() { BeforeSequence = one.NextSequence, Limit = 1 });
+        var two = await Admin.GetChatActivitySnapshotsAsync(project, branch,
+            new() { BeforeSequence = one.NextSequence, Limit = 1, IncludeContext = true });
         Assert.False(two.HasMore);
         var itemA = Assert.Single(two.Items);
         Assert.Equal(a.MessageId, itemA.Attribution.AnchorMessageId);
         Assert.Equal(first, itemA.LastExecution);
         Assert.Equal(outcome, itemA.LastOutcome);
+        Assert.Equal(250, itemA.Context?.UsedTokens.Value);
+        Assert.Equal(1000, itemA.Context?.WindowTokens.Value);
+        Assert.Null(itemA.Context?.PublicSummary);
         Assert.Equal("Fixed first step", itemA.Plan!.Entries![0].Text);
         Assert.Empty(itemA.Usage);
         Assert.True(one.LatestSequence > two.NextSequence);
-        var targeted = new ChatActivitySnapshotQuery { IncludeHistory = false,
+        var targeted = new ChatActivitySnapshotQuery { IncludeHistory = false, IncludeContext = true,
             Turns = [new(route.MembershipId, actionA), new(route.MembershipId, actionA),
                 new(route.MembershipId, ReceiverKeys.ActionId(deliveredOnly.EventId)), new(Guid.NewGuid(), actionA)] };
         var detail = await Admin.GetChatActivitySnapshotsAsync(project, branch, targeted);
         Assert.Null(detail.NextSequence);
         Assert.Equal(a.EventId, Assert.Single(detail.Items).Attribution.SourceEventId);
+        var legacy = await Admin.GetChatActivitySnapshotsAsync(project, branch, targeted with { IncludeContext = false });
+        Assert.Null(Assert.Single(legacy.Items).Context);
+        Assert.DoesNotContain("\"context\":", JsonSerializer.Serialize(legacy, HarnessJson.Options), StringComparison.Ordinal);
+        Assert.DoesNotContain("\"include_context\":",
+            JsonSerializer.Serialize(targeted with { IncludeContext = false }, HarnessJson.Options), StringComparison.Ordinal);
         using (var remote = new RemoteServiceFactory(new DesktopConnectionOptions { ServerUrl = "http://localhost", AccessToken = ServerTestFixture.DesktopToken }, fixture.Client))
         {
             var rpc = await remote.Create<IAdminService>().GetChatActivitySnapshotsAsync(project, branch, targeted);
@@ -1026,6 +1050,7 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
         foreach (var optIn in new[] { false, true })
         foreach (var activityOptIn in new[] { false, true })
         foreach (var snapshotOptIn in new[] { false, true })
+        foreach (var contextOptIn in new[] { false, true })
         foreach (var desktop in new[] { false, true })
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, desktop ? "/desktop/v1/connection" : "/api/v1/meta");
@@ -1037,6 +1062,7 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
             if (optIn) request.Headers.Add(DesktopProtocol.TimelineActivitiesHeader, DesktopProtocol.Version);
             if (activityOptIn) request.Headers.Add(DesktopProtocol.ActivityAttributionsHeader, DesktopProtocol.Version);
             if (snapshotOptIn) request.Headers.Add(DesktopProtocol.ChatActivitySnapshotsHeader, DesktopProtocol.Version);
+            if (contextOptIn) request.Headers.Add(DesktopProtocol.ChatActivitySnapshotContextHeader, DesktopProtocol.Version);
             using var response = await fixture.Client.SendAsync(request);
             response.EnsureSuccessStatusCode();
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -1047,6 +1073,8 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
             if (activityOptIn) Assert.True(activityFlag.GetBoolean());
             Assert.Equal(snapshotOptIn, entries.TryGetProperty("chat_activity_snapshots", out var snapshotFlag));
             if (snapshotOptIn) Assert.True(snapshotFlag.GetBoolean());
+            Assert.Equal(contextOptIn, entries.TryGetProperty("chat_activity_snapshot_context", out var contextFlag));
+            if (contextOptIn) Assert.True(contextFlag.GetBoolean());
         }
     }
 
@@ -1191,7 +1219,8 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
         return route;
     }
 
-    private async Task ReportAsync(Route route, ReceiverActiveTurn? active = null, ReceiverOutcome? outcome = null, HttpClient? client = null)
+    private async Task ReportAsync(Route route, ReceiverActiveTurn? active = null, ReceiverOutcome? outcome = null,
+        HttpClient? client = null, ReceiverRuntime? runtime = null)
     {
         var seq = ++route.Seq;
         var report = new ReceiverReportCommand
@@ -1201,7 +1230,7 @@ public sealed class ReceiverWorkTests(ServerTestFixture fixture) : IClassFixture
             Receiver = new ReceiverIdentity { Implementation = "fixed-test-receiver", ImplementationVersion = "1", ProfileVersion = "1", Transport = "stdio" },
             Capabilities = new Dictionary<string, ReceiverCapability> { [ReceiverCapabilityKeys.WorkspaceSessions] = new() { State = "supported" } },
             Session = "ready", Activity = active is null ? "idle" : "responding", ActivitySince = route.StartedAt, WaitingInteractionIds = [],
-            ActiveTurn = active, LastOutcome = outcome,
+            ActiveTurn = active, LastOutcome = outcome, Runtime = runtime,
             Queue = new ReceiverQueueCounts { Queued = 0, InFlight = active is null ? 0 : 1, WaitingUser = 0, Failed = 0, Unknown = 0 },
             Workspace = new ReceiverWorkspaceReport { Generation = route.Binding.Generation, RequestId = route.Binding.RequestId, State = "ready",
                 ActualPath = fixture.DataDirectory, HostName = Environment.MachineName, PathKind = "windows" }

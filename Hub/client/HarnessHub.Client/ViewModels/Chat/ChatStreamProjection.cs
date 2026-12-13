@@ -73,7 +73,6 @@ public sealed class ChatStreamProjection : IDisposable
         group.PropertyChanged += OnGroupPropertyChanged;
         group.ViewedBranchChanged += OnViewedBranchChanged;
         group.WorkspaceFailuresChanged += OnWorkspaceFailuresChanged;
-        group.TimelineActivitiesChanged += OnTimelineActivitiesChanged;
 
         Rebuild();
     }
@@ -84,6 +83,43 @@ public sealed class ChatStreamProjection : IDisposable
 
     /// <summary>Re-evaluates the projection (e.g. after explicit backend turn attribution updates).</summary>
     public void Refresh() => Rebuild();
+
+    // A revision of an already attributed tool need not re-project history. Match by
+    // exact old DTO so a missed page, detached feed or new activity takes the full path.
+    internal void RefreshActivities(IReadOnlyDictionary<TimelineActivityView, TimelineActivityView>? revisions)
+    {
+        if (disposed) return;
+        if (rebuilding || revisions is not { Count: > 0 } || CurrentBranchId() != trackedBranchId
+            || group.TurnAnchorResolver != group.DefaultTurnAnchorResolver)
+        {
+            Rebuild();
+            return;
+        }
+
+        var affected = new List<FriendActivityBubbleViewModel>();
+        var matched = 0;
+        foreach (var bubble in bubblesByKey.Values)
+        {
+            if (bubble.IsHistoricalSnapshot) continue;
+            if (bubble.ActionId is null || DefaultFriendTurnAnchorResolver.ActiveActionOf(group, bubble.Member) != bubble.ActionId)
+            {
+                Rebuild();
+                return;
+            }
+            if (bubble.AttributedTimelineActivities.Count == 0) continue;
+            var count = bubble.AttributedTimelineActivities.Count(revisions.ContainsKey);
+            if (count == 0) continue;
+            matched += count;
+            affected.Add(bubble);
+        }
+        if (matched != revisions.Count)
+        {
+            Rebuild();
+            return;
+        }
+
+        foreach (var bubble in affected) bubble.RefreshTools(revisions);
+    }
 
     /// <summary>
     /// Drops retained pre-snapshot bubbles when the shown branch's history is cleared. The normal
@@ -142,7 +178,6 @@ public sealed class ChatStreamProjection : IDisposable
     private void OnBackgroundChanged(object? sender, NotifyCollectionChangedEventArgs args) => Rebuild();
     private void OnBackgroundPropertyChanged(object? sender, PropertyChangedEventArgs args) => Rebuild();
     private void OnWorkspaceFailuresChanged() => Rebuild();
-    private void OnTimelineActivitiesChanged() => Rebuild();
 
     private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -413,7 +448,7 @@ public sealed class ChatStreamProjection : IDisposable
             foreach (var row in activityFeed.Items)
             {
                 var act = row.View;
-                var aa = resolver.ResolveActivityAttribution(group, act);
+                var aa = resolver.ResolveActivityAttribution(group, act, messageIndex);
                 if (aa is null) continue;
                 var mk = ResolveMemberKey(aa.MembershipId ?? act.MembershipId, aa.AgentId ?? act.AgentId);
                 if (mk is null) continue;
@@ -475,7 +510,7 @@ public sealed class ChatStreamProjection : IDisposable
 
             if (!isActiveInBranch) continue;
 
-            var liveAttribution = resolver.ResolveAnchor(group, member, msgs, pending, activityRow);
+            var liveAttribution = resolver.ResolveAnchor(group, member, msgs, pending, activityRow, messageIndex);
             var liveRoundKey = DetermineLiveRoundKey(memberKey, liveAttribution, activeActionId, isActivelyWorking);
 
             var buckets = new Dictionary<string, RoundBucket>(StringComparer.Ordinal);
@@ -549,7 +584,7 @@ public sealed class ChatStreamProjection : IDisposable
             var unattributedBg = new List<BackgroundTaskItemViewModel>();
             foreach (var task in allBgForMember)
             {
-                var ta = resolver.ResolveBackgroundTaskAttribution(group, task);
+                var ta = resolver.ResolveBackgroundTaskAttribution(group, task, messageIndex);
                 if (ta is { AnchorRootMessageId: { } bgRoot })
                 {
                     var key = !string.IsNullOrEmpty(ta.ActionId)
@@ -572,7 +607,7 @@ public sealed class ChatStreamProjection : IDisposable
             //     also materializes silent rounds that produced no public message but have observed execution/outcome/plan/usage).
             foreach (var snapshot in memberSnapshots)
             {
-                var sa = resolver.ProjectAttribution(group, snapshot.Attribution);
+                var sa = resolver.ProjectAttribution(group, snapshot.Attribution, messageIndex);
                 if (string.IsNullOrEmpty(sa.ActionId)) continue;
                 var key = $"act:{memberKey}:{sa.ActionId}";
                 var bucket = GetOrCreate(key, sa);
@@ -1230,7 +1265,6 @@ public sealed class ChatStreamProjection : IDisposable
         group.PropertyChanged -= OnGroupPropertyChanged;
         group.ViewedBranchChanged -= OnViewedBranchChanged;
         group.WorkspaceFailuresChanged -= OnWorkspaceFailuresChanged;
-        group.TimelineActivitiesChanged -= OnTimelineActivitiesChanged;
 
         foreach (var card in observedCards) card.PropertyChanged -= OnCardPropertyChanged;
         observedCards.Clear();

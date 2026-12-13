@@ -410,6 +410,153 @@ public partial class FriendActivityBubbleView : UserControl
         menu.IsOpen = true;
     }
 
+    private Popup? metricPopup;
+    private FrameworkElement? metricAnchor;
+    private FrameworkElement? metricClosedAnchor;
+    private DateTime metricClosedAt;
+
+    /// <summary>
+    /// 状态栏徽标的点击浮窗（2026-12-13 Exia：“这些状态栏不要使用悬浮提示了……改为一种 popup 点击提示，增加对应的图标等富文本，排列整齐”）。
+    /// 悬浮只留一行用途说明；详情在这里按「图标 · 名称 · 值」三列对齐，空值不占行。
+    /// StaysOpen=False 的浮窗在同一次按下时先收起、再把这次点击交给徽标，所以再点同一个徽标是收起而不是立刻重开。
+    /// </summary>
+    private void OpenMetricPopup(object sender, MouseButtonEventArgs args, string icon, string title,
+        IReadOnlyList<(string Icon, string Label, string Value)> rows)
+    {
+        if (args.ChangedButton != MouseButton.Left || sender is not FrameworkElement anchor) return;
+        args.Handled = true;
+        if (ReferenceEquals(metricAnchor, anchor) && metricPopup is { } owned)
+        {
+            // 浮窗还开着：这次点击是收起；已经被同一次按下收起（Closed 要等淡出动画）：保持收起，不重开。
+            if (owned.IsOpen) CloseMetricPopup();
+            metricPopup = null;
+            metricAnchor = null;
+            metricClosedAnchor = null;
+            return;
+        }
+
+        if (ReferenceEquals(metricClosedAnchor, anchor) && (DateTime.UtcNow - metricClosedAt).TotalMilliseconds < 300)
+        {
+            metricClosedAnchor = null;
+            return;
+        }
+
+        CloseMetricPopup();
+        var popup = new Popup
+        {
+            PlacementTarget = anchor,
+            Placement = PlacementMode.Bottom,
+            VerticalOffset = 4,
+            StaysOpen = false,
+            AllowsTransparency = true,
+            PopupAnimation = PopupAnimation.Fade,
+            Child = BuildMetricCard(icon, title, rows)
+        };
+        popup.Closed += (_, _) =>
+        {
+            // 只认自己还持有的那个浮窗；切换或收起时已经记过账的关闭不再覆盖。
+            if (!ReferenceEquals(metricPopup, popup)) return;
+            metricPopup = null;
+            metricAnchor = null;
+            metricClosedAnchor = anchor;
+            metricClosedAt = DateTime.UtcNow;
+        };
+        metricPopup = popup;
+        metricAnchor = anchor;
+        popup.IsOpen = true;
+    }
+
+    private void CloseMetricPopup()
+    {
+        var popup = metricPopup;
+        metricPopup = null;
+        metricAnchor = null;
+        if (popup is { IsOpen: true }) popup.IsOpen = false;
+    }
+
+    private static Border BuildMetricCard(string icon, string title, IReadOnlyList<(string Icon, string Label, string Value)> rows)
+    {
+        var grid = new Grid { MinWidth = 220, MaxWidth = 320 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var titleIcon = new HubIcon { Kind = icon, Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(titleIcon, 0);
+        var titleText = new TextBlock
+        {
+            Text = title, FontSize = 12.5, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(6, 0, 0, 6), VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(titleText, 1);
+        Grid.SetColumnSpan(titleText, 2);
+        grid.Children.Add(titleIcon);
+        grid.Children.Add(titleText);
+
+        var row = 1;
+        foreach (var (rowIcon, label, value) in rows)
+        {
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var glyph = new HubIcon { Kind = rowIcon, Width = 13, Height = 13, Margin = new Thickness(0, 2, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+            Grid.SetRow(glyph, row);
+            Grid.SetColumn(glyph, 0);
+            var name = new TextBlock { Text = label, FontSize = 12, Margin = new Thickness(6, 1, 12, 0), VerticalAlignment = VerticalAlignment.Top };
+            name.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+            Grid.SetRow(name, row);
+            Grid.SetColumn(name, 1);
+            var text = new TextBlock { Text = value, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+            text.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text");
+            Grid.SetRow(text, row);
+            Grid.SetColumn(text, 2);
+            grid.Children.Add(glyph);
+            grid.Children.Add(name);
+            grid.Children.Add(text);
+            row++;
+        }
+
+        var card = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 10, 12, 10), BorderThickness = new Thickness(1), Child = grid };
+        card.SetResourceReference(Border.BackgroundProperty, "Brush.Surface.Card");
+        card.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
+        card.SetResourceReference(EffectProperty, "Effect.Floating");
+        return card;
+    }
+
+    private void OnElapsedClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Clock", Loc.T("Chat.Activity.Elapsed"),
+        [("Clock", Loc.T("Chat.Activity.Elapsed"), Bubble?.ElapsedText ?? string.Empty)]);
+
+    private void OnContextClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Token", Loc.T("Chat.Activity.ContextLabel"),
+        [("Token", Loc.T("Chat.Activity.ContextLabel"), Bubble?.LiveContextText ?? string.Empty),
+         ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.LiveContextDetail ?? string.Empty)]);
+
+    private void OnCacheHitClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Cache", Loc.T("Chat.Activity.CacheHitLabel"),
+        [("Cache", Bubble?.LiveCacheHitLabel ?? Loc.T("Chat.Activity.CacheHitLabel"), Bubble?.LiveCacheHitText ?? string.Empty),
+         ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.LiveCacheHitDetail ?? string.Empty)]);
+
+    private void OnSnapshotContextClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Token", Loc.T("Chat.Activity.ContextLabel"),
+        [("Token", Loc.T("Chat.Activity.ContextLabel"), Bubble?.SnapshotContextText ?? string.Empty),
+         ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.SnapshotContextDetail ?? string.Empty)]);
+
+    private void OnSnapshotCacheHitClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Cache", Loc.T("Chat.Activity.CacheHitLabel"),
+        [("Cache", Bubble?.SnapshotCacheHitLabel ?? Loc.T("Chat.Activity.CacheHitLabel"), Bubble?.SnapshotCacheHitText ?? string.Empty),
+         ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.SnapshotCacheHitDetail ?? string.Empty)]);
+
+    private void OnThroughputClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, Bubble?.ModelSpeedIcon ?? "Speedometer", Loc.T("Chat.Activity.SpeedLabel"),
+        [("Speedometer", Loc.T("Chat.Activity.SpeedLabel"), Bubble?.LiveThroughputLine ?? string.Empty),
+         ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.LiveThroughputDetail ?? string.Empty)]);
+
+    private void OnRecordedSpeedClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Speedometer", Loc.T("Chat.Activity.LastSpeed"),
+        [("Speedometer", Loc.T("Chat.Activity.LastSpeed"), Bubble?.RecordedSpeed ?? string.Empty)]);
+
+    private void OnRecordedUsageClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "BarChart", Loc.T("Chat.Activity.RecordedUsageLabel"),
+        [("BarChart", Loc.T("Chat.Activity.RecordedUsageLabel"), Bubble?.RecordedUsageCountText ?? string.Empty),
+         ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.RecordedUsageSummaryText ?? string.Empty),
+         ("Info", Loc.T("Chat.Activity.DetailLabel"), Bubble?.RecordedUsageMoreHint ?? string.Empty)]);
+
+    private void OnPendingModelSwitchClick(object sender, MouseButtonEventArgs args) => OpenMetricPopup(sender, args, "Warning", Loc.T("Chat.Activity.ModelSwitchLabel"),
+        [("Warning", Loc.T("Chat.Activity.ModelSwitchLabel"), Bubble?.PendingModelSwitchTip ?? string.Empty)]);
+
     private void OnLocateInChatClick(object sender, RoutedEventArgs args)
     {
         if (Bubble?.LocateMessageTargetId is not { } targetId) return;

@@ -318,7 +318,7 @@ internal static class ChatListModeChecks
             Realize(background);
             list.UpdateLayout();
             Drain();
-            Assert(Descendants<TextBlock>(list).Any(text => text.IsVisible && text.Text == "检查样例文件"),
+            Assert(Descendants<TextBox>(list).Any(text => text.IsVisible && text.IsReadOnly && text.Text == "检查样例文件"),
                 "expanding the subagent did not show its reported operation");
             background.Item.IsExpanded = false;
 
@@ -1475,8 +1475,8 @@ internal static class ChatListModeChecks
                 "plan navigation did not expand its group");
             Drain();
             rows.UpdateLayout();
-            Assert(Descendants<TextBlock>(rows).Any(text => text.IsVisible && text.Text == "复核轨迹")
-                && Descendants<TextBlock>(rows).Any(text => text.IsVisible && text.Text == Loc.T("Chat.List.Status.Info")),
+            Assert(Descendants<TextBox>(rows).Any(text => text.IsVisible && text.IsReadOnly && text.Text == "复核轨迹")
+                && Descendants<TextBox>(rows).Any(text => text.IsVisible && text.IsReadOnly && text.Text == Loc.T("Chat.List.Status.Info")),
                 "observed plan detail lost its snapshot steps or status");
             Pump(group.Branches.RequestSwitchToAsync(hub.B2));
             Pause(300);

@@ -217,6 +217,7 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
             var query = new ChatActivitySnapshotQuery
             {
                 IncludeHistory = true,
+                IncludeContext = gateway.SupportsChatActivitySnapshotContext,
                 BeforeSequence = before,
                 Limit = 100
             };
@@ -346,6 +347,7 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
                 var initialQuery = new ChatActivitySnapshotQuery
                 {
                     IncludeHistory = true,
+                    IncludeContext = gateway.SupportsChatActivitySnapshotContext,
                     Limit = 100
                 };
                 Reads++;
@@ -371,6 +373,7 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
                     var incrementalQuery = new ChatActivitySnapshotQuery
                     {
                         IncludeHistory = true,
+                        IncludeContext = gateway.SupportsChatActivitySnapshotContext,
                         AfterSequence = cursorBefore,
                         Limit = 100
                     };
@@ -404,6 +407,7 @@ public sealed class ChatActivitySnapshotLoader : IDisposable
                 var detailQuery = new ChatActivitySnapshotQuery
                 {
                     IncludeHistory = false,
+                    IncludeContext = gateway.SupportsChatActivitySnapshotContext,
                     Limit = 100,
                     Turns = chunk
                 };

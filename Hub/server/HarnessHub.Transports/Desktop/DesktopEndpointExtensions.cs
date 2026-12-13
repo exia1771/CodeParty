@@ -286,6 +286,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { ReceiverRequestUsage = false } };
         if (context.Request.Headers[DesktopProtocol.ChatActivitySnapshotsHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ChatActivitySnapshots = false } };
+        if (context.Request.Headers[DesktopProtocol.ChatActivitySnapshotContextHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { ChatActivitySnapshotContext = false } };
         if (context.Request.Headers[DesktopProtocol.ActivityAttributionsHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ActivityAttributions = false } };
         if (context.Request.Headers[DesktopProtocol.TimelineActivitiesHeader] != DesktopProtocol.Version)

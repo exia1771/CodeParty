@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace HarnessHub.Contracts.Receivers;
 
 public sealed record ChatActivitySnapshotQuery
@@ -11,6 +13,8 @@ public sealed record ChatActivitySnapshotQuery
     public long? AfterSequence { get; init; }
     public int Limit { get; init; } = 100;
     public IReadOnlyList<ActivityTurnRef> Turns { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncludeContext { get; init; }
 }
 
 /// <summary>One actual observed plan version in this logical action. Null entries mean details were not recorded.</summary>
@@ -32,6 +36,9 @@ public sealed record ChatActivitySnapshotView
     public ReceiverActiveTurn? LastExecution { get; init; }
     public ReceiverOutcome? LastOutcome { get; init; }
     public ChatActivityPlanSnapshot? Plan { get; init; }
+    /// <summary>Last context observation recorded for this action while its execution was active.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReceiverRuntimeContext? Context { get; init; }
     public IReadOnlyList<ChatActivityUsageView> Usage { get; init; } = [];
     public bool UsageHasMore { get; init; }
 }

@@ -83,6 +83,9 @@ public sealed class ServiceGateway
     public bool SupportsChatActivitySnapshots => (connection is null && fixedEntries is null)
         || (connection?.Meta?.Entries ?? fixedEntries) is { ChatActivitySnapshots: true };
 
+    public bool SupportsChatActivitySnapshotContext =>
+        (connection?.Meta?.Entries ?? fixedEntries) is { ChatActivitySnapshotContext: true };
+
     public bool SupportsActivityAttributions => (connection is null && fixedEntries is null)
         || (connection?.Meta?.Entries ?? fixedEntries) is { ActivityAttributions: true };
 

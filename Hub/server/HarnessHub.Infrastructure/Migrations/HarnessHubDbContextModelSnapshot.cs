@@ -415,6 +415,14 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("connector_id");
 
+                    b.Property<string>("ContextJson")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("context_json");
+
+                    b.Property<string>("ContextObservedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("context_observed_at");
+
                     b.Property<string>("FirstStartedAt")
                         .HasColumnType("TEXT")
                         .HasColumnName("first_started_at");

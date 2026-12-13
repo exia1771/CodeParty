@@ -10,6 +10,7 @@ using HarnessHub.Contracts.Interactions;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 using HarnessHub.Contracts.Serialization;
+using HarnessHub.Contracts.Telemetry;
 using HarnessHub.Domain;
 using Xunit;
 
@@ -316,7 +317,17 @@ public sealed partial class BranchSessionTests(ServerTestFixture fixture) : ICla
         await ReportAsync(route, true, [Element(row, other) with
         {
             Activity = "responding", ActiveTurn = turn,
-            Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 1, WaitingUser = 0, Failed = 0, Unknown = 0 }
+            Queue = new ReceiverQueueCounts { Queued = 0, InFlight = 1, WaitingUser = 0, Failed = 0, Unknown = 0 },
+            Runtime = new ReceiverRuntime
+            {
+                ObservedAt = turn.StartedAt,
+                Context = new ReceiverRuntimeContext
+                {
+                    UsedTokens = new() { Value = 400, Quality = MetricQuality.Reported, Source = "fixed.test" },
+                    WindowTokens = new() { Value = 1000, Quality = MetricQuality.Reported, Source = "fixed.test" },
+                    Basis = ContextBasis.ExactWindow
+                }
+            }
         }]);
         var stop = (await Admin.RequestReceiverTurnStopAsync(route.ProjectId, new RequestReceiverTurnStopCommand
         {
@@ -328,18 +339,22 @@ public sealed partial class BranchSessionTests(ServerTestFixture fixture) : ICla
         Assert.Equal("requested", stop.State);
         Assert.Equal(stop.RequestId, (await TurnSyncAsync(route, row.SessionGeneration, other))?.RequestId);
         Assert.Null(await TurnSyncAsync(route, route.Binding.Generation, null));
-        var snapshot = Assert.Single((await Admin.GetChatActivitySnapshotsAsync(route.ProjectId, other, new())).Items);
+        var snapshot = Assert.Single((await Admin.GetChatActivitySnapshotsAsync(route.ProjectId, other,
+            new() { IncludeContext = true })).Items);
         Assert.Equal(trigger, snapshot.Attribution.AnchorMessageId);
         Assert.Equal(turn, snapshot.LastExecution);
         Assert.Null(snapshot.LastOutcome);
+        Assert.Equal(400, snapshot.Context?.UsedTokens.Value);
         Assert.Empty((await Admin.GetChatActivitySnapshotsAsync(route.ProjectId, route.Binding.BranchId!.Value, new())).Items);
         // Closing the branch session because the Receiver lost its capability must
         // neither erase an observed action nor falsely mark the stop as completed.
         await ReportAsync(route, false);
-        var historical = Assert.Single((await Admin.GetChatActivitySnapshotsAsync(route.ProjectId, other, new())).Items);
+        var historical = Assert.Single((await Admin.GetChatActivitySnapshotsAsync(route.ProjectId, other,
+            new() { IncludeContext = true })).Items);
         Assert.Equal(snapshot.Sequence, historical.Sequence);
         Assert.Equal(turn, historical.LastExecution);
         Assert.Null(historical.LastOutcome);
+        Assert.Equal(snapshot.Context, historical.Context);
     }
 
     [Fact]

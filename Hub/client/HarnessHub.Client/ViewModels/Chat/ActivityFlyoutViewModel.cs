@@ -55,7 +55,8 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnBubbleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
-        if (string.IsNullOrEmpty(args.PropertyName)) Refresh();
+        if (args.PropertyName is null or "" or nameof(FriendActivityBubbleViewModel.AttributedTimelineActivities))
+            Refresh();
     }
 
     internal GroupViewModel Group => group;

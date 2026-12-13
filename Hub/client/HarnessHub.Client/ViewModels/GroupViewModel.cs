@@ -1095,6 +1095,7 @@ public sealed partial class GroupViewModel : ObservableObject
     /// <summary>The activity bar above the composer (2026-11-07): who is working now, on which step, running what.</summary>
     public ActivityBarViewModel Activity => activity ??= new ActivityBarViewModel(this);
     private ActivityBarViewModel? activity;
+    internal IDisposable? BeginMemberUpdate() => activity?.BeginMemberUpdate();
 
     private MessageItemViewModel? LastMessage => lastMessageIndex >= 0 && lastMessageIndex < Items.Count
         ? Items[lastMessageIndex] as MessageItemViewModel

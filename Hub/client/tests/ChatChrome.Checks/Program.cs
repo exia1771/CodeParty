@@ -33,6 +33,7 @@ internal static class Program
         {
             Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Theme.xaml")
         });
+        if (args.Contains("--live-activity-perf")) return LiveActivityCheck.Run(args.Contains("--with-members"));
         if (args.Contains("--switch-benchmark")) return SwitchBenchmark.Run();
         if (args.Contains("--real-switch-benchmark")) return RealSwitchBenchmark.Run();
         if (args.Contains("--composer-perf")) return ComposerBenchmark.Run();
@@ -51,6 +52,12 @@ internal static class Program
             if (args.Contains("--activity-body-only"))
             {
                 ChatRedesignPhase1Checks.CheckBodyFolding(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--activity-summary-only"))
+            {
+                ChatRedesignPhase1Checks.CheckActivityOnlySingleLineSummary(output);
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }

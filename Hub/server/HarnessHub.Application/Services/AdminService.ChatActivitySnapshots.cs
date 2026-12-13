@@ -92,6 +92,7 @@ public sealed partial class AdminService
                         Outcome = outcome, At = at } : null,
                 Plan = plan is null ? null : new(plan.ActivityId, plan.SessionTaskId, plan.PlanUpdatedAt, plan.StepsTotal,
                     plan.StepsCompleted, plan.StepsInProgress, ReadSnapshotJson<ReceiverWorkPlanEntry[]>(plan.PlanEntriesJson)),
+                Context = query.IncludeContext ? ReadSnapshotJson<ReceiverRuntimeContext>(observed?.ContextJson) : null,
                 Usage = usageRows.Select(row =>
                 {
                     var usage = ReadSnapshotJson<ReceiverRuntimeUsage>(row.UsageJson);

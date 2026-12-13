@@ -19,6 +19,8 @@ public sealed class ChatActivityTurnRecord
     public string? LastOutcome { get; private set; }
     public DateTimeOffset? LastOutcomeAt { get; private set; }
     public DateTimeOffset ObservedAt { get; private set; }
+    public string? ContextJson { get; private set; }
+    public DateTimeOffset? ContextObservedAt { get; private set; }
 
     public static ChatActivityTurnRecord Create(Guid projectId, Guid branchId, Guid membershipId,
         Guid agentId, Guid connectorId, Guid sourceEventId, DateTimeOffset observedAt) => new()
@@ -49,6 +51,14 @@ public sealed class ChatActivityTurnRecord
         if (LastOutcomeAt is not null && at.ToUnixTimeMilliseconds() <= LastOutcomeAt.Value.ToUnixTimeMilliseconds()) return;
         LastOutcome = outcome;
         LastOutcomeAt = at;
+        ObservedAt = observedAt;
+    }
+
+    public void ObserveContext(string contextJson, DateTimeOffset sampledAt, DateTimeOffset observedAt)
+    {
+        ContextObservedAt = sampledAt;
+        if (string.Equals(ContextJson, contextJson, StringComparison.Ordinal)) return;
+        ContextJson = contextJson;
         ObservedAt = observedAt;
     }
 }

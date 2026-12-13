@@ -24,6 +24,8 @@ internal sealed class ChatActivityTurnRecordConfiguration : IEntityTypeConfigura
         builder.Property(row => row.LastOutcome).HasColumnName("last_outcome").HasMaxLength(32);
         builder.Property(row => row.LastOutcomeAt).HasColumnName("last_outcome_at");
         builder.Property(row => row.ObservedAt).HasColumnName("observed_at");
+        builder.Property(row => row.ContextJson).HasColumnName("context_json");
+        builder.Property(row => row.ContextObservedAt).HasColumnName("context_observed_at");
         builder.HasIndex(row => new { row.ProjectId, row.BranchId, row.Id });
         builder.HasIndex(row => new { row.ProjectId, row.BranchId, row.MembershipId, row.SourceEventId }).IsUnique();
         builder.HasIndex(row => new { row.ProjectId, row.BranchId, row.MembershipId, row.Id });
