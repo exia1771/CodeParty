@@ -28,8 +28,8 @@ export interface PriceRow { key: string; model_id: string; currency: string; amo
 export interface SettingsForm {
   dsh: boolean;
   model: string;
-  effortMode: 'inherit' | 'default' | 'custom';
-  effort: string;
+  /** null inherits the native setting. DSH uses '' for an explicit provider default. */
+  effort: string | null;
   contextWindowTokens?: number | null;
   autoCompactTokenLimit?: number | null;
   models: ModelRow[];
@@ -90,12 +90,10 @@ export function newPriceRow(model_id = '', currency = ''): PriceRow {
 
 export function settingsToForm(settings: Settings | null): SettingsForm {
   const dsh = settings?.section === 'dsh';
-  const effort = settings?.reasoning_effort ?? null;
   return {
     dsh,
     model: settings?.model ?? '',
-    effortMode: effort === '' ? 'default' : effort === null ? 'inherit' : 'custom',
-    effort: effort ?? '',
+    effort: settings?.reasoning_effort ?? null,
     contextWindowTokens: settings?.section === 'minimax' && settings.context_window_tokens === undefined
       ? 1_000_000 : settings?.context_window_tokens,
     autoCompactTokenLimit: settings?.auto_compact_token_limit,
@@ -172,7 +170,6 @@ export function settingsProblems(form: SettingsForm, lang: Lang = 'zh-CN'): Prob
     }
   });
   if (form.prices.length > MAX_PRICES) problems.push({ where: langMsg('价格', 'Pricing', lang), message: langMsg(`最多 ${MAX_PRICES} 组价格`, `At most ${MAX_PRICES} price entries`, lang) });
-  if (form.effortMode === 'custom' && !form.effort.trim()) problems.push({ where: langMsg('本机初始配置', 'Local defaults', lang), message: langMsg('请填写思考级别，或改为沿用原生配置', 'Enter a reasoning effort or switch to inherit native default', lang) });
   const tokenLimitMessage = langMsg('请输入正整数或留空', 'Enter a positive integer or leave blank', lang);
   if (!validTokenLimit(form.contextWindowTokens)) problems.push({ where: langMsg('上下文窗口', 'Context window', lang), message: tokenLimitMessage });
   if (!validTokenLimit(form.autoCompactTokenLimit)) problems.push({ where: langMsg('自动压缩阈值', 'Auto-compaction threshold', lang), message: tokenLimitMessage });
@@ -189,7 +186,7 @@ export function formToSettings(form: SettingsForm): SettingsPayload {
   const identities = new Set(models.map(model => modelImportKey(model, form.dsh)));
   return {
     model: form.model.trim() || null,
-    reasoning_effort: form.effortMode === 'inherit' ? null : form.effortMode === 'default' ? '' : form.effort.trim(),
+    reasoning_effort: form.effort,
     ...(form.contextWindowTokens !== undefined ? { context_window_tokens: form.contextWindowTokens } : {}),
     ...(form.autoCompactTokenLimit !== undefined ? { auto_compact_token_limit: form.autoCompactTokenLimit } : {}),
     models,

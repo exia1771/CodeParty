@@ -107,7 +107,7 @@ The installer generates the `minimax` section in `config.json`. Common fields:
 | `region` | `cn`, `en` / `global`, or `null`; persisted by the management flow after sign-in and not overridden when omitted |
 | `api_key_env` | Environment variable that holds the key; defaults to `MINIMAX_API_KEY` |
 | `model` / `reasoning_effort` | Initial model and thinking effort; `null` lets the catalog/Hub choose |
-| `context_window_tokens` | Set 1M, 400K or Native per row in Models & Pricing. Local Initial Defaults shows the selected model’s window. Restart when idle. MiniMax Code 0.8.5 and later apply only advertised windows after selecting a model. Missing `models[].context_window_tokens` inherits the instance value (default `1000000`). Use `null` to leave the session setting unchanged. |
+| `context_window_tokens` | Set 1M, 400K or Native per row in Models & Pricing. In Local Initial Defaults, choose a catalog model and one of its enabled efforts, or use native defaults. Restart when idle. MiniMax Code 0.8.5 and later apply only advertised windows after selecting a model. Missing `models[].context_window_tokens` inherits the instance value (default `1000000`). Use `null` to leave the session setting unchanged. |
 | `models` / `prices` | Optional model catalog and unit prices for Hub sync and cost estimates |
 | `state_dir` | Connector state directory, defaults below the instance data directory |
 

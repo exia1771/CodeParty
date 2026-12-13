@@ -241,17 +241,31 @@ export function Models({ integration, target }: { integration: Integration; targ
   const [jsonText, setJsonText] = useState('');
   const [jsonError, setJsonError] = useState<string | null>(null);
   const lastFromJson = useRef<SettingsForm | null>(null);
-  const problems = useMemo(() => settingsProblems(form, lang), [form, lang]);
   const dsh = integration.name === 'dsh-acp';
   const codex = integration.name === 'codex-app-server';
   const minimax = integration.name === 'minimax-code';
-  const localModels = form.models.filter(row => !codex || !row.provider);
-  const initialRow = localModels.find(row => row.model_id.trim() && row.model_id.trim() === form.model.trim());
-  const initial = modelLimits(form, initialRow);
-  const [customModel, setCustomModel] = useState(false);
-  const chooseModel = (codex || minimax) && localModels.length > 0;
-  const manual = customModel || Boolean(form.model && !initialRow);
-  const formatLimit = (limit?: number | null) => limit == null ? t('沿用原生', 'Native') : limit.toLocaleString(lang);
+  // Local defaults store only an ID. DSH encodes the provider in the ID itself.
+  const localModels = form.models.filter(row => {
+    const id = row.model_id.trim();
+    return (dsh || !row.provider) && id && id.length <= (dsh || minimax ? 512 : 128)
+      && !(integration.name === 'claude-code' && id === 'default');
+  });
+  const initialRow = localModels.find(row => row.model_id.trim() === form.model.trim());
+  const initialEffort = form.effort;
+  const efforts = initialRow && !initialRow.noEffort
+    ? effortColumns(form).filter(level => (level || dsh) && initialRow.efforts.includes(level)) : [];
+  // Use option indices so native inheritance (null) and DSH provider default ('') stay distinct.
+  const effortOptions = [null, ...efforts];
+  const missingModel = !!form.model && !initialRow;
+  const missingEffort = initialEffort !== null && !efforts.includes(initialEffort);
+  const problems = settingsProblems(form, lang);
+  const savedRow = draft.latest?.models?.find(row => (dsh || !row.provider) && row.model_id.trim() === draft.latest?.model);
+  // Keep legacy defaults on unrelated edits, but don't save a newly orphaned selection.
+  if (missingModel && (form.model !== draft.latest?.model || savedRow)) {
+    problems.push({ where: t('初始模型', 'Initial model'), message: t('请重新选择模型或沿用原生配置', 'Choose a listed model or use the native default') });
+  } else if (missingEffort && (form.model !== draft.latest?.model || initialEffort !== draft.latest?.reasoning_effort || savedRow?.reasoning_efforts.includes(initialEffort))) {
+    problems.push({ where: t('思考级别', 'Reasoning effort'), message: t('请重新选择思考级别或沿用原生配置', 'Choose a listed effort or use the native default') });
+  }
   const speedOptions = codex ? codexSpeedOptions(form) : [];
   const selectedSpeed = form.defaultSpeed === 'priority' ? 'fast' : form.defaultSpeed ?? '';
   const canImport = integration.native?.includes('models') ?? false;
@@ -279,7 +293,7 @@ export function Models({ integration, target }: { integration: Integration; targ
     if (!result?.ok) setSaveError(result?.output || t('保存模型设置失败。', 'Saving model settings failed.'));
     markDirty();
   };
-  const reload = () => { setCustomModel(false); setSaveError(null); draftSignal.value = reloadDraft(settingsKind, draftSignal.value); markDirty(); };
+  const reload = () => { setSaveError(null); draftSignal.value = reloadDraft(settingsKind, draftSignal.value); markDirty(); };
 
   if (target.settings?.invalid) {
     return <div class="tab-body"><RestartNotice target={target} /><Notice tone="error" title={t('已保存的模型设置无法读取', 'Saved model settings cannot be read')}>{t(
@@ -291,7 +305,13 @@ export function Models({ integration, target }: { integration: Integration; targ
     <div class="tab-body has-savebar">
       <RestartNotice target={target} />
       <div class="tab-toolbar">
-        <p class="muted">{t('导入后请保存设置，接收端会自动把模型目录同步到 Hub。', 'Save after importing; the receiver syncs the model catalog to Hub automatically.')}</p>
+        {codex && mode === 'table' ? (
+          <div class="model-global">
+            <Switch label={t('并发思考摘要', 'Concurrent reasoning summaries')} checked={form.concurrentReasoningSummaries ?? false}
+              onChange={checked => update({ ...form, concurrentReasoningSummaries: checked })} />
+            <span class="field-hint">{t('适用于本实例的所有模型。开启后摘要可能延迟或缺失，旧版 Codex 沿用原有方式。', 'Applies to all models on this instance. Summaries may arrive late or be missing when enabled. Older Codex versions keep their original behavior.')}</span>
+          </div>
+        ) : <p class="muted">{t('导入后请保存设置，接收端会自动把模型目录同步到 Hub。', 'Save after importing; the receiver syncs the model catalog to Hub automatically.')}</p>}
         <Segmented label={t('编辑方式', 'Editor view')} value={mode} onChange={next => {
           if (next === 'json') { setJsonText(settingsToJson(form)); setJsonError(null); lastFromJson.current = null; }
           setMode(next);
@@ -318,9 +338,53 @@ export function Models({ integration, target }: { integration: Integration; targ
         </Section>
       ) : (
         <>
+          <details class="section section-details" open>
+            <summary><Icon name="chevron" size={16} class="summary-chevron" />{t('本机初始配置', 'Local Initial Defaults')}</summary>
+            <div class="form-grid">
+              <Field label={t('模型', 'Model')}>
+                <select class="input mono" aria-label={t('初始模型', 'Initial model')}
+                  value={form.model.trim()}
+                  onChange={event => {
+                    const model = event.currentTarget.value;
+                    const row = localModels.find(item => item.model_id.trim() === model);
+                    const keepEffort = row && !row.noEffort && initialEffort !== null && row.efforts.includes(initialEffort);
+                    update({ ...form, model, effort: keepEffort ? initialEffort : null });
+                  }}>
+                  <option value="">{t('沿用原生配置', 'Use native default')}</option>
+                  {localModels.map(row => <option key={row.key} value={row.model_id.trim()}>{row.model_id.trim()}</option>)}
+                  {missingModel && <option disabled value={form.model.trim()}>{form.model}{t('（不在可选模型中）', ' (unlisted)')}</option>}
+                </select>
+              </Field>
+              <Field label={t('思考级别', 'Reasoning effort')}>
+                <select class="input" aria-label={t('初始思考级别', 'Initial reasoning effort')} value={effortOptions.indexOf(initialEffort)}
+                  onChange={event => update({ ...form, effort: effortOptions[event.currentTarget.selectedIndex] })}>
+                  {effortOptions.map((level, index) => <option value={index}>
+                    {level === null ? t('沿用原生配置', 'Use native default') : effortLabel(level, lang)}
+                  </option>)}
+                  {missingEffort && <option disabled value={-1}>{effortLabel(initialEffort, lang)}{t('（不在可选级别中）', ' (unlisted)')}</option>}
+                </select>
+              </Field>
+              {codex && <Field label={t('默认速度', 'Default speed')}>
+                <select class="input" aria-label={t('Codex 默认速度', 'Codex default speed')} value={selectedSpeed}
+                  onChange={event => update({ ...form, defaultSpeed: event.currentTarget.value || null })}>
+                  <option value="">{speedLabel(null, lang)}</option>
+                  {speedOptions.map(tier => <option key={tier} value={tier}>{speedLabel(tier, lang)}</option>)}
+                  {selectedSpeed && !speedOptions.includes(selectedSpeed) && <option value={selectedSpeed} disabled>
+                    {speedLabel(selectedSpeed, lang)}{t('（未在导入目录中）', ' (not in imported catalog)')}
+                  </option>}
+                </select>
+                <span class="field-hint">{speedOptions.length === 1
+                  ? t('从 Codex 导入模型后可选该实例提供的加速档。', 'Import models from Codex to see speed tiers offered by this instance.')
+                  : t('实际模型支持所选档位时才使用加速，否则用标准速度。', 'Uses the faster tier only when supported by the active model; otherwise Standard.')}</span>
+                {selectedSpeed && selectedSpeed !== 'default' && <span class="field-hint">{t('加速可能增加额度消耗或费用。加速回合只统计用量，费用显示为未知。', 'Acceleration may cost more. Accelerated turns show usage with unknown cost.')}</span>}
+                {form.serviceTier !== undefined && <span class="field-hint">{t('上次导入的原生默认速度', 'Last imported native default speed:')} {speedLabel(form.serviceTier, lang)}</span>}
+              </Field>}
+            </div>
+          </details>
+
           <Section title={t('提供给 Hub 的模型', 'Models Exposed to Hub')} icon="chip"
             actions={canImport ? <Button size="sm" variant="soft" icon="arrowDown" onClick={() => setImporting(true)}>{t(`从 ${harness} 导入`, `Import from ${harness}`)}</Button> : null}
-            description={t('每行一个模型，勾选允许 Hub 选择的思考级别。Hub 每次选一个模型和一个级别，对这位好友的全部会话生效；能否应用以原生回执为准。', 'One model per row; check allowed reasoning efforts. Hub picks one model and effort per friend; native receipts confirm actual application.')}>
+            description={t('每行一个模型，勾选可用的思考级别。保存后自动同步到 Hub，好友的选择适用于全部会话。', 'Choose allowed efforts per model. Saving syncs the catalog to Hub. Each friend’s selection applies to all their conversations.')}>
             <Matrix form={form} update={update} codex={codex} minimax={minimax} />
             {codex && <p class="field-hint">{t('窗口和压缩阈值以 Token 为单位，留空沿用原生配置。保存后空闲重启生效。', 'Window and compaction values are in tokens. Leave blank for native settings. Restart when idle to apply.')}</p>}
             {minimax && <p class="field-hint">{t('保存后空闲重启生效，仅应用模型支持的窗口档位。', 'Restart when idle to apply. Only windows supported by the selected model take effect.')}</p>}
@@ -336,67 +400,6 @@ export function Models({ integration, target }: { integration: Integration; targ
             description={t('按模型 ID 配置每百万 Token 的单价。输入价用于未缓存部分，缓存读写分别计价，推理已含在输出里。这是展示估算，不是账单。', 'Per-million token pricing by model ID. Input applies to uncached tokens; cache reads/writes are billed separately; reasoning is included in output. Informational estimates only.')}>
             <Prices form={form} update={update} />
           </Section>
-
-          <details class="section section-details" open={codex || minimax || undefined}>
-            <summary><Icon name="chevron" size={16} class="summary-chevron" />{t('本机初始配置', 'Local Initial Defaults')}{!minimax && <span class="muted">{codex ? t(`默认速度 ${speedLabel(form.defaultSpeed ?? null, lang)}`, `Default speed: ${speedLabel(form.defaultSpeed ?? null, lang)}`) : t('Hub 还没为这位好友选择时使用', 'Used before Hub selects one for this friend')}</span>}</summary>
-            <div class="form-grid">
-              <Field label={t('模型', 'Model')} hint={!chooseModel && t('留空沿用原生配置', 'Leave blank to use native default')}>
-                {chooseModel && <select class="input mono" aria-label={t('初始模型', 'Initial model')}
-                  value={manual ? 'custom' : initialRow?.key ?? ''}
-                  onChange={event => {
-                    const key = event.currentTarget.value;
-                    setCustomModel(key === 'custom');
-                    if (key !== 'custom') update({ ...form, model: localModels.find(row => row.key === key)?.model_id.trim() ?? '' });
-                  }}>
-                  <option value="">{t('沿用原生配置', 'Use native default')}</option>
-                  {localModels.filter(row => row.model_id.trim()).map(row => <option value={row.key}>{row.model_id.trim()}</option>)}
-                  <option value="custom">{t('手动填写', 'Enter manually')}</option>
-                </select>}
-                {(!chooseModel || manual) && <input class="input mono" value={form.model} maxLength={dsh || minimax ? 512 : 128} spellcheck={false}
-                  placeholder={dsh ? '["provider","model-id"]' : t('原生模型 ID', 'Native model ID')} onInput={event => update({ ...form, model: event.currentTarget.value })} />}
-              </Field>
-              <Field label={t('思考级别', 'Reasoning effort')}>
-                <div class="inline-form">
-                  <select class="input" value={form.effortMode} aria-label={t('思考级别选择方式', 'Reasoning effort mode')}
-                    onChange={event => update({ ...form, effortMode: (event.currentTarget as HTMLSelectElement).value as SettingsForm['effortMode'] })}>
-                    <option value="inherit">{t('沿用原生配置', 'Use native default')}</option>
-                    {dsh && <option value="default">{t('模型提供方默认', 'Provider default')}</option>}
-                    <option value="custom">{t('指定级别', 'Custom level')}</option>
-                  </select>
-                  {form.effortMode === 'custom' && (
-                    <input class="input mono" value={form.effort} maxLength={dsh ? 128 : 64} placeholder={t('例如 high', 'e.g. high')} aria-label={t('指定思考级别', 'Custom reasoning effort')} spellcheck={false}
-                      onInput={event => update({ ...form, effort: (event.currentTarget as HTMLInputElement).value })} />
-                  )}
-                </div>
-              </Field>
-              {(codex || minimax) && <Field label={t('上下文窗口', 'Context window')}>
-                <output class="input mono model-reference">{formatLimit(initial.window)}</output>
-              </Field>}
-              {codex && <Field label={t('自动压缩阈值', 'Auto-compact at')}>
-                <output class="input mono model-reference">{formatLimit(initial.compact)}</output>
-              </Field>}
-              {codex && <div class="field">
-                <Switch label={t('并发思考摘要', 'Concurrent reasoning summaries')} checked={form.concurrentReasoningSummaries ?? false}
-                  onChange={checked => update({ ...form, concurrentReasoningSummaries: checked })} />
-                <span class="field-hint">{t('关闭时优先显示摘要。开启后摘要可能晚到或缺失。旧版不支持时沿用原有方式。', 'Off prioritizes summary visibility. When on, summaries may arrive late or be missing. Older versions without support keep their original behavior.')}</span>
-              </div>}
-              {codex && <Field label={t('默认速度', 'Default speed')} hint={t('保存并空闲重启后用于该实例的新回合。加速可能消耗更多额度或费用。', 'Used on new turns after saving and an idle restart. Faster tiers may consume more quota/cost.')}>
-                <select class="input" aria-label={t('Codex 默认速度', 'Codex default speed')} value={selectedSpeed}
-                  onChange={event => update({ ...form, defaultSpeed: event.currentTarget.value || null })}>
-                  <option value="">{speedLabel(null, lang)}</option>
-                  {speedOptions.map(tier => <option key={tier} value={tier}>{speedLabel(tier, lang)}</option>)}
-                  {selectedSpeed && !speedOptions.includes(selectedSpeed) && <option value={selectedSpeed} disabled>
-                    {speedLabel(selectedSpeed, lang)}{t('（未在导入目录中）', ' (not in imported catalog)')}
-                  </option>}
-                </select>
-                <span class="field-hint">{speedOptions.length === 1
-                  ? t('从 Codex 导入模型后可选该实例提供的加速档。', 'Import models from Codex to see speed tiers offered by this instance.')
-                  : t('实际模型支持所选档位时才使用加速，否则用标准速度。', 'Uses the faster tier only when supported by the active model; otherwise Standard.')}</span>
-                {selectedSpeed && selectedSpeed !== 'default' && <span class="field-hint">{t('加速回合的费用会显示为未知，用量照常统计。', 'Cost on accelerated turns shows as unknown; token usage is still recorded.')}</span>}
-                {form.serviceTier !== undefined && <span class="field-hint">{t('上次导入的原生默认速度', 'Last imported native default speed:')} {speedLabel(form.serviceTier, lang)}</span>}
-              </Field>}
-            </div>
-          </details>
         </>
       )}
 

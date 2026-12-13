@@ -601,7 +601,8 @@ select.input { cursor: pointer; }
 .matrix .matrix-provider { min-width: 172px; text-align: left; }
 .matrix .matrix-limit { min-width: 132px; width: 10%; text-align: left; }
 .matrix-limit .input { min-width: 0; }
-.model-reference { display: flex; align-items: center; color: var(--ink-2); background: var(--surface-3); }
+.model-global { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.model-global .switch { font-weight: 560; color: var(--ink); }
 @media (max-width: 740px) {
   .matrix .matrix-model { position: static; }
 }

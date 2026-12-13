@@ -500,7 +500,8 @@ test('settings draft follows clean external changes, keeps drafts on conflict, b
 test('settings form checks problems before saving and round-trips through raw JSON', () => {
   const form = settingsUi.settingsToForm({ section: 'dsh', model: null, reasoning_effort: '', version: 'a'.repeat(64),
     models: [{ model_id: '["deepseek","v4"]', reasoning_efforts: ['', 'high'] }], prices: [] });
-  assert.equal(form.effortMode, 'default');
+  assert.equal(form.effort, '');
+  assert.equal(settingsUi.formToSettings({ ...form, effort: null }).reasoning_effort, null);
   assert.ok(settingsUi.effortColumns(form).includes(''), 'DSH offers the provider-default level');
   assert.deepEqual(settingsUi.settingsProblems(form), []);
   const broken = { ...form,

@@ -100,15 +100,23 @@ async function withPage(t, f, run) {
   }
 }
 
-for (const section of ['codex', 'minimax']) {
-  test(`${section} model rows drive read-only initial context and survive save at narrow width`, options, async t => {
+for (const [section, integration] of [
+  ['codex', 'codex-app-server'], ['minimax', 'minimax-code'], ['claude', 'claude-code'],
+  ['dsh', 'dsh-acp'], ['antigravity', 'antigravity'],
+]) {
+  test(`${section} limits local defaults to catalog choices at narrow width`, options, async t => {
     const f = fixture();
     const codex = section === 'codex';
-    const integration = codex ? 'codex-app-server' : 'minimax-code';
+    const hasWindow = codex || section === 'minimax';
+    const dsh = section === 'dsh';
+    const alpha = dsh ? JSON.stringify(['deepseek', 'alpha']) : 'alpha';
+    const beta = dsh ? JSON.stringify(['deepseek', 'beta']) : 'beta';
+    const selectedEffort = dsh ? 'Provider default' : 'high';
     f.state.integrations[0].name = integration;
     f.target.target = `${integration}@acceptance`;
-    f.target.settings = { section, version: '1'.repeat(64), model: 'alpha', reasoning_effort: null,
-      models: ['alpha', 'beta'].map(model_id => ({ model_id, reasoning_efforts: ['high'] })) };
+    f.target.settings = { section, version: '1'.repeat(64), model: alpha, reasoning_effort: null,
+      models: [{ model_id: alpha, reasoning_efforts: dsh ? ['', 'high'] : ['high'] }, { model_id: beta, reasoning_efforts: [] }] };
+    if (section === 'claude') f.target.settings.models.push({ model_id: 'default', reasoning_efforts: [] });
     f.actions.settings = async ({ settings }) => {
       f.target.settings = { ...settings, section, version: '2'.repeat(64) };
       return { ok: true };
@@ -124,31 +132,78 @@ for (const section of ['codex', 'minimax']) {
         assert.equal(await summaries.isChecked(), true);
         await window.fill('400000');
         await page.getByLabel('alpha Auto-compact at', { exact: true }).fill('350000');
-      } else {
+      } else if (hasWindow) {
         await window.selectOption('400000');
       }
-      const preview = page.locator('details output');
-      assert.deepEqual(await preview.allTextContents(), codex ? ['400,000', '350,000'] : ['400,000']);
       const initial = page.getByRole('combobox', { name: 'Initial model' });
-      await initial.selectOption({ label: 'beta' });
-      assert.deepEqual(await preview.allTextContents(), codex ? ['Native', 'Native'] : ['1,000,000']);
-      await initial.selectOption({ label: 'alpha' });
+      await initial.waitFor();
+      const effort = page.getByRole('combobox', { name: 'Initial reasoning effort' });
+      const defaults = page.locator('details').filter({ has: initial });
+      assert.equal(await defaults.locator('input, output').count(), 0);
+      assert.equal(await defaults.getByRole('combobox').count(), codex ? 3 : 2);
+      assert.deepEqual(await initial.locator('option').allTextContents(), ['Use native default', alpha, beta]);
+      if (codex) {
+        assert.ok((await summaries.boundingBox()).y < (await initial.boundingBox()).y);
+        await page.getByRole('combobox', { name: 'Codex default speed' }).selectOption('default');
+      }
+      await effort.selectOption({ label: 'high' });
+      await initial.selectOption({ label: beta });
+      assert.equal(await effort.locator('option:checked').textContent(), 'Use native default');
+      assert.deepEqual(await effort.locator('option').allTextContents(), ['Use native default']);
+      await initial.selectOption({ label: alpha });
+      await effort.selectOption({ label: selectedEffort });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 420);
       const save = page.getByRole('button', { name: /^Save Settings/ });
       await save.click();
       await save.waitFor({ state: 'hidden' });
-      assert.equal(f.target.settings.models[0].context_window_tokens, 400_000);
+      assert.equal(f.target.settings.models[0].context_window_tokens, hasWindow ? 400_000 : undefined);
       assert.equal(f.target.settings.models[1].context_window_tokens, undefined);
       assert.equal(f.target.settings.models[0].auto_compact_token_limit, codex ? 350_000 : undefined);
       assert.equal(f.target.settings.concurrent_reasoning_summaries, codex ? true : undefined);
+      assert.equal(f.target.settings.default_speed, codex ? 'default' : undefined);
+      assert.equal(f.target.settings.model, alpha);
+      assert.equal(f.target.settings.reasoning_effort, dsh ? '' : 'high');
       await page.reload();
-      assert.equal(await window.inputValue(), '400000');
-      assert.equal(await preview.first().textContent(), '400,000');
+      if (hasWindow) assert.equal(await window.inputValue(), '400000');
+      assert.equal(await effort.locator('option:checked').textContent(), selectedEffort);
       if (codex) assert.equal(await summaries.isChecked(), true);
       else assert.equal(await summaries.count(), 0);
+      await page.getByRole('button', { name: `Remove ${alpha}`, exact: true }).click();
+      assert.equal(await save.isDisabled(), true);
+      await initial.selectOption(beta);
+      assert.equal(await save.isEnabled(), true);
     });
   });
 }
+
+test('Codex preserves unlisted defaults without offering manual or Provider-specific model choices', options, async t => {
+  const f = fixture();
+  f.target.settings = { section: 'codex', version: '1'.repeat(64), model: 'legacy', reasoning_effort: 'high',
+    models: [{ provider: 'custom', model_id: 'other', reasoning_efforts: ['low'] }] };
+  f.actions.settings = async ({ settings }) => {
+    f.target.settings = { ...settings, section: 'codex', version: '2'.repeat(64) };
+    return { ok: true };
+  };
+  await withPage(t, f, async (page, base) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.goto(base + `#/${targetId}/models`);
+    const initial = page.getByRole('combobox', { name: 'Initial model' });
+    assert.equal(await initial.inputValue(), 'legacy');
+    assert.deepEqual(await initial.locator('option:enabled').allTextContents(), ['Use native default']);
+    await page.getByRole('switch', { name: 'Concurrent reasoning summaries' }).press('Space');
+    const save = page.getByRole('button', { name: /^Save Settings/ });
+    await save.click();
+    await save.waitFor({ state: 'hidden' });
+    assert.equal(f.target.settings.model, 'legacy');
+    assert.equal(f.target.settings.reasoning_effort, 'high');
+    assert.equal(f.target.settings.concurrent_reasoning_summaries, true);
+    await initial.selectOption('');
+    await page.getByRole('button', { name: 'Remove other', exact: true }).click();
+    assert.deepEqual(await initial.locator('option').allTextContents(), ['Use native default']);
+    assert.equal(await page.locator('details input').count(), 0);
+  });
+});
 
 async function openUpdate(page, base) {
   await page.goto(base);

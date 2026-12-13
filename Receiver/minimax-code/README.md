@@ -107,7 +107,7 @@ Hub 声明支持后台任务时，Receiver 根据 ACP 工具回执跟踪任务�
 | `region` | `cn`、`en` / `global` 或 `null`；登录后由管理流程持久化，未指定时不覆盖 |
 | `api_key_env` | 引用 Key 的环境变量名，默认 `MINIMAX_API_KEY` |
 | `model` / `reasoning_effort` | 初始模型与思考档位；`null` 表示由模型目录/Hub 选择 |
-| `context_window_tokens` | 在「模型与费用 → 提供给 Hub 的模型」逐行选择 1M、400K 或原生窗口。本机初始配置引用所选模型。保存后空闲重启。MiniMax Code 0.8.5 起，在切换模型后仅应用该模型提供的档位。`models[].context_window_tokens` 缺省继承实例值（默认 `1000000`），`null` 沿用原生会话配置。 |
+| `context_window_tokens` | 在「模型与费用 → 提供给 Hub 的模型」逐行选择 1M、400K 或原生窗口。「本机初始配置」可从目录中选择模型和该模型勾选的思考级别，也可沿用原生配置。保存后空闲重启。MiniMax Code 0.8.5 起，在切换模型后仅应用该模型提供的档位。`models[].context_window_tokens` 缺省继承实例值（默认 `1000000`），`null` 沿用原生会话配置。 |
 | `models` / `prices` | 可选模型目录与费用单价，供 Hub 同步和成本估算 |
 | `state_dir` | 连接器状态目录，默认在实例数据目录下 |
 
