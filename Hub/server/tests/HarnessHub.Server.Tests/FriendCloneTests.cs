@@ -446,6 +446,17 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
         using (var ready = await cloneClient.PostAsJsonAsync("/api/v1/receiver-launches/state",
             readyReport, HarnessJson.Options))
             Assert.True(ready.IsSuccessStatusCode, await ready.Content.ReadAsStringAsync());
+        async Task<int> LaunchEventCount()
+        {
+            await using var read = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+            return read.QueryNoTracking<EventRecord>().Count(item =>
+                item.EntityId == clone.Data.AgentId && item.Type == "receiver.clone_state_changed");
+        }
+        var changed = await LaunchEventCount();
+        using (var replay = await cloneClient.PostAsJsonAsync("/api/v1/receiver-launches/state",
+            readyReport, HarnessJson.Options))
+            replay.EnsureSuccessStatusCode();
+        Assert.Equal(changed, await LaunchEventCount());
 
         var member = (await Queries.GetBranchMembersAsync(world.Project.ProjectId, world.Project.ActiveBranchId.Value))
             .Members.Single(item => item.AgentId == clone.Data.AgentId);
@@ -581,12 +592,13 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
             using var envelope = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             return envelope.RootElement.GetProperty("data").Deserialize<ReceiverLaunchClaimResult>(HarnessJson.Options)!;
         }
-        async Task<bool> IsListed()
+        async Task<ReceiverLaunchIntent?> Pending()
         {
             using var response = await fixture.GetJsonAsync(source, "/api/v1/receiver-launches/pending");
             return response.RootElement.GetProperty("data").Deserialize<ReceiverLaunchIntent[]>(HarnessJson.Options)!
-                .Any(intent => intent.AgentId == clone.AgentId);
+                .SingleOrDefault(intent => intent.AgentId == clone.AgentId);
         }
+        async Task<bool> IsListed() => await Pending() is not null;
         Task<HttpResponseMessage> Report(HttpClient client, Guid instance, string state, string? detail = null) =>
             client.PostAsJsonAsync("/api/v1/receiver-launches/state", new ReceiverLaunchStateReport
             {
@@ -671,7 +683,9 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
 
             sourceInstance = Guid.NewGuid();
             await RenewReceiverAsync(source, sourceInstance, installation);
-            Assert.True(await IsListed());
+            var queued = await Pending();
+            Assert.NotNull(queued);
+            Assert.Equal(path.StartsWith("manual", StringComparison.Ordinal), queued.UserRequested);
             using (var staleClaim = await Claim(previousInstance))
                 Assert.Equal(HttpStatusCode.Conflict, staleClaim.StatusCode);
             var newInstance = Guid.NewGuid();

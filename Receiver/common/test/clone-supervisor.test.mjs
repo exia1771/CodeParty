@@ -249,6 +249,89 @@ function fakeHub({ agents, reports, calls }) {
   };
 }
 
+test('a reconnect can start while background clones restore one at a time', { timeout: 5000 }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-priority-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const template = await writeTemplate(dir);
+  const manual = randomUUID();
+  const requestedAt = new Date(Date.now() + 60_000).toISOString();
+  const agents = [agentId, secondAgent, manual];
+  const queue = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
+  const spawned = [];
+  const hub = fakeHub({ agents, reports: [], calls: [] });
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    launch: { command: 'node', args: ['{config}'], config_template: template },
+  }, {
+    sourceToken: 'synthetic-source', pollMs: 10,
+    fetchImpl: async (url, options) => {
+      const response = await hub(url, options);
+      if (!url.endsWith('/pending')) return response;
+      const { data } = await response.json();
+      const requested = data.find(item => item.agent_id === manual);
+      Object.assign(requested, { user_requested: true, expires_at: requestedAt });
+      return { ok: true, json: async () => ({ data }) };
+    },
+    spawnImpl: (_, args) => {
+      const value = child();
+      spawned.push({ agent: path.basename(path.dirname(args[0])), value });
+      queue[spawned.length - 1].resolve();
+      return value;
+    },
+  });
+  supervisor.retryAt.set(manual, Date.now() + 60_000);
+  const running = supervisor.start();
+  try {
+    await queue[1].promise;
+    assert.deepEqual(spawned.map(item => item.agent), [agentId, manual]);
+    spawned[0].value.stdout.write('{"event":"clone-receiver-ready"}\n');
+    spawned[1].value.stdout.write('{"event":"clone-receiver-ready"}\n');
+    await queue[2].promise;
+    assert.equal(spawned[2].agent, secondAgent);
+  } finally {
+    await supervisor.stop();
+    await running;
+  }
+});
+
+test('a started clone survives a failed Hub acknowledgement and retries the same report', { timeout: 5000 }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-ready-retry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const template = await writeTemplate(dir);
+  const value = child();
+  const reports = [];
+  const recorded = Promise.withResolvers();
+  const hub = fakeHub({ agents: [], reports, calls: [] });
+  const supervisor = new CloneSupervisor({
+    hub: { base_url: 'http://hub' },
+    source_receiver_instance_id: sourceInstance,
+    state_dir: path.join(dir, 'state'),
+    launch: { command: 'node', args: ['{config}'], config_template: template, ready_timeout_ms: 30 },
+  }, {
+    sourceToken: 'synthetic-source', pollMs: 50, spawnImpl: () => value,
+    fetchImpl: async (url, options) => {
+      const response = await hub(url, options);
+      if (!url.endsWith('/state')) return response;
+      if (reports.length === 1) return { ok: false, status: 503, json: async () => ({}) };
+      recorded.resolve();
+      return response;
+    },
+  });
+  try {
+    await supervisor.launch({ agent_id: agentId });
+    value.stdout.write('{"event":"clone-receiver-ready"}\n');
+    // Keep the fixture alive until the supervisor's unref'd retry fires.
+    await Promise.all([recorded.promise, new Promise(resolve => setTimeout(resolve, 90))]);
+    assert.equal(value.killed, false);
+    assert.deepEqual(reports.map(item => item.state), ['ready', 'ready']);
+    assert.equal(reports[0].receiver_instance_id, reports[1].receiver_instance_id);
+  } finally {
+    await supervisor.stopChildren();
+  }
+});
+
 test('a failing clone backs off independently and does not block a healthy clone', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-backoff-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

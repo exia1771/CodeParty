@@ -47,10 +47,20 @@ public sealed class ReceiverEndpointService(IDataSessionFactory sessions, IPrinc
 
         var profile = ValidateProfile(command.Profile);
         var identity = new EndpointIdentity(connectorId, command.InstallationId, command.ReceiverInstanceId);
-        // Validate the credential and lease again against the current transaction. A previous
-        // authenticated request cannot claim a stale instance's directory response after takeover.
-        await using (var session = await sessions.BeginWriteAsync(cancellationToken))
+        // Repeated directory polls usually carry an unchanged profile and need only a snapshot.
+        bool needsRegistration;
+        await using (var session = await sessions.BeginReadAsync(cancellationToken))
         {
+            RequireSyncIdentity(session, identity, tokenId);
+            var endpoint = session.QueryNoTracking<ReceiverEndpoint>().SingleOrDefault(item => item.ConnectorId == connectorId);
+            needsRegistration = endpoint?.MatchesRegistration(command.InstallationId, command.ReceiverInstanceId,
+                profile.DisplayName, profile.DefaultWorkspace, profile.PathKind, profile.DeviceFingerprint, profile.BrowseRoots) != true;
+        }
+
+        if (needsRegistration)
+        {
+            await using var session = await sessions.BeginWriteAsync(cancellationToken);
+            // A previous authenticated request cannot change a stale instance's profile after takeover.
             RequireSyncIdentity(session, identity, tokenId);
 
             var endpoint = session.Query<ReceiverEndpoint>().SingleOrDefault(item => item.ConnectorId == connectorId);

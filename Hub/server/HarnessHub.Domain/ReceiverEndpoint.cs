@@ -16,13 +16,17 @@ public sealed class ReceiverEndpoint
 
     public static ReceiverEndpoint Create(Guid connectorId) => new() { ConnectorId = connectorId };
 
+    public bool MatchesRegistration(Guid installationId, Guid instanceId, string name, string workspace, string pathKind,
+        string? deviceFingerprint, IReadOnlyList<string> roots) =>
+        InstallationId == installationId && ReceiverInstanceId == instanceId && DisplayName == name &&
+        DefaultWorkspace == workspace && PathKind == pathKind && DeviceFingerprint == deviceFingerprint && BrowseRoots.SequenceEqual(roots);
+
     public bool Register(Guid installationId, Guid instanceId, string name, string workspace, string pathKind,
         string? deviceFingerprint, IReadOnlyList<string> roots)
     {
         if (InstallationId is { } bound && bound != installationId)
             throw new InvalidOperationException("A paired endpoint belongs to one installation.");
-        if (InstallationId == installationId && ReceiverInstanceId == instanceId && DisplayName == name &&
-            DefaultWorkspace == workspace && PathKind == pathKind && DeviceFingerprint == deviceFingerprint && BrowseRoots.SequenceEqual(roots))
+        if (MatchesRegistration(installationId, instanceId, name, workspace, pathKind, deviceFingerprint, roots))
             return false;
         InstallationId = installationId;
         ReceiverInstanceId = instanceId;

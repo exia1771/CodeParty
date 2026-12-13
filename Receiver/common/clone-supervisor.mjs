@@ -56,6 +56,7 @@ export class CloneSupervisor {
     this.stopping = false;
     this.failures = new Map();
     this.retryAt = new Map();
+    this.requestedLaunches = new Map();
     this.retryBaseMs = retryBaseMs;
     this.retryMaxMs = retryMaxMs;
     this.pollMsOverride = Number.isSafeInteger(pollMs) && pollMs > 0 ? pollMs : null;
@@ -80,7 +81,7 @@ export class CloneSupervisor {
 
   get pollMs() {
     if (this.pollMsOverride !== null) return this.pollMsOverride;
-    return Number.isSafeInteger(this.config.poll_ms) && this.config.poll_ms >= 500 ? this.config.poll_ms : 2000;
+    return Number.isSafeInteger(this.config.poll_ms) && this.config.poll_ms >= 500 ? this.config.poll_ms : 1000;
   }
 
   async hub(pathname, { method = 'GET', token = this.token, body, signal, timeoutMs = 30_000 } = {}) {
@@ -115,10 +116,18 @@ export class CloneSupervisor {
         for (const intent of intents) {
           if (this.stopping) break;
           if (this.children.has(intent.agent_id)) continue;
-          if ((this.retryAt.get(intent.agent_id) ?? 0) > now) continue;
           if (Array.isArray(this.config.agent_ids) && this.config.agent_ids.length > 0
             && !this.config.agent_ids.includes(intent.agent_id)) continue;
-          // Each clone owns its retry gate, so a failing clone never delays another one.
+          // Leave space for an explicit start while restoring older clones after a restart.
+          const starting = [...this.children.values()].filter(child => !child.ready).length;
+          if (starting >= (intent.user_requested === true ? 2 : 1)) continue;
+          if (intent.user_requested === true && typeof intent.expires_at === 'string'
+            && this.requestedLaunches.get(intent.agent_id) !== intent.expires_at) {
+            this.requestedLaunches.set(intent.agent_id, intent.expires_at);
+            this.failures.delete(intent.agent_id);
+            this.retryAt.delete(intent.agent_id);
+          }
+          if ((this.retryAt.get(intent.agent_id) ?? 0) > now) continue;
           await this.launch(intent).catch(error => {
             this.#scheduleRetry(intent.agent_id);
             log('warn', 'clone-launch-failed', { agentId: intent.agent_id, code: error?.code ?? 'UNKNOWN' });
@@ -170,6 +179,7 @@ export class CloneSupervisor {
       if (state.finished) return state.finished;
       state.exited = true;
       clearTimeout(state.readyTimeout);
+      clearTimeout(state.readyRetry);
       this.children.delete(intent.agent_id);
       if (!this.stopping) this.#scheduleRetry(intent.agent_id);
       state.finished = this.report(state, 'failed', detail).catch(() => {});
@@ -181,7 +191,6 @@ export class CloneSupervisor {
       void finish(`exit:${code ?? signal ?? 'unknown'}`);
       log('warn', 'clone-exited', { agentId: intent.agent_id, code: code ?? null, signal: signal ?? null });
     });
-    this.#watchOutput(state);
     const timeoutMs = Number.isSafeInteger(this.config.launch.ready_timeout_ms)
       ? this.config.launch.ready_timeout_ms : 30_000;
     state.readyTimeout = setTimeout(() => {
@@ -190,6 +199,7 @@ export class CloneSupervisor {
       child.kill('SIGTERM');
     }, timeoutMs);
     state.readyTimeout.unref?.();
+    this.#watchOutput(state);
   }
 
   async #spawn(state, claim) {
@@ -301,7 +311,7 @@ export class CloneSupervisor {
   }
 
   #watchOutput(state) {
-    const pattern = text(this.config.launch.ready_pattern) ?? 'connector-started';
+    const pattern = text(this.config.launch.ready_pattern);
     for (const stream of [state.child.stdout, state.child.stderr]) {
       let buffer = '';
       stream?.on('data', chunk => {
@@ -310,7 +320,8 @@ export class CloneSupervisor {
         buffer = lines.pop().slice(-8192);
         for (const line of lines) {
           try {
-            if (JSON.parse(line)?.event === pattern) {
+            const event = JSON.parse(line)?.event;
+            if (pattern ? event === pattern : event === 'connector-started' || event === 'clone-receiver-ready') {
               void this.markReady(state).catch(() => {});
               break;
             }
@@ -322,15 +333,27 @@ export class CloneSupervisor {
 
   async markReady(state) {
     if (state.ready || state.exited || state.reportingReady) return;
+    // The child finished starting. Hub queueing can delay the acknowledgement
+    // without making this a startup failure.
+    clearTimeout(state.readyTimeout);
     state.reportingReady = true;
     try {
       await this.report(state, 'ready', null);
       if (state.exited) return;
       state.ready = true;
-      clearTimeout(state.readyTimeout);
       this.failures.delete(state.intent.agent_id);
       this.retryAt.delete(state.intent.agent_id);
+      this.requestedLaunches.delete(state.intent.agent_id);
       log('info', 'clone-ready', { agentId: state.intent.agent_id, receiverInstanceId: state.cloneInstanceId });
+    } catch (error) {
+      if (state.exited || this.stopping) return;
+      if ([401, 403, 404].includes(error?.status)) {
+        state.child.kill('SIGTERM');
+        return;
+      }
+      clearTimeout(state.readyRetry);
+      state.readyRetry = setTimeout(() => { void this.markReady(state); }, this.pollMs);
+      state.readyRetry.unref?.();
     } finally {
       state.reportingReady = false;
     }

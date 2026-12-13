@@ -640,6 +640,10 @@ test('a Codex branch speed waits while another branch works and drains already d
     models: [{ model_id: model.model_id, service_tiers: ['fast'] }] });
   const f = await setup(t, { hub, runtime, models: [model] });
   const a = f.instance.routes.get(projectId), b = f.instance.routes.get(projectId + ':' + B);
+  assert.deepEqual(hub.modelSyncs[0].catalog.models[0].service_tiers, ['fast'],
+    'startup published a catalog without the selected speed');
+  assert.ok(!hub.modelSyncs.some(body => body.route_receipts?.some(receipt =>
+    receipt.branch_id === A && receipt.error_code === 'catalog_changed')));
   await until(() => runtime.reconfigured.length === 2);
   hub.sendBranch(1, A);
   await until(() => f.store.event(ids[4])?.state === 'completed' && !a.executing);

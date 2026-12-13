@@ -40,6 +40,10 @@ public sealed record ReceiverLaunchIntent
     [JsonPropertyName("host_key")]
     public string? HostKey { get; init; }
 
+    [JsonPropertyName("user_requested")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UserRequested { get; init; }
+
     [JsonPropertyName("expires_at")]
     public DateTimeOffset? ExpiresAt { get; init; }
 

@@ -48,6 +48,24 @@ public sealed class ReceiverModelSettingsTests(ServerTestFixture fixture) : ICla
     }
 
     [Fact]
+    public async Task Unchanged_model_sync_reads_the_latest_intent_while_the_writer_is_in_use()
+    {
+        var receiver = await CreateAsync();
+        using var client = receiver.Client;
+        await RenewAsync(receiver, 1);
+        var catalog = Catalog(new Model("fixed-model", ["high"]));
+        await AcceptSyncAsync(receiver, catalog);
+        await Admin.RequestReceiverModelSettingsAsync(receiver.ConnectorId, Request(catalog), fixture.Options());
+        var receipt = Receipt(1, "applied", applied: 1);
+        await AcceptSyncAsync(receiver, catalog, receipt);
+
+        await using var writer = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None);
+        var current = await AcceptSyncAsync(receiver, catalog, receipt).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, current.Desired!.Revision);
+        Assert.Equal("applied", current.Receipt!.State);
+    }
+
+    [Fact]
     public async Task Catalog_hash_matches_cross_language_vector_and_ignores_model_and_effort_order()
     {
         var receiver = await CreateAsync();

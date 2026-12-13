@@ -42,21 +42,29 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
                     throw Fail.Validation("An explicit service tier requires supports_service_tiers=true.", $"route_receipts[{index}].service_tier");
             }
         }
+        // Polls carrying only already-observed state must not queue behind desktop writes.
+        if (command.CatalogRefresh is null && command.RouteReceipts is (null or { Count: 0 }))
+        {
+            await using var snapshot = await sessions.BeginReadAsync(cancellationToken);
+            var observedAt = clock.UtcNow;
+            var currentLease = RequireLease(snapshot, command.ReceiverInstanceId, observedAt);
+            var observed = snapshot.QueryNoTracking<ReceiverModelSettings>()
+                .SingleOrDefault(item => item.ConnectorId == currentLease.ConnectorId);
+            if (observed is not null && observed.ReceiverInstanceId == currentLease.ReceiverInstanceId
+                && observed.InstallationId == currentLease.InstallationId && observed.AccessTokenId == accessor.Current.TokenId
+                && observed.SupportsRouteOverrides == supportsBranches && observed.CatalogVersion == catalog.Version
+                && observed.CatalogJson == ReceiverModelSettingsRules.Json(WithNativeDefault(catalog, ReadNativeDefault(observed)))
+                && (command.Receipt is null || observed.ReceiptJson == ReceiverModelSettingsRules.Json(command.Receipt)))
+                return ReadView(snapshot, currentLease.ConnectorId, observed, observedAt, supportsBranches, supportsServiceTiers);
+        }
+
         await using var session = await sessions.BeginWriteAsync(cancellationToken);
         var now = clock.UtcNow;
-        var connectorId = ReceiverModelSettingsRules.RequireReceiver(session, accessor.Current, now);
-        var lease = session.Query<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == connectorId);
-        if (lease?.IsHeldBy(command.ReceiverInstanceId, now) != true)
-            throw new BusinessException(BusinessErrorCodes.ReceiverConflict, "Model settings require the current live receiver lease.");
+        var lease = RequireLease(session, command.ReceiverInstanceId, now);
+        var connectorId = lease.ConnectorId;
         var row = session.Query<ReceiverModelSettings>().SingleOrDefault(item => item.ConnectorId == connectorId);
-        var previousDefault = ReceiverModelSettingsRules.Read<ReceiverModelCatalog>(row?.CatalogJson)?.NativeDefault;
-        // An old receiver, a temporary failed probe or an instance restart can omit
-        // this optional field. Only positive new evidence replaces the cache.
-        var reportedDefault = catalog.NativeDefault;
-        if (reportedDefault is { ReasoningEffort: null } && previousDefault is not null
-            && reportedDefault.ModelId == previousDefault.ModelId && reportedDefault.Provider == previousDefault.Provider)
-            reportedDefault = reportedDefault with { ReasoningEffort = previousDefault.ReasoningEffort };
-        catalog = catalog with { NativeDefault = reportedDefault ?? previousDefault };
+        var previousDefault = ReadNativeDefault(row);
+        catalog = WithNativeDefault(catalog, previousDefault);
         if (row is null) { row = ReceiverModelSettings.Create(connectorId); session.Add(row); }
         else if (row.CatalogVersion != catalog.Version)
         {
@@ -123,13 +131,40 @@ public sealed class ReceiverModelSettingsService(IDataSessionFactory sessions, I
         }
         var cursor = await changes.FlushEventsAsync(cancellationToken);
         await session.SaveChangesAsync(cancellationToken);
-        var result = ReceiverModelSettingsRules.View(session, connectorId, row, now);
-        if (supportsBranches) result = result with { RouteOverrides = RouteModelSettingsRules.Overrides(session, connectorId, supportsServiceTiers) };
+        var result = ReadView(session, connectorId, row, now, supportsBranches, supportsServiceTiers);
         await session.CommitAsync(cancellationToken);
         if (command.CatalogRefresh is { } refresh)
             modelCatalogRefresh.Complete(connectorId, command.ReceiverInstanceId, refresh);
         foreach (var projectId in changes.Events.Select(change => change.ProjectId).Distinct())
             notifier.Notify(projectId, cursor);
         return result;
+    }
+
+    private ReceiverLease RequireLease(IDataSession session, Guid instanceId, DateTimeOffset now)
+    {
+        var connectorId = ReceiverModelSettingsRules.RequireReceiver(session, accessor.Current, now);
+        var lease = session.QueryNoTracking<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == connectorId);
+        return lease?.IsHeldBy(instanceId, now) == true ? lease
+            : throw new BusinessException(BusinessErrorCodes.ReceiverConflict, "Model settings require the current live receiver lease.");
+    }
+
+    private static ReceiverModelSettingsView ReadView(IDataSession session, Guid connectorId, ReceiverModelSettings row,
+        DateTimeOffset now, bool supportsBranches, bool supportsServiceTiers)
+    {
+        var view = ReceiverModelSettingsRules.View(session, connectorId, row, now);
+        return supportsBranches ? view with { RouteOverrides = RouteModelSettingsRules.Overrides(session, connectorId, supportsServiceTiers) } : view;
+    }
+
+    private static ReceiverNativeModelDefault? ReadNativeDefault(ReceiverModelSettings? row) =>
+        ReceiverModelSettingsRules.Read<ReceiverModelCatalog>(row?.CatalogJson)?.NativeDefault;
+
+    private static ReceiverModelCatalog WithNativeDefault(ReceiverModelCatalog catalog, ReceiverNativeModelDefault? previousDefault)
+    {
+        // Only positive native evidence replaces the cached default.
+        var reportedDefault = catalog.NativeDefault;
+        if (reportedDefault is { ReasoningEffort: null } && previousDefault is not null
+            && reportedDefault.ModelId == previousDefault.ModelId && reportedDefault.Provider == previousDefault.Provider)
+            reportedDefault = reportedDefault with { ReasoningEffort = previousDefault.ReasoningEffort };
+        return catalog with { NativeDefault = reportedDefault ?? previousDefault };
     }
 }

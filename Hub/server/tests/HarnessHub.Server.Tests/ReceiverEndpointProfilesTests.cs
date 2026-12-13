@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using HarnessHub.Application.Abstractions;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Commands;
@@ -103,6 +104,22 @@ public sealed class ReceiverEndpointProfilesTests(ServerTestFixture fixture) : I
         {
             fixture.Clock.Offset = offset;
         }
+    }
+
+    [Fact]
+    public async Task Unchanged_endpoint_polls_do_not_wait_for_the_tenants_writer()
+    {
+        var (_, friend) = await CreateFriendAsync();
+        using var device = fixture.CreateClient((await Admin.IssueReceiverPairingAsync(friend, fixture.Options())).Data.Token!);
+        var profile = Setup(Guid.NewGuid(), Guid.NewGuid());
+        using var renewed = await Renew(device, profile, 1);
+        renewed.EnsureSuccessStatusCode();
+        using var registered = await Sync(device, profile);
+        registered.EnsureSuccessStatusCode();
+
+        await using var writer = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None);
+        using var unchanged = await Sync(device, profile).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(HttpStatusCode.OK, unchanged.StatusCode);
     }
 
     [Fact]

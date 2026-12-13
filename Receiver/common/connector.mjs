@@ -539,7 +539,6 @@ export class Connector {
       || this.quotaSync.enabled || this.usageSync.enabled || this.memorySettingsEnabled) {
       if (!await this.renew()) throw fault('RECEIVER_CONFLICT');
     } else for (const route of this.routes.values()) await this.report(route);
-    await this.syncModelSettings();
     if (this.interactionEntries.receiver_shared_mcp === true) await this.syncExtensions();
     await this.waitForProgramMaintenance();
     try { this.nativeInfo = await this.runtime.start(); }
@@ -555,6 +554,8 @@ export class Connector {
     await this.observeProgramInstance();
     await this.syncExtensions();
     this.pollEndpointProfile();
+    // Publish the first selectable catalog with native capabilities already available.
+    await this.syncModelSettings();
     for (const item of this.store.recoverable()) {
       let replied = false;
       try { replied = await this.hasReply(item); } catch { /* uncertainty must not replay a native turn */ }
@@ -565,6 +566,7 @@ export class Connector {
       if (this.workspaceReports) await this.applyWorkspace(route);
       this.scheduleRoute(route, 0);
     }
+    if (this.cloneMembershipId) this.log.info('clone-receiver-ready', {});
     await this.reportSuspendedBases();
     await this.syncModelSettings();
     await this.syncCosts();

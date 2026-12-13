@@ -28,7 +28,8 @@ public sealed class ReceiverLaunchService(
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         var now = clock.UtcNow;
         var rows = LaunchableClaims(session, connectorId, now)
-            .OrderBy(item => item.CreatedAt)
+            .OrderByDescending(item => item.StartState == ReceiverLaunchStates.Pending)
+            .ThenBy(item => item.CreatedAt)
             .ToList();
         if (rows.Count == 0) return Array.Empty<ReceiverLaunchIntent>();
         var agentIds = rows.Select(item => item.AgentId).Distinct().ToArray();
@@ -46,6 +47,7 @@ public sealed class ReceiverLaunchService(
             CloneMembershipId = item.CloneMembershipId,
             Workspace = item.LaunchWorkspace,
             HostKey = item.LaunchHostKey,
+            UserRequested = item.StartState == ReceiverLaunchStates.Pending,
             ExpiresAt = item.StartState is ReceiverLaunchStates.Starting or ReceiverLaunchStates.Ready
                 || item.StartDetail == "source_receiver_stopped" ? null : item.LaunchExpiresAt,
             CreatedAt = item.CreatedAt
@@ -130,6 +132,8 @@ public sealed class ReceiverLaunchService(
             if (lease?.IsHeldBy(report.ReceiverInstanceId, clock.UtcNow) != true)
                 throw new BusinessException(BusinessErrorCodes.ReceiverConflict,
                     "The clone receiver instance does not hold an active lease.");
+            if (clone.StartState == ReceiverLaunchStates.Ready && clone.StartDetail == report.Detail)
+                return;
         }
         var now = clock.UtcNow;
         clone.SetStartState(report.State, report.Detail, now);
