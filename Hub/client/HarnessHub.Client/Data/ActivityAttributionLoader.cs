@@ -33,6 +33,7 @@ public sealed class ActivityAttributionLoader : IDisposable
 
     private readonly HashSet<(Guid MembershipId, string ActionId)> attemptedTurns = [];
     private readonly HashSet<Guid> attemptedMessages = [];
+    private readonly HashSet<Guid> releasedMessages = [];
     private readonly Dictionary<string, long> attemptedActivities = new(StringComparer.Ordinal);
     private readonly Dictionary<(Guid MembershipId, string SessionKey, string TaskId), DateTimeOffset> attemptedBackground = [];
     private readonly HashSet<ThreadViewModel> observedThreads = new(ReferenceEqualityComparer.Instance);
@@ -52,6 +53,7 @@ public sealed class ActivityAttributionLoader : IDisposable
         this.projectId = projectId;
         this.group = group;
         lastGatewayGeneration = gateway.Generation;
+        group.AwaitingMessageAttribution = AwaitingFirstRead;
 
         coalesceTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = CoalesceDelay };
         coalesceTimer.Tick += (_, _) =>
@@ -65,6 +67,12 @@ public sealed class ActivityAttributionLoader : IDisposable
         group.Background.Visible.CollectionChanged += OnCollectionChanged;
         group.Activity.AllRows.CollectionChanged += OnCollectionChanged;
     }
+
+    // The projection can run before the coalesced query, including during initial history loading.
+    private bool AwaitingFirstRead(Guid id) =>
+        id != Guid.Empty && !releasedMessages.Contains(id) && !endpointUnsupported
+        && gateway.SupportsActivityAttributions && ShownBranch?.Invoke() is { } branch && branch != Guid.Empty
+        && !group.DefaultTurnAnchorResolver.TryGetMessage(branch, id, out _);
 
     /// <summary>The currently viewed branch; null when the Hub has no branch scope.</summary>
     public Func<Guid?>? ShownBranch { get; set; }
@@ -129,7 +137,7 @@ public sealed class ActivityAttributionLoader : IDisposable
     public void OnReconnect()
     {
         SyncGatewayGeneration();
-        ClearAttempted();
+        ClearAttempted(reconnect: true);
         if (!paused && !disposed) RequestRefresh();
     }
 
@@ -186,8 +194,9 @@ public sealed class ActivityAttributionLoader : IDisposable
         group.DefaultTurnAnchorResolver.ClearAll();
     }
 
-    private void ClearAttempted()
+    private void ClearAttempted(bool reconnect = false)
     {
+        if (!reconnect) releasedMessages.Clear();
         attemptedTurns.Clear();
         attemptedMessages.Clear();
         attemptedActivities.Clear();
@@ -223,6 +232,7 @@ public sealed class ActivityAttributionLoader : IDisposable
         var capturedGeneration = generation;
         var capturedGatewayGen = gateway.Generation;
         var anyApplied = false;
+        List<Guid> requestedMessages = [];
 
         try
         {
@@ -230,6 +240,7 @@ public sealed class ActivityAttributionLoader : IDisposable
             var token = linked.Token;
 
             var (turns, messageIds, activities, backgroundTasks) = GatherPendingReferences(branchId);
+            requestedMessages = messageIds;
             if (turns.Count == 0 && messageIds.Count == 0 && activities.Count == 0 && backgroundTasks.Count == 0)
                 return;
 
@@ -302,11 +313,13 @@ public sealed class ActivityAttributionLoader : IDisposable
         finally
         {
             busy = false;
-            if (anyApplied && !disposed && capturedGeneration == generation && capturedGatewayGen == gateway.Generation
+            if (!disposed && capturedGeneration == generation && capturedGatewayGen == gateway.Generation
                 && ShownBranch?.Invoke() == branchId)
             {
-                group.RefreshChatStream();
-                AttributionsApplied?.Invoke();
+                // An empty result or failure releases the message without preventing a later retry.
+                releasedMessages.UnionWith(requestedMessages);
+                if (anyApplied || requestedMessages.Count > 0 || endpointUnsupported) group.RefreshChatStream();
+                if (anyApplied) AttributionsApplied?.Invoke();
             }
             if (again && !disposed && !paused && !lifetime.IsCancellationRequested)
             {
@@ -377,7 +390,7 @@ public sealed class ActivityAttributionLoader : IDisposable
                     break;
             }
         }
-        foreach (var thread in group.InlineThreads)
+        foreach (var thread in observedThreads)
         {
             foreach (var reply in thread.Replies.OfType<MessageItemViewModel>())
             {
@@ -438,6 +451,11 @@ public sealed class ActivityAttributionLoader : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        if (group.AwaitingMessageAttribution == AwaitingFirstRead)
+        {
+            group.AwaitingMessageAttribution = null;
+            group.RefreshChatStream();
+        }
         lifetime.Cancel();
         generation++;
         coalesceTimer.Stop();

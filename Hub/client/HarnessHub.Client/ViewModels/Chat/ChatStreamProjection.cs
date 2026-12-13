@@ -967,6 +967,14 @@ public sealed class ChatStreamProjection : IDisposable
         var next = new List<ChatItemViewModel>();
         var usedRoots = new HashSet<MessageItemViewModel>();
         var visible = new List<ChatItemViewModel>(group.TimelineItems.Count);
+        var activityAuthors = bubblesByKey.Values.Select(b => b.MemberKey).ToHashSet();
+        // A first attribution read can replace this author's new row with an existing
+        // bubble. Keep unrelated publications visible while the loader reads Items.
+        bool AwaitingActivity(MessageItemViewModel message) =>
+            message is { IsMine: false, MessageId: { } id, Author: { } author }
+            && group.AwaitingMessageAttribution?.Invoke(id) == true
+            && activityAuthors.Contains(ActivityBarViewModel.MemberKey(author));
+
         void EmitActivities(Guid id)
         {
             if (!visibleActivities.Remove(id, out var list)) return;
@@ -1012,6 +1020,7 @@ public sealed class ChatStreamProjection : IDisposable
                 }
             foreach (var reply in ordered)
             {
+                if (AwaitingActivity(reply)) continue;
                 reply.IsChatChild = true;
                 reply.ChatRoot = root;
                 visible.Add(reply);
@@ -1041,6 +1050,7 @@ public sealed class ChatStreamProjection : IDisposable
                 continue;
             }
             if (grouped.Contains(row)) continue;
+            if (row is MessageItemViewModel message && AwaitingActivity(message)) continue;
             row.IsChatChild = false;
             visible.Add(row);
             if (row is MessageItemViewModel root)

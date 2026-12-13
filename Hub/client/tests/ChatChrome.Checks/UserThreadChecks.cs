@@ -13,6 +13,7 @@ using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
@@ -1084,10 +1085,25 @@ internal static class UserThreadChecks
 
     private static void CheckLateRelayBody(string? output)
     {
+        using var hub = new ConversationBranchChecks.BranchHub();
         var first = WorkPanelChecks.Friend("Alex", Colors.Teal, Colors.SteelBlue);
         var second = WorkPanelChecks.Friend("Riley", Colors.SlateBlue, Colors.Purple);
-        var project = Guid.NewGuid();
+        var project = hub.ProjectId;
+        var branch = hub.B1;
+        var result = new TaskCompletionSource<ActivityAttributionPage>();
+        var requested = new TaskCompletionSource<ActivityAttributionQuery>();
+        var admin = SearchChecksProxy.Make<IAdminService>((method, args) =>
+        {
+            if (method.Name != nameof(IAdminService.GetActivityAttributionsAsync)) return method.Invoke(hub.Admin, args);
+            requested.TrySetResult((ActivityAttributionQuery)args![2]!);
+            return result.Task;
+        });
+        var gateway = new ServiceGateway(hub.Queries, hub.Commands, admin, hub.Events);
         var group = new GroupViewModel("Relay", "", [Colors.Teal], [first, second], new Channel()) { ProjectId = project };
+        using var branches = new ConversationBranchesViewModel(gateway, project, group, branch);
+        group.SetBranches(branches);
+        using var loader = new ActivityAttributionLoader(gateway, project, group, Dispatcher.CurrentDispatcher)
+            { ShownBranch = () => branches.ViewedBranchId };
         var store = group.DefaultTurnAnchorResolver;
         var now = DateTimeOffset.UtcNow.AddMinutes(-2);
         var root = new MessageItemViewModel(null, "Review", now) { MessageId = Guid.NewGuid() };
@@ -1095,12 +1111,12 @@ internal static class UserThreadChecks
         var final = new MessageItemViewModel(second, "Second review", now.AddSeconds(2)) { MessageId = Guid.NewGuid() };
         group.Append(root);
         group.Append(trigger);
-        store.SetMessageAttribution(null, trigger.MessageId!.Value, first.MembershipId!.Value, first.AgentId!.Value,
+        store.SetMessageAttribution(branch, trigger.MessageId!.Value, first.MembershipId!.Value, first.AgentId!.Value,
             "first", root.MessageId, root.MessageId);
         var source = Guid.NewGuid();
         var turn = new ActivityTurnAttribution(second.MembershipId!.Value, second.AgentId!.Value,
             ReceiverKeys.ActionId(source), source, trigger.MessageId, trigger.MessageId);
-        store.ApplySnapshotPage(new(project, Guid.Empty, [new ChatActivitySnapshotView
+        store.ApplySnapshotPage(new(project, branch, [new ChatActivitySnapshotView
         {
             Sequence = 1, Attribution = turn, FirstStartedAt = now.AddSeconds(1),
             LastOutcome = new ReceiverOutcome { ActionId = turn.ActionId, EventId = source,
@@ -1121,10 +1137,24 @@ internal static class UserThreadChecks
             Check(bubble.IsHistoricalSnapshot && bubble.AnchorRootMessageId == trigger.MessageId
                 && rows.Contains(trigger) && !body.IsVisible, "relay completion did not precede its body");
 
+            var frames = 0;
+            var standaloneFrames = 0;
+            void Sample(object? sender, EventArgs args)
+            {
+                frames++;
+                if (rows.Contains(final)) standaloneFrames++;
+            }
+            loader.SetPaused(false);
             group.Append(final);
-            Drain();
-            store.ApplyPage(new ActivityAttributionPage(project, Guid.Empty, [turn],
-                [new ActivityMessageAttribution(final.MessageId!.Value, turn)], [], []));
+            var read = loader.FlushAsync();
+            Phase1MainWindowFixture.PumpTask(requested.Task.WaitAsync(TimeSpan.FromSeconds(4)));
+            CompositionTarget.Rendering += Sample;
+            try { Phase1MainWindowFixture.PumpTask(Task.Delay(500)); }
+            finally { CompositionTarget.Rendering -= Sample; }
+            Check(requested.Task.Result.MessageIds.Contains(final.MessageId!.Value) && !read.IsCompleted && frames > 0,
+                "relay did not render while waiting for its attribution");
+            Check(standaloneFrames == 0 && !rows.Contains(final),
+                $"relay flashed as a standalone row in {standaloneFrames}/{frames} frames before attribution");
             var notifications = 0;
             void ObserveBody(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
             {
@@ -1134,7 +1164,12 @@ internal static class UserThreadChecks
                     && group.ChatStream.DisplayParent(final.MessageId.Value) is null, "relay body notified before projection settled");
             }
             bubble.PropertyChanged += ObserveBody;
-            try { group.RefreshChatStream(); Drain(); }
+            try
+            {
+                result.SetResult(new ActivityAttributionPage(project, branch, [turn],
+                    [new ActivityMessageAttribution(final.MessageId!.Value, turn)], [], []));
+                Phase1MainWindowFixture.PumpTask(read);
+            }
             finally { bubble.PropertyChanged -= ObserveBody; }
             Check(notifications == 1, $"expected one relay body notification, got {notifications}");
             body = Body();
@@ -1157,7 +1192,49 @@ internal static class UserThreadChecks
             bubble.JumpToLatestCommand.Execute(null);
             Drain();
             Check(body.IsVisible && !rows.Contains(final) && bubble.ShowsHistoryNavigation, "return from history duplicated the expanded relay");
-            Console.WriteLine("PASS: one attribution refresh renders the relay at its own position and keeps history available.");
+            MessageItemViewModel AppendNote()
+            {
+                var note = new MessageItemViewModel(second, "Note", DateTimeOffset.UtcNow) { MessageId = Guid.NewGuid() };
+                group.Append(note);
+                return note;
+            }
+            result = new();
+            var independent = AppendNote();
+            var reply = new MessageItemViewModel(second, "Reply", DateTimeOffset.UtcNow)
+                { MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId, ReplyToMessageId = root.MessageId };
+            var thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false };
+            thread.Append(reply);
+            root.InlineThread = thread;
+            root.ReplyCount = 1;
+            root.IsThreadFolded = false;
+            group.RefreshChatStream();
+            read = loader.FlushAsync();
+            Check(!rows.Contains(independent) && !rows.Contains(reply), "unresolved candidates were published early");
+            result.SetResult(new ActivityAttributionPage(project, branch, [], [], [], []));
+            Phase1MainWindowFixture.PumpTask(read);
+            Check(rows.Contains(independent) && rows.Contains(reply) && reply.ChatRoot == root,
+                "empty attribution result hid an independent publication or misplaced a thread reply");
+
+            result = new();
+            loader.OnReconnect();
+            var fallback = AppendNote();
+            read = loader.FlushAsync();
+            Check(rows.Contains(independent) && !rows.Contains(fallback), "reconnect hid a released message or leaked a new one");
+            result.SetException(new InvalidOperationException("synthetic read failure"));
+            Phase1MainWindowFixture.PumpTask(read);
+            Check(rows.Contains(fallback) && rows.Contains(independent), "failed attribution read hid a publication");
+
+            loader.Dispose();
+            var legacy = new ServiceGateway(hub.Queries, hub.Commands, admin, hub.Events,
+                entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, ActivityAttributions = false });
+            using var oldLoader = new ActivityAttributionLoader(legacy, project, group, Dispatcher.CurrentDispatcher)
+                { ShownBranch = () => branch };
+            oldLoader.SetPaused(false);
+            var oldNote = AppendNote();
+            Check(rows.Contains(oldNote), "legacy service delayed an independent publication");
+            Phase1MainWindowFixture.PumpTask(oldLoader.FlushAsync());
+            Check(oldLoader.Reads == 0, "legacy service was queried for attribution");
+            Console.WriteLine($"PASS: relay standalone frames {standaloneFrames}/{frames}, one body update, history, independent messages, reconnect, failure and legacy service.");
         }
         finally { window.Close(); }
     }
