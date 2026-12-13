@@ -65,7 +65,84 @@ internal static class ApprovalRunChecks
         group.Items.Clear();
         Assert(group.TimelineItems.Count == 0 && group.ResolveTimelineLocation(cards[0].MessageId) is null, "branch clear must remove all old approval locations");
         CheckMixedApprovalSequence();
+        CheckCardColumns(false);
+        CheckCardColumns(true);
         Console.WriteLine("Approval run grouping, pending visibility, splitting, navigation and visual lifecycle passed.");
+    }
+
+    private static void CheckCardColumns(bool hideAuthors)
+    {
+        var friend = WorkPanelChecks.Friend("Morgan", Colors.Teal, Colors.SteelBlue);
+        var group = new GroupViewModel("Card columns", "", [Colors.Teal], [friend], new Channel())
+            { IsTaskConversation = hideAuthors };
+        var now = DateTimeOffset.UtcNow;
+        var message = new MessageItemViewModel(friend, "Sample", now) { MessageId = Guid.NewGuid() };
+        var single = Card(50);
+        var proposal = new ProposalCardViewModel(Guid.NewGuid(), Guid.NewGuid(), friend, "Earlier proposal", now, _ => friend);
+        var decision = new ExecutionApprovalCardViewModel(Guid.NewGuid(), Guid.NewGuid(), friend, "Earlier decision", now);
+        var root = new MessageItemViewModel(null, "Review", now) { MessageId = Guid.NewGuid(), ReplyCount = 2 };
+        var thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false };
+        var child = new MessageItemViewModel(friend, "Reply", now) { MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId };
+        var nested = Card(51);
+        thread.Replies.Add(nested);
+        thread.Append(child);
+        group.Append(message);
+        group.Append(single);
+        group.Append(proposal);
+        group.Append(decision);
+        for (var i = 0; i < 4; i++) group.Append(Card(60 + i));
+        group.Append(root);
+        group.Thread = thread;
+        root.IsThreadFolded = false;
+        var run = group.ChatItems.OfType<ApprovalRunViewModel>().Single();
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Content = chat, Height = 910, Width = 980, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            var list = history.ActiveList!;
+            double Left(ChatItemViewModel model)
+            {
+                list.ScrollIntoView(model);
+                Drain();
+                var row = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(model);
+                var surface = model switch
+                {
+                    MessageItemViewModel => (FrameworkElement)Descendants<Border>(row).Single(b => b.Name == "Bubble"),
+                    ApprovalRunViewModel => Descendants<Border>(row).First(b => b.MaxWidth == 600),
+                    _ => Descendants<ContentControl>(row).First(c => c.MaxWidth == 600 && c.DataContext == model)
+                };
+                var left = surface.TranslatePoint(default, list).X;
+                Assert(surface.IsVisible && surface.ActualWidth > 0 && left + surface.ActualWidth <= list.ActualWidth + 1,
+                    $"clipped {model.GetType().Name} at {list.ActualWidth}");
+                return left;
+            }
+            foreach (var width in new[] { 980, 440 })
+            {
+                window.Width = width;
+                Drain();
+                var body = Left(message);
+                foreach (var card in new ChatItemViewModel[] { single, proposal, decision, run })
+                {
+                    var x = Left(card);
+                    Assert(Math.Abs(body - x) < 1, $"{card.GetType().Name} starts at {x}, expected {body}");
+                }
+                var reply = Left(child);
+                var nestedLeft = Left(nested);
+                Assert(Math.Abs(reply - body - 32) < 1 && Math.Abs(nestedLeft - reply) < 1
+                    && list.Items.Cast<object>().Count(item => item == nested) == 1,
+                    $"body={body}, reply={reply}, nested={nestedLeft}, child={nested.IsChatChild}, count={list.Items.Cast<object>().Count(item => item == nested)}");
+                root.IsThreadFolded = true;
+                Drain();
+                Assert(!list.Items.Contains(nested) && !list.Items.Contains(child), "fold left a child card visible");
+                root.IsThreadFolded = false;
+                Drain();
+                Console.WriteLine($"PASS: card columns width={width} hideAuthors={hideAuthors} body={body:F1} child={reply:F1}");
+            }
+        }
+        finally { window.Close(); }
     }
 
     private static void CheckMixedApprovalSequence()

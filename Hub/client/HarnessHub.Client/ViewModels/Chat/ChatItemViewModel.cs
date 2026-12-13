@@ -16,6 +16,8 @@ public abstract class ChatItemViewModel : ObservableObject
         get => isChatChild;
         internal set => SetProperty(ref isChatChild, value);
     }
+    public bool IsChatCard => this is InteractionCardViewModel or DecisionCardViewModel or ApprovalRunViewModel;
+
     private ObservableCollection<MessageItemViewModel>? cardThreadRoots;
 
     public ObservableCollection<MessageItemViewModel>? CardThreadRoots => cardThreadRoots;

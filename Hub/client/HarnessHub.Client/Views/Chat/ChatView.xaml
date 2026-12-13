@@ -1498,13 +1498,22 @@
                             <Setter.Value>
                                 <ControlTemplate TargetType="ListBoxItem">
                                     <StackPanel x:Name="RowContent">
-                                        <ContentPresenter />
-                                        <ItemsControl ItemsSource="{Binding CardThreadRoots}"
+                                        <ContentPresenter x:Name="RowItem" />
+                                        <ItemsControl x:Name="CardThreads" ItemsSource="{Binding CardThreadRoots}"
                                                       ItemTemplate="{StaticResource SpecialThreadAreaTemplate}"
                                                       Focusable="False" IsTabStop="False"
                                                       Visibility="{Binding HasItems, RelativeSource={RelativeSource Self}, Converter={StaticResource VisibleWhen}}" />
                                     </StackPanel>
                                     <ControlTemplate.Triggers>
+                                        <!-- 只为列表行预留好友头像列，合组内的单卡不再重复缩进。 -->
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsChatCard}" Value="True" />
+                                                <Condition Binding="{Binding Tag.HideTaskAuthors, RelativeSource={RelativeSource Self}}" Value="False" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter TargetName="RowItem" Property="Margin" Value="60,0,0,0" />
+                                            <Setter TargetName="CardThreads" Property="Margin" Value="60,0,0,0" />
+                                        </MultiDataTrigger>
                                         <DataTrigger Binding="{Binding IsChatChild}" Value="True">
                                             <Setter TargetName="RowContent" Property="Margin" Value="32,0,0,0" />
                                         </DataTrigger>

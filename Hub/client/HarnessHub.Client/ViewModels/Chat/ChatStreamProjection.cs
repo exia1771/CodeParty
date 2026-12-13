@@ -847,7 +847,7 @@ public sealed class ChatStreamProjection : IDisposable
         expandedThreads.Clear();
         var children = new Dictionary<MessageItemViewModel, List<MessageItemViewModel>>();
         var moved = new Dictionary<MessageItemViewModel, int>();
-        var grouped = new HashSet<MessageItemViewModel>();
+        var grouped = new HashSet<ChatItemViewModel>();
 
         void AddMessage(MessageItemViewModel message, MessageItemViewModel? nativeRoot)
         {
@@ -927,7 +927,16 @@ public sealed class ChatStreamProjection : IDisposable
                 if (!bar.IsExpanded) return;
             }
             if (root.InlineThread is { } open)
-                foreach (var edge in open.Replies.Where(item => item is not MessageItemViewModel)) next.Add(edge);
+                foreach (var item in open.Replies.Where(item => item is not MessageItemViewModel))
+                {
+                    if (item.IsChatCard)
+                    {
+                        // The timeline also enumerates an open thread's cards.
+                        grouped.Add(item);
+                        item.IsChatChild = true;
+                    }
+                    next.Add(item);
+                }
             foreach (var reply in ordered)
             {
                 reply.IsChatChild = true;
@@ -944,7 +953,7 @@ public sealed class ChatStreamProjection : IDisposable
         {
             if (row is MessageItemViewModel { IsReply: true } || row is HistoryEdgeViewModel { IsThreadEdge: true }) continue;
             if (row is InteractionCardViewModel card && hostedCards.Contains(card)) continue;
-            if (row is MessageItemViewModel groupedMessage && grouped.Contains(groupedMessage)) continue;
+            if (grouped.Contains(row)) continue;
             if (row is MessageItemViewModel { IsMine: false, MessageId: { } pendingId }
                 && group.AwaitingMessageAttribution?.Invoke(pendingId) == true) continue;
             row.IsChatChild = false;
