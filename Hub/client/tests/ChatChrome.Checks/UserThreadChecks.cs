@@ -334,14 +334,28 @@ internal static class UserThreadChecks
         var roots = Enumerable.Range(0, 220).Select(i => new MessageItemViewModel(i % 3 == 0 ? null : friend,
             $"Synthetic history {i}", now.AddMinutes(i)) { MessageId = Guid.NewGuid() }).ToArray();
         foreach (var message in roots) group.AppendTimeline(message, message.CreatedAt);
+        void FillThread(ThreadViewModel thread)
+        {
+            var root = thread.Root;
+            for (var i = 0; i < 12; i++)
+                thread.Append(new MessageItemViewModel(i % 2 == 0 ? friend : null, $"Reply {i}", root.CreatedAt.AddSeconds(30 + i * 20))
+                    { MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId });
+            thread.IsLoading = false;
+        }
         var root = roots[110];
-        var thread = new ThreadViewModel(root, group.Name, channel, _ => []) { IsLoading = false };
-        for (var i = 0; i < 12; i++)
-            thread.Append(new MessageItemViewModel(i % 2 == 0 ? friend : null, $"Reply {i}", root.CreatedAt.AddSeconds(30 + i * 20))
-                { MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId });
+        var thread = new ThreadViewModel(root, group.Name, channel, _ => []);
+        FillThread(thread);
         root.ReplyCount = thread.Replies.Count;
         group.Thread = thread;
         root.IsThreadFolded = true;
+        var tail = new ThreadViewModel(roots[^1], group.Name, channel, _ => []) { IsLoading = true };
+        tail.Root.ReplyCount = 12;
+        group.ThreadOpener = message =>
+        {
+            Check(message == tail.Root, "unexpected thread load");
+            group.Thread = tail;
+            return Task.CompletedTask;
+        };
         var chat = new ChatView { DataContext = new ChatFixture(group) };
         var window = new Window { Content = chat, Width = 1000, Height = 800, ShowActivated = false, ShowInTaskbar = false };
         window.Show();
@@ -351,9 +365,10 @@ internal static class UserThreadChecks
             ChatSwitchCoverChecks.WaitReady(host);
             var list = host.ActiveList!;
             var viewer = Descendants<ScrollViewer>(list).First();
-            var bar = group.ChatItems.OfType<FlatThreadBarViewModel>().Single();
+            var bars = group.ChatItems.OfType<FlatThreadBarViewModel>();
+            var bar = bars.Single(item => item.Root == root);
             FrameworkElement Row(object item) => (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(item);
-            double Y(object item) => Row(item).TranslatePoint(default, viewer).Y;
+            double Y(object item) => Row(item)?.TranslatePoint(default, viewer).Y ?? double.NaN;
             void Toggle()
             {
                 var button = Descendants<Button>(Row(bar)).Single(btn => btn.Name == "FlatThreadToggleButton");
@@ -372,12 +387,42 @@ internal static class UserThreadChecks
                 Toggle();
                 Check(root.IsThreadFolded && Math.Abs(Y(root) - anchor) <= 1, "folding moved the reader");
             }
-            Place(viewer.ViewportHeight - Row(bar).ActualHeight - 4);
+            Place(viewer.ViewportHeight - Row(bar).ActualHeight + 2);
+            var before = Y(bar);
             Toggle();
-            var replyTop = Y(thread.Replies[0]);
-            Check(root.IsThreadExpanded && replyTop >= 55 && replyTop + 32 <= viewer.ViewportHeight + 1,
-                "opening below the viewport did not reveal the first reply");
-            Console.WriteLine("PASS: adjacent replies preserve middle and top anchors, offscreen replies still scroll into view");
+            Check(root.IsThreadExpanded && Math.Abs(Y(bar) - before) <= 1 && list.Items.Contains(thread.Replies[0])
+                && (Row(thread.Replies[0]) is null || Y(thread.Replies[0]) >= viewer.ViewportHeight - 1),
+                "opening below the viewport scrolled to the first reply");
+            viewer.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
+                { RoutedEvent = UIElement.PreviewMouseWheelEvent });
+            for (var i = 0; i < 3; i++) viewer.LineDown();
+            Phase1MainWindowFixture.PumpTask(Task.Delay(150));
+            Check(Y(thread.Replies[0]) + 32 <= viewer.ViewportHeight && Y(thread.Replies[0]) >= 0,
+                "normal scrolling did not reveal the first reply");
+            Toggle();
+            Check(root.IsThreadFolded, "folding after scrolling failed");
+
+            ChatScroll.ScrollToEnd(list);
+            Phase1MainWindowFixture.PumpTask(Task.Delay(150));
+            bar = bars.Single(item => item.Root == tail.Root);
+            before = Y(bar);
+            Check(viewer.ScrollableHeight - viewer.VerticalOffset <= 1, "tail fixture did not reach bottom");
+            Toggle();
+            Check(tail.Root.IsThreadExpanded && Math.Abs(Y(bar) - before) <= 1,
+                "loading at the bottom moved the reader");
+            FillThread(tail);
+            Phase1MainWindowFixture.PumpTask(Task.Delay(150));
+            Check(list.Items.Contains(tail.Replies[0]) && Math.Abs(Y(bar) - before) <= 1,
+                "delayed replies at the bottom moved the reader");
+            Toggle();
+            before = Y(bar);
+            Toggle();
+            Check(tail.Root.IsThreadExpanded && Math.Abs(Y(bar) - before) <= 1,
+                "opening at the bottom followed the new end of the thread");
+            Toggle();
+            Check(tail.Root.IsThreadFolded && ChatScroll.FollowsEnd(list),
+                "folding the last thread did not restore normal bottom following");
+            Console.WriteLine("PASS: adjacent replies hold the viewport at top, middle, lower edge and tail, and allow normal scrolling.");
         }
         finally { window.Close(); }
     }

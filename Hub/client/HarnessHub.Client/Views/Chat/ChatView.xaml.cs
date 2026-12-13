@@ -1182,51 +1182,6 @@ public partial class ChatView : UserControl
 
     private double ReplyTopInset() => StickyRoot.Visibility == Visibility.Visible ? Math.Max(56, StickyRoot.ActualHeight + 12) : 56;
 
-    private async Task RevealLoadedReplyAsync(ThreadViewModel thread, MessageItemViewModel reply)
-    {
-        if (thread.Root.IsThreadFolded || DataContext is not IChatHost owner || owner.SelectedGroup is not { } group
-            || !group.ContainsInlineThread(thread)) return;
-        navigation?.Cancel();
-        ConversationLocationHighlight.Clear(this);
-        using var source = new CancellationTokenSource();
-        navigation = source;
-        var token = source.Token;
-        using var hold = MessageHistory.ActiveList is { } initial ? ChatScroll.HoldNavigation(initial, source.Cancel) : null;
-        bool Current() => !token.IsCancellationRequested && IsLoaded && ReferenceEquals(DataContext, owner)
-            && ReferenceEquals(owner.SelectedGroup, group) && group.ContainsInlineThread(thread)
-            && !thread.Root.IsThreadFolded && hold?.IsCurrent != false;
-        try
-        {
-            var until = DateTime.UtcNow.AddSeconds(3);
-            while (DateTime.UtcNow < until)
-            {
-                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
-                if (!Current()) return;
-                if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list
-                    && IsChatItemsSource(list.ItemsSource, group))
-                {
-                    object revealTarget = reply;
-                    if (!list.Items.Contains(reply) && reply.MessageId is { } replyId
-                        && group.ChatStream.ResolveDisplayItem(replyId) is { } hosted && list.Items.Contains(hosted))
-                    {
-                        revealTarget = hosted;
-                    }
-                    if (await RevealInlineReplyAsync(list, thread, revealTarget, token, () => Current()
-                        && !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list)
-                        && IsChatItemsSource(list.ItemsSource, group),
-                        ReplyTopInset, hold, markLocation: false))
-                    {
-                        return;
-                    }
-                }
-                await Task.Delay(16, token);
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception) { /* Keep the reply in the thread if layout/owner changed before reveal. */ }
-        finally { if (ReferenceEquals(navigation, source)) navigation = null; }
-    }
-
     internal Task NavigateReplyCueAsync(Guid messageId) => OnJumpRequestedAsync(messageId, CancellationToken.None);
 
     private void OnObservedThreadChanged(object? sender, PropertyChangedEventArgs args) =>
@@ -1314,7 +1269,7 @@ public partial class ChatView : UserControl
             .Select(item => (Row: item.DataContext, Top: item.TranslatePoint(default, list).Y, Height: item.ActualHeight))
             .Where(item => item.Top < list.ActualHeight && item.Top + item.Height > StickyTopInset())
             .OrderBy(item => item.Top).FirstOrDefault();
-        await ToggleThreadAndRevealAsync(root);
+        ToggleThread(root);
         if (!ReferenceEquals(MessageHistory.ActiveList, list)) return;
         try
         {
@@ -1342,30 +1297,36 @@ public partial class ChatView : UserControl
 
     private void OnFlatThreadToggle(object sender, RoutedEventArgs args)
     {
-        if (sender is not FrameworkElement { DataContext: FlatThreadBarViewModel bar }) return;
+        if (sender is not FrameworkElement { DataContext: FlatThreadBarViewModel bar } button) return;
         args.Handled = true;
-        _ = ToggleThreadAndRevealAsync(bar.Root);
+        ToggleThread(bar.Root, button);
     }
 
     private void OnThreadToggle(object sender, RoutedEventArgs args)
     {
-        if (sender is not FrameworkElement { DataContext: MessageItemViewModel root }) return;
+        if (sender is not FrameworkElement { DataContext: MessageItemViewModel root } button) return;
         args.Handled = true;
-        _ = ToggleThreadAndRevealAsync(root);
+        ToggleThread(root, button);
     }
 
-    private async Task ToggleThreadAndRevealAsync(MessageItemViewModel root)
+    private void ToggleThread(MessageItemViewModel root, FrameworkElement? button = null)
     {
         if (ObservedGroup is not { } group) return;
         CancelComposerPosition();
         navigation?.Cancel();
-        HoldReadingPosition();
+        if (button is not null)
+        {
+            // The loading caption alone can still fit within the bottom tolerance.
+            // Do not re-pin before the first page of replies arrives.
+            var loading = root.HasThread && !root.IsThreadExpanded && root.InlineThread is null or { IsLoading: true };
+            ChatScroll.HoldExpansion(button, resumeFollow: !loading);
+        }
+        else HoldReadingPosition();
         if (group.ChatStream.ToggleLocalThread(root))
         {
             _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateStickyRoot);
             return;
         }
-        var opening = !root.IsThreadExpanded;
         if (group.ThreadOpener is not null)
         {
             group.ToggleThreadCommand.Execute(root);
@@ -1379,34 +1340,6 @@ public partial class ChatView : UserControl
             return;
         }
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateStickyRoot);
-        if (!opening || MessageHistory.ActiveList is not { } list) return;
-        var version = ChatScroll.NavigationVersion(list);
-        bool Current() => ReferenceEquals(ObservedGroup, group) && ReferenceEquals(MessageHistory.ActiveList, list)
-            && ChatScroll.NavigationVersion(list) == version;
-        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-        var until = DateTime.UtcNow.AddSeconds(3);
-        while (Current() && !root.IsThreadFolded
-            && root.InlineThread is null or { IsLoading: true } && DateTime.UtcNow < until)
-            await Task.Delay(16);
-        if (Current() && root.IsThreadExpanded && root.InlineThread is { IsLoading: false } thread &&
-            thread.Replies.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId is { } id
-                && ReferenceEquals(group.ChatStream.DisplayParent(id), root)) is { } reply)
-        {
-            // A distant late reply should not scroll past intervening conversations.
-            var at = list.Items.IndexOf(root);
-            if (at < 0 || list.Items.IndexOf(reply) != at + 2) return;
-
-            // Acquiring a navigation hold cancels the reading anchor. Only do
-            // that when the start of the reply actually needs to be revealed.
-            if (list.ItemContainerGenerator.ContainerFromItem(reply) is FrameworkElement { IsVisible: true, ActualHeight: > 0 } row
-                && FindVisualDescendant<ScrollViewer>(list) is { } viewer)
-            {
-                var top = row.TranslatePoint(default, viewer).Y;
-                var inset = StickyRoot.IsVisible ? StickyTopInset() : 0;
-                if (top >= inset - 1 && top + Math.Min(32, row.ActualHeight) <= viewer.ViewportHeight + 1) return;
-            }
-            await RevealLoadedReplyAsync(thread, reply);
-        }
     }
 
     private void OnChatRootClick(object sender, RoutedEventArgs args)

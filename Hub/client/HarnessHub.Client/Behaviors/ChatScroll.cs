@@ -49,13 +49,13 @@ public static class ChatScroll
     private static void OnExpansionMouseDown(object sender, MouseButtonEventArgs args) => HoldExpansion((FrameworkElement)sender);
     private static void OnExpansionClick(object sender, RoutedEventArgs args) => HoldExpansion((FrameworkElement)sender);
 
-    internal static void HoldExpansion(FrameworkElement header)
+    internal static void HoldExpansion(FrameworkElement header, bool resumeFollow = true)
     {
         for (DependencyObject? node = header; node is not null; node = ScrollState.VisualParent(node))
         {
             if (node.GetValue(StateProperty) is ScrollState state)
             {
-                state.HoldExpansion(header);
+                state.HoldExpansion(header, resumeFollow);
                 return;
             }
         }
@@ -522,7 +522,7 @@ public static class ChatScroll
             }
         }
 
-        public void HoldExpansion(FrameworkElement header)
+        public void HoldExpansion(FrameworkElement header, bool resumeFollow)
         {
             if (viewer is null || !list.IsLoaded || !header.IsVisible) return;
             var top = header.TranslatePoint(default, viewer).Y;
@@ -534,7 +534,7 @@ public static class ChatScroll
             expansionContainer = ItemsControl.ContainerFromElement(list, header) as FrameworkElement;
             if (expansionContainer is not null) expansionContainer.RequestBringIntoView += OnBringIntoView;
             var current = operation;
-            Schedule(current, () => SettleExpansion(current, header, top, 0));
+            Schedule(current, () => SettleExpansion(current, header, top, resumeFollow, 0));
         }
 
         public IDisposable HoldContentUpdate(FrameworkElement body)
@@ -668,7 +668,7 @@ public static class ChatScroll
             ScheduleContentSettle(current, anchor, identity, top, offset, pass + 1);
         }
 
-        private void SettleExpansion(int current, FrameworkElement header, double top, int pass)
+        private void SettleExpansion(int current, FrameworkElement header, double top, bool resumeFollow, int pass)
         {
             if (viewer is null || !header.IsVisible)
             {
@@ -683,11 +683,11 @@ public static class ChatScroll
             {
                 held = false;
                 StopHoldingExpansion();
-                atBottom = viewer.VerticalOffset >= viewer.ScrollableHeight - BottomTolerance;
+                atBottom = resumeFollow && viewer.VerticalOffset >= viewer.ScrollableHeight - BottomTolerance;
                 return;
             }
             viewer.ScrollToVerticalOffset(viewer.VerticalOffset + delta);
-            Schedule(current, () => SettleExpansion(current, header, top, pass + 1));
+            Schedule(current, () => SettleExpansion(current, header, top, resumeFollow, pass + 1));
         }
 
         private void Schedule(int current, Action action)
