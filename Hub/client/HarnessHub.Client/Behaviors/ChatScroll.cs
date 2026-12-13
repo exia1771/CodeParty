@@ -1120,6 +1120,14 @@ public static class ChatScroll
                 || eventArgs.NewStartingIndex >= list.Items.Count - eventArgs.NewItems.Count;
             if (!appended)
             {
+                // Expanded replies are interleaved by server time. A late one can
+                // land above or below the reader, so preserve the visible row
+                // without assuming that the whole extent change occurred above.
+                if (eventArgs.NewItems is [MessageItemViewModel { IsChatChild: true }])
+                {
+                    Hold(insertedAt: null);
+                    return;
+                }
                 if (list.ItemsSource is IScrollAnchorPolicy { SuppressInsertHold: true }) return;
                 // History inserted above: pixel scrolling does no anchoring by itself, so keep the
                 // content the reader was looking at in place.

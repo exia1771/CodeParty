@@ -48,7 +48,7 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
         MentionsMe = mentionsMe;
         RepliesToMe = repliesToMe;
         SelectCommand = selectCommand;
-        CreatedAt = message?.CreatedAt ?? card?.CreatedAt ?? DateTimeOffset.MinValue;
+        CreatedAt = message?.ChatTime ?? card?.CreatedAt ?? DateTimeOffset.MinValue;
         ObserveLanguage();
     }
 
@@ -181,6 +181,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private string? stepText;
     private BubbleHistoryEntryViewModel? currentEntry;
     private int selectedIndex = -1;
+    private Guid? historyRoot;
+    private ReceiverOutcome? recordedOutcome;
     private bool isViewingCurrentRound = true;
     private int newMessagesWhileBrowsing;
     private int activePendingIndex = -1;
@@ -324,13 +326,11 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public int TotalEntryCount => historyEntries.Count;
     public int TotalMessageCount => messages.Count;
     public bool HasMultipleMessages => historyEntries.Count > 1;
-    public bool ShowsHistoryNavigation => historyEntries.Count > 1 || IsBrowsingHistory;
+    public bool ShowsHistoryNavigation => historyEntries.Count > 0;
     public bool IsViewingLatest => isViewingCurrentRound;
     public bool IsBrowsingHistory => !isViewingCurrentRound && selectedIndex >= 0 && selectedIndex < historyEntries.Count;
-    public bool CanGoPrevious => isViewingCurrentRound
-        ? (historyEntries.Count > 0 && (selectedIndex < 0 ? historyEntries.Count > 0 : selectedIndex > 0))
-        : selectedIndex > 0;
-    public bool CanGoNext => !isViewingCurrentRound && selectedIndex >= 0 && selectedIndex < historyEntries.Count - 1;
+    public bool CanGoPrevious => isViewingCurrentRound ? historyEntries.Count > 0 : selectedIndex > 0;
+    public bool CanGoNext => IsBrowsingHistory;
     public string HistoryPositionText => selectedIndex >= 0 && historyEntries.Count > 0
         ? Loc.F("Chat.Activity.HistoryPosition", selectedIndex + 1, historyEntries.Count)
         : historyEntries.Count > 0
@@ -454,7 +454,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
                 : null;
     public string? DisplayTimeText => currentEntry?.TimeText
         ?? (durableSnapshot?.LastOutcome?.At ?? durableSnapshot?.ObservedAt ?? durableSnapshot?.FirstStartedAt)?.ToLocalTime().ToString("HH:mm");
-    public string? HistoricalOutcomeText => ResolveHistoricalOutcomeText(durableSnapshot);
+    public string? HistoricalOutcomeText => ResolveHistoricalOutcomeText(durableSnapshot, recordedOutcome);
     public bool HasActivitySnapshot => isHistoricalSnapshot && (durableSnapshot is not null
         || !string.IsNullOrEmpty(ActionId) || frozenHistoricalPlan is not null || HasTools || backgroundTasks.Count > 0);
     public string? SnapshotStatus => HasActivitySnapshot && HasCurrentContent ? HistoricalOutcomeText : null;
@@ -781,11 +781,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public void SelectEntry(int index)
     {
         if (index < 0 || index >= historyEntries.Count) return;
-        var latestIdx = historyEntries.Count - 1;
-        isViewingCurrentRound = index == latestIdx;
+        isViewingCurrentRound = false;
         selectedIndex = index;
         currentEntry = historyEntries[index];
-        if (isViewingCurrentRound) newMessagesWhileBrowsing = 0;
         SyncEntrySelectionFlags();
         RaiseAllDisplayProperties();
     }
@@ -808,6 +806,10 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
         isHistoricalSnapshot = historical;
         durableSnapshot = snapshot;
+        if (historical && Member.Receiver.LastOutcome is { ActionId: not null } outcome && outcome.ActionId == ActionId)
+            recordedOutcome = outcome;
+        if (historyRoot != AnchorRootMessageId) isViewingCurrentRound = true;
+        historyRoot = AnchorRootMessageId;
         UpdateEntries(roundMessages, roundHistoryCards, messageIndex);
         UpdatePendingInteractions(nextPending);
         AttachActivityRow(historical ? null : nextActivityRow);
@@ -916,7 +918,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         // Merge round messages + attributed cards chronologically without duplicating pending-only entries
         // unless they also carry historical state (settled/answered cards stay browsable with a card marker).
         var combined = new List<(DateTimeOffset At, MessageItemViewModel? Msg, InteractionCardViewModel? Card)>(nextMessages.Count + nextCards.Count);
-        foreach (var msg in nextMessages) combined.Add((msg.CreatedAt, msg, null));
+        foreach (var msg in nextMessages) combined.Add((msg.ChatTime, msg, null));
         foreach (var card in nextCards) combined.Add((card.CreatedAt, null, card));
         combined.Sort((a, b) => a.At.CompareTo(b.At));
 
@@ -926,13 +928,13 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         for (var i = 0; i < combined.Count; i++)
         {
             var idx = i;
-            var (_, msg, card) = combined[i];
+            var (at, msg, card) = combined[i];
             var mentionsMe = msg is { IsMine: false } && MentionText.MentionsSelf(msg.Body, userCallName);
             var repliesToMe = msg is { ReplyToMessageId: { } targetId }
                 && messageIndex.TryGetValue(targetId, out var targetMsg)
                 && targetMsg.IsMine;
             var existing = i < historyEntries.Count ? historyEntries[i] : null;
-            if (existing is not null && ReferenceEquals(existing.Message, msg) && ReferenceEquals(existing.Card, card)
+            if (existing is not null && existing.CreatedAt == at && ReferenceEquals(existing.Message, msg) && ReferenceEquals(existing.Card, card)
                 && existing.MentionsMe == mentionsMe && existing.RepliesToMe == repliesToMe)
                 continue;
             var entry = new BubbleHistoryEntryViewModel(
@@ -942,29 +944,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             else historyEntries[i] = entry;
         }
 
-        if (historyEntries.Count == 0)
-        {
-            isViewingCurrentRound = true;
-            selectedIndex = -1;
-            currentEntry = null;
-            newMessagesWhileBrowsing = 0;
-            RaiseNavigationCommands();
-            return;
-        }
-
-        if (wasViewingLatest || (pinnedMsg is null && pinnedCard is null))
-        {
-            isViewingCurrentRound = true;
-            selectedIndex = historyEntries.Count - 1;
-            currentEntry = historyEntries[selectedIndex];
-            newMessagesWhileBrowsing = 0;
-            SyncEntrySelectionFlags();
-            RaiseNavigationCommands();
-            return;
-        }
-
-        // Reader is manually browsing an older entry: keep them pinned to that exact item!
-        var pinnedIndex = FindEntryIndex(pinnedMsg, pinnedCard);
+        // Current activity is a separate position after the historical entries.
+        // Preserve an explicit selection even when the reply list opens or closes.
+        var pinnedIndex = wasViewingLatest ? -1 : FindEntryIndex(pinnedMsg, pinnedCard);
         if (pinnedIndex >= 0)
         {
             isViewingCurrentRound = false;
@@ -986,8 +968,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         else
         {
             isViewingCurrentRound = true;
-            selectedIndex = historyEntries.Count - 1;
-            currentEntry = historyEntries[selectedIndex];
+            selectedIndex = -1;
+            currentEntry = null;
             newMessagesWhileBrowsing = 0;
         }
 
@@ -1302,10 +1284,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         }
     }
 
-    private static string? ResolveHistoricalOutcomeText(ChatActivitySnapshotView? snapshot)
+    private static string? ResolveHistoricalOutcomeText(ChatActivitySnapshotView? snapshot, ReceiverOutcome? recorded)
     {
-        if (snapshot is null) return null;
-        if (snapshot.LastOutcome is { } outcome)
+        if ((snapshot?.LastOutcome ?? recorded) is { } outcome)
         {
             return outcome.Outcome switch
             {
@@ -1316,7 +1297,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
                 _ => Loc.T("Chat.Activity.OutcomeUnknown")
             };
         }
-        return snapshot.LastExecution is not null ? Loc.T("Chat.Activity.ObservedNoOutcome") : null;
+        return snapshot?.LastExecution is not null ? Loc.T("Chat.Activity.ObservedNoOutcome") : null;
     }
 
     private static string FormatActivityStatus(string? status) =>
@@ -1449,15 +1430,16 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private void GoNextMessage()
     {
         if (!CanGoNext) return;
-        SelectEntry(selectedIndex + 1);
+        if (selectedIndex == historyEntries.Count - 1) JumpToLatest();
+        else SelectEntry(selectedIndex + 1);
     }
 
     private void JumpToLatest()
     {
         isViewingCurrentRound = true;
         newMessagesWhileBrowsing = 0;
-        selectedIndex = historyEntries.Count - 1;
-        currentEntry = selectedIndex >= 0 ? historyEntries[selectedIndex] : null;
+        selectedIndex = -1;
+        currentEntry = null;
         SyncEntrySelectionFlags();
         RaiseAllDisplayProperties();
     }

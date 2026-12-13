@@ -214,7 +214,7 @@ public partial class FriendActivityBubbleView : UserControl
 
     private void RevealSelectedMarker()
     {
-        if (Bubble is not { ShowsHistoryNavigation: true } bubble || HistoryViewport.ScrollableWidth <= 0 ||
+        if (Bubble is not { ShowsHistoryNavigation: true, SelectedIndex: >= 0 } bubble || HistoryViewport.ScrollableWidth <= 0 ||
             HistorySegmentsBar.ItemContainerGenerator.ContainerFromIndex(bubble.SelectedIndex) is not FrameworkElement marker) return;
         var x = marker.TranslatePoint(default, HistorySegmentsBar).X;
         if (x < HistoryViewport.HorizontalOffset)

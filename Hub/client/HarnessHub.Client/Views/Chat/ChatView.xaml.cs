@@ -576,6 +576,7 @@ public partial class ChatView : UserControl
             StickyRoot.Visibility = Visibility.Collapsed;
             ListSurface.Activate();
         }
+        else Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateStickyRoot);
     }
 
     private void OnListFilterClick(object sender, RoutedEventArgs args)
@@ -1244,82 +1245,33 @@ public partial class ChatView : UserControl
         }
 
         MessageItemViewModel? pinned = null;
-        if (ObservedGroup is { } group && group.InlineThreads.Count > 0 && MessageHistory.ActiveList is { IsLoaded: true } list
+        if (ObservedGroup is { } group && group.ChatStream.ExpandedThreads.Count > 0
+            && MessageHistory.ActiveList is { IsLoaded: true } list && ReferenceEquals(list.ItemsSource, group.ChatItems)
             && FindVisualDescendant<VirtualizingPanel>(list) is { } panel)
         {
-            var viewportHeight = list.ActualHeight;
-            var firstVisible = int.MaxValue;
-            var lastVisible = -1;
+            // Spans can overlap. Use the actual first readable reply, not the
+            // earliest root whose range happens to cross the viewport.
+            var firstTop = list.ActualHeight;
             foreach (var child in panel.Children)
             {
-                if (child is not FrameworkElement { IsVisible: true, ActualHeight: > 0 } container) continue;
-                var index = list.ItemContainerGenerator.IndexFromContainer(container);
-                if (index < 0) continue;
-                double top;
-                try { top = container.TranslatePoint(default, list).Y; }
-                catch (InvalidOperationException) { continue; }
-                if (top + container.ActualHeight <= 0 || top >= viewportHeight) continue;
-                if (index < firstVisible) firstVisible = index;
-                if (index > lastVisible) lastVisible = index;
-            }
-
-            if (lastVisible >= 0)
-            {
-                foreach (var (root, rootIndex, lastIndex) in group.ChatStream.ExpandedThreads)
+                if (child is not ListBoxItem { IsVisible: true, ActualHeight: > 0,
+                    DataContext: MessageItemViewModel { ChatRoot: { } root } } container) continue;
+                var top = container.TranslatePoint(default, list).Y;
+                if (top >= firstTop || top + container.ActualHeight <= 48) continue;
+                var target = root.InlineThread?.TimelineRoot ?? root;
+                if (list.ItemContainerGenerator.ContainerFromItem(target) is FrameworkElement rootRow)
                 {
-                    if (lastIndex < firstVisible || rootIndex > lastVisible) continue;
-
-                    bool rootAbove;
-                    if (list.ItemContainerGenerator.ContainerFromIndex(rootIndex) is FrameworkElement { IsVisible: true, ActualHeight: > 0 } rootContainer)
-                    {
-                        try { rootAbove = rootContainer.TranslatePoint(default, list).Y < -24; }
-                        catch (InvalidOperationException) { rootAbove = false; }
-                    }
-                    else
-                    {
-                        rootAbove = rootIndex < firstVisible;
-                    }
-                    if (!rootAbove) continue;
-
-                    bool repliesInView;
-                    if (lastIndex > lastVisible)
-                    {
-                        repliesInView = true;
-                    }
-                    else
-                    {
-                        repliesInView = false;
-                        for (var i = Math.Min(lastIndex, lastVisible); i > rootIndex; i--)
-                        {
-                            if (list.ItemContainerGenerator.ContainerFromIndex(i) is not FrameworkElement { IsVisible: true, ActualHeight: > 0 } replyContainer)
-                                continue;
-                            try
-                            {
-                                var bottom = replyContainer.TranslatePoint(default, list).Y + replyContainer.ActualHeight;
-                                if (bottom > 110) repliesInView = true;
-                            }
-                            catch (InvalidOperationException) { }
-                            break;
-                        }
-                    }
-
-                    if (!repliesInView) continue;
-                    pinned = root;
-                    break;
+                    if (rootRow.TranslatePoint(default, list).Y >= -24) continue;
                 }
+                else if (list.Items.IndexOf(target) >= list.ItemContainerGenerator.IndexFromContainer(container)) continue;
+                pinned = root;
+                firstTop = top;
             }
         }
 
-        if (pinned is null)
-        {
-            if (StickyRoot.Visibility != Visibility.Collapsed) StickyRoot.Visibility = Visibility.Collapsed;
-            if (StickyRoot.DataContext is not null) StickyRoot.DataContext = null;
-        }
-        else
-        {
-            if (!ReferenceEquals(StickyRoot.DataContext, pinned)) StickyRoot.DataContext = pinned;
-            if (StickyRoot.Visibility != Visibility.Visible) StickyRoot.Visibility = Visibility.Visible;
-        }
+        if (!ReferenceEquals(StickyRoot.DataContext, pinned)) StickyRoot.DataContext = pinned;
+        StickyCount.DataContext = pinned is null ? null : (object?)ObservedGroup!.ChatStream.ThreadBar(pinned) ?? pinned.InlineThread;
+        StickyRoot.Visibility = pinned is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private static T? FindVisualDescendant<T>(DependencyObject root) where T : DependencyObject
@@ -1354,19 +1306,27 @@ public partial class ChatView : UserControl
     {
         CancelComposerPosition();
         navigation?.Cancel();
-        if (StickyRoot.DataContext is not MessageItemViewModel root || ObservedGroup is not { } group) return;
+        if (StickyRoot.DataContext is not MessageItemViewModel root || MessageHistory.ActiveList is not { } list) return;
+        // Preserve a neighbouring topic while removing the current one's replies.
+        // When the whole viewport disappears, the folded root is the nearest useful target.
+        var neighbour = FindVisualDescendant<VirtualizingPanel>(list)?.Children.OfType<ListBoxItem>()
+            .Where(item => item.IsVisible && item.DataContext is MessageItemViewModel other && other.ChatRoot != root)
+            .Select(item => (Row: item.DataContext, Top: item.TranslatePoint(default, list).Y, Height: item.ActualHeight))
+            .Where(item => item.Top < list.ActualHeight && item.Top + item.Height > StickyTopInset())
+            .OrderBy(item => item.Top).FirstOrDefault();
         await ToggleThreadAndRevealAsync(root);
-        if (MessageHistory.ActiveList is { } list)
+        if (!ReferenceEquals(MessageHistory.ActiveList, list)) return;
+        try
         {
-            var target = ResolveThreadRootDisplayTarget(list, root);
-            try
-            {
-                await ChatScroll.ScrollToItemAsync(list, target, CancellationToken.None,
-                    () => ReferenceEquals(MessageHistory.ActiveList, list), smooth: false);
-            }
-            catch (OperationCanceledException) { }
-            catch (InvalidOperationException) { }
+            bool Current() => ReferenceEquals(MessageHistory.ActiveList, list);
+            if (neighbour is { Row: not null } keep && list.Items.Contains(keep.Row))
+                await ChatScroll.ScrollToElementAsync(list, keep.Row, null, CancellationToken.None, Current,
+                    () => keep.Top, markLocation: false);
+            else
+                await ChatScroll.ScrollToItemAsync(list, ResolveThreadRootDisplayTarget(list, root), CancellationToken.None, Current);
         }
+        catch (OperationCanceledException) { }
+        catch (InvalidOperationException) { }
     }
 
     private object ResolveThreadRootDisplayTarget(ListBox list, MessageItemViewModel root)
@@ -1399,9 +1359,10 @@ public partial class ChatView : UserControl
         if (ObservedGroup is not { } group) return;
         CancelComposerPosition();
         navigation?.Cancel();
+        HoldReadingPosition();
         if (group.ChatStream.ToggleLocalThread(root))
         {
-            UpdateStickyRoot();
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateStickyRoot);
             return;
         }
         var opening = !root.IsThreadExpanded;
@@ -1417,7 +1378,7 @@ public partial class ChatView : UserControl
         {
             return;
         }
-        UpdateStickyRoot();
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateStickyRoot);
         if (!opening || MessageHistory.ActiveList is not { } list) return;
         var version = ChatScroll.NavigationVersion(list);
         bool Current() => ReferenceEquals(ObservedGroup, group) && ReferenceEquals(MessageHistory.ActiveList, list)
@@ -1431,8 +1392,17 @@ public partial class ChatView : UserControl
             thread.Replies.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId is { } id
                 && ReferenceEquals(group.ChatStream.DisplayParent(id), root)) is { } reply)
         {
-            await RevealLoadedReplyAsync(thread, reply);
+            // A distant late reply should not scroll past intervening conversations.
+            var at = list.Items.IndexOf(root);
+            if (at >= 0 && list.Items.IndexOf(reply) == at + 2) await RevealLoadedReplyAsync(thread, reply);
         }
+    }
+
+    private void OnChatRootClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: MessageItemViewModel { ChatRoot.MessageId: { } id } }) return;
+        args.Handled = true;
+        _ = JumpToMessageByIdSafeAsync(id);
     }
 
     private void OnQuoteJumpClick(object sender, RoutedEventArgs args)

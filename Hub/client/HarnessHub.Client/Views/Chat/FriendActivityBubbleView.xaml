@@ -940,12 +940,11 @@
                                 AutomationProperties.Name="{loc:T Chat.Activity.NextMessage}">
                             <controls:HubIcon Kind="ChevronRight" Width="16" Height="16" />
                         </Button>
-                        <Button x:Name="LatestMessageButton" Grid.Column="3" Style="{StaticResource HistoryArrow}"
-                                Foreground="{DynamicResource Brush.AccentStrong}"
-                                Visibility="{Binding ComputedHorizontalScrollBarVisibility, ElementName=HistoryViewport}"
+                        <Button x:Name="LatestMessageButton" Grid.Column="3" Style="{StaticResource CompactGhostBtn}"
+                                Height="28" Padding="6,0" FontSize="12" Foreground="{DynamicResource Brush.AccentStrong}"
                                 Command="{Binding JumpToLatestCommand}" ToolTip="{loc:T Chat.Activity.BackToLatest}"
                                 AutomationProperties.Name="{loc:T Chat.Activity.BackToLatest}">
-                            <controls:HubIcon Kind="JumpToEnd" Width="17" Height="17" />
+                            <TextBlock Text="{loc:T Chat.Activity.CurrentActivity}" />
                         </Button>
                     </Grid>
                     <Grid>
@@ -1096,16 +1095,8 @@
                                                        Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </DockPanel>
-                                    <TextBlock Text="{Binding ActionCommandText}" Margin="0,6,0,0"
-                                               FontFamily="{StaticResource Font.Code}" FontSize="12"
-                                               Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap"
-                                               Visibility="{Binding HasActionCommandText, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBlock Text="{Binding PlainBody}" Margin="0,5,0,0" FontSize="12.5"
-                                               Foreground="{DynamicResource Brush.TextMuted}" TextWrapping="Wrap"
-                                               Visibility="{Binding PlainBody, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBlock Text="{Binding AnswerSummary}" Margin="0,5,0,0" FontSize="12" FontWeight="Medium"
-                                               Foreground="{DynamicResource Brush.AccentStrong}" TextWrapping="Wrap"
-                                               Visibility="{Binding AnswerSummary, Converter={StaticResource VisibleWhen}}" />
+                                    <ContentControl Content="{Binding}" Tag="TimelineApproval" Margin="0,6,0,0"
+                                                    HorizontalContentAlignment="Stretch" Focusable="False" />
                                 </StackPanel>
                             </Border>
 

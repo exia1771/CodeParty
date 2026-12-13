@@ -236,7 +236,8 @@ internal static class ChatRedesignPhase1Checks
         // 2. Verify unattributed message is NEVER suppressed from its real chronological position!
         var itemsR1 = group.ChatItems.ToList();
         var aliceBubbleR1 = itemsR1.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId);
-        Assert(aliceBubbleR1.AnchorRootMessageId == root1Id && aliceBubbleR1.CurrentMessage == aliceM2
+        Assert(aliceBubbleR1.AnchorRootMessageId == root1Id && aliceBubbleR1.CurrentEntry is null
+            && aliceBubbleR1.HistoryEntries.Last().Message == aliceM2
             && group.ChatStream.DisplayParent(aliceM1Id)?.MessageId == root1Id
             && group.ChatStream.DisplayParent(aliceM2Id)?.MessageId == root1Id,
             "Alice Round 1 messages and activity did not share their user root");
@@ -1269,8 +1270,11 @@ internal static class ChatRedesignPhase1Checks
             group.RefreshChatStream();
 
             Settle();
-            Assert(!group.ChatItems.Contains(publicReply) && bubble.CurrentMessage == publicReply && !summary.IsVisible,
-                "a folded public message did not replace the activity summary");
+            var liveView = Descendants<FriendActivityBubbleView>(chat).Single(item => item.DataContext == bubble);
+            var liveSummary = (TextBlock)liveView.FindName("LiveOnlyBodyText");
+            Assert(!group.ChatItems.Contains(publicReply) && bubble.CurrentEntry is null && liveSummary.IsVisible
+                && bubble.HistoryEntries.Single().Message == publicReply && bubble.ShowsHistoryNavigation,
+                $"folded progress or history missing (standalone={group.ChatItems.Contains(publicReply)}, selected={bubble.SelectedIndex}, visible={liveSummary.IsVisible}, count={bubble.TotalEntryCount})");
             group.ChatStream.ExpandForNavigation(publicReply.MessageId.Value);
             var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
             list.ScrollIntoView(publicReply);

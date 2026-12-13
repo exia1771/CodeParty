@@ -168,6 +168,12 @@ public partial class ChatNavigator
             {
                 foreach (var card in run.Cards) rootPositions.TryAdd(card.MessageId, index);
             }
+            else if (item is FriendActivityBubbleViewModel bubble)
+            {
+                foreach (var entry in bubble.HistoryEntries)
+                    if (entry.Card is { } card) rootPositions.TryAdd(card.MessageId, index);
+                foreach (var pending in bubble.PendingInteractions) rootPositions.TryAdd(pending.MessageId, index);
+            }
             else if (item is InteractionCardViewModel interaction) rootPositions.TryAdd(interaction.MessageId, index);
             else if (item is DecisionCardViewModel decision) rootPositions.TryAdd(decision.MessageId, index);
             else if (item is MessageItemViewModel { IsReply: false } message)
