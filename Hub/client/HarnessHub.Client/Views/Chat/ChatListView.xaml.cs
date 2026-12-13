@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
@@ -1759,6 +1760,93 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         if (args.NewValue is true && sender is FrameworkElement { IsLoaded: true } detail)
             Motion.Enter(detail, offsetY: -4, duration: Motion.Feedback);
+    }
+
+    /// <summary>
+    /// Oversized expanded details keep the wheel inside the innermost overflowing detail container,
+    /// including at its scroll boundaries, while short details forward the wheel to the outer list.
+    /// </summary>
+    private void OnDetailPreviewMouseWheel(object sender, MouseWheelEventArgs args)
+    {
+        if (args.Handled || args.Delta == 0 || sender is not ScrollViewer viewer) return;
+        var source = args.OriginalSource as DependencyObject;
+        if (Keyboard.Modifiers == ModifierKeys.Shift && HasScrollableHorizontalDescendant(source, viewer)) return;
+        if (HasScrollableVerticalDescendant(source, viewer)) return;
+
+        if (viewer.ScrollableHeight > 0.5)
+        {
+            var step = SystemParameters.WheelScrollLines == -1
+                ? Math.Max(1d, viewer.ViewportHeight)
+                : Math.Max(1, SystemParameters.WheelScrollLines) * 16d;
+            var delta = args.Delta / (double)Mouse.MouseWheelDeltaForOneLine * step;
+            viewer.ScrollToVerticalOffset(Math.Clamp(viewer.VerticalOffset - delta, 0, viewer.ScrollableHeight));
+            args.Handled = true;
+            return;
+        }
+
+        if (FindDescendant<ScrollViewer>(Rows) is not { } outer || ReferenceEquals(outer, viewer)) return;
+        args.Handled = true;
+        outer.RaiseEvent(new MouseWheelEventArgs(args.MouseDevice, args.Timestamp, args.Delta)
+        {
+            RoutedEvent = MouseWheelEvent,
+            Source = outer
+        });
+    }
+
+    private void OnDetailScrollVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (args.NewValue is false && IsVisible && sender is ScrollViewer viewer)
+            viewer.ScrollToVerticalOffset(0);
+    }
+
+    private void OnDetailScrollDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (args.OldValue is not null && !ReferenceEquals(args.OldValue, args.NewValue) && sender is ScrollViewer viewer)
+            viewer.ScrollToVerticalOffset(0);
+    }
+
+    private static DependencyObject? ParentOf(DependencyObject element) =>
+        element is Visual or System.Windows.Media.Media3D.Visual3D
+            ? VisualTreeHelper.GetParent(element)
+            : LogicalTreeHelper.GetParent(element) ?? (element is ContentElement content ? ContentOperations.GetParent(content) : null);
+
+    private static bool HasScrollableVerticalDescendant(DependencyObject? source, ScrollViewer current)
+    {
+        for (var node = source; node is not null && !ReferenceEquals(node, current); node = ParentOf(node))
+        {
+            if (node is ScrollViewer nested
+                && nested.VerticalScrollBarVisibility != ScrollBarVisibility.Disabled
+                && nested.ScrollableHeight > 0.5)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasScrollableHorizontalDescendant(DependencyObject? source, ScrollViewer current)
+    {
+        for (var node = source; node is not null && !ReferenceEquals(node, current); node = ParentOf(node))
+        {
+            if (node is ScrollViewer nested
+                && nested.HorizontalScrollBarVisibility != ScrollBarVisibility.Disabled
+                && nested.ScrollableWidth > 0.5)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is T match) return match;
+            if (FindDescendant<T>(child) is { } nested) return nested;
+        }
+        return null;
     }
 
     private void SetActivityExpanded(ChatListActivityRowViewModel row, bool expanded)

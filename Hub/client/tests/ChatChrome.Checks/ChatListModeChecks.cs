@@ -2,6 +2,8 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Ellipse = System.Windows.Shapes.Ellipse;
@@ -871,6 +873,9 @@ internal static class ChatListModeChecks
                 Pause(200);
                 Assert(!surface.Filter!.ShowTools && !surface.Filter.ShowSkills,
                     "the panel's 工具与 Skill switch did not drive the real filter");
+                Assert(!string.IsNullOrWhiteSpace(surface.Filter.Summary)
+                    && !Descendants<TextBlock>(panel).Any(text => string.Equals(text.Text, surface.Filter.Summary, StringComparison.Ordinal)),
+                    "combined filter panel still rendered the removed bottom summary caption");
                 Save(panelWindow, output, "list-mode-filter-panel-light.png");
                 toolsCheck.IsChecked = true;
                 Pause(150);
@@ -1347,6 +1352,716 @@ internal static class ChatListModeChecks
         {
             window.Close();
             group.TimelineActivities?.Dispose();
+            Drain();
+        }
+
+        CheckExpandedDetailBoundsAndFilterPanel(output);
+    }
+
+    internal static void CheckExpandedDetailBoundsAndFilterPanel(string? output)
+    {
+        const double itemMaxHeight = 280d;
+        const double groupMaxHeight = 420d;
+
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var friend = new MemberViewModel("合成轨迹好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = agentId,
+            MembershipId = membershipId
+        };
+        friend.SetShowThoughts(true);
+        var group = new GroupViewModel("轨迹详情限高验证", "合成数据", [Colors.CadetBlue, Colors.SteelBlue], [friend], new Channel())
+        {
+            ProjectId = projectId
+        };
+        group.SetUserCallName("Exia");
+
+        var baseTime = DateTimeOffset.Now.AddMinutes(-90);
+        var cursor = baseTime;
+        DateTimeOffset NextTime() => cursor = cursor.AddSeconds(15);
+
+        static string LongLines(string prefix, string token, int lines) =>
+            string.Join("\n", Enumerable.Range(1, lines).Select(i =>
+                i == 2
+                    ? $"{prefix} 第 {i:00} 行：{token} — 用于核对展开详情内部滚动与局部选中复制。"
+                    : $"{prefix} 第 {i:00} 行：合成超长轨迹详情内容，用于验证超过高度上限时只在该条内部滚动且在窄窗下自动换行。"));
+
+        void AddSeparator(string label)
+        {
+            var at = NextTime();
+            group.AppendTimeline(new MessageItemViewModel(null, label, at) { MessageId = Guid.NewGuid() }, at);
+        }
+
+        // 顶部填充若干普通消息，保证外层 Rows 列表本身足够长（可滚动）。
+        for (var i = 1; i <= 12; i++) AddSeparator($"外层列表顶部填充消息 {i:00}");
+
+        // 1. 会话消息：短详情 vs 超长详情
+        var shortMessageAt = NextTime();
+        var shortMessage = new MessageItemViewModel(friend, "短消息详情：按内容自然展开，不出现内部滚动条。", shortMessageAt)
+        {
+            MessageId = Guid.NewGuid()
+        };
+        group.AppendTimeline(shortMessage, shortMessageAt);
+        AddSeparator("消息分隔 1");
+
+        const string messageCopyToken = "MSG_COPY_TOKEN_720";
+        var longMessageAt = NextTime();
+        var longMessage = new MessageItemViewModel(friend, LongLines("会话消息", messageCopyToken, 44), longMessageAt)
+        {
+            MessageId = Guid.NewGuid()
+        };
+        group.AppendTimeline(longMessage, longMessageAt);
+        AddSeparator("消息分隔 2");
+
+        // 2. 思考：短详情 vs 超长详情
+        var shortThoughtAt = NextTime();
+        AddSeparator("思考分隔 1");
+        const string thoughtCopyToken = "THOUGHT_COPY_TOKEN_720";
+        var longThoughtAt = NextTime();
+        AddSeparator("思考分隔 2");
+
+        // 3. 活动：短工具 vs 超长工具 vs 超长计划
+        var shortActivityAt = NextTime();
+        AddSeparator("活动分隔 1");
+        const string activityCopyToken = "ACTIVITY_COPY_TOKEN_720";
+        var longActivityAt = NextTime();
+        AddSeparator("活动分隔 2");
+        var longPlanAt = NextTime();
+        AddSeparator("活动分隔 3");
+
+        // 4. 后台：短命令 vs 超长命令 vs 超长子帮手操作历史
+        var shortCommandAt = NextTime();
+        AddSeparator("后台分隔 1");
+        const string backgroundCopyToken = "BG_COPY_TOKEN_720";
+        var longCommandAt = NextTime();
+        AddSeparator("后台分隔 2");
+        var longSubagentAt = NextTime();
+        AddSeparator("后台分隔 3");
+
+        // 5. 聚合详情：短聚合（2 条）vs 超长聚合（16 条，内含短子条与超长子条）
+        var shortGroupStart = NextTime();
+        AddSeparator("聚合分隔 1");
+        var longGroupStart = NextTime();
+        const string groupChildCopyToken = "GROUP_CHILD_COPY_TOKEN_720";
+        for (var i = 0; i < 16; i++) NextTime();
+
+        // 底部再补若干普通消息，保证向上/向下滚动外层列表都有余量。
+        for (var i = 1; i <= 12; i++) AddSeparator($"外层列表底部填充消息 {i:00}");
+
+        // 工作快照：提供短思考、超长思考以及超长计划步骤（22 步）
+        var planUpdatedAt = longPlanAt;
+        var longPlanEntries = Enumerable.Range(1, 22)
+            .Select(i => new ReceiverWorkPlanEntry
+            {
+                Id = $"plan-step-{i:00}",
+                Text = $"计划步骤 {i:00}：核对轨迹详情限高、滚动边界与窄窗换行（合成数据）",
+                Status = i <= 6 ? ReceiverWorkPlanStatuses.Completed : i == 7 ? ReceiverWorkPlanStatuses.InProgress : ReceiverWorkPlanStatuses.Pending
+            })
+            .ToArray();
+
+        var owner = new WorkOwner(agentId, friend.Name, friend.Initial, friend.StartColor, friend.EndColor, friend.AvatarImage, true);
+        var workSnapshot = new ReceiverWorkSnapshot
+        {
+            UpdatedAt = cursor,
+            PlanUpdatedAt = planUpdatedAt,
+            Files = [],
+            Plan = longPlanEntries,
+            Steps = [],
+            UnplannedActivity = new ReceiverWorkActivity
+            {
+                Items =
+                [
+                    new ReceiverWorkItem
+                    {
+                        Id = "thought-short", Kind = ReceiverWorkItemKinds.Thought, Status = ReceiverWorkItemStatuses.Completed,
+                        StartedAt = shortThoughtAt, EndedAt = shortThoughtAt.AddSeconds(1), DurationMs = 420,
+                        Title = "短思考", Text = "短思考详情：只有一行，应按自然高度展开。"
+                    },
+                    new ReceiverWorkItem
+                    {
+                        Id = "thought-long", Kind = ReceiverWorkItemKinds.Thought, Status = ReceiverWorkItemStatuses.Completed,
+                        StartedAt = longThoughtAt, EndedAt = longThoughtAt.AddSeconds(2), DurationMs = 1800,
+                        Title = "超长思考", Text = LongLines("思考正文", thoughtCopyToken, 44)
+                    }
+                ]
+            }
+        };
+        group.Work.Apply(new ReceiverWorkListView
+        {
+            ProjectId = projectId,
+            Items =
+            [
+                new ReceiverWorkView
+                {
+                    AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId,
+                    SessionKey = "detail-scroll-session", Revision = 1, ReceivedAt = cursor, Current = true,
+                    Snapshot = workSnapshot, BranchId = branchId
+                }
+            ]
+        }, new Dictionary<Guid, WorkOwner> { [agentId] = owner });
+
+        // 后台任务：短命令、超长命令、超长子帮手
+        var shortBgTask = new ReceiverBackgroundTask
+        {
+            Id = "bg-short-cmd", Kind = ReceiverBackgroundTaskKinds.Command,
+            Title = "短后台命令", Detail = "echo ok", Result = "ok",
+            Status = ReceiverWorkItemStatuses.Completed, StartedAt = shortCommandAt, EndedAt = shortCommandAt.AddSeconds(1),
+            UpdatedAt = shortCommandAt.AddSeconds(1), DurationMs = 120
+        };
+        var longBgTask = new ReceiverBackgroundTask
+        {
+            Id = "bg-long-cmd", Kind = ReceiverBackgroundTaskKinds.Command,
+            Title = "超长后台命令",
+            Detail = LongLines("命令详情", backgroundCopyToken, 24),
+            Result = LongLines("命令输出", "BG_OUTPUT_LINE", 28),
+            Status = ReceiverWorkItemStatuses.Completed, StartedAt = longCommandAt, EndedAt = longCommandAt.AddSeconds(3),
+            UpdatedAt = longCommandAt.AddSeconds(3), DurationMs = 3100
+        };
+        var longSubagentTask = new ReceiverBackgroundTask
+        {
+            Id = "bg-long-subagent", Kind = ReceiverBackgroundTaskKinds.Subagent,
+            Title = "超长子帮手操作列表",
+            Status = ReceiverWorkItemStatuses.Completed, StartedAt = longSubagentAt, EndedAt = longSubagentAt.AddSeconds(5),
+            UpdatedAt = longSubagentAt.AddSeconds(5), DurationMs = 5000, ActivityCount = 24
+        };
+        var shortBgView = new BackgroundTaskView
+        {
+            AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId, BranchId = branchId,
+            SessionKey = "detail-scroll-session", ReceivedAt = cursor, Live = false, Task = shortBgTask
+        };
+        var longBgView = new BackgroundTaskView
+        {
+            AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId, BranchId = branchId,
+            SessionKey = "detail-scroll-session", ReceivedAt = cursor, Live = false, Task = longBgTask
+        };
+        var longSubagentView = new BackgroundTaskView
+        {
+            AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId, BranchId = branchId,
+            SessionKey = "detail-scroll-session", ReceivedAt = cursor, Live = false, Task = longSubagentTask
+        };
+        group.Background.Apply(
+            [shortBgView, longBgView, longSubagentView],
+            [
+                BackgroundTaskRow.Create(shortBgView, owner, cursor),
+                BackgroundTaskRow.Create(longBgView, owner, cursor),
+                BackgroundTaskRow.Create(longSubagentView, owner, cursor)
+            ]);
+
+        var subagentItem = group.Background.Items.Single(item => item.Row.Source.Task.Id == "bg-long-subagent");
+        subagentItem.ApplyHistory(
+            Enumerable.Range(1, 24).Select(i => new ReceiverBackgroundTaskOperation
+            {
+                Id = $"op-{i:00}", Tool = "read",
+                Summary = $"子帮手操作 {i:00}：核对轨迹后台详情内部滚动与窄窗表现",
+                At = longSubagentAt.AddMilliseconds(i * 100), Status = "completed", DurationMs = 95
+            }).ToArray(),
+            cursor,
+            subagentItem.HistoryRevision);
+
+        // 时间线活动：短活动、超长工具活动、超长计划活动、短聚合（2 条）、超长聚合（16 条）
+        var activityViews = new List<TimelineActivityView>
+        {
+            new()
+            {
+                Sequence = 1, ActivityId = "act-short", AgentId = agentId, MembershipId = membershipId,
+                BranchId = branchId, SessionKey = "detail-scroll-session", Kind = "tool", Subtype = "read",
+                Summary = "短活动详情：读取单个配置文件", Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = shortActivityAt, EndedAt = shortActivityAt.AddMilliseconds(180), ObservedAt = shortActivityAt,
+                DurationMs = 180, TimeSource = "receiver_observed"
+            },
+            new()
+            {
+                Sequence = 2, ActivityId = "act-long", AgentId = agentId, MembershipId = membershipId,
+                BranchId = branchId, SessionKey = "detail-scroll-session", Kind = "tool", Subtype = "command",
+                Summary = LongLines("工具详情", activityCopyToken, 44), Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = longActivityAt, EndedAt = longActivityAt.AddSeconds(2), ObservedAt = longActivityAt,
+                DurationMs = 2100, TimeSource = "receiver_observed"
+            },
+            new()
+            {
+                Sequence = 3, ActivityId = "act-long-plan", AgentId = agentId, MembershipId = membershipId,
+                BranchId = branchId, SessionKey = "detail-scroll-session", Kind = "plan", Subtype = "adjustment",
+                Summary = "更新为 22 步执行计划", Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = longPlanAt, ObservedAt = longPlanAt, PlanUpdatedAt = planUpdatedAt,
+                StepsTotal = 22, StepsCompleted = 6, StepsInProgress = 1, TimeSource = "receiver_observed"
+            },
+            new()
+            {
+                Sequence = 4, ActivityId = "grp-short-1", AgentId = agentId, MembershipId = membershipId,
+                BranchId = branchId, SessionKey = "detail-scroll-session", Kind = "tool", Subtype = "read",
+                Summary = "短聚合子活动 1", Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = shortGroupStart, EndedAt = shortGroupStart.AddMilliseconds(120), ObservedAt = shortGroupStart,
+                DurationMs = 120, TimeSource = "receiver_observed"
+            },
+            new()
+            {
+                Sequence = 5, ActivityId = "grp-short-2", AgentId = agentId, MembershipId = membershipId,
+                BranchId = branchId, SessionKey = "detail-scroll-session", Kind = "tool", Subtype = "search",
+                Summary = "短聚合子活动 2", Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = shortGroupStart.AddSeconds(1), EndedAt = shortGroupStart.AddSeconds(2), ObservedAt = shortGroupStart.AddSeconds(1),
+                DurationMs = 150, TimeSource = "receiver_observed"
+            }
+        };
+        for (var i = 0; i < 16; i++)
+        {
+            var at = longGroupStart.AddSeconds(i);
+            activityViews.Add(new TimelineActivityView
+            {
+                Sequence = 10 + i,
+                ActivityId = $"grp-long-{i:00}",
+                AgentId = agentId,
+                MembershipId = membershipId,
+                BranchId = branchId,
+                SessionKey = "detail-scroll-session",
+                Kind = "tool",
+                Subtype = i % 2 == 0 ? "read" : "command",
+                Summary = i == 0
+                    ? "聚合组内短子活动：滚轮应继续驱动外层超长聚合区。"
+                    : i == 1
+                        ? LongLines("聚合内超长子活动", groupChildCopyToken, 44)
+                        : $"聚合组内常规活动 {i:00}：验证聚合详情超过高度上限后内部滚动。",
+                Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = at,
+                EndedAt = at.AddMilliseconds(200),
+                ObservedAt = at,
+                DurationMs = 200,
+                TimeSource = "receiver_observed"
+            });
+        }
+
+        var activityPage = new TimelineActivityPage(projectId, branchId, activityViews, false, 30, null, "complete");
+        var never = SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name));
+        var admin = SearchChecksProxy.Make<IAdminService>((method, _) =>
+            method.Name == nameof(IAdminService.GetTimelineActivitiesAsync)
+                ? Task.FromResult(activityPage)
+                : throw new NotSupportedException(method.Name));
+        var gateway = new ServiceGateway(never,
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, TimelineActivities = true });
+        var feed = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
+        group.SetTimelineActivities(feed);
+        feed.Start();
+
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 860, 820);
+        try
+        {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)view.FindName("MessageHistory"));
+            view.SetListMode(true);
+            Pause(450);
+
+            var surface = (ChatListView)view.FindName("ListSurface");
+            var list = (ListBox)surface.FindName("Rows");
+            var outerScroll = Descendants<ScrollViewer>(list).First();
+            list.UpdateLayout();
+            Drain();
+            Assert(outerScroll.ScrollableHeight > 200,
+                $"outer trajectory list must be scrollable to test wheel isolation (ScrollableHeight={outerScroll.ScrollableHeight:F1})");
+
+            static void SendWheel(IInputElement target, int delta)
+            {
+                var preview = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, delta)
+                {
+                    RoutedEvent = UIElement.PreviewMouseWheelEvent,
+                    Source = target
+                };
+                target.RaiseEvent(preview);
+                if (!preview.Handled)
+                {
+                    target.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, delta)
+                    {
+                        RoutedEvent = UIElement.MouseWheelEvent,
+                        Source = target
+                    });
+                }
+                Drain();
+            }
+
+            static void AssertTextBoxCopy(TextBox text, string token, string label)
+            {
+                var start = text.Text.IndexOf(token, StringComparison.Ordinal);
+                Assert(start >= 0, $"{label}: copy token '{token}' missing");
+                var glyph = text.GetRectFromCharacterIndex(start);
+                Assert(!glyph.IsEmpty && text.InputHitTest(new Point(glyph.Left + 1, glyph.Top + glyph.Height / 2)) is not null,
+                    $"{label}: text could not be hit-tested inside detail scroll");
+                text.Select(start, token.Length);
+                string? copied = null;
+                DataObjectCopyingEventHandler capture = (_, args) =>
+                {
+                    copied = args.DataObject.GetData(DataFormats.UnicodeText) as string;
+                    args.CancelCommand();
+                };
+                DataObject.AddCopyingHandler(text, capture);
+                try
+                {
+                    Assert(ApplicationCommands.Copy.CanExecute(null, text), $"{label}: Copy command disabled");
+                    ApplicationCommands.Copy.Execute(null, text);
+                    Assert(copied == token, $"{label}: copied '{copied}' instead of '{token}'");
+                }
+                finally { DataObject.RemoveCopyingHandler(text, capture); }
+            }
+
+            static void AssertMessageCopy(SelectableMessage message, string token, string label)
+            {
+                TextPointer? startPtr = null;
+                TextPointer? endPtr = null;
+                for (var p = message.Document.ContentStart; p is not null; p = p.GetNextContextPosition(LogicalDirection.Forward))
+                {
+                    if (p.GetPointerContext(LogicalDirection.Forward) != TextPointerContext.Text) continue;
+                    var runText = p.GetTextInRun(LogicalDirection.Forward);
+                    var idx = runText.IndexOf(token, StringComparison.Ordinal);
+                    if (idx < 0) continue;
+                    startPtr = p.GetPositionAtOffset(idx, LogicalDirection.Forward);
+                    endPtr = startPtr?.GetPositionAtOffset(token.Length, LogicalDirection.Forward);
+                    break;
+                }
+                Assert(startPtr is not null && endPtr is not null, $"{label}: token '{token}' not found in SelectableMessage");
+                var rect = startPtr!.GetCharacterRect(LogicalDirection.Forward);
+                Assert(!rect.IsEmpty && message.InputHitTest(new Point(rect.Left + 1, rect.Top + rect.Height / 2)) is not null,
+                    $"{label}: SelectableMessage token could not be hit-tested");
+                message.Selection.Select(startPtr, endPtr!);
+                Assert(message.Selection.Text == token && ApplicationCommands.Copy.CanExecute(null, message),
+                    $"{label}: SelectableMessage selection/copy failed (selected='{message.Selection.Text}')");
+            }
+
+            FrameworkElement RealizeTopRow(object row)
+            {
+                list.ScrollIntoView(row);
+                list.UpdateLayout();
+                Pause(120);
+                list.UpdateLayout();
+                var container = list.ItemContainerGenerator.ContainerFromItem(row) as FrameworkElement;
+                for (var attempt = 0; container is null && attempt < 4; attempt++)
+                {
+                    list.ScrollIntoView(row);
+                    Pause(150);
+                    list.UpdateLayout();
+                    container = list.ItemContainerGenerator.ContainerFromItem(row) as FrameworkElement;
+                }
+                return container ?? throw new InvalidOperationException($"row {row.GetType().Name} was not realized");
+            }
+
+            void CenterInOuter(FrameworkElement container)
+            {
+                outerScroll.UpdateLayout();
+                var top = container.TranslatePoint(default, outerScroll).Y;
+                var target = Math.Clamp(outerScroll.VerticalOffset + top - 80, 40, Math.Max(40, outerScroll.ScrollableHeight - 40));
+                outerScroll.ScrollToVerticalOffset(target);
+                list.UpdateLayout();
+                Drain();
+            }
+
+            void AssertNoHorizontalOverflow(FrameworkElement container, ScrollViewer detailScroll, string label)
+            {
+                container.UpdateLayout();
+                detailScroll.UpdateLayout();
+                var right = detailScroll.TransformToAncestor(container).Transform(new Point(detailScroll.ActualWidth, 0)).X;
+                Assert(right <= container.ActualWidth + 0.5,
+                    $"{label}: detail scroll right edge {right:F1} exceeded row width {container.ActualWidth:F1}");
+                Assert(detailScroll.ScrollableWidth <= 0.5,
+                    $"{label}: detail scroll introduced horizontal overflow (ScrollableWidth={detailScroll.ScrollableWidth:F1})");
+            }
+
+            void CheckShortDetail(object row, Action<bool> setExpanded, Func<FrameworkElement, IInputElement> wheelTarget,
+                double maxShortHeight, string label)
+            {
+                setExpanded(true);
+                Drain();
+                var container = RealizeTopRow(row);
+                CenterInOuter(container);
+                var detailScroll = Descendants<ScrollViewer>(container).First(sv => sv.Name is "DetailScroll" or "GroupDetailScroll");
+                detailScroll.UpdateLayout();
+                Assert(detailScroll.IsVisible, $"{label}: short detail scroll was not visible");
+                Assert(detailScroll.ScrollableHeight <= 0.5
+                    && detailScroll.ComputedVerticalScrollBarVisibility == Visibility.Collapsed
+                    && detailScroll.ActualHeight > 0 && detailScroll.ActualHeight < maxShortHeight,
+                    $"{label}: short detail should size to content without scrollbar (H={detailScroll.ActualHeight:F1}, scrollable={detailScroll.ScrollableHeight:F1}, vis={detailScroll.ComputedVerticalScrollBarVisibility})");
+                AssertNoHorizontalOverflow(container, detailScroll, label);
+
+                var outerBefore = outerScroll.VerticalOffset;
+                var direction = outerBefore < outerScroll.ScrollableHeight - 40 ? -120 : 120;
+                SendWheel(wheelTarget(container), direction);
+                Assert(Math.Abs(outerScroll.VerticalOffset - outerBefore) > 1,
+                    $"{label}: wheel over short detail did not scroll outer list ({outerBefore:F1} -> {outerScroll.VerticalOffset:F1})");
+                setExpanded(false);
+                Drain();
+            }
+
+            void CheckLongDetail(object row, Action<bool> setExpanded, Func<FrameworkElement, IInputElement> wheelTarget,
+                double maxCap, Action<FrameworkElement>? verifyCopy, string label, bool keepExpanded = false)
+            {
+                setExpanded(true);
+                Drain();
+                var container = RealizeTopRow(row);
+                CenterInOuter(container);
+                var detailScroll = Descendants<ScrollViewer>(container).First(sv => sv.Name is "DetailScroll" or "GroupDetailScroll");
+                detailScroll.UpdateLayout();
+                Assert(detailScroll.IsVisible, $"{label}: long detail scroll was not visible");
+                Assert(detailScroll.ActualHeight <= maxCap + 0.5
+                    && detailScroll.ScrollableHeight > 80
+                    && detailScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible,
+                    $"{label}: oversized detail did not cap at {maxCap} DIP with internal scroll (H={detailScroll.ActualHeight:F1}, scrollable={detailScroll.ScrollableHeight:F1}, vis={detailScroll.ComputedVerticalScrollBarVisibility})");
+                AssertNoHorizontalOverflow(container, detailScroll, label);
+
+                // 内部滚轮：只滚动该条内部，外层列表保持原地不动。
+                detailScroll.ScrollToVerticalOffset(0);
+                Drain();
+                var outerBefore = outerScroll.VerticalOffset;
+                SendWheel(wheelTarget(container), -120);
+                Assert(detailScroll.VerticalOffset > 1,
+                    $"{label}: wheel down did not scroll inner detail (offset={detailScroll.VerticalOffset:F1})");
+                Assert(Math.Abs(outerScroll.VerticalOffset - outerBefore) <= 0.5,
+                    $"{label}: scrolling inner detail moved outer list ({outerBefore:F1} -> {outerScroll.VerticalOffset:F1})");
+
+                // 滚到底部边界后再继续向下滚：仍锁定在该条内部，不泄漏给外层列表。
+                detailScroll.ScrollToVerticalOffset(detailScroll.ScrollableHeight);
+                Drain();
+                SendWheel(wheelTarget(container), -120);
+                Assert(Math.Abs(outerScroll.VerticalOffset - outerBefore) <= 0.5,
+                    $"{label}: wheel at inner bottom boundary leaked to outer list ({outerBefore:F1} -> {outerScroll.VerticalOffset:F1})");
+
+                // 复制检查前滚回顶部，确保目标字符在可视区内可命中并可复制。
+                detailScroll.ScrollToVerticalOffset(0);
+                Drain();
+                verifyCopy?.Invoke(container);
+
+                // 收起再展开：内部滚动位置归零。
+                detailScroll.ScrollToVerticalOffset(Math.Min(120, detailScroll.ScrollableHeight));
+                Drain();
+                Assert(detailScroll.VerticalOffset > 10, $"{label}: test setup failed to scroll detail before collapse");
+                setExpanded(false);
+                Drain();
+                setExpanded(true);
+                Drain();
+                container = RealizeTopRow(row);
+                detailScroll = Descendants<ScrollViewer>(container).First(sv => sv.Name is "DetailScroll" or "GroupDetailScroll");
+                Assert(detailScroll.VerticalOffset <= 0.5,
+                    $"{label}: reopening collapsed detail did not reset scroll offset (offset={detailScroll.VerticalOffset:F1})");
+
+                if (!keepExpanded)
+                {
+                    setExpanded(false);
+                    Drain();
+                }
+            }
+
+            // A. 组合筛选面板：开启多项筛选时底部不再出现摘要文案
+            var filterPopup = (Popup)view.FindName("ListFilterPopup");
+            surface.Filter!.InvolvesMe = true;
+            surface.Filter.ShowToolsAndSkills = false;
+            surface.Filter.Granularity = ChatListGranularity.Expanded;
+            surface.Filter.ShowDayDividers = true;
+            filterPopup.IsOpen = true;
+            Pause(250);
+            var filterCard = (GlassCard)filterPopup.Child;
+            var filterPanel = Descendants<ChatListFilterPanel>(filterCard).Single();
+            filterPanel.UpdateLayout();
+            Assert(!string.IsNullOrWhiteSpace(surface.Filter.Summary), "expected non-empty filter summary state when filters toggled");
+            var filterTexts = Descendants<TextBlock>(filterPanel).Where(t => t.IsVisible).Select(t => t.Text).ToArray();
+            Assert(!filterTexts.Any(text => string.Equals(text, surface.Filter.Summary, StringComparison.Ordinal)
+                    || text.Contains("−", StringComparison.Ordinal)),
+                $"combined filter panel still showed bottom summary text: {string.Join(" | ", filterTexts)}");
+            var segmentGroup = Descendants<Border>(filterPanel).Last(b => b.Child is UniformGrid);
+            var bottomMostText = Descendants<TextBlock>(filterPanel).Where(t => t.IsVisible)
+                .Max(t => t.TransformToAncestor(filterPanel).Transform(new Point(0, t.ActualHeight)).Y);
+            var segmentBottom = segmentGroup.TransformToAncestor(filterPanel).Transform(new Point(0, segmentGroup.ActualHeight)).Y;
+            Assert(bottomMostText <= segmentBottom + 1,
+                $"unexpected text rendered below granularity control in filter panel ({bottomMostText:F1} > {segmentBottom:F1})");
+            SaveElement(filterCard, output, "list-filter-no-summary.png");
+            filterPopup.IsOpen = false;
+            surface.Filter.Clear();
+            Pause(200);
+
+            // 查找各类真实行对象
+            var shortThought = surface.VisibleRows.OfType<ChatListThoughtRowViewModel>().Single(r => r.Key.EndsWith(":thought-short", StringComparison.Ordinal));
+            var longThought = surface.VisibleRows.OfType<ChatListThoughtRowViewModel>().Single(r => r.Key.EndsWith(":thought-long", StringComparison.Ordinal));
+            var shortActivity = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(r => r.View.ActivityId == "act-short");
+            var longActivity = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(r => r.View.ActivityId == "act-long");
+            var longPlan = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(r => r.View.ActivityId == "act-long-plan");
+            var shortCommand = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().Single(r => r.Item.Row.Source.Task.Id == "bg-short-cmd");
+            var longCommand = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().Single(r => r.Item.Row.Source.Task.Id == "bg-long-cmd");
+            var longSubagent = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().Single(r => r.Item.Row.Source.Task.Id == "bg-long-subagent");
+            var shortGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Count == 2);
+            var longGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Count == 16);
+
+            // B. 会话消息（短 + 长，并覆盖 Run ContentElement 滚轮与复制）
+            CheckShortDetail(shortMessage, v => shortMessage.IsListExpanded = v,
+                c => Descendants<SelectableMessage>(c).Single(m => m.IsVisible), 120, "short-message");
+            CheckLongDetail(longMessage, v => longMessage.IsListExpanded = v,
+                c =>
+                {
+                    var msg = Descendants<SelectableMessage>(c).Single(m => m.IsVisible);
+                    var run = msg.Document.Blocks.OfType<Paragraph>().SelectMany(p => p.Inlines).OfType<Run>().FirstOrDefault();
+                    return (IInputElement?)run ?? msg;
+                },
+                itemMaxHeight,
+                c => AssertMessageCopy(Descendants<SelectableMessage>(c).Single(m => m.IsVisible), messageCopyToken, "long-message"),
+                "long-message", keepExpanded: true);
+            Save(window, output, "list-detail-scroll-wide-light.png");
+            longMessage.IsListExpanded = false;
+            Drain();
+
+            // C. 思考（短 + 长 + 复制）
+            CheckShortDetail(shortThought, v => shortThought.IsExpanded = v,
+                c => Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible), 90, "short-thought");
+            CheckLongDetail(longThought, v => longThought.IsExpanded = v,
+                c => Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible),
+                itemMaxHeight,
+                c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible), thoughtCopyToken, "long-thought"),
+                "long-thought");
+
+            // D. 活动（短工具 + 超长工具 + 超长计划）
+            CheckShortDetail(shortActivity, v => shortActivity.IsExpanded = v,
+                c => Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible), 100, "short-activity");
+            CheckLongDetail(longActivity, v => longActivity.IsExpanded = v,
+                c => Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible),
+                itemMaxHeight,
+                c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible), activityCopyToken, "long-activity"),
+                "long-activity");
+            CheckLongDetail(longPlan, v => longPlan.IsExpanded = v,
+                c => Descendants<TextBox>(c).First(t => t.Name == "StepText" && t.IsVisible),
+                itemMaxHeight,
+                c => AssertTextBoxCopy(Descendants<TextBox>(c).First(t => t.Name == "StepText" && t.IsVisible), "计划步骤 01", "long-plan"),
+                "long-plan");
+
+            // E. 后台（短命令 + 超长命令 + 超长子帮手操作列表）
+            CheckShortDetail(shortCommand, v => shortCommand.Item.IsExpanded = v,
+                c => Descendants<TextBox>(c).First(t => t.IsVisible && t.Text == shortCommand.Item.Detail), 160, "short-background");
+            CheckLongDetail(longCommand, v => longCommand.Item.IsExpanded = v,
+                c => Descendants<TextBox>(c).Single(t => t.IsVisible && t.Text == longCommand.Item.Detail),
+                itemMaxHeight,
+                c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.IsVisible && t.Text == longCommand.Item.Detail), backgroundCopyToken, "long-background-command"),
+                "long-background-command");
+            CheckLongDetail(longSubagent, v => longSubagent.Item.IsExpanded = v,
+                c => Descendants<TextBox>(c).First(t => t.IsVisible && t.Text.Contains("子帮手操作 01", StringComparison.Ordinal)),
+                itemMaxHeight,
+                c => AssertTextBoxCopy(Descendants<TextBox>(c).First(t => t.IsVisible && t.Text.Contains("子帮手操作 01", StringComparison.Ordinal)), "子帮手操作 01", "long-background-subagent"),
+                "long-background-subagent");
+
+            // F. 聚合详情（短聚合 + 超长聚合 + 嵌套超长子活动与嵌套短子活动的滚轮优先级与复制）
+            CheckShortDetail(shortGroup, v => shortGroup.IsExpanded = v,
+                c => Descendants<Button>(c).First(b => b.Name == "RowButton" && b.DataContext == shortGroup.Items[0]),
+                160, "short-group");
+
+            CheckLongDetail(longGroup, v => longGroup.IsExpanded = v,
+                c => Descendants<Button>(c).First(b => b.Name == "RowButton" && b.DataContext == longGroup.Items[0]),
+                groupMaxHeight,
+                verifyCopy: null,
+                "long-group", keepExpanded: true);
+
+            // 聚合内嵌套子活动：超长子活动只在自身内部滚动（既不动聚合也不动外层列表）；短子活动滚轮交给外层超长聚合。
+            var groupContainer = RealizeTopRow(longGroup);
+            CenterInOuter(groupContainer);
+            var groupScroll = Descendants<ScrollViewer>(groupContainer).Single(sv => sv.Name == "GroupDetailScroll");
+            var groupDetails = Descendants<ItemsControl>(groupContainer).Single(ic => ic.Name == "Details");
+            var nestedShort = (ChatListActivityRowViewModel)longGroup.Items[0];
+            var nestedLong = (ChatListActivityRowViewModel)longGroup.Items[1];
+            nestedLong.IsExpanded = true;
+            Drain();
+            groupContainer.UpdateLayout();
+            var nestedLongContainer = (FrameworkElement)groupDetails.ItemContainerGenerator.ContainerFromItem(nestedLong);
+            var nestedLongScroll = Descendants<ScrollViewer>(nestedLongContainer).Single(sv => sv.Name == "DetailScroll");
+            var nestedLongSummary = Descendants<TextBox>(nestedLongContainer).Single(t => t.Name == "FullSummary" && t.IsVisible);
+            Assert(nestedLongScroll.ActualHeight <= itemMaxHeight + 0.5 && nestedLongScroll.ScrollableHeight > 80
+                && nestedLongScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible,
+                $"nested long child inside group did not cap/scroll (H={nestedLongScroll.ActualHeight:F1}, scrollable={nestedLongScroll.ScrollableHeight:F1})");
+
+            var groupOffsetBefore = groupScroll.VerticalOffset;
+            var outerOffsetBefore = outerScroll.VerticalOffset;
+            SendWheel(nestedLongSummary, -120);
+            Assert(nestedLongScroll.VerticalOffset > 1, "wheel over nested oversized child did not scroll child");
+            Assert(Math.Abs(groupScroll.VerticalOffset - groupOffsetBefore) <= 0.5
+                && Math.Abs(outerScroll.VerticalOffset - outerOffsetBefore) <= 0.5,
+                $"wheel over nested oversized child leaked to group/outer (group {groupOffsetBefore:F1}->{groupScroll.VerticalOffset:F1}, outer {outerOffsetBefore:F1}->{outerScroll.VerticalOffset:F1})");
+            nestedLongScroll.ScrollToVerticalOffset(0);
+            Drain();
+            AssertTextBoxCopy(nestedLongSummary, groupChildCopyToken, "group-nested-long-child");
+            Save(window, output, "list-detail-group-wide-light.png");
+            nestedLong.IsExpanded = false;
+            Drain();
+
+            // 嵌套短子活动：自身无溢出，滚轮应交给可滚动的聚合区，仍不泄漏到外层列表。
+            nestedShort.IsExpanded = true;
+            Drain();
+            groupContainer.UpdateLayout();
+            var nestedShortContainer = (FrameworkElement)groupDetails.ItemContainerGenerator.ContainerFromItem(nestedShort);
+            var nestedShortScroll = Descendants<ScrollViewer>(nestedShortContainer).Single(sv => sv.Name == "DetailScroll");
+            var nestedShortSummary = Descendants<TextBox>(nestedShortContainer).Single(t => t.Name == "FullSummary" && t.IsVisible);
+            Assert(nestedShortScroll.ScrollableHeight <= 0.5 && nestedShortScroll.ComputedVerticalScrollBarVisibility == Visibility.Collapsed,
+                "nested short child inside group unexpectedly showed a scrollbar");
+            groupScroll.ScrollToVerticalOffset(0);
+            Drain();
+            outerOffsetBefore = outerScroll.VerticalOffset;
+            SendWheel(nestedShortSummary, -120);
+            Assert(groupScroll.VerticalOffset > 1 && Math.Abs(outerScroll.VerticalOffset - outerOffsetBefore) <= 0.5,
+                $"wheel over nested short child did not scroll group without leaking to outer (group={groupScroll.VerticalOffset:F1}, outer {outerOffsetBefore:F1}->{outerScroll.VerticalOffset:F1})");
+            nestedShort.IsExpanded = false;
+            longGroup.IsExpanded = false;
+            Drain();
+
+            // G. 窄窗（440 DIP）+ 深浅主题：核对所有五类超长详情不横向溢出、维持限高内部滚动与复制
+            window.Width = 440;
+            window.Height = 820;
+            Pause(300);
+
+            foreach (var paletteName in new[] { "Light", "Dark" })
+            {
+                ResourceDictionary? dark = paletteName == "Dark" ? Palette("Dark") : null;
+                if (dark is not null) Application.Current.Resources.MergedDictionaries.Add(dark);
+                try
+                {
+                    Drain();
+                    CheckLongDetail(longMessage, v => longMessage.IsListExpanded = v,
+                        c => Descendants<SelectableMessage>(c).Single(m => m.IsVisible),
+                        itemMaxHeight,
+                        c => AssertMessageCopy(Descendants<SelectableMessage>(c).Single(m => m.IsVisible), messageCopyToken, $"narrow-{paletteName}-message"),
+                        $"narrow-{paletteName}-message", keepExpanded: true);
+                    Save(window, output, $"list-detail-scroll-narrow-{paletteName.ToLowerInvariant()}.png");
+                    longMessage.IsListExpanded = false;
+                    Drain();
+
+                    CheckLongDetail(longThought, v => longThought.IsExpanded = v,
+                        c => Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible),
+                        itemMaxHeight,
+                        c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible), thoughtCopyToken, $"narrow-{paletteName}-thought"),
+                        $"narrow-{paletteName}-thought");
+
+                    CheckLongDetail(longActivity, v => longActivity.IsExpanded = v,
+                        c => Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible),
+                        itemMaxHeight,
+                        c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible), activityCopyToken, $"narrow-{paletteName}-activity"),
+                        $"narrow-{paletteName}-activity");
+
+                    CheckLongDetail(longCommand, v => longCommand.Item.IsExpanded = v,
+                        c => Descendants<TextBox>(c).Single(t => t.IsVisible && t.Text == longCommand.Item.Detail),
+                        itemMaxHeight,
+                        c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.IsVisible && t.Text == longCommand.Item.Detail), backgroundCopyToken, $"narrow-{paletteName}-background"),
+                        $"narrow-{paletteName}-background");
+
+                    CheckLongDetail(longGroup, v => longGroup.IsExpanded = v,
+                        c => Descendants<Button>(c).First(b => b.Name == "RowButton" && b.DataContext == longGroup.Items[0]),
+                        groupMaxHeight,
+                        verifyCopy: null,
+                        $"narrow-{paletteName}-group");
+                }
+                finally
+                {
+                    if (dark is not null) Application.Current.Resources.MergedDictionaries.Remove(dark);
+                    Drain();
+                }
+            }
+
+            Console.WriteLine("PASS: trajectory expanded details cap per item with internal scrolling (short details content-sized, filter bottom summary removed) across messages, thoughts, activities, background tasks, aggregated groups, copy, and narrow light/dark windows.");
+        }
+        finally
+        {
+            window.Close();
+            feed.Dispose();
             Drain();
         }
     }

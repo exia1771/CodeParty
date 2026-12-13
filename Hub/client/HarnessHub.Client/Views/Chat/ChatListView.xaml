@@ -259,6 +259,16 @@
             </Style.Triggers>
         </Style>
 
+        <!-- 超长展开详情逐条限高：短内容按自然高度展示，超过上限只在该条内部滚动。 -->
+        <Style x:Key="DetailScrollViewer" TargetType="ScrollViewer" BasedOn="{StaticResource DialogScrollViewer}">
+            <Setter Property="MaxHeight" Value="280" />
+            <Setter Property="CanContentScroll" Value="False" />
+            <EventSetter Event="PreviewMouseWheel" Handler="OnDetailPreviewMouseWheel" />
+        </Style>
+        <Style x:Key="GroupDetailScrollViewer" TargetType="ScrollViewer" BasedOn="{StaticResource DetailScrollViewer}">
+            <Setter Property="MaxHeight" Value="420" />
+        </Style>
+
         <Style x:Key="RecordHeading" TargetType="Button" BasedOn="{StaticResource ListRowButton}">
             <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleText}" />
             <Setter Property="behaviors:ChatScroll.PreserveViewportOnClick" Value="True" />
@@ -484,7 +494,11 @@
                     </Border>
                 </Grid>
                 <Border x:Name="DetailHost" Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
-                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MessageDetail}" />
+                    <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                                  IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                                  DataContextChanged="OnDetailScrollDataContextChanged">
+                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MessageDetail}" HorizontalContentAlignment="Stretch" />
+                    </ScrollViewer>
                 </Border>
             </StackPanel>
             </Border>
@@ -553,7 +567,11 @@
                                 <TextBox Text="{Binding KindChipText, Mode=OneWay}" Style="{StaticResource SelectableText}"
                                          Foreground="{DynamicResource Brush.TextMuted}" />
                             </DockPanel>
-                            <ContentControl Content="{Binding}" Tag="TimelineApproval" HorizontalContentAlignment="Stretch" />
+                            <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                                          IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                                          DataContextChanged="OnDetailScrollDataContextChanged">
+                                <ContentControl Content="{Binding}" Tag="TimelineApproval" HorizontalContentAlignment="Stretch" />
+                            </ScrollViewer>
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -610,7 +628,11 @@
                         </Grid>
                     </Button>
                     <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
-                        <ItemsControl ItemsSource="{Binding Cards}" Focusable="False" />
+                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                                      DataContextChanged="OnDetailScrollDataContextChanged">
+                            <ItemsControl ItemsSource="{Binding Cards}" Focusable="False" />
+                        </ScrollViewer>
                     </Border>
                 </StackPanel>
             </Border>
@@ -642,7 +664,11 @@
                         </Grid>
                     </Button>
                     <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
-                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource TaskDetail}" />
+                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                                      DataContextChanged="OnDetailScrollDataContextChanged">
+                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource TaskDetail}" HorizontalContentAlignment="Stretch" />
+                        </ScrollViewer>
                     </Border>
                 </StackPanel>
             </Border>
@@ -674,7 +700,11 @@
                         </Grid>
                     </Button>
                     <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
-                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource DecisionDetail}" />
+                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                                      DataContextChanged="OnDetailScrollDataContextChanged">
+                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource DecisionDetail}" HorizontalContentAlignment="Stretch" />
+                        </ScrollViewer>
                     </Border>
                 </StackPanel>
             </Border>
@@ -804,49 +834,53 @@
                             </StackPanel>
                         </Grid>
                     </Button>
-                    <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding Item.IsExpanded, Converter={StaticResource VisibleWhen}}">
-                        <StackPanel>
-                            <TextBox Text="{Binding Title, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
-                                     Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,4" />
-                            <Border Background="{DynamicResource Brush.Surface.Sunken}" CornerRadius="6" Padding="10,8" Margin="0,0,0,4"
-                                    Visibility="{Binding Item.HasDetail, Converter={StaticResource VisibleWhen}}">
-                                <TextBox Text="{Binding Item.Detail, Mode=OneWay}" Style="{StaticResource SelectableText}"
-                                         FontFamily="{StaticResource Font.Code}" FontSize="13" Foreground="{DynamicResource Brush.TextMuted}" />
-                            </Border>
-                            <TextBox Text="{Binding Item.Result, Mode=OneWay}" Style="{StaticResource SelectableDetailText}" Margin="0,4,0,0"
-                                     Visibility="{Binding Item.HasResult, Converter={StaticResource VisibleWhen}}" />
-                            <DockPanel>
-                                <Button DockPanel.Dock="Right" Style="{StaticResource ChatJump}" Click="OnLocateInChatClick"
-                                        Visibility="{Binding UserAnchorMessageId, Converter={StaticResource VisibleWhen}}" />
-                                <TextBox Text="{Binding Item.TimesText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="0,4,0,0" />
-                            </DockPanel>
-                            <StackPanel Visibility="{Binding Item.HasHistorySection, Converter={StaticResource VisibleWhen}}">
-                                <DockPanel Margin="0,4,0,0">
-                                    <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26"
-                                            Command="{Binding Item.RetryHistoryCommand}" ToolTip="{loc:T Chat.0781}" AutomationProperties.Name="{loc:T Chat.0781}"
-                                            Visibility="{Binding Item.CanRetryHistory, Converter={StaticResource VisibleWhen}}">
-                                        <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
-                                    </Button>
-                                    <TextBox Text="{Binding Item.HistoryMessage, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" />
+                    <Border x:Name="BackgroundDetail" Style="{StaticResource RowDetailHost}" Visibility="{Binding Item.IsExpanded, Converter={StaticResource VisibleWhen}}">
+                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                                      DataContextChanged="OnDetailScrollDataContextChanged">
+                            <StackPanel>
+                                <TextBox Text="{Binding Title, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
+                                         Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,4" />
+                                <Border Background="{DynamicResource Brush.Surface.Sunken}" CornerRadius="6" Padding="10,8" Margin="0,0,0,4"
+                                        Visibility="{Binding Item.HasDetail, Converter={StaticResource VisibleWhen}}">
+                                    <TextBox Text="{Binding Item.Detail, Mode=OneWay}" Style="{StaticResource SelectableText}"
+                                             FontFamily="{StaticResource Font.Code}" FontSize="13" Foreground="{DynamicResource Brush.TextMuted}" />
+                                </Border>
+                                <TextBox Text="{Binding Item.Result, Mode=OneWay}" Style="{StaticResource SelectableDetailText}" Margin="0,4,0,0"
+                                         Visibility="{Binding Item.HasResult, Converter={StaticResource VisibleWhen}}" />
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource ChatJump}" Click="OnLocateInChatClick"
+                                            Visibility="{Binding UserAnchorMessageId, Converter={StaticResource VisibleWhen}}" />
+                                    <TextBox Text="{Binding Item.TimesText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="0,4,0,0" />
                                 </DockPanel>
-                                <TextBox Text="{Binding Item.HistoryStaleText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
-                                         Foreground="{DynamicResource Brush.Warning}"
-                                         Visibility="{Binding Item.IsHistoryStale, Converter={StaticResource VisibleWhen}}" />
-                                <ItemsControl ItemsSource="{Binding Item.Operations}" Focusable="False">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <DockPanel Margin="0,4" AutomationProperties.Name="{Binding AccessibleName}">
-                                                <controls:HubIcon Kind="{Binding CategoryIcon}" Width="14" Height="14" Margin="0,0,8,0"
-                                                                  Foreground="{DynamicResource Brush.TextMuted}" />
-                                                <TextBox DockPanel.Dock="Right" Text="{Binding StatusLabel, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0" />
-                                                <TextBox DockPanel.Dock="Right" Text="{Binding DurationText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0" />
-                                                <TextBox Text="{Binding Title, Mode=OneWay}" Style="{StaticResource SelectableText}" />
-                                            </DockPanel>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+                                <StackPanel Visibility="{Binding Item.HasHistorySection, Converter={StaticResource VisibleWhen}}">
+                                    <DockPanel Margin="0,4,0,0">
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26"
+                                                Command="{Binding Item.RetryHistoryCommand}" ToolTip="{loc:T Chat.0781}" AutomationProperties.Name="{loc:T Chat.0781}"
+                                                Visibility="{Binding Item.CanRetryHistory, Converter={StaticResource VisibleWhen}}">
+                                            <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
+                                        </Button>
+                                        <TextBox Text="{Binding Item.HistoryMessage, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" />
+                                    </DockPanel>
+                                    <TextBox Text="{Binding Item.HistoryStaleText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
+                                             Foreground="{DynamicResource Brush.Warning}"
+                                             Visibility="{Binding Item.IsHistoryStale, Converter={StaticResource VisibleWhen}}" />
+                                    <ItemsControl ItemsSource="{Binding Item.Operations}" Focusable="False">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <DockPanel Margin="0,4" AutomationProperties.Name="{Binding AccessibleName}">
+                                                    <controls:HubIcon Kind="{Binding CategoryIcon}" Width="14" Height="14" Margin="0,0,8,0"
+                                                                      Foreground="{DynamicResource Brush.TextMuted}" />
+                                                    <TextBox DockPanel.Dock="Right" Text="{Binding StatusLabel, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0" />
+                                                    <TextBox DockPanel.Dock="Right" Text="{Binding DurationText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0" />
+                                                    <TextBox Text="{Binding Title, Mode=OneWay}" Style="{StaticResource SelectableText}" />
+                                                </DockPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
                             </StackPanel>
-                        </StackPanel>
+                        </ScrollViewer>
                     </Border>
                 </StackPanel>
             </Border>
@@ -998,8 +1032,12 @@
                     <Border x:Name="ThoughtDetail" Style="{StaticResource RowDetailHost}" Padding="108,5,12,9"
                             IsVisibleChanged="OnActivityDetailVisibilityChanged"
                             Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
-                        <TextBox x:Name="ThoughtText" Text="{Binding Detail, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
-                                 Foreground="{DynamicResource Brush.TextSubtle}" AutomationProperties.Name="{loc:T Work.0168}" />
+                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                                      DataContextChanged="OnDetailScrollDataContextChanged">
+                            <TextBox x:Name="ThoughtText" Text="{Binding Detail, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
+                                     Foreground="{DynamicResource Brush.TextSubtle}" AutomationProperties.Name="{loc:T Work.0168}" />
+                        </ScrollViewer>
                     </Border>
                 </StackPanel>
             </Border>
@@ -1078,7 +1116,11 @@
                     <Border x:Name="ActivityDetail" Style="{StaticResource RowDetailHost}" Padding="108,5,4,9"
                             IsVisibleChanged="OnActivityDetailVisibilityChanged"
                             Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
-                        <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ActivityDetailBody}" />
+                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                                      DataContextChanged="OnDetailScrollDataContextChanged">
+                            <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ActivityDetailBody}" />
+                        </ScrollViewer>
                     </Border>
                 </StackPanel>
             </Border>
@@ -1111,22 +1153,26 @@
                     <Border x:Name="GroupDetail" Style="{StaticResource RowDetailHost}" Padding="0,9,0,12"
                             Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}"
                             IsVisibleChanged="OnActivityDetailVisibilityChanged">
-                        <ItemsControl x:Name="Details" Focusable="False">
-                            <ItemsControl.Style>
-                                <Style TargetType="ItemsControl">
-                                    <Setter Property="Margin" Value="32,0,0,0" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True">
-                                            <Setter Property="Margin" Value="20,0,0,0" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </ItemsControl.Style>
-                            <ItemsControl.ItemTemplateSelector>
-                                <chatViews:ChatListRowTemplateSelector ActivityTemplate="{StaticResource ActivityRow}" ThoughtTemplate="{StaticResource ThoughtRow}"
-                                    BackgroundTemplate="{StaticResource BackgroundRow}" MessageTemplate="{StaticResource MessageRow}" />
-                            </ItemsControl.ItemTemplateSelector>
-                        </ItemsControl>
+                        <ScrollViewer x:Name="GroupDetailScroll" Style="{StaticResource GroupDetailScrollViewer}"
+                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                                      DataContextChanged="OnDetailScrollDataContextChanged">
+                            <ItemsControl x:Name="Details" Focusable="False">
+                                <ItemsControl.Style>
+                                    <Style TargetType="ItemsControl">
+                                        <Setter Property="Margin" Value="32,0,0,0" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True">
+                                                <Setter Property="Margin" Value="20,0,0,0" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ItemsControl.Style>
+                                <ItemsControl.ItemTemplateSelector>
+                                    <chatViews:ChatListRowTemplateSelector ActivityTemplate="{StaticResource ActivityRow}" ThoughtTemplate="{StaticResource ThoughtRow}"
+                                        BackgroundTemplate="{StaticResource BackgroundRow}" MessageTemplate="{StaticResource MessageRow}" />
+                                </ItemsControl.ItemTemplateSelector>
+                            </ItemsControl>
+                        </ScrollViewer>
                     </Border>
                 </StackPanel>
             </Border>
