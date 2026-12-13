@@ -53,8 +53,28 @@ public sealed partial class CommandService
                 var project = LoadProject(context);
                 ProjectMembership.RequireActorMember(context, projectId);
                 EnsureParticipationRoute(context, projectId, command.MembershipId);
-                if (context.Principal.IsAdmin)
+                var startSideQuestion = command.SideQuestion;
+                if (startSideQuestion is not null)
+                {
+                    if (!context.Principal.IsAdmin)
+                        throw new BusinessException(BusinessErrorCodes.Forbidden,
+                            "Only the desktop user can start a side question.",
+                            new Dictionary<string, object?> { ["field"] = "side_question" });
+                    if (command.BranchId is not null)
+                        throw Fail.Validation("Starting a side question must not specify branch_id.", "branch_id");
+                    if (command.ExpectedBranchId is not null)
+                        throw Fail.Validation("Starting a side question must not specify expected_branch_id.", "expected_branch_id");
+                    if (command.ParentMessageId is not null)
+                        throw Fail.Validation("The first message of a side question cannot reply to another message.", "parent_message_id");
+                    if (command.TaskId is not null)
+                        throw Fail.Validation("task_id is not available when starting a side question.", "task_id");
+                    if (command.SteerActiveTurn == true)
+                        throw Fail.Validation("Starting a side question cannot steer an active turn.", "steer_active_turn");
+                }
+                else if (context.Principal.IsAdmin)
+                {
                     context.Branch = command.BranchId ?? project.ActiveBranchId;
+                }
                 var attachmentInputs = command.Attachments ?? Array.Empty<MessageAttachmentInput>();
                 if (attachmentInputs.Count > BusinessLimits.MaxAttachmentsPerMessage)
                 {
@@ -104,6 +124,41 @@ public sealed partial class CommandService
                     "client_message_id",
                     BusinessLimits.MaxClientMessageIdLength);
                 var mentions = CommandValidation.Mentions(command.Mentions);
+                Guid? startGroupRecipient = null;
+                IReadOnlyList<Guid>? effectiveContextBranchIds = contextBranchIds;
+                if (startSideQuestion is not null)
+                {
+                    startGroupRecipient = ConversationBranches.ValidateSideQuestionStart(
+                        context.Session, project, startSideQuestion, checkExistence: false);
+                    if (project.IsDirect)
+                    {
+                        if (mentions.Count > 1 || (mentions.Count == 1 && mentions[0] != project.DirectAgentId))
+                            throw Fail.Validation("旁问只能发给当前私聊好友。", "mentions");
+                    }
+                    else
+                    {
+                        if (mentions.Count > 1 || (mentions.Count == 1 && mentions[0] != startGroupRecipient!.Value))
+                            throw Fail.Validation("旁问只能发给选定的好友。", "mentions");
+                        mentions = [startGroupRecipient!.Value];
+                    }
+
+                    if (startSideQuestion.SourceMessageId is not null)
+                    {
+                        var merged = new List<Guid>(1 + (contextBranchIds?.Count ?? 0)) { startSideQuestion.SourceBranchId };
+                        if (contextBranchIds is not null)
+                        {
+                            foreach (var id in contextBranchIds)
+                            {
+                                if (!merged.Contains(id)) merged.Add(id);
+                            }
+                        }
+                        if (merged.Count > Contracts.Branches.ConversationBranchLimits.ContextBranchesPerMessage)
+                            throw Fail.Validation(
+                                $"context_branch_ids must hold 1-{Contracts.Branches.ConversationBranchLimits.ContextBranchesPerMessage} branches; omit it otherwise.",
+                                "context_branch_ids");
+                        effectiveContextBranchIds = merged;
+                    }
+                }
 
                 if (project.IsDirect && command.TaskId is not null)
                 {
@@ -134,10 +189,13 @@ public sealed partial class CommandService
                         ?? throw Application.Errors.Fail.NotFound("Task");
                 }
 
-                foreach (var mention in mentions)
+                if (startSideQuestion is null)
                 {
-                    ProjectMembership.EnsureTargetMember(context.Session, projectId, mention, "mentions",
-                        branchId: ConversationBranches.Target(context, project));
+                    foreach (var mention in mentions)
+                    {
+                        ProjectMembership.EnsureTargetMember(context.Session, projectId, mention, "mentions",
+                            branchId: ConversationBranches.Target(context, project));
+                    }
                 }
 
                 // Reads files and decodes inline data; done after the cheap checks so a bad
@@ -154,8 +212,20 @@ public sealed partial class CommandService
 
                 if (existing is not null)
                 {
+                    ConversationBranch? existingBranch = null;
+                    if (startSideQuestion is not null)
+                    {
+                        existingBranch = context.Session.QueryNoTracking<ConversationBranch>()
+                            .SingleOrDefault(row => row.ProjectId == projectId && row.BranchId == existing.BranchId);
+                        var sameSideQuestion = existingBranch is { IsSideQuestion: true } &&
+                            existingBranch.SideQuestionSourceBranchId == startSideQuestion.SourceBranchId &&
+                            existingBranch.SideQuestionSourceMessageId == startSideQuestion.SourceMessageId &&
+                            (project.IsDirect || existingBranch.SideQuestionRecipientAgentId == startGroupRecipient);
+                        if (!sameSideQuestion)
+                            throw Application.Errors.Fail.IdempotencyConflict();
+                    }
                     // Replays use the original branch, even after the user has switched the primary branch.
-                    if (context.Principal.IsAdmin && mentions.Count == 0 && existing.Mentions is [var recipient] &&
+                    else if (context.Principal.IsAdmin && mentions.Count == 0 && existing.Mentions is [var recipient] &&
                         context.Session.QueryNoTracking<ConversationBranch>().Any(row => row.BranchId == existing.BranchId &&
                             row.ProjectId == projectId && row.SideQuestionRecipientAgentId == recipient))
                         mentions = existing.Mentions;
@@ -176,7 +246,7 @@ public sealed partial class CommandService
                         sameReplyTarget &&
                         existing.TaskId == effectiveTaskId &&
                         existing.Mentions.OrderBy(m => m).SequenceEqual(mentions.OrderBy(m => m)) &&
-                        (existing.ContextBranchIds ?? []).SequenceEqual(contextBranchIds ?? []) &&
+                        (existing.ContextBranchIds ?? []).SequenceEqual(effectiveContextBranchIds ?? []) &&
                         SharedSkillRules.SameMentions(existingMentions, command.ExtensionMentions) &&
                         existingHashes.SequenceEqual(hashes, StringComparer.Ordinal);
 
@@ -197,30 +267,71 @@ public sealed partial class CommandService
                     {
                         MessageId = existing.Id,
                         ThreadId = existing.ParentMessageId ?? existing.Id,
-                        CreatedAt = existing.CreatedAt
+                        CreatedAt = existing.CreatedAt,
+                        BranchId = startSideQuestion is not null ? existing.BranchId : null,
+                        Branch = startSideQuestion is not null && existingBranch is not null
+                            ? ConversationBranches.View(context.Session, project, existingBranch)
+                            : null
                     });
                 }
 
                 // A harness output carries its source event's branch from the output fence.
                 if (!context.Principal.IsAdmin && command.BranchId is { } claimed && claimed != ConversationBranches.Target(context, project))
                     throw ConversationBranches.Conflict(project, "A harness writes only into the branch of its source event.");
-                var targetBranch = ConversationBranches.Target(context, project);
-                if (command.ExpectedBranchId is { } expectedBranch && expectedBranch != targetBranch)
-                    throw ConversationBranches.Conflict(project);
-                if (staged is not null && (staged.BranchId != targetBranch ||
-                    !context.Session.Query<ConversationBranch>().Any(item => item.ProjectId == projectId &&
-                        item.BranchId == targetBranch && item.DeletedAt == null)))
-                    throw ConversationBranches.Conflict(project, "The staged attachments belong to a different or deleted branch.");
-                if (replyTarget is not null)
-                    ConversationBranches.RequireActive(context, project, replyTarget, "The replied message belongs to another branch.");
-                if (contextBranchIds is not null)
+                Guid targetBranch;
+                ConversationBranch branch;
+                if (startSideQuestion is not null)
+                {
+                    _ = ConversationBranches.ValidateSideQuestionStart(context.Session, project, startSideQuestion, checkExistence: true);
+                    if (staged is not null && staged.BranchId != startSideQuestion.SourceBranchId)
+                        throw ConversationBranches.Conflict(project, "The staged attachments belong to a different or deleted branch.");
+                    if (ConversationBranches.CountVisibleBranches(context.Session, projectId) >= Contracts.Branches.ConversationBranchLimits.BranchesPerConversation)
+                        throw Fail.Validation($"A conversation may hold at most {Contracts.Branches.ConversationBranchLimits.BranchesPerConversation} branches.", "branches");
+                    var ordinals = context.Session.Query<ConversationBranch>().Where(item => item.ProjectId == projectId)
+                        .Select(item => item.Ordinal).ToList();
+                    branch = ConversationBranch.Create(
+                        Guid.NewGuid(),
+                        projectId,
+                        (ordinals.Count == 0 ? 0 : ordinals.Max()) + 1,
+                        null,
+                        context.Principal.PrincipalId,
+                        context.Now,
+                        startSideQuestion.SourceBranchId,
+                        startSideQuestion.SourceMessageId,
+                        startGroupRecipient);
+                    context.Session.Add(branch);
+                    context.Branch = branch.BranchId;
+                    targetBranch = branch.BranchId;
+                    context.Emit("conversation.branch_updated", branch.BranchId, branch.Version, new
+                    {
+                        branch_id = branch.BranchId,
+                        version = branch.Version,
+                        notify_unmentioned_members = branch.NotifyUnmentionedMembers,
+                        history_cleared_after_seq = branch.HistoryClearedAfterSeq
+                    });
+                }
+                else
+                {
+                    targetBranch = ConversationBranches.Target(context, project);
+                    if (command.ExpectedBranchId is { } expectedBranch && expectedBranch != targetBranch)
+                        throw ConversationBranches.Conflict(project);
+                    if (staged is not null && (staged.BranchId != targetBranch ||
+                        !context.Session.Query<ConversationBranch>().Any(item => item.ProjectId == projectId &&
+                            item.BranchId == targetBranch && item.DeletedAt == null)))
+                        throw ConversationBranches.Conflict(project, "The staged attachments belong to a different or deleted branch.");
+                    if (replyTarget is not null)
+                        ConversationBranches.RequireActive(context, project, replyTarget, "The replied message belongs to another branch.");
+                    branch = ConversationBranches.TargetBranch(context, project);
+                }
+
+                if (effectiveContextBranchIds is not null)
                 {
                     var known = context.Session.Query<ConversationBranch>()
-                        .Where(branch => branch.ProjectId == projectId && branch.DeletedAt == null && contextBranchIds.Contains(branch.BranchId))
-                        .Select(branch => branch.BranchId).ToHashSet();
-                    for (var index = 0; index < contextBranchIds.Count; index++)
+                        .Where(item => item.ProjectId == projectId && item.DeletedAt == null && effectiveContextBranchIds.Contains(item.BranchId))
+                        .Select(item => item.BranchId).ToHashSet();
+                    for (var index = 0; index < effectiveContextBranchIds.Count; index++)
                     {
-                        if (!known.Contains(contextBranchIds[index]) || contextBranchIds[index] == targetBranch)
+                        if (!known.Contains(effectiveContextBranchIds[index]) || effectiveContextBranchIds[index] == targetBranch)
                             throw Application.Errors.Fail.Validation("A referenced branch must be another existing branch of this conversation.",
                                 $"context_branch_ids[{index}]");
                     }
@@ -228,8 +339,7 @@ public sealed partial class CommandService
 
                 // Keep historical client-message replays above unchanged. Only new sends
                 // must not appear successful while omitting an explicitly addressed friend.
-                var branch = ConversationBranches.TargetBranch(context, project);
-                var groupSideQuestion = project.ConversationKind == Contracts.Queries.ConversationKinds.Group && branch.SideQuestionSourceMessageId.HasValue;
+                var groupSideQuestion = project.ConversationKind == Contracts.Queries.ConversationKinds.Group && branch.IsSideQuestion;
                 if (groupSideQuestion)
                     mentions = SideQuestionMentions(context, branch, mentions);
                 MessageAddressing.Validate(context, project, targetBranch, body, mentions, replyTarget);
@@ -263,7 +373,7 @@ public sealed partial class CommandService
                 if (groupSideQuestion && context.Principal.IsAdmin)
                     branch.SelectSideQuestionRecipient(mentions[0]);
                 branch.RecordMessage(message, context.Now);
-                if (contextBranchIds is not null) message.ReferenceBranches(contextBranchIds);
+                if (effectiveContextBranchIds is not null) message.ReferenceBranches(effectiveContextBranchIds);
                 if (resolvedExtensionMentions is { Count: > 0 })
                     message.ReferenceExtensions(ReceiverModelSettingsRules.Json(resolvedExtensionMentions));
                 var threadId = parentMessageId ?? message.Id;
@@ -323,7 +433,7 @@ public sealed partial class CommandService
                 };
                 // Mark desktop attachments here so clients can retry the same request across Hub versions.
                 var autoSteer = !context.Principal.IsAdmin || (hasAttachments && command.SteerActiveTurn is null);
-                if (desktopSteer || (autoSteer && contextBranchIds is null && resolvedExtensionMentions is null && recipients.Count > 0))
+                if (desktopSteer || (autoSteer && startSideQuestion is null && effectiveContextBranchIds is null && resolvedExtensionMentions is null && recipients.Count > 0))
                     payload["steer_active_turn"] = true;
                 var messageEvent = context.Emit(
                     "message.created",
@@ -336,14 +446,21 @@ public sealed partial class CommandService
                 // branch-sessions.md §4.2 / §4.4: open each recipient's session in this branch (send-to-activate) and
                 // drop deliveries to receivers that can only run their base branch.
                 context.DeliverInBranch(messageEvent, project, message.BranchId);
-                if (groupSideQuestion && context.Principal.IsAdmin && !context.HasDelivery(messageEvent, mentions[0]))
+                var requiredSideQuestionRecipient = !context.Principal.IsAdmin
+                    ? (Guid?)null
+                    : groupSideQuestion
+                        ? mentions[0]
+                        : (branch.IsSideQuestion && project.IsDirect ? project.DirectAgentId : null);
+                if (requiredSideQuestionRecipient is { } requiredRecipient && !context.HasDelivery(messageEvent, requiredRecipient))
                     throw new BusinessException(BusinessErrorCodes.ResourceBusy, "接收端尚未确认支持此分支。请等接收端就绪后再发送。");
 
                 return Task.FromResult(new SendMessageResult
                 {
                     MessageId = message.Id,
                     ThreadId = threadId,
-                    CreatedAt = message.CreatedAt
+                    CreatedAt = message.CreatedAt,
+                    BranchId = startSideQuestion is not null ? branch.BranchId : null,
+                    Branch = startSideQuestion is not null ? ConversationBranches.ViewNewSideQuestion(branch, project.ActiveBranchId) : null
                 });
             },
             cancellationToken: cancellationToken,

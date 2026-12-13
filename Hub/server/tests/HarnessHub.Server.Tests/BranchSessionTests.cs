@@ -92,14 +92,20 @@ public sealed partial class BranchSessionTests(ServerTestFixture fixture) : ICla
         using (var report = await ReportRawAsync(route, true, baseTurn: turn))
             Assert.Equal(HttpStatusCode.OK, report.StatusCode);
 
-        var created = await Admin.CreateConversationBranchAsync(project, new CreateConversationBranchCommand
-        {
-            ExpectedActiveBranchId = main, ExpectedBranchRevision = view.BranchRevision, CreateOnly = true,
-            SideQuestionSourceBranchId = main, SideQuestionSourceMessageId = source
-        }, fixture.Options());
-        var side = created.Data.Branches.Single(item => item.SideQuestionSourceMessageId == source).BranchId;
         Assert.Empty(await RowsAsync(route));
-        var question = await SendAsync(route, "> Synthetic source excerpt\n\nFirst question", side);
+        var started = (await Commands.SendMessageAsync(project, new SendMessageCommand
+        {
+            ClientMessageId = Guid.NewGuid().ToString("N"),
+            Body = "> Synthetic source excerpt\n\nFirst question",
+            SideQuestion = new StartSideQuestionInput
+            {
+                SourceBranchId = main,
+                SourceMessageId = source,
+                RecipientAgentId = route.World.Developer.Agent.AgentId
+            }
+        }, fixture.Options())).Data;
+        var side = started.BranchId!.Value;
+        var question = started.MessageId;
         var row = Assert.Single(await RowsAsync(route));
         using (var ready = await ReportRawAsync(route, true, [Element(row, side)], baseTurn: turn))
             Assert.Equal(HttpStatusCode.OK, ready.StatusCode);

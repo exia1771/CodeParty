@@ -16,6 +16,10 @@ public sealed class ConversationBranch
     public Guid? SideQuestionSourceMessageId { get; private set; }
     public Guid? SideQuestionRecipientAgentId { get; private set; }
 
+    public bool IsSideQuestion => SideQuestionSourceBranchId.HasValue || SideQuestionSourceMessageId.HasValue;
+
+    public bool HasCommittedMessages => LastMessageAt is not null || MessageCount > 0;
+
     /// <summary>1 for the initial branch, then creation order within the project; never reused.</summary>
     public int Ordinal { get; private set; }
     public string? CustomTitle { get; private set; }
@@ -75,14 +79,14 @@ public sealed class ConversationBranch
         MessageCount = checked(MessageCount + 1);
         LastMessageAt = LastMessageAt is { } last && last > now ? last : now;
         if (AutoTitle is null && message.ParentMessageId is null && message.Kind == "text")
-            AutoTitle = DeriveAutoTitle(message.Body, skipLeadingQuote: SideQuestionSourceMessageId.HasValue);
+            AutoTitle = DeriveAutoTitle(message.Body, skipLeadingQuote: IsSideQuestion);
     }
 
     /// <summary>Migration/startup backfill of the initial branch's automatic title; never replaces an existing one.</summary>
     public bool BackfillAutoTitle(string body)
     {
         if (AutoTitle is not null) return false;
-        AutoTitle = DeriveAutoTitle(body, skipLeadingQuote: SideQuestionSourceMessageId.HasValue);
+        AutoTitle = DeriveAutoTitle(body, skipLeadingQuote: IsSideQuestion);
         return AutoTitle is not null;
     }
 

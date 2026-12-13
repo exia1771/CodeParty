@@ -34,6 +34,28 @@ public sealed partial class QueryService
         var creations = MessageCreations(session, projectId);
         var referenceSeq = creations.Where(row => row.Message.Id == messageId).Select(row => (long?)row.Seq).SingleOrDefault()
             ?? throw Fail.NotFound("Message");
+        var referenceBranch = session.QueryNoTracking<ConversationBranch>()
+            .SingleOrDefault(item => item.ProjectId == projectId && item.BranchId == reference.BranchId);
+        var hasSideQuestionAnchor = false;
+        long? sideQuestionAnchorSeq = null;
+        if (referenceBranch is { IsSideQuestion: true, SideQuestionSourceBranchId: { } sourceBranchId, SideQuestionSourceMessageId: { } anchorMessageId }
+            && branchIds.Contains(sourceBranchId))
+        {
+            var isFirstInBranch = !(from message in session.QueryNoTracking<Message>()
+                                    join created in session.QueryNoTracking<EventRecord>() on message.Id equals created.EntityId
+                                    where message.ProjectId == projectId && message.BranchId == reference.BranchId
+                                          && created.ProjectId == projectId && created.Type == "message.created"
+                                          && created.Seq < referenceSeq
+                                    select message.Id).Any();
+            if (isFirstInBranch)
+            {
+                hasSideQuestionAnchor = true;
+                sideQuestionAnchorSeq = creations
+                    .Where(row => row.Message.BranchId == sourceBranchId && row.Message.Id == anchorMessageId)
+                    .Select(row => (long?)row.Seq)
+                    .SingleOrDefault();
+            }
+        }
         var budget = ConversationBranchLimits.BranchContextChars / branchIds.Count;
         var branches = session.QueryNoTracking<ConversationBranch>()
             .Where(branch => branch.ProjectId == projectId && branchIds.Contains(branch.BranchId))
@@ -48,6 +70,37 @@ public sealed partial class QueryService
                 // otherwise valid current message into BRANCH_CONTEXT_INVALID after deleting its source.
                 items.Add(new BranchContextItemView { BranchId = branchId, Title = "已删除的会话",
                     Transcript = "该会话已删除，内容不可用。", MessageCount = 0, IncludedMessageCount = 0, Truncated = false });
+                continue;
+            }
+            if (hasSideQuestionAnchor && branchId == referenceBranch!.SideQuestionSourceBranchId)
+            {
+                if (sideQuestionAnchorSeq is not { } anchorSeq)
+                {
+                    items.Add(new BranchContextItemView
+                    {
+                        BranchId = branchId,
+                        Title = branch.Title,
+                        Transcript = string.Empty,
+                        MessageCount = 0,
+                        IncludedMessageCount = 0,
+                        Truncated = false
+                    });
+                    continue;
+                }
+                var anchorEligible = creations.Where(row => row.Message.BranchId == branchId && row.Seq <= anchorSeq && row.Seq < referenceSeq);
+                var anchorTotal = anchorEligible.Count();
+                var anchorNewest = anchorEligible.OrderByDescending(row => row.Seq).Take(ConversationBranchLimits.BranchContextMessages)
+                    .Select(row => row.Message).ToList();
+                var (anchorTranscript, anchorIncluded, anchorTruncated) = RenderBranchTranscript(session, anchorNewest, anchorTotal, budget);
+                items.Add(new BranchContextItemView
+                {
+                    BranchId = branchId,
+                    Title = branch.Title,
+                    Transcript = anchorTranscript,
+                    MessageCount = anchorTotal,
+                    IncludedMessageCount = anchorIncluded,
+                    Truncated = anchorTruncated
+                });
                 continue;
             }
             var eligible = creations.Where(row => row.Message.BranchId == branchId && row.Seq < referenceSeq);

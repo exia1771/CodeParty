@@ -19,14 +19,14 @@ public sealed partial class AdminService
             var project = LoadBranchProject(context, projectId);
             var title = ConversationBranches.ValidateTitle(command.Title);
             RequireBranchRevision(project, command.ExpectedBranchRevision, command.ExpectedActiveBranchId);
-            var sourceAuthor = RequireSideQuestionSource(context, projectId, command);
+            if (command.SideQuestionSourceBranchId is not null || command.SideQuestionSourceMessageId is not null)
+                throw Fail.InvalidTransition("创建旁问请直接随首条消息提交，不再创建空旁问分支。");
             var ordinals = context.Session.Query<ConversationBranch>().Where(branch => branch.ProjectId == projectId)
                 .Select(branch => branch.Ordinal).ToList();
-            if (context.Session.Query<ConversationBranch>().Count(branch => branch.ProjectId == projectId && branch.DeletedAt == null) >= ConversationBranchLimits.BranchesPerConversation)
+            if (ConversationBranches.CountVisibleBranches(context.Session, projectId) >= ConversationBranchLimits.BranchesPerConversation)
                 throw Fail.Validation($"A conversation may hold at most {ConversationBranchLimits.BranchesPerConversation} branches.", "branches");
             var branch = ConversationBranch.Create(Guid.NewGuid(), projectId, (ordinals.Count == 0 ? 0 : ordinals.Max()) + 1,
-                title, context.Principal.PrincipalId, context.Now, command.SideQuestionSourceBranchId, command.SideQuestionSourceMessageId,
-                project.ConversationKind == Contracts.Queries.ConversationKinds.Group ? sourceAuthor : null);
+                title, context.Principal.PrincipalId, context.Now);
             if (!command.CreateOnly && project.HasActiveBranch) RequireRoutesCanFollow(context, project, branch);
             context.Session.Add(branch);
             if (command.CreateOnly) EmitBranchUpdated(context, branch);
@@ -280,7 +280,8 @@ public sealed partial class AdminService
             var deletingActive = branch.BranchId == project.ActiveBranchId;
             var replacement = deletingActive
                 ? context.Session.Query<ConversationBranch>()
-                    .Where(item => item.ProjectId == projectId && item.BranchId != branchId && item.DeletedAt == null)
+                    .Where(item => item.ProjectId == projectId && item.BranchId != branchId && item.DeletedAt == null &&
+                        item.SideQuestionSourceBranchId == null && item.SideQuestionSourceMessageId == null)
                     .ToList().OrderByDescending(item => item.LastActiveAt).ThenByDescending(item => item.Ordinal).FirstOrDefault()
                 : null;
             if (deletingActive) RequireRoutesCanFollow(context, project, replacement);
@@ -313,22 +314,6 @@ public sealed partial class AdminService
             await context.Session.SaveChangesAsync(cancellationToken);
             return ConversationBranches.ListView(context.Session, project, context.Now);
         }, cancellationToken: cancellationToken);
-
-    private static Guid? RequireSideQuestionSource(CommandContext context, Guid projectId, CreateConversationBranchCommand command)
-    {
-        if (command.SideQuestionSourceBranchId is null && command.SideQuestionSourceMessageId is null) return null;
-        if (!command.CreateOnly)
-            throw Fail.Validation("A side question requires create_only.", "create_only");
-        if (command.SideQuestionSourceBranchId is not { } branchId || branchId == Guid.Empty)
-            throw Fail.Validation("A side question requires a source branch.", "side_question_source_branch_id");
-        if (command.SideQuestionSourceMessageId is not { } messageId || messageId == Guid.Empty)
-            throw Fail.Validation("A side question requires a source message.", "side_question_source_message_id");
-
-        var source = ConversationBranches.VisibleSideQuestionSources(context.Session, projectId)
-            .Where(message => message.BranchId == branchId && message.Id == messageId)
-            .Select(message => new { message.AuthorAgentId }).SingleOrDefault() ?? throw Fail.NotFound("Message");
-        return source.AuthorAgentId;
-    }
 
     private static Project LoadBranchProject(CommandContext context, Guid projectId) =>
         context.Session.Query<Project>().SingleOrDefault(item => item.Id == projectId && item.ArchivedAt == null)

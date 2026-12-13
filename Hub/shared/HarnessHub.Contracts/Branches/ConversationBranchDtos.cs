@@ -175,6 +175,29 @@ public sealed record ConversationBranchesView
     public required IReadOnlyList<ConversationBranchView> Branches { get; init; }
 }
 
+/// <summary>Desktop-only atomic side-question creation metadata carried on the first message (conversation-branches.md §5).</summary>
+public sealed record StartSideQuestionInput
+{
+    /// <summary>Live non-deleted source branch in the same project.</summary>
+    [JsonPropertyName("source_branch_id")]
+    public required Guid SourceBranchId { get; init; }
+
+    /// <summary>
+    /// Optional visible public message anchor in <see cref="SourceBranchId"/> (clicked message or latest message at click time).
+    /// Omitted when the source branch had no visible public messages at click time.
+    /// </summary>
+    [JsonPropertyName("source_message_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? SourceMessageId { get; init; }
+
+    /// <summary>
+    /// Locked target friend. Required in group conversations; optional (or equal to direct_agent_id) in direct conversations.
+    /// </summary>
+    [JsonPropertyName("recipient_agent_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? RecipientAgentId { get; init; }
+}
+
 /// <summary>Desktop only. Creates an empty branch; CreateOnly keeps the current conversation active.</summary>
 public sealed record CreateConversationBranchCommand
 {

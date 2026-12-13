@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Contracts.Commands;
@@ -123,6 +124,14 @@ public sealed record SendMessageCommand
     [JsonPropertyName("extension_mentions")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<MessageExtensionMentionInput>? ExtensionMentions { get; init; }
+
+    /// <summary>
+    /// Desktop-only atomic side-question start (conversation-branches.md §5): creates the side-question branch,
+    /// writes this first message, and delivers to the locked friend in one transaction. Omitted on ordinary sends.
+    /// </summary>
+    [JsonPropertyName("side_question")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StartSideQuestionInput? SideQuestion { get; init; }
 }
 
 /// <summary>

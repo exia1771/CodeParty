@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using HarnessHub.Contracts.Branches;
 
 namespace HarnessHub.Contracts.Commands;
 
@@ -12,6 +13,16 @@ public sealed record SendMessageResult
 
     [JsonPropertyName("created_at")]
     public required DateTimeOffset CreatedAt { get; init; }
+
+    /// <summary>Present only when <see cref="SendMessageCommand.SideQuestion"/> atomically created a side-question branch.</summary>
+    [JsonPropertyName("branch_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? BranchId { get; init; }
+
+    /// <summary>Committed side-question branch view; present only when <see cref="SendMessageCommand.SideQuestion"/> created it.</summary>
+    [JsonPropertyName("branch")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ConversationBranchView? Branch { get; init; }
 }
 
 public sealed record CreateTaskResult

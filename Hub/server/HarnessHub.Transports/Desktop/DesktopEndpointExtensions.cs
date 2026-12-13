@@ -294,6 +294,8 @@ public static class DesktopEndpointExtensions
             meta = meta with { Entries = meta.Entries with { TimelineActivities = false } };
         if (context.Request.Headers[DesktopProtocol.MemorySettingsHeader] != DesktopProtocol.Version)
             meta = meta with { Entries = meta.Entries with { ReceiverMemorySettings = false } };
+        if (context.Request.Headers[DesktopProtocol.SideQuestionStartHeader] != DesktopProtocol.Version)
+            meta = meta with { Entries = meta.Entries with { SideQuestions = false, SideQuestionStart = false } };
         if (!SupportsConversationFeatures(context))
             meta = meta with { Entries = meta.Entries with
             {
@@ -443,6 +445,10 @@ public static class DesktopEndpointExtensions
                 ConversationBranchesView view => WithoutBranchWorkspace(view),
                 CommandResult<ConversationBranchView> command => command with { Data = WithoutBranchWorkspace(command.Data) },
                 CommandResult<ConversationBranchesView> command => command with { Data = WithoutBranchWorkspace(command.Data) },
+                CommandResult<SendMessageResult> { Data.Branch: not null } command => command with
+                {
+                    Data = command.Data with { Branch = WithoutBranchWorkspace(command.Data.Branch) }
+                },
                 _ => result
             };
         }

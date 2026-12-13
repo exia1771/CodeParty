@@ -114,6 +114,8 @@ public static class EndpointRouteBuilderExtensions
                     view = view with { Entries = view.Entries with { TimelineActivities = false } };
                 if (context.Request.Headers[DesktopProtocol.MemorySettingsHeader] != DesktopProtocol.Version)
                     view = view with { Entries = view.Entries with { ReceiverMemorySettings = false } };
+                if (context.Request.Headers[DesktopProtocol.SideQuestionStartHeader] != DesktopProtocol.Version)
+                    view = view with { Entries = view.Entries with { SideQuestionStart = false } };
                 return ApiResults.Data(context, view);
             });
 

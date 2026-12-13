@@ -50,6 +50,7 @@ public static class DesktopProtocol
     public const string ChatDisplayAnchorHeader = "X-HarnessHub-Chat-Display-Anchor";
     public const string ChatDisplayAnchorsHeader = "X-HarnessHub-Chat-Display-Anchors";
     public const string MemorySettingsHeader = "X-HarnessHub-Memory-Settings";
+    public const string SideQuestionStartHeader = "X-HarnessHub-Side-Question-Start";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";
 

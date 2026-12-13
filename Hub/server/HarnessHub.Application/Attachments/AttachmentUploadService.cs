@@ -53,6 +53,7 @@ public sealed class AttachmentUploadService(
             RequireOwner(manifest, projectId, principal);
             if (manifest.MembershipId != membership || manifest.Request.MembershipId != request.MembershipId ||
                 manifest.Request.BranchId != request.BranchId || manifest.Request.ExpectedBranchId != request.ExpectedBranchId ||
+                manifest.Request.SideQuestion != request.SideQuestion ||
                 manifest.Request.ClientMessageId != request.ClientMessageId || !manifest.Request.Items.SequenceEqual(request.Items))
                 throw Fail.IdempotencyConflict();
             EnsureAvailable(slot, manifest);
@@ -129,6 +130,7 @@ public sealed class AttachmentUploadService(
         var manifest = await RequireManifestAsync(slot, projectId, principal, token);
         if (manifest.Request.ClientMessageId != clientId || manifest.Request.MembershipId != command.MembershipId ||
             manifest.Request.BranchId != command.BranchId || manifest.Request.ExpectedBranchId != command.ExpectedBranchId ||
+            manifest.Request.SideQuestion != command.SideQuestion ||
             !manifest.Request.Items.Select(item => item.Sha256).SequenceEqual(request.Items.Select(item => item.Sha256), StringComparer.Ordinal))
             throw Fail.IdempotencyConflict();
 
@@ -239,6 +241,19 @@ public sealed class AttachmentUploadService(
     {
         await using var session = await sessions.BeginReadAsync(token);
         var project = LoadProject(session, projectId);
+        if (request.SideQuestion is { } sideQuestion)
+        {
+            if (!principal.IsAdmin)
+                throw new BusinessException(BusinessErrorCodes.Forbidden,
+                    "Only the desktop user can start a side question.",
+                    new Dictionary<string, object?> { ["field"] = "side_question" });
+            if (request.BranchId is not null)
+                throw Fail.Validation("Starting a side question must not specify branch_id.", "branch_id");
+            if (request.ExpectedBranchId is not null)
+                throw Fail.Validation("Starting a side question must not specify expected_branch_id.", "expected_branch_id");
+            _ = ConversationBranches.ValidateSideQuestionStart(session, project, sideQuestion, checkExistence: true);
+            return sideQuestion.SourceBranchId;
+        }
         var context = new CommandContext(session, principal, projectId, clock.UtcNow, Guid.NewGuid(), "attachment-upload");
         if (principal.IsAdmin)
             context.Branch = request.BranchId;

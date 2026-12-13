@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 
 namespace HarnessHub.Contracts.Attachments;
@@ -22,6 +23,10 @@ public sealed record BeginAttachmentUploadRequest
 
     [JsonPropertyName("expected_branch_id")]
     public Guid? ExpectedBranchId { get; init; }
+
+    [JsonPropertyName("side_question")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StartSideQuestionInput? SideQuestion { get; init; }
 
     [JsonPropertyName("items")]
     public required IReadOnlyList<AttachmentUploadItemRequest> Items { get; init; }

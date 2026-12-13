@@ -396,7 +396,12 @@ public static partial class ServerText
         ["请先处理该接收端待确认的卡片。"] = "Resolve pending interaction cards for this receiver before switching.",
         ["请等当前接收端空闲后再切换。"] = "Wait until the current receiver is idle before switching.",
         ["该接入 Token 已配对到另一安装实例。请在好友资料生成新的 Token。"] = "This access token is already paired to another installation. Generate a new token in the friend's profile.",
-        ["接收端还没有有效的租约，请重新连接。"] = "The receiver does not have an active lease yet; reconnect and try again."
+        ["接收端还没有有效的租约，请重新连接。"] = "The receiver does not have an active lease yet; reconnect and try again.",
+        ["分支专属好友暂不支持在独立旁问分支中接收消息。"] = "Branch-scoped friends do not support receiving messages in a separate side-question branch.",
+        ["创建旁问请直接随首条消息提交，不再创建空旁问分支。"] = "Start a side question with its first message instead of creating an empty side-question branch.",
+        ["旁问只能发给选定的好友。"] = "A side question can only be sent to the selected friend.",
+        ["旁问只能发给当前私聊好友。"] = "A side question in a direct conversation can only be sent to that friend.",
+        ["请为旁问选择一位好友。"] = "Select a friend for this side question."
     };
 
     private static readonly Dictionary<string, string> EnToZh = new(StringComparer.Ordinal)
@@ -814,7 +819,15 @@ public static partial class ServerText
         ["The credential does not authorize this tenant route."] = "当前凭据无权访问此租户路由。",
         ["The tenant gateway is stopping."] = "租户网关正在停止中。",
         ["The tenant service could not start."] = "无法启动租户服务。",
-        ["The tenant worker identity did not match its route."] = "租户工作进程身份与路由不匹配。"
+        ["The tenant worker identity did not match its route."] = "租户工作进程身份与路由不匹配。",
+        ["Only the desktop user can start a side question."] = "仅桌面端用户可发起旁问。",
+        ["Side questions are not available in task conversations."] = "委托会话不支持旁问。",
+        ["Starting a side question must not specify branch_id."] = "发起旁问首条消息时不能指定 branch_id。",
+        ["Starting a side question must not specify expected_branch_id."] = "发起旁问首条消息时不能指定 expected_branch_id。",
+        ["The first message of a side question cannot reply to another message."] = "旁问首条消息不能回复其他消息。",
+        ["task_id is not available when starting a side question."] = "发起旁问首条消息时不能指定 task_id。",
+        ["Starting a side question cannot steer an active turn."] = "发起旁问首条消息时不能插入运行中回合。",
+        ["side_question.source_message_id must not be empty."] = "side_question.source_message_id 不能为空。"
     };
 
     [GeneratedRegex(@"^(.+) does not exist in this project\.$")]

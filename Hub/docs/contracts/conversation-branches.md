@@ -60,7 +60,7 @@
 
 | 方法 | 输入 | 返回 |
 | --- | --- | --- |
-| `CreateConversationBranchAsync(projectId)` | expected_branch_revision、expected_active_branch_id、title?、create_only?、side_question_source_branch_id?、side_question_source_message_id? | `CommandResult<ConversationBranchesView>` |
+| `CreateConversationBranchAsync(projectId)` | expected_branch_revision、expected_active_branch_id、title?、create_only?（不再用于创建空旁问分支） | `CommandResult<ConversationBranchesView>` |
 | `SwitchConversationBranchAsync(projectId)` | expected_branch_revision、expected_active_branch_id、branch_id | 同上 |
 | `RenameConversationBranchAsync(projectId, branchId)` | expected_version、title? | `CommandResult<ConversationBranchView>` |
 
@@ -68,9 +68,14 @@
 
 创建仅模式（`create_only=true`）校验管理员权限、Project、标题、分支 revision、活动 ID 和 200 分支上限。有活动分支时创建非活动分支，发出 `conversation.branch_updated`，保持路由代次与活动分支。列表为空时，手动新建的第一条分支立即成为活动分支。同幂等键重放只返回原结果。
 
-桌面仅在 `meta.entries.side_questions=true` 时提供旁问。创建旁问须同时指定 `create_only=true`、`side_question_source_branch_id` 和 `side_question_source_message_id`。两项来源 ID 必须非空且配对，格式或模式错误返回 `VALIDATION_ERROR`。源分支须属于本项目，源消息须在该分支的可见历史中，否则返回 `NOT_FOUND`。新分支只保存来源 ID，首条旁问通过正常发消息命令写入新分支。旁问分支的自动标题跳过开头的 Markdown 引用块，使用问题的首个非空行。分支列表与详情回读这对 ID，来源历史清空或源分支删除时隐藏关联，保留旁问分支。普通分支与旧数据不输出这两个字段。
+桌面需携带 `X-HarnessHub-Side-Question-Start: 1` 且服务声明 `meta.entries.side_question_start=true`（同时保留 `meta.entries.side_questions=true`）时发起旁问。桌面点击好友头像进入旁问时仅在本地保留草稿，不提前建分支；首条消息通过 `ICommandService.SendMessageAsync`（带大附件时通过分阶段上传 `BeginAttachmentUploadRequest.side_question` + `CommitAttachmentUploadAsync`）携带 `side_question`（`source_branch_id`、`source_message_id?`、`recipient_agent_id?`）并在同一写事务内原子完成“新建非活动旁问分支 + 写入首条消息 + 定向投递 + 发出 `conversation.branch_updated`”。不改变 `active_branch_id` 与 `branch_revision`。旧 `CreateConversationBranchAsync` 传入 `side_question_source_*` 时返回 `INVALID_TRANSITION`，不再创建空旁问分支。
 
-旁问分支返回 `is_side_question=true`，普通分支省略。普通群旁问只向单一好友投递。来源为好友时，创建时将该好友保存为 `side_question_recipient_agent_id`。来源为用户时，首条成功发送的消息须在 `mentions` 中指定一位好友，消息与收件人同时保存。追问可省略 `mentions`，服务端补上该好友。多人、改投或未选人返回 `VALIDATION_ERROR`，接收端不支持独立分支导致无法投递时回滚。未点名通知开关不会扩大旁问收件范围。隐藏来源时保留旁问标记与已选好友。私聊沿用原定向。
+- **来源与无消息锚点**：`source_branch_id` 须为本项目未删除分支，否则 `NOT_FOUND`。`source_message_id` 可选：原分支点击时有可见公开消息时传对应消息 ID（历史头像为该消息，顶栏/成员头像为当时最新可见公开消息），消息不存在或已被清空返回 `NOT_FOUND`；原分支当时无可见公开消息时省略（`null`），不挂消息分割线，也不自动附带来源分支上下文。
+- **锁定好友与分支专属好友边界**：群聊须指定普通未归档成员 `recipient_agent_id`（`mentions` 可省略或同为 `[recipient_agent_id]`），私聊可省略或等于 `project.direct_agent_id`。若目标为分支专属分身（`scope_branch_id != null`），服务端直接返回 `UNSUPPORTED_CAPABILITY`（`details.reason="branch_scoped_member"`），绝不静默改投同源或同名好友。
+- **首条回执与幂等重试**：携带 `side_question` 成功时，`SendMessageResult` 额外返回 `branch_id` 与提交后的权威 `branch`（`ConversationBranchView`）；普通消息及旧端省略这两个字段。使用同一 `client_message_id` / `Idempotency-Key` 重试已提交请求时重放原 `SendMessageResult`，不产生重复旁问或重复消息；任一校验、选端或接收端投递检查失败整笔回滚，不留空旁问。
+- **统一身份与可见性**：服务端以 `ConversationBranch.IsSideQuestion`（`side_question_source_branch_id != null || side_question_source_message_id != null`）统一判定旁问分支、投递隔离与自动标题去引用。`GetConversationBranchesAsync` 仅返回未删除且已提交过消息（`last_message_at != null || message_count > 0`）的旁问分支，完整保留旧版非空旁问回读并隐藏历史遗留空旁问。无锚点旁问在来源分支未删除且未被后续清空历史时返回 `side_question_source_branch_id` 与 `side_question_source_message_id=null`；来源分支删除或清空历史越过锚点/首条创建时间后隐藏来源 ID，保留 `is_side_question=true`、`side_question_recipient_agent_id` 与旁问历史。普通分支与旧数据不输出旁问字段。
+
+旁问分支返回 `is_side_question=true`，普通分支省略。普通群旁问只向单一锁定好友投递；追问可省略 `mentions`，服务端补上 `side_question_recipient_agent_id`。多人、改投或未选人返回 `VALIDATION_ERROR`，非选定好友写入返回 `FORBIDDEN`。群聊和私聊旁问在接收端不支持独立分支导致无法投递（`!HasDelivery`）时均整笔回滚并返回 `RESOURCE_BUSY`。未点名通知开关不会扩大旁问收件范围。删除最后一个普通活动分支时不会把旁问分支提升为 `active_branch_id`。私聊沿用原定向。
 
 ### 5.2 前置校验（同一事务内，任一失败整体回滚）
 
@@ -130,7 +135,7 @@ Receiver回执沿用`receivers.report.workspace`，在meta开启后增加（均�
 
 - `IQueryService.GetMessageBranchContextAsync(projectId, messageId)`；HTTP `GET /api/v1/projects/{project_id}/messages/{message_id}/branch-context`；MCP只读工具`messages_branch_context`（`project_id`、`message_id`），供手动接入的Harness使用。
 - 授权：与`GetMessageAsync`相同（可见该消息即可）；只返回**该消息引用的分支**，这就是按消息限定的授权，不提供任意分支全文读取。消息无引用→`items=[]`。只读，不ACK、不写事件。
-- 内容边界：只含被引分支中**创建顺序早于引用消息**的公开消息（顶层与话题回复、卡片正文、附件元数据）；不含思考、工作面板、运行信息、审批私有上下文。被引分支非活动期间不会新增消息，因此结果稳定，崩溃重放读到同一份。
+- 内容边界：只含被引分支中**创建顺序早于引用消息**的公开消息（顶层与话题回复、卡片正文、附件元数据）；不含思考、工作面板、运行信息、审批私有上下文。对于带 `source_message_id` 锚点发起的旁问，服务端自动将 `source_branch_id` 写入首条消息的 `context_branch_ids`，读取该首条消息对来源分支的记录时严格截断到 `source_message_id`（含）为止（若读取前锚点已被清空则返回空记录，不泄漏清空后的新消息）；追问手动 `@分支` 仍按普通规则读取。被引分支非活动期间不会新增消息，因此结果稳定，崩溃重放读到同一份。
 
 ### 7.3 渲染与截断（Hub侧，固定格式）
 

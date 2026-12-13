@@ -94,60 +94,200 @@ internal static class ConversationBranches
     public static string ContextVersion(Project project, long eventCursor, Guid branchId, long generation) =>
         ContextVersion(project, eventCursor) + $";bs:{branchId:N}.{generation}";
 
+    public static IQueryable<ConversationBranch> VisibleBranches(IDataSession session, Guid projectId) =>
+        session.QueryNoTracking<ConversationBranch>().Where(branch =>
+            branch.ProjectId == projectId && branch.DeletedAt == null &&
+            ((branch.SideQuestionSourceBranchId == null && branch.SideQuestionSourceMessageId == null) ||
+             branch.LastMessageAt != null || branch.MessageCount > 0));
+
+    public static int CountVisibleBranches(IDataSession session, Guid projectId) =>
+        session.Query<ConversationBranch>().Count(branch =>
+            branch.ProjectId == projectId && branch.DeletedAt == null &&
+            ((branch.SideQuestionSourceBranchId == null && branch.SideQuestionSourceMessageId == null) ||
+             branch.LastMessageAt != null || branch.MessageCount > 0));
+
+    /// <summary>
+    /// Validates atomic side-question start metadata (conversation-branches.md §5).
+    /// Returns the locked group recipient (null for direct conversations).
+    /// </summary>
+    public static Guid? ValidateSideQuestionStart(
+        IDataSession session,
+        Project project,
+        StartSideQuestionInput sideQuestion,
+        bool checkExistence = true)
+    {
+        if (project.IsTaskConversation)
+            throw Fail.InvalidTransition("Side questions are not available in task conversations.");
+        if (sideQuestion.SourceBranchId == Guid.Empty)
+            throw Fail.Validation("A side question requires a source branch.", "side_question.source_branch_id");
+        if (sideQuestion.SourceMessageId is { } sourceMessageId && sourceMessageId == Guid.Empty)
+            throw Fail.Validation("side_question.source_message_id must not be empty.", "side_question.source_message_id");
+
+        Guid targetAgentId;
+        if (project.IsDirect)
+        {
+            if (project.DirectAgentId is not { } directAgent)
+                throw Fail.InvalidTransition("The direct conversation has no target friend.");
+            if (sideQuestion.RecipientAgentId is { } requested && requested != directAgent)
+                throw Fail.Validation("旁问只能发给当前私聊好友。", "side_question.recipient_agent_id");
+            targetAgentId = directAgent;
+        }
+        else
+        {
+            if (sideQuestion.RecipientAgentId is not { } recipient || recipient == Guid.Empty)
+                throw Fail.Validation("请为旁问选择一位好友。", "side_question.recipient_agent_id");
+            targetAgentId = recipient;
+        }
+
+        if (!checkExistence)
+            return project.IsDirect ? null : targetAgentId;
+
+        var sourceBranchExists = session.QueryNoTracking<ConversationBranch>().Any(branch =>
+            branch.ProjectId == project.Id && branch.BranchId == sideQuestion.SourceBranchId && branch.DeletedAt == null);
+        if (!sourceBranchExists)
+            throw Fail.NotFound("Branch");
+
+        if (sideQuestion.SourceMessageId is { } anchorId)
+        {
+            var anchorVisible = VisibleSideQuestionSources(session, project.Id)
+                .Any(message => message.BranchId == sideQuestion.SourceBranchId && message.Id == anchorId);
+            if (!anchorVisible)
+                throw Fail.NotFound("Message");
+        }
+
+        var member = session.QueryNoTracking<ProjectMember>()
+            .SingleOrDefault(item => item.ProjectId == project.Id && item.AgentId == targetAgentId);
+        if (member is null)
+            throw Fail.Validation("The target agent is not a member of this project.", "side_question.recipient_agent_id");
+
+        if (member.ScopeBranchId is { } scopeBranchId)
+            throw new BusinessException(
+                BusinessErrorCodes.UnsupportedCapability,
+                "分支专属好友暂不支持在独立旁问分支中接收消息。",
+                new Dictionary<string, object?>
+                {
+                    ["field"] = "side_question.recipient_agent_id",
+                    ["agent_id"] = targetAgentId,
+                    ["membership_id"] = member.MembershipId,
+                    ["scope_branch_id"] = scopeBranchId,
+                    ["reason"] = "branch_scoped_member"
+                });
+
+        var agent = session.QueryNoTracking<Agent>().SingleOrDefault(item => item.Id == targetAgentId);
+        if (agent is null || agent.Archived)
+            throw Fail.Validation("The target agent is archived or missing.", "side_question.recipient_agent_id");
+
+        return project.IsDirect ? null : targetAgentId;
+    }
+
     // Imported messages can be visible without a branch row, but a side question needs a navigable source.
     public static IQueryable<Message> VisibleSideQuestionSources(IDataSession session, Guid projectId) =>
         VisibleMessages(session).Where(message => message.ProjectId == projectId &&
             session.QueryNoTracking<ConversationBranch>().Any(branch => branch.ProjectId == projectId &&
                 branch.BranchId == message.BranchId && branch.DeletedAt == null));
 
-    private static HashSet<Guid> VisibleSourceIds(IDataSession session, Guid projectId, IReadOnlyList<ConversationBranch> branches)
+    private static (HashSet<Guid> VisibleMessageIds, HashSet<Guid> VisibleBranchOnlySideQuestionIds) VisibleSources(
+        IDataSession session, Guid projectId, IReadOnlyList<ConversationBranch> branches)
     {
-        var ids = branches.Where(row => row.SideQuestionSourceMessageId.HasValue)
+        var messageIds = branches.Where(row => row.SideQuestionSourceMessageId.HasValue)
             .Select(row => row.SideQuestionSourceMessageId!.Value).Distinct().ToArray();
-        return ids.Length == 0 ? [] : VisibleSideQuestionSources(session, projectId)
-            .Where(message => ids.Contains(message.Id)).Select(message => message.Id).ToHashSet();
+        var visibleMessageIds = messageIds.Length == 0 ? [] : VisibleSideQuestionSources(session, projectId)
+            .Where(message => messageIds.Contains(message.Id)).Select(message => message.Id).ToHashSet();
+
+        var anchorless = branches
+            .Where(row => row.SideQuestionSourceBranchId.HasValue && !row.SideQuestionSourceMessageId.HasValue)
+            .ToList();
+        var visibleBranchOnly = new HashSet<Guid>();
+        if (anchorless.Count > 0)
+        {
+            var sourceBranchIds = anchorless.Select(row => row.SideQuestionSourceBranchId!.Value).Distinct().ToArray();
+            var liveSources = session.QueryNoTracking<ConversationBranch>()
+                .Where(row => row.ProjectId == projectId && row.DeletedAt == null && sourceBranchIds.Contains(row.BranchId))
+                .Select(row => new { row.BranchId, row.HistoryClearedAfterSeq })
+                .ToDictionary(row => row.BranchId, row => row.HistoryClearedAfterSeq);
+            var clearedSideBranchIds = anchorless
+                .Where(row => liveSources.TryGetValue(row.SideQuestionSourceBranchId!.Value, out var cleared) && cleared > 0)
+                .Select(row => row.BranchId)
+                .ToArray();
+            var firstSeqs = clearedSideBranchIds.Length == 0
+                ? new Dictionary<Guid, long>()
+                : (from message in session.QueryNoTracking<Message>()
+                   join created in session.QueryNoTracking<EventRecord>() on message.Id equals created.EntityId
+                   where message.ProjectId == projectId && clearedSideBranchIds.Contains(message.BranchId)
+                         && created.ProjectId == projectId && created.Type == "message.created"
+                   group created.Seq by message.BranchId into grouped
+                   select new { BranchId = grouped.Key, FirstSeq = grouped.Min() })
+                  .ToDictionary(item => item.BranchId, item => item.FirstSeq);
+
+            foreach (var row in anchorless)
+            {
+                if (!liveSources.TryGetValue(row.SideQuestionSourceBranchId!.Value, out var clearedAfterSeq)) continue;
+                if (clearedAfterSeq == 0 || (firstSeqs.TryGetValue(row.BranchId, out var firstSeq) && firstSeq > clearedAfterSeq))
+                    visibleBranchOnly.Add(row.BranchId);
+            }
+        }
+
+        return (visibleMessageIds, visibleBranchOnly);
     }
 
-    private static ConversationBranchView View(ConversationBranch branch, Guid activeBranchId, HashSet<Guid> visibleSourceIds)
+    private static ConversationBranchView View(ConversationBranch branch, Guid activeBranchId,
+        bool showSourceBranch, bool showSourceMessage) => new()
     {
-        var showSource = branch.SideQuestionSourceMessageId is { } id && visibleSourceIds.Contains(id);
-        return new()
+        BranchId = branch.BranchId,
+        ProjectId = branch.ProjectId,
+        SideQuestionSourceBranchId = showSourceBranch ? branch.SideQuestionSourceBranchId : null,
+        SideQuestionSourceMessageId = showSourceMessage ? branch.SideQuestionSourceMessageId : null,
+        IsSideQuestion = branch.IsSideQuestion,
+        SideQuestionRecipientAgentId = branch.SideQuestionRecipientAgentId,
+        Ordinal = branch.Ordinal,
+        Title = branch.Title,
+        TitleIsCustom = branch.CustomTitle is not null,
+        IsActive = branch.BranchId == activeBranchId,
+        MessageCount = branch.MessageCount,
+        WorkspacePath = branch.WorkspacePath,
+        WorkspaceFolderLocked = branch.LastMessageAt is not null,
+        HistoryClearedAfterSeq = branch.HistoryClearedAfterSeq,
+        CreatedAt = branch.CreatedAt,
+        LastActiveAt = branch.LastActiveAt,
+        Version = branch.Version,
+        NotifyUnmentionedMembers = branch.NotifyUnmentionedMembers
+    };
+
+    private static ConversationBranchView View(ConversationBranch branch, Guid activeBranchId,
+        HashSet<Guid> visibleMessageIds, HashSet<Guid> visibleBranchOnlySideQuestionIds)
+    {
+        var showSourceMessage = branch.SideQuestionSourceMessageId is { } id && visibleMessageIds.Contains(id);
+        var showSourceBranch = branch.SideQuestionSourceMessageId.HasValue
+            ? showSourceMessage
+            : branch.SideQuestionSourceBranchId.HasValue && visibleBranchOnlySideQuestionIds.Contains(branch.BranchId);
+        return View(branch, activeBranchId, showSourceBranch, showSourceMessage);
+    }
+
+    /// <summary>View for a side-question branch freshly committed in the current write transaction (before events flush).</summary>
+    public static ConversationBranchView ViewNewSideQuestion(ConversationBranch branch, Guid activeBranchId) =>
+        View(branch, activeBranchId,
+            showSourceBranch: branch.SideQuestionSourceBranchId.HasValue,
+            showSourceMessage: branch.SideQuestionSourceMessageId.HasValue);
+
+    public static ConversationBranchView View(IDataSession session, Project project, ConversationBranch branch)
+    {
+        var (visibleMessageIds, visibleBranchOnly) = VisibleSources(session, project.Id, [branch]);
+        return View(branch, project.ActiveBranchId, visibleMessageIds, visibleBranchOnly) with
         {
-            BranchId = branch.BranchId,
-            ProjectId = branch.ProjectId,
-            SideQuestionSourceBranchId = showSource ? branch.SideQuestionSourceBranchId : null,
-            SideQuestionSourceMessageId = showSource ? branch.SideQuestionSourceMessageId : null,
-            IsSideQuestion = branch.SideQuestionSourceMessageId.HasValue,
-            SideQuestionRecipientAgentId = branch.SideQuestionRecipientAgentId,
-            Ordinal = branch.Ordinal,
-            Title = branch.Title,
-            TitleIsCustom = branch.CustomTitle is not null,
-            IsActive = branch.BranchId == activeBranchId,
-            MessageCount = branch.MessageCount,
-            WorkspacePath = branch.WorkspacePath,
-            WorkspaceFolderLocked = branch.LastMessageAt is not null,
-            HistoryClearedAfterSeq = branch.HistoryClearedAfterSeq,
-            CreatedAt = branch.CreatedAt,
-            LastActiveAt = branch.LastActiveAt,
-            Version = branch.Version,
-            NotifyUnmentionedMembers = branch.NotifyUnmentionedMembers
+            EstimatedTokens = BranchTokenEstimates.ForProject(session, project, [branch])[branch.BranchId]
         };
     }
 
-    public static ConversationBranchView View(IDataSession session, Project project, ConversationBranch branch) =>
-        View(branch, project.ActiveBranchId, VisibleSourceIds(session, project.Id, [branch])) with
-        { EstimatedTokens = BranchTokenEstimates.ForProject(session, project, [branch])[branch.BranchId] };
-
     public static ConversationBranchesView ListView(IDataSession session, Project project, DateTimeOffset now, bool includeWorkspace = true)
     {
-        var rows = session.QueryNoTracking<ConversationBranch>().Where(branch => branch.ProjectId == project.Id && branch.DeletedAt == null).ToList();
-        var visibleSourceIds = VisibleSourceIds(session, project.Id, rows);
+        var rows = VisibleBranches(session, project.Id).ToList();
+        var (visibleMessageIds, visibleBranchOnly) = VisibleSources(session, project.Id, rows);
         var estimates = BranchTokenEstimates.ForProject(session, project, rows);
         var sessions = BranchSessionProjections.List(session, project, now);
         var background = BranchSessionProjections.CurrentRunningBackgroundTasks(session).Where(item => item.ProjectId == project.Id).ToList();
         var ordered = rows.OrderByDescending(branch => branch.BranchId == project.ActiveBranchId)
             .ThenByDescending(branch => branch.LastActiveAt).ThenByDescending(branch => branch.Ordinal)
-            .Select(branch => View(branch, project.ActiveBranchId, visibleSourceIds) with
+            .Select(branch => View(branch, project.ActiveBranchId, visibleMessageIds, visibleBranchOnly) with
             { WorkspacePath = includeWorkspace ? branch.WorkspacePath : null,
                 WorkspaceFolderLocked = includeWorkspace ? branch.LastMessageAt is not null : null,
                 SessionSummary = BranchSessionProjections.Summary(sessions, branch.BranchId, background),

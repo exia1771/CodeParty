@@ -207,6 +207,10 @@ public sealed record MetaEntriesView
     /// <summary>Inactive branches can record their source message (conversation-branches.md §5).</summary>
     [JsonPropertyName("side_questions")]
     public bool SideQuestions { get; init; }
+    /// <summary>Desktop can atomically create and send a side question on its first message (conversation-branches.md §5).</summary>
+    [JsonPropertyName("side_question_start")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SideQuestionStart { get; init; }
     /// <summary>session_tasks.set and plan-based task inference are served (session-tasks.md §2).</summary>
     [JsonPropertyName("session_tasks")]
     public bool SessionTasks { get; init; }
