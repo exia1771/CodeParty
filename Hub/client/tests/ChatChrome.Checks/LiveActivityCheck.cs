@@ -3,26 +3,29 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Background;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Overview.Work;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Contracts.Receivers;
 
 internal static class LiveActivityCheck
 {
-    internal static int Run(bool withMembers)
+    internal static int Run(bool withMembers, bool compareActive)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var frame = new DispatcherFrame();
-        var run = CheckAsync(withMembers);
+        var run = CheckAsync(withMembers, compareActive);
         _ = run.ContinueWith(_ => frame.Continue = false, TaskScheduler.FromCurrentSynchronizationContext());
         Dispatcher.PushFrame(frame);
         return run.GetAwaiter().GetResult();
     }
 
-    private static async Task<int> CheckAsync(bool withMembers)
+    private static async Task<int> CheckAsync(bool withMembers, bool compareActive)
     {
         var friends = Enumerable.Range(1, 12)
             .Select(index => WorkPanelChecks.Friend($"Synthetic friend {index}", Colors.Teal, Colors.SteelBlue))
@@ -54,18 +57,23 @@ internal static class LiveActivityCheck
         }).ToArray();
         group.DefaultTurnAnchorResolver.ApplySnapshotPage(new(projectId, Guid.Empty, history, false, history.Length));
 
-        var live = friends.Select((member, index) =>
+        var live = friends.Select((_, index) =>
+            MakeAttribution(360 + index, roots[roots.Length - friends.Length + index].MessageId!.Value)).ToArray();
+        void Activate(int count)
         {
-            var attr = MakeAttribution(360 + index, roots[roots.Length - friends.Length + index].MessageId!.Value);
-            member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            using var batch = group.BeginMemberUpdate();
+            for (var i = 0; i < count; i++)
             {
-                Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
-                ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = attr.ActionId, StartedAt = now },
-                ReportedAt = now, ExpiresAt = now.AddMinutes(5)
-            }, true, now));
-            return attr;
-        }).ToArray();
-        group.Thinking.Update(friends);
+                friends[i].UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+                    ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = live[i].ActionId, StartedAt = now },
+                    ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+                }, true, now));
+            }
+            group.Thinking.Update(friends);
+        }
+        if (!compareActive) Activate(friends.Length);
         group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, live, [], [], []));
         var toolRows = live.Select((attr, index) => new TimelineActivityView
         {
@@ -89,10 +97,78 @@ internal static class LiveActivityCheck
         window.Show();
         try
         {
-            await Task.Delay(1000);
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)view.FindName("MessageHistory"));
             var composer = (TextBox)view.FindName("Composer");
             composer.Focus();
             composer.Text = "Synthetic draft ";
+            if (compareActive)
+            {
+                // Same window, history, roster and number of background pages at each load.
+                var repeatedRefresh = false;
+                foreach (var count in new[] { 1, 3, 12 })
+                {
+                    Activate(count);
+                    var tasks = live.Take(count).Select((attr, i) => new BackgroundTaskView
+                    {
+                        AgentId = attr.AgentId, AgentName = friends[i].Name, MembershipId = attr.MembershipId,
+                        BranchId = Guid.Empty, SessionKey = "synthetic", ReceivedAt = now, Live = true,
+                        Task = new ReceiverBackgroundTask
+                        {
+                            Id = $"job-{i}", Kind = ReceiverBackgroundTaskKinds.Subagent, Title = "Synthetic job",
+                            Status = ReceiverWorkItemStatuses.Running, StartedAt = now, UpdatedAt = now
+                        }
+                    }).ToArray();
+                    var owners = friends.Take(count).Select(m => new WorkOwner(m.AgentId!.Value, m.Name, m.Initial,
+                        m.StartColor, m.EndColor, null, true)).ToArray();
+                    var refreshes = 0;
+                    var layouts = 0;
+                    var scrolls = 0;
+                    var delays = new List<double>();
+                    void Refreshed(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+                    {
+                        if (string.IsNullOrEmpty(args.PropertyName)) refreshes++;
+                    }
+                    void Layout(object? sender, EventArgs args) => layouts++;
+                    void Scroll(object sender, ScrollChangedEventArgs args) => scrolls++;
+                    var list = ((ChatHistoryHost)view.FindName("MessageHistory")).ActiveList!;
+                    list.LayoutUpdated += Layout;
+                    var handler = new ScrollChangedEventHandler(Scroll);
+                    list.AddHandler(ScrollViewer.ScrollChangedEvent, handler);
+                    var probe = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == live[0].ActionId);
+                    for (var sample = 0; sample <= 20; sample++)
+                    {
+                        var at = now.AddSeconds(sample);
+                        var page = tasks.Select(task => task with { ReceivedAt = at, Task = task.Task with { UpdatedAt = at } }).ToArray();
+                        var rows = page.Select((task, i) => BackgroundTaskRow.Create(task, owners[i], at)).ToArray();
+                        var start = Stopwatch.GetTimestamp();
+                        var input = composer.Dispatcher.InvokeAsync(() =>
+                        {
+                            if (sample > 0) delays.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                            composer.CaretIndex = composer.Text.Length;
+                            composer.SelectedText = "x";
+                        }, DispatcherPriority.Input);
+                        if (sample > 0) probe.PropertyChanged += Refreshed;
+                        group.Background.Apply(page, rows);
+                        probe.PropertyChanged -= Refreshed;
+                        await input;
+                        await Dispatcher.Yield(DispatcherPriority.Background);
+                        if (sample != 0) continue;
+                        layouts = scrolls = 0;
+                        var active = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Where(b => !b.IsHistoricalSnapshot).ToArray();
+                        if (active.Length != count) throw new InvalidOperationException("Unexpected active friend count.");
+                    }
+                    list.LayoutUpdated -= Layout;
+                    list.RemoveHandler(ScrollViewer.ScrollChangedEvent, handler);
+                    Console.WriteLine($"active={count} pages={delays.Count} first_bubble_refreshes={refreshes} layouts={layouts} scroll_events={scrolls} input_p95_ms={P95(delays):F2}");
+                    repeatedRefresh |= refreshes > delays.Count;
+                    if (!group.ChatItems.Contains(probe) || group.ChatItems.OfType<FriendActivityBubbleViewModel>()
+                        .Count(b => b.BackgroundTasks.SingleOrDefault()?.Row.Source.Task.UpdatedAt == now.AddSeconds(20)) != count)
+                        throw new InvalidOperationException("Lost activity bubble or stale job state.");
+                }
+                if (composer.Text != "Synthetic draft " + new string('x', 63)) throw new InvalidOperationException("Lost input.");
+                if (repeatedRefresh) throw new InvalidOperationException("A background page refreshed the same bubble repeatedly.");
+                return 0;
+            }
             var inputDelays = new List<double>();
             var applyTimes = new List<double>();
             var memberTimes = new List<double>();
@@ -181,7 +257,7 @@ internal static class LiveActivityCheck
                 throw new InvalidOperationException("Historical or live activity state is stale.");
             if (composer.Text != "Synthetic draft " + new string('x', 45)
                 || group.ChatItems.OfType<FriendActivityBubbleViewModel>().Count(bubble => !bubble.IsHistoricalSnapshot) != friends.Length)
-                throw new InvalidOperationException("The draft or the active turn count was not preserved.");
+                throw new InvalidOperationException($"Unexpected draft length {composer.Text.Length} or active count {bubbles.Count(b => !b.IsHistoricalSnapshot)}.");
             double P95(List<double> values) => values.Order().ElementAt((int)Math.Ceiling(values.Count * .95) - 1);
             Console.WriteLine($"members={withMembers} member_p95_ms={P95(memberTimes):F2} render_ops={renderTimes.Count} render_p95_ms={P95(renderTimes.DefaultIfEmpty().ToList()):F2} "
                 + $"alloc_kib={allocations.Average():F1} friends={friends.Length} messages={roots.Length} snapshots={history.Length} samples={inputDelays.Count} "

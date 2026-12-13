@@ -92,25 +92,38 @@ internal static class UserThreadChecks
         var activity = rows.OfType<FriendActivityBubbleViewModel>().Single();
         FlatThreadBarViewModel Bar(MessageItemViewModel root) =>
             rows.OfType<FlatThreadBarViewModel>().Single(item => item.Root == root);
-        Check(activity.AnchorRootMessageId == a.MessageId && activity.CurrentMessage is null
+        Check(activity.AnchorRootMessageId == a.MessageId && activity.CurrentMessage == reply
+            && activity.CurrentRoundMessages.SequenceEqual(new[] { progress, reply })
             && Bar(a).CountText == "5 条回复" && !Bar(a).IsExpanded && !rows.Contains(progress) && !rows.Contains(reply)
             && !rows.Contains(earlier) && !rows.Contains(relay) && rows.Contains(unknown),
             "initial fold leaked conversation or swallowed a standalone message");
         a.IsThreadFolded = false;
-        Check(rows.OfType<MessageItemViewModel>().SequenceEqual(new[] { a, earlier, interleaved, progress, reply, relay, b, unknown }),
+        Check(activity.CurrentMessage is null && rows.IndexOf(earlier) == rows.IndexOf(Bar(a)) + 1
+            && rows.IndexOf(activity) == rows.IndexOf(relay) + 1
+            && rows.OfType<MessageItemViewModel>().SequenceEqual(new[] { a, earlier, interleaved, progress, reply, relay, b, unknown }),
             "wire replies and top-level public messages did not merge in chronological order");
         var receipt = new ReceiverSteeredInput
             { EventId = Guid.NewGuid(), MessageId = b.MessageId!.Value, ReceivedAt = now.AddSeconds(7) };
         Check(store.ObserveSteering(null, member, turn, receipt), "current steering receipt rejected");
         group.RefreshChatStream();
-        Check(rows.IndexOf(activity) == rows.IndexOf(b) + 1 && !rows.OfType<FlatThreadBarViewModel>().Any(bar => bar.Root == b),
+        Check(rows.IndexOf(activity) == rows.IndexOf(b) + 1 && !activity.HasCurrentMessage
+            && !rows.OfType<FlatThreadBarViewModel>().Any(bar => bar.Root == b),
             "steering alone moved previous replies or created an empty bar");
         var otherTurn = turn with { ExecutionId = Guid.NewGuid() };
         Check(store.ObserveSteering(null, other.MembershipId!.Value, otherTurn, receipt), "second steering rejected");
         group.Append(alsoAfter);
+        var appendRefreshes = 0;
+        void CountRefresh(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+        {
+            if (string.IsNullOrEmpty(args.PropertyName)) appendRefreshes++;
+        }
+        activity.PropertyChanged += CountRefresh;
         group.Append(after);
+        activity.PropertyChanged -= CountRefresh;
+        Check(appendRefreshes <= 1, "ordinary append refreshed the same activity more than once");
         Check(rows.IndexOf(Bar(b)) == rows.IndexOf(b) + 1 && rows.IndexOf(activity) == rows.IndexOf(b) + 2
-            && activity.AnchorRootMessageId == b.MessageId && rows.Contains(progress) && rows.Contains(reply)
+            && activity.AnchorRootMessageId == b.MessageId && activity.CurrentRoundMessages.Single() == after
+            && rows.Contains(progress) && rows.Contains(reply)
             && rows.OfType<MessageItemViewModel>().SequenceEqual(new[] { a, earlier, interleaved, progress, reply, relay, b, unknown })
             && Bar(a).CountText == "5 条回复" && Bar(b).CountText == "2 条回复"
             && !Bar(b).IsExpanded && store.ResolveMessageAttribution(group, progress)?.AnchorRootMessageId == a.MessageId
@@ -160,10 +173,11 @@ internal static class UserThreadChecks
             Phase1MainWindowFixture.SaveElement(window, output, "user-folded.png");
             Toggle(b);
             Check(Bar(b).IsExpanded && rows.IndexOf(Bar(b)) == rows.IndexOf(b) + 1
-                && rows.IndexOf(activity) == rows.IndexOf(b) + 2 && rows.IndexOf(after) == rows.IndexOf(activity) + 1
+                && rows.IndexOf(after) == rows.IndexOf(Bar(b)) + 1 && rows.IndexOf(activity) == rows.IndexOf(alsoAfter) + 1
+                && !activity.HasCurrentMessage
                 && rows.IndexOf(alsoAfter) == rows.IndexOf(after) + 1 && rows.Count(x => x == after) == 1
                 && Descendants<Button>(chat).Any(btn => btn.IsVisible && btn.IsEnabled && btn.Command == card.ConfirmCommand),
-                "opening B moved its divider or activity, hid pending controls or changed sender order");
+                "opening B separated replies from their divider, duplicated text or hid pending controls");
             window.Width = 480;
             list.ScrollIntoView(after);
             Drain();
@@ -173,8 +187,9 @@ internal static class UserThreadChecks
                 && item.ActualWidth <= chat.ActualWidth && after.IsChatChild, "missing narrow indentation");
             Phase1MainWindowFixture.SaveElement(window, output, "user-expanded-narrow.png");
             Toggle(b);
-            Check(!rows.Contains(after) && group.ChatStream.ResolveDisplayItem(after.MessageId!.Value) is null,
-                "visibility lookup expanded a folded message");
+            Check(!rows.Contains(after) && activity.CurrentMessage == after
+                && group.ChatStream.ResolveDisplayItem(after.MessageId!.Value) == activity && !Bar(b).IsExpanded,
+                "folding did not restore the visible activity message");
             var jump = chat.NavigateFromListAsync(new ChatNavigationTarget(MessageId: after.MessageId));
             var until = DateTime.UtcNow.AddSeconds(5);
             while (!jump.IsCompleted && DateTime.UtcNow < until) { Drain(); Thread.Sleep(8); }
@@ -200,7 +215,8 @@ internal static class UserThreadChecks
             Check(Bar(a).CountText == "5 条回复" && Bar(b).CountText == "2 条回复" && Bar(c).CountText == "1 条回复"
                 && rows.OfType<MessageItemViewModel>().SequenceEqual(new[] {
                 a, earlier, interleaved, progress, reply, relay, b, after, alsoAfter, unknown, c, final })
-                && rows.IndexOf(Bar(c)) == rows.IndexOf(c) + 1 && rows.IndexOf(activity) == rows.IndexOf(c) + 2
+                && rows.IndexOf(Bar(c)) == rows.IndexOf(c) + 1 && rows.IndexOf(final) == rows.IndexOf(c) + 2
+                && rows.IndexOf(activity) == rows.IndexOf(final) + 1 && !activity.HasCurrentMessage
                 && rows.IndexOf(Bar(a)) == rows.IndexOf(a) + 1 && rows.IndexOf(Bar(b)) == rows.IndexOf(b) + 1,
                 "A/B/C moved an earlier response, misordered two authors or misplaced a divider");
             Report(null);
@@ -209,10 +225,22 @@ internal static class UserThreadChecks
             Drain();
             Check(rows.OfType<FriendActivityBubbleViewModel>().Single() == activity && activity.IsHistoricalSnapshot
                 && !activity.HasTurn && !activity.ShowsAvatarConnectionDot && !activity.ShowsContextRing
-                && rows.IndexOf(activity) == rows.IndexOf(c) + 2
+                && rows.IndexOf(activity) == rows.IndexOf(final) + 1
                 && list.ItemContainerGenerator.ContainerFromItem(activity) is FrameworkElement { IsVisible: true },
                 "completion lost the last anchored bubble or retained live controls");
             Phase1MainWindowFixture.SaveElement(window, output, "user-static.png");
+            Toggle(c);
+            HarnessHub.Client.Behaviors.ChatScroll.ScrollToEnd(list);
+            Drain();
+            Check(activity.CurrentRoundMessages.Single() == final && !rows.Contains(final)
+                && rows.IndexOf(activity) == rows.IndexOf(Bar(c)) + 1
+                && Descendants<SelectableMessage>(chat).Any(body => body.IsVisible && body.DataContext == final),
+                "completed activity did not render its own final reply after folding");
+            var barUpdates = 0;
+            Bar(c).PropertyChanged += (_, _) => barUpdates++;
+            group.RefreshChatStream();
+            Check(barUpdates == 0 && activity.CurrentMessage == final, "unchanged refresh invalidated the reply divider");
+            Phase1MainWindowFixture.SaveElement(window, output, "user-static-folded.png");
         }
         finally { window.Close(); }
 

@@ -33,7 +33,8 @@ internal static class Program
         {
             Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Theme.xaml")
         });
-        if (args.Contains("--live-activity-perf")) return LiveActivityCheck.Run(args.Contains("--with-members"));
+        if (args.Contains("--live-activity-perf"))
+            return LiveActivityCheck.Run(args.Contains("--with-members"), args.Contains("--compare-active"));
         if (args.Contains("--switch-benchmark")) return SwitchBenchmark.Run();
         if (args.Contains("--real-switch-benchmark")) return RealSwitchBenchmark.Run();
         if (args.Contains("--composer-perf")) return ComposerBenchmark.Run();

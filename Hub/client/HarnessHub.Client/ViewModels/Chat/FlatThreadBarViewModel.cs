@@ -15,6 +15,7 @@ public sealed class FlatThreadBarViewModel : ChatItemViewModel
     private int? totalCount;
     internal bool LocallyExpanded { get; set; }
     private bool includesUser;
+    private (int Loaded, int? Total, int New, bool Expanded, bool Loading, string? Error) lastState;
 
     public FlatThreadBarViewModel(MessageItemViewModel root)
     {
@@ -85,6 +86,9 @@ public sealed class FlatThreadBarViewModel : ChatItemViewModel
             foreach (var member in nextMembers) participants.Add(member);
         }
 
+        var state = (loadedCount, totalCount, Root.NewReplyCount, IsExpanded, IsLoading, Error);
+        if (!changed && state == lastState) return;
+        lastState = state;
         OnPropertyChanged(string.Empty);
     }
 }

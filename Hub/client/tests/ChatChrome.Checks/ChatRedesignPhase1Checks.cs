@@ -236,7 +236,7 @@ internal static class ChatRedesignPhase1Checks
         // 2. Verify unattributed message is NEVER suppressed from its real chronological position!
         var itemsR1 = group.ChatItems.ToList();
         var aliceBubbleR1 = itemsR1.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId);
-        Assert(aliceBubbleR1.AnchorRootMessageId == root1Id && aliceBubbleR1.CurrentMessage is null
+        Assert(aliceBubbleR1.AnchorRootMessageId == root1Id && aliceBubbleR1.CurrentMessage == aliceM2
             && group.ChatStream.DisplayParent(aliceM1Id)?.MessageId == root1Id
             && group.ChatStream.DisplayParent(aliceM2Id)?.MessageId == root1Id,
             "Alice Round 1 messages and activity did not share their user root");
@@ -265,8 +265,9 @@ internal static class ChatRedesignPhase1Checks
         var aliceUnmapped = aliceBubblesUnmapped.Single(b => b.ActionId == r2Action);
 
         Assert(aliceR1Snap.IsHistoricalSnapshot && aliceR1Snap.AnchorRootMessageId == root1Id
-            && aliceR1Snap.TotalMessageCount == 0 && group.ChatStream.DisplayParent(aliceM2Id)?.MessageId == root1Id,
-            "Round 1 lost its running task or duplicated the folded conversation");
+            && aliceR1Snap.CurrentRoundMessages.SequenceEqual(new[] { aliceM1, aliceM2 })
+            && group.ChatStream.DisplayParent(aliceM2Id)?.MessageId == root1Id,
+            "Round 1 lost the replies associated with its folded conversation");
         Assert(!aliceR1Snap.HasTurn && !aliceR1Snap.HasLiveContext && !aliceR1Snap.HasLiveThroughput && !aliceR1Snap.ShowsContextRing
             && aliceR1Snap.AvatarConnection is null,
             "Round 1 historical snapshot leaked live turn/runtime controls");
@@ -892,8 +893,12 @@ internal static class ChatRedesignPhase1Checks
             Attachments = i == 1 ? [new MessageAttachmentViewModel("file", "检查记录.txt", "text/plain", 512, null, null, null, null)] : []
         }).ToList();
         foreach (var message in messages) group.AppendTimeline(message, message.CreatedAt);
-        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(Guid.NewGuid(), Guid.Empty, [attr],
+        var projectId = Guid.NewGuid();
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, [attr],
             messages.Select(item => new ActivityMessageAttribution(item.MessageId!.Value, attr)).ToList(), [], []));
+        // A finished round needs a snapshot to retain its activity below the folded replies.
+        group.DefaultTurnAnchorResolver.ApplySnapshotPage(new(projectId, Guid.Empty,
+            [new ChatActivitySnapshotView { Attribution = attr, Sequence = 1, FirstStartedAt = now }], false, 1));
         group.RefreshChatStream();
         var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single();
         bubble.SelectEntry(0);
@@ -1246,8 +1251,9 @@ internal static class ChatRedesignPhase1Checks
                 projectId, Guid.Empty, [attr], [new ActivityMessageAttribution(publicReply.MessageId!.Value, attr)], [], []));
             group.RefreshChatStream();
 
-            Assert(!group.ChatItems.Contains(publicReply) && !bubble.HasCurrentMessage && summary.IsVisible,
-                "a new public message leaked out of its fold");
+            Settle();
+            Assert(!group.ChatItems.Contains(publicReply) && bubble.CurrentMessage == publicReply && !summary.IsVisible,
+                "a folded public message did not replace the activity summary");
             group.ChatStream.ExpandForNavigation(publicReply.MessageId.Value);
             var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
             list.ScrollIntoView(publicReply);

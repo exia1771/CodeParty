@@ -53,6 +53,7 @@ public sealed class ChatStreamProjection : IDisposable
     private Guid? trackedBranchId;
     private bool rebuilding;
     private bool pendingRebuild;
+    private bool activityRowsChanged;
     private bool disposed;
 
     public ChatStreamProjection(GroupViewModel group)
@@ -65,7 +66,6 @@ public sealed class ChatStreamProjection : IDisposable
         group.Activity.AllRows.CollectionChanged += OnActivityRowsChanged;
         group.Activity.PropertyChanged += OnActivityChanged;
         group.Work.Changed += OnWorkChanged;
-        group.Background.Visible.CollectionChanged += OnBackgroundChanged;
         group.Background.PropertyChanged += OnBackgroundPropertyChanged;
         group.PropertyChanged += OnGroupPropertyChanged;
         group.ViewedBranchChanged += OnViewedBranchChanged;
@@ -207,8 +207,17 @@ public sealed class ChatStreamProjection : IDisposable
     private Guid? CurrentBranchId() =>
         group.Branches is { IsSupported: true } branches ? branches.ViewedBranchId : null;
 
-    private void OnSourceCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args) => Rebuild();
-    private void OnActivityRowsChanged(object? sender, NotifyCollectionChangedEventArgs args) => Rebuild();
+    private void OnSourceCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
+    {
+        // ApprovalRuns already mirrored ordinary appends into TimelineItems synchronously.
+        // An approval can instead join an existing run without changing the timeline.
+        if (ReferenceEquals(sender, group.Items) && args.Action == NotifyCollectionChangedAction.Add
+            && args.NewItems is [MessageItemViewModel] && args.NewStartingIndex == group.Items.Count - 1) return;
+        Rebuild();
+    }
+
+    // ActivityBar publishes HasRows after synchronizing the entire roster, including removals.
+    private void OnActivityRowsChanged(object? sender, NotifyCollectionChangedEventArgs args) => activityRowsChanged = true;
     private (string? Action, bool Working, bool Turn) StateOf(MemberViewModel member, ActivityRowViewModel? row) =>
         (DefaultFriendTurnAnchorResolver.ActiveActionOf(group, member),
             !member.Receiver.IsCurrentTurnEnded && !member.Receiver.IsStopped
@@ -220,6 +229,12 @@ public sealed class ChatStreamProjection : IDisposable
     {
         // Rows can change rounds without being added, removed or reordered.
         if (args.PropertyName != nameof(ActivityBarViewModel.HasRows)) return;
+        if (activityRowsChanged)
+        {
+            activityRowsChanged = false;
+            Rebuild();
+            return;
+        }
         foreach (var row in group.Activity.AllRows)
             if (row.Member is { } member && liveState.GetValueOrDefault(member) != StateOf(member, row))
             {
@@ -229,8 +244,11 @@ public sealed class ChatStreamProjection : IDisposable
     }
 
     private void OnWorkChanged(WorkChange change) => Rebuild();
-    private void OnBackgroundChanged(object? sender, NotifyCollectionChangedEventArgs args) => Rebuild();
-    private void OnBackgroundPropertyChanged(object? sender, PropertyChangedEventArgs args) => Rebuild();
+    private void OnBackgroundPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        // One completed page publishes Items after updating counters and the panel's filtered list.
+        if (args.PropertyName is nameof(BackgroundTasksViewModel.Items) or null or "") Rebuild();
+    }
     private void OnWorkspaceFailuresChanged() => Rebuild();
 
     private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -322,9 +340,7 @@ public sealed class ChatStreamProjection : IDisposable
 
     private void OnRootPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(MessageItemViewModel.ShowsThreadArea)
-            or nameof(MessageItemViewModel.IsThreadExpanded)
-            or nameof(MessageItemViewModel.IsThreadFolded)
+        if (args.PropertyName is nameof(MessageItemViewModel.IsThreadFolded)
             or nameof(MessageItemViewModel.ReplyCount)
             or nameof(MessageItemViewModel.NewReplyCount)
             or nameof(MessageItemViewModel.InlineThread)
@@ -794,9 +810,13 @@ public sealed class ChatStreamProjection : IDisposable
                     bucketPlan = bubble.ResolveRoundPlan(bucketPlan, planAction);
                 }
 
-                // Conversation text is owned by the fold below the user, even while
-                // work is running. Pending controls must stay usable with that fold closed.
-                bubble.UpdateState([], [], bucket.PendingCards, bucketActivityRow, bucketPlan,
+                // Steering moves the activity, never the replies sent before the receipt.
+                // Only mirror replies from this destination while its own fold is closed.
+                var folded = anchor is { } rootId && messageIndex.TryGetValue(rootId, out var root)
+                    && root.IsMine && !IsExpanded(root)
+                    ? bucket.Messages.Where(m => messageAnchors.GetValueOrDefault(m) == rootId).ToArray()
+                    : [];
+                bubble.UpdateState(folded, [], bucket.PendingCards, bucketActivityRow, bucketPlan,
                     bucket.BackgroundTasks, !bucket.IsLive, messageIndex, bucket.Snapshot, bucket.TimelineActivities);
                 foreach (var card in bucket.PendingCards) hostedCards.Add(card);
                 if (anchor is { } id)
@@ -818,6 +838,9 @@ public sealed class ChatStreamProjection : IDisposable
 
         ArrangeConversations(messageIndex, threadByReply, messageAnchors, bubblesByAnchorId, hostedCards, tailBubbles);
     }
+
+    private bool IsExpanded(MessageItemViewModel root) =>
+        root.IsThreadExpanded || threadBarsByRoot.GetValueOrDefault(root)?.IsExpanded == true;
 
     private void ArrangeConversations(
         Dictionary<Guid, MessageItemViewModel> messages,
@@ -889,7 +912,7 @@ public sealed class ChatStreamProjection : IDisposable
             // keep the activity and its pending controls at the nearest visible root.
             for (var ancestor = root; ancestor?.MessageId is { } key && displayParents.TryGetValue(key, out var parent);)
             {
-                if (!parent.IsThreadExpanded && !(threadBarsByRoot.GetValueOrDefault(parent)?.IsExpanded ?? false))
+                if (!IsExpanded(parent))
                     root = parent;
                 ancestor = parent;
             }
@@ -922,8 +945,7 @@ public sealed class ChatStreamProjection : IDisposable
                 if (!threadBarsByRoot.TryGetValue(root, out var bar))
                     threadBarsByRoot[root] = bar = new FlatThreadBarViewModel(root);
                 bar.Refresh(ordered, removed);
-                // Place the toggle before the root's always-visible activity rows.
-                next.Insert(rootIndex + 1, bar);
+                next.Add(bar);
                 if (!bar.IsExpanded) return;
             }
             if (root.InlineThread is { } open)
@@ -943,8 +965,8 @@ public sealed class ChatStreamProjection : IDisposable
                 reply.IsGroupStart = GroupViewModel.StartsGroup(next[^1], reply);
                 next.Add(reply);
                 var replyIndex = next.Count - 1;
-                if (reply.MessageId is { } id) EmitActivities(id);
                 if (!reply.IsReply || children.ContainsKey(reply)) EmitThread(reply, replyIndex);
+                if (reply.MessageId is { } id) EmitActivities(id);
             }
             if (ordered.Length > 0) expandedThreads.Add((root, rootIndex, next.Count - 1));
         }
@@ -961,10 +983,10 @@ public sealed class ChatStreamProjection : IDisposable
                 visible.IsGroupStart = GroupViewModel.StartsGroup(next.LastOrDefault(), visible);
             next.Add(row);
             var rowIndex = next.Count - 1;
-            if (AnchorIdOf(row) is { } id) EmitActivities(id);
             if (row is MessageItemViewModel root) EmitThread(root, rowIndex);
             if (row.CardThreadRoots is { } cardRoots)
                 foreach (var cardRoot in cardRoots) EmitThread(cardRoot, rowIndex);
+            if (AnchorIdOf(row) is { } id) EmitActivities(id);
         }
         foreach (var remaining in visibleActivities.Values) next.AddRange(remaining.OrderBy(b => b.StableOrder));
         foreach (var entry in tail.OrderBy(entry => entry.StartedAt)) next.Add(entry.Bubble);
@@ -1089,7 +1111,6 @@ public sealed class ChatStreamProjection : IDisposable
         group.Activity.AllRows.CollectionChanged -= OnActivityRowsChanged;
         group.Activity.PropertyChanged -= OnActivityChanged;
         group.Work.Changed -= OnWorkChanged;
-        group.Background.Visible.CollectionChanged -= OnBackgroundChanged;
         group.Background.PropertyChanged -= OnBackgroundPropertyChanged;
         group.PropertyChanged -= OnGroupPropertyChanged;
         group.ViewedBranchChanged -= OnViewedBranchChanged;
