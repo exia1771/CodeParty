@@ -38,6 +38,7 @@ internal static class StagedAttachmentUploader
         var begin = new BeginAttachmentUploadRequest
         {
             ClientMessageId = command.ClientMessageId,
+            SideQuestion = command.SideQuestion,
             BranchId = command.BranchId,
             ExpectedBranchId = command.ExpectedBranchId,
             Items = files.Select(file => new AttachmentUploadItemRequest

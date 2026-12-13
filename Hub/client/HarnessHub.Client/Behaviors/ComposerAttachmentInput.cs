@@ -21,6 +21,17 @@ namespace HarnessHub.Client.Behaviors;
 /// </summary>
 public static class ComposerAttachmentInput
 {
+    internal static string[] PickFiles(Window owner)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = Loc.T("Chat.Composer.AttachFile"),
+            Multiselect = true,
+            CheckFileExists = true
+        };
+        return dialog.ShowDialog(owner) == true ? dialog.FileNames : [];
+    }
+
     // ---- Paste on the input box --------------------------------------------------------------------
 
     public static readonly DependencyProperty PasteTargetProperty = DependencyProperty.RegisterAttached(

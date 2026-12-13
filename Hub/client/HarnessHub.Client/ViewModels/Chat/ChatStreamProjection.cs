@@ -918,7 +918,7 @@ public sealed class ChatStreamProjection : IDisposable
         }
         var recipients = group.MentionMembers.Where(member => member.AgentId.HasValue)
             .DistinctBy(member => member.AgentId).ToDictionary(member => member.AgentId!.Value);
-        var sideSources = group.Branches?.SideQuestions.Select(item => item.SideQuestionSourceMessageId).ToHashSet();
+        var sideSources = group.Branches?.SideQuestions.Select(item => item.SideQuestionSourceMessageId).Where(id => id.HasValue).ToHashSet();
         var replacements = new Dictionary<MessageItemViewModel, FriendActivityBubbleViewModel>();
         var visibleActivities = new Dictionary<Guid, List<FriendActivityBubbleViewModel>>();
         var foldedSideSources = new Dictionary<FriendActivityBubbleViewModel, MessageItemViewModel>();

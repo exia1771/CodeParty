@@ -23,6 +23,10 @@ public partial class ConversationBranchesWindow : Window
         InitializeComponent();
         Model = model;
         DataContext = model;
+        BranchList.ItemsSource = new System.Windows.Data.ListCollectionView(model.Branches)
+        {
+            Filter = item => item is ConversationBranchItemViewModel { IsSideQuestion: false }
+        };
         ConversationName.Text = conversationName;
         Title = conversationName + Loc.T("Branch.0198");
         if (owner is not null) { Owner = owner; ShowActivated = owner.ShowActivated; }

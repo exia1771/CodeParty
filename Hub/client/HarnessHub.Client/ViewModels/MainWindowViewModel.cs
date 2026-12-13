@@ -9,6 +9,7 @@ using HarnessHub.Client.Data.Local;
 using HarnessHub.Client.Data.Updates;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
+using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.KeyVault;
 using HarnessHub.Client.ViewModels.Members;
@@ -2900,7 +2901,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                     // A member avatar opens their newest private session. Read a fresh snapshot without applying it to
                     // the shared direct-chat view: its existing window may be reading an older branch on purpose.
                     var snapshot = await gateway.QueryAsync((queries, token) => queries.GetConversationBranchesAsync(projectId, token), CancellationToken.None);
-                    latestBranch = snapshot.Branches.Where(branch => branch.ProjectId == projectId)
+                    latestBranch = snapshot.Branches.Where(branch => branch.ProjectId == projectId
+                        && !ConversationBranchItemViewModel.IsSide(branch))
                         .OrderByDescending(branch => branch.LastActiveAt).ThenByDescending(branch => branch.Ordinal)
                         .Select(branch => (Guid?)branch.BranchId).FirstOrDefault();
                     ServiceError = null;
@@ -2908,7 +2910,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
                 catch (Exception exception)
                 {
                     ServiceError = UiError.From(exception);
-                    latestBranch = group.Branches?.Branches.OrderByDescending(branch => branch.LastActiveAt)
+                    latestBranch = group.Branches?.OrdinaryBranches.OrderByDescending(branch => branch.LastActiveAt)
                         .ThenByDescending(branch => branch.Ordinal).Select(branch => (Guid?)branch.BranchId).FirstOrDefault();
                 }
             }

@@ -184,13 +184,6 @@ public sealed partial class GroupViewModel : ObservableObject
             _ = OpenReplyThreadAsync(open, message);
         });
 
-        StartSideQuestionCommand = new RelayCommand(
-            parameter =>
-            {
-                if (parameter is MessageItemViewModel message) StartSideQuestion(message, message.Body);
-            },
-            parameter => parameter is MessageItemViewModel { IsStored: true, HasBody: true }
-                && Branches?.CanStartSideQuestion == true);
         QuoteCommand = new RelayCommand(parameter =>
         {
             if (parameter is not MessageItemViewModel message || !message.HasBody)
@@ -1681,13 +1674,26 @@ public sealed partial class GroupViewModel : ObservableObject
     public ICommand CopyCommand { get; }
 
     public ICommand QuoteCommand { get; }
-    public ICommand StartSideQuestionCommand { get; }
 
-    internal void StartSideQuestion(MessageItemViewModel message, string selectedText)
+    // Member menus have no message of their own. Freeze the latest loaded public row when the draft opens.
+    internal Guid? LatestPublicMessageId()
     {
-        if (Branches is not { CanStartSideQuestion: true } source || !message.IsStored || string.IsNullOrWhiteSpace(selectedText)) return;
-        var quote = new ComposerQuoteViewModel(message.MessageId, message.AuthorName, selectedText, FormatQuote(message, selectedText));
-        _ = source.StartSideQuestionAsync(quote);
+        Guid? latest = null;
+        var time = DateTimeOffset.MinValue;
+        foreach (var item in Items.Concat(InlineThreads.SelectMany(thread => thread.Replies)))
+        {
+            var (id, at) = item switch
+            {
+                MessageItemViewModel { MessageId: { } stored } message => (stored, message.ChatTime),
+                InteractionCardViewModel card => (card.MessageId, card.CreatedAt),
+                DecisionCardViewModel card => (card.MessageId, card.CreatedAt),
+                _ => (Guid.Empty, default)
+            };
+            if (id == Guid.Empty || at < time) continue;
+            latest = id;
+            time = at;
+        }
+        return latest;
     }
 
     public ICommand OpenMemberCommand { get; }
@@ -2723,7 +2729,7 @@ public sealed partial class GroupViewModel : ObservableObject
     internal IReadOnlyList<Guid> ResolveMentions(string text) =>
         SideQuestionRecipientId is { } recipient ? [recipient] : TextMentions(text);
 
-    private IReadOnlyList<Guid> TextMentions(string text)
+    internal IReadOnlyList<Guid> TextMentions(string text)
     {
         // Same longest-name rule as the highlight, so what is marked is exactly who is notified.
         var mentioned = MentionText.Find(text, MentionText.NamesOf(MentionMembers), fallback: false)

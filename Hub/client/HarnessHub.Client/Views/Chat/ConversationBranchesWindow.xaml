@@ -126,7 +126,7 @@
 
         <!-- 分支列表：主分支在最上，其余按最近活动排序 -->
         <Grid Grid.Row="3">
-            <ListBox x:Name="BranchList" ItemsSource="{Binding Branches}" Background="Transparent" BorderThickness="0" Padding="0"
+            <ListBox x:Name="BranchList" Background="Transparent" BorderThickness="0" Padding="0"
                      HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                      VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
                      KeyboardNavigation.TabNavigation="Continue" AutomationProperties.Name="{loc:T Branch.0176}">
@@ -292,7 +292,7 @@
                                 <Setter TargetName="Row" Property="BorderThickness" Value="1.5" />
                                 <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
                             </DataTrigger>
-                            <DataTrigger Binding="{Binding DataContext.Branches.Count, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="1">
+                            <DataTrigger Binding="{Binding Items.Count, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="1">
                                 <Setter TargetName="DeleteButton" Property="Visibility" Value="Visible" />
                             </DataTrigger>
                             <DataTrigger Binding="{Binding IsEditing}" Value="True">

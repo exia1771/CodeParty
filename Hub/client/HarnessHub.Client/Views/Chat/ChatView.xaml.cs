@@ -59,7 +59,13 @@ public partial class ChatView : UserControl
         {
             Members.MemberMenu.Build(menu, group, member, button.Command ?? ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
                 openModelPicker: ReferenceEquals(group, ObservedGroup) ? () => OpenModelPickerPopup(member) : null,
-                host: DataContext as IChatHost);
+                host: DataContext as IChatHost,
+                sourceMessageId: button.DataContext switch
+                {
+                    MessageItemViewModel message => message.MessageId,
+                    InteractionCardViewModel card => card.MessageId,
+                    _ => null
+                });
             return;
         }
         menu.Items.Clear();
@@ -126,16 +132,10 @@ public partial class ChatView : UserControl
     private void OnAttachFileClick(object sender, RoutedEventArgs args)
     {
         if (ObservedGroup is not { CanSend: true } group) return;
-        var dialog = new Microsoft.Win32.OpenFileDialog
+        var paths = ComposerAttachmentInput.PickFiles(Window.GetWindow(this));
+        if (paths.Length > 0 && ReferenceEquals(ObservedGroup, group))
         {
-            Title = Loc.T("Chat.Composer.AttachFile"),
-            Multiselect = true,
-            CheckFileExists = true
-        };
-        if (dialog.ShowDialog(Window.GetWindow(this)) == true && dialog.FileNames.Length > 0
-            && ReferenceEquals(ObservedGroup, group))
-        {
-            group.Composer.AddFiles(dialog.FileNames);
+            group.Composer.AddFiles(paths);
             FocusComposer();
         }
     }
@@ -219,10 +219,11 @@ public partial class ChatView : UserControl
             };
             menu.Items.Add(entry);
         }
-        if (branches.Branches.Count == 0) menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0705"), IsEnabled = false });
-        if (branches.Branches.Count > quick.Count)
+        var total = branches.OrdinaryBranches.Count();
+        if (total == 0) menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0705"), IsEnabled = false });
+        if (total > quick.Count)
         {
-            var more = new MenuItem { Header = Loc.F("Chat.0706", branches.Branches.Count) };
+            var more = new MenuItem { Header = Loc.F("Chat.0706", total) };
             more.Click += (_, _) => OpenBranches();
             menu.Items.Add(more);
         }
@@ -1340,7 +1341,6 @@ public partial class ChatView : UserControl
         if (button.ContextMenu is { IsOpen: true } shown)
         {
             shown.IsOpen = false;
-            if (button is ToggleButton toggle) toggle.IsChecked = false;
             return;
         }
 
@@ -1368,7 +1368,6 @@ public partial class ChatView : UserControl
         menu.Closed += (_, _) =>
         {
             if (!ReferenceEquals(button.ContextMenu, menu)) return;
-            if (button is ToggleButton toggle) toggle.IsChecked = false;
             button.ContextMenu = null;
         };
         menu.IsOpen = true;

@@ -780,14 +780,6 @@ public sealed class SelectableMessage : RichTextBox
             menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0809"), Command = quote, CommandParameter = message });
         }
 
-        if (message is not null && group?.StartSideQuestionCommand.CanExecute(message) == true)
-        {
-            var selected = Selection.Text;
-            var ask = new MenuItem { Header = Loc.T("Chat.SideQuestion") };
-            ask.Click += (_, _) => group.StartSideQuestion(message, selected);
-            menu.Items.Add(ask);
-        }
-
         if (group?.CopyCommand is { } copy)
         {
             menu.Items.Add(new MenuItem { Header = Loc.T("Chat.0064"), Command = copy, CommandParameter = message });

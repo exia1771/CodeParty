@@ -61,8 +61,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         get
         {
             var limit = Math.Max(1, QuickListLimit);
-            var shown = Branches.Take(limit).ToList();
-            if (ViewedBranch is { } viewed && !shown.Contains(viewed)) shown.Add(viewed);
+            var shown = OrdinaryBranches.Take(limit).ToList();
+            if (ViewedBranch is { IsSideQuestion: false } viewed && !shown.Contains(viewed)) shown.Add(viewed);
             return shown;
         }
     }
@@ -230,6 +230,9 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     public long BranchRevision => branchRevision;
 
     public ObservableCollection<ConversationBranchItemViewModel> Branches { get; } = [];
+
+    // Keep side branches addressable by their pinned windows, outside ordinary navigation.
+    public IEnumerable<ConversationBranchItemViewModel> OrdinaryBranches => Branches.Where(item => !item.IsSideQuestion);
 
     public bool IsListLoaded => listLoaded;
 
@@ -409,7 +412,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     // The sole branch can be deleted while it is on screen.
     private bool IsDeletable(ConversationBranchItemViewModel item) =>
-        (!item.IsViewed || Branches.Count == 1) && !item.IsSaving && Branches.Contains(item);
+        !item.IsSideQuestion && (!item.IsViewed || OrdinaryBranches.Count() == 1) && !item.IsSaving && Branches.Contains(item);
 
     private bool CanView(ConversationBranchItemViewModel item) => IsSupported && !item.IsViewed && Branches.Contains(item);
 
@@ -436,8 +439,8 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     /// <summary>Most @branch references on one message (meta context_branches_per_message, fixed at 3 in this contract version).</summary>
     public int ContextLimit => ConversationBranchLimits.ContextBranchesPerMessage;
 
-    /// <summary>Branches the composer's "@" list offers: every branch but the one being sent to, most recently active first.</summary>
-    public IReadOnlyList<ConversationBranchItemViewModel> ReferenceCandidates => Branches.Where(item => item.BranchId != ViewedBranchId).ToArray();
+    /// <summary>Ordinary branches other than the current destination, most recently active first.</summary>
+    public IReadOnlyList<ConversationBranchItemViewModel> ReferenceCandidates => OrdinaryBranches.Where(item => item.BranchId != ViewedBranchId).ToArray();
 
     /// <summary>The window is visible: keep the list and the session states fresh while messages arrive.</summary>
     public bool IsWindowOpen
@@ -669,16 +672,17 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     /// <summary>"在新窗口打开": the host opens (or brings forward) the window bound to this branch.</summary>
     public event Action<Guid>? OpenWindowRequested;
-    internal event Action<Guid, ComposerQuoteViewModel>? SideQuestionCreated;
 
     public IReadOnlyList<ConversationBranchItemViewModel> SideQuestions { get; private set; } = [];
     public bool HasSideQuestions => SideQuestions.Count > 0;
-    internal bool CanStartSideQuestion => gateway.SupportsSideQuestions && CanCreate && ViewedBranchId.HasValue;
+    internal bool CanStartSideQuestion => !lifetime.IsCancellationRequested && gateway.SupportsSideQuestionStart
+        && CanCreate && ViewedBranchId.HasValue && !group.IsTaskConversation;
 
     private void RefreshSideQuestions()
     {
-        var next = Branches.Where(item => item.SideQuestionSourceMessageId.HasValue
-            && item.SideQuestionSourceBranchId == ViewedBranchId).ToArray();
+        // Older Hubs also returned abandoned drafts. A cleared but previously used branch retains its folder lock.
+        var next = Branches.Where(item => item.IsSideQuestion && item.SideQuestionSourceBranchId is { } source
+            && source == ViewedBranchId && (gateway.SupportsSideQuestionStart || item.MessageCount > 0 || item.WorkspaceFolderLocked == true)).ToArray();
         if (SideQuestions.SequenceEqual(next)) return;
         SideQuestions = next;
         OnPropertyChanged(nameof(SideQuestions));
@@ -987,37 +991,40 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         CommandManager.InvalidateRequerySuggested();
     }
 
-    internal async Task StartSideQuestionAsync(ComposerQuoteViewModel quote)
+    internal int AttachmentLimit => gateway.AttachmentsPerMessageLimit;
+
+    internal async Task<Guid?> SendSideQuestionAsync(MessageItemViewModel message, StartSideQuestionInput start, long generation)
     {
-        if (!CanStartSideQuestion || ViewedBranchId is not { } source || quote.SourceMessageId is not { } message) return;
-        await EnsureListAsync();
-        if (lifetime.IsCancellationRequested || !CanStartSideQuestion || ViewedBranchId != source || ActiveBranchId is not { } active) return;
-        if (!IsListLoaded)
-        {
-            group.BranchNotice = Error ?? Loc.T("Chat.SideQuestion.Failed");
-            return;
-        }
+        if (!CanStartSideQuestion || gateway.Generation != generation
+            || !group.Members.Any(member => member.AgentId == start.RecipientAgentId && member.ScopeBranchId is null))
+            throw new HarnessHubBusinessException(BusinessErrorCodes.NotFound, Loc.T("Chat.SideQuestion.Unavailable"));
 
-        var revision = branchRevision;
-        var key = KeyFor($"side-question:{source:N}:{message:N}:{active:N}:{revision}");
-        var result = await RunBranchCommandAsync(
-            () => gateway.AdminAsync(admin => admin.CreateConversationBranchAsync(projectId,
-                new CreateConversationBranchCommand
-                {
-                    ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, CreateOnly = true,
-                    SideQuestionSourceBranchId = source, SideQuestionSourceMessageId = message
-                }, new CommandOptions { IdempotencyKey = key })), _ => string.Empty);
-        if (lifetime.IsCancellationRequested) return;
-
-        // CreateOnly leaves the revision unchanged. Identify our creation in the command's
-        // own response, never by diffing a branch list that can refresh during the await.
-        var created = result?.Branches.MaxBy(item => item.Ordinal);
-        if (created is null || created.SideQuestionSourceBranchId != source || created.SideQuestionSourceMessageId != message)
+        var result = await new ProjectMessageChannel(gateway, projectId).SendCommandAsync(message, start);
+        if (result is null) throw new ComposerAttachmentException(Loc.T("Shell.0065"));
+        if (result.Data.MessageId == Guid.Empty || result.Data.BranchId is not { } branchId
+            || branchId == Guid.Empty || branchId == start.SourceBranchId) return null;
+        // Let a pre-send list read finish before publishing the receipt, so it cannot remove the new window.
+        if (refreshing || result.Data.Branch is null) await RefreshAsync();
+        if (lifetime.IsCancellationRequested || gateway.Generation != generation) return null;
+        if (result.Data.Branch is { } committed)
         {
-            group.BranchNotice = Error ?? Loc.T("Chat.SideQuestion.Failed");
-            return;
+            if (committed.BranchId != branchId || committed.ProjectId != projectId || !committed.IsSideQuestion
+                || !group.IsDirect && committed.SideQuestionRecipientAgentId != start.RecipientAgentId) return null;
+            // The branch event can race the command receipt. Keep an already refreshed row and its newer state.
+            if (!Branches.Any(item => item.BranchId == branchId))
+            {
+                Branches.Insert(0, new ConversationBranchItemViewModel(committed));
+                RefreshSideQuestions();
+            }
         }
-        SideQuestionCreated?.Invoke(created.BranchId, quote);
+        return branchId;
+    }
+
+    internal long ConnectionGeneration => gateway.Generation;
+
+    internal void OpenSentSideQuestion(Guid branchId)
+    {
+        if (!lifetime.IsCancellationRequested) OpenWindowRequested?.Invoke(branchId);
     }
 
     private async Task CreateAsync()
@@ -1030,7 +1037,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             () => gateway.AdminAsync(admin => admin.CreateConversationBranchAsync(projectId,
                 new CreateConversationBranchCommand { ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, CreateOnly = true },
                 new CommandOptions { IdempotencyKey = key })),
-            view => Loc.F("Branch.0101", view.Branches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal)?.Title ?? Loc.T("Branch.0100"))
+            view => Loc.F("Branch.0101", view.Branches.Where(item => !ConversationBranchItemViewModel.IsSide(item) && !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal)?.Title ?? Loc.T("Branch.0100"))
                 + (active == Guid.Empty ? Loc.T("Branch.0102") : Loc.T("Branch.0103")));
     }
 
@@ -1051,7 +1058,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
                 new CreateConversationBranchCommand { ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, CreateOnly = true, Title = Loc.F("Branch.0104", title) },
                 new CommandOptions { IdempotencyKey = key })),
             view => Loc.F("Branch.0105", source.Title));
-        var created = Branches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal);
+        var created = OrdinaryBranches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal);
         if (created is null) return null;
         View(created);
         return created.BranchId;
@@ -1062,7 +1069,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     {
         var existing = Branches.Select(item => item.BranchId).ToHashSet();
         await CreateAsync();
-        if (Branches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal) is not { } created) return null;
+        if (OrdinaryBranches.Where(item => !existing.Contains(item.BranchId)).MaxBy(item => item.Ordinal) is not { } created) return null;
         View(created);
         return created;
     }
@@ -1102,7 +1109,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             targets.Count == 1 ? Loc.T("Branch.0108") : Loc.F("Branch.0109", targets.Count),
             (targets.Count == 1 ? Loc.F("Branch.0110", names, messages) : Loc.F("Branch.0111", names, messages))
                 + Loc.T("Branch.0112")
-                + (Branches.Count == 1 ? Loc.T("Branch.0113") : ""),
+                + (OrdinaryBranches.Count() == 1 ? Loc.T("Branch.0113") : ""),
             targets.Count == 1 ? Loc.T("Common.Delete") : Loc.F("Branch.0114", targets.Count),
             () => DeleteConfirmedAsync(targets));
         Error = null;
@@ -1344,7 +1351,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         if (!initialViewApplied && !paused) ApplyInitialView(view.ActiveBranchId);
 
         // The remembered branch was deleted: forget it so the next start uses the usual rule.
-        if (!IsPinned && group.PreferredBranchId is { } remembered && Branches.All(item => item.BranchId != remembered) && listLoaded)
+        if (!IsPinned && group.PreferredBranchId is { } remembered && OrdinaryBranches.All(item => item.BranchId != remembered) && listLoaded)
             group.PreferredBranchId = null;
         // A deleted shown branch falls back to the primary branch, if one remains.
         if (!IsPinned && ViewedBranchId is { } shown && Branches.All(item => item.BranchId != shown)) SetViewed(ActiveBranchId);
@@ -1363,15 +1370,15 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         // Only a branch strictly more recent than the primary one moves the view; a tie stays on the primary branch.
         var primary = Branches.FirstOrDefault(item => item.BranchId == activeId);
         // The branch the user chose last time (saved on this computer) wins while it still exists.
-        if (!IsPinned && !viewChosen && group.PreferredBranchId is { } preferred && Branches.Any(item => item.BranchId == preferred))
+        if (!IsPinned && !viewChosen && group.PreferredBranchId is { } preferred && OrdinaryBranches.Any(item => item.BranchId == preferred))
         {
             viewChosen = true;
             if (preferred != ViewedBranchId) SetViewed(preferred);
         }
-        else if (!IsPinned && !viewChosen && Branches.Count > 0 && Branches[0].BranchId != ViewedBranchId
-            && (primary is null || Branches[0].LastActiveAt > primary.LastActiveAt))
+        else if (!IsPinned && !viewChosen && OrdinaryBranches.FirstOrDefault() is { } latest && latest.BranchId != ViewedBranchId
+            && (primary is null || latest.LastActiveAt > primary.LastActiveAt))
         {
-            SetViewed(Branches[0].BranchId);
+            SetViewed(latest.BranchId);
         }
     }
 
@@ -1614,7 +1621,6 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         BranchDeleted = null;
         ShowRequested = null;
         OpenWindowRequested = null;
-        SideQuestionCreated = null;
     }
 }
 
@@ -1750,7 +1756,9 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     public Guid BranchId => view.BranchId;
     public Guid? SideQuestionSourceBranchId => view.SideQuestionSourceBranchId;
     public Guid? SideQuestionSourceMessageId => view.SideQuestionSourceMessageId;
-    public bool IsSideQuestion => view.IsSideQuestion || view.SideQuestionSourceMessageId.HasValue;
+    internal static bool IsSide(ConversationBranchView branch) =>
+        branch.IsSideQuestion || branch.SideQuestionSourceBranchId.HasValue || branch.SideQuestionSourceMessageId.HasValue;
+    public bool IsSideQuestion => IsSide(view);
     public Guid? SideQuestionRecipientAgentId => view.SideQuestionRecipientAgentId;
     internal Guid? DraftRecipientId { get; set; }
     internal bool IsRecipientLocked { get; set; }

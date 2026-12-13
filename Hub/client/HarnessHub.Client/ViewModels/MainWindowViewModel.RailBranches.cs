@@ -218,7 +218,7 @@ public sealed partial class MainWindowViewModel
             if (branches.Confirm is null && confirm is not null) branches.Confirm = confirm;
             if (branches.Branches.FirstOrDefault(row => row.BranchId == item.BranchId) is not { } live) return Task.CompletedTask;
             // 有其他会话时先切换视图；最后一个会话可以直接删除。
-            if (live.IsViewed && branches.Branches.Where(row => row != live).MaxBy(row => row.LastActiveAt) is { } other) branches.ViewFromRail(other);
+            if (live.IsViewed && branches.OrdinaryBranches.Where(row => row != live).MaxBy(row => row.LastActiveAt) is { } other) branches.ViewFromRail(other);
             if (branches.RequestDeleteCommand.CanExecute(live)) branches.RequestDeleteCommand.Execute(live);
             return Task.CompletedTask;
         });

@@ -8,6 +8,7 @@ using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
@@ -22,12 +23,14 @@ namespace HarnessHub.Client.Data;
 /// <summary>Sends the user's messages through the command service with stable idempotency ids.</summary>
 public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId, Func<Guid?>? shownBranch = null) : IMessageChannel
 {
-    public async Task<SendOutcome> SendAsync(MessageItemViewModel message)
+    // Atomic first questions also need the committed branch from the receipt.
+    internal Task<CommandResult<SendMessageResult>?> SendCommandAsync(MessageItemViewModel message,
+        StartSideQuestionInput? sideQuestion = null)
     {
         // Retries reuse both ids, so a send that actually landed is replayed, never duplicated.
         var clientId = message.ClientMessageId.ToString("N");
         // branch-sessions.md §4.1: the branch the user saw is the target; captured once so a retry sends the same request.
-        message.ExpectedBranchId ??= shownBranch?.Invoke();
+        if (sideQuestion is null) message.ExpectedBranchId ??= shownBranch?.Invoke();
         var contextBranches = message.ContextBranchIds;
         var extensionMentions = message.ExtensionReferences;
         var outgoing = message.Outgoing;
@@ -40,47 +43,55 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
             ParentMessageId = message.ReplyToMessageId ?? message.ParentMessageId,
             ContextBranchIds = contextBranches.Count > 0 ? contextBranches : null,
             ExtensionMentions = extensionMentions.Count > 0 ? extensionMentions.Select(e => e.ToInput()).ToArray() : null,
-            SteerActiveTurn = outgoing.Count == 0 && contextBranches.Count == 0 && extensionMentions.Count == 0 && !string.IsNullOrWhiteSpace(message.Body) ? true : null,
-            BranchId = message.ExpectedBranchId
+            SideQuestion = sideQuestion,
+            SteerActiveTurn = sideQuestion is null && outgoing.Count == 0 && contextBranches.Count == 0
+                && extensionMentions.Count == 0 && !string.IsNullOrWhiteSpace(message.Body) ? true : null,
+            BranchId = sideQuestion is null ? message.ExpectedBranchId : null
         };
         var options = new CommandOptions { IdempotencyKey = $"msg-{clientId}" };
+        return gateway.MessageSendAsync<CommandResult<SendMessageResult>?>(async (commands, remote, meta) =>
+        {
+            var supportsLocalMentions = meta is null
+                ? gateway.SupportsLocalExtensionMentions
+                : meta.Entries is { MessageExtensionMentions: true, ReceiverExtensions: true, ReceiverSharedMcp: false };
+            if (extensionMentions.Any(e => !e.IsBuiltin) && !supportsLocalMentions)
+                throw new ComposerAttachmentException(Loc.T("Conn.0008"));
+            if (extensionMentions.Any(e => e.IsBuiltin) && !(meta?.Entries.BuiltinExtensionMentions ?? gateway.SupportsBuiltinExtensionMentions))
+                throw new ComposerAttachmentException(Loc.T("Conn.0106"));
+            if (outgoing.Count > 0)
+                message.UseAttachmentStaging ??= remote is not null && meta?.Entries.AttachmentStaging == true;
+            if (message.UseAttachmentStaging == true)
+            {
+                if (remote is null || meta?.Entries.AttachmentStaging == false)
+                    throw new ComposerAttachmentException(Loc.T("Conn.0009"));
+                return await StagedAttachmentUploader.SendAsync(remote, meta?.Limits, projectId,
+                    command with { ExpectedBranchId = command.BranchId }, options, message);
+            }
+
+            // Older hubs still accept inline data. A body that exceeds the limit even before JSON encoding
+            // is refused before loading any bytes. Encode only one local snapshot at a time.
+            var requestLimit = meta?.Limits.CommandBodyBytes is > 0 and var limit ? limit : 64 * 1024 * 1024;
+            if (outgoing.Sum(file => ((file.ByteSize + 2) / 3) * 4) >= requestLimit)
+                throw new ComposerAttachmentException(Loc.T("Conn.0010"));
+            return await Task.Run(() => commands.SendMessageAsync(projectId, command with
+            {
+                Attachments = outgoing.Count == 0 ? null : outgoing.Select(file => new MessageAttachmentInput
+                {
+                    Kind = file.IsImage ? "image" : "file",
+                    Name = file.Name,
+                    MediaType = file.MediaType,
+                    DataBase64 = file.EncodeInline()
+                }).ToArray()
+            }, options));
+        });
+    }
+
+    public async Task<SendOutcome> SendAsync(MessageItemViewModel message)
+    {
+        var extensionMentions = message.ExtensionReferences;
         try
         {
-            var result = await gateway.MessageSendAsync<CommandResult<SendMessageResult>?>(async (commands, remote, meta) =>
-            {
-                var supportsLocalMentions = meta is null
-                    ? gateway.SupportsLocalExtensionMentions
-                    : meta.Entries is { MessageExtensionMentions: true, ReceiverExtensions: true, ReceiverSharedMcp: false };
-                if (extensionMentions.Any(e => !e.IsBuiltin) && !supportsLocalMentions)
-                    throw new ComposerAttachmentException(Loc.T("Conn.0008"));
-                if (extensionMentions.Any(e => e.IsBuiltin) && !(meta?.Entries.BuiltinExtensionMentions ?? gateway.SupportsBuiltinExtensionMentions))
-                    throw new ComposerAttachmentException(Loc.T("Conn.0106"));
-                if (outgoing.Count > 0)
-                    message.UseAttachmentStaging ??= remote is not null && meta?.Entries.AttachmentStaging == true;
-                if (message.UseAttachmentStaging == true)
-                {
-                    if (remote is null || meta?.Entries.AttachmentStaging == false)
-                        throw new ComposerAttachmentException(Loc.T("Conn.0009"));
-                    return await StagedAttachmentUploader.SendAsync(remote, meta?.Limits, projectId,
-                        command with { ExpectedBranchId = command.BranchId }, options, message);
-                }
-
-                // Older hubs still accept inline data. A body that exceeds the limit even before JSON encoding
-                // is refused before loading any bytes. Encode only one local snapshot at a time.
-                var requestLimit = meta?.Limits.CommandBodyBytes is > 0 and var limit ? limit : 64 * 1024 * 1024;
-                if (outgoing.Sum(file => ((file.ByteSize + 2) / 3) * 4) >= requestLimit)
-                    throw new ComposerAttachmentException(Loc.T("Conn.0010"));
-                return await Task.Run(() => commands.SendMessageAsync(projectId, command with
-                {
-                    Attachments = outgoing.Count == 0 ? null : outgoing.Select(file => new MessageAttachmentInput
-                    {
-                        Kind = file.IsImage ? "image" : "file",
-                        Name = file.Name,
-                        MediaType = file.MediaType,
-                        DataBase64 = file.EncodeInline()
-                    }).ToArray()
-                }, options));
-            });
+            var result = await SendCommandAsync(message);
             return result is null
                 ? new SendOutcome(SendState.Failed, Error: Loc.T("Conn.0011"), RestoreDraft: true)
                 : new SendOutcome(SendState.Received, result.Data.MessageId, ServerCreatedAt: result.Data.CreatedAt);

@@ -19,7 +19,7 @@ namespace HarnessHub.Client.Views.Members;
 public static class MemberMenu
 {
     public static void Build(ContextMenu menu, GroupViewModel? group, MemberViewModel member, ICommand? openDetail,
-        Action<bool>? restarted = null, Action? openModelPicker = null, IChatHost? host = null)
+        Action<bool>? restarted = null, Action? openModelPicker = null, IChatHost? host = null, Guid? sourceMessageId = null)
     {
         menu.Items.Clear();
         menu.Items.Add(new MenuItem
@@ -31,6 +31,7 @@ public static class MemberMenu
         var failure = FindWorkspaceFailure(group, member);
         if (group is not null)
         {
+            AddSideQuestion(menu, group, member, sourceMessageId);
             AddModelPicker(menu, group, member, openModelPicker);
             AddReceiverPicker(menu, group, member, failure);
             AddWorkspaceFolderPicker(menu, group, failure);
@@ -152,6 +153,31 @@ public static class MemberMenu
             menu.Items.Add(InfoItem(retryReason));
         else if (!action.CanRestart && action.Reason is { Length: > 0 } reason)
             menu.Items.Add(InfoItem(reason));
+    }
+
+    private static void AddSideQuestion(ContextMenu menu, GroupViewModel group, MemberViewModel member, Guid? sourceMessageId)
+    {
+        if (group.Branches is not { CanStartSideQuestion: true, ViewedBranchId: { } source } branches
+            || member.AgentId is not { } recipient) return;
+
+        var target = group.Members.FirstOrDefault(item => item.AgentId == recipient);
+        var reason = member.ScopeBranchId.HasValue || target?.ScopeBranchId is not null
+            ? Loc.T("Chat.SideQuestion.BranchOnly")
+            : target is null ? Loc.T("Chat.SideQuestion.Unavailable") : null;
+        var item = new MenuItem
+        {
+            Header = Loc.T("Chat.SideQuestion"), IsEnabled = reason is null, ToolTip = reason,
+            Icon = new HubIcon { Kind = "Question", Width = 14, Height = 14 }
+        };
+        ToolTipService.SetShowOnDisabled(item, true);
+        AutomationProperties.SetHelpText(item, reason ?? string.Empty);
+        var owner = menu.PlacementTarget is DependencyObject placement ? Window.GetWindow(placement) : null;
+        item.Click += (_, _) =>
+        {
+            if (branches != group.Branches || branches.ViewedBranchId != source || !branches.CanStartSideQuestion) return;
+            Chat.SideQuestionWindow.Open(owner, branches, member, source, sourceMessageId);
+        };
+        menu.Items.Add(item);
     }
 
     internal static void AddCloneAction(ContextMenu menu, GroupViewModel? group, MemberViewModel member)

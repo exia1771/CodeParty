@@ -21,7 +21,8 @@ public sealed partial class GroupViewModel
 
     /// <summary>The rows the rail shows: live when this conversation is open and its list is read, else the last standalone read.</summary>
     public IEnumerable<ConversationBranchItemViewModel> RailBranches =>
-        branches is { IsSupported: true, IsListLoaded: true } live ? live.Branches : railRead;
+        (branches is { IsSupported: true, IsListLoaded: true } live ? live.Branches : railRead)
+            .Where(item => !item.IsSideQuestion);
 
     public bool HasRailBranches => RailBranches.Any();
 

@@ -214,8 +214,6 @@
                       Visibility="{Binding ShowsReplyAction, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0809}" Command="{Binding PlacementTarget.Tag.QuoteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
-            <MenuItem Header="{loc:T Chat.SideQuestion}" Command="{Binding PlacementTarget.Tag.StartSideQuestionCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                      CommandParameter="{Binding}" Visibility="{Binding IsEnabled, RelativeSource={RelativeSource Self}, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
             <MenuItem Header="{Binding ThreadToggleText}" Command="{Binding PlacementTarget.Tag.ToggleThreadCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
@@ -444,8 +442,6 @@
                       Visibility="{Binding ShowsReplyAction, Converter={StaticResource VisibleWhen}}" InputGestureText="Enter" />
             <MenuItem Header="{loc:T Chat.0809}" Command="{Binding PlacementTarget.Tag.QuoteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
-            <MenuItem Header="{loc:T Chat.SideQuestion}" Command="{Binding PlacementTarget.Tag.StartSideQuestionCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                      CommandParameter="{Binding}" Visibility="{Binding IsEnabled, RelativeSource={RelativeSource Self}, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
             <MenuItem Header="{Binding ThreadToggleText}" Command="{Binding PlacementTarget.Tag.ToggleThreadCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
@@ -1654,10 +1650,12 @@
                                           Click="OnListTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabList}" />
                         </StackPanel>
                         <WrapPanel x:Name="HeaderTools" Margin="0,0,0,4" WindowChrome.IsHitTestVisibleInChrome="True">
-                            <ToggleButton x:Name="SideQuestionsButton" Style="{StaticResource ThreadToggleButton}" Height="34"
-                                          Content="{loc:T Chat.SideQuestion}" Click="OnSideQuestionsClick"
-                                          Visibility="{Binding SelectedGroup.Branches.HasSideQuestions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                                          AutomationProperties.Name="{loc:T Chat.SideQuestion}" />
+                            <Button x:Name="SideQuestionsButton" Style="{StaticResource IconButton}" Width="34" Height="34"
+                                    Click="OnSideQuestionsClick" ToolTip="{loc:T Chat.SideQuestion}"
+                                    Visibility="{Binding SelectedGroup.Branches.HasSideQuestions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                                    AutomationProperties.Name="{loc:T Chat.SideQuestion}">
+                                <controls:HubIcon Kind="Question" Width="16" Height="16" />
+                            </Button>
                             <Button x:Name="SearchButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Command="ApplicationCommands.Find" CommandTarget="{Binding ElementName=Root}"
                                     CommandParameter="{Binding RelativeSource={RelativeSource Self}}"

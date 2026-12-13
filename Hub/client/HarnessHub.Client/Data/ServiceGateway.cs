@@ -162,8 +162,8 @@ public sealed class ServiceGateway
     public bool SupportsBuiltinExtensionMentions => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { BuiltinExtensionMentions: true };
 
-    public bool SupportsSideQuestions => connection is null && fixedEntries is null
-        || (connection?.Meta?.Entries ?? fixedEntries)?.SideQuestions == true;
+    public bool SupportsSideQuestionStart => connection is null && fixedEntries is null
+        || (connection?.Meta?.Entries ?? fixedEntries)?.SideQuestionStart == true;
 
     /// <summary>Conversation branches capability; returns false only when capabilities explicitly mark it unsupported.</summary>
     public bool SupportsConversationBranches => (connection?.Meta?.Entries ?? fixedEntries) is not { ConversationBranches: false };

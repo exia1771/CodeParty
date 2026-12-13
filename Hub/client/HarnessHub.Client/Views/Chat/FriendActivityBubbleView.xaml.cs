@@ -249,7 +249,7 @@ public partial class FriendActivityBubbleView : UserControl
         }
         MemberMenu.Build(menu, bubble.Group, bubble.Member, ResolveOpenMemberCommand(),
             openModelPicker: () => RaiseEvent(new MemberRoutedEventArgs(OpenModelPickerRequestedEvent, bubble.Member)),
-            host: FindHost());
+            host: FindHost(), sourceMessageId: bubble.BuildListNavigationTarget().MessageId);
     }
 
     private void OnBubbleMenuOpened(object sender, RoutedEventArgs args)
@@ -291,13 +291,6 @@ public partial class FriendActivityBubbleView : UserControl
                 CommandParameter = message
             });
         }
-        if (group.StartSideQuestionCommand.CanExecute(message))
-            menu.Items.Add(new MenuItem
-            {
-                Header = Loc.T("Chat.SideQuestion"),
-                Command = group.StartSideQuestionCommand,
-                CommandParameter = message
-            });
         menu.Items.Add(new MenuItem
         {
             Header = Loc.T("Chat.0064"),

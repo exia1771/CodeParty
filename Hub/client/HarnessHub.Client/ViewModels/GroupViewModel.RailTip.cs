@@ -110,6 +110,7 @@ public sealed partial class GroupViewModel
     /// <summary>Up to five most recently active branches of this conversation, stably sorted descending by activity.</summary>
     public IReadOnlyList<ConversationBranchItemViewModel> RailTipBranches =>
         RailTipBranchSource
+            .Where(item => !item.IsSideQuestion)
             .OrderByDescending(item => item.LastActiveAt)
             .ThenByDescending(item => item.Ordinal)
             .Take(RailTipBranchLimit)
