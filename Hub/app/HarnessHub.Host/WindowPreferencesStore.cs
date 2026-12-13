@@ -27,7 +27,8 @@ internal static class WindowPreferencesStore
         [property: JsonPropertyName("timeline_font_size")] double? TimelineFontSize = null,
         [property: JsonPropertyName("menu_chinese_font")] string? MenuChineseFont = null,
         [property: JsonPropertyName("chat_chinese_font")] string? ChatChineseFont = null,
-        [property: JsonPropertyName("timeline_chinese_font")] string? TimelineChineseFont = null);
+        [property: JsonPropertyName("timeline_chinese_font")] string? TimelineChineseFont = null,
+        [property: JsonPropertyName("timeline_render_count")] int? TimelineRenderCount = null);
 
     /// <summary>Null when nothing was saved yet or the file cannot be read; the app keeps its default.</summary>
     internal static Preferences? Load(string dataDirectory)

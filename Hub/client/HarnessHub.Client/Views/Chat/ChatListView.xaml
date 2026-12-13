@@ -283,6 +283,7 @@
         </Style>
         <Style x:Key="GroupDetailScrollViewer" TargetType="ScrollViewer" BasedOn="{StaticResource DetailScrollViewer}">
             <Setter Property="MaxHeight" Value="420" />
+            <Setter Property="CanContentScroll" Value="True" />
         </Style>
 
         <!-- 悬停在展开详情右上角浮现的复制全部按钮：浮层叠放、不挤压正文、自动避开纵向滚动条。 -->
@@ -1363,26 +1364,39 @@
                     <Border x:Name="GroupDetail" Style="{StaticResource RowDetailHost}" Padding="0,9,0,12"
                             Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}"
                             IsVisibleChanged="OnActivityDetailVisibilityChanged">
-                        <ScrollViewer x:Name="GroupDetailScroll" Style="{StaticResource GroupDetailScrollViewer}"
-                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
-                                      DataContextChanged="OnDetailScrollDataContextChanged">
-                            <ItemsControl x:Name="Details" Focusable="False">
-                                <ItemsControl.Style>
-                                    <Style TargetType="ItemsControl">
-                                        <Setter Property="Margin" Value="32,0,0,0" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True">
-                                                <Setter Property="Margin" Value="20,0,0,0" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </ItemsControl.Style>
-                                <ItemsControl.ItemTemplateSelector>
-                                    <chatViews:ChatListRowTemplateSelector ActivityTemplate="{StaticResource ActivityRow}" ThoughtTemplate="{StaticResource ThoughtRow}"
-                                        BackgroundTemplate="{StaticResource BackgroundRow}" MessageTemplate="{StaticResource MessageRow}" />
-                                </ItemsControl.ItemTemplateSelector>
-                            </ItemsControl>
-                        </ScrollViewer>
+                        <ItemsControl x:Name="Details" Focusable="False"
+                                      VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                      VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0"
+                                      VirtualizingPanel.CacheLengthUnit="Page">
+                            <ItemsControl.Template>
+                                <ControlTemplate TargetType="ItemsControl">
+                                    <ScrollViewer x:Name="GroupDetailScroll" Style="{StaticResource GroupDetailScrollViewer}"
+                                                  IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                                                  DataContextChanged="OnDetailScrollDataContextChanged">
+                                        <ItemsPresenter />
+                                    </ScrollViewer>
+                                </ControlTemplate>
+                            </ItemsControl.Template>
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VirtualizingStackPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.Style>
+                                <Style TargetType="ItemsControl">
+                                    <Setter Property="Margin" Value="32,0,0,0" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=640}" Value="True">
+                                            <Setter Property="Margin" Value="20,0,0,0" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ItemsControl.Style>
+                            <ItemsControl.ItemTemplateSelector>
+                                <chatViews:ChatListRowTemplateSelector ActivityTemplate="{StaticResource ActivityRow}" ThoughtTemplate="{StaticResource ThoughtRow}"
+                                    BackgroundTemplate="{StaticResource BackgroundRow}" MessageTemplate="{StaticResource MessageRow}" />
+                            </ItemsControl.ItemTemplateSelector>
+                        </ItemsControl>
                     </Border>
                 </StackPanel>
             </Border>
@@ -1417,9 +1431,14 @@
             </DockPanel>
         </DataTemplate>
 
+        <DataTemplate DataType="{x:Type chatViews:EarlierTimelineRows}">
+            <Button x:Name="ShowEarlier" Style="{StaticResource SoftButton}" HorizontalAlignment="Center" Margin="0,8,0,4"
+                    Content="{loc:T Chat.List.ShowEarlier}" Click="OnShowEarlier" />
+        </DataTemplate>
+
         <DataTemplate x:Key="HistoryEdgeRow">
             <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Center" Margin="0,8,0,4"
-                    Content="{Binding Text}" Command="{Binding LoadCommand}"
+                    Content="{Binding Text}" Command="{Binding LoadCommand}" Click="OnLoadHistory"
                     Visibility="{Binding IsVisible, Converter={StaticResource VisibleWhen}}" />
         </DataTemplate>
 
@@ -1479,6 +1498,7 @@
 
         <ListBox x:Name="Rows" Grid.Row="1" Style="{StaticResource ChatList}" Padding="0,8,0,24"
                  KeyboardNavigation.TabNavigation="Continue" IsTabStop="False"
+                 VirtualizingPanel.CacheLength="0" VirtualizingPanel.CacheLengthUnit="Page"
                  ItemsSource="{Binding VisibleRows, ElementName=Root}"
                  ItemTemplateSelector="{StaticResource RowSelector}"
                  behaviors:ChatScroll.IsEnabled="True"

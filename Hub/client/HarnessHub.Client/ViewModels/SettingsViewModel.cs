@@ -18,6 +18,8 @@ public sealed class SettingsViewModel : ObservableObject
     private bool enterSends = true;
     private bool attachLongPastes = true;
     private int pasteCharacterLimit = 1000;
+    public const int DefaultTimelineRenderCount = 20;
+    private int timelineRenderCount = DefaultTimelineRenderCount;
     private int pasteLineLimit = 50;
     private string materialStatus = string.Empty;
     private string seeThroughStatus = string.Empty;
@@ -38,6 +40,14 @@ public sealed class SettingsViewModel : ObservableObject
     public FontPreference ChatFont { get; } = new("Settings.ChatFont", 14.5);
     public FontPreference TimelineFont { get; } = new("Settings.TimelineFont", 13);
     public IReadOnlyList<FontPreference> TextFonts { get; }
+
+    public IReadOnlyList<int> TimelineRenderCountChoices { get; } = [10, 20, 50, 100, 200];
+
+    public int TimelineRenderCount
+    {
+        get => timelineRenderCount;
+        set { if (TimelineRenderCountChoices.Contains(value)) SetProperty(ref timelineRenderCount, value); }
+    }
 
     public LanguageChoice Language
     {

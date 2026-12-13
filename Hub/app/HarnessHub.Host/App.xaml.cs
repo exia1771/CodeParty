@@ -144,6 +144,7 @@ public partial class App : System.Windows.Application
             settings.AttachLongPastes = saved.AttachLongPastes ?? true;
             settings.PasteCharacterLimit = saved.PasteCharacterLimit ?? 1000;
             settings.PasteLineLimit = saved.PasteLineLimit ?? 50;
+            settings.TimelineRenderCount = saved.TimelineRenderCount ?? SettingsViewModel.DefaultTimelineRenderCount;
             settings.MenuFont.Restore(saved.MenuFont, saved.MenuFontSize, saved.MenuChineseFont);
             settings.ChatFont.Restore(saved.ChatFont, saved.ChatFontSize, saved.ChatChineseFont);
             settings.TimelineFont.Restore(saved.TimelineFont, saved.TimelineFontSize, saved.TimelineChineseFont);
@@ -152,7 +153,7 @@ public partial class App : System.Windows.Application
         settings.PropertyChanged += (_, changed) =>
         {
             if (changed.PropertyName is nameof(SettingsViewModel.CloseToTray) or nameof(SettingsViewModel.ShowFriendActivity)
-                or nameof(SettingsViewModel.TextFonts)
+                or nameof(SettingsViewModel.TextFonts) or nameof(SettingsViewModel.TimelineRenderCount)
                 or nameof(SettingsViewModel.AttachLongPastes) or nameof(SettingsViewModel.PasteCharacterLimit) or nameof(SettingsViewModel.PasteLineLimit))
             {
                 WindowPreferencesStore.Save(directory,
@@ -160,7 +161,8 @@ public partial class App : System.Windows.Application
                         settings.AttachLongPastes, settings.PasteCharacterLimit, settings.PasteLineLimit,
                         settings.MenuFont.Family, settings.MenuFont.Size, settings.ChatFont.Family, settings.ChatFont.Size,
                         settings.TimelineFont.Family, settings.TimelineFont.Size,
-                        settings.MenuFont.ChineseFamily, settings.ChatFont.ChineseFamily, settings.TimelineFont.ChineseFamily));
+                        settings.MenuFont.ChineseFamily, settings.ChatFont.ChineseFamily, settings.TimelineFont.ChineseFamily,
+                        settings.TimelineRenderCount));
             }
         };
     }

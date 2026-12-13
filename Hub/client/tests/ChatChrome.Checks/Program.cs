@@ -171,6 +171,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--timeline-window-only"))
+            {
+                ChatListModeChecks.CheckRenderWindow();
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--list-mode-only"))
             {
                 ChatListModeChecks.Run(output);

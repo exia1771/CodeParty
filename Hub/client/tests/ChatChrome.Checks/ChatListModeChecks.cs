@@ -58,7 +58,7 @@ internal static class ChatListModeChecks
             StartedAt = now.AddMinutes(3), ObservedAt = now.AddMinutes(3), TimeSource = "receiver_observed"
         };
         feed.ApplyPage(new(project, Guid.Empty, [tool], false, 1));
-        var view = new ChatListView { Group = group };
+        var view = new ChatListView { Group = group, RenderCount = 100 };
         var window = Show(view, 760, 460);
         try
         {
@@ -104,8 +104,174 @@ internal static class ChatListModeChecks
         finally { window.Close(); }
     }
 
+    internal static void CheckRenderWindow()
+    {
+        var friends = Enumerable.Range(0, 3).Select(i => WorkPanelChecks.Friend($"Member {i}", Colors.Teal, Colors.SteelBlue)).ToArray();
+        var project = Guid.NewGuid();
+        var group = new GroupViewModel("Timeline", "", [Colors.Teal], friends, new Channel()) { ProjectId = project };
+        var now = DateTimeOffset.Now.AddHours(-4);
+        var messages = Enumerable.Range(0, 64).Select(i => new MessageItemViewModel(null, $"Row {i}", now.AddMinutes(i))
+            { MessageId = Guid.NewGuid() }).ToArray();
+        foreach (var message in messages) group.AppendTimeline(message, message.CreatedAt);
+        using var feed = new TimelineActivitiesViewModel(new ServiceGateway(() => null, null), project, () => Guid.Empty);
+        group.SetTimelineActivities(feed);
+        var host = new ChatFixture(group);
+        var chat = new ChatView { DataContext = host };
+        var window = Show(chat, 960, 520);
+        try
+        {
+            window.Left = SystemParameters.WorkArea.Left + 24;
+            window.Top = SystemParameters.WorkArea.Top + 16;
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+            chat.SetListMode(true);
+            Pause(180);
+            var surface = (ChatListView)chat.FindName("ListSurface");
+            var list = (ListBox)surface.FindName("Rows");
+            var viewer = Descendants<ScrollViewer>(list).First();
+            var filter = (ToggleButton)chat.FindName("ListFilterButton");
+            var popup = (Popup)chat.FindName("ListFilterPopup");
+            static int Realized(ItemsControl items) => Enumerable.Range(0, items.Items.Count)
+                .Count(i => items.ItemContainerGenerator.ContainerFromIndex(i) != null);
+            static Rect Screen(FrameworkElement element) => new(element.PointToScreen(default),
+                element.PointToScreen(new Point(element.ActualWidth, element.ActualHeight)));
+            void CheckCount(int count) => Assert(surface.VisibleRows.OfType<MessageItemViewModel>().SequenceEqual(messages.TakeLast(count)),
+                $"expected latest {count} rows, got {surface.VisibleRows.OfType<MessageItemViewModel>().Count()}");
+            CheckCount(20);
+            var realized = Realized(list);
+            Assert(VirtualizingPanel.GetCacheLength(list) == new VirtualizationCacheLength(0), "unexpected outer cache");
+            Console.WriteLine($"Initial cache={VirtualizingPanel.GetCacheLength(list)} viewport={viewer.ViewportHeight} extent={viewer.ExtentHeight} offset={viewer.VerticalOffset}");
+            Assert(realized is > 0 and < 20 && viewer.VerticalOffset >= viewer.ScrollableHeight - 1, "initial window was not virtualized at the tail");
+            var tail = list.ItemContainerGenerator.ContainerFromItem(messages[^1]);
+            var changes = 0;
+            surface.VisibleRows.CollectionChanged += (_, _) => changes++;
+            for (var i = 0; i < 3; i++)
+            {
+                filter.IsChecked = true;
+                filter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Drain();
+                Assert(popup.IsOpen, "filter did not open");
+                var button = Screen(filter);
+                var card = Screen((FrameworkElement)popup.Child);
+                Console.WriteLine($"960x520 button={button} popup={card} realized={realized}/20");
+                Assert(button.Right > card.Left && button.Left < card.Right &&
+                    Math.Min(Math.Abs(button.Bottom - card.Top), Math.Abs(button.Top - card.Bottom)) <= 2, "filter detached from button");
+                var combo = Descendants<ComboBox>(popup.Child).Single(c => c.Name == "TimelineRenderCount");
+                Assert(Equals(combo.SelectedItem, 20), "filter lost render count");
+                if (i == 2)
+                {
+                    combo.IsDropDownOpen = true;
+                    Drain();
+                    Assert(popup.IsOpen && combo.IsDropDownOpen, "render count choices did not open");
+                    combo.SelectedItem = 10;
+                    combo.IsDropDownOpen = false;
+                    Drain();
+                    CheckCount(10);
+                    Assert(host.Settings.TimelineRenderCount == 10, "render count did not update local preferences");
+                    combo.SelectedItem = 20;
+                }
+                filter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(filter), 0, Key.Escape)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                Pause(100);
+                Assert(!popup.IsOpen && filter.IsChecked == false, "Escape did not close filter");
+                if (i < 2) Assert(changes == 0 && tail != null && ReferenceEquals(tail, list.ItemContainerGenerator.ContainerFromItem(messages[^1])),
+                    "filter toggles recreated timeline rows");
+            }
+            CheckCount(20);
+            foreach (var count in new[] { 40, 60, 64 })
+            {
+                viewer.ScrollToTop();
+                Pause(120);
+                var first = surface.VisibleRows.OfType<MessageItemViewModel>().First();
+                double Y() => (list.ItemContainerGenerator.ContainerFromItem(first) as FrameworkElement)?.TranslatePoint(default, viewer).Y ?? double.NaN;
+                var y = Y();
+                var earlier = Descendants<Button>(list).Single(b => b.Name == "ShowEarlier" && b.IsVisible);
+                earlier.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Pause(150);
+                CheckCount(count);
+                Console.WriteLine($"count={count}, anchor={y}->{Y()}, offset={viewer.VerticalOffset}, realized={Realized(list)}");
+                Assert(Math.Abs(Y() - y) <= 1, $"earlier batch shifted the reader from {y} to {Y()}");
+            }
+            Console.WriteLine($"Earlier batches 20/40/60/64, realized={Realized(list)}/64");
+            Assert(Realized(list) < 20, "older batches realized the entire list");
+            host.Settings.TimelineRenderCount = 10;
+            Pause(150);
+            Assert(surface.RevealMessage(messages[2].MessageId!.Value), "older target missing outside window");
+            Pause(180);
+            Assert(list.ItemContainerGenerator.ContainerFromItem(messages[2]) != null, "earlier target was not realized");
+
+            host.Settings.TimelineRenderCount = 20;
+            var children = Enumerable.Range(0, 64).Select(i => new MessageItemViewModel(friends[0], $"Grouped {i}", now.AddMinutes(90 + i))
+                { MessageId = Guid.NewGuid() }).ToArray();
+            foreach (var child in children) group.AppendTimeline(child, child.CreatedAt);
+            Pause(180);
+            var run = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single();
+            list.ScrollIntoView(run);
+            Pause(120);
+            var container = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(run);
+            var toggle = Descendants<Button>(container).Single(b => b.Name == "RowButton");
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Pause(180);
+            var details = Descendants<ItemsControl>(container).Single(c => c.Name == "Details");
+            var inner = Descendants<ScrollViewer>(details).First();
+            Console.WriteLine($"Group realized={Realized(details)}/{details.Items.Count}, offset={inner.VerticalOffset}/{inner.ScrollableHeight}");
+            Assert(VirtualizingPanel.GetCacheLength(details) == new VirtualizationCacheLength(0), "unexpected group cache");
+            Assert(details.Items.Count == 64 && Realized(details) is > 0 and < 32 && inner.ScrollableHeight > 0
+                && inner.VerticalOffset >= inner.ScrollableHeight - 1, "expanded group was not virtualized at bottom");
+            Assert(surface.RevealMessage(children[1].MessageId!.Value), "earlier grouped target missing");
+            Pause(200);
+            Assert(details.ItemContainerGenerator.ContainerFromItem(children[1]) is FrameworkElement target
+                && target.TranslatePoint(default, inner).Y < inner.ViewportHeight && target.TranslatePoint(default, inner).Y + target.ActualHeight > 0,
+                "earlier grouped target not in view");
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Pause(100);
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Pause(150);
+            Assert(ReferenceEquals(details, Descendants<ItemsControl>(container).Single(c => c.Name == "Details"))
+                && inner.VerticalOffset >= inner.ScrollableHeight - 1, "reopening replaced the nested list or lost bottom follow");
+            run.IsExpanded = false;
+            var boundary = new MessageItemViewModel(null, "Next", now.AddMinutes(170)) { MessageId = Guid.NewGuid() };
+            group.AppendTimeline(boundary, boundary.CreatedAt);
+            viewer.ScrollToEnd();
+            Pause(120);
+
+            void Revise(int batch)
+            {
+                var updates = friends.Select((friend, i) => new TimelineActivityView
+                {
+                    ActivityId = $"activity-{i}", Sequence = batch * 3 + i + 1, AgentId = friend.AgentId!.Value,
+                    MembershipId = friend.MembershipId!.Value, BranchId = Guid.Empty, SessionKey = "synthetic",
+                    Kind = "tool", Subtype = "read", Status = ReceiverWorkItemStatuses.Running,
+                    Summary = $"Revision {batch}", StartedAt = now.AddMinutes(180 + i),
+                    ObservedAt = now.AddMinutes(180 + i).AddSeconds(batch), TimeSource = "receiver_observed"
+                }).ToArray();
+                feed.ApplyPage(new(project, Guid.Empty, updates, false, updates[^1].Sequence));
+            }
+            Revise(0);
+            Drain();
+            list.ScrollIntoView(feed.Items[^1]);
+            Pause(150);
+            var prior = feed.Items.Select(item => list.ItemContainerGenerator.ContainerFromItem(item)).ToArray();
+            Assert(prior.Length == 3 && prior.All(row => row != null), "burst setup did not realize all three activities");
+            var before = surface.RebuildCount;
+            changes = 0;
+            for (var batch = 1; batch <= 20; batch++) Revise(batch);
+            Pause(180);
+            var latest = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().ToArray();
+            var reused = latest.Zip(prior).Count(pair => ReferenceEquals(pair.Second, list.ItemContainerGenerator.ContainerFromItem(pair.First)));
+            Console.WriteLine($"Burst: rebuilds={surface.RebuildCount - before}, notifications={changes}, retained={reused}/3");
+            Assert(surface.RebuildCount == before + 1 && changes == 0 && reused == 3,
+                "twenty revision batches did not coalesce");
+            Assert(latest.Select(item => item.View.Sequence).SequenceEqual(new long[] { 61, 62, 63 })
+                && latest.All(item => list.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement row
+                    && Descendants<TextBlock>(row).Any(text => text.IsVisible && text.Text.Contains("Revision 20"))),
+                "final revisions are not rendered");
+        }
+        finally { window.Close(); }
+    }
+
     public static void Run(string? output)
     {
+        CheckRenderWindow();
         // Start the connection inside the WPF synchronization context. Its branch callbacks
         // must run on the same dispatcher as the rail and connection teardown.
         Pump(Dispatcher.CurrentDispatcher.InvokeAsync(CheckConnectedTimeline).Task);
@@ -187,7 +353,7 @@ internal static class ChatListModeChecks
         longMessage.ReplyCount = 1;
         longMessage.InlineThread = duplicatedThread;
 
-        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var view = new ChatView { DataContext = new ChatFixture(group) { Settings = { TimelineRenderCount = 100 } } };
         var window = Show(view, 820, 900);
         try
         {
@@ -620,8 +786,11 @@ internal static class ChatListModeChecks
                 StartedAt = now.AddMinutes(20), TurnKey = $"turn-{sequence}", SessionKey = $"session-{sequence}"
             };
             var feed = surface.Activities;
-            void Append(params TimelineActivityView[] items) =>
+            void Append(params TimelineActivityView[] items)
+            {
                 feed.ApplyPage(new TimelineActivityPage(projectId, branchId, items, false, items[^1].Sequence));
+                Drain();
+            }
             Append(Live(9), Live(10));
             var left = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Last();
             Assert(left.Key == "live-9" && left.Items.Count == 2, "first live pair was not grouped");
@@ -1741,7 +1910,7 @@ internal static class ChatListModeChecks
         group.SetTimelineActivities(feed);
         feed.Start();
 
-        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var view = new ChatView { DataContext = new ChatFixture(group) { Settings = { TimelineRenderCount = 100 } } };
         var window = Show(view, 860, 820);
         try
         {
@@ -2177,7 +2346,7 @@ internal static class ChatListModeChecks
                 160, "short-group");
 
             CheckLongDetail(longGroup, v => longGroup.IsExpanded = v,
-                c => Descendants<Button>(c).First(b => b.Name == "RowButton" && b.DataContext == longGroup.Items[0]),
+                c => Descendants<Button>(c).First(b => b.Name == "RowButton" && b.DataContext is ChatListActivityRowViewModel),
                 groupMaxHeight,
                 verifyCopy: null,
                 "long-group", keepExpanded: true);
@@ -2283,7 +2452,7 @@ internal static class ChatListModeChecks
                         $"narrow-{paletteName}-background", expectedCopyText: $"{longCommand.Item.Detail}\n\n{longCommand.Item.Result}");
 
                     CheckLongDetail(longGroup, v => longGroup.IsExpanded = v,
-                        c => Descendants<Button>(c).First(b => b.Name == "RowButton" && b.DataContext == longGroup.Items[0]),
+                        c => Descendants<Button>(c).First(b => b.Name == "RowButton" && b.DataContext is ChatListActivityRowViewModel),
                         groupMaxHeight,
                         verifyCopy: null,
                         $"narrow-{paletteName}-group");
@@ -2956,7 +3125,7 @@ internal static class ChatListModeChecks
         group.SetTimelineActivities(feed);
         feed.Start();
 
-        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var view = new ChatView { DataContext = new ChatFixture(group) { Settings = { TimelineRenderCount = 100 } } };
         var window = Show(view, 820, 720);
         try
         {
