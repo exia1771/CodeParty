@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
@@ -155,6 +156,7 @@ public partial class FriendActivityBubbleView : UserControl
     {
         InitializeComponent();
         ActivityBodyFold.Attach(BodyText, BodyViewport, BodyToggle);
+        Unloaded += (_, _) => DetachMetricHost();
     }
 
     private FriendActivityBubbleViewModel? Bubble => DataContext as FriendActivityBubbleViewModel;
@@ -412,37 +414,42 @@ public partial class FriendActivityBubbleView : UserControl
 
     private Popup? metricPopup;
     private FrameworkElement? metricAnchor;
-    private FrameworkElement? metricClosedAnchor;
-    private DateTime metricClosedAt;
+    private bool closingMetricPopup;
+    private bool metricDismissedByPress;
+    private FrameworkElement? metricDismissedAnchor;
+    private Window? metricHost;
+    private MouseButtonEventHandler? metricHostUp;
+    private MouseButtonEventHandler? metricHostDown;
 
     /// <summary>
     /// 状态栏徽标的点击浮窗（2026-12-13 Exia：“这些状态栏不要使用悬浮提示了……改为一种 popup 点击提示，增加对应的图标等富文本，排列整齐”）。
     /// 悬浮只留一行用途说明；详情在这里按「图标 · 名称 · 值」三列对齐，空值不占行。
-    /// StaysOpen=False 的浮窗在同一次按下时先收起、再把这次点击交给徽标，所以再点同一个徽标是收起而不是立刻重开。
+    /// 浮窗等这次按下结束才打开：按下途中会话列表会先拿走、再释放鼠标捕获，浮窗此时打开就拿不到捕获，
+    /// 点击外部收起会失效。StaysOpen=False 的浮窗被同一次按下收起后，这次点击仍会交给徽标，所以再点同一个徽标是收起而不是立刻重开。
     /// </summary>
     private void OpenMetricPopup(object sender, MouseButtonEventArgs args, string icon, string title,
         IReadOnlyList<(string Icon, string Label, string Value)> rows)
     {
         if (args.ChangedButton != MouseButton.Left || sender is not FrameworkElement anchor) return;
         args.Handled = true;
-        if (ReferenceEquals(metricAnchor, anchor) && metricPopup is { } owned)
+
+        // 这次按下先把浮窗收起、又落到同一个徽标上：保持收起，不重开。
+        if (metricDismissedByPress && ReferenceEquals(metricDismissedAnchor, anchor))
         {
-            // 浮窗还开着：这次点击是收起；已经被同一次按下收起（Closed 要等淡出动画）：保持收起，不重开。
-            if (owned.IsOpen) CloseMetricPopup();
-            metricPopup = null;
-            metricAnchor = null;
-            metricClosedAnchor = null;
+            metricDismissedByPress = false;
+            metricDismissedAnchor = null;
             return;
         }
 
-        if (ReferenceEquals(metricClosedAnchor, anchor) && (DateTime.UtcNow - metricClosedAt).TotalMilliseconds < 300)
+        // 浮窗还开着：这次点击是收起。
+        if (ReferenceEquals(metricAnchor, anchor) && metricPopup is { IsOpen: true })
         {
-            metricClosedAnchor = null;
+            CloseMetricPopup();
             return;
         }
 
         CloseMetricPopup();
-        var popup = new Popup
+        var popup = new MetricPopup
         {
             PlacementTarget = anchor,
             Placement = PlacementMode.Bottom,
@@ -452,18 +459,27 @@ public partial class FriendActivityBubbleView : UserControl
             PopupAnimation = PopupAnimation.Fade,
             Child = BuildMetricCard(icon, title, rows)
         };
+        popup.Dismissed += () =>
+        {
+            // 不是我们自己收起的：记下是哪个徽标的浮窗，等这次按下结束再清（Closed 要等淡出动画）。
+            if (closingMetricPopup || !ReferenceEquals(metricPopup, popup)) return;
+            metricDismissedByPress = true;
+            metricDismissedAnchor = anchor;
+        };
         popup.Closed += (_, _) =>
         {
             // 只认自己还持有的那个浮窗；切换或收起时已经记过账的关闭不再覆盖。
             if (!ReferenceEquals(metricPopup, popup)) return;
             metricPopup = null;
             metricAnchor = null;
-            metricClosedAnchor = anchor;
-            metricClosedAt = DateTime.UtcNow;
         };
         metricPopup = popup;
         metricAnchor = anchor;
-        popup.IsOpen = true;
+        AttachMetricHost();
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (ReferenceEquals(metricPopup, popup)) popup.IsOpen = true;
+        });
     }
 
     private void CloseMetricPopup()
@@ -471,7 +487,68 @@ public partial class FriendActivityBubbleView : UserControl
         var popup = metricPopup;
         metricPopup = null;
         metricAnchor = null;
-        if (popup is { IsOpen: true }) popup.IsOpen = false;
+        if (popup is not { IsOpen: true }) return;
+        closingMetricPopup = true;
+        popup.IsOpen = false;
+        closingMetricPopup = false;
+    }
+
+    private void AttachMetricHost()
+    {
+        if (Window.GetWindow(this) is not { } host || ReferenceEquals(host, metricHost)) return;
+        DetachMetricHost();
+        metricHost = host;
+        metricHostUp = OnMetricHostMouseUp;
+        metricHostDown = OnMetricHostMouseDown;
+        host.AddHandler(UIElement.MouseLeftButtonUpEvent, metricHostUp, true);
+        host.AddHandler(UIElement.MouseLeftButtonDownEvent, metricHostDown, true);
+    }
+
+    private void DetachMetricHost()
+    {
+        if (metricHost is not { } host) return;
+        if (metricHostUp is { } up) host.RemoveHandler(UIElement.MouseLeftButtonUpEvent, up);
+        if (metricHostDown is { } down) host.RemoveHandler(UIElement.MouseLeftButtonDownEvent, down);
+        metricHost = null;
+        metricHostUp = null;
+        metricHostDown = null;
+    }
+
+    /// <summary>这次按下结束：之后落到徽标上的点击是新的一次按下。</summary>
+    private void OnMetricHostMouseUp(object sender, MouseButtonEventArgs args)
+    {
+        metricDismissedByPress = false;
+        metricDismissedAnchor = null;
+    }
+
+    /// <summary>浮窗被这次按下收起、但按下不在那个徽标上：之后的点击不算同一次按下。</summary>
+    private void OnMetricHostMouseDown(object sender, MouseButtonEventArgs args)
+    {
+        if (metricDismissedAnchor is not { } anchor || IsWithin(args.OriginalSource, anchor)) return;
+        metricDismissedByPress = false;
+        metricDismissedAnchor = null;
+    }
+
+    private static bool IsWithin(object? source, DependencyObject ancestor)
+    {
+        for (var node = source as DependencyObject; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (ReferenceEquals(node, ancestor)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>浮窗：IsOpen 变成 false 的那一刻同步通知（Closed 要等淡出动画才触发）。</summary>
+    private sealed class MetricPopup : Popup
+    {
+        public event Action? Dismissed;
+
+        protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+        {
+            base.OnPropertyChanged(e);
+            if (e.Property == IsOpenProperty && e.NewValue is false) Dismissed?.Invoke();
+        }
     }
 
     private static Border BuildMetricCard(string icon, string title, IReadOnlyList<(string Icon, string Label, string Value)> rows)
