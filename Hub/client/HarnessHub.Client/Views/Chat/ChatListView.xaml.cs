@@ -38,6 +38,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     // BackgroundTasksViewModel retains the item by BackgroundTaskKey, replacing only its Row on progress.
     private readonly ConditionalWeakTable<BackgroundTaskItemViewModel, ChatListBackgroundRowViewModel> backgroundRows = new();
+    private readonly Dictionary<Guid, ChatListPhaseRowViewModel> phaseRows = [];
+    private readonly Dictionary<Guid, ChatListCollapsedPhaseViewModel> collapsedPhaseRows = [];
     private readonly Dictionary<string, ChatListActivityGroupViewModel> activityGroups = [];
     private readonly Dictionary<string, ChatListThoughtRowViewModel> thoughtRows = [];
     private IReadOnlyList<MemberViewModel> watchedMembers = [];
@@ -64,12 +66,19 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private GroupViewModel? observedGroup;
     private ConversationBranchesViewModel? observedBranches;
     private bool scrollPending;
+    private bool scrollIntoViewQueued;
+    private bool scrollToEndForced;
     private bool dirty;
     private bool isEmpty;
     private bool rebuilding;
+    private HistoryEdgeViewModel? lastHistoryEdge;
     private IReadOnlyList<InteractionView> offPagePendingCards = [];
     private bool isOpeningOffPagePending;
     private string? offPagePendingError;
+    private bool lastHasOffPagePending;
+    private bool lastShowOffPagePendingBanner;
+    private bool lastShowEmptyOffPagePending;
+    private bool lastShowDefaultEmptyState;
 
     public ChatListView()
     {
@@ -305,9 +314,12 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private void RefreshOffPagePendingState()
     {
+        var previousCards = offPagePendingCards;
+        var previousError = offPagePendingError;
+        IReadOnlyList<InteractionView> nextCards;
         if (pendingScan is null || observedGroup is null || filter is null || !filter.HasPendingScan)
         {
-            offPagePendingCards = [];
+            nextCards = [];
         }
         else
         {
@@ -321,17 +333,43 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                         if (cardInRun.IsPending) loadedPendingIds.Add(cardInRun.InteractionId);
             }
 
-            offPagePendingCards = pendingScan.ConfirmedCards
+            nextCards = pendingScan.ConfirmedCards
                 .Where(card => !loadedPendingIds.Contains(card.InteractionId))
                 .ToList();
         }
 
-        if (!HasOffPagePending) offPagePendingError = null;
+        var sameCards = SamePendingCards(previousCards, nextCards);
+        if (!sameCards) offPagePendingCards = nextCards;
+
+        var nextHasOffPage = HasOffPagePending;
+        if (!nextHasOffPage) offPagePendingError = null;
+        if (sameCards
+            && lastHasOffPagePending == nextHasOffPage
+            && lastShowOffPagePendingBanner == ShowOffPagePendingBanner
+            && lastShowEmptyOffPagePending == ShowEmptyOffPagePending
+            && lastShowDefaultEmptyState == ShowDefaultEmptyState
+            && string.Equals(previousError, offPagePendingError, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         RaiseOffPagePendingChanged();
+    }
+
+    private static bool SamePendingCards(IReadOnlyList<InteractionView> left, IReadOnlyList<InteractionView> right)
+    {
+        if (left.Count != right.Count) return false;
+        for (var index = 0; index < left.Count; index++)
+            if (left[index].InteractionId != right[index].InteractionId) return false;
+        return true;
     }
 
     private void RaiseOffPagePendingChanged()
     {
+        lastHasOffPagePending = HasOffPagePending;
+        lastShowOffPagePendingBanner = ShowOffPagePendingBanner;
+        lastShowEmptyOffPagePending = ShowEmptyOffPagePending;
+        lastShowDefaultEmptyState = ShowDefaultEmptyState;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(OffPagePendingCards)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasOffPagePending)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowOffPagePendingBanner)));
@@ -486,8 +524,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         {
             observedGroup.PropertyChanged -= OnGroupPropertyChanged;
             observedGroup.Work.Changed -= OnWorkChanged;
-            observedGroup.Background.PropertyChanged -= OnActivityChanged;
-            observedGroup.Background.Visible.CollectionChanged -= OnActivityCollectionChanged;
+            observedGroup.Background.PropertyChanged -= OnBackgroundPropertyChanged;
             observedGroup.TimelineActivitiesChanged -= OnActivityFeedChanged;
         }
         DetachBranches();
@@ -495,6 +532,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         Filter?.Dispose();
         Filter = null;
         LocateFailure.Visibility = Visibility.Collapsed;
+        phaseRows.Clear();
+        collapsedPhaseRows.Clear();
         activityGroups.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
@@ -509,8 +548,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         {
             observedGroup.PropertyChanged += OnGroupPropertyChanged;
             observedGroup.Work.Changed += OnWorkChanged;
-            observedGroup.Background.PropertyChanged += OnActivityChanged;
-            observedGroup.Background.Visible.CollectionChanged += OnActivityCollectionChanged;
+            observedGroup.Background.PropertyChanged += OnBackgroundPropertyChanged;
             observedGroup.TimelineActivitiesChanged += OnActivityFeedChanged;
             AttachBranches(observedGroup.Branches);
             AttachPendingScan(observedGroup);
@@ -594,6 +632,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         // A branch switch replaces the group's timeline and its authoritative tasks/background rows.
         LocateFailure.Visibility = Visibility.Collapsed;
+        phaseRows.Clear();
+        collapsedPhaseRows.Clear();
         activityGroups.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
@@ -611,6 +651,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         // Hard reset: drop the DTO rows and both cursors, discard any in-flight page, then read the new first page.
         LocateFailure.Visibility = Visibility.Collapsed;
+        phaseRows.Clear();
+        collapsedPhaseRows.Clear();
         activityGroups.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
@@ -657,13 +699,19 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         OnActivityChanged(null, EventArgs.Empty);
     }
 
+    private void OnBackgroundPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        // CollectBackground reads Background.Items (not the flyout's Visible projection).
+        // Apply/Begin/UpdateFriendList each notify Items once after finishing their batch.
+        if (args.PropertyName is nameof(BackgroundTasksViewModel.Items) or null or "")
+            OnActivityChanged(sender, args);
+    }
+
     private void OnActivityChanged(object? sender, EventArgs args)
     {
         dirty = true;
         if (IsVisible) RebuildVisibleRows();
     }
-
-    private void OnActivityCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args) => OnActivityChanged(sender, EventArgs.Empty);
 
     private void OnFilterChanged()
     {
@@ -686,9 +734,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         {
             observedGroup.PropertyChanged -= OnGroupPropertyChanged;
             observedGroup.Work.Changed -= OnWorkChanged;
-            observedGroup.Background.PropertyChanged -= OnActivityChanged;
+            observedGroup.Background.PropertyChanged -= OnBackgroundPropertyChanged;
             observedGroup.TimelineActivitiesChanged -= OnActivityFeedChanged;
-            observedGroup.Background.Visible.CollectionChanged -= OnActivityCollectionChanged;
         }
         DetachBranches();
         observedGroup?.Work.SetWatched(this, false);
@@ -702,6 +749,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         quoteScope = null;
         ResetQuoteTargets();
         LocateFailure.Visibility = Visibility.Collapsed;
+        phaseRows.Clear();
+        collapsedPhaseRows.Clear();
         activityGroups.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
@@ -713,8 +762,14 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         if (filter is null || Group is not { } group)
         {
-            VisibleRows.Clear();
+            if (VisibleRows.Count > 0) VisibleRows.Clear();
+            if (lastHistoryEdge is not null)
+            {
+                lastHistoryEdge = null;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HistoryEdge)));
+            }
             IsEmpty = true;
+            RefreshOffPagePendingState();
             dirty = false;
             return;
         }
@@ -729,8 +784,13 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         var composed = Compose(merged);
         AutoOpenPendingCards(composed);
 
-        SyncVisibleRows(composed);
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HistoryEdge)));
+        var rowsChanged = SyncVisibleRows(composed);
+        var currentHistoryEdge = HistoryEdge;
+        if (!ReferenceEquals(lastHistoryEdge, currentHistoryEdge))
+        {
+            lastHistoryEdge = currentHistoryEdge;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HistoryEdge)));
+        }
         IsEmpty = !composed.Any(row => row is not DayDividerViewModel and not HistoryEdgeViewModel);
         RefreshOffPagePendingState();
         dirty = false;
@@ -739,14 +799,10 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         rebuilding = false;
 
         // ChatScroll already holds the visible item across insertions. A second offset
-        // correction here would override that anchor after a multi-row history prepend.
-        if (scrollPending || atEnd)
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
-            {
-                if (!IsVisible) return;
-                scrollPending = false;
-                if (VisibleRows.Count > 0) Rows.ScrollIntoView(VisibleRows[^1]);
-            });
+        // correction here would override that anchor after a multi-row history prepend,
+        // and queuing ScrollIntoView when VisibleRows did not change triggers redundant layout.
+        if (scrollPending || (rowsChanged && atEnd))
+            QueueScrollToEnd(force: scrollPending);
     }
 
     private static (Guid Agent, Guid Membership) FriendOf(object row) => row switch
@@ -787,7 +843,6 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                 boundaries[row] = start!;
             }
             previous = friend;
-            if (row is ChatListActivityRowViewModel { IsPlan: true, IsExpanded: true } plan) RefreshPlanSteps(plan);
             if (row switch
             {
                 ChatListActivityRowViewModel activity => MatchesActivity(activity),
@@ -799,7 +854,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             }) visible.Add(row);
         }
 
-        if (filter!.Granularity == ChatListGranularity.Expanded) return visible;
+        if (filter!.Granularity == ChatListGranularity.Expanded)
+        {
+            collapsedPhaseRows.Clear();
+            return visible;
+        }
         var rows = CollapsePhases(visible);
         var result = new List<object>(rows.Count);
         for (int index = 0; index < rows.Count;)
@@ -834,13 +893,21 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private List<object> CollapsePhases(List<object> rows)
     {
         var phases = rows.OfType<ChatListPhaseRowViewModel>().ToList();
-        if (phases.Count < 2) return rows;
+        if (phases.Count < 2)
+        {
+            collapsedPhaseRows.Clear();
+            return rows;
+        }
 
         var latest = phases[^1];
         var foldable = phases
             .Where(phase => !phase.IsActive && phase.TaskId != latest.TaskId && !expandedPhases.Contains(phase.TaskId))
             .ToList();
-        if (foldable.Count == 0) return rows;
+        if (foldable.Count == 0)
+        {
+            collapsedPhaseRows.Clear();
+            return rows;
+        }
 
         var bound = new Dictionary<Guid, List<object>>();
         foreach (var row in rows)
@@ -851,7 +918,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             list.Add(row);
         }
 
-        if (bound.Count == 0) return rows;
+        if (bound.Count == 0)
+        {
+            collapsedPhaseRows.Clear();
+            return rows;
+        }
 
         var result = new List<object>(rows.Count);
         foreach (var row in rows)
@@ -859,7 +930,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             switch (row)
             {
                 case ChatListPhaseRowViewModel phase when bound.TryGetValue(phase.TaskId, out var foldedRows):
-                    result.Add(new ChatListCollapsedPhaseViewModel(phase, foldedRows));
+                    if (!collapsedPhaseRows.TryGetValue(phase.TaskId, out var collapsed))
+                        collapsedPhaseRows[phase.TaskId] = collapsed = new ChatListCollapsedPhaseViewModel(phase, foldedRows);
+                    else
+                        collapsed.Update(phase, foldedRows);
+                    result.Add(collapsed);
                     break;
                 case ChatListPhaseRowViewModel:
                     result.Add(row);
@@ -870,6 +945,12 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                     result.Add(row);
                     break;
             }
+        }
+
+        if (collapsedPhaseRows.Count != bound.Count)
+        {
+            foreach (var stale in collapsedPhaseRows.Keys.Where(id => !bound.ContainsKey(id)).ToArray())
+                collapsedPhaseRows.Remove(stale);
         }
 
         return result;
@@ -916,32 +997,82 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         && expandedPhases.Add(collapsed.Phase.TaskId);
 
     /// <summary>Diff by reference: no full clear while scrolling, so the attached chat scroll state is not reset.</summary>
-    private void SyncVisibleRows(IReadOnlyList<object> desired)
+    private bool SyncVisibleRows(IReadOnlyList<object> desired)
     {
+        if (VisibleRows.Count == desired.Count)
+        {
+            var identical = true;
+            for (var index = 0; index < desired.Count; index++)
+            {
+                if (!ReferenceEquals(VisibleRows[index], desired[index]))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) return false;
+        }
+
         // Drop stale snapshots before inserting replacements. Moving every following row
         // around a stale phase header makes WPF unload even an unchanged, focused group.
+        var changed = false;
         var retained = desired.ToHashSet(ReferenceEqualityComparer.Instance);
         for (var index = VisibleRows.Count - 1; index >= 0; index--)
-            if (!retained.Contains(VisibleRows[index])) VisibleRows.RemoveAt(index);
+        {
+            if (!retained.Contains(VisibleRows[index]))
+            {
+                VisibleRows.RemoveAt(index);
+                changed = true;
+            }
+        }
 
         for (var index = 0; index < desired.Count; index++)
         {
             if (index < VisibleRows.Count && ReferenceEquals(VisibleRows[index], desired[index])) continue;
-            var existing = VisibleRows.IndexOf(desired[index]);
+            var existing = IndexOfReference(VisibleRows, desired[index]);
             if (existing >= 0) VisibleRows.Move(existing, index);
             else VisibleRows.Insert(index, desired[index]);
+            changed = true;
         }
+
+        return changed;
+    }
+
+    private static int IndexOfReference(ObservableCollection<object> rows, object target)
+    {
+        for (var index = 0; index < rows.Count; index++)
+            if (ReferenceEquals(rows[index], target)) return index;
+        return -1;
     }
 
     private List<ChatListPhaseRowViewModel> CollectPhases(GroupViewModel group)
     {
         if (!filter!.ShowPhases || filter.Aggregation == ChatListAggregation.None || filter.MentionsMe || filter.PendingOnly)
+        {
+            phaseRows.Clear();
             return [];
+        }
         var tasks = group.Work.Plans
             .SelectMany(plan => plan.CurrentTask is { } current ? plan.History.Prepend(current) : plan.History)
             .DistinctBy(task => task.TaskId)
             .OrderBy(task => task.StartedAt);
-        return tasks.Select(task => new ChatListPhaseRowViewModel(task)).ToList();
+        var rows = new List<ChatListPhaseRowViewModel>();
+        var seen = new HashSet<Guid>();
+        foreach (var task in tasks)
+        {
+            seen.Add(task.TaskId);
+            if (!phaseRows.TryGetValue(task.TaskId, out var row))
+                phaseRows[task.TaskId] = row = new ChatListPhaseRowViewModel(task);
+            else
+                row.Update(task);
+            rows.Add(row);
+        }
+        if (phaseRows.Count != seen.Count)
+        {
+            foreach (var stale in phaseRows.Keys.Where(id => !seen.Contains(id)).ToArray())
+                phaseRows.Remove(stale);
+        }
+        return rows;
     }
 
     private List<ChatListBackgroundRowViewModel> CollectBackground(GroupViewModel group)
@@ -1575,10 +1706,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private static string BackgroundKey(ActivityBackgroundRef reference, long version) =>
         $"b:{reference.MembershipId:N}|{reference.SessionKey}|{reference.TaskId}|{version}";
 
-    private IEnumerable<ChatListThoughtRowViewModel> CollectThoughts(GroupViewModel group)
+    private List<ChatListThoughtRowViewModel> CollectThoughts(GroupViewModel group)
     {
         // The activity flyout already projects the current branch's work. Stored timeline
         // pages deliberately have no thought text and are never used to reconstruct it.
+        var rows = new List<ChatListThoughtRowViewModel>();
         var seen = new HashSet<string>();
         foreach (var plan in group.Work.Plans)
         {
@@ -1596,6 +1728,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                     thoughtRows[key] = row = new ChatListThoughtRowViewModel(member, key);
                 }
                 row.Update(item, plan.IsLastKnown);
+                rows.Add(row);
             }
         }
         foreach (var key in thoughtRows.Keys.Where(key => !seen.Contains(key)).ToArray())
@@ -1603,7 +1736,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             thoughtRows[key].Update(null);
             thoughtRows.Remove(key);
         }
-        return thoughtRows.Values;
+        return rows;
     }
 
     private List<object> CollectActivities(GroupViewModel group)
@@ -1749,10 +1882,23 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private void TryScrollToEnd()
     {
         if (!scrollPending || !IsVisible || VisibleRows.Count == 0) return;
+        QueueScrollToEnd(force: true);
+    }
+
+    private void QueueScrollToEnd(bool force)
+    {
+        if (!IsVisible || VisibleRows.Count == 0) return;
         scrollPending = false;
+        scrollToEndForced |= force;
+        if (scrollIntoViewQueued) return;
+        scrollIntoViewQueued = true;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
-            if (IsVisible && VisibleRows.Count > 0) Rows.ScrollIntoView(VisibleRows[^1]);
+            var forced = scrollToEndForced;
+            scrollIntoViewQueued = false;
+            scrollToEndForced = false;
+            if (IsVisible && VisibleRows.Count > 0 && (forced || ChatScroll.FollowsEnd(Rows)))
+                Rows.ScrollIntoView(VisibleRows[^1]);
         });
     }
 
@@ -1883,7 +2029,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             row.RefreshPlanSteps(entries, feed.Items);
             return;
         }
-        if (row.PlanEntries is { Count: > 0 } || row.View.PlanUpdatedAt is not { } updatedAt) return;
+        if (row.View.PlanUpdatedAt is not { } updatedAt) return;
         for (var p = 0; p < plans.Count; p++)
         {
             var candidate = plans[p];

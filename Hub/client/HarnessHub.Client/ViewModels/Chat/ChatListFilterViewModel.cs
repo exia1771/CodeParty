@@ -593,7 +593,18 @@ public sealed class ChatListFilterViewModel : ObservableObject, IDisposable
         inCollectionChange = true;
         try
         {
-            Retrack();
+            if (args.Action == NotifyCollectionChangedAction.Add && args.NewItems is not null)
+            {
+                foreach (var item in args.NewItems)
+                {
+                    if (item is INotifyPropertyChanged observable && tracked.Add(observable))
+                        observable.PropertyChanged += OnItemChanged;
+                }
+            }
+            else if (args.Action != NotifyCollectionChangedAction.Move)
+            {
+                Retrack();
+            }
             myMessageIds = null;
             // The collection view already applies the predicate to added items itself. Refreshing from
             // inside CollectionChanged throws, so only the derived counts and empty state are updated here.

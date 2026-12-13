@@ -12,9 +12,20 @@ namespace HarnessHub.Client.ViewModels.Chat;
 /// A phase header in the list, backed by the authoritative SessionTask. The title, range, step counts
 /// and duration all come from that task; inferred tasks keep their label and no duration is invented.
 /// </summary>
-public sealed class ChatListPhaseRowViewModel(SessionTaskViewModel task)
+public sealed class ChatListPhaseRowViewModel : ObservableObject
 {
-    public SessionTaskViewModel Task { get; } = task;
+    private const int MaxSegments = 12;
+    private SessionTaskViewModel task;
+    private IReadOnlyList<ChatListPhaseSegment> segments;
+
+    public ChatListPhaseRowViewModel(SessionTaskViewModel task)
+    {
+        this.task = task;
+        segments = BuildSegments(task);
+        AppLocalization.Current.RegisterWeak(this, static target => ((ChatListPhaseRowViewModel)target).OnPropertyChanged(string.Empty));
+    }
+
+    public SessionTaskViewModel Task => task;
 
     public Guid TaskId => Task.TaskId;
 
@@ -54,28 +65,52 @@ public sealed class ChatListPhaseRowViewModel(SessionTaskViewModel task)
     /// plan has no segments, and a very long plan is scaled into at most twelve segments instead of
     /// drawing a bar wider than the row.
     /// </summary>
-    public IReadOnlyList<ChatListPhaseSegment> Segments
-    {
-        get
-        {
-            if (!HasProgress || StepsTotal is not { } total || StepsCompleted is not { } completed) return [];
-            var count = Math.Min(total, MaxSegments);
-            var done = total <= MaxSegments ? Math.Min(completed, count) : (int)Math.Round(completed * count / (double)total);
-            var current = IsActive && done < count ? 1 : 0;
-            var segments = new List<ChatListPhaseSegment>(count);
-            for (var index = 0; index < count; index++)
-                segments.Add(new ChatListPhaseSegment(index < done, index == done && current == 1));
-            return segments;
-        }
-    }
-
-    private const int MaxSegments = 12;
+    public IReadOnlyList<ChatListPhaseSegment> Segments => segments;
 
     public string? DurationText => Task.DurationText;
 
     public bool HasDuration => Task.DurationText is not null;
 
     public string AccessibleText => Loc.F("Chat.List.PhaseAccessible", Title, TimeText, OriginText);
+
+    /// <summary>
+    /// Refreshes the backing task in place so unchanged phases retain their row identity and WPF container,
+    /// while genuine progress/title/status changes still notify bindings immediately.
+    /// </summary>
+    internal void Update(SessionTaskViewModel next)
+    {
+        var previous = task;
+        task = next;
+        if (ReferenceEquals(previous, next)) return;
+        if (string.Equals(previous.Title, next.Title, StringComparison.Ordinal)
+            && string.Equals(previous.Status, next.Status, StringComparison.Ordinal)
+            && string.Equals(previous.Origin, next.Origin, StringComparison.Ordinal)
+            && previous.StartedAt == next.StartedAt
+            && previous.EndedAt == next.EndedAt
+            && previous.StepsTotal == next.StepsTotal
+            && previous.StepsCompleted == next.StepsCompleted
+            && string.Equals(previous.DurationText, next.DurationText, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var nextSegments = BuildSegments(next);
+        if (!segments.SequenceEqual(nextSegments)) segments = nextSegments;
+        OnPropertyChanged(string.Empty);
+    }
+
+    private static IReadOnlyList<ChatListPhaseSegment> BuildSegments(SessionTaskViewModel source)
+    {
+        if (source.StepsTotal is not > 0 || source.StepsCompleted is not { } completed || completed < 0) return [];
+        var total = source.StepsTotal.Value;
+        var count = Math.Min(total, MaxSegments);
+        var done = total <= MaxSegments ? Math.Min(completed, count) : (int)Math.Round(completed * count / (double)total);
+        var current = source.IsActive && done < count ? 1 : 0;
+        var result = new List<ChatListPhaseSegment>(count);
+        for (var index = 0; index < count; index++)
+            result.Add(new ChatListPhaseSegment(index < done, index == done && current == 1));
+        return result;
+    }
 }
 
 /// <summary>One piece of a phase progress bar: finished, running now, or not started.</summary>
@@ -448,9 +483,21 @@ public sealed class ChatListThoughtRowViewModel(MemberViewModel owner, string ke
     internal void Update(WorkItemViewModel? next, bool isLastKnown = false)
     {
         if (ReferenceEquals(next, item) && lastKnown == isLastKnown) return;
+        var previous = item;
+        var previousLastKnown = lastKnown;
         item = next;
         lastKnown = isLastKnown;
         if (next is null) expanded = false;
+        if (previous is not null && next is not null && previousLastKnown == isLastKnown
+            && previous.StartedAt == next.StartedAt
+            && string.Equals(previous.Text, next.Text, StringComparison.Ordinal)
+            && string.Equals(previous.Status, next.Status, StringComparison.Ordinal)
+            && string.Equals(previous.DurationText, next.DurationText, StringComparison.Ordinal)
+            && string.Equals(previous.ThoughtPreview, next.ThoughtPreview, StringComparison.Ordinal)
+            && string.Equals(previous.StatusLabel, next.StatusLabel, StringComparison.Ordinal))
+        {
+            return;
+        }
         OnPropertyChanged(string.Empty);
     }
 }
@@ -641,20 +688,40 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
 /// An earlier finished phase folded into one summary line. The counts come from the rows that would
 /// otherwise be shown, so a folded phase never claims more than the list actually holds.
 /// </summary>
-public sealed class ChatListCollapsedPhaseViewModel(ChatListPhaseRowViewModel phase, IReadOnlyList<object> rows)
+public sealed class ChatListCollapsedPhaseViewModel : ObservableObject
 {
-    public ChatListPhaseRowViewModel Phase { get; } = phase;
+    private ChatListPhaseRowViewModel phase;
+    private IReadOnlyList<object> rows;
+    private string lastTitle;
+    private string lastTimeText;
+    private string? lastDurationText;
+    private int messageCount;
+    private int activityCount;
+
+    public ChatListCollapsedPhaseViewModel(ChatListPhaseRowViewModel phase, IReadOnlyList<object> rows)
+    {
+        this.phase = phase;
+        this.rows = rows;
+        lastTitle = phase.Title;
+        lastTimeText = phase.TimeText;
+        lastDurationText = phase.DurationText;
+        messageCount = CountMessages(rows);
+        activityCount = CountActivities(rows);
+        AppLocalization.Current.RegisterWeak(this, static target => ((ChatListCollapsedPhaseViewModel)target).RefreshLabels());
+    }
+
+    public ChatListPhaseRowViewModel Phase => phase;
 
     /// <summary>The rows this line stands for; the view shows them again when the line is expanded.</summary>
-    public IReadOnlyList<object> Rows { get; } = rows;
+    public IReadOnlyList<object> Rows => rows;
 
     public string Title => Phase.Title;
 
     public string TimeText => Phase.TimeText;
 
-    public int MessageCount => Rows.OfType<MessageItemViewModel>().Count();
+    public int MessageCount => messageCount;
 
-    public int ActivityCount => Rows.Count(row => row is ChatListActivityRowViewModel or ChatListActivityGroupViewModel or ChatListBackgroundRowViewModel);
+    public int ActivityCount => activityCount;
 
     public string SummaryText => Loc.F("Chat.List.PhaseCollapsedSummary", MessageCount, ActivityCount);
 
@@ -663,4 +730,56 @@ public sealed class ChatListCollapsedPhaseViewModel(ChatListPhaseRowViewModel ph
     public string? DurationText => Phase.DurationText;
 
     public string AccessibleText => $"{Title}，{TimeText}，{SummaryText}";
+
+    internal void Update(ChatListPhaseRowViewModel nextPhase, IReadOnlyList<object> nextRows)
+    {
+        var previousPhase = phase;
+        phase = nextPhase;
+        rows = nextRows;
+
+        var nextTitle = nextPhase.Title;
+        var nextTimeText = nextPhase.TimeText;
+        var nextDurationText = nextPhase.DurationText;
+        var nextMessages = CountMessages(nextRows);
+        var nextActivities = CountActivities(nextRows);
+
+        if (ReferenceEquals(previousPhase, nextPhase)
+            && string.Equals(lastTitle, nextTitle, StringComparison.Ordinal)
+            && string.Equals(lastTimeText, nextTimeText, StringComparison.Ordinal)
+            && string.Equals(lastDurationText, nextDurationText, StringComparison.Ordinal)
+            && messageCount == nextMessages
+            && activityCount == nextActivities)
+        {
+            return;
+        }
+
+        lastTitle = nextTitle;
+        lastTimeText = nextTimeText;
+        lastDurationText = nextDurationText;
+        messageCount = nextMessages;
+        activityCount = nextActivities;
+        OnPropertyChanged(string.Empty);
+    }
+
+    private void RefreshLabels()
+    {
+        lastTimeText = phase.TimeText;
+        OnPropertyChanged(string.Empty);
+    }
+
+    private static int CountMessages(IReadOnlyList<object> source)
+    {
+        var count = 0;
+        for (var index = 0; index < source.Count; index++)
+            if (source[index] is MessageItemViewModel) count++;
+        return count;
+    }
+
+    private static int CountActivities(IReadOnlyList<object> source)
+    {
+        var count = 0;
+        for (var index = 0; index < source.Count; index++)
+            if (source[index] is ChatListActivityRowViewModel or ChatListActivityGroupViewModel or ChatListBackgroundRowViewModel) count++;
+        return count;
+    }
 }

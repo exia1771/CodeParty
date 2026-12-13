@@ -1356,6 +1356,7 @@ internal static class ChatListModeChecks
         }
 
         CheckExpandedDetailBoundsAndFilterPanel(output);
+        CheckFilteredHiddenUpdatesStability();
     }
 
     internal static void CheckExpandedDetailBoundsAndFilterPanel(string? output)
@@ -2057,6 +2058,533 @@ internal static class ChatListModeChecks
             }
 
             Console.WriteLine("PASS: trajectory expanded details cap per item with internal scrolling (short details content-sized, filter bottom summary removed) across messages, thoughts, activities, background tasks, aggregated groups, copy, and narrow light/dark windows.");
+        }
+        finally
+        {
+            window.Close();
+            feed.Dispose();
+            Drain();
+        }
+    }
+
+    internal static void CheckFilteredHiddenUpdatesStability()
+    {
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var agentA = Guid.NewGuid();
+        var membershipA = Guid.NewGuid();
+        var agentB = Guid.NewGuid();
+        var membershipB = Guid.NewGuid();
+        var friendA = new MemberViewModel("合成好友甲", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Working, "", [])
+        {
+            AgentId = agentA,
+            MembershipId = membershipA
+        };
+        friendA.SetShowThoughts(true);
+        var friendB = new MemberViewModel("合成好友乙", "reviewer", Colors.DarkSeaGreen, Colors.SeaGreen, Presence.Working, "", [])
+        {
+            AgentId = agentB,
+            MembershipId = membershipB
+        };
+        friendB.SetShowThoughts(true);
+
+        var group = new GroupViewModel("轨迹过滤防抖验证", "合成数据", [Colors.CadetBlue, Colors.SteelBlue], [friendA, friendB], new Channel())
+        {
+            ProjectId = projectId
+        };
+        group.SetUserCallName("Exia");
+
+        var baseTime = DateTimeOffset.Now.AddMinutes(-50);
+        var cursor = baseTime;
+        DateTimeOffset NextTime() => cursor = cursor.AddSeconds(20);
+
+        // 顶部填充消息，确保外层列表有足够可滚动高度（支持“上滚查看历史”与“跟尾”两个位置）。
+        for (var i = 1; i <= 10; i++)
+        {
+            var at = NextTime();
+            group.AppendTimeline(new MessageItemViewModel(null, $"前序用户消息 {i:00}：用于在列表顶部提供真实滚动余量。", at)
+            {
+                MessageId = Guid.NewGuid()
+            }, at);
+        }
+
+        // 较早已完成阶段 + 绑定该阶段的可见计划行（在隐藏工具时仍构成可折叠阶段）。
+        var completedPhaseStart = NextTime();
+        var completedPlanAt = NextTime();
+        var completedPhaseEnd = NextTime();
+        var completedTaskId = Guid.NewGuid();
+
+        // 当前活跃阶段 + 展开中的可见计划行（用于验证隐藏工具仍更新其步骤计数）。
+        var activePhaseStart = NextTime();
+        var activeTaskId = Guid.NewGuid();
+        var activePlanAt = NextTime();
+        var planUpdatedAt = activePlanAt;
+
+        // 好友甲连续两条可见消息（聚合行）。
+        var groupMsg1At = NextTime();
+        var groupMsg1 = new MessageItemViewModel(friendA, "好友甲聚合消息 1：隐藏更新期间容器和引用应保持不变。", groupMsg1At)
+        {
+            MessageId = Guid.NewGuid()
+        };
+        group.AppendTimeline(groupMsg1, groupMsg1At);
+
+        var groupMsg2At = NextTime();
+        var groupMsg2 = new MessageItemViewModel(friendA, "好友甲聚合消息 2：同轮连续消息组成聚合行。", groupMsg2At)
+        {
+            MessageId = Guid.NewGuid()
+        };
+        group.AppendTimeline(groupMsg2, groupMsg2At);
+
+        // 中部与底部填充消息，保证视口上滚与跟尾均有可见消息与阶段行。
+        for (var i = 1; i <= 14; i++)
+        {
+            var at = NextTime();
+            group.AppendTimeline(new MessageItemViewModel(i % 2 == 0 ? null : friendB,
+                $"后续对话消息 {i:00}：核对隐藏类型连续更新时可见行容器、滚动偏移与输入稳定。", at)
+            {
+                MessageId = Guid.NewGuid()
+            }, at);
+        }
+
+        var ownerA = new WorkOwner(agentA, friendA.Name, friendA.Initial, friendA.StartColor, friendA.EndColor, friendA.AvatarImage, true);
+        var ownerB = new WorkOwner(agentB, friendB.Name, friendB.Initial, friendB.StartColor, friendB.EndColor, friendB.AvatarImage, true);
+        var owners = new Dictionary<Guid, WorkOwner> { [agentA] = ownerA, [agentB] = ownerB };
+
+        var planEntries = new[]
+        {
+            new ReceiverWorkPlanEntry { Id = "step-1", Text = "步骤一：核对阶段与滚动稳定", Status = ReceiverWorkPlanStatuses.Completed },
+            new ReceiverWorkPlanEntry { Id = "step-2", Text = "步骤二：核对隐藏工具计数与边界", Status = ReceiverWorkPlanStatuses.InProgress }
+        };
+
+        var workRevision = 1;
+        void ApplyWork(string thoughtText, int activeStepsCompleted = 3)
+        {
+            var receivedAt = cursor.AddSeconds(workRevision);
+            var snapshotA = new ReceiverWorkSnapshot
+            {
+                UpdatedAt = receivedAt,
+                PlanUpdatedAt = planUpdatedAt,
+                Files = [],
+                Plan = planEntries,
+                Steps = [],
+                UnplannedActivity = new ReceiverWorkActivity
+                {
+                    Items =
+                    [
+                        new ReceiverWorkItem
+                        {
+                            Id = "hidden-thought-stream",
+                            Kind = ReceiverWorkItemKinds.Thought,
+                            Status = ReceiverWorkItemStatuses.Running,
+                            StartedAt = activePlanAt.AddSeconds(5),
+                            Title = "隐藏思考流",
+                            Text = thoughtText
+                        }
+                    ]
+                }
+            };
+            var work = new ReceiverWorkListView
+            {
+                ProjectId = projectId,
+                Items =
+                [
+                    new ReceiverWorkView
+                    {
+                        AgentId = agentA, AgentName = friendA.Name, MembershipId = membershipA,
+                        SessionKey = "filter-jitter-session-a", Revision = workRevision++, ReceivedAt = receivedAt,
+                        Current = true, Snapshot = snapshotA, BranchId = branchId
+                    }
+                ]
+            };
+            var tasks = new SessionTaskListView
+            {
+                ProjectId = projectId,
+                BranchId = branchId,
+                Items =
+                [
+                    new SessionTaskView
+                    {
+                        AgentId = agentA, AgentName = friendA.Name, MembershipId = membershipA, BranchId = branchId,
+                        TaskId = completedTaskId, Title = "方案确认", Origin = SessionTaskOrigins.Declared,
+                        Status = SessionTaskStatuses.Completed, StartedAt = completedPhaseStart, EndedAt = completedPhaseEnd,
+                        UpdatedAt = completedPhaseEnd, StepsTotal = 2, StepsCompleted = 2, PreviousSession = false
+                    },
+                    new SessionTaskView
+                    {
+                        AgentId = agentA, AgentName = friendA.Name, MembershipId = membershipA, BranchId = branchId,
+                        TaskId = activeTaskId, Title = "实现与验证", Origin = SessionTaskOrigins.Declared,
+                        Status = SessionTaskStatuses.Active, StartedAt = activePhaseStart, UpdatedAt = receivedAt,
+                        StepsTotal = 5, StepsCompleted = activeStepsCompleted, PreviousSession = false
+                    }
+                ]
+            };
+            group.Work.Apply(work, owners, tasks);
+        }
+
+        ApplyWork("初始思考内容 0");
+
+        var initialActivities = new TimelineActivityPage(projectId, branchId,
+        [
+            new TimelineActivityView
+            {
+                Sequence = 1, ActivityId = "phase-completed-plan", AgentId = agentA, MembershipId = membershipA,
+                BranchId = branchId, SessionKey = "filter-jitter-session-a", Kind = "plan", Subtype = "adjustment",
+                Summary = "方案阶段计划完成", Status = "observed",
+                StartedAt = completedPlanAt, ObservedAt = completedPlanAt, TimeSource = "hub_observed",
+                StepsTotal = 2, StepsCompleted = 2, SessionTaskId = completedTaskId
+            },
+            new TimelineActivityView
+            {
+                Sequence = 2, ActivityId = "active-visible-plan", AgentId = agentA, MembershipId = membershipA,
+                BranchId = branchId, SessionKey = "filter-jitter-session-a", Kind = "plan", Subtype = "adjustment",
+                Summary = "当前阶段计划", Status = "observed",
+                StartedAt = activePlanAt, ObservedAt = activePlanAt, TimeSource = "hub_observed",
+                StepsTotal = 2, StepsCompleted = 1, StepsInProgress = 1,
+                SessionTaskId = activeTaskId, PlanUpdatedAt = planUpdatedAt
+            }
+        ], false, 2, null, "complete");
+
+        var never = SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name));
+        var admin = SearchChecksProxy.Make<IAdminService>((method, _) =>
+            method.Name == nameof(IAdminService.GetTimelineActivitiesAsync)
+                ? Task.FromResult(initialActivities)
+                : throw new NotSupportedException(method.Name));
+        var gateway = new ServiceGateway(never,
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, TimelineActivities = true });
+
+        var feed = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
+        group.SetTimelineActivities(feed);
+        feed.Start();
+
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 820, 720);
+        try
+        {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)view.FindName("MessageHistory"));
+            view.SetListMode(true);
+            Pause(300);
+
+            var surface = (ChatListView)view.FindName("ListSurface");
+            var rows = (ListBox)surface.FindName("Rows");
+            var composer = (TextBox)view.FindName("Composer");
+            var outerScroll = Descendants<ScrollViewer>(rows).First();
+            Assert(surface.Filter is not null, "list filter was not initialized");
+
+            // 隐藏连续更新类型：思考、工具与 Skill、后台命令、子帮手、系统提示。
+            surface.Filter!.ShowThoughts = false;
+            surface.Filter.ShowToolsAndSkills = false;
+            surface.Filter.ShowBackgroundTasks = false;
+            surface.Filter.ShowSubagents = false;
+            surface.Filter.ShowSystem = false;
+            Pause(200);
+            rows.UpdateLayout();
+            Drain();
+
+            Assert(outerScroll.ScrollableHeight > 180,
+                $"list did not have enough scrollable height for stability checks ({outerScroll.ScrollableHeight:F1})");
+
+            var collapsedPhase = surface.VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().SingleOrDefault(p => p.Phase.TaskId == completedTaskId)
+                ?? throw new InvalidOperationException("completed phase was not folded into a collapsed phase row");
+            var activePhase = surface.VisibleRows.OfType<ChatListPhaseRowViewModel>().SingleOrDefault(p => p.TaskId == activeTaskId)
+                ?? throw new InvalidOperationException("active phase row was missing");
+            var visiblePlan = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().SingleOrDefault(a => a.View.ActivityId == "active-visible-plan")
+                ?? throw new InvalidOperationException("visible plan row was missing");
+            var friendGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().SingleOrDefault(g => g.Items.Contains(groupMsg1) && g.Items.Contains(groupMsg2))
+                ?? throw new InvalidOperationException("friend message run was not aggregated");
+
+            // 展开可见计划，方便随后核对隐藏工具对步骤计数的更新。
+            visiblePlan.IsExpanded = true;
+            Drain();
+            Assert(visiblePlan.PlanEntries is { Count: 2 } && visiblePlan.PlanEntries.Select(s => s.OperationCount).SequenceEqual(new[] { 0, 0 }),
+                "visible plan did not hydrate initial zero step counts");
+
+            var activitySequence = 10L;
+            var hiddenBurstTick = 0;
+
+            void EmitHiddenUpdateRound()
+            {
+                hiddenBurstTick++;
+                var at = cursor.AddSeconds(30 + hiddenBurstTick);
+
+                // 1) 隐藏思考连续流式更新（Work.Apply 会重建 SessionTaskViewModel / WorkItemViewModel 引用）
+                ApplyWork($"隐藏思考流式增量第 {hiddenBurstTick:00} 次更新：" + new string('思', 20 + hiddenBurstTick));
+
+                // 2) 隐藏工具与 Skill 持续到达与刷新
+                var toolId = hiddenBurstTick % 2 == 0 ? "hidden-tool-live" : $"hidden-tool-{hiddenBurstTick}";
+                feed.ApplyPage(new TimelineActivityPage(projectId, branchId,
+                [
+                    new TimelineActivityView
+                    {
+                        Sequence = ++activitySequence,
+                        ActivityId = toolId,
+                        AgentId = agentA,
+                        MembershipId = membershipA,
+                        BranchId = branchId,
+                        SessionKey = "filter-jitter-session-a",
+                        Kind = "tool",
+                        Subtype = hiddenBurstTick % 3 == 0 ? "skill" : "command",
+                        Summary = $"隐藏工具操作 {hiddenBurstTick}",
+                        Status = hiddenBurstTick % 2 == 0 ? ReceiverWorkItemStatuses.Completed : ReceiverWorkItemStatuses.Running,
+                        StartedAt = at,
+                        ObservedAt = at,
+                        DurationMs = 100 + hiddenBurstTick * 10,
+                        TimeSource = "receiver_observed"
+                    }
+                ], false, activitySequence, null, "complete"));
+
+                // 3) 隐藏后台命令与子帮手连续进度更新（Background.Apply 原本会触发 17 次重建）
+                var cmdTask = new ReceiverBackgroundTask
+                {
+                    Id = "hidden-bg-cmd",
+                    Kind = ReceiverBackgroundTaskKinds.Command,
+                    Title = $"隐藏后台命令 tick {hiddenBurstTick}",
+                    Detail = $"step={hiddenBurstTick}",
+                    Status = ReceiverWorkItemStatuses.Running,
+                    StartedAt = activePhaseStart.AddSeconds(10),
+                    UpdatedAt = at
+                };
+                var cmdView = new BackgroundTaskView
+                {
+                    AgentId = agentA, AgentName = friendA.Name, MembershipId = membershipA, BranchId = branchId,
+                    SessionKey = "filter-jitter-session-a", ReceivedAt = at, Live = true, Task = cmdTask
+                };
+                var subTask = new ReceiverBackgroundTask
+                {
+                    Id = "hidden-bg-subagent",
+                    Kind = ReceiverBackgroundTaskKinds.Subagent,
+                    Title = "隐藏子帮手",
+                    ActivityCount = hiddenBurstTick,
+                    LatestActivity = $"子帮手步骤 {hiddenBurstTick}",
+                    Status = ReceiverWorkItemStatuses.Running,
+                    StartedAt = activePhaseStart.AddSeconds(15),
+                    UpdatedAt = at
+                };
+                var subView = new BackgroundTaskView
+                {
+                    AgentId = agentB, AgentName = friendB.Name, MembershipId = membershipB, BranchId = branchId,
+                    SessionKey = "filter-jitter-session-b", ReceivedAt = at, Live = true, Task = subTask
+                };
+                group.Background.Apply(
+                    [cmdView, subView],
+                    [BackgroundTaskRow.Create(cmdView, ownerA, at), BackgroundTaskRow.Create(subView, ownerB, at)]);
+
+                // 4) 隐藏系统事件持续进入 TimelineItems
+                group.AppendTimeline(new SystemEventViewModel("\uE946", $"隐藏系统事件 {hiddenBurstTick}", at), at);
+            }
+
+            void VerifyStableDuringHiddenBurst(string phaseName, double targetOffset, int rounds, bool assertScrollEventsZero)
+            {
+                outerScroll.ScrollToVerticalOffset(targetOffset);
+                rows.UpdateLayout();
+                Pause(200);
+                Drain();
+
+                // 聚焦输入框并准备连续输入
+                composer.Focus();
+                composer.Text = $"{phaseName}:";
+                composer.CaretIndex = composer.Text.Length;
+                Drain();
+
+                var beforeRows = surface.VisibleRows.ToArray();
+                var beforeContainers = new Dictionary<object, DependencyObject>(ReferenceEqualityComparer.Instance);
+                foreach (var row in beforeRows)
+                {
+                    if (rows.ItemContainerGenerator.ContainerFromItem(row) is DependencyObject container)
+                        beforeContainers[row] = container;
+                }
+                Assert(beforeContainers.Count > 0, $"{phaseName}: no realized row containers found before burst");
+                var beforeOffset = outerScroll.VerticalOffset;
+
+                var collectionChanges = 0;
+                var surfacePropertyChanges = 0;
+                var phasePropertyChanges = 0;
+                var scrollChanges = 0;
+                System.Collections.Specialized.NotifyCollectionChangedEventHandler onCollection = (_, _) => collectionChanges++;
+                System.ComponentModel.PropertyChangedEventHandler onSurfaceProp = (_, _) => surfacePropertyChanges++;
+                System.ComponentModel.PropertyChangedEventHandler onPhaseProp = (_, _) => phasePropertyChanges++;
+                ScrollChangedEventHandler onScroll = (_, args) =>
+                {
+                    if (Math.Abs(args.VerticalChange) > 0.01 || Math.Abs(args.ExtentHeightChange) > 0.01)
+                        scrollChanges++;
+                };
+
+                surface.VisibleRows.CollectionChanged += onCollection;
+                surface.PropertyChanged += onSurfaceProp;
+                activePhase.PropertyChanged += onPhaseProp;
+                collapsedPhase.PropertyChanged += onPhaseProp;
+                outerScroll.ScrollChanged += onScroll;
+                try
+                {
+                    var expectedText = composer.Text;
+                    for (var round = 0; round < rounds; round++)
+                    {
+                        EmitHiddenUpdateRound();
+                        var ch = (char)('a' + (round % 26));
+                        composer.SelectedText = ch.ToString();
+                        composer.CaretIndex = composer.Text.Length;
+                        expectedText += ch;
+                        Drain();
+                    }
+                    Pause(150);
+                    Drain();
+
+                    Assert(collectionChanges == 0,
+                        $"{phaseName}: hidden updates mutated VisibleRows ({collectionChanges} collection change events)");
+                    Assert(surfacePropertyChanges == 0,
+                        $"{phaseName}: hidden updates raised redundant ChatListView PropertyChanged ({surfacePropertyChanges} times)");
+                    Assert(phasePropertyChanges == 0,
+                        $"{phaseName}: unchanged phase rows raised PropertyChanged ({phasePropertyChanges} times)");
+                    if (assertScrollEventsZero)
+                    {
+                        Assert(scrollChanges == 0,
+                            $"{phaseName}: hidden updates triggered {scrollChanges} ScrollChanged events while at tail");
+                    }
+                    Assert(surface.VisibleRows.Count == beforeRows.Length
+                        && Enumerable.Range(0, beforeRows.Length).All(i => ReferenceEquals(surface.VisibleRows[i], beforeRows[i])),
+                        $"{phaseName}: visible row references changed during hidden updates");
+                    foreach (var (row, beforeContainer) in beforeContainers)
+                    {
+                        var afterContainer = rows.ItemContainerGenerator.ContainerFromItem(row);
+                        Assert(ReferenceEquals(afterContainer, beforeContainer),
+                            $"{phaseName}: realized WPF container for {row.GetType().Name} was recreated during hidden updates");
+                    }
+                    Assert(Math.Abs(outerScroll.VerticalOffset - beforeOffset) <= 0.5,
+                        $"{phaseName}: scroll offset drifted during hidden updates ({beforeOffset:F1} -> {outerScroll.VerticalOffset:F1})");
+                    Assert(composer.Text == expectedText && composer.CaretIndex == expectedText.Length && composer.SelectionLength == 0,
+                        $"{phaseName}: composer text/caret was disrupted during hidden updates (actual='{composer.Text}', caret={composer.CaretIndex})");
+                    Assert(ReferenceEquals(FocusManager.GetFocusedElement(window), composer),
+                        $"{phaseName}: composer lost logical focus during hidden updates");
+                }
+                finally
+                {
+                    surface.VisibleRows.CollectionChanged -= onCollection;
+                    surface.PropertyChanged -= onSurfaceProp;
+                    activePhase.PropertyChanged -= onPhaseProp;
+                    collapsedPhase.PropertyChanged -= onPhaseProp;
+                    outerScroll.ScrollChanged -= onScroll;
+                }
+            }
+
+            // A. 上滚浏览中部（含折叠阶段、活跃阶段与聚合行）：连续 20 轮隐藏更新，零重建、零跳动、输入框稳定。
+            rows.ScrollIntoView(activePhase);
+            rows.UpdateLayout();
+            Pause(150);
+            var midOffset = Math.Clamp(outerScroll.VerticalOffset, 40, Math.Max(40, outerScroll.ScrollableHeight - 80));
+            VerifyStableDuringHiddenBurst("mid-list", midOffset, rounds: 20, assertScrollEventsZero: true);
+
+            // B. 跟尾（位于 BottomTolerance 内，ChatScroll.FollowsEnd == true）：验证不会排多余 ScrollIntoView 把位置拉扯。
+            var tailNearOffset = Math.Max(0, outerScroll.ScrollableHeight - 8);
+            outerScroll.ScrollToEnd();
+            Pause(150);
+            outerScroll.ScrollToVerticalOffset(tailNearOffset);
+            Pause(150);
+            Assert(HarnessHub.Client.Behaviors.ChatScroll.FollowsEnd(rows),
+                "near-tail scroll offset was expected to keep FollowsEnd == true");
+            VerifyStableDuringHiddenBurst("at-tail", tailNearOffset, rounds: 15, assertScrollEventsZero: true);
+
+            // C. 语义核对 1：隐藏工具绑定到可见计划步骤，仍必须更新可见计划的 OperationCount。
+            var boundToolAt = activePlanAt.AddSeconds(2);
+            feed.ApplyPage(new TimelineActivityPage(projectId, branchId,
+            [
+                new TimelineActivityView
+                {
+                    Sequence = ++activitySequence,
+                    ActivityId = "hidden-tool-bound-to-plan",
+                    AgentId = agentA,
+                    MembershipId = membershipA,
+                    BranchId = branchId,
+                    SessionKey = "filter-jitter-session-a",
+                    Kind = "tool",
+                    Subtype = "read",
+                    Summary = "隐藏读取但绑定计划步骤二",
+                    Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = boundToolAt,
+                    ObservedAt = boundToolAt,
+                    DurationMs = 120,
+                    TimeSource = "receiver_observed",
+                    SessionTaskId = activeTaskId,
+                    PlanUpdatedAt = planUpdatedAt,
+                    PlanEntryId = "step-2"
+                }
+            ], false, activitySequence, null, "complete"));
+            Drain();
+            Assert(visiblePlan.PlanEntries is { Count: 2 } && visiblePlan.PlanEntries.Select(s => s.OperationCount).SequenceEqual(new[] { 0, 1 }),
+                $"hidden tool bound to visible plan did not update step counts (actual=[{string.Join(",", visiblePlan.PlanEntries?.Select(s => s.OperationCount) ?? [])}])");
+
+            // D. 语义核对 2：隐藏行插入同好友两条可见消息之间，仍必须切断聚合边界。
+            var splitTime1 = cursor.AddMinutes(5);
+            var splitTimeMid = splitTime1.AddSeconds(5);
+            var splitTime2 = splitTime1.AddSeconds(10);
+            var splitMsg1 = new MessageItemViewModel(friendA, "边界测试消息 1", splitTime1) { MessageId = Guid.NewGuid() };
+            var splitMsg2 = new MessageItemViewModel(friendA, "边界测试消息 2", splitTime2) { MessageId = Guid.NewGuid() };
+            group.AppendTimeline(splitMsg1, splitTime1);
+            group.AppendTimeline(splitMsg2, splitTime2);
+            Drain();
+            Assert(surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Any(g => g.Items.Contains(splitMsg1) && g.Items.Contains(splitMsg2)),
+                "consecutive friend messages did not form an initial group before hidden break");
+            feed.ApplyPage(new TimelineActivityPage(projectId, branchId,
+            [
+                new TimelineActivityView
+                {
+                    Sequence = ++activitySequence,
+                    ActivityId = "hidden-other-friend-break",
+                    AgentId = agentB,
+                    MembershipId = membershipB,
+                    BranchId = branchId,
+                    SessionKey = "filter-jitter-session-b",
+                    Kind = "tool",
+                    Subtype = "read",
+                    Summary = "另一位好友的隐藏工具打断聚合",
+                    Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = splitTimeMid,
+                    ObservedAt = splitTimeMid,
+                    TimeSource = "receiver_observed"
+                }
+            ], false, activitySequence, null, "complete"));
+            Drain();
+            Assert(!surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Any(g => g.Items.Contains(splitMsg1) && g.Items.Contains(splitMsg2))
+                && surface.VisibleRows.Contains(splitMsg1) && surface.VisibleRows.Contains(splitMsg2),
+                "hidden row from another friend failed to preserve the aggregation boundary");
+
+            // E. 语义核对 3：可见更新仍立即生效（阶段进度原位更新 + 新可见消息立刻出现）。
+            rows.ScrollIntoView(activePhase);
+            rows.UpdateLayout();
+            Drain();
+            var activePhaseContainerBefore = rows.ItemContainerGenerator.ContainerFromItem(activePhase);
+            ApplyWork("阶段进度推进后的隐藏思考", activeStepsCompleted: 4);
+            Drain();
+            Assert(surface.VisibleRows.Contains(activePhase)
+                && activePhase.StepsCompleted == 4
+                && activePhase.Segments.Count(s => s.IsDone) == 4
+                && ReferenceEquals(rows.ItemContainerGenerator.ContainerFromItem(activePhase), activePhaseContainerBefore),
+                "visible phase progress change did not update in place while retaining its container");
+
+            var visibleNewAt = splitTime2.AddSeconds(15);
+            var visibleNewMessage = new MessageItemViewModel(friendB, "可见新消息立即出现验证", visibleNewAt) { MessageId = Guid.NewGuid() };
+            group.AppendTimeline(visibleNewMessage, visibleNewAt);
+            Drain();
+            Pause(150);
+            Assert(surface.VisibleRows.Contains(visibleNewMessage),
+                "a newly arrived visible message did not appear immediately after hidden bursts");
+            rows.ScrollIntoView(visibleNewMessage);
+            rows.UpdateLayout();
+            Drain();
+            var newMessageContainer = rows.ItemContainerGenerator.ContainerFromItem(visibleNewMessage) as DependencyObject
+                ?? throw new InvalidOperationException("newly arrived visible message container was not realized");
+            Assert(Descendants<TextBlock>(newMessageContainer).Any(t => t.IsVisible && t.Text.Contains("可见新消息立即出现验证", StringComparison.Ordinal)),
+                "newly arrived visible message did not render its visible text");
+
+            // F. 重新打开工具筛选后，隐藏工具立即恢复可见。
+            surface.Filter.ShowToolsAndSkills = true;
+            Drain();
+            Assert(surface.VisibleRows.SelectMany(r => r is ChatListActivityGroupViewModel g ? g.Items : new[] { r })
+                .OfType<ChatListActivityRowViewModel>().Any(a => a.View.ActivityId == "hidden-tool-bound-to-plan"),
+                "re-enabling the tool filter did not restore previously hidden tools");
+
+            Console.WriteLine("PASS: filtered hidden trajectory updates preserve visible row identity, WPF containers, scroll offsets (mid-list and tail), and composer stability while keeping hidden plan counts, aggregation boundaries, and visible updates immediate.");
         }
         finally
         {
