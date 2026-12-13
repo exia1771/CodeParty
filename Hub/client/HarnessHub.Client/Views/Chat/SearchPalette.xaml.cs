@@ -564,10 +564,8 @@ public partial class SearchPalette : UserControl
     private void FitCard()
     {
         if (ActualWidth <= 0 || ActualHeight <= 0) return;
-        var top = ActualHeight < 520 ? 12 : 56;
-        Card.Margin = new Thickness(12, top, 12, 12);
         Card.Width = Math.Max(0, Math.Min(640, ActualWidth - 24));
-        Card.MaxHeight = Math.Max(160, ActualHeight - top - 12);
+        Card.MaxHeight = Math.Max(160, ActualHeight - 24);
     }
 
     private void AnimateIn()

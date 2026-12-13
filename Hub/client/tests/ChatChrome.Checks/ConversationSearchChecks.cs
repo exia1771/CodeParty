@@ -69,7 +69,8 @@ internal static class ConversationSearchChecks
             Assert(searchButton.IsVisible && searchButton.IsEnabled && searchButton.Command == ApplicationCommands.Find
                 && AutomationProperties.GetName(searchButton) == "搜索聊天记录", "header search must use the existing Find command");
             Assert(chat.InputBindings.OfType<KeyBinding>().Any(binding => binding.Command == ApplicationCommands.Find && binding.Key == Key.F && binding.Modifiers == ModifierKeys.Control), "source chat has no Ctrl+F gesture");
-            Assert(!palette.IsOpen && !palette.IsVisible && Panel.GetZIndex(palette) >= 50 && Grid.GetRowSpan(palette) == ((Grid)palette.Parent).RowDefinitions.Count, "palette not hidden by default or not spanning the chat on top");
+            Assert(!palette.IsOpen && !palette.IsVisible && Panel.GetZIndex(palette) >= 50 && Grid.GetRow(palette) == 1
+                && Grid.GetRowSpan(palette) == ((Grid)palette.Parent).RowDefinitions.Count - 1, "palette must start below the header");
             Invoke(searchButton);
             await Until(() => palette.IsOpen && palette.IsVisible);
             Assert(window.OwnedWindows.Count == 0 && f.Model.IsOpen && ReferenceEquals(palette.Model, f.Model), "header search opened a separate window");
@@ -78,7 +79,7 @@ internal static class ConversationSearchChecks
             var keyword = (TextBox)palette.FindName("Keyword"); var results = (ListBox)palette.FindName("ResultList"); var card = (FrameworkElement)palette.FindName("Card");
             Assert(new TextBoxAutomationPeer(keyword).GetName() == "搜索聊天记录" && new ListBoxAutomationPeer(results).GetName() == "搜索结果"
                 && AutomationProperties.GetName((RadioButton)palette.FindName("MessagesSection")) == "消息", "palette UIA names changed");
-            Assert(card.ActualWidth <= 640.5 && card.ActualWidth > 400 && card.TranslatePoint(default, chat).Y < 80, "palette card is not a centered <=640px card near the top");
+            Assert(card.ActualWidth <= 640.5 && card.ActualWidth > 400 && card.TranslatePoint(default, chat).Y < chat.Header.ActualHeight + 24, "palette card is not a centered <=640px card near the top");
 
             // Typing searches after a short pause, without Enter; the first result is preselected.
             ((IValueProvider)new TextBoxAutomationPeer(keyword).GetPattern(PatternInterface.Value)!).SetValue("needle");

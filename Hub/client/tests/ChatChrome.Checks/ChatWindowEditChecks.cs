@@ -3,6 +3,8 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
@@ -65,6 +67,59 @@ internal static class ChatWindowEditChecks
         Assert(owner.IsVisible && owner.WindowState != WindowState.Minimized && owner.IsActive, "cancel did not return to source");
     }
 
+    private static void CheckHeaderPanels(Window owner, ChatView chat)
+    {
+        var search = (Button)chat.FindName("SearchButton");
+        var members = (Button)chat.FindName("MembersAndTasksButton");
+        var filter = (ToggleButton)chat.FindName("ListFilterButton");
+        var palette = (SearchPalette)chat.FindName("SearchPalette");
+        var popup = (Popup)chat.FindName("ListFilterPopup");
+        var panel = chat.MemberPanel!;
+
+        void Click(ButtonBase button)
+        {
+            var center = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), owner);
+            Assert(button.IsEnabled && button.IsVisible && owner.InputHitTest(center) is Visual hit
+                && (hit == button || button.IsAncestorOf(hit)), $"{button.Name} is blocked in {owner.GetType().Name}");
+            if (button is ToggleButton toggle)
+            {
+                toggle.IsChecked = !toggle.IsChecked;
+                toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            }
+            else InvokeButton((Button)button);
+            Drain();
+        }
+
+        chat.SetListMode(true);
+        Drain();
+        Click(members);
+        Assert(panel.IsShown, "member panel did not open");
+        Click(members);
+        Assert(!panel.IsShown, "second member click did not close the panel");
+        Click(search);
+        Assert(palette.IsOpen, "search did not open");
+        ApplicationCommands.Find.Execute(null, chat);
+        Drain();
+        Assert(palette.IsOpen, "Ctrl+F toggled the open search palette");
+        Click(search);
+        Assert(!palette.IsOpen, "second search click did not close the palette");
+        Click(filter);
+        Assert(popup.IsOpen, "filter did not open");
+        Click(filter);
+        Assert(!popup.IsOpen && filter.IsChecked == false, "second filter click did not close the popup");
+
+        Click(members);
+        Click(search);
+        Assert(!panel.IsShown && palette.IsOpen, "search left the members panel open");
+        Click(filter);
+        Assert(!palette.IsOpen && popup.IsOpen, "filter left search open");
+        Click(members);
+        Assert(!popup.IsOpen && panel.IsShown, "members left the filter open");
+        Click(members);
+        chat.SetListMode(false);
+        Drain();
+    }
+
     private static void CheckMemberPanel(string? output)
     {
         var directory = TempDir();
@@ -85,6 +140,7 @@ internal static class ChatWindowEditChecks
                     var layout = (OverviewTileLayout)pane.FindName("Tiles");
                     var panel = (ActivityOverflowView)pane.FindName("FriendsList");
                     var chat = (ChatView)main.FindName("ChatView");
+                    if (pass == 0) CheckHeaderPanels(main, chat);
                     var open = (Button)chat.FindName("MembersAndTasksButton");
                     InvokeButton(open);
                     WaitUntil(() => panel.IsShown);
@@ -124,6 +180,8 @@ internal static class ChatWindowEditChecks
                     main.WindowState = WindowState.Minimized;
                     Drain();
                     var popChat = (ChatView)pop.FindName("Chat");
+                    CheckHeaderPanels(pop, popChat);
+                    Assert(model.IsMembersTileVisible, "pop-out toggles changed the main window's panel");
                     InvokeButton((Button)popChat.FindName("MembersAndTasksButton"));
                     var narrow = (OverviewPanel)pop.FindName("OverviewPane");
                     var narrowPanel = (ActivityOverflowView)narrow.FindName("FriendsList");

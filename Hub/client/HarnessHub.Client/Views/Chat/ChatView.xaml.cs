@@ -119,6 +119,14 @@ public partial class ChatView : UserControl
     private void OnMembersAndTasksClick(object sender, RoutedEventArgs args)
     {
         if (ObservedGroup is null || DataContext is not IChatHost host || MemberPanel is not { } panel) return;
+        if (host.IsMembersTileVisible)
+        {
+            host.HideMembersTile();
+            MembersAndTasksButton.Focus();
+            return;
+        }
+        ListFilterPopup.IsOpen = false;
+        SearchPalette.Close(restoreFocus: false);
         host.ShowMembersTile();
         panel.ShowMembers(restoreFocus: false, animate: false);
         Dispatcher.BeginInvoke(DispatcherPriority.Input, panel.FocusFirst);
@@ -572,8 +580,15 @@ public partial class ChatView : UserControl
 
     private void OnListFilterClick(object sender, RoutedEventArgs args)
     {
+        if (ListFilterButton.IsChecked != true || ListSurface.Filter is null)
+        {
+            ListFilterPopup.IsOpen = false;
+            return;
+        }
+        SearchPalette.Close(restoreFocus: false);
+        (DataContext as IChatHost)?.HideMembersTile();
         PositionHeaderPopup(ListFilterPopup, ListFilterButton);
-        ListFilterPopup.IsOpen = ListSurface.Filter is not null && ListFilterButton.IsChecked == true;
+        ListFilterPopup.IsOpen = true;
         if (ListFilterPopup.IsOpen && ListFilterButton.IsKeyboardFocused && InputManager.Current.MostRecentInputDevice is KeyboardDevice)
             ListFilterPanel.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
     }
@@ -622,7 +637,17 @@ public partial class ChatView : UserControl
         SetBinding(HostShowsFriendActivityProperty, new Binding("Settings.ShowFriendActivity") { FallbackValue = true });
         MessageHistory.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => UpdateStickyRoot()));
         CommandBindings.Add(new CommandBinding(ApplicationCommands.Find,
-            (_, args) => { OpenSearchPalette(); args.Handled = true; },
+            (_, args) =>
+            {
+                // Ctrl+F still selects the search text when the palette is already open.
+                if (ReferenceEquals(args.Parameter, SearchButton) && SearchPalette.IsOpen)
+                {
+                    SearchPalette.Close(restoreFocus: false);
+                    SearchButton.Focus();
+                }
+                else OpenSearchPalette();
+                args.Handled = true;
+            },
             (_, args) => { args.CanExecute = Search?.CanOpen == true; args.Handled = true; }));
         InputBindings.Add(new KeyBinding(ApplicationCommands.Find, new KeyGesture(Key.F, ModifierKeys.Control)));
         CommandBindings.Add(new CommandBinding(RetryMessageCommand,
@@ -1567,6 +1592,8 @@ public partial class ChatView : UserControl
     public void OpenSearchPalette()
     {
         if (Search?.CanOpen != true) return;
+        ListFilterPopup.IsOpen = false;
+        (DataContext as IChatHost)?.HideMembersTile();
         SearchPalette.Open(Search);
     }
 

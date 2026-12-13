@@ -99,7 +99,7 @@
     <Grid x:Name="Layer" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
         <!-- 浅色遮罩：点一下关闭；高对比度下透明（卡片自带系统色描边） -->
         <Border x:Name="Scrim" Background="{DynamicResource Brush.Scrim}" MouseLeftButtonDown="OnScrimMouseDown" AutomationProperties.Name="{loc:T Chat.0751}" />
-        <Grid x:Name="Card" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="16,56,16,16" Width="640" RenderTransformOrigin="0.5,0"
+        <Grid x:Name="Card" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="12" Width="640" RenderTransformOrigin="0.5,0"
               AutomationProperties.Name="{loc:T Chat.0752}">
             <!-- 阴影单独一层，正文保持 ClearType -->
             <Border CornerRadius="16" Background="{DynamicResource Brush.Tip}" Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False" />

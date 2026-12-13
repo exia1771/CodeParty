@@ -294,12 +294,11 @@ internal static class FlatShellChecks
         var members = (Button)chat.FindName("MembersAndTasksButton");
         Invoke(members);
         var panel = chat.MemberPanel!;
-        Invoke(members);
         Assert(!window.OwnedWindows.OfType<ActivityOverflowWindow>().Any() && panel.IsVisible
             && panel.Layout == chat.ActivityLayout && panel.EffectiveGroup == window.ViewModel.SelectedGroup,
             "member panel did not reuse the pop-out's own group and activity layout");
-        Invoke((Button)panel.FindName("OverflowClose"));
-        Drain();
+        Invoke(members);
+        Assert(!panel.IsVisible && !window.ViewModel.IsMembersTileVisible, "repeating Members did not close its panel");
         Click(timeline);
         Click(timeline);
         Assert(chat.IsListMode && timeline.IsChecked == true && filter.IsVisible

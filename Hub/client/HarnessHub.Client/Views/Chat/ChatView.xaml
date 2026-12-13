@@ -1625,6 +1625,7 @@
                         <WrapPanel x:Name="HeaderTools" Margin="0,0,0,4" WindowChrome.IsHitTestVisibleInChrome="True">
                             <Button x:Name="SearchButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Command="ApplicationCommands.Find" CommandTarget="{Binding ElementName=Root}"
+                                    CommandParameter="{Binding RelativeSource={RelativeSource Self}}"
                                     Visibility="{Binding Search.CanOpen, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                     ToolTip="{loc:T Chat.0141}" AutomationProperties.Name="{loc:T Chat.0141}" AutomationProperties.AcceleratorKey="Ctrl+F">
                                 <controls:HubIcon Kind="Search" Width="16" Height="16" />
@@ -2493,8 +2494,8 @@
                 <chatViews:ActivityFlyoutView x:Name="ActivityFlyoutContent" />
             </Popup>
 
-            <!-- 搜索聊天记录（2026-11-10）：Ctrl+F / 左侧图标组的搜索打开的命令面板，盖住整个会话 -->
-            <chatViews:SearchPalette x:Name="SearchPalette" Grid.RowSpan="4" Grid.ColumnSpan="2" Panel.ZIndex="50" />
+            <!-- 搜索遮罩从标题栏下方开始，保留面板按钮以便直接切换或关闭。 -->
+            <chatViews:SearchPalette x:Name="SearchPalette" Grid.Row="1" Grid.RowSpan="3" Grid.ColumnSpan="2" Panel.ZIndex="50" />
         </Grid>
     </Border>
 </UserControl>
