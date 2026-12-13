@@ -230,7 +230,24 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
         AppLocalization.Current.RegisterWeak(this, static target => ((ChatListActivityRowViewModel)target).RefreshLabels());
     }
 
-    public TimelineActivityView View { get; }
+    public TimelineActivityView View { get; private set; }
+
+    private bool revisionPending;
+
+    // Cursors and chat snapshots need the latest DTO immediately. Notify the list once,
+    // after the dispatcher batch has resolved the final owner, summary and plan steps.
+    internal void Revise(TimelineActivityView view)
+    {
+        View = view;
+        revisionPending = true;
+    }
+
+    internal void PublishRevision()
+    {
+        if (!revisionPending) return;
+        revisionPending = false;
+        OnPropertyChanged(string.Empty);
+    }
 
     public DateTimeOffset StartedAt => View.StartedAt == default ? View.ObservedAt : View.StartedAt;
 
@@ -741,6 +758,14 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
 
     private void OnActivityChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (sender is ChatListActivityRowViewModel && string.IsNullOrEmpty(args.PropertyName))
+        {
+            RecomputeMetadata();
+            OnPropertyChanged(nameof(DurationText));
+            OnPropertyChanged(nameof(HasDuration));
+            OnPropertyChanged(nameof(HasPartialDuration));
+            OnPropertyChanged(nameof(Timing));
+        }
         OnPropertyChanged(nameof(OwnerName));
         OnPropertyChanged(nameof(TimeText));
         RefreshTags();

@@ -26,6 +26,8 @@ using HarnessHub.Contracts.Receivers;
 
 namespace HarnessHub.Client.Views.Chat;
 
+internal sealed class EarlierTimelineRows;
+
 /// <summary>
 /// List presentation of the current branch. Messages/cards keep their original objects; phase and
 /// background rows are composed from the existing SessionTask and BackgroundTask authorities. The list
@@ -37,6 +39,22 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 {
     public static readonly DependencyProperty GroupProperty = DependencyProperty.Register(
         nameof(Group), typeof(GroupViewModel), typeof(ChatListView), new PropertyMetadata(null, OnGroupChanged));
+
+    public static readonly DependencyProperty RenderCountProperty = DependencyProperty.Register(
+        nameof(RenderCount), typeof(int), typeof(ChatListView),
+        new PropertyMetadata(SettingsViewModel.DefaultTimelineRenderCount, (owner, _) => ((ChatListView)owner).ResetWindow()),
+        value => (int)value > 0);
+
+    public int RenderCount
+    {
+        get => (int)GetValue(RenderCountProperty);
+        set => SetValue(RenderCountProperty, value);
+    }
+
+    // Keep the filtered projection for navigation. Only the requested suffix goes to WPF.
+    private List<object> composedRows = [];
+    private EarlierTimelineRows earlier = new();
+    private int additionalRows;
 
     private const double DetailBottomTolerance = 8d;
 
@@ -95,6 +113,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     private bool dirty;
     private bool isEmpty;
     private bool rebuilding;
+    private bool feedRefreshQueued;
+    internal int RebuildCount { get; private set; }
     private HistoryEdgeViewModel? lastHistoryEdge;
     private IReadOnlyList<InteractionView> offPagePendingCards = [];
     private bool isOpeningOffPagePending;
@@ -423,16 +443,22 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     public bool RevealRow(object? row)
     {
         if (row is null || filter is null) return false;
+        if (dirty) RebuildVisibleRows();
         if (Unfold(row))
         {
             dirty = true;
             RebuildVisibleRows();
         }
         // 行可能在聚合行里：这时滚动到承载它的那一行。
-        var target = VisibleRows.Contains(row)
+        var target = composedRows.Contains(row)
             ? row
-            : VisibleRows.OfType<ChatListActivityGroupViewModel>().FirstOrDefault(group => group.Items.Contains(row));
+            : composedRows.OfType<ChatListActivityGroupViewModel>().FirstOrDefault(group => group.Items.Contains(row));
         if (target is null) return false;
+        if (!VisibleRows.Contains(target))
+        {
+            additionalRows = composedRows.Count - composedRows.IndexOf(target) - RenderCount;
+            SyncWindow();
+        }
         if (target is ChatListActivityGroupViewModel group) group.IsExpanded = true;
         if (row is ChatListActivityRowViewModel activity) SetActivityExpanded(activity, true);
         if (row is ChatItemViewModel item && !item.IsListExpanded) item.IsListExpanded = true;
@@ -445,16 +471,20 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             Rows.ScrollIntoView(current);
             if (current is not ChatListActivityGroupViewModel) return;
             Rows.UpdateLayout();
-            if (Rows.ItemContainerGenerator.ContainerFromItem(current) is DependencyObject container
-                && FindGroupDetails(container)?.ItemContainerGenerator.ContainerFromItem(row) is FrameworkElement child)
+            if (Rows.ItemContainerGenerator.ContainerFromItem(current) is not DependencyObject container
+                || FindGroupDetails(container) is not { } details) return;
+            var index = details.Items.IndexOf(row);
+            if (index < 0) return;
+            if (FindDescendant<ScrollViewer>(details) is { } groupScroll)
             {
-                if (FindDescendant<ScrollViewer>(container) is { Name: "GroupDetailScroll" } groupScroll
-                    && scrollTrackers.TryGetValue(groupScroll, out var groupTracker))
-                {
-                    groupTracker.PendingAutoScrollToEnd = false;
-                }
-                child.BringIntoView();
+                var tracker = EnsureDetailTracker(groupScroll);
+                tracker.PendingAutoScrollToEnd = false;
+                tracker.PendingRestore = false;
+                tracker.Record.FollowBottom = false;
             }
+            FindDescendant<VirtualizingStackPanel>(details)?.BringIndexIntoViewPublic(index);
+            details.UpdateLayout();
+            (details.ItemContainerGenerator.ContainerFromIndex(index) as FrameworkElement)?.BringIntoView();
         });
         return true;
     }
@@ -512,13 +542,13 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         if (row is null && request.SessionTaskId is { } taskId)
         {
             // 目标阶段可能正折叠着：先展开它，再定位到它的阶段头。
-            if (VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().Any(folded => folded.Phase.TaskId == taskId))
+            if (composedRows.OfType<ChatListCollapsedPhaseViewModel>().Any(folded => folded.Phase.TaskId == taskId))
             {
                 expandedPhases.Add(taskId);
                 dirty = true;
                 RebuildVisibleRows();
             }
-            row = VisibleRows.OfType<ChatListPhaseRowViewModel>().FirstOrDefault(phase => phase.TaskId == taskId);
+            row = composedRows.OfType<ChatListPhaseRowViewModel>().FirstOrDefault(phase => phase.TaskId == taskId);
         }
         return row;
     }
@@ -569,6 +599,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         phaseRows.Clear();
         collapsedPhaseRows.Clear();
         activityGroups.Clear();
+        composedRows = [];
+        additionalRows = 0;
         expandedScrollStates.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
@@ -670,6 +702,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         phaseRows.Clear();
         collapsedPhaseRows.Clear();
         activityGroups.Clear();
+        composedRows = [];
+        additionalRows = 0;
         expandedScrollStates.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
@@ -690,6 +724,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         phaseRows.Clear();
         collapsedPhaseRows.Clear();
         activityGroups.Clear();
+        composedRows = [];
+        additionalRows = 0;
         expandedScrollStates.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
@@ -733,7 +769,16 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private void OnActivityFeedChanged()
     {
-        OnActivityChanged(null, EventArgs.Empty);
+        // Several friends can revise the same rows before the next render. Project the latest
+        // feed once. A filter change or explicit navigation can consume the pending work first.
+        dirty = true;
+        if (!IsVisible || feedRefreshQueued) return;
+        feedRefreshQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () =>
+        {
+            feedRefreshQueued = false;
+            if (dirty && IsVisible) RebuildVisibleRows();
+        });
     }
 
     private void OnBackgroundPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -789,6 +834,8 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         phaseRows.Clear();
         collapsedPhaseRows.Clear();
         activityGroups.Clear();
+        composedRows = [];
+        additionalRows = 0;
         expandedScrollStates.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
@@ -812,6 +859,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             return;
         }
 
+        RebuildCount++;
         var atEnd = ChatScroll.FollowsEnd(Rows);
         rebuilding = true;
         var timeline = group.TimelineItems.Cast<object>().ToList();
@@ -819,17 +867,23 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         var activities = CollectActivities(group);
         AttachAttributions();
         var merged = Merge(timeline, activities, replies);
-        var composed = Compose(merged);
-        AutoOpenPendingCards(composed);
+        composedRows = Compose(merged);
+        // A live append must not evict the row being read at the top of the window.
+        if (!atEnd && !scrollPending && VisibleRows.Count > 1 && VisibleRows[0] is EarlierTimelineRows)
+        {
+            var first = composedRows.IndexOf(VisibleRows[1]);
+            if (first >= 0)
+                additionalRows = Math.Max(additionalRows, composedRows.Count - first - RenderCount);
+        }
 
-        var rowsChanged = SyncVisibleRows(composed);
+        var rowsChanged = SyncWindow();
         var currentHistoryEdge = HistoryEdge;
         if (!ReferenceEquals(lastHistoryEdge, currentHistoryEdge))
         {
             lastHistoryEdge = currentHistoryEdge;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HistoryEdge)));
         }
-        IsEmpty = !composed.Any(row => row is not DayDividerViewModel and not HistoryEdgeViewModel);
+        IsEmpty = !composedRows.Any(row => row is not DayDividerViewModel and not HistoryEdgeViewModel);
         RefreshOffPagePendingState();
         dirty = false;
         EnsureAttributions(group);
@@ -1036,11 +1090,59 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     /// <summary>Unfold whatever currently hides the row; returns true when a rebuild is required.</summary>
     private bool Unfold(object row) =>
-        VisibleRows.OfType<ChatListCollapsedPhaseViewModel>().FirstOrDefault(phase => phase.Rows.Contains(row)) is { } collapsed
+        composedRows.OfType<ChatListCollapsedPhaseViewModel>().FirstOrDefault(phase => phase.Rows.Contains(row)) is { } collapsed
         && expandedPhases.Add(collapsed.Phase.TaskId);
 
+    private void ResetWindow()
+    {
+        additionalRows = 0;
+        scrollPending = true;
+        if (!IsVisible || dirty)
+        {
+            dirty = true;
+            return;
+        }
+        SyncWindow();
+        TryScrollToEnd();
+    }
+
+    private void OnShowEarlier(object sender, RoutedEventArgs args)
+    {
+        // Replace the button so the scroll anchor is the first retained content row.
+        earlier = new();
+        additionalRows += RenderCount;
+        SyncWindow(prepending: true);
+    }
+
+    private void OnLoadHistory(object sender, RoutedEventArgs args)
+    {
+        // The real history command can prepend a whole service page in one update.
+        additionalRows = composedRows.Count(row => row is not HistoryEdgeViewModel and not DayDividerViewModel);
+    }
+
+    private bool SyncWindow(bool prepending = false)
+    {
+        var remaining = RenderCount + additionalRows;
+        var start = composedRows.Count;
+        while (start > 0)
+        {
+            if (composedRows[start - 1] is not HistoryEdgeViewModel and not DayDividerViewModel && --remaining < 0)
+                break;
+            start--;
+        }
+
+        var window = composedRows;
+        if (start > 0)
+        {
+            window = composedRows.GetRange(start, composedRows.Count - start);
+            window.Insert(0, earlier);
+        }
+        AutoOpenPendingCards(window);
+        return SyncVisibleRows(window, prepending);
+    }
+
     /// <summary>Diff by reference: no full clear while scrolling, so the attached chat scroll state is not reset.</summary>
-    private bool SyncVisibleRows(IReadOnlyList<object> desired)
+    private bool SyncVisibleRows(IReadOnlyList<object> desired, bool prepending)
     {
         if (VisibleRows.Count == desired.Count)
         {
@@ -1056,9 +1158,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             if (identical) return false;
         }
 
-        // Late observations and replies can land on either side of the viewport.
-        // Capture the reader's row before a replaced group or an insertion changes it.
-        if (!scrollPending) ChatScroll.HoldPosition(Rows);
+        // Local paging relies on ChatScroll's prepend handler to estimate the new extent
+        // before aligning the first retained row. Live changes can land on either side.
+        if (!scrollPending && !prepending) ChatScroll.HoldPosition(Rows);
 
         // Drop stale snapshots before inserting replacements. Moving every following row
         // around a stale phase header makes WPF unload even an unchanged, focused group.
@@ -1076,7 +1178,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         for (var index = 0; index < desired.Count; index++)
         {
             if (index < VisibleRows.Count && ReferenceEquals(VisibleRows[index], desired[index])) continue;
-            var existing = IndexOfReference(VisibleRows, desired[index]);
+            var existing = VisibleRows.Count > index ? IndexOfReference(VisibleRows, desired[index], index + 1) : -1;
             if (existing >= 0) VisibleRows.Move(existing, index);
             else VisibleRows.Insert(index, desired[index]);
             changed = true;
@@ -1085,9 +1187,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         return changed;
     }
 
-    private static int IndexOfReference(ObservableCollection<object> rows, object target)
+    private static int IndexOfReference(ObservableCollection<object> rows, object target, int start)
     {
-        for (var index = 0; index < rows.Count; index++)
+        for (var index = start; index < rows.Count; index++)
             if (ReferenceEquals(rows[index], target)) return index;
         return -1;
     }
@@ -1201,6 +1303,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                 var (summary, detail) = workIndex.Resolve(row, currentBranchId);
                 row.AttachSnapshotSummary(summary, detail);
             }
+            row.PublishRevision();
         }
     }
 

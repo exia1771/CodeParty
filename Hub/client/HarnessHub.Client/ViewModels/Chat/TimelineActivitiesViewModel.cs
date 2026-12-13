@@ -195,20 +195,15 @@ public sealed class TimelineActivitiesViewModel : IDisposable
             reorder |= first < existing.FirstSequence;
             existing.FirstSequence = Math.Min(existing.FirstSequence, first);
             if (item.Sequence <= existing.View.Sequence) continue;
-            var replacement = new ChatListActivityRowViewModel(item)
-            {
-                FirstSequence = existing.FirstSequence,
-                PlanEntries = existing.PlanEntries,
-                IsExpanded = existing.IsExpanded
-            };
-            reorder |= replacement.StartedAt != existing.StartedAt;
+            var oldStart = existing.StartedAt;
             var old = existing.View;
             if (old.Kind != "tool" || item.Kind != "tool" || old.MembershipId != item.MembershipId
                 || old.AgentId != item.AgentId || old.BranchId != item.BranchId
                 || old.SessionKey != item.SessionKey || old.TurnKey != item.TurnKey)
                 revisions = null;
             revisions?.Add(old, item);
-            Items[index] = replacement;
+            existing.Revise(item);
+            reorder |= existing.StartedAt != oldStart;
         }
 
         if (reorder)

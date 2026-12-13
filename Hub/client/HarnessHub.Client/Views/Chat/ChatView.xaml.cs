@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media.Animation;
@@ -102,16 +103,6 @@ public partial class ChatView : UserControl
     {
         if (ObservedGroup is not { } group || !group.WorkspaceFailures.Contains(row)) return;
         row.OpenPrimaryRecovery(Window.GetWindow(this), Members.MemberMenu.CaptureHostScope(this, group));
-    }
-
-    // A wrapped toolbar can place the anchor near the left edge or above another row.
-    private void PositionHeaderPopup(System.Windows.Controls.Primitives.Popup popup, FrameworkElement anchor)
-    {
-        var card = (FrameworkElement)popup.Child;
-        var width = double.IsNaN(card.Width) ? card.MinWidth : card.Width;
-        var origin = anchor.TranslatePoint(default, HeaderBar);
-        popup.HorizontalOffset = Math.Max(8 - origin.X, anchor.ActualWidth - width);
-        popup.VerticalOffset = HeaderBar.ActualHeight - origin.Y - anchor.ActualHeight;
     }
 
     internal ActivityOverflowView? MemberPanel { get; set; }
@@ -587,7 +578,6 @@ public partial class ChatView : UserControl
         }
         SearchPalette.Close(restoreFocus: false);
         (DataContext as IChatHost)?.HideMembersTile();
-        PositionHeaderPopup(ListFilterPopup, ListFilterButton);
         ListFilterPopup.IsOpen = true;
         if (ListFilterPopup.IsOpen && ListFilterButton.IsKeyboardFocused && InputManager.Current.MostRecentInputDevice is KeyboardDevice)
             ListFilterPanel.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
@@ -633,6 +623,13 @@ public partial class ChatView : UserControl
                 args.Handled = true;
             }
         };
+        // Align the measured card to the trigger even if the toolbar wraps onto another line.
+        ListFilterPopup.CustomPopupPlacementCallback = static (card, button, _) =>
+        [
+            new(new Point(button.Width - card.Width, button.Height), PopupPrimaryAxis.Horizontal),
+            new(new Point(0, button.Height), PopupPrimaryAxis.Horizontal),
+            new(new Point(button.Width - card.Width, -card.Height), PopupPrimaryAxis.Horizontal)
+        ];
         SetBinding(ObservedGroupProperty, new Binding(nameof(IChatHost.SelectedGroup)));
         SetBinding(HostShowsFriendActivityProperty, new Binding("Settings.ShowFriendActivity") { FallbackValue = true });
         MessageHistory.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => UpdateStickyRoot()));
