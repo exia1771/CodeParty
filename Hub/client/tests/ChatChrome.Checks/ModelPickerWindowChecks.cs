@@ -16,6 +16,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
@@ -24,6 +25,7 @@ using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts;
+using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
@@ -712,7 +714,7 @@ internal static class ModelPickerWindowChecks
         }
     }
 
-    private static void CheckActualModelsNoDuplicateFailureAndUnstartedMismatch()
+    internal static void CheckActualModelsNoDuplicateFailureAndUnstartedMismatch()
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         const string astra = "gpt-6.2-astra";
@@ -752,12 +754,29 @@ internal static class ModelPickerWindowChecks
             [(membership2, branch2)] = MakeNativeDefaultState(project, membership2, branch2, agent2, connector2, catalog, sessionActive: false),
             [(membership3, branch2)] = MakeNativeDefaultState(project, membership3, branch2, agent3, connector3, catalog, sessionActive: false)
         };
+        var branchSessions = new BranchSessionListView
+        {
+            ProjectId = project,
+            UnsupportedMembershipIds = [],
+            Items = [new BranchSessionView
+            {
+                BranchId = branch1, MembershipId = membership1, AgentId = agent1, AgentName = "Codex",
+                ConnectorId = connector1, IsBase = true, State = "open", Foreground = true,
+                Workspace = new ReceiverWorkspaceView { Generation = 2, HistoryAfterEventSeq = 0, State = "ready" },
+                HistoricalRuntime = new ReceiverHistoricalRuntime
+                {
+                    Generation = 2, ObservedAt = DateTimeOffset.UtcNow,
+                    Runtime = new ReceiverRuntime { ObservedAt = DateTimeOffset.UtcNow }
+                }
+            }]
+        };
         var writes = new ConcurrentQueue<RequestRouteModelOverrideCommand>();
         var gateway = new ServiceGateway(
             SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
             SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
             SearchChecksProxy.Make<IAdminService>((method, args) =>
             {
+                if (method.Name == nameof(IAdminService.GetBranchSessionsAsync)) return Task.FromResult(branchSessions);
                 if (method.Name == nameof(IAdminService.GetRouteModelSettingsAsync))
                 {
                     var mId = (Guid)args![1]!;
@@ -1085,6 +1104,21 @@ internal static class ModelPickerWindowChecks
                 && popup.ActiveSourceText.Length == 0
                 && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsHighlighted && !m.IsApplied),
                 $"unstarted NativeDefault guessed a highlight or claimed applied: state='{popup.ActiveStateText}', tone='{popup.ActiveTone}'");
+
+            // The model RPC can report an inactive route while the branch retains evidence of this generation.
+            using var branchEvidence = new ConversationBranchesViewModel(gateway, project, group);
+            branchEvidence.ApplyProject(branch1, 1);
+            WaitForCondition(() => branchEvidence.HasSessionSnapshot, "branch session evidence");
+            picker1.SetBranchSessionStatus(branchEvidence.ModelSessionStatus(branch1, membership1));
+            Drain();
+            Assert(rightStatus.IsVisible && rightStatus.Text == Loc.T("Chat.0353")
+                && row1.AccessibleName.Contains(Loc.T("Chat.0353"), StringComparison.Ordinal)
+                && picker1.SessionInactive && popup.ActiveTone == "idle"
+                && popup.ProviderGroups.SelectMany(g => g.Models).All(m => !m.IsApplied) && writes.IsEmpty,
+                "an open session with missing runtime status appeared unstarted or changed model operation state");
+            picker1.SetBranchSessionStatus(branchEvidence.ModelSessionStatus(branch2, membership1));
+            Drain();
+            Assert(rightStatus.Text == Loc.T("Chat.0452"), "the previous session's evidence leaked into an empty route");
 
             // A receiver-default cache is separate from this branch's runtime report.
             // It previews the default even before the session exists, but never claims applied.

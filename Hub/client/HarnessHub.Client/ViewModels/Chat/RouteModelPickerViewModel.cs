@@ -34,7 +34,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
     private PendingRead? pendingRead;
     private CancellationTokenSource? readCancellation;
     private RouteModelSettingsView? view;
-    private bool? branchSessionActive;
+    private (bool? Active, bool HasStarted) branchSession;
     private bool isLoading;
     private bool isSubmitting;
     private bool isMenuOpen;
@@ -504,7 +504,10 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
             var offline = view.Online ? string.Empty : Loc.T("Chat.0349");
             if (IsWaitingForIdle) return offline + Loc.T("Chat.0450");
             if (SessionInactive && EffectiveReceipt?.State != "failed")
+            {
+                if (branchSession.HasStarted) return offline + Loc.T("Chat.0353");
                 return offline + (view.RouteRevision > 0 ? Loc.T("Chat.0451") : Loc.T("Chat.0452"));
+            }
             if (EffectiveReceipt is not { } receipt)
                 return view.Effective.Source switch
                 {
@@ -539,7 +542,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         ? receipt : null;
 
     public bool IsPending => Tone == "pending";
-    internal bool SessionInactive => (view?.SessionActive ?? branchSessionActive) == false;
+    internal bool SessionInactive => (view?.SessionActive ?? branchSession.Active) == false;
     private bool HasQueuedSwitch => view is { ConnectorId: { } connector } current && queuedSwitch is { } queued
         && queued.Connector == connector && (current.RouteRevision == queued.Revision ||
             IsSubmitting && current.RouteRevision == queued.Revision - 1);
@@ -606,11 +609,18 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
 
     // Older Hub services omit session_active from the model response. The branch
     // list already identifies routes with no session to configure.
-    internal void SetBranchSessionActive(bool? value)
+    internal void SetBranchSessionStatus((bool? Active, bool HasStarted) value)
     {
-        if (branchSessionActive == value) return;
-        branchSessionActive = value;
-        if (view?.SessionActive is null) Raise();
+        var previous = branchSession;
+        if (previous == value) return;
+        branchSession = value;
+        if (view?.SessionActive is null && previous.Active != value.Active) Raise();
+        else if (SessionInactive && previous.HasStarted != value.HasStarted)
+        {
+            OnPropertyChanged(nameof(StateText));
+            OnPropertyChanged(nameof(AccessibleName));
+            OnPropertyChanged(nameof(ToolTipText));
+        }
     }
 
     /// <summary>The direct friend's membership; a change drops everything known about the previous route.</summary>
@@ -623,7 +633,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         attempt = null;
         queuedSwitch = null;
         lastApplied = null;
-        branchSessionActive = null;
+        branchSession = default;
         view = null;
         IsSubmitting = false;
         Error = null;
@@ -645,7 +655,7 @@ public sealed class RouteModelPickerViewModel : ObservableObject, IDisposable
         attempt = null;
         queuedSwitch = null;
         lastApplied = null;
-        branchSessionActive = null;
+        branchSession = default;
         view = null;
         IsSubmitting = false;
         Error = null;

@@ -239,7 +239,7 @@ public sealed class ModelPickerPopupViewModel : ObservableObject, IDisposable
             if (branches.ViewedBranchId is { } viewed && picker.BranchId is { } pickerBranch && pickerBranch != viewed)
                 return null;
             if (branches.HasSessionSnapshot
-                && branches.ModelSessionActive(picker.BranchId ?? branches.ViewedBranchId, picker.MembershipId) == false)
+                && branches.ModelSessionStatus(picker.BranchId ?? branches.ViewedBranchId, picker.MembershipId).Active == false)
                 return null;
         }
         return member.Receiver.IsLive ? member.Receiver.Runtime : null;

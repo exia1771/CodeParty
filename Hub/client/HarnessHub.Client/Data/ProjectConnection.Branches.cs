@@ -147,7 +147,7 @@ public sealed partial class ProjectConnection
     }
 
     private void UpdateModelSessionState(RouteModelPickerViewModel picker) =>
-        picker.SetBranchSessionActive(branches.ModelSessionActive(picker.BranchId, picker.MembershipId));
+        picker.SetBranchSessionStatus(branches.ModelSessionStatus(picker.BranchId, picker.MembershipId));
 
     private async Task RefreshTurnControlsAsync()
     {
