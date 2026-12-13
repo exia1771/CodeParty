@@ -216,7 +216,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private string? stepShortBadge;
     private string? stepText;
     private BubbleHistoryEntryViewModel? currentEntry;
-    private BubbleHistoryEntryViewModel? foldedEntry;
+    private BubbleHistoryEntryViewModel? completedEntry;
     private int selectedIndex = -1;
     private Guid? historyRoot;
     private ReceiverOutcome? recordedOutcome;
@@ -354,8 +354,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public BubbleHistoryEntryViewModel? CurrentEntry => currentEntry;
     public IReadOnlyList<MessageItemViewModel> Messages => messages;
 
-    // Manual history selection takes precedence over the folded reply preview.
-    private BubbleHistoryEntryViewModel? DisplayEntry => isViewingCurrentRound ? foldedEntry : currentEntry;
+    // Manual history selection takes precedence over the completed round preview.
+    private BubbleHistoryEntryViewModel? DisplayEntry => isViewingCurrentRound ? completedEntry : currentEntry;
     public MessageItemViewModel? CurrentMessage => DisplayEntry?.Message;
     public InteractionCardViewModel? CurrentHistoryCard => currentEntry?.Card;
     public bool HasCurrentMessage => CurrentMessage is not null;
@@ -497,8 +497,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? HistoricalOutcomeText => ResolveHistoricalOutcomeText(durableSnapshot, recordedOutcome);
     public bool HasActivitySnapshot => isHistoricalSnapshot && (durableSnapshot is not null
         || !string.IsNullOrEmpty(ActionId) || frozenHistoricalPlan is not null || HasTools || backgroundTasks.Count > 0);
-    public bool ShowsBodyArea => !isHistoricalSnapshot || !HasCurrentRoundMessages || HasCurrentContent;
-    public string? SnapshotStatus => HasActivitySnapshot && (HasCurrentContent || HasCurrentRoundMessages) ? HistoricalOutcomeText : null;
+    private bool IsSilentCompletion => (durableSnapshot?.LastOutcome ?? recordedOutcome)?.Outcome == ReceiverOutcomes.NoPublicReply;
+    public bool ShowsBodyArea => !isHistoricalSnapshot || HasCurrentContent || (!HasCurrentRoundMessages && !IsSilentCompletion);
+    public string? SnapshotStatus => HasActivitySnapshot && !IsSilentCompletion && (HasCurrentContent || HasCurrentRoundMessages) ? HistoricalOutcomeText : null;
     public string SnapshotTip => HistoricalOutcomeText ?? Loc.T("Chat.Activity.SnapshotLabel");
     public bool HasHistoricalOutcome => isHistoricalSnapshot && !string.IsNullOrEmpty(HistoricalOutcomeText);
     public string EmptyBodyFallbackText => isHistoricalSnapshot
@@ -864,15 +865,11 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         if (!deferDisplayNotification)
         {
             UpdateHistory(AnchorRootMessageId, null, messageIndex, null);
-            PublishDisplay(null);
+            PublishDisplay();
         }
     }
 
-    internal void PublishDisplay(MessageItemViewModel? foldedMessage)
-    {
-        foldedEntry = foldedMessage is null ? null : historyEntries.LastOrDefault(entry => entry.Message == foldedMessage);
-        RaiseAllDisplayProperties();
-    }
+    internal void PublishDisplay() => RaiseAllDisplayProperties();
 
     /// <summary>
     /// Freezes the last visible state when the bubble loses its live round before its durable
@@ -1011,6 +1008,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             if (i == historyEntries.Count) historyEntries.Add(entry);
             else historyEntries[i] = entry;
         }
+
+        completedEntry = isHistoricalSnapshot && LatestMessage is { } last
+            ? historyEntries.LastOrDefault(entry => entry.Message == last) : null;
 
         // Current activity is a separate position after the historical entries.
         // Preserve an explicit selection even when the reply list opens or closes.
@@ -1542,8 +1542,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private void PublishSelection(MessageItemViewModel? previous)
     {
         SyncEntrySelectionFlags();
-        if (previous != CurrentMessage && (previous?.ShowsThreadArea == true || CurrentMessage?.ShowsThreadArea == true
-            || group.Branches?.HasSideQuestions == true))
+        if (previous != CurrentMessage && group.ChatStream.ActiveBubbles.Contains(this))
             group.RefreshChatStream();
         else
             RaiseAllDisplayProperties();

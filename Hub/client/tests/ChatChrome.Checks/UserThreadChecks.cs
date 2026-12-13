@@ -27,6 +27,7 @@ internal static class UserThreadChecks
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckBubbleComposerReuse();
+        CheckFlatReplyChain(output);
         CheckRecipientHistory(output);
         CheckLateRelayBody(output);
         CheckAdjacentReplyViewport();
@@ -37,7 +38,7 @@ internal static class UserThreadChecks
         CheckDelayedAttribution();
         CheckConnectionReceipts();
         CheckColdHistory();
-        CheckFoldedMarkers(output);
+        CheckMessageMarkers(output);
         var now = DateTimeOffset.UtcNow.AddMinutes(-1);
         var friend = WorkPanelChecks.Friend("Morgan", Colors.Teal, Colors.SteelBlue);
         var other = WorkPanelChecks.Friend("Riley", Colors.SlateBlue, Colors.Purple);
@@ -50,14 +51,17 @@ internal static class UserThreadChecks
             new(author, body, now.AddSeconds(second)) { MessageId = Guid.NewGuid() };
         var a = Message(null, "Review the first draft.", 0);
         var b = Message(null, "Use the new example.", 6);
-        var earlier = Message(friend, "The first review is complete.", 1);
-        var progress = Message(friend, "@Exia I checked the draft.", 3);
+        MessageItemViewModel Reply(MessageItemViewModel root, MemberViewModel author, string text, int second) =>
+            new(author, text, now.AddSeconds(second)) { MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId,
+                ReplyToMessageId = root.MessageId, ReplyToText = root.Body };
+        var earlier = Reply(a, friend, "The first review is complete.", 1);
+        var progress = Reply(a, friend, "@Exia I checked the draft.", 3);
         var reply = new MessageItemViewModel(friend, "The next paragraph is ready.", now.AddSeconds(4))
             { MessageId = Guid.NewGuid(), ParentMessageId = a.MessageId, ReplyToMessageId = a.MessageId };
-        var relay = Message(other, "I checked the references.", 5);
-        var interleaved = Message(other, "Review in progress.", 2);
-        var after = Message(friend, "Updated example.", 8);
-        var alsoAfter = Message(other, "Reviewed example.", 9);
+        var relay = Reply(a, other, "I checked the references.", 5);
+        var interleaved = Reply(a, other, "Review in progress.", 2);
+        var after = Reply(b, friend, "Updated example.", 8);
+        var alsoAfter = Reply(b, other, "Reviewed example.", 9);
         var unknown = Message(other, "Standalone note", 8);
         void Attribute(MessageItemViewModel message, string action, MessageItemViewModel root)
         {
@@ -73,15 +77,11 @@ internal static class UserThreadChecks
         Attribute(alsoAfter, "live", a);
         Attribute(relay, "live", a); // same action, different membership
         group.Append(a);
-        group.Append(earlier);
-        group.Append(progress);
-        group.Append(relay);
-        group.Append(interleaved);
         group.Append(b);
         group.Append(unknown);
         var thread = new ThreadViewModel(a, group.Name, channel, _ => []) { IsLoading = false };
-        thread.Append(reply);
-        a.ReplyCount = 1;
+        foreach (var item in new[] { earlier, progress, interleaved, reply, relay }) thread.Append(item);
+        a.ReplyCount = 5;
         group.Thread = thread;
         a.IsThreadFolded = true;
         var turn = new ReceiverActiveTurn { ActionId = "live", ExecutionId = Guid.NewGuid(), StartedAt = now.AddSeconds(2) };
@@ -113,7 +113,7 @@ internal static class UserThreadChecks
         Check(activity.CurrentMessage is null && rows.IndexOf(earlier) == rows.IndexOf(Bar(a)) + 1
             && rows.IndexOf(activity) == rows.IndexOf(reply) + 1 && rows.IndexOf(relay) == rows.IndexOf(activity) + 1
             && rows.OfType<MessageItemViewModel>().SequenceEqual(new[] { a, earlier, interleaved, progress, reply, relay, b, unknown }),
-            "wire replies and top-level public messages did not merge in chronological order");
+            "replies and independent messages did not merge in chronological order");
         var receipt = new ReceiverSteeredInput
             { EventId = Guid.NewGuid(), MessageId = b.MessageId!.Value, ReceivedAt = now.AddSeconds(7) };
         Check(store.ObserveSteering(null, member, turn, receipt), "current steering receipt rejected");
@@ -123,14 +123,18 @@ internal static class UserThreadChecks
             "steering alone moved previous replies or created an empty bar");
         var otherTurn = turn with { ExecutionId = Guid.NewGuid() };
         Check(store.ObserveSteering(null, other.MembershipId!.Value, otherTurn, receipt), "second steering rejected");
-        group.Append(alsoAfter);
+        var threadB = new ThreadViewModel(b, group.Name, channel, _ => []) { IsLoading = false };
+        threadB.Append(alsoAfter);
+        b.ReplyCount = 2;
+        group.Thread = threadB;
+        b.IsThreadFolded = true;
         var appendRefreshes = 0;
         void CountRefresh(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
         {
             if (string.IsNullOrEmpty(args.PropertyName)) appendRefreshes++;
         }
         activity.PropertyChanged += CountRefresh;
-        group.Append(after);
+        threadB.Append(after);
         activity.PropertyChanged -= CountRefresh;
         Check(appendRefreshes <= 1, "ordinary append refreshed the same activity more than once");
         Check(rows.IndexOf(Bar(b)) == rows.IndexOf(b) + 1 && rows.IndexOf(activity) == rows.IndexOf(b) + 2
@@ -232,7 +236,7 @@ internal static class UserThreadChecks
             Check(activity.CurrentMessage == after && activity.IsBrowsingHistory && activity.ActivePendingInteraction == card,
                 "history selection hid the pending approval or failed to show the message");
             Toggle(b);
-            Check(rows.Contains(after) && activity.CurrentEntry == segment, "opening reset the selected message");
+            Check(!rows.Contains(after) && activity.IsChatChild && activity.CurrentEntry == segment, "opening reset the selected message");
             Toggle(b);
             Check(!rows.Contains(after) && activity.CurrentEntry == segment, "folding reset the selected message");
             SelectHistory(activity.JumpToLatestCommand);
@@ -262,9 +266,13 @@ internal static class UserThreadChecks
             group.Append(c);
             Check(store.ObserveSteering(null, member, turn, receipt with { EventId = Guid.NewGuid(),
                 MessageId = c.MessageId!.Value, ReceivedAt = now.AddSeconds(11) }), "C steering rejected");
-            var final = Message(friend, "Final answer.", 12);
+            var final = Reply(c, friend, "Final answer.", 12);
             Attribute(final, "live", a);
-            group.Append(final);
+            var threadC = new ThreadViewModel(c, group.Name, channel, _ => []) { IsLoading = false };
+            threadC.Append(final);
+            c.ReplyCount = 1;
+            group.Thread = threadC;
+            c.IsThreadFolded = true;
             Check(activity.CurrentEntry is null && group.ChatStream.ResolveDisplayItem(card.MessageId) == activity
                 && activity.CurrentHistoryCard == card, "steering broke exact card navigation");
             activity.JumpToLatestCommand.Execute(null);
@@ -313,11 +321,11 @@ internal static class UserThreadChecks
             Drain();
             Check(rows.OfType<FriendActivityBubbleViewModel>().Single() == activity && activity.IsHistoricalSnapshot
                 && !activity.HasTurn && !activity.ShowsAvatarConnectionDot && !activity.ShowsContextRing
-                && rows.IndexOf(activity) == rows.IndexOf(final) + 1
+                && !rows.Contains(final) && rows.IndexOf(activity) == rows.IndexOf(Bar(c)) + 1 && activity.IsChatChild
                 && list.ItemContainerGenerator.ContainerFromItem(activity) is FrameworkElement { IsVisible: true },
                 "completion lost the last anchored bubble or retained live controls");
             CheckAvatarCard();
-            CheckLocate(false);
+            CheckLocate(true);
             var completed = ActivityView();
             var status = (Border)completed.FindName("SnapshotBadge");
             var icon = (Border)completed.FindName("HistoryStatusIcon");
@@ -327,41 +335,41 @@ internal static class UserThreadChecks
                 && icon.InputHitTest(new Point(icon.ActualWidth / 2, icon.ActualHeight / 2)) == icon
                 && Equals(icon.ToolTip, outcome) && !((Button)completed.FindName("TurnActionButton")).IsVisible,
                 "completed status did not pair the round outcome with a hoverable history icon");
-            void CheckCompletedBody(bool shown)
+            void CheckCompletedBody()
             {
                 var view = ActivityView();
                 var body = (SelectableMessage)view.FindName("BodyText");
-                Check(rows.Contains(final) == Bar(c).IsExpanded
-                    && activity.CurrentMessage == (shown ? final : null)
-                    && body.IsVisible == shown && (!shown || body.DataContext == final)
+                Check(!rows.Contains(final) && activity.IsChatChild == Bar(c).IsExpanded
+                    && activity.CurrentMessage == final
+                    && body.IsVisible && body.DataContext == final
                     && !((TextBlock)view.FindName("LiveOnlyBodyText")).IsVisible
                     && ((Border)view.FindName("SnapshotBadge")).IsVisible
                     && ((TextBlock)view.FindName("SnapshotStatusText")).Text == outcome
                     && ((Grid)view.FindName("HistoryNavigation")).IsVisible,
                     "completed message, status or history did not follow disclosure");
-                CheckLocate(shown);
+                CheckLocate(true);
             }
             Check(Bar(c).IsExpanded && activity.IsViewingLatest, "completion changed disclosure or selected history");
-            CheckCompletedBody(false);
+            CheckCompletedBody();
             Phase1MainWindowFixture.SaveElement(window, output, "user-static.png");
-            Check(Math.Abs(ActivityWidth() - liveWidth) <= 1, "activity width changed on completion");
+            Check(ActivityWidth() <= liveWidth, "inline activity exceeded its column");
             Toggle(c);
             Check(Math.Abs(ActivityWidth() - liveWidth) <= 1, "activity width changed when folding");
             Check(activity.CurrentRoundMessages.Single() == final && !rows.Contains(final)
                 && rows.IndexOf(activity) == rows.IndexOf(Bar(c)) + 1 && activity.CurrentEntry is null
                 && activity.CurrentMessage == final && activity.SnapshotStatus == outcome,
                 "folding did not preserve the completed outcome");
-            CheckCompletedBody(true);
+            CheckCompletedBody();
             Check(activity.BuildListNavigationTarget().MessageId == final.MessageId, "folded message lost its timeline target");
             Phase1MainWindowFixture.SaveElement(window, output, "user-static-folded.png");
             Toggle(c);
-            CheckCompletedBody(false);
+            CheckCompletedBody();
             SelectHistory(activity.HistoryEntries.Single(e => e.Message == final).SelectCommand);
-            CheckCompletedBody(true);
+            CheckCompletedBody();
             SelectHistory(activity.JumpToLatestCommand);
-            CheckCompletedBody(false);
+            CheckCompletedBody();
             Toggle(c);
-            CheckCompletedBody(true);
+            CheckCompletedBody();
             SelectHistory(activity.HistoryEntries.Single(e => e.Card == card).SelectCommand);
             Check(activity.CurrentHistoryCard == card && activity.CurrentMessage is null, "last message obscured a selected history card");
             CheckLocate(false);
@@ -396,15 +404,15 @@ internal static class UserThreadChecks
 
             // A final publication can arrive after the completion receipt.
             SelectHistory(activity.JumpToLatestCommand);
-            var delayed = Message(friend, "Delivered after completion.", 13);
+            var delayed = Reply(c, friend, "Delivered after completion.", 13);
             Attribute(delayed, "live", a);
-            group.Append(delayed);
+            threadC.Append(delayed);
             Drain();
             Check(!rows.Contains(delayed) && activity.CurrentMessage == delayed, "late final publication was not folded into C");
             Check(ActivityView().FindName("BodyText") is SelectableMessage { IsVisible: true } updated && updated.DataContext == delayed,
                 "late final publication was missing from the folded bubble");
             Toggle(c);
-            Check(rows.Contains(delayed) && !activity.HasCurrentContent && !((FrameworkElement)ActivityView().FindName("BodyText")).IsVisible,
+            Check(!rows.Contains(delayed) && rows.Contains(final) && activity.CurrentMessage == delayed && activity.IsChatChild,
                 "late final publication appeared twice on expansion");
         }
         finally { window.Close(); }
@@ -428,13 +436,123 @@ internal static class UserThreadChecks
         var late = Message(friend, "Older response", -6);
         Attribute(late, "paged", olderRoot);
         group.PrependTimeline([(late, late.CreatedAt)], 0);
-        Check(!rows.Contains(late), "a confirmed reply escaped while its root was on another page");
+        Check(rows.Contains(late), "activity attribution hid a standalone message");
         group.PrependTimeline([(olderRoot, olderRoot.CreatedAt)], 0);
-        Check(!rows.Contains(late) && !Bar(olderRoot).IsExpanded, "older page was not regrouped");
         group.ChatStream.ExpandForNavigation(late.MessageId!.Value);
-        Check(rows.IndexOf(late) == rows.IndexOf(Bar(olderRoot)) + 1 && rows.Count(x => x == late) == 1,
-            "paged message location is wrong");
+        Check(rows.IndexOf(late) == rows.IndexOf(olderRoot) + 1 && rows.Count(x => x == late) == 1
+            && group.ChatStream.DisplayParent(late.MessageId.Value) is null, "paging created a synthetic thread");
         Console.WriteLine("PASS: user roots, mixed replies, interleaved senders A to B to C, retained static activity, independent rounds, stale receipt, approval, real fold, narrow indentation, navigation and paging.");
+    }
+
+    private static void CheckFlatReplyChain(string? output)
+    {
+        var ids = Enumerable.Range(0, 5).Select(_ => Guid.NewGuid()).ToArray();
+        var now = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var project = Guid.NewGuid();
+        var friend = WorkPanelChecks.Friend("Riley", Colors.Teal, Colors.SteelBlue);
+        var source = Guid.NewGuid();
+        var action = ReceiverKeys.ActionId(source);
+        var attr = new ActivityTurnAttribution(friend.MembershipId!.Value, friend.AgentId!.Value, action, source, ids[2], ids[2]);
+        foreach (var reopen in new[] { false, true })
+        {
+            var channel = new Channel();
+            var group = new GroupViewModel("Follow-ups", "", [Colors.Teal], [friend], channel) { ProjectId = project };
+            var root = new MessageItemViewModel(null, "Review", now) { MessageId = ids[0] };
+            group.Append(root);
+            var thread = new ThreadViewModel(root, group.Name, channel, _ => []) { IsLoading = false };
+            MessageItemViewModel Reply(int index, int target) => new(index == 2 ? null : friend, $"Step {index}", now.AddSeconds(index))
+            {
+                MessageId = ids[index], ParentMessageId = ids[0], ReplyToMessageId = ids[target],
+                ReplyToText = $"Reply to {target}", SupportsReply = true
+            };
+            var chain = new[] { Reply(1, 0), Reply(2, 1), Reply(3, 2), Reply(4, 2) };
+            thread.Append(chain[0]);
+            root.ReplyCount = 1;
+            group.Thread = thread;
+            var rows = group.ChatItems;
+            var bar = rows.OfType<FlatThreadBarViewModel>().Single();
+            Check(rows.Contains(chain[0]) && bar.CountText == "1 条回复", "ordinary reply did not stay under its root");
+            foreach (var reply in chain.Skip(1)) thread.Append(reply);
+            root.ReplyCount = 4;
+            root.IsThreadFolded = reopen;
+            var store = group.DefaultTurnAnchorResolver;
+            store.ApplyPage(new ActivityAttributionPage(project, Guid.Empty, [attr],
+                [new ActivityMessageAttribution(ids[3], attr), new ActivityMessageAttribution(ids[4], attr)], [], []));
+            store.ApplySnapshotPage(new(project, Guid.Empty, [new ChatActivitySnapshotView
+            {
+                Sequence = 1, Attribution = attr, FirstStartedAt = now.AddSeconds(2),
+                LastOutcome = new ReceiverOutcome { ActionId = action, EventId = source,
+                    Outcome = ReceiverOutcomes.Replied, At = now.AddSeconds(5) }
+            }], false, 1));
+            group.RefreshChatStream();
+            var bubble = rows.OfType<FriendActivityBubbleViewModel>().Single();
+            void Verify(MessageItemViewModel selected)
+            {
+                Check(rows.OfType<FlatThreadBarViewModel>().Single() == bar && bar.Root == root && bar.CountText == "4 条回复"
+                    && rows.IndexOf(bar) == rows.IndexOf(root) + 1 && bubble.CurrentMessage == selected && bubble.IsChatChild
+                    && rows.Skip(rows.IndexOf(bar) + 1).SequenceEqual(chain.Select(m => m == selected ? (ChatItemViewModel)bubble : m))
+                    && chain.All(m => m.ChatRoot == root && group.ChatStream.DisplayParent(m.MessageId!.Value) == root
+                        && group.ChatStream.ResolveDisplayItem(m.MessageId.Value) == (m == selected ? bubble : (ChatItemViewModel)m))
+                    && chain.Select(m => m.QuoteJumpTargetId).SequenceEqual(new Guid?[] { ids[0], ids[1], ids[2], ids[2] }),
+                    "follow-up changed its original target, created a second divider or lost its chronological position");
+            }
+            group.ChatStream.ExpandForNavigation(ids[4]);
+            Verify(chain[3]);
+            var chat = new ChatView { DataContext = new ChatFixture(group) };
+            var window = new Window { Content = chat, Width = reopen ? 480 : 860, Height = 850, ShowActivated = false, ShowInTaskbar = false };
+            window.Show();
+            try
+            {
+                ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+                FriendActivityBubbleView View() => Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == bubble);
+                void Click(Button button)
+                {
+                    ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+                    Drain();
+                }
+                Guid? target = null;
+                chat.AddHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent,
+                    new EventHandler<MessageIdRoutedEventArgs>((_, args) => target = args.MessageId), true);
+                Click((Button)View().FindName("BubbleQuoteButton"));
+                Check(target == ids[2], "activity quote did not navigate to the direct question");
+                var first = bubble.HistoryEntries.Single(e => e.Message == chain[0]);
+                Click(Descendants<Button>(View()).Single(btn => btn.Command == first.SelectCommand));
+                Verify(chain[0]);
+                var latest = (Button)View().FindName("LatestMessageButton");
+                Check(latest.Content is HubIcon { Kind: "JumpToEnd" } && latest.IsEnabled && latest.ToolTip is string { Length: > 0 }
+                    && Equals(AutomationProperties.GetName(latest), latest.ToolTip), "missing current activity icon or hint");
+                Click(latest);
+                Verify(chain[3]);
+                root.IsThreadFolded = true;
+                Drain();
+                Check(!chain.Any(rows.Contains) && !bar.IsExpanded && rows.OfType<FlatThreadBarViewModel>().Single() == bar,
+                    "fold left ordinary replies visible");
+                root.IsThreadFolded = false;
+                Drain();
+                Verify(chain[3]);
+                Phase1MainWindowFixture.SaveElement(window, output, reopen ? "flat-reopen.png" : "flat-follow-ups.png");
+                var silent = Guid.NewGuid();
+                var silentAction = ReceiverKeys.ActionId(silent);
+                store.ApplySnapshotPage(new(project, Guid.Empty, [new ChatActivitySnapshotView
+                {
+                    Sequence = 2, Attribution = attr with { ActionId = silentAction }, FirstStartedAt = now.AddSeconds(7),
+                    LastOutcome = new ReceiverOutcome { ActionId = silentAction, EventId = silent,
+                        Outcome = ReceiverOutcomes.NoPublicReply, At = now.AddSeconds(8) }
+                }], false, 2));
+                group.RefreshChatStream();
+                Drain();
+                bubble = rows.OfType<FriendActivityBubbleViewModel>().Single();
+                var view = View();
+                Check(chain.All(rows.Contains) && !bubble.CanReply && !bubble.ShowsBodyArea
+                    && !((TextBlock)view.FindName("LiveOnlyBodyText")).IsVisible
+                    && !((TextBlock)view.FindName("SnapshotStatusText")).IsVisible
+                    && view.FindName("HistoryStatusIcon") is Border { IsVisible: true, ToolTip: "已完成 · 无公开回复" },
+                    "silent completion lost the replies or displayed its outcome outside the icon");
+                Phase1MainWindowFixture.SaveElement(window, output, "flat-silent.png");
+            }
+            finally { window.Close(); }
+        }
+        Console.WriteLine("PASS: one divider for four replies, quote targets, message replacement, fold, reopen, current activity icon and silent completion.");
     }
 
     private static void CheckAdjacentReplyViewport()
@@ -551,12 +669,18 @@ internal static class UserThreadChecks
         var b = Message(null, "Review timeline", 2);
         group.Append(a);
         group.Append(b);
+        var threadA = new ThreadViewModel(a, group.Name, channel, _ => []) { IsLoading = false };
+        var threadB = new ThreadViewModel(b, group.Name, channel, _ => []) { IsLoading = false };
+        group.Thread = threadA;
+        group.Thread = threadB;
+        a.IsThreadFolded = b.IsThreadFolded = true;
         MessageItemViewModel Append(MessageItemViewModel root, int second)
         {
-            var reply = Message(author, $"Review step {second}", second);
-            group.DefaultTurnAnchorResolver.SetMessageAttribution(null, reply.MessageId!.Value, author.MembershipId!.Value,
-                author.AgentId!.Value, root == a ? "settings" : "timeline", root.MessageId, root.MessageId);
-            group.Append(reply);
+            var reply = new MessageItemViewModel(author, $"Review step {second}", now.AddSeconds(second))
+                { MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId };
+            var owner = root == a ? threadA : threadB;
+            owner.Append(reply);
+            root.ReplyCount = owner.Replies.Count;
             return reply;
         }
         var first = Append(a, 1);
@@ -596,19 +720,19 @@ internal static class UserThreadChecks
             }
             first.ServerCreatedAt = now.AddSeconds(3.5);
             Check(rows.OfType<MessageItemViewModel>().SequenceEqual(new[] { a, b, second, first }.Concat(replies))
-                && first.ChatRoot == a && second.ChatRoot == b && group.InlineThreads.Count == 0,
-                "server confirmation did not reorder the two local threads");
+                && first.ChatRoot == a && second.ChatRoot == b && group.InlineThreads.Count == 2,
+                "server confirmation did not reorder the two threads");
             var at = replies[10];
             var neighbour = replies[11];
             Reveal(at);
-            Wait(() => sticky.IsVisible && sticky.DataContext == a, "local thread did not pin its correct root");
+            Wait(() => sticky.IsVisible && sticky.DataContext == a, "thread did not pin its correct root");
             var y = Top(neighbour);
             var appended = Append(a, 31);
             Wait(() => rows[^1] == appended && Math.Abs(Top(neighbour) - y) <= 1, "live reply shifted the viewport");
             var late = Append(a, 6);
             Wait(() => rows.IndexOf(late) < rows.IndexOf(at) && Math.Abs(Top(neighbour) - y) <= 1,
                 "late reply above the viewport shifted the reader");
-            Check(((TextBlock)chat.FindName("StickyCount")).Text.Contains(Bar(a).CountText), "local sticky count is stale");
+            Check(((TextBlock)chat.FindName("StickyCount")).Text.Contains(Bar(a).CountText), "sticky count is stale");
             Phase1MainWindowFixture.SaveElement(window, output, "interleaved-sticky.png");
             void FoldAndTrack(MessageItemViewModel retained)
             {
@@ -639,16 +763,15 @@ internal static class UserThreadChecks
             Click(Descendants<Button>(Container(neighbour)).Single(btn => btn.Name == "ChatRootLink" && btn.IsVisible));
             Wait(() => Top(b) >= -1 && Top(b) < list.ActualHeight, "reply link did not return to B");
             Reveal(neighbour);
-            Wait(() => sticky.IsVisible && sticky.DataContext == b, "local sticky bar did not return after scrolling");
+            Wait(() => sticky.IsVisible && sticky.DataContext == b, "sticky bar did not return after scrolling");
             Click((Button)chat.FindName("StickyJump"));
             Wait(() => Top(b) >= -1 && !sticky.IsVisible, "pinned root link did not return to B");
 
-            var thread = new ThreadViewModel(a, group.Name, channel, _ => []) { IsLoading = false };
+            a.IsThreadFolded = false;
             var native = new MessageItemViewModel(author, "Native reply", now.AddSeconds(14.5))
                 { MessageId = Guid.NewGuid(), ParentMessageId = a.MessageId };
-            thread.Append(native);
-            a.ReplyCount = 1;
-            group.Thread = thread;
+            threadA.Append(native);
+            a.ReplyCount = threadA.Replies.Count;
             Reveal(native);
             Wait(() => sticky.IsVisible && sticky.DataContext == a, "native thread did not pin");
             FoldAndTrack(neighbour);
@@ -665,7 +788,7 @@ internal static class UserThreadChecks
                 .All(row => row.DataContext is MessageItemViewModel reply && reply.ChatRoot == b), "expected only B replies in view");
             Click((Button)chat.FindName("StickyFold"));
             Wait(() => !Bar(b).IsExpanded && !sticky.IsVisible && Top(b) >= -1 && Top(b) < 60, "full-height fold did not return to B");
-            Console.WriteLine("PASS: interleaved roots, server correction, live append, root link, native and local sticky folds with viewport retention");
+            Console.WriteLine("PASS: interleaved roots, server correction, live append, root link, sticky folds with viewport retention");
         }
         finally { window.Close(); }
     }
@@ -795,7 +918,7 @@ internal static class UserThreadChecks
                     CheckPosition(anchor, "confirmation");
                     if (working && !reply) Check(rows[^1] == bubble, "timestamp correction did not exercise tail reuse");
                     Check(sent.MessageId == id && rows.Contains(sent) && !rows.Contains(original) && !rows.Contains(latest),
-                        "confirmed message was missing or the outer fold expanded");
+                        "confirmed message was missing or the original row was duplicated");
                     if (reply)
                         Check(rows[rows.IndexOf(bubble) + 1] is FlatThreadBarViewModel bar && bar.Root == original && bar.IsExpanded
                             && sent.ChatRoot == original, "the original bubble lost its reply thread");
@@ -803,11 +926,28 @@ internal static class UserThreadChecks
             }
             var next = bubble.HistoryEntries.Single(e => e.Message == latest);
             Click(Descendants<Button>(view).Single(btn => btn.Command == next.SelectCommand));
-            Check(bubble.CurrentMessage == latest && !rows.OfType<FlatThreadBarViewModel>().Any(bar => bar.Root == original),
-                "selecting a different message kept the previous reply thread");
+            var replies = original.InlineThread!.Replies.OfType<MessageItemViewModel>().ToArray();
+            var barAfter = rows.OfType<FlatThreadBarViewModel>().Single(bar => bar.Root == original);
+            Check(bubble.CurrentMessage == latest && rows.Count(item => item == original) == 1
+                && rows.IndexOf(original) == rows.IndexOf(topic) + 1 && rows.IndexOf(barAfter) == rows.IndexOf(original) + 1
+                && rows.IndexOf(bubble) == rows.IndexOf(barAfter) + 1 && !rows.Contains(latest)
+                && replies.Length == 2 && replies.All(sent => rows.Count(item => item == sent) == 1 && sent.ChatRoot == original)
+                && group.ChatStream.ResolveDisplayItem(original.MessageId!.Value) == original,
+                "switching history lost the original row, divider or replies");
+            void Toggle()
+            {
+                var container = (DependencyObject)list.ItemContainerGenerator.ContainerFromItem(barAfter);
+                Click(Descendants<Button>(container).Single(btn => btn.Name == "FlatThreadToggleButton"));
+            }
+            Toggle();
+            Check(rows.Contains(original) && !barAfter.IsExpanded && !replies.Any(rows.Contains), "fold lost the original");
+            Toggle();
+            Check(barAfter.IsExpanded && replies.All(rows.Contains), "reopening lost the original replies");
+            view = Descendants<FriendActivityBubbleView>(list).Single(v => v.DataContext == bubble);
             Click(Descendants<Button>(view).Single(btn => btn.Command == entry.SelectCommand));
-            Check(!removed && bubble.CurrentMessage == original && rows[rows.IndexOf(bubble) + 1] is FlatThreadBarViewModel restored
-                && restored.Root == original && rows.Contains(channel.Sent!), "returning to history lost the replies");
+            Check(bubble.CurrentMessage == original && !rows.Contains(original)
+                && rows[rows.IndexOf(bubble) + 1] == barAfter && replies.All(rows.Contains),
+                "returning to history lost the replies");
             Console.WriteLine("PASS: working and completed bubble replies and quotes preserve the selected source, container and viewport through confirmation.");
         }
         finally { window.Close(); }
@@ -979,7 +1119,7 @@ internal static class UserThreadChecks
                 .Single(v => v.DataContext == bubble && v.IsVisible).FindName("BodyText");
             var body = Body();
             Check(bubble.IsHistoricalSnapshot && bubble.AnchorRootMessageId == trigger.MessageId
-                && !rows.Contains(trigger) && !body.IsVisible, "relay completion did not precede its body");
+                && rows.Contains(trigger) && !body.IsVisible, "relay completion did not precede its body");
 
             group.Append(final);
             Drain();
@@ -991,15 +1131,15 @@ internal static class UserThreadChecks
                 if (args.PropertyName is not (null or "" or nameof(FriendActivityBubbleViewModel.CurrentMessage))) return;
                 notifications++;
                 Check(bubble.CurrentMessage == final && !rows.Contains(final)
-                    && group.ChatStream.DisplayParent(final.MessageId.Value) == root, "relay body notified before projection settled");
+                    && group.ChatStream.DisplayParent(final.MessageId.Value) is null, "relay body notified before projection settled");
             }
             bubble.PropertyChanged += ObserveBody;
             try { group.RefreshChatStream(); Drain(); }
             finally { bubble.PropertyChanged -= ObserveBody; }
             Check(notifications == 1, $"expected one relay body notification, got {notifications}");
             body = Body();
-            Check(group.ChatStream.DisplayParent(final.MessageId.Value) == root && !rows.Contains(final)
-                && bubble.CurrentMessage == final, "relay reply was not folded into the user topic");
+            Check(group.ChatStream.DisplayParent(final.MessageId.Value) is null && !rows.Contains(final)
+                && bubble.CurrentMessage == final, "relay message acquired a synthetic parent or appeared twice");
             Check(body.IsVisible && body.DataContext == final
                 && new TextRange(body.Document.ContentStart, body.Document.ContentEnd).Text.Trim() == final.Body,
                 "one attribution refresh did not render the folded relay reply");
@@ -1009,15 +1149,15 @@ internal static class UserThreadChecks
             Drain();
             // Expansion can move the bubble to a different recycled list container.
             body = Body();
-            Check(rows.Contains(final) && !body.IsVisible && !bubble.HasCurrentContent, "expanded relay duplicated the original");
+            Check(!rows.Contains(final) && body.IsVisible && bubble.CurrentMessage == final, "expanded relay duplicated the original");
             Phase1MainWindowFixture.SaveElement(window, output, "relay-expanded.png");
             Check(bubble.SelectMessageById(final.MessageId.Value), "relay history item missing");
             Drain();
             Check(body.IsVisible && body.DataContext == final, "manual relay selection was hidden");
             bubble.JumpToLatestCommand.Execute(null);
             Drain();
-            Check(!body.IsVisible && bubble.ShowsHistoryNavigation, "return from history duplicated the expanded relay");
-            Console.WriteLine("PASS: one attribution refresh renders the folded relay, with explicit history preserved on expansion.");
+            Check(body.IsVisible && !rows.Contains(final) && bubble.ShowsHistoryNavigation, "return from history duplicated the expanded relay");
+            Console.WriteLine("PASS: one attribution refresh renders the relay at its own position and keeps history available.");
         }
         finally { window.Close(); }
     }
@@ -1066,17 +1206,17 @@ internal static class UserThreadChecks
                 Apply(snapshot with { DisplayAnchor = null });
                 Apply(snapshot, Guid.NewGuid());
                 Apply(snapshot with { Attribution = attr with { MembershipId = Guid.NewGuid() } });
-                Check(group.ChatStream.DisplayParent(response) == a, "legacy or unrelated snapshot moved the conversation");
+                Check(group.ChatStream.DisplayParent(response) is null, "legacy or unrelated snapshot moved the conversation");
             }
-            Check(Apply(snapshot) && group.ChatStream.DisplayParent(response) == b, "restart or detail refresh lost B");
+            Check(Apply(snapshot) && group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single().AnchorRootMessageId == shifted, "restart or detail refresh lost B");
             Apply(snapshot with { DisplayAnchor = null });
             Apply(snapshot with { DisplayAnchor = new ChatActivityDisplayAnchor(original, now.AddSeconds(3)) });
-            Check(group.ChatStream.DisplayParent(response) == b && !group.ChatItems.Contains(message)
+            Check(group.ChatStream.DisplayParent(response) is null && !group.ChatItems.Contains(message)
                 && store.ResolveMessageAttribution(group, message)?.AnchorRootMessageId == original
                 && message.ReplyToMessageId == original && group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single() is { IsHistoricalSnapshot: true },
                 "an older page reverted B, changed source attribution, or lost the latest static bubble");
             group.ChatStream.ExpandForNavigation(response);
-            Check(group.ChatItems.IndexOf(message) > group.ChatItems.IndexOf(b), "reopened conversation did not expand at B");
+            Check(group.ChatStream.ResolveDisplayItem(response) is FriendActivityBubbleViewModel { CurrentMessage: var displayed } && displayed == message, "reopened conversation did not expand at B");
             var c = new MessageItemViewModel(null, "C", now.AddSeconds(10)) { MessageId = Guid.NewGuid() };
             var before = new MessageItemViewModel(friend, "Early", now.AddSeconds(4)) { MessageId = Guid.NewGuid() };
             var last = new MessageItemViewModel(friend, "Final", now.AddSeconds(13)) { MessageId = Guid.NewGuid() };
@@ -1107,8 +1247,8 @@ internal static class UserThreadChecks
             Apply(snapshot); // late response from a server with only the single anchor
             var oldAction = attr with { ActionId = ReceiverKeys.ActionId(Guid.NewGuid()) };
             Apply(new ChatActivitySnapshotView { Attribution = oldAction, FirstStartedAt = now.AddMinutes(-2) });
-            Check(group.ChatStream.DisplayParent(before.MessageId.Value) == a && group.ChatStream.DisplayParent(response) == b
-                && group.ChatStream.DisplayParent(last.MessageId.Value) == c
+            Check(group.ChatStream.DisplayParent(before.MessageId.Value) is null && group.ChatItems.Contains(before) && group.ChatStream.DisplayParent(response) is null
+                && group.ChatStream.DisplayParent(last.MessageId.Value) is null && group.ChatItems.Contains(message)
                 && group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single().AnchorRootMessageId == c.MessageId,
                 "late attribution, history paging or reconnect changed A/B/C or revived a stale bubble");
             var prior = new MessageItemViewModel(friend, "Earlier in C", now.AddSeconds(12)) { MessageId = Guid.NewGuid() };
@@ -1124,20 +1264,20 @@ internal static class UserThreadChecks
             completed.JumpToLatestCommand.Execute(null);
             Check(completed.CurrentMessage == last, "return to current round lost the latest message");
             group.ChatStream.ExpandForNavigation(last.MessageId.Value);
-            Check(group.ChatItems.Contains(last) && !completed.HasCurrentContent && !completed.ShowInlineLocateAction,
+            Check(!group.ChatItems.Contains(last) && completed.CurrentMessage == last && completed.ShowInlineLocateAction,
                 "reopening the original row duplicated the last message");
             Check(completed.SelectMessageById(prior.MessageId.Value) && completed.CurrentMessage == prior,
                 "visible original prevented manual history selection");
             completed.JumpToLatestCommand.Execute(null);
-            Check(!completed.HasCurrentContent && completed.ShowsHistoryNavigation, "expanded history returned to a duplicate body");
+            Check(completed.CurrentMessage == last && !group.ChatItems.Contains(last) && completed.ShowsHistoryNavigation, "expanded history returned to a duplicate body");
             store.ClearBranch(null);
             group.RefreshChatStream();
-            Check(group.ChatStream.DisplayParent(response) == a, "branch clear retained a stale display anchor");
+            Check(group.ChatStream.DisplayParent(response) is null, "branch clear retained a stale display anchor");
         }
         Console.WriteLine("PASS: cold A/B/C, paging, reconnect, same-sequence update, late page, legacy A, branch and membership isolation.");
     }
 
-    private static void CheckFoldedMarkers(string? output)
+    private static void CheckMessageMarkers(string? output)
     {
         var friend = WorkPanelChecks.Friend("Alex", Colors.Teal, Colors.SlateBlue);
         var group = new GroupViewModel("Navigator", "", [Colors.Teal], [friend], new Channel());
@@ -1186,22 +1326,22 @@ internal static class UserThreadChecks
             Wait(() => Marker(a.Body) is not null && Marker(b.Body) is not null, "own markers missing");
             var before = list.Items.Count;
             group.Append(mention);
-            Wait(() => Marker(mention.Body) is { IsVisible: true }, "a new mention inside an existing fold lost its marker");
-            Check(!list.Items.Contains(mention) && before == list.Items.Count
-                && Canvas.GetTop(Marker(mention.Body)!) == Canvas.GetTop(Marker(a.Body)!), "mention not placed at A");
+            Wait(() => Marker(mention.Body) is { IsVisible: true }, "an independent mention lost its marker");
+            Check(list.Items.Contains(mention) && before + 1 == list.Items.Count
+                && Canvas.GetTop(Marker(mention.Body)!) > Canvas.GetTop(Marker(b.Body)!), "mention not placed at its own row");
             var turn = new ReceiverActiveTurn { ActionId = "edit", ExecutionId = Guid.NewGuid(), StartedAt = now };
             store.ObserveSteering(null, member, turn, new ReceiverSteeredInput
                 { EventId = Guid.NewGuid(), MessageId = b.MessageId!.Value, ReceivedAt = now.AddSeconds(6) });
             group.RefreshChatStream();
             Wait(() => Marker(mention.Body) is { IsVisible: true } mark && Marker(b.Body) is { } second
-                && Canvas.GetTop(mark) == Canvas.GetTop(second) && Canvas.GetTop(mark) > Canvas.GetTop(Marker(a.Body)!),
+                && Canvas.GetTop(mark) > Canvas.GetTop(second) && Canvas.GetTop(mark) > Canvas.GetTop(Marker(a.Body)!),
                 "moved mention marker did not follow B");
             var previous = new MessageItemViewModel(friend, "@Exia earlier note", now.AddSeconds(3)) { MessageId = Guid.NewGuid() };
             Bind(previous, "edit", a);
             group.Append(previous);
-            Wait(() => Marker(previous.Body) is { } first && Canvas.GetTop(first) == Canvas.GetTop(Marker(a.Body)!),
+            Wait(() => Marker(previous.Body) is { } first && Canvas.GetTop(first) > Canvas.GetTop(Marker(a.Body)!) && Canvas.GetTop(first) < Canvas.GetTop(Marker(b.Body)!),
                 "earlier mention moved to B");
-            Check(!list.Items.Contains(mention) && !list.Items.Contains(previous) && !list.Items.Contains(old),
+            Check(list.Items.Contains(mention) && list.Items.Contains(previous) && list.Items.Contains(old),
                 "placing a marker opened a fold");
             Phase1MainWindowFixture.SaveElement(window, output, "mention-folded.png");
             Guid? requested = null;
@@ -1211,8 +1351,8 @@ internal static class UserThreadChecks
                 return Task.FromResult(new MessageNavigationTarget(group, mention, null));
             };
             ((IInvokeProvider)new ButtonAutomationPeer(Marker(mention.Body)!).GetPattern(PatternInterface.Invoke)!).Invoke();
-            Wait(() => requested == mention.MessageId && Highlighted(mention), "marker did not navigate to original message");
-            Check(!list.Items.Contains(old) && !list.Items.Contains(previous) && group.ReadThroughSeq == 41 && group.UnreadCount == 2
+            Wait(() => requested is null && Highlighted(mention), "marker did not navigate to original message");
+            Check(list.Items.Contains(old) && list.Items.Contains(previous) && group.ReadThroughSeq == 41 && group.UnreadCount == 2
                 && list.Items.IndexOf(mention) > list.Items.IndexOf(b), "marker opened A or changed read state");
             Phase1MainWindowFixture.SaveElement(window, output, "mention-open.png");
 
@@ -1222,12 +1362,10 @@ internal static class UserThreadChecks
             var foldedDuringJump = false;
             host.Navigate = (id, _) =>
             {
-                group.AwaitingMessageAttribution = candidate => candidate == id;
                 group.PrependTimeline([(late, late.CreatedAt)], 0);
-                Check(!list.Items.Contains(late), "pending older reply reached the visible list");
+                Check(list.Items.Contains(late), "pending attribution hid an independent message");
                 chat.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
                 {
-                    group.AwaitingMessageAttribution = null;
                     Bind(late, "late", a);
                     group.RefreshChatStream();
                     foldedDuringJump = !list.Items.Contains(late);
@@ -1235,9 +1373,9 @@ internal static class UserThreadChecks
                 return Task.FromResult(new MessageNavigationTarget(group, late, null));
             };
             Phase1MainWindowFixture.PumpTask(chat.JumpToMessageAsync(group, late.MessageId!.Value));
-            Check(foldedDuringJump && Highlighted(late) && list.Items.IndexOf(late) < list.Items.IndexOf(a)
-                && late.ChatRoot == a, "late attribution lost the timestamp or the associated root during navigation");
-            Console.WriteLine("PASS: hidden mention marker, steering, UIA click, original ID, read state and late attribution during layout.");
+            Check(!foldedDuringJump && Highlighted(late) && list.Items.IndexOf(late) < list.Items.IndexOf(a)
+                && late.ChatRoot is null, "late attribution lost the timestamp or the associated root during navigation");
+            Console.WriteLine("PASS: independent mention marker, steering, UIA click, original ID, read state and late attribution during layout.");
         }
         finally { window.Close(); }
     }
@@ -1287,7 +1425,7 @@ internal static class UserThreadChecks
         var leaked = false;
         rows.CollectionChanged += (_, changes) =>
         {
-            if (changes.NewItems?.OfType<MessageItemViewModel>().Any(m => !m.IsChatChild
+            if (changes.NewItems?.OfType<MessageItemViewModel>().Any(m => m.IsChatChild
                 && m.MessageId is { } id && replies.Contains(id)) == true) leaked = true;
         };
         var host = new UiPhase1Checks.NavigatorHost(group) { Navigate = connection.EnsureMessageVisibleAsync };
@@ -1304,12 +1442,10 @@ internal static class UserThreadChecks
         {
             Wait(() => queried.Contains(reply) && queried.Contains(standalone), "batch missed a source message");
             Drain();
-            Check(!leaked && !Visible(reply) && !Visible(standalone), "pending reply appeared at the top level");
+            Check(!leaked && Visible(reply) && Visible(standalone), "attribution read hid ordinary messages");
             gate.SetResult();
-            Wait(() => Visible(standalone), "independent message suppressed");
-            Check(!Visible(root.MessageId) || group.ChatStream.DisplayParent(reply)?.MessageId == root.MessageId,
-                "reply did not reach the loaded root");
-            Check(!Visible(reply) && !leaked, "reply was projected before folding");
+            Wait(() => group.DefaultTurnAnchorResolver.TryGetMessage(branch, reply, out _), "attribution was not applied");
+            Check(Visible(reply) && !leaked && group.ChatStream.DisplayParent(reply) is null, "attribution moved a standalone message");
             gate = new TaskCompletionSource();
         }
         MessageView FriendMessage(string body)
@@ -1333,12 +1469,11 @@ internal static class UserThreadChecks
             var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
             var found = rows.OfType<MessageItemViewModel>().Single(m => m.MessageId == first.MessageId);
             var loadedRoot = group.ChatStream.DisplayParent(first.MessageId);
-            Check(!leaked && olderReads == 1 && loadedRoot?.MessageId == root.MessageId && found.IsChatChild
+            Check(!leaked && olderReads == 0 && loadedRoot is null && !found.IsChatChild
                 && list.ItemContainerGenerator.ContainerFromItem(found) is FrameworkElement { IsVisible: true } container
                 && container.TranslatePoint(default, list).Y >= 0 && container.TranslatePoint(default, list).Y < list.ActualHeight
                 && AdornerLayer.GetAdornerLayer(list)?.GetAdorners(list)?.Any(ad => ad.GetType().Name == "LocationAdorner") == true,
-                "navigation by original ID failed to load the older root, expand and highlight its reply");
-            Check(group.ChatStream.ToggleLocalThread(loadedRoot!) && !Visible(first.MessageId), "could not fold loaded root");
+                "navigation should highlight the original without reading its activity trigger");
             hub.EmitFriendMessage(name, branch, "Live");
             var live = page[^1].MessageId;
             replies.Add(live);
@@ -1351,7 +1486,7 @@ internal static class UserThreadChecks
             group.PrependTimeline([(older, older.CreatedAt), (other, other.CreatedAt)], 0);
             Resolve(older.MessageId.Value, other.MessageId!.Value);
             group.ChatStream.ExpandForNavigation(live);
-            Check(!leaked && replies.All(id => rows.OfType<MessageItemViewModel>().Count(m => m.MessageId == id && m.IsChatChild) == 1),
+            Check(!leaked && replies.All(id => rows.OfType<MessageItemViewModel>().Count(m => m.MessageId == id && !m.IsChatChild) == 1),
                 "a delayed response was missing or duplicated");
             var independent = new MessageItemViewModel(author, "Single note", DateTimeOffset.UtcNow) { MessageId = Guid.NewGuid() };
             group.Append(independent);
@@ -1364,7 +1499,7 @@ internal static class UserThreadChecks
             Wait(() => queried.Contains(fallback.MessageId!.Value), "fallback query missing");
             gate.SetException(new InvalidOperationException("synthetic read failure"));
             Wait(() => rows.Contains(fallback), "failed query hid a public message");
-            Console.WriteLine("PASS: delayed first page, cross-page root loading and highlight, live event stream, prepended history, independent messages and failure recovery.");
+            Console.WriteLine("PASS: delayed first page, direct highlight without loading the trigger, live event stream, prepended history, independent messages and failure recovery.");
         }
         finally { window.Close(); }
     }

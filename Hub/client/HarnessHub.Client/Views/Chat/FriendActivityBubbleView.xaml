@@ -944,11 +944,11 @@
                                 AutomationProperties.Name="{loc:T Chat.Activity.NextMessage}">
                             <controls:HubIcon Kind="ChevronRight" Width="16" Height="16" />
                         </Button>
-                        <Button x:Name="LatestMessageButton" Grid.Column="3" Style="{StaticResource CompactGhostBtn}"
-                                Height="28" Padding="6,0" FontSize="12" Foreground="{DynamicResource Brush.AccentStrong}"
+                        <Button x:Name="LatestMessageButton" Grid.Column="3" Style="{StaticResource HistoryArrow}"
+                                Foreground="{DynamicResource Brush.AccentStrong}"
                                 Command="{Binding JumpToLatestCommand}" ToolTip="{loc:T Chat.Activity.BackToLatest}"
                                 AutomationProperties.Name="{loc:T Chat.Activity.BackToLatest}">
-                            <TextBlock Text="{loc:T Chat.Activity.CurrentActivity}" />
+                            <controls:HubIcon Kind="JumpToEnd" Width="16" Height="16" />
                         </Button>
                     </Grid>
                     <Grid Visibility="{Binding ShowsBodyArea, Converter={StaticResource VisibleWhen}}">
@@ -1104,7 +1104,7 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Truthful fallback line when no public message/card is selected (live progress OR silent historical outcome) -->
+                            <!-- Truthful fallback line when no public message/card is selected (live progress or other historical outcome) -->
                             <TextBlock x:Name="LiveOnlyBodyText" Text="{Binding EmptyBodyFallbackText}"
                                        FontSize="13" LineHeight="21" LineStackingStrategy="BlockLineHeight"
                                        Foreground="{DynamicResource Brush.TextMuted}"

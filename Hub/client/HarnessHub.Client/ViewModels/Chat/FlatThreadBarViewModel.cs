@@ -59,13 +59,10 @@ public sealed class FlatThreadBarViewModel : ChatItemViewModel
     public override string AccessibleText =>
         HasReplies ? $"{ReplyLabel}，{ToggleLabel}" : Loc.T("Chat.SideQuestion");
 
-    internal void Refresh(IReadOnlyList<MessageItemViewModel> replies, int movedOut, bool hasReplies, bool hasSideQuestions)
+    internal void Refresh(IReadOnlyList<MessageItemViewModel> replies, bool hasReplies, bool hasSideQuestions)
     {
         loadedCount = replies.Count;
-        var native = Root.InlineThread?.Replies.OfType<MessageItemViewModel>().Count() ?? 0;
-        var extra = replies.Count - (native - movedOut);
-        totalCount = Root.ReplyCount is { } total ? Math.Max(loadedCount, total - movedOut + extra)
-            : Root.HasThread || native > 0 ? null : loadedCount;
+        totalCount = Root.ReplyCount is { } total ? Math.Max(loadedCount, total) : null;
         var seen = new HashSet<Guid>();
         var nextMembers = new List<MemberViewModel>(3);
         var sawUser = replies.Any(reply => reply.IsMine);

@@ -278,15 +278,22 @@ internal static partial class ConversationBranchChecks
             // toggles replies, without opening another branch or changing the side list.
             main.Activate();
             var author = group.Members.Single(member => member.Name == "小岚");
-            var reply = new MessageItemViewModel(author, "源分支回复", DateTimeOffset.UtcNow) { MessageId = Guid.NewGuid() };
+            var reply = new MessageItemViewModel(author, "源分支回复", DateTimeOffset.UtcNow)
+                { MessageId = Guid.NewGuid(), ParentMessageId = sourceId, ReplyToMessageId = sourceId };
             hub.Messages[hub.B2].Add(hub.Messages[hub.B2][0] with
             {
-                MessageId = reply.MessageId.Value, ThreadId = reply.MessageId.Value, AuthorAgentId = author.AgentId,
+                MessageId = reply.MessageId.Value, ThreadId = sourceId, ParentMessageId = sourceId,
+                ReplyToMessageId = sourceId, AuthorAgentId = author.AgentId,
                 AuthorName = author.Name, Body = reply.Body, CreatedAt = reply.CreatedAt
             });
             group.DefaultTurnAnchorResolver.SetMessageAttribution(hub.B2, reply.MessageId!.Value, author.MembershipId!.Value,
                 author.AgentId!.Value, "main-b2", sourceId, sourceId);
-            group.Append(reply);
+            var thread = new ThreadViewModel(source, group.Name, new ProjectMessageChannel(hub.Gateway, hub.ProjectId), _ => [])
+                { IsLoading = false };
+            thread.Append(reply);
+            source.ReplyCount = 1;
+            group.Thread = thread;
+            source.IsThreadFolded = true;
             group.RefreshChatStream();
             WaitFor(() => !Bar().IsExpanded && !group.ChatItems.Contains(reply), "folded source reply");
             Invoke(BarButton("FlatThreadCountButton"));

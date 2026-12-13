@@ -180,14 +180,16 @@ public partial class ChatNavigator
                 AddMessage(message, index, visible: true);
         }
 
-        // A folded top-level message is still a root on the server. Keep its own
-        // marker query and navigation ID, borrowing only the displayed parent's row.
+        // Only a message actually hosted by this activity borrows its marker
+        // position. A restored ordinary row always owns its own marker.
         if (markerGroup is { } group)
         {
-            foreach (var message in group.Items.OfType<MessageItemViewModel>())
-                if (message is { IsReply: false, MessageId: { } id } && !rootPositions.ContainsKey(id)
-                    && ParentIndex(id) is { } position)
-                    AddMessage(message, position, visible: false);
+            for (var index = 0; index < count; index++)
+                if (list.Items[index] is FriendActivityBubbleViewModel bubble)
+                    foreach (var entry in bubble.HistoryEntries)
+                        if (entry.Message is { IsReply: false, MessageId: { } id } message
+                            && group.ChatStream.MessageHost(id) == bubble && !rootPositions.ContainsKey(id))
+                            AddMessage(message, index, visible: false);
         }
 
         foreach (var removed in markerRoots.Where(root => !rootPositions.ContainsKey(root)).ToArray())

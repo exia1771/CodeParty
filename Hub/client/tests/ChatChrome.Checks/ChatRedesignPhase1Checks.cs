@@ -238,9 +238,9 @@ internal static class ChatRedesignPhase1Checks
         var aliceBubbleR1 = itemsR1.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId);
         Assert(aliceBubbleR1.AnchorRootMessageId == root1Id && aliceBubbleR1.CurrentEntry is null
             && aliceBubbleR1.HistoryEntries.Last().Message == aliceM2
-            && group.ChatStream.DisplayParent(aliceM1Id)?.MessageId == root1Id
-            && group.ChatStream.DisplayParent(aliceM2Id)?.MessageId == root1Id,
-            "Alice Round 1 messages and activity did not share their user root");
+            && group.ChatStream.DisplayParent(aliceM1Id) is null
+            && group.ChatStream.DisplayParent(aliceM2Id) is null,
+            "Alice Round 1 history created a synthetic thread");
         Assert(!itemsR1.Contains(aliceM1) && !itemsR1.Contains(aliceM2),
             "proven Round 1 messages were duplicated outside Alice's anchored bubble");
         Assert(itemsR1.Contains(aliceUnattributed),
@@ -267,8 +267,8 @@ internal static class ChatRedesignPhase1Checks
 
         Assert(aliceR1Snap.IsHistoricalSnapshot && aliceR1Snap.AnchorRootMessageId == root1Id
             && aliceR1Snap.CurrentRoundMessages.SequenceEqual(new[] { aliceM1, aliceM2 })
-            && group.ChatStream.DisplayParent(aliceM2Id)?.MessageId == root1Id,
-            "Round 1 lost the replies associated with its folded conversation");
+            && group.ChatStream.DisplayParent(aliceM2Id) is null && aliceR1Snap.CurrentMessage == aliceM2,
+            "Round 1 lost its completed message or created a synthetic thread");
         Assert(!aliceR1Snap.HasTurn && !aliceR1Snap.HasLiveContext && !aliceR1Snap.HasLiveThroughput && !aliceR1Snap.ShowsContextRing
             && aliceR1Snap.AvatarConnection is null,
             "Round 1 historical snapshot leaked live turn/runtime controls");
@@ -1263,8 +1263,12 @@ internal static class ChatRedesignPhase1Checks
                 + "第二段公开正文：同一好友随后发出公开消息后，这里应恢复完整多行正文排版，不再被单行省略号截断。\n\n"
                 + "第三段公开正文：同时在窄窗与宽窗中都可以正常换行阅读。";
             var publicReply = new MessageItemViewModel(friend, publicReplyBody, now.AddSeconds(30))
-                { MessageId = Guid.NewGuid() };
-            group.AppendTimeline(publicReply, publicReply.CreatedAt);
+                { MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId, ReplyToMessageId = root.MessageId };
+            var thread = new ThreadViewModel(root, group.Name, new Channel(), _ => []) { IsLoading = false };
+            thread.Append(publicReply);
+            root.ReplyCount = 1;
+            group.Thread = thread;
+            root.IsThreadFolded = true;
             group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
                 projectId, Guid.Empty, [attr], [new ActivityMessageAttribution(publicReply.MessageId!.Value, attr)], [], []));
             group.RefreshChatStream();
@@ -1576,6 +1580,9 @@ internal static class ChatRedesignPhase1Checks
                 segmentButtons = Descendants<Button>(segmentsBar).ToList();
                 var viewport = (ScrollViewer)bubbleView.FindName("HistoryViewport");
                 var latest = (Button)bubbleView.FindName("LatestMessageButton");
+                Assert(latest.Content is HubIcon { Kind: "JumpToEnd" } && latest.ToolTip is string { Length: > 0 }
+                    && Equals(latest.ToolTip, System.Windows.Automation.AutomationProperties.GetName(latest)),
+                    "jump to current activity lost its icon or accessible hint");
                 var scrollBar = Descendants<ScrollBar>(viewport).Single(b => b.Orientation == Orientation.Horizontal);
                 Assert(segmentButtons.Count == 50 && viewport.ScrollableWidth > 0 && scrollBar.IsVisible && latest.IsVisible
                     && scrollBar.TranslatePoint(default, viewport).Y >= segmentsBar.ActualHeight - 1, "marker overflow or scrollbar layout");
@@ -2069,7 +2076,7 @@ internal static class ChatRedesignPhase1Checks
         // 4. Silent round (no_public_reply) + Entries=null counts-only plan + UsageHasMore=true truncation!
         Assert(silentBubble.IsHistoricalSnapshot && !silentBubble.HasCurrentContent && !silentBubble.HasTurn
             && silentBubble.AnchorRootMessageId == root1Id
-            && silentBubble.EmptyBodyFallbackText == "已完成 · 无公开回复"
+            && !silentBubble.ShowsBodyArea && silentBubble.SnapshotTip == "已完成 · 无公开回复"
             && silentBubble.HasPlanProgress && silentBubble.PlanFractionText == "2/4" && silentBubble.HasPlanEntriesNotRecorded && silentBubble.DetailPlanEntries.Count == 0
             && silentBubble.HasRecordedUsage && silentBubble.UsageHasMore
             && silentBubble.RecordedUsageSummaryText!.Contains("1+ 次完成用量", StringComparison.Ordinal),
@@ -2107,6 +2114,10 @@ internal static class ChatRedesignPhase1Checks
 
                 // Click Step 3 of 4 on counts-only silent snapshot -> opens classic ActivityFlyout with PlanEntriesNotRecorded!
                 var silentView = Descendants<FriendActivityBubbleView>(chat).Single(v => ReferenceEquals(v.DataContext, silentBubble));
+                Assert(!((TextBlock)silentView.FindName("LiveOnlyBodyText")).IsVisible
+                    && !((TextBlock)silentView.FindName("SnapshotStatusText")).IsVisible
+                    && silentView.FindName("HistoryStatusIcon") is Border { IsVisible: true, ToolTip: "已完成 · 无公开回复" },
+                    "silent completion should only expose its outcome on the history icon");
                 var silentStepBtn = (Button)silentView.FindName("StepButton");
                 Assert(silentStepBtn.IsVisible && ((TextBlock)silentView.FindName("StepBadgeText")).Text == "Step 3 of 4",
                     $"counts-only silent snapshot StepButton mismatch: visible={silentStepBtn.IsVisible}, content='{silentStepBtn.Content}'");

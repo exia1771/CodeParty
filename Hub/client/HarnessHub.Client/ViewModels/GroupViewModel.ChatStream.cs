@@ -15,9 +15,6 @@ public sealed partial class GroupViewModel
     private TimelineActivitiesViewModel? timelineActivities;
     private ChatStreamProjection? chatStream;
 
-    // The loader queries Items, even while a new message is absent from ChatItems.
-    internal Func<Guid, bool>? AwaitingMessageAttribution { get; set; }
-
     /// <summary>Shared read-only timeline activity feed supplying real historical tool/plan observations to chat snapshots.</summary>
     public TimelineActivitiesViewModel? TimelineActivities => timelineActivities;
 
