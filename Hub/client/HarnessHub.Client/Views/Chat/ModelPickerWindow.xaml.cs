@@ -106,7 +106,16 @@ public partial class ModelPickerWindow : Window
 
     internal void SelectMember(MemberViewModel member)
     {
-        if (viewModel?.Members.FirstOrDefault(item => ReferenceEquals(item.Member, member)) is { } selected)
+        if (viewModel is null) return;
+        var resolved = Group.ResolveCurrentMember(member);
+        var selected = viewModel.Members.FirstOrDefault(item => ReferenceEquals(item.Member, resolved))
+            ?? (resolved.MembershipId is { } mid && mid != Guid.Empty
+                ? viewModel.Members.FirstOrDefault(item => item.Picker.MembershipId == mid)
+                : null)
+            ?? (resolved.AgentId is { } aid && aid != Guid.Empty
+                ? viewModel.Members.FirstOrDefault(item => item.Member.AgentId == aid)
+                : null);
+        if (selected is not null)
             viewModel.SelectedMember = selected;
     }
 

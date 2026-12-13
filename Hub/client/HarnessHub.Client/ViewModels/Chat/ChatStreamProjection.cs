@@ -21,6 +21,8 @@ public sealed class ChatStreamProjection : IDisposable
     private sealed class ChatItemCollection : ObservableCollection<ChatItemViewModel>, ChatScroll.IScrollAnchorPolicy
     {
         public bool SuppressInsertHold { get; set; }
+        public event Action? PreserveViewportRequested;
+        public void RequestPreserveViewport() => PreserveViewportRequested?.Invoke();
     }
 
     private sealed class RoundBucket(string key, FriendTurnAttribution attribution)
@@ -813,6 +815,10 @@ public sealed class ChatStreamProjection : IDisposable
                     bubblesByKey[bKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, bKey);
                     bubble.StableOrder = nextBubbleOrder++;
                 }
+                else if (!ReferenceEquals(bubble.Member, member))
+                {
+                    bubble.RebindMember(member);
+                }
                 bubble.AnchorRootMessageId = anchor;
                 bubble.TriggerMessageId = attr.SourceMessageId;
                 bubble.UnloadedAnchorMessageId = anchor is null ? unloaded : null;
@@ -1104,6 +1110,10 @@ public sealed class ChatStreamProjection : IDisposable
             }
             lastTime = time;
         }
+        var previousItems = previousHosts.Count > 0
+            ? new HashSet<ChatItemViewModel>(items, ReferenceEqualityComparer.Instance)
+            : null;
+        List<MessageItemViewModel>? returnedMessages = null;
         foreach (var row in chronological)
         {
             var displayed = row;
@@ -1122,6 +1132,14 @@ public sealed class ChatStreamProjection : IDisposable
                 {
                     var previous = next.LastOrDefault() as MessageItemViewModel;
                     message.IsGroupStart = previous?.ChatRoot != message.ChatRoot || GroupViewModel.StartsGroup(previous, message);
+                    if (previousItems is not null
+                        && message.MessageId is { } returnedId
+                        && previousHosts.ContainsKey(returnedId)
+                        && !previousItems.Contains(message))
+                    {
+                        message.MarkReturnedFromActivity();
+                        (returnedMessages ??= []).Add(message);
+                    }
                 }
             }
             next.Add(displayed);
@@ -1138,7 +1156,20 @@ public sealed class ChatStreamProjection : IDisposable
         foreach (var remaining in visibleActivities.Keys.ToArray()) EmitActivities(remaining);
         foreach (var stale in threadBarsByRoot.Keys.Where(r => !usedRoots.Contains(r) && !children.ContainsKey(r)).ToArray())
             threadBarsByRoot.Remove(stale);
+        if (returnedMessages is { Count: > 0 })
+        {
+            items.RequestPreserveViewport();
+        }
         SyncCollection(next);
+        if (returnedMessages is { Count: > 0 })
+        {
+            var pending = returnedMessages;
+            var dispatcher = System.Windows.Application.Current?.Dispatcher ?? System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            _ = dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+            {
+                foreach (var item in pending) item.ClearReturnedFromActivity();
+            }));
+        }
         // A new mention can enter an activity history without changing any visible row.
         if (previousHosts.Count != messageHosts.Count
             || messageHosts.Any(pair => previousHosts.GetValueOrDefault(pair.Key) != pair.Value)

@@ -568,7 +568,7 @@
              我=右对齐柔和浅绿气泡+深色正文（无反白Palette.Mine）；回复同级平铺不缩进，带可点击定位引用条。 -->
         <DataTemplate DataType="{x:Type chat:MessageItemViewModel}">
             <Grid x:Name="Row" Margin="0,12,0,0" Background="Transparent"
-                  Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged">
+                  Loaded="OnChatItemLoaded" Unloaded="OnChatItemUnloaded" DataContextChanged="OnChatItemDataContextChanged">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="AvatarColumn" Width="60" />
                     <ColumnDefinition Width="*" />
@@ -755,7 +755,7 @@
 
         <!-- 第一阶段：消息锚定好友活动气泡（集成历史左右翻页、优先待处理审批卡、真实步骤/进度/详情与列表定位） -->
         <DataTemplate DataType="{x:Type chat:FriendActivityBubbleViewModel}">
-            <chatViews:FriendActivityBubbleView Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged" />
+            <chatViews:FriendActivityBubbleView Loaded="OnChatItemLoaded" Unloaded="OnChatItemUnloaded" DataContextChanged="OnChatItemDataContextChanged" />
         </DataTemplate>
 
         <!-- 第一阶段：主楼平铺回复折叠摘要条（对齐 chat-mode.html .thread：叠放头像 + 强调色计数 + 细横线 + 右侧展开切换） -->
@@ -870,7 +870,7 @@
         <!-- 系统事件也是一行，时间只在右侧保留弱提示。 -->
         <DataTemplate DataType="{x:Type chat:SystemEventViewModel}">
             <DockPanel Margin="0,10,0,2" TextElement.Foreground="{DynamicResource Brush.TextMuted}"
-                       Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged">
+                       Loaded="OnChatItemLoaded" Unloaded="OnChatItemUnloaded" DataContextChanged="OnChatItemDataContextChanged">
                 <TextBlock DockPanel.Dock="Right" Text="{Binding TimeText}" FontSize="11" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
                 <TextBlock DockPanel.Dock="Left" Text="{Binding Glyph}" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,8,0" />
                 <TextBlock Text="{Binding Text}" FontSize="12.5" TextWrapping="Wrap" />
@@ -923,7 +923,7 @@
                 <Grid.ColumnDefinitions><ColumnDefinition x:Name="InteractionAvatarColumn" Width="0"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="1">
             <Border x:Name="InteractionBubble" HorizontalAlignment="Left" MinWidth="0"
-                            Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged">
+                            Loaded="OnChatItemLoaded" Unloaded="OnChatItemUnloaded" DataContextChanged="OnChatItemDataContextChanged">
                         <ContentControl x:Name="InteractionFrame" Style="{StaticResource ChatCardFrame}">
                             <StackPanel>
                                 <Button x:Name="CardHeader" Style="{StaticResource CardHeaderToggle}" Background="{DynamicResource Brush.AccentSoft}"
@@ -1423,7 +1423,7 @@
         <!-- 旧的提案 / 执行申请功能已停用（2026-11-05）；历史卡片只读展示，只用“历史 · 旧功能”的说法。 -->
         <DataTemplate DataType="{x:Type chat:ProposalCardViewModel}">
             <Border Margin="0,14,0,4" HorizontalAlignment="Left" MinWidth="0"
-                    Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged">
+                    Loaded="OnChatItemLoaded" Unloaded="OnChatItemUnloaded" DataContextChanged="OnChatItemDataContextChanged">
                 <ContentControl Style="{StaticResource ChatCardFrame}">
                     <StackPanel>
                         <Button x:Name="CardHeader" Style="{StaticResource CardHeaderToggle}" Background="{DynamicResource Brush.Surface.Sunken}"
@@ -1473,7 +1473,7 @@
 
         <DataTemplate DataType="{x:Type chat:ExecutionApprovalCardViewModel}">
             <Border Margin="0,14,0,4" HorizontalAlignment="Left" MinWidth="0"
-                    Loaded="OnChatItemLoaded" DataContextChanged="OnChatItemDataContextChanged">
+                    Loaded="OnChatItemLoaded" Unloaded="OnChatItemUnloaded" DataContextChanged="OnChatItemDataContextChanged">
                 <ContentControl Style="{StaticResource ChatCardFrame}">
                     <StackPanel>
                         <Button x:Name="CardHeader" Style="{StaticResource CardHeaderToggle}" Background="{DynamicResource Brush.Surface.Sunken}"

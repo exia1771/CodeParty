@@ -181,6 +181,7 @@ public sealed class BubbleHistoryEntryViewModel : ObservableObject
 public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 {
     private readonly GroupViewModel group;
+    private MemberViewModel member;
     private readonly List<MessageItemViewModel> messages = [];
     private IReadOnlyList<InteractionCardViewModel> historyCards = [];
     private readonly List<TimelineActivityView> attributedTimelineActivities = [];
@@ -237,7 +238,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public FriendActivityBubbleViewModel(GroupViewModel group, MemberViewModel member, string memberKey, string? bubbleKey = null)
     {
         this.group = group;
-        Member = member;
+        this.member = member;
         lastAuthorName = member.Name;
         MemberKey = memberKey;
         BubbleKey = string.IsNullOrEmpty(bubbleKey) ? memberKey : bubbleKey;
@@ -264,7 +265,20 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     }
 
     public GroupViewModel Group => group;
-    public MemberViewModel Member { get; }
+    public MemberViewModel Member => member;
+
+    internal void RebindMember(MemberViewModel next)
+    {
+        if (ReferenceEquals(member, next)) return;
+        PropertyChangedEventManager.RemoveHandler(member, OnMemberChanged, string.Empty);
+        member = next;
+        lastAuthorName = next.Name;
+        PropertyChangedEventManager.AddHandler(next, OnMemberChanged, string.Empty);
+        OnPropertyChanged(nameof(Member));
+        OnPropertyChanged(nameof(AgentId));
+        OnPropertyChanged(nameof(AuthorName));
+        RaiseAllDisplayProperties();
+    }
     public string MemberKey { get; }
     public string BubbleKey { get; }
     /// <summary>Stable creation order inside the projection; keeps same-anchor bubbles from swapping.</summary>

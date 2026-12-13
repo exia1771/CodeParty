@@ -219,20 +219,28 @@ public sealed partial class ProjectConnection
 
     private RouteModelPickerViewModel? GetMemberModelPicker(MemberViewModel member)
     {
-        if (group.IsDirect || branches.HasNoBranches || !group.Members.Contains(member) || member.MembershipId is not { } membership) return null;
-        if (memberModelPickers.TryGetValue(membership, out var entry) && entry.Connector != member.ParticipationConnectorId)
+        if (branches.HasNoBranches) return null;
+        var current = group.FindCurrentMember(member);
+        if (current is null || current.MembershipId is not { } membership) return null;
+        if (group.IsDirect)
+        {
+            if (modelPicker is { HasRoute: true } directPicker && directPicker.MembershipId == membership)
+                return directPicker;
+            if (!current.IsClone) return null;
+        }
+        if (memberModelPickers.TryGetValue(membership, out var entry) && entry.Connector != current.ParticipationConnectorId)
         {
             entry.Picker.Dispose();
             memberModelPickers.Remove(membership);
         }
         if (!memberModelPickers.TryGetValue(membership, out entry))
         {
-            var picker = new RouteModelPickerViewModel(gateway, projectId, dispatcher, member.Name);
+            var picker = new RouteModelPickerViewModel(gateway, projectId, dispatcher, current.Name);
             picker.SetPaused(inBackground || suspended);
             picker.SetBranch(ShownBranchId);
             picker.SetRoute(membership);
             UpdateModelSessionState(picker);
-            memberModelPickers[membership] = entry = (member.ParticipationConnectorId, picker);
+            memberModelPickers[membership] = entry = (current.ParticipationConnectorId, picker);
         }
         return entry.Picker;
     }
@@ -387,6 +395,9 @@ public sealed partial class ProjectConnection
     private static bool IsFresherMember(MemberView candidate, MemberView baseline, bool candidateReadLater)
     {
         if (candidate.Version != baseline.Version) return candidate.Version > baseline.Version;
+        var candidateGeneration = candidate.Workspace?.Generation ?? -1;
+        var baselineGeneration = baseline.Workspace?.Generation ?? -1;
+        if (candidateGeneration != baselineGeneration) return candidateGeneration > baselineGeneration;
         var candidateReceiver = candidate.Receiver?.ReportedAt ?? DateTimeOffset.MinValue;
         var baselineReceiver = baseline.Receiver?.ReportedAt ?? DateTimeOffset.MinValue;
         if (candidateReceiver != baselineReceiver) return candidateReceiver > baselineReceiver;
@@ -394,13 +405,14 @@ public sealed partial class ProjectConnection
         var baselineParticipation = baseline.ParticipationUpdatedAt ?? DateTimeOffset.MinValue;
         if (candidateParticipation != baselineParticipation) return candidateParticipation > baselineParticipation;
 
-        // The same report can have a renewed, shortened or released lease. Preserve the observation
+        // The same report can have a renewed, shortened or released lease, or an offline clone can
+        // advance its workspace state/request without a live receiver report. Preserve the observation
         // from the later read even when an already loaded snapshot is reapplied after a branch refresh.
         return candidateReadLater &&
             candidate.MembershipId == baseline.MembershipId &&
             candidate.ParticipationConnectorId == baseline.ParticipationConnectorId &&
-            candidate.Receiver is { ReceiverInstanceId: { } instance } &&
-            baseline.Receiver?.ReceiverInstanceId == instance;
+            ((candidate.Receiver is { ReceiverInstanceId: { } instance } && baseline.Receiver?.ReceiverInstanceId == instance)
+             || candidate.Workspace != baseline.Workspace);
     }
 
     private static MemberView MergeMemberFields(MemberView primary, MemberView secondary) => primary with

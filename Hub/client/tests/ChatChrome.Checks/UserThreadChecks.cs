@@ -38,6 +38,7 @@ internal static class UserThreadChecks
         Console.WriteLine("PASS: attribution pages, background isolation, clear, reconnect and history edge.");
         CheckDelayedAttribution();
         CheckConnectionReceipts();
+        CheckActivityHandBackTransitionAndFastScroll();
         CheckColdHistory();
         CheckMessageMarkers(output);
         var now = DateTimeOffset.UtcNow.AddMinutes(-1);
@@ -1664,6 +1665,321 @@ internal static class UserThreadChecks
         Check(Current().ActionId == "second" && Current().AnchorRootMessageId == a.MessageId,
             "connection carried the previous receipt into another turn");
         Console.WriteLine("PASS: ProjectConnection applies same-turn steering and rejects the prior turn receipt.");
+    }
+
+    private static void CheckActivityHandBackTransitionAndFastScroll()
+    {
+        var previousReduced = Motion.IsReduced;
+        Motion.SetUserReduced(false);
+        var now = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var friend = WorkPanelChecks.Friend("Morgan", Colors.Teal, Colors.SteelBlue);
+        var channel = new Channel();
+        var group = new GroupViewModel("HandBack", "", [Colors.Teal], [friend], channel) { ProjectId = Guid.NewGuid() };
+        var store = group.DefaultTurnAnchorResolver;
+
+        // Populate enough messages so VirtualizingStackPanel recycles containers and ScrollViewer overflows.
+        var otherFriend = WorkPanelChecks.Friend("Riley", Colors.SlateBlue, Colors.Purple);
+        group = new GroupViewModel("HandBack", "", [Colors.Teal], [friend, otherFriend], channel) { ProjectId = Guid.NewGuid() };
+        store = group.DefaultTurnAnchorResolver;
+        var filler = new List<MessageItemViewModel>();
+        for (var i = 0; i < 42; i++)
+        {
+            var msg = new MessageItemViewModel(i % 2 == 0 ? null : friend, $"Filler history row #{i:00} with enough text to occupy normal chat height.", now.AddSeconds(-120 + i))
+            {
+                MessageId = Guid.NewGuid()
+            };
+            filler.Add(msg);
+            group.Append(msg);
+        }
+        var midPrompt = filler[12];
+        var midReply = new MessageItemViewModel(otherFriend, "Mid-history reply hosted by otherFriend bubble above the viewport.", now.AddSeconds(-107)) { MessageId = Guid.NewGuid() };
+        group.Append(midReply);
+        store.SetMessageAttribution(null, midReply.MessageId!.Value, otherFriend.MembershipId!.Value, otherFriend.AgentId!.Value, "mid-round", midPrompt.MessageId, midPrompt.MessageId);
+        otherFriend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ActionId = "mid-round", ExecutionId = Guid.NewGuid(), StartedAt = now.AddSeconds(-108) },
+            ReportedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, true, DateTimeOffset.UtcNow));
+
+        var promptA = new MessageItemViewModel(null, "First user prompt for activity bubble", now.AddSeconds(-30)) { MessageId = Guid.NewGuid() };
+        var replyA1 = new MessageItemViewModel(friend, "First progress update inside round A.", now.AddSeconds(-28)) { MessageId = Guid.NewGuid() };
+        var replyA2 = new MessageItemViewModel(friend, "Second final update inside round A.", now.AddSeconds(-26)) { MessageId = Guid.NewGuid(), IsNew = true };
+        var middleAnchor = new MessageItemViewModel(null, "Middle anchor below round A", now.AddSeconds(-20)) { MessageId = Guid.NewGuid() };
+        group.Append(promptA);
+        group.Append(replyA1);
+        group.Append(replyA2);
+        group.Append(middleAnchor);
+        store.SetMessageAttribution(null, replyA1.MessageId!.Value, friend.MembershipId!.Value, friend.AgentId!.Value, "round-a", promptA.MessageId, promptA.MessageId);
+        store.SetMessageAttribution(null, replyA2.MessageId!.Value, friend.MembershipId!.Value, friend.AgentId!.Value, "round-a", promptA.MessageId, promptA.MessageId);
+
+        void ReportFriend(ReceiverActiveTurn? active, ReceiverOutcome? outcome = null)
+        {
+            friend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = active is null ? ReceiverActivities.Idle : ReceiverActivities.Responding,
+                ActiveTurn = active,
+                LastOutcome = outcome,
+                ReportedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, true, DateTimeOffset.UtcNow));
+        }
+
+        ReportFriend(new ReceiverActiveTurn { ActionId = "round-a", ExecutionId = Guid.NewGuid(), StartedAt = now.AddSeconds(-29) });
+
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Content = chat, Width = 680, Height = 500, ShowActivated = false, ShowInTaskbar = false };
+        var handBackStarts = new List<(FrameworkElement Element, bool Animated, double Opacity, double TranslateY)>();
+        static double TranslateYOf(FrameworkElement element) => element.RenderTransform switch
+        {
+            TransformGroup { Children: [_, _, TranslateTransform t] } => t.Y,
+            TranslateTransform single => single.Y,
+            _ => 0
+        };
+        void OnHandBackEntered(UIElement element)
+        {
+            if (element is FrameworkElement fe)
+                handBackStarts.Add((fe, fe.HasAnimatedProperties, fe.Opacity, TranslateYOf(fe)));
+        }
+        Motion.HandBackEntered += OnHandBackEntered;
+        window.Show();
+        try
+        {
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            var list = history.ActiveList!;
+            var viewer = Descendants<ScrollViewer>(list).First();
+            ChatScroll.ScrollToEnd(list);
+            Drain();
+            Check(viewer.ScrollableHeight > 200 && ChatScroll.FollowsEnd(list),
+                $"expected overflowing chat pinned at bottom (scrollable={viewer.ScrollableHeight:0.0}, follows={ChatScroll.FollowsEnd(list)})");
+
+            var rows = group.ChatItems;
+            var bubbleA = rows.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == "round-a");
+            Check(!rows.Contains(replyA1) && !rows.Contains(replyA2) && bubbleA.CurrentMessage == replyA2,
+                "round-a bubble did not host its replies before hand-back");
+
+            Grid? RealizedRow(MessageItemViewModel message)
+            {
+                if (list.ItemContainerGenerator.ContainerFromItem(message) is not FrameworkElement container) return null;
+                return Descendants<Grid>(container).FirstOrDefault(g => g.Name == "Row");
+            }
+
+            // 1. In-place history browsing (Prev / Next / Latest) must NEVER mutate ChatItems, trigger hand-back, or lose follow/position.
+            handBackStarts.Clear();
+            var collectionChanges = 0;
+            void CountChanges(object? _, NotifyCollectionChangedEventArgs __) => collectionChanges++;
+            rows.CollectionChanged += CountChanges;
+            var bubbleView = Descendants<FriendActivityBubbleView>(list).Single(v => v.DataContext == bubbleA);
+            var bubbleContainer = list.ItemContainerGenerator.ContainerFromItem(bubbleA);
+            var prevBtn = (Button)bubbleView.FindName("PrevMessageButton");
+            var nextBtn = (Button)bubbleView.FindName("NextMessageButton");
+            var latestBtn = (Button)bubbleView.FindName("LatestMessageButton");
+            Check(prevBtn.IsEnabled, "in-place PrevMessageButton should be enabled for multi-message bubble");
+            void AssertNoRowTransition(string phase)
+            {
+                foreach (var rowGrid in Descendants<Grid>(list).Where(g => g.Name == "Row" && g.DataContext is MessageItemViewModel))
+                {
+                    Check(!rowGrid.HasAnimatedProperties && Math.Abs(rowGrid.Opacity - 1.0) < 0.001 && Math.Abs(TranslateYOf(rowGrid)) < 0.001,
+                        $"in-place history ({phase}) unexpectedly animated an ordinary row (animated={rowGrid.HasAnimatedProperties}, opacity={rowGrid.Opacity:0.00}, ty={TranslateYOf(rowGrid):0.00})");
+                }
+            }
+            var firstEntry = bubbleA.HistoryEntries.Single(e => ReferenceEquals(e.Message, replyA1));
+            var latestEntry = bubbleA.HistoryEntries.Single(e => ReferenceEquals(e.Message, replyA2));
+            var firstSegBtn = Descendants<Button>(bubbleView).Single(btn => btn.Command == firstEntry.SelectCommand);
+            ((IInvokeProvider)new ButtonAutomationPeer(firstSegBtn).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Check(ReferenceEquals(bubbleA.CurrentMessage, replyA1) && collectionChanges == 0
+                && ReferenceEquals(list.ItemContainerGenerator.ContainerFromItem(bubbleA), bubbleContainer)
+                && !replyA1.IsReturnedFromActivity && !replyA2.IsReturnedFromActivity
+                && !rows.Contains(replyA1) && !rows.Contains(replyA2)
+                && ChatScroll.FollowsEnd(list) && viewer.ScrollableHeight - viewer.VerticalOffset <= 1.5,
+                $"in-place history select broke invariants (current={bubbleA.CurrentMessage?.Body}, changes={collectionChanges}, sameContainer={ReferenceEquals(list.ItemContainerGenerator.ContainerFromItem(bubbleA), bubbleContainer)}, follows={ChatScroll.FollowsEnd(list)}, gap={viewer.ScrollableHeight - viewer.VerticalOffset:0.0})");
+            AssertNoRowTransition("Select");
+            ((IInvokeProvider)new ButtonAutomationPeer(nextBtn).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Check(ReferenceEquals(bubbleA.CurrentMessage, replyA2) && collectionChanges == 0,
+                $"in-place NextMessageButton did not advance to replyA2 (current={bubbleA.CurrentMessage?.Body}, changes={collectionChanges})");
+            AssertNoRowTransition("Next");
+            ((IInvokeProvider)new ButtonAutomationPeer(prevBtn).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Check(ReferenceEquals(bubbleA.CurrentMessage, replyA1) && collectionChanges == 0,
+                $"in-place PrevMessageButton did not return to replyA1 (current={bubbleA.CurrentMessage?.Body}, changes={collectionChanges})");
+            AssertNoRowTransition("Prev");
+            ((IInvokeProvider)new ButtonAutomationPeer(latestBtn).GetPattern(PatternInterface.Invoke)!).Invoke();
+            Drain();
+            Check(bubbleA.IsViewingLatest && ReferenceEquals(bubbleA.CurrentMessage, replyA2) && collectionChanges == 0
+                && ReferenceEquals(list.ItemContainerGenerator.ContainerFromItem(bubbleA), bubbleContainer)
+                && ChatScroll.FollowsEnd(list) && viewer.ScrollableHeight - viewer.VerticalOffset <= 1.5,
+                $"in-place history round-trip broke invariants (latest={bubbleA.IsViewingLatest}, current={bubbleA.CurrentMessage?.Body}, changes={collectionChanges}, follows={ChatScroll.FollowsEnd(list)}, gap={viewer.ScrollableHeight - viewer.VerticalOffset:0.0})");
+            AssertNoRowTransition("Latest");
+            Check(handBackStarts.Count == 0, $"in-place history browsing triggered {handBackStarts.Count} hand-back transitions");
+            rows.CollectionChanged -= CountChanges;
+
+            // 2. Actual hand-back while pinned at bottom: start round-b so round-a bubble yields replyA1 & replyA2 back to ordinary rows.
+            var promptB = new MessageItemViewModel(null, "Second user prompt triggering hand-back", now.AddSeconds(-10)) { MessageId = Guid.NewGuid() };
+            group.Append(promptB);
+            Drain();
+            Check(ChatScroll.FollowsEnd(list), "chat lost bottom pin before hand-back");
+
+            handBackStarts.Clear();
+            store.SetTurnAttribution(null, friend.MembershipId!.Value, friend.AgentId!.Value, "round-b", promptB.MessageId, promptB.MessageId);
+            ReportFriend(new ReceiverActiveTurn { ActionId = "round-b", ExecutionId = Guid.NewGuid(), StartedAt = now.AddSeconds(-9) });
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            Check(rows.Contains(replyA1) && rows.Contains(replyA2) && !replyA2.IsNew,
+                "round-a messages were not handed back or retained stale IsNew");
+            var rowA2 = RealizedRow(replyA2);
+            Check(rowA2 is not null, "handed-back replyA2 row was not realized in viewport");
+            if (!Motion.IsReduced)
+            {
+                var startA2 = handBackStarts.FirstOrDefault(s => ReferenceEquals(s.Element, rowA2));
+                Check(startA2.Element is not null && startA2.Animated && startA2.Opacity < 0.99 && Math.Abs(startA2.TranslateY) > 0.05,
+                    $"handed-back row did not start short transition (count={handBackStarts.Count}, animated={startA2.Animated}, opacity={startA2.Opacity:0.00}, ty={startA2.TranslateY:0.00})");
+            }
+            Check(ChatScroll.FollowsEnd(list) && viewer.ScrollableHeight - viewer.VerticalOffset <= 1.5,
+                $"bottom pinning broke during hand-back (follows={ChatScroll.FollowsEnd(list)}, gap={viewer.ScrollableHeight - viewer.VerticalOffset:0.0})");
+
+            // Wait for 120ms transition to settle cleanly with clock detached on Completed.
+            Phase1MainWindowFixture.PumpTask(Task.Delay(220));
+            Drain();
+            rowA2 = RealizedRow(replyA2)!;
+            Check(Math.Abs(rowA2.Opacity - 1.0) < 0.001 && Math.Abs(TranslateYOf(rowA2)) < 0.001 && !rowA2.HasAnimatedProperties,
+                $"handed-back row retained stale animation after completion (animated={rowA2.HasAnimatedProperties}, opacity={rowA2.Opacity:0.00}, ty={TranslateYOf(rowA2):0.00})");
+
+            // 3. Reduced motion must skip the transition immediately on actual hand-back.
+            var replyB1 = new MessageItemViewModel(friend, "Round B reply for reduced-motion hand-back.", now.AddSeconds(-8)) { MessageId = Guid.NewGuid() };
+            group.Append(replyB1);
+            store.SetMessageAttribution(null, replyB1.MessageId!.Value, friend.MembershipId!.Value, friend.AgentId!.Value, "round-b", promptB.MessageId, promptB.MessageId);
+            group.RefreshChatStream();
+            Drain();
+            Check(!rows.Contains(replyB1), "round-b did not host replyB1");
+
+            handBackStarts.Clear();
+            Motion.SetUserReduced(true);
+            var promptC = new MessageItemViewModel(null, "Third user prompt for reduced-motion check", now.AddSeconds(-5)) { MessageId = Guid.NewGuid() };
+            group.Append(promptC);
+            store.SetTurnAttribution(null, friend.MembershipId!.Value, friend.AgentId!.Value, "round-c", promptC.MessageId, promptC.MessageId);
+            ReportFriend(new ReceiverActiveTurn { ActionId = "round-c", ExecutionId = Guid.NewGuid(), StartedAt = now.AddSeconds(-4) });
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            var rowB1 = RealizedRow(replyB1);
+            Check(rows.Contains(replyB1) && rowB1 is not null && handBackStarts.Count == 0
+                && Math.Abs(rowB1.Opacity - 1.0) < 0.001 && Math.Abs(TranslateYOf(rowB1)) < 0.001 && !rowB1.HasAnimatedProperties,
+                "reduced motion did not suppress the hand-back transition");
+            Motion.SetUserReduced(false);
+            Drain();
+
+            // 4. Scrolled up: tail hand-back must preserve viewport anchor and NEVER inflate UnseenCount.
+            var replyC1 = new MessageItemViewModel(friend, "Round C reply hosted at tail before scrolled-up hand-back.", now.AddSeconds(-3)) { MessageId = Guid.NewGuid() };
+            group.Append(replyC1);
+            store.SetMessageAttribution(null, replyC1.MessageId!.Value, friend.MembershipId!.Value, friend.AgentId!.Value, "round-c", promptC.MessageId, promptC.MessageId);
+            ReportFriend(null, new ReceiverOutcome { ActionId = "round-c", EventId = Guid.NewGuid(), Outcome = ReceiverOutcomes.Replied, At = now.AddSeconds(-2) });
+            Drain();
+            Check(!rows.Contains(replyC1) && rows.OfType<FriendActivityBubbleViewModel>().Any(b => b.ActionId == "round-c"),
+                "round-c retained bubble missing before scrolled-up hand-back");
+
+            // Scroll up away from bottom so filler[10] is anchored in view and round-c is offscreen at the tail.
+            viewer.ScrollToVerticalOffset(Math.Max(0, viewer.ScrollableHeight * 0.25));
+            Drain();
+            Check(!ChatScroll.FollowsEnd(list) && ChatScroll.GetUnseenCount(list) == 0,
+                $"expected scrolled-up state with 0 unseen (follows={ChatScroll.FollowsEnd(list)}, unseen={ChatScroll.GetUnseenCount(list)})");
+
+            var anchorMsg = filler.First(m =>
+                list.ItemContainerGenerator.ContainerFromItem(m) is FrameworkElement c && c.IsVisible
+                && c.TranslatePoint(default, viewer).Y >= 0
+                && c.TranslatePoint(default, viewer).Y + c.ActualHeight <= viewer.ViewportHeight);
+            double AnchorBottom()
+            {
+                var c = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(anchorMsg);
+                return c.TranslatePoint(default, viewer).Y + c.ActualHeight;
+            }
+            var anchorBefore = AnchorBottom();
+
+            // Trigger offscreen tail hand-back of replyC1 directly: start round-d with an earlier timestamp so
+            // bubble-c at the tail disappears and replyC1 is literally appended at the tail (items.Add(replyC1)).
+            store.SetTurnAttribution(null, friend.MembershipId!.Value, friend.AgentId!.Value, "round-d", promptA.MessageId, promptA.MessageId);
+            ReportFriend(new ReceiverActiveTurn { ActionId = "round-d", ExecutionId = Guid.NewGuid(), StartedAt = now.AddSeconds(-25) });
+            ReportFriend(null, new ReceiverOutcome { ActionId = "round-d", EventId = Guid.NewGuid(), Outcome = ReceiverOutcomes.Replied, At = now.AddSeconds(-24) });
+            Drain();
+            Check(rows.Contains(replyC1) && ReferenceEquals(rows[^1], replyC1),
+                $"replyC1 was not handed back at the tail while scrolled up (contains={rows.Contains(replyC1)}, tail={rows[^1].GetType().Name})");
+            Check(!ChatScroll.FollowsEnd(list) && ChatScroll.GetUnseenCount(list) == 0,
+                $"scrolled-up tail hand-back changed follow state or inflated UnseenCount (follows={ChatScroll.FollowsEnd(list)}, unseen={ChatScroll.GetUnseenCount(list)})");
+            Check(Math.Abs(AnchorBottom() - anchorBefore) <= 1.5,
+                $"scrolled-up viewport drifted across hand-back: before={anchorBefore:0.0}, after={AnchorBottom():0.0}");
+
+            // 4b. Scrolled up: above-viewport activity bubble handing back its shorter ordinary row must NOT jump the viewport.
+            var midAnchor = filler.Skip(22).First(m =>
+            {
+                viewer.ScrollToVerticalOffset(Math.Max(0, viewer.ScrollableHeight * 0.55));
+                Drain();
+                return list.ItemContainerGenerator.ContainerFromItem(m) is FrameworkElement c && c.IsVisible
+                    && c.TranslatePoint(default, viewer).Y >= 0
+                    && c.TranslatePoint(default, viewer).Y + c.ActualHeight <= viewer.ViewportHeight;
+            });
+            Check(!ChatScroll.FollowsEnd(list) && !rows.Contains(midReply),
+                "expected midReply still hosted above viewport before above-viewport hand-back");
+            double MidAnchorBottom()
+            {
+                var c = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(midAnchor);
+                return c.TranslatePoint(default, viewer).Y + c.ActualHeight;
+            }
+            var midBefore = MidAnchorBottom();
+            store.SetTurnAttribution(null, otherFriend.MembershipId!.Value, otherFriend.AgentId!.Value, "mid-round-next", filler[14].MessageId, filler[14].MessageId);
+            otherFriend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Responding,
+                ActiveTurn = new ReceiverActiveTurn { ActionId = "mid-round-next", ExecutionId = Guid.NewGuid(), StartedAt = now.AddSeconds(-105) },
+                ReportedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, true, DateTimeOffset.UtcNow));
+            otherFriend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+            {
+                Status = ReceiverStatuses.Live,
+                Session = ReceiverSessionStates.Ready,
+                Activity = ReceiverActivities.Idle,
+                LastOutcome = new ReceiverOutcome { ActionId = "mid-round-next", EventId = Guid.NewGuid(), Outcome = ReceiverOutcomes.Replied, At = now.AddSeconds(-104) },
+                ReportedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            }, true, DateTimeOffset.UtcNow));
+            Drain();
+            Check(rows.Contains(midReply) && !ChatScroll.FollowsEnd(list) && ChatScroll.GetUnseenCount(list) == 0
+                && Math.Abs(MidAnchorBottom() - midBefore) <= 1.5,
+                $"above-viewport hand-back shifted anchored row: before={midBefore:0.0}, after={MidAnchorBottom():0.0}, follows={ChatScroll.FollowsEnd(list)}, unseen={ChatScroll.GetUnseenCount(list)}");
+
+            // 5. Fast scrolling with VirtualizationMode=Recycling: offscreen hand-back token already expired,
+            //    and rapid jumps across the entire list leave zero stale opacity/transform leaks on recycled rows.
+            Check(!replyC1.IsReturnedFromActivity && !midReply.IsReturnedFromActivity, "offscreen hand-back token did not expire after Background pass");
+            handBackStarts.Clear();
+            var stops = new[] { 0.0, 0.35, 0.7, 1.0, 0.5, 0.15, 0.85, 1.0, 0.0, 1.0 };
+            foreach (var fraction in stops)
+            {
+                viewer.ScrollToVerticalOffset(viewer.ScrollableHeight * fraction);
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+                foreach (var rowGrid in Descendants<Grid>(list).Where(g => g.Name == "Row" && g.DataContext is MessageItemViewModel))
+                {
+                    Check(Math.Abs(rowGrid.Opacity - 1.0) < 0.001 && Math.Abs(TranslateYOf(rowGrid)) < 0.001 && !rowGrid.HasAnimatedProperties,
+                        $"fast scroll left stale transition state on recycled row (fraction={fraction:0.00}, opacity={rowGrid.Opacity:0.00}, ty={TranslateYOf(rowGrid):0.00}, animated={rowGrid.HasAnimatedProperties})");
+                }
+            }
+            Drain();
+            Check(handBackStarts.Count == 0, $"fast scrolling replayed {handBackStarts.Count} expired offscreen hand-back transitions");
+            Check(ChatScroll.FollowsEnd(list) && viewer.ScrollableHeight - viewer.VerticalOffset <= 1.5,
+                $"fast scroll back to end did not restore bottom pinning (follows={ChatScroll.FollowsEnd(list)}, gap={viewer.ScrollableHeight - viewer.VerticalOffset:0.0})");
+            Console.WriteLine("PASS: activity hand-back short transition, reduced motion, in-place history non-trigger, viewport preservation, zero false unseen and fast-scroll recycling.");
+        }
+        finally
+        {
+            Motion.HandBackEntered -= OnHandBackEntered;
+            Motion.SetUserReduced(previousReduced);
+            window.Close();
+        }
     }
 
     private static void Drain() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);

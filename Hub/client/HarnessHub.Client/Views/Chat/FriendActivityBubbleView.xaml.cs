@@ -233,9 +233,10 @@ public partial class FriendActivityBubbleView : UserControl
 
     private void OnAvatarClick(object sender, RoutedEventArgs args)
     {
-        if (Bubble?.Member is not { } member) return;
-        if (ResolveOpenMemberCommand() is { } command && command.CanExecute(member))
-            command.Execute(member);
+        if (Bubble is not { } bubble) return;
+        var resolved = bubble.Group.ResolveCurrentMember(bubble.Member);
+        if (ResolveOpenMemberCommand() is { } command && command.CanExecute(resolved))
+            command.Execute(resolved);
     }
 
     private void OnAvatarMenuOpened(object sender, RoutedEventArgs args)
@@ -247,8 +248,9 @@ public partial class FriendActivityBubbleView : UserControl
             menu.IsOpen = false;
             return;
         }
-        MemberMenu.Build(menu, bubble.Group, bubble.Member, ResolveOpenMemberCommand(),
-            openModelPicker: () => RaiseEvent(new MemberRoutedEventArgs(OpenModelPickerRequestedEvent, bubble.Member)),
+        var resolved = bubble.Group.ResolveCurrentMember(bubble.Member);
+        MemberMenu.Build(menu, bubble.Group, resolved, ResolveOpenMemberCommand(),
+            openModelPicker: () => RaiseEvent(new MemberRoutedEventArgs(OpenModelPickerRequestedEvent, resolved)),
             host: FindHost(), sourceMessageId: bubble.BuildListNavigationTarget().MessageId);
     }
 

@@ -7,8 +7,33 @@ namespace HarnessHub.Client.ViewModels.Chat;
 
 public abstract class ChatItemViewModel : ObservableObject
 {
+    private const long HandBackTransitionWindowMs = 350;
     private bool isNew;
     private bool isChatChild;
+    private long handBackTransitionExpiresAt;
+
+    /// <summary>
+    /// True briefly when this row was just handed back from an activity bubble to the ordinary
+    /// message stream, so the view plays a short settle transition once and scroll tracking does
+    /// not count the already-visible message as newly arrived unseen content.
+    /// </summary>
+    internal bool IsReturnedFromActivity =>
+        handBackTransitionExpiresAt != 0 && Environment.TickCount64 <= handBackTransitionExpiresAt;
+
+    internal void MarkReturnedFromActivity()
+    {
+        IsNew = false;
+        handBackTransitionExpiresAt = Environment.TickCount64 + HandBackTransitionWindowMs;
+    }
+
+    internal bool ConsumeReturnedFromActivity()
+    {
+        var expiresAt = handBackTransitionExpiresAt;
+        handBackTransitionExpiresAt = 0;
+        return expiresAt != 0 && Environment.TickCount64 <= expiresAt;
+    }
+
+    internal void ClearReturnedFromActivity() => handBackTransitionExpiresAt = 0;
 
     // Projection only. The list and wire thread still use the original parent.
     public bool IsChatChild

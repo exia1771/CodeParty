@@ -64,8 +64,9 @@ public partial class ChatView : UserControl
         if (sender is not ContextMenu menu) return;
         if (menu.PlacementTarget is Button { Tag: GroupViewModel group, CommandParameter: ViewModels.Members.MemberViewModel member } button)
         {
-            Members.MemberMenu.Build(menu, group, member, button.Command ?? ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
-                openModelPicker: ReferenceEquals(group, ObservedGroup) ? () => OpenModelPickerPopup(member) : null,
+            var resolved = group.ResolveCurrentMember(member);
+            Members.MemberMenu.Build(menu, group, resolved, button.Command ?? ResolveOpenMemberCommand(), SetSessionFeedbackVisible,
+                openModelPicker: ReferenceEquals(group, ObservedGroup) ? () => OpenModelPickerPopup(resolved) : null,
                 host: DataContext as IChatHost,
                 sourceMessageId: button.DataContext switch
                 {
@@ -1866,6 +1867,10 @@ public partial class ChatView : UserControl
     private ConversationWorkspaceViewModel? observedWorkspaceSessions;
     private bool trackingSessionFeedback;
 
+    internal bool IsObserving(GroupViewModel? group) => group is not null && ReferenceEquals(ObservedGroup, group);
+
+    internal void NotifySessionFeedback(bool restarted) => SetSessionFeedbackVisible(restarted);
+
     private void SetSessionFeedbackVisible(bool restarted)
     {
         if (BarSessionFeedback is null) return;
@@ -1965,6 +1970,7 @@ public partial class ChatView : UserControl
     {
         if (ObservedGroup is not { HasModelPicker: true } group) return null;
         if (Window.GetWindow(this) is not { } owner) return null;
+        member = member is not null ? group.ResolveCurrentMember(member) : null;
         var existing = ModelPickerWindow ?? ModelPickerWindow.FindOpen(owner, group);
         if (existing is not null && !ReferenceEquals(existing, ModelPickerWindow))
         {
@@ -2130,9 +2136,12 @@ public partial class ChatView : UserControl
 
     private void OnChatItemLoaded(object sender, RoutedEventArgs eventArgs) => PlayEntrance((FrameworkElement)sender);
 
+    private void OnChatItemUnloaded(object sender, RoutedEventArgs eventArgs) => Motion.ResetEntrance((FrameworkElement)sender);
+
     private void OnChatItemDataContextChanged(object sender, DependencyPropertyChangedEventArgs eventArgs)
     {
         var element = (FrameworkElement)sender;
+        Motion.ResetEntrance(element);
         if (element.IsLoaded)
         {
             PlayEntrance(element);
@@ -2141,8 +2150,14 @@ public partial class ChatView : UserControl
 
     private static void PlayEntrance(FrameworkElement element)
     {
-        // Recycled containers re-bind instead of reloading; either way each new item animates once.
-        if (element.DataContext is ChatItemViewModel { IsNew: true } item)
+        // Recycled containers re-bind instead of reloading; either way each item animates once.
+        if (element.DataContext is not ChatItemViewModel item) return;
+        if (item.ConsumeReturnedFromActivity())
+        {
+            Motion.EnterHandBack(element);
+            return;
+        }
+        if (item.IsNew)
         {
             item.IsNew = false;
             Motion.Enter(element, offsetY: 14);

@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -94,10 +95,11 @@ public static class ChatScroll
     /// <summary>Predicate distinguishing message/card entries from chrome spacers or dividers for unseen visibility checks.</summary>
     public static Func<object, bool>? IsMessageItem { get; set; }
 
-    /// <summary>Allows a projected timeline collection to suppress history-prepend anchoring for inline thread expansions.</summary>
+    /// <summary>Allows a projected timeline collection to coordinate insert anchoring and viewport holds around row re-projection.</summary>
     internal interface IScrollAnchorPolicy
     {
         bool SuppressInsertHold { get; }
+        event Action? PreserveViewportRequested;
     }
 
     internal static bool FollowsEnd(ItemsControl list) =>
@@ -324,6 +326,8 @@ public static class ChatScroll
         private int operation;
         private int followPasses;
         private DispatcherOperation? pending;
+        private IScrollAnchorPolicy? anchorPolicy;
+        private DependencyPropertyDescriptor? itemsSourceDescriptor;
 
         public bool IsAtEnd => atBottom;
 
@@ -881,6 +885,9 @@ public static class ChatScroll
             viewer.ScrollChanged += OnScrollChanged;
             itemsHost = FindDescendant<VirtualizingPanel>(list);
             itemsHost?.AddHandler(FrameworkElement.RequestBringIntoViewEvent, new RequestBringIntoViewEventHandler(OnWholeElementBringIntoView));
+            itemsSourceDescriptor ??= DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(ItemsControl));
+            itemsSourceDescriptor?.AddValueChanged(list, OnItemsSourceChanged);
+            SyncAnchorPolicy();
             ScrollToEnd();
         }
 
@@ -889,6 +896,8 @@ public static class ChatScroll
             CancelPending();
             LocalAppend = null;
             renderingBodies.Clear();
+            itemsSourceDescriptor?.RemoveValueChanged(list, OnItemsSourceChanged);
+            UnsubscribeAnchorPolicy();
             itemsHost?.RemoveHandler(FrameworkElement.RequestBringIntoViewEvent, new RequestBringIntoViewEventHandler(OnWholeElementBringIntoView));
             itemsHost = null;
             if (viewer is not null)
@@ -897,6 +906,26 @@ public static class ChatScroll
                 viewer = null;
             }
         }
+
+        private void OnItemsSourceChanged(object? sender, EventArgs args) => SyncAnchorPolicy();
+
+        private void SyncAnchorPolicy()
+        {
+            var next = list.ItemsSource as IScrollAnchorPolicy;
+            if (ReferenceEquals(anchorPolicy, next)) return;
+            UnsubscribeAnchorPolicy();
+            anchorPolicy = next;
+            if (anchorPolicy is not null) anchorPolicy.PreserveViewportRequested += OnPreserveViewportRequested;
+        }
+
+        private void UnsubscribeAnchorPolicy()
+        {
+            if (anchorPolicy is null) return;
+            anchorPolicy.PreserveViewportRequested -= OnPreserveViewportRequested;
+            anchorPolicy = null;
+        }
+
+        private void OnPreserveViewportRequested() => Hold(insertedAt: null);
 
         private void OnMouseWheel(object sender, MouseWheelEventArgs eventArgs)
         {
@@ -1186,7 +1215,9 @@ public static class ChatScroll
             {
                 var predicate = IsMessageItem;
                 var count = eventArgs.NewItems.Cast<object>()
-                    .Count(item => !ReferenceEquals(item, localAppend) && (predicate?.Invoke(item) ?? true));
+                    .Count(item => !ReferenceEquals(item, localAppend)
+                        && item is not ChatItemViewModel { IsReturnedFromActivity: true }
+                        && (predicate?.Invoke(item) ?? true));
                 if (count > 0) SetUnseenCount(list, GetUnseenCount(list) + count);
             }
         }

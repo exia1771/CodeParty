@@ -111,33 +111,106 @@ public static class Motion
         stop.BeginAnimation(GradientStop.ColorProperty, animation, HandoffBehavior.SnapshotAndReplace);
     }
 
+    private static readonly DependencyProperty EntranceGenerationProperty = DependencyProperty.RegisterAttached(
+        "EntranceGeneration", typeof(int), typeof(Motion), new PropertyMetadata(0));
+
+    private static int NextEntranceGeneration(UIElement element)
+    {
+        var next = (int)element.GetValue(EntranceGenerationProperty) + 1;
+        element.SetValue(EntranceGenerationProperty, next);
+        return next;
+    }
+
     /// <summary>Fade and slide in from an offset; used for new messages, opened panels and switched content.</summary>
-    public static void Enter(UIElement element, double offsetX = 0, double offsetY = 10, TimeSpan? duration = null)
+    public static void Enter(UIElement element, double offsetX = 0, double offsetY = 10, TimeSpan? duration = null, double fromOpacity = 0)
     {
         var span = duration ?? Expand;
-        var translate = EnsureTranslate(element);
         if (IsReduced)
         {
-            element.BeginAnimation(UIElement.OpacityProperty, null);
-            translate.BeginAnimation(TranslateTransform.XProperty, null);
-            translate.BeginAnimation(TranslateTransform.YProperty, null);
-            element.Opacity = 1;
-            translate.X = 0;
-            translate.Y = 0;
+            ResetEntrance(element);
             return;
         }
 
+        var generation = NextEntranceGeneration(element);
+        var translate = EnsureTranslate(element);
         // Drop the clocks of a previous run first; otherwise their held end values hide the
         // new start values and the second entrance animates from 1 to 1.
         element.BeginAnimation(UIElement.OpacityProperty, null);
         translate.BeginAnimation(TranslateTransform.XProperty, null);
         translate.BeginAnimation(TranslateTransform.YProperty, null);
-        element.Opacity = 0;
+        element.Opacity = fromOpacity;
         translate.X = offsetX;
         translate.Y = offsetY;
-        To(element, UIElement.OpacityProperty, 1, span);
-        To(translate, TranslateTransform.XProperty, 0, span);
-        To(translate, TranslateTransform.YProperty, 0, span);
+
+        var opacityAnimation = new DoubleAnimation(fromOpacity, 1, new Duration(span)) { EasingFunction = EaseOut };
+        opacityAnimation.Completed += (_, _) =>
+        {
+            if ((int)element.GetValue(EntranceGenerationProperty) == generation)
+            {
+                element.BeginAnimation(UIElement.OpacityProperty, null);
+                element.Opacity = 1;
+            }
+        };
+        element.BeginAnimation(UIElement.OpacityProperty, opacityAnimation, HandoffBehavior.SnapshotAndReplace);
+
+        if (offsetX != 0)
+        {
+            var xAnimation = new DoubleAnimation(offsetX, 0, new Duration(span)) { EasingFunction = EaseOut };
+            xAnimation.Completed += (_, _) =>
+            {
+                if ((int)element.GetValue(EntranceGenerationProperty) == generation)
+                {
+                    translate.BeginAnimation(TranslateTransform.XProperty, null);
+                    translate.X = 0;
+                }
+            };
+            translate.BeginAnimation(TranslateTransform.XProperty, xAnimation, HandoffBehavior.SnapshotAndReplace);
+        }
+
+        if (offsetY != 0)
+        {
+            var yAnimation = new DoubleAnimation(offsetY, 0, new Duration(span)) { EasingFunction = EaseOut };
+            yAnimation.Completed += (_, _) =>
+            {
+                if ((int)element.GetValue(EntranceGenerationProperty) == generation)
+                {
+                    translate.BeginAnimation(TranslateTransform.YProperty, null);
+                    translate.Y = 0;
+                }
+            };
+            translate.BeginAnimation(TranslateTransform.YProperty, yAnimation, HandoffBehavior.SnapshotAndReplace);
+        }
+    }
+
+    internal static event Action<UIElement>? HandBackEntered;
+
+    /// <summary>Short, layout-neutral settle transition when an activity bubble hands back an ordinary message row.</summary>
+    public static void EnterHandBack(UIElement element)
+    {
+        Enter(element, offsetX: 0, offsetY: 4, duration: Feedback, fromOpacity: 0.35);
+        if (!IsReduced) HandBackEntered?.Invoke(element);
+    }
+
+    /// <summary>Clears any active or held entrance animation clocks so recycled or unloaded rows snap cleanly to rest.</summary>
+    public static void ResetEntrance(UIElement element)
+    {
+        NextEntranceGeneration(element);
+        element.BeginAnimation(UIElement.OpacityProperty, null);
+        element.Opacity = 1;
+        if (element.RenderTransform is TransformGroup { Children: [ScaleTransform, RotateTransform, TranslateTransform translate] })
+        {
+            translate.BeginAnimation(TranslateTransform.XProperty, null);
+            translate.BeginAnimation(TranslateTransform.YProperty, null);
+            translate.X = 0;
+            translate.Y = 0;
+        }
+        else if (element.RenderTransform is TranslateTransform single)
+        {
+            single.BeginAnimation(TranslateTransform.XProperty, null);
+            single.BeginAnimation(TranslateTransform.YProperty, null);
+            single.X = 0;
+            single.Y = 0;
+        }
     }
 
     /// <summary>Dialog entrance: a slight zoom from 96% with a fade, like a Windows content dialog.</summary>

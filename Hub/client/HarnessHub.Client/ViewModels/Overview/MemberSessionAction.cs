@@ -53,7 +53,10 @@ public sealed class MemberSessionAction
             return Unavailable(Loc.T("Work.0048"), Loc.T("Work.0049"), Loc.T("Work.0050"));
         if (group.WorkspaceSessions is not { } sessions)
             return Unavailable(Loc.T("Work.0051"), Loc.T("Work.0052"), Loc.T("Work.0053"));
-        var entry = sessions.Members.FirstOrDefault(item => member.MembershipId is { } id && item.MembershipId == id);
+        var resolved = group.FindCurrentMember(member);
+        if (resolved is null)
+            return Unavailable(Loc.T("Work.0054"), Loc.T("Work.0055"), Loc.T("Work.0056"));
+        var entry = sessions.Members.FirstOrDefault(item => resolved.MembershipId is { } id && item.MembershipId == id);
         if (entry is null)
             return Unavailable(Loc.T("Work.0054"), Loc.T("Work.0055"), Loc.T("Work.0056"));
         // 2026-11-08: the target is the session of the branch this window shows (an extra branch has its own session);

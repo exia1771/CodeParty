@@ -22,28 +22,34 @@ public static class MemberMenu
         Action<bool>? restarted = null, Action? openModelPicker = null, IChatHost? host = null, Guid? sourceMessageId = null)
     {
         menu.Items.Clear();
+        var currentMember = group?.FindCurrentMember(member);
+        var resolved = currentMember ?? member;
+        var chatView = ResolveChatView(menu.PlacementTarget);
+        var notifyRestarted = restarted
+            ?? (chatView is not null && chatView.IsObserving(group) ? chatView.NotifySessionFeedback : null);
+
         menu.Items.Add(new MenuItem
         {
-            Header = Loc.T("Member.0564"), Command = openDetail, CommandParameter = member,
+            Header = Loc.T("Member.0564"), Command = openDetail, CommandParameter = resolved,
             Icon = new HubIcon { Kind = "Person", Width = 14, Height = 14 }
         });
 
-        var failure = FindWorkspaceFailure(group, member);
+        var failure = FindWorkspaceFailure(group, resolved);
         if (group is not null)
         {
-            AddJumpToActivity(menu, group, member);
-            AddSideQuestion(menu, group, member, sourceMessageId);
-            AddModelPicker(menu, group, member, openModelPicker);
-            AddReceiverPicker(menu, group, member, failure);
+            AddJumpToActivity(menu, group, resolved);
+            AddSideQuestion(menu, group, resolved, sourceMessageId);
+            AddModelPicker(menu, group, resolved, openModelPicker);
+            AddReceiverPicker(menu, group, resolved, failure);
             AddWorkspaceFolderPicker(menu, group, failure);
-            AddBrowserSitesAction(menu, group, member);
-            AddCloneAction(menu, group, member);
+            AddBrowserSitesAction(menu, group, resolved);
+            AddCloneAction(menu, group, resolved);
         }
 
-        var action = MemberSessionAction.For(group, member);
+        var action = MemberSessionAction.For(group, resolved);
         // The failed-workspace fallback starts a fresh native session. An offline
         // clone can only be restarted through the Hub's explicit reconnect capability.
-        var offlineClone = action.IsOfflineClone || member.IsClone && !member.Receiver.IsLive;
+        var offlineClone = action.IsOfflineClone || (resolved.IsClone && !resolved.Receiver.IsLive);
         var useFailureRetry = !offlineClone && !action.CanRetryResume && failure is { HasReceiptFailure: true, CanRetry: true };
         var retryTip = !offlineClone && failure is { HasReceiptFailure: true } ? failure.AccessibleText : action.RetryResumeReason;
         var retryResume = new MenuItem
@@ -54,19 +60,19 @@ public static class MemberMenu
             Icon = new HubIcon { Kind = "Refresh", Width = 14, Height = 14 }
         };
         ToolTipService.SetShowOnDisabled(retryResume, true);
-        AutomationProperties.SetName(retryResume, Loc.F("Member.0565", member.Name));
+        AutomationProperties.SetName(retryResume, Loc.F("Member.0565", resolved.Name));
         AutomationProperties.SetHelpText(retryResume, retryTip ?? string.Empty);
         retryResume.Click += (_, _) =>
         {
             if (action.CanRetryResume)
             {
                 var started = action.RetryResume();
-                restarted?.Invoke(started);
+                notifyRestarted?.Invoke(started);
             }
             else if (useFailureRetry && failure!.RetryCommand.CanExecute(null))
             {
                 failure.RetryCommand.Execute(null);
-                restarted?.Invoke(true);
+                notifyRestarted?.Invoke(true);
             }
         };
         menu.Items.Add(retryResume);
@@ -81,20 +87,20 @@ public static class MemberMenu
         restart.Click += (_, _) =>
         {
             var started = action.Restart();
-            restarted?.Invoke(started);
+            notifyRestarted?.Invoke(started);
         };
         menu.Items.Add(restart);
 
         var resolvedHost = host ?? ResolveChatHost(menu.PlacementTarget);
-        var canRemoveFromGroup = group is not null && group.CanRemoveMember(member);
+        var canRemoveFromGroup = group is not null && group.CanRemoveMember(resolved);
         var isLiveParticipant = group is not null
-            && (group.Members.Contains(member)
-                || ReferenceEquals(group.DirectFriend, member)
-                || (group.IsDirect && member.AgentId is { } directId && group.DirectAgentId == directId));
+            && (currentMember is not null
+                || ReferenceEquals(group.DirectFriend, resolved)
+                || (group.IsDirect && resolved.AgentId is { } directId && group.DirectAgentId == directId));
         var canDeleteFriend = (group is null || (!group.IsTaskConversation && isLiveParticipant))
-            && !member.IsClone
-            && member.AgentId is not null
-            && resolvedHost?.CanDeleteFriend(member) == true;
+            && !resolved.IsClone
+            && resolved.AgentId is not null
+            && resolvedHost?.CanDeleteFriend(resolved) == true;
         if (canRemoveFromGroup || canDeleteFriend)
         {
             menu.Items.Add(new Separator());
@@ -104,21 +110,21 @@ public static class MemberMenu
                 {
                     Header = Loc.T("Chat.MenuRemoveFromGroup"),
                     Icon = new HubIcon { Kind = "Close", Width = 14, Height = 14 },
-                    ToolTip = member.IsClone
-                        ? Loc.F("Chat.MenuRemoveFromGroupCloneTip", member.Name)
-                        : Loc.F("Chat.MenuRemoveFromGroupTip", member.Name, group!.Name)
+                    ToolTip = resolved.IsClone
+                        ? Loc.F("Chat.MenuRemoveFromGroupCloneTip", resolved.Name)
+                        : Loc.F("Chat.MenuRemoveFromGroupTip", resolved.Name, group!.Name)
                 };
-                AutomationProperties.SetName(removeItem, Loc.F("Chat.0520", member.Name));
+                AutomationProperties.SetName(removeItem, Loc.F("Chat.0520", resolved.Name));
                 removeItem.Click += async (_, _) =>
                 {
-                    if (!group!.CanRemoveMember(member)) return;
+                    if (!group!.CanRemoveMember(resolved)) return;
                     var owner = menu.PlacementTarget is DependencyObject target ? Window.GetWindow(target) : null;
-                    var effect = member.IsClone ? Loc.T("Chat.0528") : Loc.T("Chat.MenuRemoveFromGroupConfirmBody");
+                    var effect = resolved.IsClone ? Loc.T("Chat.0528") : Loc.T("Chat.MenuRemoveFromGroupConfirmBody");
                     await Shell.ConfirmWindow.AskAsync(owner, new ConfirmRequest(
                         Loc.T("Chat.MenuRemoveFromGroup"),
-                        Loc.F("Chat.0530", member.Name, group.Name, effect),
+                        Loc.F("Chat.0530", resolved.Name, group.Name, effect),
                         Loc.T("Chat.0531"),
-                        () => group.RemoveMemberAsync(member),
+                        () => group.RemoveMemberAsync(resolved),
                         Loc.T("Chat.0532")));
                 };
                 menu.Items.Add(removeItem);
@@ -133,12 +139,12 @@ public static class MemberMenu
                     ToolTip = Loc.T("Shell.0090") + Loc.T("Shell.0091")
                 };
                 deleteItem.SetResourceReference(Control.ForegroundProperty, "Brush.Danger");
-                AutomationProperties.SetName(deleteItem, Loc.F("Member.0516", member.Name));
+                AutomationProperties.SetName(deleteItem, Loc.F("Member.0516", resolved.Name));
                 deleteItem.Click += (_, _) =>
                 {
-                    if (resolvedHost!.CanDeleteFriend(member))
+                    if (resolvedHost!.CanDeleteFriend(resolved))
                     {
-                        resolvedHost.RequestDeleteFriend(member);
+                        resolvedHost.RequestDeleteFriend(resolved);
                     }
                 };
                 menu.Items.Add(deleteItem);
@@ -185,9 +191,9 @@ public static class MemberMenu
     private static void AddSideQuestion(ContextMenu menu, GroupViewModel group, MemberViewModel member, Guid? sourceMessageId)
     {
         if (group.Branches is not { CanStartSideQuestion: true, ViewedBranchId: { } source } branches
-            || member.AgentId is not { } recipient) return;
+            || member.AgentId is null) return;
 
-        var target = group.Members.FirstOrDefault(item => item.AgentId == recipient);
+        var target = group.FindCurrentMember(member);
         var reason = member.ScopeBranchId.HasValue || target?.ScopeBranchId is not null
             ? Loc.T("Chat.SideQuestion.BranchOnly")
             : target is null ? Loc.T("Chat.SideQuestion.Unavailable") : null;
@@ -202,7 +208,7 @@ public static class MemberMenu
         item.Click += (_, _) =>
         {
             if (branches != group.Branches || branches.ViewedBranchId != source || !branches.CanStartSideQuestion) return;
-            Chat.SideQuestionWindow.Open(owner, branches, member, source, sourceMessageId);
+            Chat.SideQuestionWindow.Open(owner, branches, target ?? member, source, sourceMessageId);
         };
         menu.Items.Add(item);
     }
@@ -224,15 +230,18 @@ public static class MemberMenu
 
     internal static void AddModelPicker(ContextMenu menu, GroupViewModel group, MemberViewModel member, Action? open = null)
     {
-        if (group.GetMemberModelPicker(member) is not { } picker) return;
+        var resolved = group.ResolveCurrentMember(member);
+        if (group.GetMemberModelPicker(resolved) is not { } picker) return;
         var entry = new MenuItem { Header = Loc.T("Chat.0345") };
         AutomationProperties.SetName(entry, picker.MenuAccessibleName);
         entry.Click += (_, _) =>
         {
             if (open is not null)
                 open();
+            else if (ResolveChatView(menu.PlacementTarget) is { } chat && chat.IsObserving(group))
+                chat.OpenModelPickerPopup(resolved);
             else if (menu.PlacementTarget is FrameworkElement target && Window.GetWindow(target) is { } owner)
-                Chat.ModelPickerWindow.OpenForMember(owner, group, member, target);
+                Chat.ModelPickerWindow.OpenForMember(owner, group, resolved, target);
         };
         menu.Items.Add(entry);
     }
@@ -303,9 +312,11 @@ public static class MemberMenu
     internal static WorkspaceFailureRow? FindWorkspaceFailure(GroupViewModel? group, MemberViewModel? member)
     {
         if (group is null || member is null) return null;
+        var current = group.FindCurrentMember(member);
+        if (current is null) return null;
         return group.WorkspaceFailures.FirstOrDefault(item =>
-            (member.MembershipId is { } mid && mid != Guid.Empty && item.MembershipId == mid)
-            || ReferenceEquals(item.Member, member));
+            (current.MembershipId is { } mid && mid != Guid.Empty && item.MembershipId == mid)
+            || ReferenceEquals(item.Member, current));
     }
 
     internal static Func<bool>? CaptureHostScope(DependencyObject? target, GroupViewModel group)

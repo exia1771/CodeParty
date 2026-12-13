@@ -12,6 +12,7 @@ public sealed partial class GroupViewModel
     private sealed class TimelineCollection : ObservableCollection<ChatItemViewModel>, ChatScroll.IScrollAnchorPolicy
     {
         public bool SuppressInsertHold { get; set; }
+        public event Action? PreserveViewportRequested { add { } remove { } }
     }
 
     private readonly TimelineCollection timelineItems = [];

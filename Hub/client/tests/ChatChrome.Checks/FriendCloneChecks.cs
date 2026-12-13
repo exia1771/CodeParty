@@ -4,11 +4,13 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
@@ -33,6 +35,7 @@ internal static class FriendCloneChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckSilentReceiverLeaseRenewal();
         CheckOfflineCloneReconnect();
+        CheckOfflineCloneDualEntryAndHistoryAvatarParity();
         var hub = new CloneHub();
         var group = new GroupViewModel("合成克隆群", "分支克隆联调测试群", [Colors.CadetBlue, Colors.SteelBlue], [],
             new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
@@ -643,6 +646,211 @@ internal static class FriendCloneChecks
         Console.WriteLine("PASS: offline clone avatar reconnect, old Hub gate, request fence, pending feedback and branch isolation");
     }
 
+    private static void CheckOfflineCloneDualEntryAndHistoryAvatarParity()
+    {
+        foreach (var supported in new[] { false, true })
+        {
+            var hub = new CloneHub(entries: new MetaEntriesView
+            {
+                Http = true, Mcp = true, A2a = false, EventStream = true, FriendClones = true, FriendCloneReconnect = supported
+            });
+            var fence1 = new ReceiverWorkspaceView
+            {
+                BranchId = hub.BranchB, Generation = 7, RequestId = Guid.NewGuid(), HistoryAfterEventSeq = 0, State = "failed"
+            };
+            var clone = hub.AddOfflineCloneOnBranch(hub.BranchB, "分身", fence1);
+            var departedAgentId = Guid.NewGuid();
+            var sameNameOtherAgentId = Guid.NewGuid();
+            hub.AddBranchMessage(hub.BranchB, departedAgentId, "已退群好友", "历史消息来自已退群成员。");
+            hub.AddBranchMessage(hub.BranchB, sameNameOtherAgentId, clone.Name, "历史消息来自同名但不同 AgentId 的非成员。");
+            hub.SetSourceReceiverLease(ReceiverStatuses.Expired, DateTimeOffset.UtcNow.AddMinutes(-1));
+
+            var group = new GroupViewModel("双入口校验", "", [Colors.Teal], [], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+            { ProjectId = hub.ProjectId, TeamId = hub.TeamId };
+            using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+            Pump(connection.StartAsync());
+
+            var fixture = new ChatFixture(group);
+            var chat = new ChatView { DataContext = fixture };
+            var overflow = new ActivityOverflowView { Host = fixture, FillsHost = true, ShowsClose = false, Width = 340 };
+            var layout = new DockPanel();
+            DockPanel.SetDock(overflow, Dock.Right);
+            layout.Children.Add(overflow);
+            layout.Children.Add(chat);
+            var window = new Window { Content = layout, Width = 960, Height = 680, ShowActivated = false, ShowInTaskbar = false };
+            overflow.FallbackHostWindow = window;
+            window.Show();
+            try
+            {
+                ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+                WaitFor(() => group.Branches is { IsListLoaded: true, ViewedBranchId: var b } && b == hub.BranchA,
+                    "initial branch A ready");
+
+                // Hold snapshot & branch members across the switch to BranchB so ReloadForBranchAsync builds
+                // the timeline BEFORE ApplyRuntime runs — producing genuine ContractMapping.Stranger avatars.
+                var holdRuntime = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                hub.HoldRuntimeReads = holdRuntime;
+                var switchTask = group.Branches!.RequestSwitchToAsync(hub.BranchB);
+                WaitFor(() => Descendants<Button>(chat).Any(b => b.CommandParameter is MemberViewModel author
+                    && author.AgentId == clone.AgentId && author.MembershipId is null && b.ContextMenu is not null),
+                    "BranchB timeline rendered with Stranger clone avatar");
+                holdRuntime.SetResult(true);
+                hub.HoldRuntimeReads = null;
+                Pump(switchTask);
+                WaitFor(() => group.Members.Any(m => m.AgentId == clone.AgentId)
+                    && group.WorkspaceSessions!.Members.Any(m => m.MembershipId == clone.MembershipId)
+                    && Descendants<Button>(overflow).Any(b => b.Name == "OverflowWho"
+                        && b.DataContext is ActivityRowViewModel { Member.AgentId: var id } && id == clone.AgentId),
+                    "BranchB members and member list loaded");
+
+                var cloneAvatar = Descendants<Button>(chat).First(b => b.CommandParameter is MemberViewModel author
+                    && author.AgentId == clone.AgentId && b.ContextMenu is not null);
+                var stranger = (MemberViewModel)cloneAvatar.CommandParameter!;
+                Assert(stranger.MembershipId is null && !group.Members.Contains(stranger),
+                    "test fixture did not exercise a ContractMapping.Stranger historical avatar");
+
+                var listTarget = Descendants<Button>(overflow).First(b => b.Name == "OverflowWho"
+                    && b.DataContext is ActivityRowViewModel { Member.AgentId: var id } && id == clone.AgentId);
+
+                MenuItem[] OpenAndRead(Button target, out ContextMenu opened)
+                {
+                    opened = target.ContextMenu!;
+                    opened.PlacementTarget = target;
+                    opened.IsOpen = true;
+                    Drain();
+                    return opened.Items.OfType<MenuItem>().ToArray();
+                }
+
+                var avatarItems = OpenAndRead(cloneAvatar, out var avatarMenu);
+                var avatarRetry = avatarItems.Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
+                var avatarRestart = avatarItems.Single(i => Equals(i.Header, MemberSessionAction.Title));
+                var avatarModel = avatarItems.FirstOrDefault(i => Equals(i.Header, Loc.T("Chat.0345")));
+                var avatarRetryEnabled = avatarRetry.IsEnabled;
+                var avatarRetryTip = avatarRetry.ToolTip as string;
+                var avatarRestartEnabled = avatarRestart.IsEnabled;
+                var avatarRestartTip = avatarRestart.ToolTip as string;
+                avatarMenu.IsOpen = false;
+                Drain();
+
+                var listItems = OpenAndRead(listTarget, out var listMenu);
+                var listRetry = listItems.Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
+                var listRestart = listItems.Single(i => Equals(i.Header, MemberSessionAction.Title));
+                var listModel = listItems.FirstOrDefault(i => Equals(i.Header, Loc.T("Chat.0345")));
+                var listRetryEnabled = listRetry.IsEnabled;
+                var listRetryTip = listRetry.ToolTip as string;
+                var listRestartEnabled = listRestart.IsEnabled;
+                var listRestartTip = listRestart.ToolTip as string;
+                listMenu.IsOpen = false;
+                Drain();
+
+                Assert(avatarRetryEnabled == supported && listRetryEnabled == supported
+                    && string.Equals(avatarRetryTip, listRetryTip, StringComparison.Ordinal),
+                    $"retry-resume mismatch between chat avatar and member list (supported={supported}): avatar=({avatarRetryEnabled}, '{avatarRetryTip}'), list=({listRetryEnabled}, '{listRetryTip}')");
+                Assert(string.Equals(avatarRetryTip, Loc.T(supported ? "Work.CloneReconnect" : "Work.CloneReconnectUnavailable"), StringComparison.Ordinal),
+                    $"unexpected retry-resume tooltip for supported={supported}: '{avatarRetryTip}'");
+                Assert(!avatarRestartEnabled && !listRestartEnabled
+                    && string.Equals(avatarRestartTip, listRestartTip, StringComparison.Ordinal),
+                    "restart mismatch between chat avatar and member list");
+                Assert(avatarModel is { IsEnabled: true } && listModel is { IsEnabled: true },
+                    $"model menu missing or disabled on Stranger chat avatar or member list (avatar={avatarModel is not null}, list={listModel is not null})");
+
+                // Opening model picker from both Stranger chat avatar and member list selects the exact same clone.
+                OpenAndRead(cloneAvatar, out avatarMenu);
+                avatarMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, Loc.T("Chat.0345")))
+                    .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                avatarMenu.IsOpen = false;
+                Drain();
+                WaitFor(() => window.OwnedWindows.OfType<ModelPickerWindow>().Any(w => w.IsVisible), "model picker from chat avatar");
+                var avatarPickerWin = window.OwnedWindows.OfType<ModelPickerWindow>().Single(w => w.IsVisible);
+                Assert(avatarPickerWin.ViewModel?.SelectedMember?.Member.AgentId == clone.AgentId
+                    && avatarPickerWin.ViewModel?.SelectedMember?.Picker.MembershipId == clone.MembershipId,
+                    "chat avatar model picker did not select the branch clone");
+                avatarPickerWin.Close();
+                Drain();
+
+                OpenAndRead(listTarget, out listMenu);
+                listMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, Loc.T("Chat.0345")))
+                    .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                listMenu.IsOpen = false;
+                Drain();
+                WaitFor(() => window.OwnedWindows.OfType<ModelPickerWindow>().Any(w => w.IsVisible), "model picker from member list");
+                var listPickerWin = window.OwnedWindows.OfType<ModelPickerWindow>().Single(w => w.IsVisible);
+                Assert(listPickerWin.ViewModel?.SelectedMember?.Member.AgentId == clone.AgentId
+                    && listPickerWin.ViewModel?.SelectedMember?.Picker.MembershipId == clone.MembershipId,
+                    "member list model picker did not select the branch clone");
+                listPickerWin.Close();
+                Drain();
+
+                // Departed friend and same-name non-member avatars must never alias onto the current branch clone.
+                foreach (var nonMemberId in new[] { departedAgentId, sameNameOtherAgentId })
+                {
+                    var otherAvatar = Descendants<Button>(chat).First(b => b.CommandParameter is MemberViewModel author
+                        && author.AgentId == nonMemberId && b.ContextMenu is not null);
+                    var items = OpenAndRead(otherAvatar, out var otherMenu);
+                    var retryItem = items.Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
+                    Assert(!retryItem.IsEnabled
+                        && !items.Any(i => Equals(i.Header, Loc.T("Chat.0345")))
+                        && !items.Any(i => Equals(i.Header, Loc.T("Member.0567"))),
+                        "departed or same-name non-member avatar aliased onto an active branch member");
+                    otherMenu.IsOpen = false;
+                    Drain();
+                }
+
+                if (!supported)
+                {
+                    Assert(!MemberSessionAction.For(group, stranger).RetryResume() && hub.SessionRequests.Count == 0,
+                        "old Hub received an offline clone reconnect request from Stranger avatar");
+                }
+                else
+                {
+                    // Trigger retry-resume from Stranger chat avatar.
+                    OpenAndRead(cloneAvatar, out avatarMenu);
+                    avatarMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle))
+                        .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    avatarMenu.IsOpen = false;
+                    WaitFor(() => !group.WorkspaceSessions!.IsBusy && hub.SessionRequests.Count == 1,
+                        "reconnect request from Stranger chat avatar");
+                    var req1 = hub.SessionRequests[0];
+                    Assert(req1.MembershipId == clone.MembershipId && req1.BranchId == hub.BranchB
+                        && req1.ExpectedGeneration == fence1.Generation && req1.ExpectedRequestId == fence1.RequestId
+                        && req1.ResumeBranchSession == true && !req1.ChangeWorkspace,
+                        "Stranger chat avatar sent wrong branch/member/fence on retry-resume");
+                    Drain();
+                    Assert(chat.FindName("BarSessionFeedback") is TextBlock { IsVisible: true } chatFeedback
+                        && chatFeedback.Text.Contains("已申请重新启动", StringComparison.Ordinal),
+                        "Stranger chat avatar retry-resume did not show BarSessionFeedback");
+
+                    // Reset workspace to a fresh failure fence and trigger retry-resume from member list.
+                    var fence2 = new ReceiverWorkspaceView
+                    {
+                        BranchId = hub.BranchB, Generation = 11, RequestId = Guid.NewGuid(), HistoryAfterEventSeq = 0, State = "failed"
+                    };
+                    hub.SetCloneWorkspace(clone.AgentId, fence2);
+                    Pump(connection.RefreshAsync());
+                    OpenAndRead(listTarget, out listMenu);
+                    listMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle))
+                        .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    listMenu.IsOpen = false;
+                    WaitFor(() => !group.WorkspaceSessions!.IsBusy && hub.SessionRequests.Count == 2,
+                        "reconnect request from member list");
+                    var req2 = hub.SessionRequests[1];
+                    Assert(req2.MembershipId == clone.MembershipId && req2.BranchId == hub.BranchB
+                        && req2.ExpectedGeneration == fence2.Generation && req2.ExpectedRequestId == fence2.RequestId
+                        && req2.ResumeBranchSession == true && !req2.ChangeWorkspace,
+                        "member list sent wrong branch/member/fence on retry-resume");
+                }
+
+                // Switch back to BranchA: BranchB's clone must no longer be actionable via either Stranger or live object.
+                Pump(group.Branches!.RequestSwitchToAsync(hub.BranchA));
+                Assert(!MemberSessionAction.For(group, stranger).CanRetryResume
+                    && group.GetMemberModelPicker(stranger) is null,
+                    "BranchB clone remained actionable after switching to BranchA");
+            }
+            finally { window.Close(); }
+        }
+        Console.WriteLine("PASS: offline clone dual-entry (Stranger chat avatar + member list), model menu parity, old Hub gate, departed/same-name isolation and branch switch isolation");
+    }
+
     private static void CheckFailedCloneProfile(string? screenshots)
     {
         var failed = new MemberViewModel("阿澈 - 2", "developer", Colors.Crimson, Colors.DarkRed, Presence.Idle, "", [])
@@ -711,6 +919,7 @@ internal static class FriendCloneChecks
         public long CurrentEventSeq => Interlocked.Read(ref eventSeq);
         public long LastDeliveredSeq { get; private set; }
         public bool ReserveName2AndForceConflict;
+        public TaskCompletionSource<bool>? HoldRuntimeReads;
 
         private long branchRevision = 3;
         private long eventSeq = 10;
@@ -792,11 +1001,11 @@ internal static class FriendCloneChecks
 
             var queries = SearchChecksProxy.Make<IQueryService>((method, args) => method.Name switch
             {
-                nameof(IQueryService.GetSnapshotAsync) => Task.FromResult(Snapshot()),
+                nameof(IQueryService.GetSnapshotAsync) => GetSnapshotAsync(),
                 nameof(IQueryService.GetMessagesAsync) => Task.FromResult(Page(BranchA)),
                 nameof(IQueryService.GetBranchMessagesAsync) => Task.FromResult(Page((Guid)args![1]!)),
                 nameof(IQueryService.GetConversationBranchesAsync) => Task.FromResult(BranchesView()),
-                nameof(IQueryService.GetBranchMembersAsync) => Task.FromResult(QueryBranchMembers((Guid)args![1]!)),
+                nameof(IQueryService.GetBranchMembersAsync) => QueryBranchMembersAsync((Guid)args![1]!),
                 nameof(IQueryService.GetMembersAsync) => Task.FromResult(new MembersResult { Members = AllMembers }),
                 nameof(IQueryService.GetFriendClonePreviewAsync) => Task.FromResult(BuildPreview((FriendClonePreviewQuery)args![1]!)),
                 _ => throw new NotSupportedException(method.Name)
@@ -857,6 +1066,52 @@ internal static class FriendCloneChecks
                 AuthorAgentId = clone.AgentId, AuthorPrincipalId = clone.AgentId.ToString("N"), AuthorName = clone.Name
             };
             return clone;
+        }
+
+        public MemberView AddOfflineCloneOnBranch(Guid branchId, string name, ReceiverWorkspaceView workspace)
+        {
+            var clone = AddServerSideClone(branchId, name) with { Workspace = workspace, CloneStartState = FriendCloneStartStates.Ready };
+            cloneMembers[^1] = clone;
+            AddBranchMessage(branchId, clone.AgentId, clone.Name, "离线分身在此分支留下的历史回复。");
+            return clone;
+        }
+
+        public void AddBranchMessage(Guid branchId, Guid authorAgentId, string authorName, string body)
+        {
+            var id = Guid.NewGuid();
+            branchMessages[branchId].Add(new MessageView
+            {
+                MessageId = id,
+                ProjectId = ProjectId,
+                ThreadId = id,
+                BranchId = branchId,
+                AuthorPrincipalId = authorAgentId.ToString("N"),
+                AuthorAgentId = authorAgentId,
+                AuthorName = authorName,
+                Kind = "text",
+                Body = body,
+                Mentions = [],
+                CreatedAt = DateTimeOffset.UtcNow.AddSeconds(-30 + branchMessages[branchId].Count)
+            });
+        }
+
+        public void SetCloneWorkspace(Guid cloneAgentId, ReceiverWorkspaceView workspace)
+        {
+            var idx = cloneMembers.FindIndex(m => m.AgentId == cloneAgentId);
+            if (idx < 0) return;
+            cloneMembers[idx] = cloneMembers[idx] with { Workspace = workspace };
+        }
+
+        private async Task<ProjectSnapshotView> GetSnapshotAsync()
+        {
+            if (HoldRuntimeReads is { } gate) await gate.Task;
+            return Snapshot();
+        }
+
+        private async Task<MembersResult> QueryBranchMembersAsync(Guid branchId)
+        {
+            if (HoldRuntimeReads is { } gate) await gate.Task;
+            return QueryBranchMembers(branchId);
         }
 
         private CommandResult<ReceiverWorkspaceView> RequestSession(RequestReceiverSessionCommand command)

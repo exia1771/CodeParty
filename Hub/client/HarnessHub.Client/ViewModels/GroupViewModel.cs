@@ -221,7 +221,7 @@ public sealed partial class GroupViewModel : ObservableObject
         {
             if (parameter is MemberViewModel member)
             {
-                OpenMember?.Invoke(member);
+                OpenMember?.Invoke(ResolveCurrentMember(member));
             }
         });
         RemoveBranchReferenceCommand = new RelayCommand(parameter =>
@@ -417,16 +417,63 @@ public sealed partial class GroupViewModel : ObservableObject
         RouteModelPickersInvalidated?.Invoke();
     }
 
+    /// <summary>
+    /// Resolves a possibly historical or placeholder (<c>ContractMapping.Stranger</c>) member avatar
+    /// against the currently viewed branch's live member snapshot. Matches strictly by membership/agent
+    /// identity (never by display name or clone source) so departed friends, clones scoped to other
+    /// branches, and same-name peers never alias onto an unrelated current member.
+    /// </summary>
+    internal MemberViewModel? FindCurrentMember(MemberViewModel? member)
+    {
+        if (member is null) return null;
+        var viewedBranchId = Branches is { IsSupported: true } branches ? branches.ViewedBranchId : null;
+        bool InViewedBranch(MemberViewModel candidate) =>
+            !candidate.IsClone || (viewedBranchId is not null && candidate.ScopeBranchId == viewedBranchId);
+
+        if (Members.Contains(member))
+            return InViewedBranch(member) ? member : null;
+
+        if (member.MembershipId is { } membershipId && membershipId != Guid.Empty)
+        {
+            var byMembership = Members.FirstOrDefault(item =>
+                item.MembershipId == membershipId
+                && (member.AgentId is null || item.AgentId == member.AgentId)
+                && InViewedBranch(item));
+            if (byMembership is not null) return byMembership;
+        }
+
+        if (member.AgentId is { } agentId && agentId != Guid.Empty)
+        {
+            var byAgent = Members.FirstOrDefault(item =>
+                item.AgentId == agentId
+                && InViewedBranch(item));
+            if (byAgent is not null) return byAgent;
+        }
+
+        return null;
+    }
+
+    internal MemberViewModel ResolveCurrentMember(MemberViewModel member) =>
+        FindCurrentMember(member) ?? member;
+
     public RouteModelPickerViewModel? GetMemberModelPicker(MemberViewModel member)
     {
-        var picker = MemberModelPickerProvider?.Invoke(member);
-        if (picker is not null) ObserveModelChange(picker, member.Name);
+        var current = FindCurrentMember(member);
+        if (current is null) return null;
+        var picker = MemberModelPickerProvider?.Invoke(current);
+        if (picker is null && IsDirect && ModelPicker is { HasRoute: true } directPicker
+            && current.MembershipId is { } membership && directPicker.MembershipId == membership)
+        {
+            picker = directPicker;
+        }
+        if (picker is not null) ObserveModelChange(picker, current.Name);
         return picker;
     }
 
     /// <summary>True when this conversation has at least one friend or direct route eligible for model settings.</summary>
     public bool HasModelPicker => Branches?.HasNoBranches != true && (IsDirect
         ? ModelPicker is { HasRoute: true }
+          || (MemberModelPickerProvider is not null && Members.Any(member => member.IsClone && member.MembershipId is not null))
         : (MemberModelPickerProvider is not null && Members.Any(member => member.MembershipId is not null))
           || ModelPicker is { HasRoute: true });
 
@@ -436,14 +483,26 @@ public sealed partial class GroupViewModel : ObservableObject
         if (Branches?.HasNoBranches == true) return [];
         if (IsDirect)
         {
-            if (ModelPicker is not { HasRoute: true } directPicker) return [];
-            var friend = DirectFriend ?? DirectPeer ?? (Members.Count > 0 ? Members[0] : null)
-                ?? new MemberViewModel(Name, string.Empty, Palette[0], Palette[1], Presence.Idle, string.Empty, [])
-                {
-                    AgentId = DirectAgentId,
-                    MembershipId = directPicker.MembershipId
-                };
-            return [(friend, directPicker)];
+            var directRoutes = new List<(MemberViewModel, RouteModelPickerViewModel)>();
+            Guid? directMembership = null;
+            if (ModelPicker is { HasRoute: true } directPicker)
+            {
+                var friend = DirectFriend ?? DirectPeer ?? (Members.Count > 0 ? Members[0] : null)
+                    ?? new MemberViewModel(Name, string.Empty, Palette[0], Palette[1], Presence.Idle, string.Empty, [])
+                    {
+                        AgentId = DirectAgentId,
+                        MembershipId = directPicker.MembershipId
+                    };
+                directMembership = directPicker.MembershipId;
+                directRoutes.Add((friend, directPicker));
+            }
+            foreach (var member in Members)
+            {
+                if (!member.IsClone || member.MembershipId == directMembership) continue;
+                if (GetMemberModelPicker(member) is { } clonePicker)
+                    directRoutes.Add((member, clonePicker));
+            }
+            return directRoutes;
         }
         var pickers = new List<(MemberViewModel, RouteModelPickerViewModel)>();
         foreach (var member in Members)
@@ -1635,11 +1694,10 @@ public sealed partial class GroupViewModel : ObservableObject
 
     internal bool CanCloneMember(MemberViewModel? member) => !IsTaskConversation && CanSend
         && CloneFriendProvider is not null && Branches is { IsSupported: true, ViewedBranchId: not null }
-        && member is { AgentId: not null, MembershipId: not null }
-        && Members.Contains(member);
+        && FindCurrentMember(member) is { AgentId: not null, MembershipId: not null };
 
     internal CloneFriendViewModel? CreateCloneFriendViewModel(MemberViewModel member) =>
-        CanCloneMember(member) ? CloneFriendProvider?.Invoke(member) : null;
+        FindCurrentMember(member) is { } current && CanCloneMember(current) ? CloneFriendProvider?.Invoke(current) : null;
 
     private Func<Guid, Task<string?>>? removeMember;
 
@@ -1658,10 +1716,10 @@ public sealed partial class GroupViewModel : ObservableObject
     public bool CanRemoveMembers => CanManageConversation && !IsDirect && !IsTaskConversation && removeMember is not null;
 
     internal bool CanRemoveMember(MemberViewModel? member) =>
-        CanRemoveMembers && member?.AgentId is not null && Members.Contains(member);
+        CanRemoveMembers && FindCurrentMember(member)?.AgentId is not null;
 
     internal Task<string?> RemoveMemberAsync(MemberViewModel member) =>
-        CanRemoveMember(member) && member.AgentId is { } agentId && removeMember is { } remove
+        FindCurrentMember(member) is { AgentId: { } agentId } current && CanRemoveMember(current) && removeMember is { } remove
             ? remove(agentId)
             : Task.FromResult<string?>(Loc.T("Shell.0049"));
 
