@@ -10,17 +10,9 @@ using HarnessHub.Contracts.Receivers;
 namespace HarnessHub.Client.ViewModels.Chat;
 
 /// <summary>
-/// Projects a <see cref="GroupViewModel"/>'s authoritative timeline, threads, pending interactions,
-/// activity rows, plans and background tasks into the Phase 1 chat presentation stream without
-/// mutating <see cref="GroupViewModel.TimelineItems"/> (which remains shared with list mode).
-/// <para>
-/// Implements the Exia activity-snapshot baseline: every confirmed friend turn anchored to a user
-/// message or reply persists as a browsable <see cref="FriendActivityBubbleViewModel"/> snapshot
-/// at that boundary rather than collapsing back to plain messages when a newer round starts or the
-/// friend finishes. Unrelated friends keep updating in place, old-round running background tasks
-/// continue updating inside their own historical snapshot, and unattributed legacy messages stay
-/// untouched at their real chronological positions.
-/// </para>
+/// Chat-only arrangement. Public messages stay in their original timeline and
+/// thread collections. Activity, native replies and attributed messages share a
+/// display root without changing wire parents or snapshot evidence.
 /// </summary>
 public sealed class ChatStreamProjection : IDisposable
 {
@@ -38,7 +30,6 @@ public sealed class ChatStreamProjection : IDisposable
         public bool IsLive { get; set; }
         public ChatActivitySnapshotView? Snapshot { get; set; }
         public List<MessageItemViewModel> Messages { get; } = [];
-        public List<InteractionCardViewModel> HistoryCards { get; } = [];
         public List<InteractionCardViewModel> PendingCards { get; } = [];
         public List<BackgroundTaskItemViewModel> BackgroundTasks { get; } = [];
         public List<TimelineActivityView> TimelineActivities { get; } = [];
@@ -47,7 +38,10 @@ public sealed class ChatStreamProjection : IDisposable
     private readonly GroupViewModel group;
     private readonly ChatItemCollection items = [];
     private readonly Dictionary<string, FriendActivityBubbleViewModel> bubblesByKey = new(StringComparer.Ordinal);
-    private readonly HashSet<string> retainedPendingSnapshot = new(StringComparer.Ordinal);
+    private Dictionary<Guid, MessageItemViewModel> displayParents = [];
+    internal event Action? DisplayParentsChanged;
+    private readonly List<(MessageItemViewModel Root, int Start, int End)> expandedThreads = [];
+    private readonly Dictionary<MemberViewModel, (string? Action, bool Working, bool Turn)> liveState = [];
     private long nextBubbleOrder;
     private readonly Dictionary<MessageItemViewModel, FlatThreadBarViewModel> threadBarsByRoot = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<InteractionCardViewModel> observedCards = new(ReferenceEqualityComparer.Instance);
@@ -67,6 +61,7 @@ public sealed class ChatStreamProjection : IDisposable
         group.TimelineItems.CollectionChanged += OnSourceCollectionChanged;
         group.Items.CollectionChanged += OnSourceCollectionChanged;
         group.Activity.AllRows.CollectionChanged += OnActivityRowsChanged;
+        group.Activity.PropertyChanged += OnActivityChanged;
         group.Work.Changed += OnWorkChanged;
         group.Background.Visible.CollectionChanged += OnBackgroundChanged;
         group.Background.PropertyChanged += OnBackgroundPropertyChanged;
@@ -80,6 +75,42 @@ public sealed class ChatStreamProjection : IDisposable
     public ObservableCollection<ChatItemViewModel> Items => items;
 
     public IReadOnlyCollection<FriendActivityBubbleViewModel> ActiveBubbles => bubblesByKey.Values;
+
+    internal IReadOnlyList<(MessageItemViewModel Root, int Start, int End)> ExpandedThreads => expandedThreads;
+
+    internal MessageItemViewModel? DisplayParent(Guid messageId) => displayParents.GetValueOrDefault(messageId);
+
+    internal bool ToggleLocalThread(MessageItemViewModel root)
+    {
+        if (root.InlineThread is not null || !threadBarsByRoot.TryGetValue(root, out var bar)
+            || (!bar.IsExpanded && root.HasThread && group.ThreadOpener is not null)) return false;
+        bar.LocallyExpanded = !bar.LocallyExpanded;
+        Rebuild();
+        return true;
+    }
+
+    // Explicit navigation only. Visibility probes must never open a folded conversation.
+    internal void ExpandForNavigation(Guid messageId)
+    {
+        var path = new Stack<MessageItemViewModel>();
+        while (displayParents.TryGetValue(messageId, out var root))
+        {
+            path.Push(root);
+            if (root.MessageId is not { } parentId) break;
+            messageId = parentId;
+        }
+        foreach (var root in path)
+        {
+            if (!threadBarsByRoot.TryGetValue(root, out var bar) || bar.IsExpanded) continue;
+            if (root.InlineThread is not null)
+                root.IsThreadFolded = false;
+            else
+            {
+                bar.LocallyExpanded = true;
+                Rebuild();
+            }
+        }
+    }
 
     /// <summary>Re-evaluates the projection (e.g. after explicit backend turn attribution updates).</summary>
     public void Refresh() => Rebuild();
@@ -174,6 +205,25 @@ public sealed class ChatStreamProjection : IDisposable
 
     private void OnSourceCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args) => Rebuild();
     private void OnActivityRowsChanged(object? sender, NotifyCollectionChangedEventArgs args) => Rebuild();
+    private (string? Action, bool Working, bool Turn) StateOf(MemberViewModel member, ActivityRowViewModel? row) =>
+        (DefaultFriendTurnAnchorResolver.ActiveActionOf(group, member),
+            !member.Receiver.IsCurrentTurnEnded && !member.Receiver.IsStopped
+                && (member.Receiver.IsResponding || member.Receiver.IsRetrying
+                    || (!member.Receiver.HasReport && row?.IsWorking == true)),
+            row?.HasTurn == true || row?.HasWorkspaceWarning == true);
+
+    private void OnActivityChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        // Rows can change rounds without being added, removed or reordered.
+        if (args.PropertyName != nameof(ActivityBarViewModel.HasRows)) return;
+        foreach (var row in group.Activity.AllRows)
+            if (row.Member is { } member && liveState.GetValueOrDefault(member) != StateOf(member, row))
+            {
+                Rebuild();
+                return;
+            }
+    }
+
     private void OnWorkChanged(WorkChange change) => Rebuild();
     private void OnBackgroundChanged(object? sender, NotifyCollectionChangedEventArgs args) => Rebuild();
     private void OnBackgroundPropertyChanged(object? sender, PropertyChangedEventArgs args) => Rebuild();
@@ -202,7 +252,9 @@ public sealed class ChatStreamProjection : IDisposable
     {
         foreach (var bubble in bubblesByKey.Values) bubble.Detach();
         bubblesByKey.Clear();
-        retainedPendingSnapshot.Clear();
+        displayParents.Clear();
+        expandedThreads.Clear();
+        liveState.Clear();
         nextBubbleOrder = 0;
         threadBarsByRoot.Clear();
     }
@@ -323,7 +375,6 @@ public sealed class ChatStreamProjection : IDisposable
         // 1. Build full message index (for direct ReplyToMessageId -> RepliesToMe resolution)
         //    and thread lookup maps (so reply-only bubbles stay scoped to their thread).
         var messageIndex = new Dictionary<Guid, MessageItemViewModel>();
-        var threadsByRootId = new Dictionary<Guid, ThreadViewModel>();
         var threadByReply = new Dictionary<MessageItemViewModel, ThreadViewModel>(ReferenceEqualityComparer.Instance);
         foreach (var item in group.Items.OfType<MessageItemViewModel>())
         {
@@ -334,7 +385,6 @@ public sealed class ChatStreamProjection : IDisposable
             if (thread.Root.MessageId is { } rootId)
             {
                 messageIndex.TryAdd(rootId, thread.Root);
-                threadsByRootId.TryAdd(rootId, thread);
             }
             foreach (var reply in thread.Replies.OfType<MessageItemViewModel>())
             {
@@ -382,24 +432,15 @@ public sealed class ChatStreamProjection : IDisposable
         foreach (var list in friendMessagesByKey.Values)
             list.Sort((a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
 
-        // 4. Collect all interaction cards per requester (both pending and settled).
-        var allCardsByKey = new Dictionary<string, List<InteractionCardViewModel>>(StringComparer.Ordinal);
+        // Settled cards and approval runs retain their native rows.
         var pendingByKey = new Dictionary<string, List<InteractionCardViewModel>>(StringComparer.Ordinal);
         foreach (var card in group.Items.OfType<InteractionCardViewModel>())
         {
-            if (card.Requester is null) continue;
+            if (!card.IsPending || card.Requester is null) continue;
             RegisterMember(card.Requester);
             var key = ActivityBarViewModel.MemberKey(card.Requester);
-            if (!allCardsByKey.TryGetValue(key, out var allList))
-                allCardsByKey[key] = allList = [];
-            allList.Add(card);
-
-            if (card.IsPending)
-            {
-                if (!pendingByKey.TryGetValue(key, out var pendingList))
-                    pendingByKey[key] = pendingList = [];
-                pendingList.Add(card);
-            }
+            if (!pendingByKey.TryGetValue(key, out var list)) pendingByKey[key] = list = [];
+            list.Add(card);
         }
 
         // 5. Index live ActivityRowViewModel per member key.
@@ -458,30 +499,19 @@ public sealed class ChatStreamProjection : IDisposable
             }
         }
 
-        // 6. Partition each active friend's evidence into persistent per-round snapshot buckets.
+        // 6. Partition evidence by member and round, independent of display position.
         var activeBubbleKeys = new HashSet<string>(StringComparer.Ordinal);
         var bubblesByAnchorId = new Dictionary<Guid, List<FriendActivityBubbleViewModel>>();
-        var replacedStandalone = new Dictionary<MessageItemViewModel, FriendActivityBubbleViewModel>(ReferenceEqualityComparer.Instance);
-        var replacedReplies = new Dictionary<MessageItemViewModel, FriendActivityBubbleViewModel>(ReferenceEqualityComparer.Instance);
-        var collapsedThreadActiveBubbles = new Dictionary<MessageItemViewModel, List<FriendActivityBubbleViewModel>>(ReferenceEqualityComparer.Instance);
-        var bubbleThreadRoot = new Dictionary<FriendActivityBubbleViewModel, MessageItemViewModel>(ReferenceEqualityComparer.Instance);
-        var suppressedTopLevel = new HashSet<MessageItemViewModel>(ReferenceEqualityComparer.Instance);
+        var messageAnchors = new Dictionary<MessageItemViewModel, Guid>();
         var hostedCards = new HashSet<InteractionCardViewModel>(ReferenceEqualityComparer.Instance);
         var tailBubbles = new List<(FriendActivityBubbleViewModel Bubble, DateTimeOffset StartedAt)>();
-        // A confirmed round that was live and has no durable snapshot yet must not vanish when the
-        // next round starts. Keep its last visible state at the confirmed anchor until evidence arrives.
-        var retainedLiveBubbles = bubblesByKey
-            .Where(entry => entry.Value.AnchorRootMessageId is not null
-                && (!entry.Value.IsHistoricalSnapshot || retainedPendingSnapshot.Contains(entry.Key)))
-            .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
+        liveState.Clear();
 
         foreach (var memberKey in memberOrder)
         {
             var member = membersByKey[memberKey];
             friendMessagesByKey.TryGetValue(memberKey, out var msgs);
             msgs ??= [];
-            allCardsByKey.TryGetValue(memberKey, out var memberCards);
-            memberCards ??= [];
             pendingByKey.TryGetValue(memberKey, out var pending);
             pending ??= [];
             snapshotsByMember.TryGetValue(memberKey, out var memberSnapshots);
@@ -494,10 +524,10 @@ public sealed class ChatStreamProjection : IDisposable
                 ? group.Background.Items.Where(task => task.Owner.AgentId == bgAgentId).ToList()
                 : [];
 
-            var activeActionId = DefaultFriendTurnAnchorResolver.ActiveActionOf(group, member);
-            var isActivelyWorking = activeActionId is not null
-                || member.Receiver.IsResponding
-                || activityRow?.IsWorking == true;
+            var state = liveState[member] = StateOf(member, activityRow);
+            var activeActionId = state.Action;
+            var isActivelyWorking = state.Working || (activeActionId is not null
+                && !member.Receiver.IsCurrentTurnEnded && !member.Receiver.IsStopped);
 
             var isActiveInBranch = msgs.Count > 0
                 || pending.Count > 0
@@ -511,7 +541,12 @@ public sealed class ChatStreamProjection : IDisposable
             if (!isActiveInBranch) continue;
 
             var liveAttribution = resolver.ResolveAnchor(group, member, msgs, pending, activityRow, messageIndex);
-            var liveRoundKey = DetermineLiveRoundKey(memberKey, liveAttribution, activeActionId, isActivelyWorking);
+            string ActionKey(FriendTurnAttribution attribution) =>
+                $"act:{memberKey}:{attribution.MembershipId ?? member.MembershipId:N}:{attribution.ActionId}";
+
+            var liveRoundKey = !string.IsNullOrEmpty(liveAttribution.ActionId)
+                ? ActionKey(liveAttribution)
+                : DetermineLiveRoundKey(memberKey, liveAttribution, activeActionId, isActivelyWorking);
 
             var buckets = new Dictionary<string, RoundBucket>(StringComparer.Ordinal);
             var bucketOrder = new List<string>();
@@ -531,50 +566,43 @@ public sealed class ChatStreamProjection : IDisposable
             }
 
             // A. Group confirmed attributed messages into their own per-round snapshot buckets.
-            var unattributedMsgs = new List<MessageItemViewModel>();
             foreach (var msg in msgs)
             {
                 var ma = resolver.ResolveMessageAttribution(group, msg, messageIndex);
                 if (ma is { AnchorRootMessageId: { } rootId })
                 {
                     var key = !string.IsNullOrEmpty(ma.ActionId)
-                        ? $"act:{memberKey}:{ma.ActionId}"
+                        ? ActionKey(ma)
                         : $"root:{memberKey}:{rootId:N}";
                     GetOrCreate(key, ma).Messages.Add(msg);
                 }
-                else if (ma is { ActionId: { Length: > 0 } msgAction })
+                else if (ma is { ActionId: { Length: > 0 } })
                 {
-                    var key = $"act:{memberKey}:{msgAction}";
+                    var key = ActionKey(ma);
                     GetOrCreate(key, ma).Messages.Add(msg);
-                }
-                else
-                {
-                    unattributedMsgs.Add(msg);
                 }
             }
 
-            // B. Group attributed cards (pending cards -> priority bar; settled attributed cards -> browsable history entries).
+            // B. Settled cards stay in the timeline, including grouped approval runs.
             var unattributedPending = new List<InteractionCardViewModel>();
-            foreach (var card in memberCards)
+            foreach (var card in pending)
             {
                 var ca = resolver.ResolveMessageAttribution(group, card.MessageId, messageIndex);
                 if (ca is { AnchorRootMessageId: { } cardRoot })
                 {
                     var key = !string.IsNullOrEmpty(ca.ActionId)
-                        ? $"act:{memberKey}:{ca.ActionId}"
+                        ? ActionKey(ca)
                         : $"root:{memberKey}:{cardRoot:N}";
                     var bucket = GetOrCreate(key, ca);
-                    if (card.IsPending) bucket.PendingCards.Add(card);
-                    else bucket.HistoryCards.Add(card);
+                    bucket.PendingCards.Add(card);
                 }
-                else if (ca is { ActionId: { Length: > 0 } cardAction })
+                else if (ca is { ActionId: { Length: > 0 } })
                 {
-                    var key = $"act:{memberKey}:{cardAction}";
+                    var key = ActionKey(ca);
                     var bucket = GetOrCreate(key, ca);
-                    if (card.IsPending) bucket.PendingCards.Add(card);
-                    else bucket.HistoryCards.Add(card);
+                    bucket.PendingCards.Add(card);
                 }
-                else if (card.IsPending)
+                else
                 {
                     unattributedPending.Add(card);
                 }
@@ -588,13 +616,13 @@ public sealed class ChatStreamProjection : IDisposable
                 if (ta is { AnchorRootMessageId: { } bgRoot })
                 {
                     var key = !string.IsNullOrEmpty(ta.ActionId)
-                        ? $"act:{memberKey}:{ta.ActionId}"
+                        ? ActionKey(ta)
                         : $"root:{memberKey}:{bgRoot:N}";
                     GetOrCreate(key, ta).BackgroundTasks.Add(task);
                 }
-                else if (ta is { ActionId: { Length: > 0 } bgAction })
+                else if (ta is { ActionId: { Length: > 0 } })
                 {
-                    var key = $"act:{memberKey}:{bgAction}";
+                    var key = ActionKey(ta);
                     GetOrCreate(key, ta).BackgroundTasks.Add(task);
                 }
                 else
@@ -604,12 +632,12 @@ public sealed class ChatStreamProjection : IDisposable
             }
 
             // C2. Attach official durable snapshots (deduplicated by exact branch+membership+action key;
-            //     also materializes silent rounds that produced no public message but have observed execution/outcome/plan/usage).
+            //     used for live details and exact plan attribution, including silent rounds).
             foreach (var snapshot in memberSnapshots)
             {
                 var sa = resolver.ProjectAttribution(group, snapshot.Attribution, messageIndex);
                 if (string.IsNullOrEmpty(sa.ActionId)) continue;
-                var key = $"act:{memberKey}:{sa.ActionId}";
+                var key = ActionKey(sa);
                 var bucket = GetOrCreate(key, sa);
                 bucket.Snapshot = snapshot;
                 if (bucket.Attribution.AnchorRootMessageId is null && sa.AnchorRootMessageId is not null)
@@ -622,19 +650,17 @@ public sealed class ChatStreamProjection : IDisposable
             foreach (var (activity, aa) in memberActivities)
             {
                 if (string.IsNullOrEmpty(aa.ActionId)) continue;
-                var key = $"act:{memberKey}:{aa.ActionId}";
+                var key = ActionKey(aa);
                 var bucket = GetOrCreate(key, aa);
                 bucket.TimelineActivities.Add(activity);
             }
 
-            // D. Ensure the friend's current live round bucket exists ONLY when genuinely live/waiting/recoverable.
-            //    When a friend finishes cleanly (idle, no pending cards, no stop/resume/warning), their confirmed
-            //    round bucket stays as a browsable historical snapshot (IsHistoricalSnapshot = true) in place.
+            // D. An ended turn contributes messages, never a second history bubble.
             var hasLiveState = isActivelyWorking
                 || unattributedPending.Count > 0
-                || activityRow is { HasTurn: true } or { HasWorkspaceWarning: true } or { IsStopped: true }
+                || state.Turn
                 || (rawPlan is { IsLastKnown: false } && member.Presence is Presence.Working or Presence.Waiting)
-                || unattributedBg.Count > 0;
+                || unattributedBg.Any(task => task.IsLiveRunning);
 
             if (liveRoundKey is not null)
             {
@@ -657,124 +683,41 @@ public sealed class ChatStreamProjection : IDisposable
                 }
             }
 
-            // E. Materialize every confirmed/live bucket into its own persistent FriendActivityBubbleViewModel.
+            if (unattributedPending.Count > 0 || unattributedBg.Any(task => task.IsLiveRunning)
+                || (liveRoundKey is null && hasLiveState))
+            {
+                var other = GetOrCreate($"unattr:{memberKey}", new FriendTurnAttribution(null));
+                other.IsLive = liveRoundKey is null;
+                other.PendingCards.AddRange(unattributedPending);
+                other.BackgroundTasks.AddRange(unattributedBg);
+            }
+
+            // E. Route the entire round once, including replies stored under a different
+            // wire parent. Completed turns contribute only public conversation.
             foreach (var bKey in bucketOrder)
             {
                 var bucket = buckets[bKey];
-                var isHistorical = !bucket.IsLive;
-                var bucketPlan = bucket.IsLive
-                    ? (isActivelyWorking && rawPlan is { IsLastKnown: true } ? null : rawPlan)
-                    : null;
+                var attr = bucket.Attribution;
+                var anchor = resolver is DefaultFriendTurnAnchorResolver store
+                    ? store.DisplayAnchor(group, attr, messageIndex) : attr.AnchorRootMessageId;
+                if (anchor is { } destination)
+                    foreach (var message in bucket.Messages) messageAnchors[message] = destination;
+
+                if (!bucket.IsLive && bucket.PendingCards.Count == 0
+                    && !bucket.BackgroundTasks.Any(task => task.IsLiveRunning)) continue;
+
+                var bucketPlan = bucket.IsLive && !(isActivelyWorking && rawPlan is { IsLastKnown: true }) ? rawPlan : null;
                 var bucketActivityRow = bucket.IsLive ? activityRow : null;
-
-                var topLevelMessages = bucket.Messages.Where(m => !m.IsReply).ToList();
-                var replyMessages = bucket.Messages.Where(m => m.IsReply).ToList();
-                var isMixedTopAndReply = topLevelMessages.Count > 0 && replyMessages.Count > 0;
-                var isPureReplyBucket = topLevelMessages.Count == 0 && replyMessages.Count > 0;
-
-                MessageItemViewModel? expandedAnchorReply = null;
-                MessageItemViewModel? collapsedReplyRoot = null;
-                if (isPureReplyBucket)
-                {
-                    for (var i = replyMessages.Count - 1; i >= 0; i--)
-                    {
-                        var candidate = replyMessages[i];
-                        if (threadByReply.TryGetValue(candidate, out var t))
-                        {
-                            if (t.Root.IsThreadExpanded)
-                            {
-                                expandedAnchorReply = candidate;
-                                break;
-                            }
-                            collapsedReplyRoot ??= t.Root;
-                        }
-                        else if (candidate.ParentMessageId is { } parentId)
-                        {
-                            if (threadsByRootId.TryGetValue(parentId, out var tById))
-                                collapsedReplyRoot ??= tById.Root;
-                            else if (messageIndex.TryGetValue(parentId, out var parentMsg) && !parentMsg.IsReply)
-                                collapsedReplyRoot ??= parentMsg;
-                        }
-                    }
-                }
-
-                var bucketHasLiveVisuals = bucket.PendingCards.Count > 0
-                    || (bucket.IsLive && (isActivelyWorking
-                        || activityRow is { HasTurn: true } or { HasWorkspaceWarning: true } or { IsStopped: true } or { IsRecord: true }
-                        || bucketPlan is not null))
-                    || bucket.BackgroundTasks.Count > 0
-                    || bucket.HistoryCards.Count > 0
-                    || !string.IsNullOrEmpty(bucket.Attribution.ActionId)
-                    || bucket.Snapshot is not null
-                    || bucket.TimelineActivities.Count > 0;
-
-                var bucketHasActiveOrPending = bucket.PendingCards.Count > 0 || (bucket.IsLive && isActivelyWorking);
-
-                // Thread-reply-only turns belong strictly to their thread:
-                // - Collapsed thread: hide ALL reply message bodies (including active turns); only retain a status/pending
-                //   bubble below the thread bar when actively working or awaiting user confirmation.
-                // - Expanded thread: keep every reply in the round readable in chronological order (no in-bubble paging
-                //   hiding earlier consecutive replies); host only the latest loaded reply on the activity bubble.
-                if (isPureReplyBucket)
-                {
-                    if (expandedAnchorReply is not null)
-                    {
-                        if (!bucketHasLiveVisuals) continue;
-                    }
-                    else
-                    {
-                        if (!bucketHasActiveOrPending)
-                        {
-                            // The folded thread owns this hidden reply. Retention must not emit it
-                            // again as a standalone bubble under its activity anchor.
-                            retainedLiveBubbles.Remove(bKey);
-                            foreach (var card in bucket.HistoryCards) hostedCards.Add(card);
-                            continue;
-                        }
-                    }
-                }
-
-                List<MessageItemViewModel> hostedMessages;
-                IReadOnlyList<InteractionCardViewModel> hostedHistoryCards;
-                if (isMixedTopAndReply)
-                {
-                    // Keep thread replies inside their thread so they are neither leaked when collapsed nor duplicated when expanded.
-                    hostedMessages = topLevelMessages;
-                    hostedHistoryCards = bucket.HistoryCards;
-                }
-                else if (isPureReplyBucket)
-                {
-                    if (expandedAnchorReply is not null)
-                    {
-                        hostedMessages = [expandedAnchorReply];
-                        hostedHistoryCards = bucket.HistoryCards
-                            .Where(c => c.CreatedAt <= expandedAnchorReply.CreatedAt)
-                            .ToList();
-                    }
-                    else
-                    {
-                        // Collapsed thread: suppress all reply message bodies and settled cards; keep only live status & pending cards.
-                        hostedMessages = [];
-                        hostedHistoryCards = [];
-                    }
-                }
-                else
-                {
-                    hostedMessages = bucket.Messages;
-                    hostedHistoryCards = bucket.HistoryCards;
-                }
-
                 activeBubbleKeys.Add(bKey);
                 if (!bubblesByKey.TryGetValue(bKey, out var bubble))
                 {
                     bubblesByKey[bKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, bKey);
                     bubble.StableOrder = nextBubbleOrder++;
                 }
-
-                bubble.AnchorRootMessageId = bucket.Attribution.AnchorRootMessageId;
-                bubble.TriggerMessageId = bucket.Attribution.SourceMessageId;
-                bubble.UnloadedAnchorMessageId = bucket.Attribution.UnloadedAnchorMessageId;
-                bubble.ActionId = bucket.Attribution.ActionId;
+                bubble.AnchorRootMessageId = anchor;
+                bubble.TriggerMessageId = attr.SourceMessageId;
+                bubble.UnloadedAnchorMessageId = anchor is null ? attr.UnloadedAnchorMessageId : null;
+                bubble.ActionId = attr.ActionId;
 
                 if (bucketPlan is not null && activeActionId is not null)
                 {
@@ -794,347 +737,161 @@ public sealed class ChatStreamProjection : IDisposable
                     bucketPlan = bubble.ResolveRoundPlan(bucketPlan, planAction);
                 }
 
-                bubble.UpdateState(
-                    hostedMessages,
-                    hostedHistoryCards,
-                    bucket.PendingCards,
-                    bucketActivityRow,
-                    bucketPlan,
-                    bucket.BackgroundTasks,
-                    historical: isHistorical,
-                    messageIndex,
-                    bucket.Snapshot,
-                    bucket.TimelineActivities);
-
+                // Conversation text is owned by the fold below the user, even while
+                // work is running. Pending controls must stay usable with that fold closed.
+                bubble.UpdateState([], [], bucket.PendingCards, bucketActivityRow, bucketPlan,
+                    bucket.BackgroundTasks, !bucket.IsLive, messageIndex, bucket.Snapshot, bucket.TimelineActivities);
                 foreach (var card in bucket.PendingCards) hostedCards.Add(card);
-                foreach (var card in hostedHistoryCards) hostedCards.Add(card);
-                if (isPureReplyBucket && expandedAnchorReply is null)
+                if (anchor is { } id)
                 {
-                    foreach (var card in bucket.HistoryCards) hostedCards.Add(card);
+                    if (!bubblesByAnchorId.TryGetValue(id, out var list)) bubblesByAnchorId[id] = list = [];
+                    list.Add(bubble);
                 }
-
-                if (isPureReplyBucket)
-                {
-                    bubble.ReplacedStandaloneMessage = null;
-                    if (expandedAnchorReply is not null)
-                    {
-                        replacedReplies[expandedAnchorReply] = bubble;
-                        continue;
-                    }
-                    if (collapsedReplyRoot is not null)
-                    {
-                        if (!collapsedThreadActiveBubbles.TryGetValue(collapsedReplyRoot, out var activeList))
-                            collapsedThreadActiveBubbles[collapsedReplyRoot] = activeList = [];
-                        activeList.Add(bubble);
-                        continue;
-                    }
-                }
-
-                if (bucket.Attribution.AnchorRootMessageId is { } anchorId)
-                {
-                    bubble.ReplacedStandaloneMessage = null;
-                    if (!bubblesByAnchorId.TryGetValue(anchorId, out var anchoredList))
-                        bubblesByAnchorId[anchorId] = anchoredList = [];
-                    anchoredList.Add(bubble);
-
-                    var primaryTop = hostedMessages.Count > 0 ? hostedMessages[^1] : null;
-                    if (primaryTop is { IsReply: false, ShowsThreadArea: true })
-                    {
-                        bubbleThreadRoot[bubble] = primaryTop;
-                        suppressedTopLevel.Add(primaryTop);
-                    }
-
-                    foreach (var m in hostedMessages)
-                    {
-                        if (m.IsReply || ReferenceEquals(m, primaryTop)) continue;
-                        if (!m.ShowsThreadArea) suppressedTopLevel.Add(m);
-                    }
-                    if (primaryTop is { IsReply: false, ShowsThreadArea: false })
-                        suppressedTopLevel.Add(primaryTop);
-                }
-                else if (bucket.IsLive && isActivelyWorking)
-                {
-                    // Unattributed or unloaded-anchor live turn: never steal prior standalone messages!
-                    bubble.ReplacedStandaloneMessage = null;
-                    tailBubbles.Add((bubble, BucketStartedAt(member, bucket, bucketActivityRow, bucketPlan)));
-                }
-                else
-                {
-                    // Confirmed action whose anchor is unloaded: place at the latest standalone message of THIS bucket.
-                    var anchorMsg = hostedMessages.LastOrDefault(m => !m.IsReply);
-                    if (anchorMsg is not null)
-                    {
-                        bubble.ReplacedStandaloneMessage = anchorMsg;
-                        replacedStandalone[anchorMsg] = bubble;
-                        foreach (var m in hostedMessages)
-                        {
-                            if (!ReferenceEquals(m, anchorMsg) && !m.IsReply && !m.ShowsThreadArea)
-                                suppressedTopLevel.Add(m);
-                        }
-                    }
-                    else
-                    {
-                        bubble.ReplacedStandaloneMessage = null;
-                        tailBubbles.Add((bubble, BucketStartedAt(member, bucket, bucketActivityRow, bucketPlan)));
-                    }
-                }
-            }
-
-            // F. Unattributed legacy standalone messages (never guessed onto a user root, never suppressed!).
-            //    When this friend already has attributed/live round buckets and no unattributed pending/background work,
-            //    leave extra unattributed legacy messages as plain chronological MessageItemViewModels at their real time.
-            var needsUnattributedBubble = unattributedPending.Count > 0
-                || unattributedBg.Count > 0
-                || (liveRoundKey is null && buckets.Count == 0 && (unattributedMsgs.Count > 0 || hasLiveState));
-            if (needsUnattributedBubble)
-            {
-                var latestStandalone = unattributedMsgs.LastOrDefault(m => !m.IsReply);
-                var unattrKey = $"unattr:{memberKey}";
-                var attachLiveToUnattr = liveRoundKey is null;
-
-                if (latestStandalone is not null)
-                {
-                    activeBubbleKeys.Add(unattrKey);
-                    if (!bubblesByKey.TryGetValue(unattrKey, out var bubble))
-                    {
-                        bubblesByKey[unattrKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, unattrKey);
-                        bubble.StableOrder = nextBubbleOrder++;
-                    }
-
-                    bubble.AnchorRootMessageId = null;
-                    bubble.TriggerMessageId = null;
-                    bubble.UnloadedAnchorMessageId = null;
-                    bubble.ActionId = null;
-                    bubble.ReplacedStandaloneMessage = latestStandalone;
-
-                    // Host ONLY latestStandalone inside this unattributed bubble so earlier unattributed
-                    // standalone messages stay rendered cleanly above without being duplicated in its history.
-                    bubble.UpdateState(
-                        [latestStandalone],
-                        [],
-                        unattributedPending,
-                        attachLiveToUnattr ? activityRow : null,
-                        attachLiveToUnattr ? rawPlan : null,
-                        unattributedBg,
-                        historical: !attachLiveToUnattr,
-                        messageIndex);
-
-                    foreach (var card in unattributedPending) hostedCards.Add(card);
-                    replacedStandalone[latestStandalone] = bubble;
-                }
-                else if (unattributedPending.Count > 0 || unattributedBg.Count > 0 || (attachLiveToUnattr && hasLiveState))
-                {
-                    activeBubbleKeys.Add(unattrKey);
-                    if (!bubblesByKey.TryGetValue(unattrKey, out var bubble))
-                    {
-                        bubblesByKey[unattrKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, unattrKey);
-                        bubble.StableOrder = nextBubbleOrder++;
-                    }
-
-                    bubble.AnchorRootMessageId = null;
-                    bubble.TriggerMessageId = null;
-                    bubble.UnloadedAnchorMessageId = null;
-                    bubble.ActionId = null;
-                    bubble.ReplacedStandaloneMessage = null;
-
-                    bubble.UpdateState(
-                        [],
-                        [],
-                        unattributedPending,
-                        attachLiveToUnattr ? activityRow : null,
-                        attachLiveToUnattr ? rawPlan : null,
-                        unattributedBg,
-                        historical: !attachLiveToUnattr,
-                        messageIndex);
-
-                    foreach (var card in unattributedPending) hostedCards.Add(card);
-                    tailBubbles.Add((bubble, UnattributedStartedAt(activityRow, rawPlan, unattributedBg)));
-                }
+                else tailBubbles.Add((bubble, BucketStartedAt(member, bucket, bucketActivityRow, bucketPlan)));
             }
         }
 
-        // Keep a previously confirmed live round at its anchor until its snapshot (or another
-        // durable observation) arrives. A newly attributed round with the same logical key is
-        // authoritative and takes over immediately, so this never keeps a superseded duplicate.
-        // Scope both sets by member. A broadcast can give A and B the same action and anchor;
-        // B staying on the old round must not hide A's retained old bubble (and vice versa).
-        var activeActions = new HashSet<(string MemberKey, string Action)>();
-        var activeAnchors = new HashSet<(string MemberKey, Guid Anchor)>();
-        foreach (var key in activeBubbleKeys)
-        {
-            if (!bubblesByKey.TryGetValue(key, out var activeBubble)) continue;
-            if (!string.IsNullOrEmpty(activeBubble.ActionId))
-                activeActions.Add((activeBubble.MemberKey, activeBubble.ActionId));
-            if (activeBubble.AnchorRootMessageId is { } activeAnchor)
-                activeAnchors.Add((activeBubble.MemberKey, activeAnchor));
-        }
-
-        foreach (var (key, bubble) in retainedLiveBubbles)
-        {
-            if (activeBubbleKeys.Contains(key))
-            {
-                retainedPendingSnapshot.Remove(key);
-                continue;
-            }
-            if (bubble.AnchorRootMessageId is not { } anchorId) continue;
-            if (messageIndex.TryGetValue(anchorId, out var anchorMessage)
-                && threadByReply.TryGetValue(anchorMessage, out var anchorThread)
-                && !anchorThread.Root.IsThreadExpanded)
-                continue;
-            if (!string.IsNullOrEmpty(bubble.ActionId)
-                    ? activeActions.Contains((bubble.MemberKey, bubble.ActionId))
-                    : activeAnchors.Contains((bubble.MemberKey, anchorId)))
-                continue;
-
-            bubble.RetainAsHistorical();
-            retainedPendingSnapshot.Add(key);
-            activeBubbleKeys.Add(key);
-            if (!bubblesByAnchorId.TryGetValue(anchorId, out var retainedAtAnchor))
-                bubblesByAnchorId[anchorId] = retainedAtAnchor = [];
-            retainedAtAnchor.Add(bubble);
-        }
-
-        // Retention appends a frozen bubble after the active list. Restore the stable creation
-        // order so multiple bubbles under one root never swap between rebuilds.
-        foreach (var anchored in bubblesByAnchorId.Values)
-        {
-            if (anchored.Count > 1)
-                anchored.Sort((left, right) => left.StableOrder.CompareTo(right.StableOrder));
-        }
-
-        // Remove bubbles for snapshots no longer present in this branch.
+        // Freeze an already open details view before releasing the live bubble.
         foreach (var staleKey in bubblesByKey.Keys.Where(k => !activeBubbleKeys.Contains(k)).ToArray())
         {
+            bubblesByKey[staleKey].RetainAsHistorical();
             bubblesByKey[staleKey].Detach();
             bubblesByKey.Remove(staleKey);
-            retainedPendingSnapshot.Remove(staleKey);
         }
 
-        // 7. Build ordered ChatItems projection from GroupViewModel.TimelineItems + anchored snapshots.
-        var next = new List<ChatItemViewModel>(group.TimelineItems.Count + bubblesByKey.Count + 8);
-        var usedRoots = new HashSet<MessageItemViewModel>(ReferenceEqualityComparer.Instance);
-        var emittedAnchorIds = new HashSet<Guid>();
-        var threadReplyRefs = new HashSet<ChatItemViewModel>(
-            DefaultFriendTurnAnchorResolver.EnumerateThreads(group).SelectMany(t => t.Replies),
-            ReferenceEqualityComparer.Instance);
+        ArrangeConversations(messageIndex, threadByReply, messageAnchors, bubblesByAnchorId, hostedCards, tailBubbles);
+    }
 
-        void EmitBubble(FriendActivityBubbleViewModel bubble)
+    private void ArrangeConversations(
+        Dictionary<Guid, MessageItemViewModel> messages,
+        Dictionary<MessageItemViewModel, ThreadViewModel> threads,
+        Dictionary<MessageItemViewModel, Guid> anchors,
+        Dictionary<Guid, List<FriendActivityBubbleViewModel>> activities,
+        HashSet<InteractionCardViewModel> hostedCards,
+        List<(FriendActivityBubbleViewModel Bubble, DateTimeOffset StartedAt)> tail)
+    {
+        // Follow confirmed trigger chains and explicit replies only. An @mention
+        // by itself does not identify a user message. Never guess from chronology.
+        MessageItemViewModel? UserRoot(Guid id)
         {
-            next.Add(bubble);
-            foreach (var hosted in bubble.CurrentRoundMessages)
+            for (var i = 0; i < messages.Count && messages.TryGetValue(id, out var target); i++)
             {
-                if (!hosted.IsReply && hosted.MessageId is { } hostedId && suppressedTopLevel.Contains(hosted))
-                    EmitAnchoredBubbles(hostedId);
+                if (target.IsMine) return target;
+                if (anchors.TryGetValue(target, out var parent)) id = parent;
+                else if (target.ReplyToMessageId is { } reply) id = reply;
+                else if (target.ParentMessageId is { } root) id = root;
+                else break;
             }
-            if (bubbleThreadRoot.TryGetValue(bubble, out var bubbleRoot) && bubbleRoot.ShowsThreadArea)
-                EmitThreadArea(bubbleRoot);
+            return null;
         }
 
-        void EmitAnchoredBubbles(Guid anchorId)
+        var previousParents = displayParents;
+        displayParents = [];
+        expandedThreads.Clear();
+        var children = new Dictionary<MessageItemViewModel, List<MessageItemViewModel>>();
+        var moved = new Dictionary<MessageItemViewModel, int>();
+        var grouped = new HashSet<MessageItemViewModel>();
+
+        void AddMessage(MessageItemViewModel message, MessageItemViewModel? nativeRoot)
         {
-            if (bubblesByAnchorId.TryGetValue(anchorId, out var anchoredBubbles) && emittedAnchorIds.Add(anchorId))
+            var root = anchors.TryGetValue(message, out var anchor) ? UserRoot(anchor) : null;
+            // A steering message can itself be a wire reply to this friend. Keep
+            // the ancestor visible instead of building a cycle in the display graph.
+            for (var ancestor = root; ancestor is not null && threads.TryGetValue(ancestor, out var owner);)
             {
-                foreach (var bubble in anchoredBubbles)
-                    EmitBubble(bubble);
+                if (ReferenceEquals(owner.Root, message)) { root = null; break; }
+                ancestor = owner.Root.MessageId is { } idOfRoot ? DisplayParent(idOfRoot) : null;
             }
+            root ??= nativeRoot;
+            if (root is null || ReferenceEquals(root, message)) return;
+            if (nativeRoot is not null && !ReferenceEquals(root, nativeRoot))
+                moved[nativeRoot] = moved.GetValueOrDefault(nativeRoot) + 1;
+            if (message.MessageId is { } id && !displayParents.TryAdd(id, root)) return;
+            if (!children.TryGetValue(root, out var list)) children[root] = list = [];
+            list.Add(message);
+            grouped.Add(message);
         }
 
-        void EmitThreadArea(MessageItemViewModel rootMsg)
-        {
-            if (!usedRoots.Add(rootMsg)) return;
-            if (!threadBarsByRoot.TryGetValue(rootMsg, out var bar))
-                threadBarsByRoot[rootMsg] = bar = new FlatThreadBarViewModel(rootMsg);
+        foreach (var message in group.Items.OfType<MessageItemViewModel>())
+            if (!message.IsReply && anchors.ContainsKey(message)) AddMessage(message, null);
+        foreach (var (reply, thread) in threads)
+            if (thread.TimelineRoot is MessageItemViewModel)
+                AddMessage(reply, thread.Root);
 
-            bar.Refresh(0);
+        var next = new List<ChatItemViewModel>();
+        var usedRoots = new HashSet<MessageItemViewModel>();
+        var visibleActivities = new Dictionary<Guid, List<FriendActivityBubbleViewModel>>();
+        foreach (var (id, list) in activities)
+        {
+            var root = UserRoot(id) ?? messages.GetValueOrDefault(id);
+            // Preserve the exact reply anchor when expanded. With a folded ancestor
+            // keep the activity and its pending controls at the nearest visible root.
+            for (var ancestor = root; ancestor?.MessageId is { } key && displayParents.TryGetValue(key, out var parent);)
+            {
+                if (!parent.IsThreadExpanded && !(threadBarsByRoot.GetValueOrDefault(parent)?.IsExpanded ?? false))
+                    root = parent;
+                ancestor = parent;
+            }
+            var location = root?.MessageId ?? id;
+            if (!visibleActivities.TryGetValue(location, out var atRoot)) visibleActivities[location] = atRoot = [];
+            atRoot.AddRange(list);
+        }
+
+        void EmitActivities(Guid id)
+        {
+            if (visibleActivities.Remove(id, out var list))
+                next.AddRange(list.OrderBy(b => b.StableOrder));
+        }
+
+        void EmitThread(MessageItemViewModel root, int rootIndex)
+        {
+            children.TryGetValue(root, out var replies);
+            var removed = moved.GetValueOrDefault(root);
+            if (replies is null && (!root.ShowsThreadArea || (removed > 0 && (root.ReplyCount ?? 0) <= removed && root.NewReplyCount == 0
+                && root.InlineThread is { IsLoading: false, Error: null, OlderCursor: null }))) return;
+            if (!usedRoots.Add(root)) return;
+            if (!threadBarsByRoot.TryGetValue(root, out var bar))
+                threadBarsByRoot[root] = bar = new FlatThreadBarViewModel(root);
+            var ordered = replies?.OrderBy(m => m.CreatedAt).ToArray() ?? [];
+            bar.Refresh(ordered, removed);
             next.Add(bar);
-
-            if (rootMsg.IsThreadExpanded && rootMsg.InlineThread is { } openThread)
+            if (!bar.IsExpanded) return;
+            if (root.InlineThread is { } open)
+                foreach (var edge in open.Replies.Where(item => item is not MessageItemViewModel)) next.Add(edge);
+            foreach (var reply in ordered)
             {
-                foreach (var replyItem in openThread.Replies)
-                {
-                    if (replyItem is MessageItemViewModel replyMsg)
-                    {
-                        if (replacedReplies.TryGetValue(replyMsg, out var replyBubble))
-                            next.Add(replyBubble);
-                        else
-                            next.Add(replyMsg);
-                        if (replyMsg.MessageId is { } replyId)
-                            EmitAnchoredBubbles(replyId);
-                    }
-                    else
-                    {
-                        next.Add(replyItem);
-                    }
-                }
+                reply.IsChatChild = true;
+                reply.IsGroupStart = GroupViewModel.StartsGroup(next[^1], reply);
+                next.Add(reply);
+                var replyIndex = next.Count - 1;
+                if (reply.MessageId is { } id) EmitActivities(id);
+                if (!reply.IsReply || children.ContainsKey(reply)) EmitThread(reply, replyIndex);
             }
-            else
-            {
-                if (rootMsg.InlineThread is { } collapsedThread)
-                {
-                    // Keep collapsed thread replies hidden, while preserving any top-level/silent/live bubbles
-                    // anchored to a folded reply directly below the bar (never dropped or pushed to tail).
-                    foreach (var reply in collapsedThread.Replies.OfType<MessageItemViewModel>())
-                    {
-                        if (reply.MessageId is { } replyId)
-                            EmitAnchoredBubbles(replyId);
-                    }
-                }
-                if (collapsedThreadActiveBubbles.TryGetValue(rootMsg, out var activeReplyBubbles))
-                {
-                    foreach (var activeBubble in activeReplyBubbles)
-                        next.Add(activeBubble);
-                }
-            }
+            if (ordered.Length > 0) expandedThreads.Add((root, rootIndex, next.Count - 1));
         }
 
         foreach (var row in group.TimelineItems)
         {
-            if (row is MessageItemViewModel { IsReply: true } || threadReplyRefs.Contains(row)) continue;
-            if (row is HistoryEdgeViewModel { IsThreadEdge: true }) continue;
-
-            if (row is InteractionCardViewModel card && hostedCards.Contains(card))
-                continue;
-
-            if (row is MessageItemViewModel suppressedMsg && suppressedTopLevel.Contains(suppressedMsg))
-                continue;
-
-            var anchorId = AnchorIdOf(row);
-
-            if (row is MessageItemViewModel msg && replacedStandalone.TryGetValue(msg, out var standaloneBubble))
-                next.Add(standaloneBubble);
-            else
-                next.Add(row);
-
-            // Emit bubbles anchored directly to this root BEFORE later thread replies so that a user reply
-            // inside the thread forms a clean chronological boundary (Round 1 snapshot above -> user reply -> Round 2 below).
-            if (anchorId is { } rootKey)
-                EmitAnchoredBubbles(rootKey);
-
-            // Emit flat thread summary bar + replies (collapsed hides all replies; expanded shows all replies in order once).
-            if (row is MessageItemViewModel rootMsg && rootMsg.ShowsThreadArea)
-                EmitThreadArea(rootMsg);
+            if (row is MessageItemViewModel { IsReply: true } || row is HistoryEdgeViewModel { IsThreadEdge: true }) continue;
+            if (row is InteractionCardViewModel card && hostedCards.Contains(card)) continue;
+            if (row is MessageItemViewModel groupedMessage && grouped.Contains(groupedMessage)) continue;
+            row.IsChatChild = false;
+            if (row is MessageItemViewModel visible)
+                visible.IsGroupStart = GroupViewModel.StartsGroup(next.LastOrDefault(), visible);
+            next.Add(row);
+            var rowIndex = next.Count - 1;
+            if (AnchorIdOf(row) is { } id) EmitActivities(id);
+            if (row is MessageItemViewModel root) EmitThread(root, rowIndex);
         }
-
-        // Emit any anchored bubbles whose anchor wasn't visited (safety net) + unattributed live tail bubbles.
-        foreach (var (anchorId, list) in bubblesByAnchorId)
-        {
-            if (emittedAnchorIds.Add(anchorId))
-            {
-                foreach (var bubble in list) EmitBubble(bubble);
-            }
-        }
-        // Unanchored live bubbles keep their chronological start order, independent of roster order.
-        // Anchored bubbles stay at their confirmed anchor; only the tail is ordered here.
-        foreach (var tail in tailBubbles
-                     .Select((entry, order) => (entry, order))
-                     .OrderBy(item => item.entry.StartedAt)
-                     .ThenBy(item => item.order))
-            next.Add(tail.entry.Bubble);
-
-        foreach (var staleRoot in threadBarsByRoot.Keys.Where(r => !usedRoots.Contains(r)).ToArray())
-            threadBarsByRoot.Remove(staleRoot);
-
+        foreach (var remaining in visibleActivities.Values) next.AddRange(remaining.OrderBy(b => b.StableOrder));
+        foreach (var entry in tail.OrderBy(entry => entry.StartedAt)) next.Add(entry.Bubble);
+        foreach (var stale in threadBarsByRoot.Keys.Where(r => !usedRoots.Contains(r) && !children.ContainsKey(r)).ToArray())
+            threadBarsByRoot.Remove(stale);
         SyncCollection(next);
+        // A new mention can join an existing fold without changing any visible row.
+        if (previousParents.Count != displayParents.Count
+            || displayParents.Any(pair => previousParents.GetValueOrDefault(pair.Key) != pair.Value))
+            DisplayParentsChanged?.Invoke();
     }
 
     /// <summary>
@@ -1168,16 +925,6 @@ public sealed class ChatStreamProjection : IDisposable
         return start;
     }
 
-    private static DateTimeOffset UnattributedStartedAt(ActivityRowViewModel? row, WorkPlanViewModel? plan,
-        IReadOnlyList<BackgroundTaskItemViewModel> tasks)
-    {
-        var start = DateTimeOffset.MaxValue;
-        if (row is not null) start = Earlier(start, row.StartedAt);
-        if (plan is not null) start = Earlier(start, plan.UpdatedAt);
-        foreach (var task in tasks) start = Earlier(start, task.Row.Source.Task.StartedAt);
-        return start;
-    }
-
     private static DateTimeOffset Earlier(DateTimeOffset current, DateTimeOffset? candidate) =>
         candidate is { } value && value != default && value < current ? value : current;
 
@@ -1187,8 +934,6 @@ public sealed class ChatStreamProjection : IDisposable
         string? activeActionId,
         bool isActivelyWorking)
     {
-        if (!string.IsNullOrEmpty(liveAttribution.ActionId))
-            return $"act:{memberKey}:{liveAttribution.ActionId}";
         if (isActivelyWorking)
             return $"live:{memberKey}:{activeActionId ?? "working"}";
         if (liveAttribution.AnchorRootMessageId is { } rootId)
@@ -1259,6 +1004,7 @@ public sealed class ChatStreamProjection : IDisposable
         group.TimelineItems.CollectionChanged -= OnSourceCollectionChanged;
         group.Items.CollectionChanged -= OnSourceCollectionChanged;
         group.Activity.AllRows.CollectionChanged -= OnActivityRowsChanged;
+        group.Activity.PropertyChanged -= OnActivityChanged;
         group.Work.Changed -= OnWorkChanged;
         group.Background.Visible.CollectionChanged -= OnBackgroundChanged;
         group.Background.PropertyChanged -= OnBackgroundPropertyChanged;

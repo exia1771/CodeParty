@@ -423,6 +423,14 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("context_observed_at");
 
+                    b.Property<string>("DisplayAnchorMessageId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("display_anchor_message_id");
+
+                    b.Property<string>("DisplayAnchorReceivedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("display_anchor_received_at");
+
                     b.Property<string>("FirstStartedAt")
                         .HasColumnType("TEXT")
                         .HasColumnName("first_started_at");

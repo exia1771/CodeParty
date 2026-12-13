@@ -11,7 +11,9 @@ namespace HarnessHub.Client.ViewModels.Chat;
 public sealed class FlatThreadBarViewModel : ChatItemViewModel
 {
     private readonly ObservableCollection<MemberViewModel> participants = [];
-    private int previewCount;
+    private int loadedCount;
+    private int? totalCount;
+    internal bool LocallyExpanded { get; set; }
     private bool includesUser;
 
     public FlatThreadBarViewModel(MessageItemViewModel root)
@@ -23,8 +25,11 @@ public sealed class FlatThreadBarViewModel : ChatItemViewModel
     public MessageItemViewModel Root { get; }
     public ObservableCollection<MemberViewModel> Participants => participants;
     public bool IncludesUser => includesUser;
-    public int PreviewCount => previewCount;
-    public bool IsExpanded => Root.IsThreadExpanded;
+    public int PreviewCount => ChatStreamProjection.DefaultCollapsedPreviewCount;
+    public bool HasPreviewSummary => PreviewSuffixText is not null;
+    public string? PreviewSuffixText => !IsExpanded && PreviewCount > 0 && totalCount is { } total && PreviewCount < total
+        ? Loc.F("Chat.Thread.RepliesShowingRecent", total, PreviewCount) : null;
+    public bool IsExpanded => Root.InlineThread is null ? LocallyExpanded : Root.IsThreadExpanded;
     public bool IsLoading => Root.InlineThread?.IsLoading == true;
     public string? Error => Root.InlineThread?.Error;
     public bool HasError => !string.IsNullOrWhiteSpace(Error);
@@ -33,59 +38,41 @@ public sealed class FlatThreadBarViewModel : ChatItemViewModel
     {
         get
         {
-            if (Root.ReplyCount is > 0 and var total)
+            if (totalCount is > 0 and var total)
                 return Loc.F("Chat.0318", total);
-            var loaded = Root.InlineThread?.Replies.OfType<MessageItemViewModel>().Count() ?? 0;
-            if (loaded > 0)
-                return Loc.F("Chat.Thread.RepliesPartial", loaded);
+            if (loadedCount > 0)
+                return Loc.F("Chat.Thread.RepliesPartial", loadedCount);
             if (Root.NewReplyCount > 0)
                 return Loc.F("Chat.Thread.RepliesNewPartial", Root.NewReplyCount);
             return Root.ThreadSummary ?? Loc.T("Chat.0063");
         }
     }
 
-    public string? PreviewSuffixText
-    {
-        get
-        {
-            if (IsExpanded || previewCount <= 0) return null;
-            if (Root.ReplyCount is > 0 and var total && previewCount < total)
-                return Loc.F("Chat.Thread.RepliesShowingRecent", total, previewCount);
-            return null;
-        }
-    }
-
-    public bool HasPreviewSummary => PreviewSuffixText is not null;
-
     public string ToggleLabel => IsExpanded
         ? Loc.T("Chat.Thread.Collapse")
         : Loc.T("Chat.Thread.ExpandAll");
 
     public override string AccessibleText =>
-        $"{(PreviewSuffixText ?? CountText)}，{ToggleLabel}";
+        $"{PreviewSuffixText ?? CountText}，{ToggleLabel}";
 
-    internal void Refresh(int shownPreviewCount)
+    internal void Refresh(IReadOnlyList<MessageItemViewModel> replies, int movedOut)
     {
-        previewCount = shownPreviewCount;
+        loadedCount = replies.Count;
+        var native = Root.InlineThread?.Replies.OfType<MessageItemViewModel>().Count() ?? 0;
+        var extra = replies.Count - (native - movedOut);
+        totalCount = Root.ReplyCount is { } total ? Math.Max(loadedCount, total - movedOut + extra)
+            : Root.HasThread || native > 0 ? null : loadedCount;
         var seen = new HashSet<Guid>();
         var nextMembers = new List<MemberViewModel>(3);
-        var sawUser = false;
-
-        if (Root.InlineThread is { } thread)
+        var sawUser = replies.Any(reply => reply.IsMine);
+        foreach (var reply in replies)
         {
-            foreach (var reply in thread.Replies.OfType<MessageItemViewModel>())
-            {
-                if (reply.Author is null)
-                {
-                    sawUser = true;
-                    continue;
-                }
-                var key = reply.Author.AgentId ?? reply.Author.MembershipId ?? Guid.Empty;
-                if (key != Guid.Empty && !seen.Add(key)) continue;
-                if (key == Guid.Empty && nextMembers.Any(m => ReferenceEquals(m, reply.Author))) continue;
-                nextMembers.Add(reply.Author);
-                if (nextMembers.Count >= 3) break;
-            }
+            if (reply.Author is not { } author) continue;
+            var key = author.AgentId ?? author.MembershipId ?? Guid.Empty;
+            if (key != Guid.Empty && !seen.Add(key)) continue;
+            if (key == Guid.Empty && nextMembers.Contains(author)) continue;
+            nextMembers.Add(author);
+            if (nextMembers.Count == 3) break;
         }
 
         var changed = includesUser != sawUser

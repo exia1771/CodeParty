@@ -1497,13 +1497,18 @@
                         <Setter Property="Template">
                             <Setter.Value>
                                 <ControlTemplate TargetType="ListBoxItem">
-                                    <StackPanel>
+                                    <StackPanel x:Name="RowContent">
                                         <ContentPresenter />
                                         <ItemsControl ItemsSource="{Binding CardThreadRoots}"
                                                       ItemTemplate="{StaticResource SpecialThreadAreaTemplate}"
                                                       Focusable="False" IsTabStop="False"
                                                       Visibility="{Binding HasItems, RelativeSource={RelativeSource Self}, Converter={StaticResource VisibleWhen}}" />
                                     </StackPanel>
+                                    <ControlTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding IsChatChild}" Value="True">
+                                            <Setter TargetName="RowContent" Property="Margin" Value="32,0,0,0" />
+                                        </DataTrigger>
+                                    </ControlTemplate.Triggers>
                                 </ControlTemplate>
                             </Setter.Value>
                         </Setter>

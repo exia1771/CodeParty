@@ -133,6 +133,36 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
     private readonly Dictionary<(Guid BranchId, string ActivityId), ActivityTurnAttribution> activityAttributions = [];
     private readonly Dictionary<(Guid BranchId, Guid MembershipId, string SessionKey, string TaskId), ActivityTurnAttribution> backgroundAttributions = [];
 
+    // A steering receipt changes only the display location. The server's original
+    // delivery, message and snapshot attribution remain available for navigation.
+    private readonly Dictionary<(Guid BranchId, Guid MembershipId, string ActionId), ReceiverSteeredInput> steering = [];
+
+    internal bool ObserveSteering(Guid? branch, Guid membership, ReceiverActiveTurn turn, ReceiverSteeredInput receipt)
+    {
+        // Receivers may repeat a prior turn's last receipt on the next report.
+        if (membership == Guid.Empty || receipt.MessageId == Guid.Empty || turn.StartedAt == default
+            || receipt.ReceivedAt < turn.StartedAt || NormalizeAction(turn.ActionId) is not { } action) return false;
+        var key = (branch ?? Guid.Empty, membership, action);
+        if (steering.TryGetValue(key, out var previous) && receipt.ReceivedAt <= previous.ReceivedAt) return false;
+        steering[key] = receipt;
+        return true;
+    }
+
+    internal Guid? DisplayAnchor(GroupViewModel group, FriendTurnAttribution attribution,
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messages)
+    {
+        if (attribution.MembershipId is not { } member || attribution.ActionId is not { } action)
+            return attribution.AnchorRootMessageId;
+
+        var key = (BranchKeyOf(group), member, action);
+        var stored = snapshotsByTurn.GetValueOrDefault(key)?.DisplayAnchor;
+        if (steering.TryGetValue(key, out var receipt) && (stored is null || receipt.ReceivedAt > stored.ReceivedAt)
+            && messages.TryGetValue(receipt.MessageId, out var liveTarget) && liveTarget.IsMine)
+            return receipt.MessageId;
+        return stored is not null && messages.TryGetValue(stored.MessageId, out var target) && target.IsMine
+            ? stored.MessageId : attribution.AnchorRootMessageId;
+    }
+
     private static Guid BranchKeyOf(GroupViewModel group) =>
         group.Branches?.ViewedBranchId ?? Guid.Empty;
 
@@ -259,13 +289,16 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
             if (turnAttributions.TryAdd(key, attr))
                 changed = true;
 
-            if (!snapshotsByTurn.TryGetValue(key, out var existing) || !SnapshotEquals(existing, snapshot))
+            // History and detail requests can complete in either order. Late pages
+            // cannot undo a newer display position, even with the same row sequence.
+            snapshotsByTurn.TryGetValue(key, out var existing);
+            var incoming = snapshot;
+            if (existing?.DisplayAnchor is { } previous
+                && (snapshot.DisplayAnchor is null || previous.ReceivedAt > snapshot.DisplayAnchor.ReceivedAt))
+                incoming = snapshot with { DisplayAnchor = previous };
+            if (existing is null || !SnapshotEquals(existing, incoming))
             {
-                // Preserve first-confirmed attribution if already present; refresh plan/outcome/usage/observed fields.
-                var normalized = turnAttributions.TryGetValue(key, out var confirmedAttr)
-                    ? snapshot with { Attribution = confirmedAttr }
-                    : snapshot;
-                snapshotsByTurn[key] = normalized;
+                snapshotsByTurn[key] = incoming with { Attribution = turnAttributions[key] };
                 changed = true;
             }
         }
@@ -292,6 +325,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
 
     private static bool SnapshotEquals(ChatActivitySnapshotView a, ChatActivitySnapshotView b) =>
         a.Sequence == b.Sequence
+        && a.DisplayAnchor == b.DisplayAnchor
         && a.FirstStartedAt == b.FirstStartedAt
         && a.ObservedAt == b.ObservedAt
         && Equals(a.LastExecution, b.LastExecution)
@@ -392,6 +426,8 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
     public void ClearBranch(Guid? branchId)
     {
         var key = branchId ?? Guid.Empty;
+        foreach (var entry in steering.Keys.Where(pair => pair.BranchId == key).ToArray())
+            steering.Remove(entry);
         foreach (var entry in turnAttributions.Keys.Where(pair => pair.BranchId == key).ToArray())
             turnAttributions.Remove(entry);
         foreach (var entry in snapshotsByTurn.Keys.Where(pair => pair.BranchId == key).ToArray())
@@ -406,6 +442,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
 
     public void ClearAll()
     {
+        steering.Clear();
         turnAttributions.Clear();
         snapshotsByTurn.Clear();
         messageAttributions.Clear();

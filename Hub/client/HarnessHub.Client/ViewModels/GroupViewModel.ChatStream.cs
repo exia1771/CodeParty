@@ -68,35 +68,14 @@ public sealed partial class GroupViewModel
     /// <summary>Locates the index span of an expanded flat thread inside <see cref="ChatItems"/>.</summary>
     internal bool TryGetExpandedChatThreadSpan(ThreadViewModel thread, out int rootIndex, out int lastIndex)
     {
-        rootIndex = -1;
-        lastIndex = -1;
-        if (!thread.Root.IsThreadExpanded || thread.Replies.Count == 0) return false;
-        var items = ChatItems;
-        rootIndex = items.IndexOf(thread.TimelineRoot);
-        if (rootIndex < 0 && thread.Root.MessageId is { } rootMsgId
-            && ChatStream.ResolveDisplayItem(rootMsgId) is { } hostedRoot)
+        foreach (var span in ChatStream.ExpandedThreads)
         {
-            rootIndex = items.IndexOf(hostedRoot);
+            if (!ReferenceEquals(span.Root, thread.Root)) continue;
+            rootIndex = span.Start;
+            lastIndex = span.End;
+            return true;
         }
-        if (rootIndex < 0) return false;
-        var last = -1;
-        for (var i = thread.Replies.Count - 1; i >= 0; i--)
-        {
-            var reply = thread.Replies[i];
-            var idx = items.IndexOf(reply);
-            if (idx < 0 && reply is MessageItemViewModel { MessageId: { } replyId }
-                && ChatStream.ResolveDisplayItem(replyId) is { } hosted)
-            {
-                idx = items.IndexOf(hosted);
-            }
-            if (idx > rootIndex)
-            {
-                last = idx;
-                break;
-            }
-        }
-        if (last <= rootIndex) return false;
-        lastIndex = last;
-        return true;
+        rootIndex = lastIndex = -1;
+        return false;
     }
 }

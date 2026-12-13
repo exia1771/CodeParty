@@ -133,7 +133,7 @@ public sealed partial class CommandService
                         command.Capabilities);
 
                 ChatActivityTurns.Observe(context, member, member, BranchSessions.BaseBranch(member, project),
-                    connectorId, effectiveActiveTurn, command.LastOutcome, command.Runtime);
+                    connectorId, effectiveActiveTurn, command.LastOutcome, command.Runtime, command.SteeredInput);
 
                 // Coming back from expiry is news for a UI that already shows the route as lost.
                 var visibleChange =

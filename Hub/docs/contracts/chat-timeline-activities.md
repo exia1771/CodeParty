@@ -70,6 +70,10 @@ UI：通过 ActivityId upsert、Sequence 大者优先；两个分页 cursor 分�
 
 上下文数值通过 `X-HarnessHub-Chat-Activity-Snapshot-Context: 1` 协商。桌面检测到 `entries.chat_activity_snapshot_context` 后才在快照查询中设置 `include_context: true`。Hub 保存同一路由报告中与活动轮次对应的最新上下文观测，返回原始数值、窗口和质量标记。历史记录缺少观测时省略 `context` 字段。
 
+桌面客户端通过请求头 `X-HarnessHub-Chat-Display-Anchor: 1` 声明可读取快照中的可选字段 `display_anchor`（`message_id`、`received_at`）。未声明时，桌面 RPC 省略该字段。查询参数不变。Hub 只在同一份报告包含活动轮次和已校验的追加回执时，按项目、分支、成员和轮次记录最新的用户消息位置。追加事件须晚于原触发事件，回执时间不得早于当前执行开始时间。展示位置只影响聊天排列，原始投递归属、消息父级、事件与审批权限保持不变。
+
+重连或重开时，客户端按展示位置归组已加载的同轮消息。较早的回执不能覆盖较新的展示位置。旧数据、未记录回执或历史记录已被裁剪时，沿用原归属。清空历史后不恢复旧位置。
+
 - 每个真实逻辑轮次 `(branch_id, membership_id, action_id)` 最多一条观察记录，来自已接受的实际 active_turn 或可证实的回复/无公开回复 outcome。单纯投递、skip、断线及消失不构成开始或完成；failed/unknown 仅更新已有执行观察。source 仍以真实投递、原成员身份、分支及清历史 fence 校验。每 route 保留 2000 个观察，历史裁剪及未观测的部分均为 partial。
 - 每次实际变化且有确证源的 plan 版本复用现有 timeline 记录保存有界、经既有工作快照校验的 checklist；旧 plan 仅保留当时已记录的计数，绝不将当前 SessionTask.PlanJson 回填旧版。清空计划的实际版本可返回空 entries；null 表示未记录明细。
 - 用量仅读取已有 native completed-turn ledger，Receiver 必须同时确认原生样本身份与已接受 native turn 的源绑定，Hub 再验证投递与分支。旧账本没有确证不回填归属；不复制用量、工具正文、消息、卡片或实时 runtime。原估算口径保留；无历史证据的 context、速度、用时等不能用实时值或零代替。

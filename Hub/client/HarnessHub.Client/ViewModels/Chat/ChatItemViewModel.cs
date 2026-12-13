@@ -8,6 +8,14 @@ namespace HarnessHub.Client.ViewModels.Chat;
 public abstract class ChatItemViewModel : ObservableObject
 {
     private bool isNew;
+    private bool isChatChild;
+
+    // Projection only. The list and wire thread still use the original parent.
+    public bool IsChatChild
+    {
+        get => isChatChild;
+        internal set => SetProperty(ref isChatChild, value);
+    }
     private ObservableCollection<MessageItemViewModel>? cardThreadRoots;
 
     public ObservableCollection<MessageItemViewModel>? CardThreadRoots => cardThreadRoots;

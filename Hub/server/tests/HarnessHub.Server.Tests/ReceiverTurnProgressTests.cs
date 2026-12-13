@@ -29,6 +29,79 @@ public sealed class ReceiverTurnProgressTests(ServerTestFixture fixture) : IClas
     private IQueryService Queries => fixture.GetService<IQueryService>();
 
     [Fact]
+    public async Task Steering_keeps_display_root_after_completion_without_rewriting_delivery_or_old_desktop_responses()
+    {
+        var route = await RouteAsync(branchSessions: true);
+        var project = route.ProjectId;
+        var branch = route.Binding.BranchId!.Value;
+        var original = Assert.Single((await Admin.GetChatActivitySnapshotsAsync(project, branch, new())).Items);
+        Assert.Null(original.DisplayAnchor);
+        Assert.NotNull(original.Attribution.AnchorMessageId);
+
+        async Task<ReceiverSteeredInput> Steer(Guid branchId)
+        {
+            var sent = await Commands.SendMessageAsync(project, new SendMessageCommand
+            {
+                Body = "Additional input", BranchId = branchId, SteerActiveTurn = true,
+                ClientMessageId = Guid.NewGuid().ToString("N"), Mentions = [route.World.Developer.Agent.AgentId]
+            }, fixture.Options());
+            await using var session = await fixture.GetService<IDataSessionFactory>().BeginReadAsync(CancellationToken.None);
+            var source = session.QueryNoTracking<EventRecord>().Single(item =>
+                item.EntityId == sent.Data.MessageId && item.Type == "message.created");
+            return new ReceiverSteeredInput
+            {
+                EventId = source.EventId, MessageId = sent.Data.MessageId,
+                ReceivedAt = DateTimeOffset.FromUnixTimeMilliseconds(fixture.Clock.UtcNow.ToUnixTimeMilliseconds())
+            };
+        }
+
+        var input = await Steer(branch);
+        using (var accepted = await PostReportAsync(route, route.Turn, steered: input))
+            Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        using (var done = await PostReportAsync(route, null, ReceiverActivities.Idle, inFlight: 0))
+            Assert.Equal(HttpStatusCode.OK, done.StatusCode);
+
+        var query = new ChatActivitySnapshotQuery { IncludeHistory = false, Turns = [new(route.MembershipId, route.Turn.ActionId)] };
+        using var desktop = fixture.App.GetTestClient();
+        await using var remote = RemoteFactory(desktop);
+        var cold = Assert.Single((await remote.Create<IAdminService>().GetChatActivitySnapshotsAsync(project, branch, new())).Items);
+        Assert.Equal(original.Attribution, cold.Attribution);
+        Assert.Equal(original.Sequence, cold.Sequence);
+        Assert.Equal(new ChatActivityDisplayAnchor(input.MessageId, input.ReceivedAt), cold.DisplayAnchor);
+        Assert.Equal(cold.DisplayAnchor, Assert.Single((await Admin.GetChatActivitySnapshotsAsync(project, branch, query)).Items).DisplayAnchor);
+
+        using var legacyCall = RpcRequest("admin", nameof(IAdminService.GetChatActivitySnapshotsAsync), project, branch, query);
+        legacyCall.Headers.Add(DesktopProtocol.ChatActivitySnapshotContextHeader, DesktopProtocol.Version);
+        var old = await ReadDesktopJsonAsync(desktop, legacyCall);
+        Assert.False(old.GetProperty("items")[0].TryGetProperty("display_anchor", out _));
+        Assert.Null(Assert.Single(old.Deserialize<ChatActivitySnapshotPage>(HarnessJson.Options)!.Items).DisplayAnchor);
+
+        var next = route.Turn with { ExecutionId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow,
+            ActionId = await SendInputAsync(route, "Next turn", null) };
+        using (var repeated = await PostReportAsync(route, next, steered: input))
+            Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
+        var after = (await Admin.GetChatActivitySnapshotsAsync(project, branch, new())).Items;
+        Assert.Null(Assert.Single(after, item => item.Attribution.ActionId == next.ActionId).DisplayAnchor);
+        Assert.Equal(cold.DisplayAnchor, Assert.Single(after, item => item.Attribution.ActionId == route.Turn.ActionId).DisplayAnchor);
+
+        var other = await CreateNonBaseBranchAsync(project, "Independent");
+        var otherAction = await SendInputAsync(route, "Branch turn", other);
+        var otherTurn = new ReceiverActiveTurn { ActionId = otherAction, ExecutionId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow };
+        var otherRow = await FindBranchRowAsync(project, route.MembershipId, other);
+        var otherInput = await Steer(other);
+        using (var accepted = await PostReportAsync(route, next,
+            branches: [BranchElement(otherRow!, otherTurn) with { SteeredInput = otherInput }]))
+            Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        var otherSnapshot = Assert.Single((await Admin.GetChatActivitySnapshotsAsync(project, other, new())).Items);
+        Assert.Equal(otherInput.MessageId, otherSnapshot.DisplayAnchor?.MessageId);
+        Assert.Empty((await Admin.GetChatActivitySnapshotsAsync(project, other, query)).Items);
+        Assert.Empty((await Admin.GetChatActivitySnapshotsAsync(project, branch,
+            query with { Turns = [new(Guid.NewGuid(), route.Turn.ActionId)] })).Items);
+        await Admin.ClearConversationBranchHistoryAsync(project, branch, fixture.Options());
+        Assert.Empty((await Admin.GetChatActivitySnapshotsAsync(project, branch, query)).Items);
+    }
+
+    [Fact]
     public async Task Legacy_and_opted_in_readers_omit_or_project_native_progress_at_across_meta_top_branch_nested_and_sse()
     {
         var route = await RouteAsync(branchSessions: true);

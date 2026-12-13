@@ -175,7 +175,8 @@ internal static class LiveActivityCheck
             }
 
             var bubbles = group.ChatItems.OfType<FriendActivityBubbleViewModel>().ToArray();
-            if (bubbles.Count(b => b.IsHistoricalSnapshot) != history.Length
+            if (group.DefaultTurnAnchorResolver.GetSnapshots(group).Count != history.Length
+                || bubbles.Any(b => b.IsHistoricalSnapshot)
                 || bubbles.Where(b => !b.IsHistoricalSnapshot).Any(b => b.AttributedTimelineActivities.Single().Sequence <= 45 * friends.Length))
                 throw new InvalidOperationException("Historical or live activity state is stale.");
             if (composer.Text != "Synthetic draft " + new string('x', 45)

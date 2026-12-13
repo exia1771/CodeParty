@@ -101,7 +101,7 @@ public sealed partial class CommandService
                 row.RecordWorkspace(JsonSerializer.Serialize(WorkspaceBindings.MergePermissionReceipt(row, effectiveElement.Workspace), HarnessJson.Options));
             }
             ChatActivityTurns.Observe(context, member, row, row.BranchId, connectorId,
-                effectiveElement.ActiveTurn, effectiveElement.LastOutcome, effectiveElement.Runtime);
+                effectiveElement.ActiveTurn, effectiveElement.LastOutcome, effectiveElement.Runtime, effectiveElement.SteeredInput);
             row.RecordReport(JsonSerializer.Serialize(effectiveElement with { Workspace = null, Runtime = null }, HarnessJson.Options),
                 command.ReceiverInstanceId, context.Now);
             if (effectiveElement.Runtime is { } runtime)

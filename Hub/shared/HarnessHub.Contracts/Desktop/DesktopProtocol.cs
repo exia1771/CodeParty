@@ -47,6 +47,7 @@ public static class DesktopProtocol
     public const string ActivityAttributionsHeader = "X-HarnessHub-Activity-Attributions";
     public const string ChatActivitySnapshotsHeader = "X-HarnessHub-Chat-Activity-Snapshots";
     public const string ChatActivitySnapshotContextHeader = "X-HarnessHub-Chat-Activity-Snapshot-Context";
+    public const string ChatDisplayAnchorHeader = "X-HarnessHub-Chat-Display-Anchor";
     public const string MemorySettingsHeader = "X-HarnessHub-Memory-Settings";
     public const string UpdatesVersion = "1";
     public const string ModelServiceTiersVersion = "1";

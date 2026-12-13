@@ -77,7 +77,7 @@ internal static class ChatRedesignPhase1Checks
         Console.WriteLine("PASS: Phase 1 chat redesign (real attribution + ChatActivitySnapshotLoader + TimelineActivitiesProvider, folded-reply exact anchors & unloaded-anchor state, silent rounds + persisted plan + UsageHasMore, classic clickable Step N of M + icon+count tools/subagents/background entries + live-only Stop/Continue icon + centered history navigation, 1080/780/900 DIP widths + 48 DIP avatars + bubble locate-in-chat, trajectory descriptions & fallbacks, thread collapse/expand with friend activity bubbles, unified MainWindow chat+list light/dark & narrow).");
     }
 
-    private static void CheckRealAttributionLoaderAndNoFalseFallbacks()
+    internal static void CheckRealAttributionLoaderAndNoFalseFallbacks()
     {
         var projectId = Guid.NewGuid();
         var branchId = Guid.NewGuid();
@@ -236,15 +236,17 @@ internal static class ChatRedesignPhase1Checks
         // 2. Verify unattributed message is NEVER suppressed from its real chronological position!
         var itemsR1 = group.ChatItems.ToList();
         var aliceBubbleR1 = itemsR1.OfType<FriendActivityBubbleViewModel>().Single(b => b.AgentId == aliceId);
-        Assert(aliceBubbleR1.AnchorRootMessageId == root1Id && ReferenceEquals(aliceBubbleR1.CurrentMessage, aliceM2),
-            "Alice Round 1 bubble did not anchor via real ActivityAttributionPage");
+        Assert(aliceBubbleR1.AnchorRootMessageId == root1Id && aliceBubbleR1.CurrentMessage is null
+            && group.ChatStream.DisplayParent(aliceM1Id)?.MessageId == root1Id
+            && group.ChatStream.DisplayParent(aliceM2Id)?.MessageId == root1Id,
+            "Alice Round 1 messages and activity did not share their user root");
         Assert(!itemsR1.Contains(aliceM1) && !itemsR1.Contains(aliceM2),
             "proven Round 1 messages were duplicated outside Alice's anchored bubble");
         Assert(itemsR1.Contains(aliceUnattributed),
             "unattributed message was wrongly suppressed by Alice's anchored bubble!");
 
         // 3. CRITICAL REVIEW FIX + SNAPSHOT BASELINE: Alice starts NEW ActiveTurn r2Action that has NO attribution mapping yet!
-        //    - Round 1 MUST persist under root1 as a historical snapshot (holding aliceM1, aliceM2, and its own running bg task),
+        //    - Round 1 keeps only its still-running background task under root1,
         //      with NO live ContextRing/throughput/Stop button!
         //    - Unmapped Round 2 MUST NOT fall back to Round 1 (root1) or steal Round 1's messages/background task!
         //    - Unattributed aliceUnattributed MUST remain a plain chronological message (never swallowed by R1 or R2)!
@@ -263,8 +265,8 @@ internal static class ChatRedesignPhase1Checks
         var aliceUnmapped = aliceBubblesUnmapped.Single(b => b.ActionId == r2Action);
 
         Assert(aliceR1Snap.IsHistoricalSnapshot && aliceR1Snap.AnchorRootMessageId == root1Id
-            && aliceR1Snap.TotalMessageCount == 2 && ReferenceEquals(aliceR1Snap.CurrentMessage, aliceM2),
-            "Round 1 did not persist as an anchored historical snapshot under root1 when Round 2 started");
+            && aliceR1Snap.TotalMessageCount == 0 && group.ChatStream.DisplayParent(aliceM2Id)?.MessageId == root1Id,
+            "Round 1 lost its running task or duplicated the folded conversation");
         Assert(!aliceR1Snap.HasTurn && !aliceR1Snap.HasLiveContext && !aliceR1Snap.HasLiveThroughput && !aliceR1Snap.ShowsContextRing
             && aliceR1Snap.AvatarConnection is null,
             "Round 1 historical snapshot leaked live turn/runtime controls");
@@ -1232,7 +1234,7 @@ internal static class ChatRedesignPhase1Checks
                    && Math.Abs(view.ActualHeight - narrowViewHeight) <= 0.5,
                 $"narrow short activity update changed bubble height (surface {narrowBubbleHeight:F2}->{surface.ActualHeight:F2})");
 
-            // 同一好友发出公开消息后：单行摘要收起，完整多行正文在窄窗和宽窗正常显示，后续活动更新不覆盖正文。
+            // Public content now lives below the user root, separately from the live summary.
             const string publicReplyBody =
                 "第一段公开正文：无公开消息时的活动摘要已经固定为单行截断。\n\n"
                 + "第二段公开正文：同一好友随后发出公开消息后，这里应恢复完整多行正文排版，不再被单行省略号截断。\n\n"
@@ -1243,6 +1245,15 @@ internal static class ChatRedesignPhase1Checks
             group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
                 projectId, Guid.Empty, [attr], [new ActivityMessageAttribution(publicReply.MessageId!.Value, attr)], [], []));
             group.RefreshChatStream();
+
+            Assert(!group.ChatItems.Contains(publicReply) && !bubble.HasCurrentMessage && summary.IsVisible,
+                "a new public message leaked out of its fold");
+            group.ChatStream.ExpandForNavigation(publicReply.MessageId.Value);
+            var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
+            list.ScrollIntoView(publicReply);
+            Settle();
+            body = Descendants<SelectableMessage>(list).Single(item => item.Name == "BodyText"
+                && ReferenceEquals(item.DataContext, publicReply));
 
             void WaitBodyReady()
             {
@@ -1258,29 +1269,27 @@ internal static class ChatRedesignPhase1Checks
 
             WaitBodyReady();
             var renderedNarrow = new System.Windows.Documents.TextRange(body.Document.ContentStart, body.Document.ContentEnd).Text;
-            Assert(bubble.HasCurrentMessage && ReferenceEquals(bubble.CurrentMessage, publicReply)
-                   && !summary.IsVisible && summary.Visibility == Visibility.Collapsed
+            Assert(!bubble.HasCurrentMessage && group.ChatItems.Contains(publicReply)
                    && body.IsVisible && body.ActualHeight > narrowSummaryHeight * 2.5
-                   && surface.ActualHeight > narrowBubbleHeight + 20
                    && renderedNarrow.Contains("第一段公开正文", StringComparison.Ordinal)
                    && renderedNarrow.Contains("第三段公开正文", StringComparison.Ordinal),
                 $"public message did not render normally in narrow window (summaryVis={summary.Visibility}, bodyVis={body.IsVisible}, bodyH={body.ActualHeight:F1}, surfaceH={surface.ActualHeight:F1})");
-            Phase1MainWindowFixture.SaveElement(view, output, "activity-summary-narrow-message.png");
+            Phase1MainWindowFixture.SaveElement(chat, output, "activity-summary-narrow-message.png");
 
             // 发出公开消息后继续更新活动，正文保持可见、摘要不重新抢占。
             ApplyActivity(longSummary);
             WaitBodyReady();
-            Assert(!summary.IsVisible && body.IsVisible && ReferenceEquals(bubble.CurrentMessage, publicReply),
+            Assert(!bubble.HasCurrentMessage && body.IsVisible && ReferenceEquals(body.DataContext, publicReply),
                 "subsequent activity update hid or replaced the public message body");
 
             window.Width = 1280;
             WaitBodyReady();
             var renderedWide = new System.Windows.Documents.TextRange(body.Document.ContentStart, body.Document.ContentEnd).Text;
-            Assert(!summary.IsVisible && body.IsVisible && body.ActualHeight > wideSummaryHeight * 2.0
+            Assert(!bubble.HasCurrentMessage && body.IsVisible && body.ActualHeight > wideSummaryHeight * 2.0
                    && renderedWide.Contains("第一段公开正文", StringComparison.Ordinal)
                    && renderedWide.Contains("第三段公开正文", StringComparison.Ordinal),
                 $"public message did not render normally in wide window (bodyH={body.ActualHeight:F1})");
-            Phase1MainWindowFixture.SaveElement(view, output, "activity-summary-wide-message.png");
+            Phase1MainWindowFixture.SaveElement(chat, output, "activity-summary-wide-message.png");
 
             Console.WriteLine($"PASS: activity-only bubble summary stays single-line truncated with constant height (wideW={wideLongWidth:F1}, narrowW={narrowLongWidth:F1}, lineH={wideSummaryHeight:F1}) and displays full body after friend replies");
         }
@@ -2124,7 +2133,7 @@ internal static class ChatRedesignPhase1Checks
             "old Hub without chat_activity_snapshots capability was wrongly queried");
     }
 
-    private static void CheckSnapshotIncrementalContinuationAndHistoryEdge()
+    internal static void CheckSnapshotIncrementalContinuationAndHistoryEdge()
     {
         var projectId = Guid.NewGuid();
         var branchId = Guid.NewGuid();
@@ -2458,11 +2467,10 @@ internal static class ChatRedesignPhase1Checks
             $"HistoryEdgeViewModel did not request older snapshots with BeforeSequence=30: [{string.Join(", ", beforeCursorsRequested)}]");
         Assert(messagePageReads == readsBeforeEdge,
             $"HistoryEdgeViewModel issued spurious message read when olderCursor==null ({readsBeforeEdge} -> {messagePageReads})");
-        var loadedOlderBubble = connGroup.ChatItems.OfType<FriendActivityBubbleViewModel>()
-            .FirstOrDefault(b => b.ActionId == olderSilentAction);
-        Assert(loadedOlderBubble is not null && loadedOlderBubble.AnchorRootMessageId == connRootId
-            && loadedOlderBubble.EmptyBodyFallbackText == "已完成 · 无公开回复" && !loadedOlderBubble.HasTurn,
-            "older silent snapshot round did not materialize through real HistoryEdgeViewModel load");
+        Assert(connGroup.DefaultTurnAnchorResolver.TryGetSnapshot(connBranchId, aliceMem, olderSilentAction, out var stored)
+            && stored.Attribution.AnchorMessageId == connRootId
+            && !connGroup.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(b => b.ActionId == olderSilentAction),
+            "older snapshot lost its anchor or introduced a duplicate history bubble");
         Assert(!historyEdge.HasMore && historyEdge.HasPaged && !historyEdge.LoadCommand.CanExecute(null),
             $"HistoryEdgeViewModel did not settle after both messages and snapshots reached beginning (HasMore={historyEdge.HasMore}, HasPaged={historyEdge.HasPaged})");
     }

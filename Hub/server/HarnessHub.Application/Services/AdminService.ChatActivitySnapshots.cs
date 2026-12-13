@@ -81,6 +81,9 @@ public sealed partial class AdminService
             items.Add(new ChatActivitySnapshotView
             {
                 Attribution = resolver.Turn(key.MembershipId, agent.Value, source),
+                DisplayAnchor = observed is { DisplayAnchorMessageId: { } anchor, DisplayAnchorReceivedAt: { } received }
+                    && resolver.VisibleMessage(anchor) is { AuthorKind: "user" }
+                        ? new ChatActivityDisplayAnchor(anchor, received) : null,
                 Sequence = observed?.Id,
                 FirstStartedAt = observed?.FirstStartedAt,
                 ObservedAt = observed?.ObservedAt,

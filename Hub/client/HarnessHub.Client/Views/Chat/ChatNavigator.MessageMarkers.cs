@@ -32,6 +32,7 @@ public partial class ChatNavigator
         if (markerGroup is not null || Group is not { } group) return;
         markerGroup = group;
         markerGroup.MessageMarkersInvalidated += InvalidateMessageMarkers;
+        markerGroup.ChatStream.DisplayParentsChanged += OnDisplayParentsChanged;
         PropertyChangedEventManager.AddHandler(group, OnCallNameChanged, nameof(GroupViewModel.UserCallName));
         InvalidateMessageMarkers(null);
     }
@@ -41,10 +42,17 @@ public partial class ChatNavigator
         if (markerGroup is { } group)
         {
             group.MessageMarkersInvalidated -= InvalidateMessageMarkers;
+            group.ChatStream.DisplayParentsChanged -= OnDisplayParentsChanged;
             PropertyChangedEventManager.RemoveHandler(group, OnCallNameChanged, nameof(GroupViewModel.UserCallName));
         }
         markerGroup = null;
         ResetMarkerQueries();
+    }
+
+    private void OnDisplayParentsChanged()
+    {
+        markersDirty = true;
+        Schedule();
     }
 
     private void OnCallNameChanged(object? sender, PropertyChangedEventArgs args) => InvalidateMessageMarkers(null);
@@ -133,6 +141,26 @@ public partial class ChatNavigator
         var rootPositions = new Dictionary<Guid, int>();
         var targets = new List<MarkerTarget>();
         var seen = new HashSet<Guid>();
+        void AddMessage(MessageItemViewModel message, int index, bool visible)
+        {
+            if (message.MessageId is { } id) rootPositions.TryAdd(id, index);
+            if (!message.IsMine && !MentionText.MentionsSelf(message.Body, markerGroup?.UserCallName)) return;
+            if (message.MessageId is { } stored && !seen.Add(stored)) return;
+            var preview = message.BodyLine;
+            if (preview.Length > 60) preview = preview[..60] + "\u2026";
+            targets.Add(new MarkerTarget(message.MessageId, index, message.IsMine, preview, visible ? message : null));
+        }
+
+        int? ParentIndex(Guid id)
+        {
+            while (markerGroup?.ChatStream.DisplayParent(id)?.MessageId is { } parent)
+            {
+                if (rootPositions.TryGetValue(parent, out var position)) return position;
+                id = parent;
+            }
+            return null;
+        }
+
         for (var index = 0; index < count; index++)
         {
             var item = list.Items[index];
@@ -143,16 +171,17 @@ public partial class ChatNavigator
             else if (item is InteractionCardViewModel interaction) rootPositions.TryAdd(interaction.MessageId, index);
             else if (item is DecisionCardViewModel decision) rootPositions.TryAdd(decision.MessageId, index);
             else if (item is MessageItemViewModel { IsReply: false } message)
-            {
-                if (message.MessageId is { } id) rootPositions.TryAdd(id, index);
-                if ((message.IsMine || MentionText.MentionsSelf(message.Body, markerGroup?.UserCallName))
-                    && (message.MessageId is not { } stored || seen.Add(stored)))
-                {
-                    var preview = message.BodyLine;
-                    if (preview.Length > 60) preview = preview[..60] + "…";
-                    targets.Add(new MarkerTarget(message.MessageId, index, message.IsMine, preview, message));
-                }
-            }
+                AddMessage(message, index, visible: true);
+        }
+
+        // A folded top-level message is still a root on the server. Keep its own
+        // marker query and navigation ID, borrowing only the displayed parent's row.
+        if (markerGroup is { } group)
+        {
+            foreach (var message in group.Items.OfType<MessageItemViewModel>())
+                if (message is { IsReply: false, MessageId: { } id } && !rootPositions.ContainsKey(id)
+                    && ParentIndex(id) is { } position)
+                    AddMessage(message, position, visible: false);
         }
 
         foreach (var removed in markerRoots.Where(root => !rootPositions.ContainsKey(root)).ToArray())
@@ -168,7 +197,7 @@ public partial class ChatNavigator
             foreach (var mark in marks)
             {
                 if (seen.Add(mark.MessageId))
-                    targets.Add(new MarkerTarget(mark.MessageId, index, mark.AuthorAgentId is null, DescribeMarker(mark), null));
+                    targets.Add(new MarkerTarget(mark.MessageId, ParentIndex(mark.MessageId) ?? index, mark.AuthorAgentId is null, DescribeMarker(mark), null));
             }
         }
         if (targets.Count == 0) return;

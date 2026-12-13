@@ -571,8 +571,9 @@ internal static class UiPhase1Checks
             };
             Nav("invalidate");
             group.InvalidateMessageMarkers();
-            Pause(550);
-            Nav($"after550 markers={markers.Children.Count} queries={queried.Count}");
+            WaitFor(() => queried.Count >= 2 && markers.Children.OfType<Button>().Any(marker =>
+                AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal)));
+            Nav($"after retry markers={markers.Children.Count} queries={queried.Count}");
             var foldedMarker = markers.Children.OfType<Button>().Single(marker =>
                 AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal));
             var ownMarker = markers.Children.OfType<Button>().First(marker =>
@@ -591,7 +592,9 @@ internal static class UiPhase1Checks
             involved.Add(involved[0]);
             involved.Add(new(Guid.NewGuid(), rootId, friend.AgentId, DateTimeOffset.Now.AddSeconds(2), MentionsSelf: true, RepliesToSelf: true));
             group.InvalidateMessageMarkers(rootId);
-            Pause(250);
+            WaitFor(() => queried.Count > 0 && markers.Children.OfType<Button>().Any(marker =>
+                AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal)
+                && AutomationProperties.GetName(marker).Contains("3 条")));
             var updated = markers.Children.OfType<Button>().Single(marker =>
                 AutomationProperties.GetName(marker).StartsWith("跳到涉及我的消息：", StringComparison.Ordinal));
             Assert(queried.Count == 1 && queried[0].SequenceEqual([rootId])
@@ -790,7 +793,7 @@ internal static class UiPhase1Checks
         Dispatcher.PushFrame(frame);
     }
 
-    private sealed class NavigatorHost(GroupViewModel group) : ObservableObject, IChatHost
+    internal sealed class NavigatorHost(GroupViewModel group) : ObservableObject, IChatHost
     {
         private GroupViewModel selected = group;
         public GroupViewModel SelectedGroup { get => selected; set => SetProperty(ref selected, value); }

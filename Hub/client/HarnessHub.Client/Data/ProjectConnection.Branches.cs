@@ -157,6 +157,12 @@ public sealed partial class ProjectConnection
 
     private void ApplyShownSessionActivity(IReadOnlyList<MemberView> scoped)
     {
+        var moved = false;
+        foreach (var member in scoped)
+        {
+            if (member.Receiver is { Status: ReceiverStatuses.Live, ActiveTurn: { } active, SteeredInput: { } input })
+                moved |= group.DefaultTurnAnchorResolver.ObserveSteering(ShownBranchId, member.MembershipId, active, input);
+        }
         steeringReceipts = scoped.Where(member => member.Receiver is { Status: ReceiverStatuses.Live, SteeredInput: not null })
             .GroupBy(member => member.Receiver!.SteeredInput!.MessageId)
             .ToDictionary(receipt => receipt.Key, receipt => Loc.T("Branch.0001") + string.Join("、", receipt.Select(member => member.Name)));
@@ -183,6 +189,7 @@ public sealed partial class ProjectConnection
                     };
                 }).ToArray();
         turnControls.ApplySnapshot(targets, scoped, shown, branches.NonBaseMemberships);
+        if (moved) group.RefreshChatStream();
         group.RefreshMemberSummary();
         ShowOverview();
         attributionLoader.RequestRefresh();

@@ -21,6 +21,15 @@ public sealed class ChatActivityTurnRecord
     public DateTimeOffset ObservedAt { get; private set; }
     public string? ContextJson { get; private set; }
     public DateTimeOffset? ContextObservedAt { get; private set; }
+    public Guid? DisplayAnchorMessageId { get; private set; }
+    public DateTimeOffset? DisplayAnchorReceivedAt { get; private set; }
+
+    public void ObserveDisplayAnchor(Guid messageId, DateTimeOffset receivedAt, DateTimeOffset observedAt)
+    {
+        DisplayAnchorMessageId = messageId;
+        DisplayAnchorReceivedAt = receivedAt;
+        ObservedAt = observedAt;
+    }
 
     public static ChatActivityTurnRecord Create(Guid projectId, Guid branchId, Guid membershipId,
         Guid agentId, Guid connectorId, Guid sourceEventId, DateTimeOffset observedAt) => new()

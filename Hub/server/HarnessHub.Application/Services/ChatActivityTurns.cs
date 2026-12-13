@@ -12,7 +12,8 @@ internal static class ChatActivityTurns
     public const int RetainedPerRoute = 2000;
 
     public static void Observe(CommandContext context, ProjectMember member, IRouteSession route,
-        Guid branchId, Guid connectorId, ReceiverActiveTurn? active, ReceiverOutcome? outcome, ReceiverRuntime? runtime)
+        Guid branchId, Guid connectorId, ReceiverActiveTurn? active, ReceiverOutcome? outcome, ReceiverRuntime? runtime,
+        ReceiverSteeredInput? steeredInput)
     {
         if (!BranchSessions.IsOpen(route) || branchId == Guid.Empty) return;
         var activeEvent = ActivitySourceResolver.EventId(active?.ActionId);
@@ -48,7 +49,12 @@ internal static class ChatActivityTurns
             var contextChanged = execution is not null && runtime?.Context is not null
                 && runtime.ObservedAt >= execution.StartedAt
                 && (row?.ContextObservedAt is not { } previous || runtime.ObservedAt > previous);
-            if (!executionChanged && !outcomeChanged && !contextChanged) continue;
+            // Both report paths have validated this receipt. Never apply it to a
+            // previous outcome in the same report or to a subsequent execution.
+            var displayChanged = execution is not null && steeredInput is not null
+                && steeredInput.ReceivedAt >= execution.StartedAt
+                && (row?.DisplayAnchorReceivedAt is not { } last || steeredInput.ReceivedAt > last);
+            if (!executionChanged && !outcomeChanged && !contextChanged && !displayChanged) continue;
             // Validate delivery and branch visibility, even for an outcome-only report.
             // No implicit source from the current user/message, clock or an inbox entry alone.
             resolver ??= new ActivitySourceResolver(context.Session, member.ProjectId, branchId);
@@ -63,6 +69,11 @@ internal static class ChatActivityTurns
             }
             if (execution is not null)
                 row.ObserveExecution(execution.ExecutionId, execution.StartedAt, execution.NativeProgressAt, context.Now);
+            if (displayChanged && steeredInput is { } receipt
+                && resolver.Delivered(member.MembershipId, member.AgentId, connectorId, receipt.EventId) is { } input
+                && input.Event.Seq > source.Event.Seq && input.MessageId == receipt.MessageId
+                && resolver.VisibleMessage(receipt.MessageId) is { AuthorKind: "user" })
+                row.ObserveDisplayAnchor(receipt.MessageId, receipt.ReceivedAt, context.Now);
             if (result is not null) row.ObserveOutcome(result.Outcome, result.At, context.Now);
             if (contextChanged && runtime is { Context: { } observedContext })
                 row.ObserveContext(JsonSerializer.Serialize(observedContext with { PublicSummary = null }, HarnessJson.Options),

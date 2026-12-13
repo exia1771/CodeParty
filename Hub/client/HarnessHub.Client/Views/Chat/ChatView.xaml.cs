@@ -1240,10 +1240,8 @@ public partial class ChatView : UserControl
 
             if (lastVisible >= 0)
             {
-                foreach (var thread in group.InlineThreads)
+                foreach (var (root, rootIndex, lastIndex) in group.ChatStream.ExpandedThreads)
                 {
-                    if (!thread.Root.IsThreadExpanded || !thread.HasReplies
-                        || !group.TryGetExpandedChatThreadSpan(thread, out var rootIndex, out var lastIndex)) continue;
                     if (lastIndex < firstVisible || rootIndex > lastVisible) continue;
 
                     bool rootAbove;
@@ -1281,7 +1279,7 @@ public partial class ChatView : UserControl
                     }
 
                     if (!repliesInView) continue;
-                    pinned = thread.Root;
+                    pinned = root;
                     break;
                 }
             }
@@ -1332,8 +1330,7 @@ public partial class ChatView : UserControl
         CancelComposerPosition();
         navigation?.Cancel();
         if (StickyRoot.DataContext is not MessageItemViewModel root || ObservedGroup is not { } group) return;
-        group.ToggleThreadCommand.Execute(root);
-        UpdateStickyRoot();
+        await ToggleThreadAndRevealAsync(root);
         if (MessageHistory.ActiveList is { } list)
         {
             var target = ResolveThreadRootDisplayTarget(list, root);
@@ -1377,6 +1374,11 @@ public partial class ChatView : UserControl
         if (ObservedGroup is not { } group) return;
         CancelComposerPosition();
         navigation?.Cancel();
+        if (group.ChatStream.ToggleLocalThread(root))
+        {
+            UpdateStickyRoot();
+            return;
+        }
         var opening = !root.IsThreadExpanded;
         if (group.ThreadOpener is not null)
         {
@@ -1401,7 +1403,8 @@ public partial class ChatView : UserControl
             && root.InlineThread is null or { IsLoading: true } && DateTime.UtcNow < until)
             await Task.Delay(16);
         if (Current() && root.IsThreadExpanded && root.InlineThread is { IsLoading: false } thread &&
-            thread.Replies.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId is not null) is { } reply)
+            thread.Replies.OfType<MessageItemViewModel>().FirstOrDefault(message => message.MessageId is { } id
+                && ReferenceEquals(group.ChatStream.DisplayParent(id), root)) is { } reply)
         {
             await RevealLoadedReplyAsync(thread, reply);
         }
@@ -1476,6 +1479,8 @@ public partial class ChatView : UserControl
         }
         if (IsListMode) SetListMode(false);
 
+        if (cancellationToken.IsCancellationRequested) return;
+        group.ChatStream.ExpandForNavigation(messageId);
         // Fast-path: if target is already projected in ChatItems (or inside an anchored friend bubble),
         // jump and highlight directly without requiring a network round-trip.
         if (group.ChatStream.ResolveDisplayItem(messageId) is { } displayItem
@@ -1667,61 +1672,53 @@ public partial class ChatView : UserControl
             var target = await owner.NavigateToMessageAsync(messageId, token);
             token.ThrowIfCancellationRequested();
             if (!Current() || !ReferenceEquals(target.Group, group)) throw new OperationCanceledException(token);
+            group.ChatStream.ExpandForNavigation(messageId);
             var until = DateTime.UtcNow.AddSeconds(3);
             while (DateTime.UtcNow < until)
             {
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
                 if (!Current()) throw new OperationCanceledException(token);
-                if (target.Thread is null)
+                if (target.Thread is { } ownerThread && !group.ContainsInlineThread(ownerThread))
+                    throw new OperationCanceledException(token);
+
+                // A late attribution can fold the row after the host returns or while
+                // WPF realizes it. Always re-resolve the original ID under this hold.
+                group.ChatStream.ExpandForNavigation(messageId);
+                if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list
+                    && IsChatItemsSource(list.ItemsSource, group) && target.Thread?.IsLoading != true)
                 {
-                    if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list &&
-                        IsChatItemsSource(list.ItemsSource, group))
+                    bool StillHere() => Current() && !MessageHistory.IsPreparing
+                        && ReferenceEquals(MessageHistory.ActiveList, list) && IsChatItemsSource(list.ItemsSource, group);
+                    var outer = target.OuterItem ?? target.Item;
+                    var resolved = group.ChatStream.ResolveDisplayItem(messageId);
+                    var row = resolved ?? outer;
+                    try
                     {
-                        var outerItem = target.OuterItem ?? target.Item;
-                        if (!list.Items.Contains(outerItem) && group.ChatStream.ResolveDisplayItem(messageId) is { } resolved)
-                            outerItem = resolved;
-                        await ChatScroll.ScrollToElementAsync(list, outerItem,
-                            !ReferenceEquals(outerItem, target.Item) && outerItem is not FriendActivityBubbleViewModel
-                                ? row => FindItemElement(row, target.Item)
-                                : null,
-                            token, () => Current() &&
-                            !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list) &&
-                            IsChatItemsSource(list.ItemsSource, group), highlightItem: outerItem, navigation: hold);
+                        if (target.Thread is { } thread && resolved is null)
+                        {
+                            await RevealInlineReplyAsync(list, thread, target.Item, token,
+                                () => StillHere() && group.ContainsInlineThread(thread), ReplyTopInset, hold);
+                        }
+                        else if (list.Items.Contains(row))
+                        {
+                            var insideCard = row is ApprovalRunViewModel && !ReferenceEquals(row, target.Item);
+                            await ChatScroll.ScrollToElementAsync(list, row,
+                                insideCard ? container => FindItemElement(container, target.Item) : null,
+                                token, StillHere, topInset: target.Thread is not null || group.ChatStream.DisplayParent(messageId) is not null
+                                    ? ReplyTopInset : null, highlightItem: row, navigation: hold);
+                        }
+                        else
+                        {
+                            await Task.Delay(16, token);
+                            continue;
+                        }
                         Window.GetWindow(this)?.Activate();
                         return;
                     }
-                }
-                else
-                {
-                    // Threads unfold flat under the root: bring the target reply into view and highlight it.
-                    if (!group.ContainsInlineThread(target.Thread)) throw new OperationCanceledException(token);
-                    if (!MessageHistory.IsPreparing && MessageHistory.ActiveList is { IsLoaded: true } list &&
-                        IsChatItemsSource(list.ItemsSource, group) && target.Thread is { } thread && !thread.IsLoading)
+                    catch (OperationCanceledException) when (StillHere() && !list.Items.Contains(row)
+                        && group.ChatStream.DisplayParent(messageId) is not null)
                     {
-                        if (thread.Root.IsThreadFolded)
-                        {
-                            thread.Root.IsThreadFolded = false;
-                            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
-                            if (!Current()) throw new OperationCanceledException(token);
-                        }
-                        if (!list.Items.Contains(target.Item)
-                            && group.ChatStream.ResolveDisplayItem(messageId) is { } resolved
-                            && list.Items.Contains(resolved))
-                        {
-                            await ChatScroll.ScrollToElementAsync(list, resolved, null, token, () => Current() &&
-                                !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list) &&
-                                IsChatItemsSource(list.ItemsSource, group), topInset: ReplyTopInset, highlightItem: resolved, navigation: hold);
-                            Window.GetWindow(this)?.Activate();
-                            return;
-                        }
-                        if (await RevealInlineReplyAsync(list, thread, target.Item, token, () => Current() &&
-                            !MessageHistory.IsPreparing && ReferenceEquals(MessageHistory.ActiveList, list) &&
-                            IsChatItemsSource(list.ItemsSource, group) && group.ContainsInlineThread(thread),
-                            ReplyTopInset, hold))
-                        {
-                            Window.GetWindow(this)?.Activate();
-                            return;
-                        }
+                        // The projected row disappeared, but the user did not cancel or switch chats.
                     }
                 }
                 await Task.Delay(16, token);
