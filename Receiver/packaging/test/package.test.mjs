@@ -109,7 +109,7 @@ test('tarball keeps the runtime layout and drops non-runtime content', () => {
     'package.json', 'README.md', 'LICENSE',
     'common/connector.mjs', 'common/browser-preview.mjs', 'common/program-install.mjs',
     'antigravity/managed-install.mjs', 'antigravity/service.conf',
-    'codex-app-server/service.conf', 'codex-app-server/src/connector-cli.mjs',
+    'codex-app-server/service.conf', 'codex-app-server/src/connector-cli.mjs', 'codex-app-server/managed-install.mjs',
     'dsh-acp/service.conf', 'dsh-acp/src/connector-cli.mjs',
     'claude-code/service.conf', 'claude-code/src/connector-cli.mjs',
     'minimax-code/service.conf', 'minimax-code/src/connector-cli.mjs', 'minimax-code/program-management.mjs',

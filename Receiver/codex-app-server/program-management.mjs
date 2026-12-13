@@ -1,10 +1,12 @@
 // Receiver program-management provider contract v1. Only official sources.
 import { desktopExecutable } from './src/config.mjs';
+import { standalone } from './managed-install.mjs';
 
 export default Object.freeze({
   version: 1,
   integration: 'codex-app-server',
   harness: 'codex',
+  standalone,
   display_name: 'Codex',
   platforms: Object.freeze(['win32', 'linux']),
   // Share the native launcher's read-only resolution of a vanished desktop build.

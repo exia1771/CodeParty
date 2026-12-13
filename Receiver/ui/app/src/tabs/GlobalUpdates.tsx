@@ -786,7 +786,7 @@ interface ProgramFailure {
 function sourceOwnsDownload(row: ProgramRow): boolean {
   // A download belongs to a provider/source, not to each physical install. Show it on the
   // catalog/optional row only; install rows keep install-specific update failures.
-  return Boolean(row.optional || row.source || (!row.card && !row.managed));
+  return Boolean(row.optional || (!row.card && !row.managed));
 }
 
 function updateFailure(row: ProgramRow, lang: Lang): ProgramFailure | null {
@@ -847,7 +847,7 @@ function rowStatus(row: ProgramRow, lang: Lang, download = activeDownloadForRow(
     ? langMsg('上次更新未完成', 'Last update failed', lang) + (row.latestJob?.error?.code ? colon + row.latestJob.error.code : '')
     : rowIssue?.kind === 'download' ? langMsg('来源下载失败', 'Source download failed', lang) : '';
   if (row.upgrade && row.action) return langMsg('可更新到 ', 'Update to ', lang) + row.upgrade.toVersion;
-  if (row.managed && row.action !== 'update') {
+  if (row.managed && !install?.standalone_upgrade && row.action !== 'update') {
     const label = row.card ? langMsg(`已关联 ${row.card.targets.length} 个实例`, `Receivers: ${row.card.targets.length}`, lang)
       : row.action === 'install-newer' ? langMsg('可安装 ', 'Installable ', lang) + row.managed.candidate_version
         : langMsg('已安装', 'Installed', lang);
@@ -927,7 +927,7 @@ export function GlobalUpdates() {
           const running = operation.value?.key === row.key || Boolean(row.activeJob) || Boolean(download);
           const progress = progressForRow(row, download);
           const downloading = Boolean(download && !download.from_version) || (operation.value?.key === row.key && operation.value.kind === 'download');
-          const source = row.managed ? t('管理页安装', 'Console-installed')
+          const source = row.managed && !install?.standalone_upgrade ? t('管理页安装', 'Console-installed')
             : row.optional ? row.source?.label ?? null : install?.source ? sourceLabel(install.source, lang) : null;
           return (
             <li class="program-row" key={row.key} data-program={row.provider.integration}>

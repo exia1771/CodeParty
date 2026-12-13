@@ -62,9 +62,11 @@ export function programRows(providers: ProgramProvider[], integrations: Integrat
     for (const card of cards) {
       const install = card.install;
       const path = install.launch_entry ?? install.entry_point ?? install.identity_root ?? card.targets.find(target => target.executable)?.executable ?? null;
-      const copy = managed.find(program => [path, install.entry_point, ...card.targets.map(target => target.executable)]
+      const standalone = install.standalone_upgrade;
+      const source = standalone && provider.downloads.find(item => item.id === standalone.source_id);
+      const copy = source ? standalone : managed.find(program => [path, install.entry_point, ...card.targets.map(target => target.executable)]
         .some(entry => entry && sameEntry(entry, program.path)));
-      if (copy) attached.add(copy.path);
+      if (copy && !standalone) attached.add(copy.path);
       const toVersion = copy?.candidate_version ?? copy?.installed_candidate_version;
       const upgrade = copy && toVersion && install.install_id && card.targets.every(target =>
         target.connectionVersion && target.executable && sameEntry(target.executable, copy.path)) ? {
@@ -78,7 +80,7 @@ export function programRows(providers: ProgramProvider[], integrations: Integrat
       }
       rows.push(observeJobs({
         key: `${provider.integration}:${card.key}`, provider, card, name: provider.display_name,
-        path, version: install.installed_version ?? copy?.version ?? null, managed: copy, upgrade,
+        path, version: install.installed_version ?? copy?.version ?? null, managed: copy, upgrade, source,
         action: upgrade || (canRequestMaintenance(install) && install.candidate_version) ? 'update'
           : !copy && !install.installed_version && provider.downloads.length ? 'download' : null,
         activeJob: null, latestJob: null,

@@ -405,6 +405,11 @@ export class HarnessUpdateManager {
     return installProgram({ ...request, stateDir: this.#stateDir, env, npmEntry });
   }
 
+  async installStandalone({ provider, from, toVersion }, onProgress) {
+    const env = await programTransferEnv(this.#stateDir, this.#options.env);
+    return provider.standalone.install({ from, toVersion, env, onProgress, run: this.#options.runStandalone });
+  }
+
   async managedPrograms(integration, { check = false, lang = null } = {}) {
     const installed = await installedPrograms(this.#stateDir, integration, { lang: currentLang(lang, this.#options.env) });
     if (check && installed.length) {
@@ -917,11 +922,20 @@ export class HarnessUpdateManager {
     const probed = await this.#probe(launchEntry, options.freshProbe === true);
     const versionVerified = classified.source !== HARNESS_SOURCES.npmGlobal || Boolean(probed && classified.packageVersion && probed === classified.packageVersion);
     const installedVersion = versionVerified ? (probed ?? classified.packageVersion ?? null) : null;
+    const standalone = classified.source === HARNESS_SOURCES.standalone && samePath(launchEntry, entry)
+      ? programProviderForHarness(harness).standalone : null;
+    const switchable = standalone?.matches(entry, installedVersion);
 
     const cachedCandidate = await this.#candidateFor(record.install_id);
     let candidateVersion = typeof options.candidateVersion === 'string' && VERSION_RE.test(options.candidateVersion)
       ? options.candidateVersion : (cachedCandidate?.candidate_version ?? null);
     let candidateCheckedAt = cachedCandidate?.checked_at ?? null;
+    if (options.checkCandidate === true && !restoring && switchable) {
+      const env = await programTransferEnv(this.#stateDir, this.#options.env);
+      candidateVersion = (await standalone.release(env, this.#options.runStandalone)).version;
+      candidateCheckedAt = this.#now();
+      await this.#saveCandidate(record.install_id, candidateVersion);
+    }
     if (options.checkCandidate === true && !restoring && classified.source === HARNESS_SOURCES.npmGlobal && classified.officialPackage && classified.packageName) {
       candidateVersion = await this.#npmView(classified.packageName, classified);
       candidateCheckedAt = this.#now();
@@ -977,6 +991,12 @@ export class HarnessUpdateManager {
       npm_entry: classified.npmEntry,
       official_package: classified.officialPackage,
       installed_version: installedVersion,
+      // Side-by-side upgrades require a confirmed instance switch. They never
+      // authorize an in-place update through the npm job API.
+      ...(switchable ? { standalone_upgrade: {
+        path: launchEntry, version: installedVersion, source_id: standalone.sourceId,
+        candidate_version: compareVersions(candidateVersion, installedVersion) === 1 ? candidateVersion : null,
+      } } : {}),
       probed_version: probed ?? null,
       manifest_version: classified.packageVersion ?? null,
       running_version: runningVersion,

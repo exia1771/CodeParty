@@ -13,17 +13,13 @@ function fail(zh, en) {
   throw Object.assign(new Error(msg(zh, en)), { status: 409, code: 'PROGRAM_SWITCH_FAILED' });
 }
 
-export async function prepareUpgrade(manager, integration, upgrade) {
+export async function prepareUpgrade(manager, integration, upgrade, sourceId) {
   const { fromVersion, toVersion, targets } = upgrade;
   if (!isProgramDownloadVersion(fromVersion) || !isProgramDownloadVersion(toVersion)
     || compareVersions(toVersion, fromVersion) !== 1 || !Array.isArray(targets) || !targets.length
     || new Set(targets.map(item => item?.target)).size !== targets.length) {
     fail('请选择要更新的实例和更高版本。', 'Choose receiver instances and a newer version.');
   }
-  const programs = await installedPrograms(manager.stateDir, integration.name);
-  const from = programs.find(item => item.version === fromVersion);
-  const installed = programs.find(item => item.version === toVersion);
-  if (!from) fail('原安装已变化，请刷新。', 'Original install changed. Refresh the page.');
   const provider = programProviderForIntegration(integration.name);
   const section = provider.settings_section ?? provider.harness;
   const receivers = targets.map(item => {
@@ -31,6 +27,23 @@ export async function prepareUpgrade(manager, integration, upgrade) {
     if (!instance || !item.connectionVersion) fail('实例已变化，请刷新。', 'Receiver changed. Refresh the page.');
     return { instance, version: item.connectionVersion };
   });
+  if (provider.standalone && sourceId === provider.standalone.sourceId) {
+    const connections = await Promise.all(receivers.map(({ instance }) => readConnection(instance, section)));
+    const executable = connections[0]?.executable;
+    if (!executable || connections.some((item, index) => item?.version !== receivers[index].version ||
+      !item.executable || path.relative(executable, item.executable) !== '')) {
+      fail('实例的程序位置或连接设置已变化，请刷新。', 'Receiver connection changed. Refresh the page.');
+    }
+    const original = await manager.inspect({ harness: provider.harness, executable, freshProbe: true });
+    const from = original.standalone_upgrade;
+    if (!from || from.version !== fromVersion || from.candidate_version !== toVersion || original.running.maintenance || original.active_job)
+      fail('独立版安装或候选版本已变化，请重新检查更新。', 'Standalone installation or candidate changed. Check for updates again.');
+    return { from, toVersion, receivers, provider, section, standalone: true };
+  }
+  const programs = await installedPrograms(manager.stateDir, integration.name);
+  const from = programs.find(item => item.version === fromVersion);
+  const installed = programs.find(item => item.version === toVersion);
+  if (!from) fail('原安装已变化，请刷新。', 'Original install changed. Refresh the page.');
   return { from, installed, toVersion, receivers, provider, section };
 }
 
@@ -66,12 +79,14 @@ async function restart(exec, status, instance, previousPid, ready) {
 
 export async function switchUpgrade(plan, { manager, requestId, exec, serial, status, phase, nodeSupervisor }) {
   const { from, toVersion, receivers, provider, section } = plan;
-  const next = (await installedPrograms(manager.stateDir, provider.integration)).find(item => item.version === toVersion);
+  const next = plan.standalone ? plan.installed
+    : (await installedPrograms(manager.stateDir, provider.integration)).find(item => item.version === toVersion);
   if (!next) fail('未找到确认的新版程序，请重新检查更新。', 'Requested version not installed. Check for updates again.');
   const inspect = executable => manager.inspect({ harness: provider.harness, executable, freshProbe: true });
   const before = await inspect(from.path);
   const after = await inspect(next.path);
-  if (!before.install_id || !after.install_id || before.install_id === after.install_id || after.probed_version !== toVersion) {
+  if (!before.install_id || !after.install_id || before.install_id === after.install_id || after.probed_version !== toVersion
+    || (plan.standalone && (before.standalone_upgrade?.version !== from.version || after.standalone_upgrade?.version !== toVersion))) {
     fail('新版程序版本未核实，未切换。', 'New program version could not be verified. No switch made.');
   }
   if (before.active_job || after.active_job || after.running?.maintenance) {

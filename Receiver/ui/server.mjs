@@ -1585,8 +1585,9 @@ export function createActions(options = {}) {
         return { ok: false, code: 'PROGRAM_SOURCE_NOT_FOUND', output: msg('这个下载来源不在当前接入的固定来源里。', 'This download source is not in the fixed catalog for this integration.', activeLang) };
       }
       const manager = updateManager(env, platform);
-      const nativeCli = integration === 'antigravity' && sourceId === 'cli';
       const upgrade = body.upgrade ?? null;
+      const nativeCli = (integration === 'antigravity' && sourceId === 'cli')
+        || (upgrade && programProviderForIntegration(integration)?.standalone?.sourceId === sourceId);
       if (upgrade !== null && (!autoInstall || typeof upgrade !== 'object'))
         throw badRequest(msg('切换版本需要确认安装主程序。', 'Version switching requires confirmed program installation.'));
       const upgradeKey = upgrade && createHash('sha256').update(JSON.stringify(upgrade)).digest('hex');
@@ -1620,8 +1621,12 @@ export function createActions(options = {}) {
       const finished = [...programDownloads.values()].filter(item => item.state !== 'downloading');
       for (const old of finished.slice(0, Math.max(0, finished.length - 40))) programDownloads.delete(old.request_id);
       try {
-        const plan = upgrade ? await prepareUpgrade(manager, described.integrations.find(item => item.name === integration), upgrade) : null;
+        const plan = upgrade ? await prepareUpgrade(manager, described.integrations.find(item => item.name === integration), upgrade, sourceId) : null;
         if (plan) entry.from_version = plan.from.version;
+        if (plan?.standalone) {
+          const file = await manager.installStandalone(plan, reportProgress);
+          plan.installed = { path: file, version: plan.toVersion };
+        }
         let result = autoInstall && (nativeCli || plan?.installed) ? { ok: true } : await programDownloader(manager, { integration, sourceId, execute: true,
           onProgress: reportProgress });
         if (autoInstall && result?.ok) {

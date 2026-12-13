@@ -109,6 +109,8 @@ For source development, run `npm --prefix ui/app ci` and `npm --prefix ui/app ru
 
 For console installations with attached receivers, **Update** and **Update All** install and verify the new version, then switch the instances using the selected copy. Running instances restart when idle. Stopped instances use the new version on their next start. Receiver reuses an already installed version and leaves other paths and versions alone. The previous version remains available under **Overview**.
 
+For **standalone Windows Codex**, including Windows executables launched from WSL, choose **Program Updates → Check Updates**, then **Update** or **Update All**. This applies to `codex.exe` and `bin/codex.exe` under `HarnessHub/harnesshub-codex-app-server/cli/<version>/`. Receiver uses curl to download the stable release from OpenAI on GitHub, checks SHA-256, extracts the full package with tar into a sibling directory, and verifies the CLI version before switching as above. To revert, enter the previous executable path under **Overview**. Desktop builds and unrelated custom locations stay unchanged.
+
 The proxy configured inside **Program Updates** is used only for downloading and updating CLI packages and persists `no_proxy=127.0.0.1,localhost,::1`. Sign-in and model requests use each instance's own proxy under **Credentials & Proxy → Proxy**. Optional dependencies such as the Claude Agent SDK and playwright-core are shown as separate rows and do not participate in main-program updates.
 
 ### Add a Receiver & Add as Friend in Hub

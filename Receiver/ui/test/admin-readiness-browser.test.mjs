@@ -165,6 +165,48 @@ async function openUpdate(page, base) {
   return { dialog, update };
 }
 
+test('standalone Windows Codex checks and confirms a side-by-side update from WSL', options, async t => {
+  const f = fixture();
+  const path = '/mnt/c/Users/test/AppData/Local/HarnessHub/harnesshub-codex-app-server/cli/1.2.3/codex.exe';
+  f.target.executable = path;
+  f.target.connectionVersion = 'a'.repeat(64);
+  Object.assign(f.install, { source: 'standalone', entry_point: path, candidate_version: null,
+    standalone_upgrade: { version: oldVersion, path, source_id: 'official', candidate_version: null },
+    update: { supported: false, available: false, state: 'unsupported', adapter: 'none' } });
+  f.state.updates.programs[0].downloads = [{ id: 'npm', kind: 'npm-package', label: 'npm' },
+    { id: 'official', kind: 'official-page', label: 'Official' }];
+  f.actions.harnessUpdateCheckAll = async () => {
+    f.install.standalone_upgrade.candidate_version = f.install.candidate_version = newVersion;
+    return { ok: true };
+  };
+  f.actions.programDownloadProgress = () => ({ ok: false });
+  f.actions.harnessProgramDownload = async body => {
+    f.calls.push(body);
+    const next = path.replace('1.2.3/codex.exe', '1.3.0/bin/codex.exe');
+    f.target.executable = f.install.entry_point = next;
+    f.install.installed_version = newVersion;
+    f.install.candidate_version = null;
+    Object.assign(f.install.standalone_upgrade, { version: newVersion, path: next, candidate_version: null });
+    return { ok: true, kind: 'switched', version: newVersion };
+  };
+  await withPage(t, f, async (page, base) => {
+    await page.goto(base);
+    await page.getByRole('button', { name: /Program Updates/ }).click();
+    const row = page.locator('[data-program="codex-app-server"]');
+    await row.getByText('Standalone', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Check Updates', exact: true }).click();
+    await row.getByRole('button', { name: 'Update Codex', exact: true }).click();
+    assert.equal(f.calls.length, 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 420);
+    await page.getByRole('dialog').getByRole('button', { name: 'Confirm Update', exact: true }).click();
+    await row.getByText(newVersion, { exact: true }).waitFor();
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].sourceId, 'official');
+    assert.deepEqual(f.calls[0].upgrade, { fromVersion: oldVersion, toVersion: newVersion,
+      targets: [{ target: targetId, connectionVersion: f.target.connectionVersion }] });
+  });
+});
+
 for (const batch of [false, true]) {
   test('managed upgrade confirms and switches the selected receiver ' + (batch ? 'via Update All' : 'from its row'), options, async t => {
     const f = fixture();

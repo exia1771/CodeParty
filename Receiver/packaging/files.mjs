@@ -42,6 +42,7 @@ export const REQUIRED_FILES = Object.freeze([
   'antigravity/service.conf',
   'antigravity/src/connector-cli.mjs',
   'codex-app-server/service.conf',
+  'codex-app-server/managed-install.mjs',
   'codex-app-server/src/connector-cli.mjs',
   'dsh-acp/service.conf',
   'dsh-acp/src/connector-cli.mjs',

@@ -164,6 +164,12 @@ export function installStatus(install: HarnessUpdateInstall | null | undefined, 
   if (install.running?.maintenance) return { kind: 'maintenance', text: langMsg('维护状态尚未结束', 'Maintenance active', lang) };
   if (install.error_code) return { kind: 'unknown', text: langMsg(`未知：${install.error_code}`, `Unknown: ${install.error_code}`, lang) };
   const update = install.update;
+  if (install.standalone_upgrade) {
+    if (install.standalone_upgrade.candidate_version) return { kind: 'available', text: langMsg('可更新', 'Update available', lang) };
+    return install.candidate_checked_at
+      ? { kind: 'latest', text: langMsg('已是最新', 'Up to date', lang) }
+      : { kind: 'unchecked', text: langMsg('尚未检查', 'Not checked yet', lang) };
+  }
   if (!update?.supported) return { kind: 'readonly', text: langMsg('只读来源', 'Read-only source', lang) };
   if (update.available === true) {
     return update.state === 'blocked'

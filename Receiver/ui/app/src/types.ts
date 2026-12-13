@@ -93,6 +93,7 @@ export interface HarnessUpdateInstall {
   source: string; source_detail?: string | null; identity_root?: string | null;
   entry_point?: string | null; launch_entry?: string | null; package_name?: string | null;
   installed_version: string | null; running_version: string | null;
+  standalone_upgrade?: ManagedProgram & { source_id: string };
   candidate_version: string | null; candidate_checked_at?: string | null;
   update: {
     state: string; available?: boolean; supported: boolean; adapter: string; reason?: string | null;

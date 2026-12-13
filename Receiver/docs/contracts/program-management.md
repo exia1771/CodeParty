@@ -30,6 +30,8 @@ npm 更新先在独立 prefix 和 cache 中准备确切目标版本，核实 man
 
 ## 3. 下载
 
+Codex 的 `standalone_upgrade` 仅针对接收端 Windows 独立目录 `HarnessHub/harnesshub-codex-app-server/cli/<版本>/{codex.exe,bin/codex.exe}`（含 WSL 挂载路径），目录版本必须与实测稳定版匹配。检查更新读取 OpenAI 官方 GitHub 最新稳定版的 Windows 平台包。确认更新沿用下文的 `upgrade` 请求，指定 `sourceId: official`。服务端从已确认的实例配置解析旧入口，复核候选、下载地址、SHA-256、包清单与 CLI 实测版本，保留旧目录并按相同流程切换。未带升级请求的 `official-page` 保持原网页行为，独立版不授权原地 npm 更新。
+
 管理页为已关联实例的受管程序提供「更新」和「全部更新」。`managed_installs[].installed_candidate_version` 表示本机已有的更高版本，优先使用检查更新找到的更高候选。确认后向 `/api/harness-program-download` 的主程序安装请求附加 `upgrade: { fromVersion, toVersion, targets: [{ target, connectionVersion }] }`。服务端按接入和版本从管理目录解析入口，复用已安装版本或完成下载安装，核实新版的实际版本。缺少 `upgrade` 的下载和首次安装沿用原行为。
 
 切换由管理服务完成，进度阶段包括 `draining` 和 `switching`。服务端标记旧安装维护，等待关联实例空闲，核对连接设置版本和旧路径，再逐个保存并重启原先运行的实例。已停用的实例保持停止。重启失败时尝试为该实例恢复旧入口并重启，先前成功的实例保留新版。仅完整切换返回 `kind: switched`，失败需查看对应实例的回执。其他安装来源仍按原有更新权限处理。

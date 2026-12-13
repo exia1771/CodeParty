@@ -109,6 +109,8 @@ Windows PowerShell 使用 `codeparty-receiver.cmd up` 和相同参数。Windows 
 
 对已绑定实例的管理页安装，点击 **「更新」** 或 **「全部更新」** 后，Receiver 会安装并核对新版，再切换使用该旧版的实例。运行中的实例空闲后自动重启，已停止的实例下次启动使用新版。新版已在本机时直接复用。其他路径和版本的实例保持原配置，旧版仍可在「概览 → 程序位置」选择。
 
+使用接收端专用 **Codex Windows 独立版**（含 WSL 调用 Windows 程序）时，在「程序更新」点「检查更新」，再点 Codex 行的「更新」或「全部更新」。仅识别 `HarnessHub/harnesshub-codex-app-server/cli/<版本>/` 下的 `codex.exe` 或 `bin/codex.exe`。接收端通过 curl 获取 OpenAI 官方 GitHub 稳定版，核对 SHA-256 后用 tar 解包到同级新版本目录，验证实际版本后按上述规则切换。旧目录保留，需回退时可在「概览 → 程序位置」手动指定原路径。桌面版和其他自定义位置不受影响。
+
 「程序更新」中的代理仅用于下载和更新 CLI，默认持久保存 `no_proxy=127.0.0.1,localhost,::1`；各好友日常登录与调用模型使用实例自身 **「凭据与代理 → 代理」** 中保存的独立代理。可选依赖（如 Claude Agent SDK、playwright-core）在程序页作为独立行说明，不参与主程序更新。
 
 ### 添加接收端并加为好友
