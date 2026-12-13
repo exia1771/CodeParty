@@ -28,8 +28,7 @@ public sealed class ReceiverLaunchService(
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         var now = clock.UtcNow;
         var rows = LaunchableClaims(session, connectorId, now)
-            .OrderByDescending(item => item.StartState == ReceiverLaunchStates.Pending)
-            .ThenBy(item => item.CreatedAt)
+            .OrderBy(item => item.CreatedAt)
             .ToList();
         if (rows.Count == 0) return Array.Empty<ReceiverLaunchIntent>();
         var agentIds = rows.Select(item => item.AgentId).Distinct().ToArray();
@@ -47,9 +46,8 @@ public sealed class ReceiverLaunchService(
             CloneMembershipId = item.CloneMembershipId,
             Workspace = item.LaunchWorkspace,
             HostKey = item.LaunchHostKey,
-            UserRequested = item.StartState == ReceiverLaunchStates.Pending,
-            ExpiresAt = item.StartState is ReceiverLaunchStates.Starting or ReceiverLaunchStates.Ready
-                || item.StartDetail == "source_receiver_stopped" ? null : item.LaunchExpiresAt,
+            UserRequested = true,
+            ExpiresAt = item.LaunchExpiresAt,
             CreatedAt = item.CreatedAt
         }).ToArray();
     }
@@ -72,9 +70,7 @@ public sealed class ReceiverLaunchService(
             ?? throw Fail.NotFound("Clone");
         if (clone.SourceConnectorId != connectorId)
             throw Fail.Forbidden("Only the source friend's Receiver host may claim this clone.");
-        if (clone.StartState is (ReceiverLaunchStates.Pending or ReceiverLaunchStates.Failed)
-            && clone.StartDetail != "source_receiver_stopped"
-            && clone.LaunchExpiresAt is { } expires && expires <= now)
+        if (clone.StartState == ReceiverLaunchStates.Pending && clone.LaunchExpiresAt is { } expires && expires <= now)
             throw new BusinessException(BusinessErrorCodes.InteractionClosed, "The clone launch intent expired.");
         if (clone.ClaimedByInstanceId == cloneInstanceId
             || !LaunchableClaims(session, connectorId, now).Any(item => item.AgentId == clone.AgentId))
@@ -136,7 +132,7 @@ public sealed class ReceiverLaunchService(
                 return;
         }
         var now = clock.UtcNow;
-        clone.SetStartState(report.State, report.Detail, now);
+        clone.SetStartState(report.State, report.Detail);
         if (report.State == ReceiverLaunchStates.Failed)
             RevokePreviousAttempt(session, connectorId, now);
         var emitted = Emit(session, clone, report.State, report.Detail, report.AgentId, now, "receiver launch state");
@@ -148,17 +144,12 @@ public sealed class ReceiverLaunchService(
     private static IQueryable<FriendCloneState> LaunchableClaims(IDataSession session, Guid sourceConnectorId, DateTimeOffset now)
     {
         var activeLeases = session.Query<ReceiverLease>().Where(lease => lease.LeaseExpiresAt > now);
-        // A ready clone can outlive its supervisor. Wait for the child's own lease
-        // to end before launching it again. Graceful supervisor shutdowns also
-        // remain recoverable after the original launch window has expired.
+        // Creation and manual recovery are the only actions that enqueue a launch.
+        // The child's lease still fences an already connected Receiver.
         return session.Query<FriendCloneState>().Where(item => item.SourceConnectorId == sourceConnectorId
-            && item.StartDetail != "scope_ended"
-            && !activeLeases.Any(lease => lease.ConnectorId == item.CloneConnectorId)
-            && (item.StartState == ReceiverLaunchStates.Ready
-                || (item.StartState == ReceiverLaunchStates.Failed && item.StartDetail == "source_receiver_stopped")
-                || ((item.StartState == ReceiverLaunchStates.Pending || item.StartState == ReceiverLaunchStates.Failed)
-                    && (item.LaunchExpiresAt == null || item.LaunchExpiresAt > now))
-                || (item.StartState == ReceiverLaunchStates.Starting && item.LaunchExpiresAt <= now)));
+            && item.StartState == ReceiverLaunchStates.Pending
+            && (item.LaunchExpiresAt == null || item.LaunchExpiresAt > now)
+            && !activeLeases.Any(lease => lease.ConnectorId == item.CloneConnectorId));
     }
 
     internal static bool TryRequestCloneReconnect(CommandContext context, ProjectMember member, Guid branchId)
@@ -174,8 +165,9 @@ public sealed class ReceiverLaunchService(
         if (!context.Session.Query<Connector>().Any(connector => connector.Id == clone.SourceConnectorId && connector.RevokedAt == null))
             throw new BusinessException(BusinessErrorCodes.UnsupportedCapability, "The clone's source receiver connector is no longer available.");
 
-        // An existing unexpired claim owns the launch until it reports a result.
-        if (clone.StartState is (ReceiverLaunchStates.Pending or ReceiverLaunchStates.Starting) && clone.LaunchExpiresAt > context.Now)
+        // Repeated clicks keep the queued request. An unleased claim may belong
+        // to a process that stopped before reporting back.
+        if (clone.StartState == ReceiverLaunchStates.Pending && clone.LaunchExpiresAt > context.Now)
             return true;
         clone.RequestReconnect(context.Now);
         RevokePreviousAttempt(context.Session, clone.CloneConnectorId, context.Now);

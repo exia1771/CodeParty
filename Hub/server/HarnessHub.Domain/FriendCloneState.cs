@@ -65,10 +65,8 @@ public sealed class FriendCloneState
         };
     }
 
-    public void SetStartState(string state, string? detail, DateTimeOffset at)
+    public void SetStartState(string state, string? detail)
     {
-        if (StartState == "ready" && state == "failed")
-            LaunchExpiresAt = at.AddMinutes(10);
         StartState = state;
         StartDetail = detail;
     }

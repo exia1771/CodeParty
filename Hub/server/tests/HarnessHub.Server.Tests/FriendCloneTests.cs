@@ -473,7 +473,7 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Expired_claim_can_be_replaced_once_no_receiver_lease_is_live(bool childStarted)
+    public async Task Abandoned_claim_requires_manual_retry_and_a_stopped_receiver(bool childStarted)
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: false);
         var sourceMembership = (await Queries.GetMembersAsync(world.Project.ProjectId)).Members
@@ -525,7 +525,7 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
                 await RenewReceiverAsync(oldCloneClient, oldInstance);
             }
 
-            fixture.Clock.Offset = originalOffset + TimeSpan.FromMinutes(childStarted ? 10.5 : 12);
+            fixture.Clock.Offset = originalOffset + TimeSpan.FromMinutes(childStarted ? 10.5 : 2);
             sourceInstance = Guid.NewGuid();
             await RenewReceiverAsync(sourceClient, sourceInstance);
             if (childStarted)
@@ -536,6 +536,21 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
                 fixture.Clock.Offset = originalOffset + TimeSpan.FromMinutes(12);
             }
 
+            Assert.False(await IsListedAsync());
+            using (var automatic = await ClaimAsync(newInstance))
+                Assert.Equal(HttpStatusCode.Conflict, automatic.StatusCode);
+            var projectId = world.Project.ProjectId;
+            var branchId = world.Project.ActiveBranchId.Value;
+            var workspace = (await Queries.GetBranchMembersAsync(projectId, branchId)).Members
+                .Single(item => item.AgentId == clone.Data.AgentId).Workspace!;
+            await Admin.RequestReceiverSessionAsync(projectId, new RequestReceiverSessionCommand
+            {
+                MembershipId = clone.Data.MembershipId,
+                BranchId = branchId,
+                ResumeBranchSession = true,
+                ExpectedGeneration = workspace.Generation,
+                ExpectedRequestId = workspace.RequestId
+            }, fixture.Options());
             Assert.True(await IsListedAsync());
             using (var reusedInstance = await ClaimAsync(oldInstance))
                 Assert.Equal(HttpStatusCode.Conflict, reusedInstance.StatusCode);
@@ -567,9 +582,10 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
     [Theory]
     [InlineData("crash")]
     [InlineData("shutdown")]
-    [InlineData("manual")]
-    [InlineData("manual-failed-workspace")]
-    public async Task Reconnect_keeps_the_clone_and_its_inbox_after_the_source_receiver_restarts(string path)
+    [InlineData("failed")]
+    [InlineData("auth-failed")]
+    [InlineData("workspace-failed")]
+    public async Task Manual_reconnect_keeps_the_clone_and_its_inbox_after_the_source_receiver_restarts(string path)
     {
         var world = await fixture.CreateWorldAsync(includeReviewer: false);
         var projectId = world.Project.ProjectId;
@@ -619,7 +635,7 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
             Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
         Assert.False(await IsListed());
 
-        var workspaceFailed = path == "manual-failed-workspace";
+        var workspaceFailed = path == "workspace-failed";
         if (workspaceFailed)
         {
             await using var write = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None);
@@ -647,45 +663,50 @@ public sealed class FriendCloneTests(ServerTestFixture fixture) : IClassFixture<
             fixture.Clock.Offset = originalOffset + TimeSpan.FromMinutes(20);
             if (path != "crash")
             {
-                using var stopped = await Report(previous, previousInstance, ReceiverLaunchStates.Failed,
-                    path == "shutdown" ? "source_receiver_stopped" : "exit:3");
-                Assert.Equal(HttpStatusCode.OK, stopped.StatusCode);
-                fixture.Clock.Offset = originalOffset + TimeSpan.FromMinutes(40);
-            }
-
-            if (path.StartsWith("manual", StringComparison.Ordinal))
-            {
-                Assert.False(await IsListed());
-                var request = new RequestReceiverSessionCommand
+                var detail = path switch
                 {
-                    MembershipId = clone.MembershipId, BranchId = branchId, ResumeBranchSession = true,
-                    ExpectedGeneration = savedBinding.Generation, ExpectedRequestId = savedBinding.RequestId
+                    "shutdown" => "source_receiver_stopped",
+                    "auth-failed" => "exit:3",
+                    _ => "exit:1"
                 };
-                var stale = await Assert.ThrowsAsync<BusinessException>(() => Admin.RequestReceiverSessionAsync(projectId,
-                    request with { ExpectedGeneration = savedBinding.Generation + 1 }, fixture.Options()));
-                Assert.Equal(BusinessErrorCodes.ParticipationStale, stale.Code);
-                var options = fixture.Options();
-                var retry = await Admin.RequestReceiverSessionAsync(projectId, request, options);
-                var replay = await Admin.RequestReceiverSessionAsync(projectId, request, options);
-                Assert.Equal(retry.CommandId, replay.CommandId);
-                Assert.Equal(savedBinding.Generation + (workspaceFailed ? 1 : 0), retry.Data.Generation);
-                Assert.Equal(savedBinding.Cutoff, retry.Data.HistoryAfterEventSeq);
-                if (workspaceFailed)
-                {
-                    Assert.NotEqual(savedBinding.RequestId, retry.Data.RequestId);
-                    Assert.Equal("pending", retry.Data.State);
-                    Assert.Equal(BranchSessionModes.Resume, retry.Data.SessionMode);
-                    expectedBinding = (retry.Data.Generation, retry.Data.RequestId, savedBinding.Cutoff);
-                }
-                Assert.Equal(ReceiverLaunchStates.Pending, (await Queries.GetBranchMembersAsync(projectId, branchId)).Members
-                    .Single(member => member.AgentId == clone.AgentId).CloneStartState);
+                using var stopped = await Report(previous, previousInstance, ReceiverLaunchStates.Failed, detail);
+                Assert.Equal(HttpStatusCode.OK, stopped.StatusCode);
+                Assert.False(await IsListed());
+                if (path == "shutdown") fixture.Clock.Offset = originalOffset + TimeSpan.FromMinutes(40);
             }
 
             sourceInstance = Guid.NewGuid();
             await RenewReceiverAsync(source, sourceInstance, installation);
+            Assert.False(await IsListed());
+            using (var automatic = await Claim(Guid.NewGuid()))
+                Assert.Equal(HttpStatusCode.Conflict, automatic.StatusCode);
+            var request = new RequestReceiverSessionCommand
+            {
+                MembershipId = clone.MembershipId, BranchId = branchId, ResumeBranchSession = true,
+                ExpectedGeneration = savedBinding.Generation, ExpectedRequestId = savedBinding.RequestId
+            };
+            var stale = await Assert.ThrowsAsync<BusinessException>(() => Admin.RequestReceiverSessionAsync(projectId,
+                request with { ExpectedGeneration = savedBinding.Generation + 1 }, fixture.Options()));
+            Assert.Equal(BusinessErrorCodes.ParticipationStale, stale.Code);
+            var options = fixture.Options();
+            var retry = await Admin.RequestReceiverSessionAsync(projectId, request, options);
+            var replay = await Admin.RequestReceiverSessionAsync(projectId, request, options);
+            Assert.Equal(retry.CommandId, replay.CommandId);
+            Assert.Equal(savedBinding.Generation + (workspaceFailed ? 1 : 0), retry.Data.Generation);
+            Assert.Equal(savedBinding.Cutoff, retry.Data.HistoryAfterEventSeq);
+            if (workspaceFailed)
+            {
+                Assert.NotEqual(savedBinding.RequestId, retry.Data.RequestId);
+                Assert.Equal("pending", retry.Data.State);
+                Assert.Equal(BranchSessionModes.Resume, retry.Data.SessionMode);
+                expectedBinding = (retry.Data.Generation, retry.Data.RequestId, savedBinding.Cutoff);
+            }
+            Assert.Equal(ReceiverLaunchStates.Pending, (await Queries.GetBranchMembersAsync(projectId, branchId)).Members
+                .Single(member => member.AgentId == clone.AgentId).CloneStartState);
+
             var queued = await Pending();
             Assert.NotNull(queued);
-            Assert.Equal(path.StartsWith("manual", StringComparison.Ordinal), queued.UserRequested);
+            Assert.True(queued.UserRequested);
             using (var staleClaim = await Claim(previousInstance))
                 Assert.Equal(HttpStatusCode.Conflict, staleClaim.StatusCode);
             var newInstance = Guid.NewGuid();
