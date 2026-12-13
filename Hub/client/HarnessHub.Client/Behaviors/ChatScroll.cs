@@ -338,6 +338,12 @@ public static class ChatScroll
             this.list = list;
             list.Loaded += (_, _) => Attach();
             list.Unloaded += (_, _) => Detach();
+            // Creating a thread can insert its original message and divider above the
+            // held activity. Keep the row alive until its scroll offset is corrected.
+            VirtualizingStackPanel.AddCleanUpVirtualizedItemHandler(list, (_, args) =>
+            {
+                if (args.UIElement == expansionContainer && args.Value is FriendActivityBubbleViewModel) args.Cancel = true;
+            });
             list.PreviewMouseWheel += OnMouseWheel;
             list.PreviewKeyDown += OnKeyDown;
             list.PreviewMouseDown += OnMouseDown;

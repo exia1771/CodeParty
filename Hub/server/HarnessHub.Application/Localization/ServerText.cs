@@ -528,6 +528,7 @@ public static partial class ServerText
         ["The receiver could not read its saved model catalog."] = "接收端无法读取本地保存的模型目录。",
         ["This friend has no selected receiver."] = "该好友尚未选择接收端。",
         ["The selected receiver is offline."] = "所选接收端当前离线。",
+        ["The clone's source receiver connector is no longer available."] = "克隆好友的原接收端连接已失效。",
         ["The native conversation or selected receiver has changed."] = "原生会话或所选接收端已变更。",
         ["The extension catalog changed; refresh before selecting."] = "扩展目录已变更，请刷新后再选择。",
         ["The receiver cannot confirm exclusive extension loading."] = "接收端无法确认独占加载所选扩展。",

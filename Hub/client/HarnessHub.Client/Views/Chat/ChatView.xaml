@@ -795,7 +795,12 @@
                         </Button>
                         <Button x:Name="SideQuestionButton" Style="{StaticResource ThreadToggleButton}" Padding="5,4"
                                 Visibility="{Binding HasSideQuestions, Converter={StaticResource VisibleWhen}}"
-                                Content="{loc:T Chat.SideQuestion}" Click="OnSideQuestionsClick" />
+                                Click="OnSideQuestionsClick" AutomationProperties.Name="{loc:T Chat.SideQuestion}">
+                            <StackPanel Orientation="Horizontal">
+                                <controls:HubIcon Kind="Chat" Width="14" Height="14" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{loc:T Chat.SideQuestion}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
                     <Rectangle Grid.Column="2" Height="1" VerticalAlignment="Center" Fill="{DynamicResource Brush.BorderHairline}" />
                     <Button x:Name="FlatThreadToggleButton" Grid.Column="3" Style="{StaticResource ThreadToggleButton}"
@@ -1659,7 +1664,7 @@
                                     Click="OnSideQuestionsClick" ToolTip="{loc:T Chat.SideQuestion}"
                                     Visibility="{Binding SelectedGroup.Branches.HasSideQuestions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                     AutomationProperties.Name="{loc:T Chat.SideQuestion}">
-                                <controls:HubIcon Kind="Question" Width="16" Height="16" />
+                                <controls:HubIcon Kind="Chat" Width="16" Height="16" />
                             </Button>
                             <Button x:Name="SearchButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Command="ApplicationCommands.Find" CommandTarget="{Binding ElementName=Root}"

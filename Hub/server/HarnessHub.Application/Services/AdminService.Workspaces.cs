@@ -103,15 +103,27 @@ public sealed partial class AdminService
                 if (selected is BranchSession && command.ChangeWorkspace)
                     throw Fail.Validation("Change the member workspace through its base session.", "change_workspace");
                 var receipt = WorkspaceBindings.Receipt(selected);
-                var recoveringFailedWorkspace = receipt is { State: "failed" } &&
+                var workspaceFailed = receipt is { State: "failed" } &&
                     receipt.Generation == selected.SessionGeneration &&
-                    receipt.RequestId == selected.SessionRequestId &&
-                    !project.ReceiversLocked;
+                    receipt.RequestId == selected.SessionRequestId;
+                var recoveringFailedWorkspace = workspaceFailed && !project.ReceiversLocked;
                 if (project.IsTaskConversation && command.ChangeWorkspace &&
                     !string.Equals(command.RequestedPath, project.Repository, StringComparison.Ordinal))
                     throw Fail.InvalidTransition("The delegation directory is fixed and cannot be changed.");
                 if (project.IsTaskConversation && project.TaskDirectoryUnavailable)
                     throw Fail.InvalidTransition("Use the delegation's explicit restore action to recover its directory.");
+                if (command.ResumeBranchSession == true && command.BranchId == boundBranch && selected is ProjectMember
+                    && !command.ChangeWorkspace && !checksReceiverIdentity
+                    && ReceiverLaunchService.TryRequestCloneReconnect(context, member, boundBranch))
+                {
+                    // Reuse the saved session and its inbox. A failed native workspace
+                    // needs a new resume generation to try opening that session again.
+                    if (workspaceFailed)
+                        WorkspaceBindings.Request(context, member, WorkspaceBindings.DesiredPath(member, project), BranchSessionModes.Resume,
+                            branchWorkspace: WorkspaceBindings.BranchOverridePath(context.Session, member, project, boundBranch),
+                            explicitBranchWorkspace: true, preserveHistoryCutoff: true);
+                    return Task.FromResult(WorkspaceBindings.ToView(context.Session, member, selected, project));
+                }
                 var currentPath = WorkspaceBindings.DesiredMemberPath(context.Session, member, project, boundBranch, selected);
                 var path = command.ChangeWorkspace
                     ? CommandValidation.OptionalText(command.RequestedPath, "requested_path", 500)

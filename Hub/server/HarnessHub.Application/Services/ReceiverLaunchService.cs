@@ -1,5 +1,6 @@
 using System.Text.Json;
 using HarnessHub.Application.Abstractions;
+using HarnessHub.Application.Commands;
 using HarnessHub.Application.Events;
 using HarnessHub.Contracts.Serialization;
 using HarnessHub.Domain;
@@ -45,7 +46,8 @@ public sealed class ReceiverLaunchService(
             CloneMembershipId = item.CloneMembershipId,
             Workspace = item.LaunchWorkspace,
             HostKey = item.LaunchHostKey,
-            ExpiresAt = item.StartState == ReceiverLaunchStates.Starting ? null : item.LaunchExpiresAt,
+            ExpiresAt = item.StartState is ReceiverLaunchStates.Starting or ReceiverLaunchStates.Ready
+                || item.StartDetail == "source_receiver_stopped" ? null : item.LaunchExpiresAt,
             CreatedAt = item.CreatedAt
         }).ToArray();
     }
@@ -69,9 +71,10 @@ public sealed class ReceiverLaunchService(
         if (clone.SourceConnectorId != connectorId)
             throw Fail.Forbidden("Only the source friend's Receiver host may claim this clone.");
         if (clone.StartState is (ReceiverLaunchStates.Pending or ReceiverLaunchStates.Failed)
+            && clone.StartDetail != "source_receiver_stopped"
             && clone.LaunchExpiresAt is { } expires && expires <= now)
             throw new BusinessException(BusinessErrorCodes.InteractionClosed, "The clone launch intent expired.");
-        if ((clone.StartState == ReceiverLaunchStates.Starting && clone.ClaimedByInstanceId == cloneInstanceId)
+        if (clone.ClaimedByInstanceId == cloneInstanceId
             || !LaunchableClaims(session, connectorId, now).Any(item => item.AgentId == clone.AgentId))
             throw new BusinessException(BusinessErrorCodes.VersionConflict, "The clone launch is already claimed.");
         var sourceLease = session.Query<ReceiverLease>().SingleOrDefault(item => item.ConnectorId == clone.SourceConnectorId);
@@ -129,7 +132,7 @@ public sealed class ReceiverLaunchService(
                     "The clone receiver instance does not hold an active lease.");
         }
         var now = clock.UtcNow;
-        clone.SetStartState(report.State, report.Detail);
+        clone.SetStartState(report.State, report.Detail, now);
         if (report.State == ReceiverLaunchStates.Failed)
             RevokePreviousAttempt(session, connectorId, now);
         var emitted = Emit(session, clone, report.State, report.Detail, report.AgentId, now, "receiver launch state");
@@ -141,12 +144,47 @@ public sealed class ReceiverLaunchService(
     private static IQueryable<FriendCloneState> LaunchableClaims(IDataSession session, Guid sourceConnectorId, DateTimeOffset now)
     {
         var activeLeases = session.Query<ReceiverLease>().Where(lease => lease.LeaseExpiresAt > now);
-        // A launcher may disappear after the claim commits. Once the claim times out, recover only if the child has no live lease.
+        // A ready clone can outlive its supervisor. Wait for the child's own lease
+        // to end before launching it again. Graceful supervisor shutdowns also
+        // remain recoverable after the original launch window has expired.
         return session.Query<FriendCloneState>().Where(item => item.SourceConnectorId == sourceConnectorId
-            && (((item.StartState == ReceiverLaunchStates.Pending || item.StartState == ReceiverLaunchStates.Failed)
+            && item.StartDetail != "scope_ended"
+            && !activeLeases.Any(lease => lease.ConnectorId == item.CloneConnectorId)
+            && (item.StartState == ReceiverLaunchStates.Ready
+                || (item.StartState == ReceiverLaunchStates.Failed && item.StartDetail == "source_receiver_stopped")
+                || ((item.StartState == ReceiverLaunchStates.Pending || item.StartState == ReceiverLaunchStates.Failed)
                     && (item.LaunchExpiresAt == null || item.LaunchExpiresAt > now))
-                || (item.StartState == ReceiverLaunchStates.Starting && item.LaunchExpiresAt <= now
-                    && !activeLeases.Any(lease => lease.ConnectorId == item.CloneConnectorId))));
+                || (item.StartState == ReceiverLaunchStates.Starting && item.LaunchExpiresAt <= now)));
+    }
+
+    internal static bool TryRequestCloneReconnect(CommandContext context, ProjectMember member, Guid branchId)
+    {
+        if (member.ScopeBranchId != branchId) return false;
+        var clone = context.Session.Query<FriendCloneState>().SingleOrDefault(item => item.ProjectId == member.ProjectId
+            && item.BranchId == branchId && item.CloneMembershipId == member.MembershipId && item.AgentId == member.AgentId);
+        if (clone is null) return false;
+        if (clone.StartDetail == "scope_ended" || clone.CloneConnectorId != member.ParticipationConnectorId)
+            throw Fail.NotFound("Clone");
+        if (context.Session.Query<ReceiverLease>().Any(lease => lease.ConnectorId == clone.CloneConnectorId
+            && lease.LeaseExpiresAt > context.Now)) return false;
+        if (!context.Session.Query<Connector>().Any(connector => connector.Id == clone.SourceConnectorId && connector.RevokedAt == null))
+            throw new BusinessException(BusinessErrorCodes.UnsupportedCapability, "The clone's source receiver connector is no longer available.");
+
+        // An existing unexpired claim owns the launch until it reports a result.
+        if (clone.StartState is (ReceiverLaunchStates.Pending or ReceiverLaunchStates.Starting) && clone.LaunchExpiresAt > context.Now)
+            return true;
+        clone.RequestReconnect(context.Now);
+        RevokePreviousAttempt(context.Session, clone.CloneConnectorId, context.Now);
+        context.Emit("receiver.clone_state_changed", clone.AgentId, null, new
+        {
+            project_id = clone.ProjectId,
+            agent_id = clone.AgentId,
+            membership_id = clone.CloneMembershipId,
+            branch_id = clone.BranchId,
+            start_state = clone.StartState,
+            start_detail = clone.StartDetail
+        });
+        return true;
     }
 
     internal static void RevokePreviousAttempt(IDataSession session, Guid connectorId, DateTimeOffset now)

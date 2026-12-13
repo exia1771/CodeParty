@@ -65,10 +65,19 @@ public sealed class FriendCloneState
         };
     }
 
-    public void SetStartState(string state, string? detail)
+    public void SetStartState(string state, string? detail, DateTimeOffset at)
     {
+        if (StartState == "ready" && state == "failed")
+            LaunchExpiresAt = at.AddMinutes(10);
         StartState = state;
         StartDetail = detail;
+    }
+
+    public void RequestReconnect(DateTimeOffset at)
+    {
+        StartState = "pending";
+        StartDetail = null;
+        LaunchExpiresAt = at.AddMinutes(10);
     }
 
     public void Claim(Guid instanceId, DateTimeOffset at)

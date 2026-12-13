@@ -266,11 +266,13 @@ internal static class WorkspaceBindings
         string mode = BranchSessionModes.Fresh,
         string? permissionMode = null,
         string? branchWorkspace = null,
-        bool explicitBranchWorkspace = false)
+        bool explicitBranchWorkspace = false,
+        bool preserveHistoryCutoff = false)
     {
         var project = context.Session.Query<Project>().Single(item => item.Id == member.ProjectId);
-        var cutoff = context.Session.Query<EventRecord>().Where(item => item.ProjectId == member.ProjectId)
-            .Select(item => (long?)item.Seq).Max() ?? 0;
+        var cutoff = preserveHistoryCutoff ? member.HistoryAfterEventSeq
+            : context.Session.Query<EventRecord>().Where(item => item.ProjectId == member.ProjectId)
+                .Select(item => (long?)item.Seq).Max() ?? 0;
         // CB-C2: changing/retrying the base session never moves it into another
         // branch's independent session. Legacy receivers still follow primary.
         var branchId = member.ScopeBranchId ?? (BranchSessions.Supports(context.Session, member)

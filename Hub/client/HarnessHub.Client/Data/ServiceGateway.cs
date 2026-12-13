@@ -66,6 +66,9 @@ public sealed class ServiceGateway
     public bool SupportsFriendClones => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { FriendClones: true };
 
+    internal bool SupportsFriendCloneReconnect =>
+        (connection?.Meta?.Entries ?? fixedEntries) is { FriendCloneReconnect: true };
+
     internal bool SupportsConversationReceiverRouting => connection is null && fixedEntries is null
         || (connection?.Meta?.Entries ?? fixedEntries) is { ConversationReceiverRouting: true };
 

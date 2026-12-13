@@ -1240,7 +1240,7 @@ public partial class ChatView : UserControl
                 var root = container.DataContext switch
                 {
                     MessageItemViewModel message => message.ChatRoot,
-                    FriendActivityBubbleViewModel { IsChatChild: true } bubble => bubble.CurrentMessage?.ChatRoot,
+                    FriendActivityBubbleViewModel { IsChatChild: true } bubble => bubble.HostedMessage?.ChatRoot,
                     _ => null
                 };
                 if (root is null) continue;

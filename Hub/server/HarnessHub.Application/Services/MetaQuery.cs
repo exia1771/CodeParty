@@ -118,6 +118,7 @@ public sealed class MetaQuery : IMetaQuery
                 ReceiverDirectoryAbsolute = true,
                 ReceiverEndpointWait = true,
                 FriendClones = true,
+                FriendCloneReconnect = true,
                 InteractionForms = true,
                 ReceiverQuotas = true,
                 ReceiverModelProviders = true,

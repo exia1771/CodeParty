@@ -34,6 +34,8 @@ public sealed class MemberSessionAction
 
     public bool CanRetryResume { get; }
 
+    internal bool IsOfflineClone => target?.IsOfflineClone == true;
+
     /// <summary>The friend's honest native-session state, e.g. 会话已就绪 / 正在准备新会话.</summary>
     public string StatusText { get; }
 
@@ -64,7 +66,7 @@ public sealed class MemberSessionAction
         var canRestart = restartTarget.Blocked is null;
         var restartReason = restartTarget.Blocked ?? Loc.T("Work.0057");
         var canRetry = retryTarget.Blocked is null;
-        var retryReason = retryTarget.Blocked ?? Loc.T("Work.0058");
+        var retryReason = retryTarget.Blocked ?? Loc.T(entry.IsOfflineClone ? "Work.CloneReconnect" : "Work.0058");
         return new(sessions, entry, canRestart, canRetry, restartTarget.StatusText, restartReason, retryReason);
     }
 

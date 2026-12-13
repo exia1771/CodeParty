@@ -24,6 +24,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
     private GroupViewModel? conversation;
     private bool isBusy;
     private bool busyIsRetryResume;
+    private string? cloneReconnectFeedback;
     private string? error;
     private (Guid Member, bool Change, bool Resume, string? Path, Guid? Branch, long? Generation, string Key)? attempt;
     private (Guid? Branch, string Path, int Version, string Key)? folderAttempt;
@@ -61,6 +62,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
 
             Error = null;
             feedbackBranch = null;
+            cloneReconnectFeedback = null;
             RefreshSelection();
         }
     }
@@ -468,6 +470,17 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
     /// </summary>
     internal RestartTarget ResolveRetryResume(WorkspaceMemberViewModel member)
     {
+        // A clone has exactly one session, bound to its own branch. Its receiver
+        // can be absent entirely, so use the member workspace for the request fence.
+        if (member.IsOfflineClone)
+        {
+            if (!gateway.SupportsFriendCloneReconnect)
+                return new(null, null, null, true, Loc.T("Work.CloneReconnectUnavailable"), member.StatusText);
+            if (ViewedMemberBranchId is not { } scope || member.Member.ScopeBranchId != scope
+                || member.Workspace is not { } clone || clone.BranchId is { } boundBranch && boundBranch != scope)
+                return new(null, null, null, true, Loc.T("Work.0020"), member.StatusText);
+            return new(scope, clone.Generation, clone.RequestId == Guid.Empty ? null : clone.RequestId, true, null, member.StatusText);
+        }
         if (conversation?.Branches is not { IsSupported: true, ViewedBranchId: { } viewed } branches)
             return new(null, null, null, true, member.CanRequest ? null : BaseBlocked(member), member.StatusText);
         var row = branches.Members.FirstOrDefault(item => item.MembershipId == member.MembershipId);
@@ -504,9 +517,11 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         member.Workspace?.State == "pending" ? Loc.T("Work.0021") : member.ActionHint;
 
     /// <summary>What the friend's restarted or retried session is doing, for the line under the avatars.</summary>
-    public string FeedbackText => Error ?? (IsBusy && busyIsRetryResume
+    private string? RetryFeedback => IsBusy && busyIsRetryResume
         ? Loc.F("Work.0022", SelectedMember?.Name ?? Loc.T("Ui.0046"))
-        : SelectedMember is { } member && feedbackBranch is { } branch
+        : cloneReconnectFeedback;
+
+    public string FeedbackText => Error ?? RetryFeedback ?? (SelectedMember is { } member && feedbackBranch is { } branch
         && conversation?.Branches?.Members.FirstOrDefault(item => item.MembershipId == member.MembershipId) is { } row && row.BranchId == branch
             ? row.StateText
             : StatusText);
@@ -521,8 +536,7 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         get
         {
             if (Error is not null) return null;
-            if (IsBusy && busyIsRetryResume)
-                return Loc.F("Work.0022", SelectedMember?.Name ?? Loc.T("Ui.0046"));
+            if (RetryFeedback is { } progress) return progress;
 
             if (SelectedMember is not { } member) return null;
 
@@ -593,6 +607,8 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         }
 
         var currentAttempt = attempt.Value;
+        var reconnectClone = resumeBranchSession && member.IsOfflineClone;
+        cloneReconnectFeedback = null;
         busyIsRetryResume = resumeBranchSession;
         IsBusy = true;
         Error = null;
@@ -618,6 +634,8 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
             // An extra branch's receipt must never replace the member's base workspace.
             if (target.IsBase) member.ApplyWorkspace(result.Data);
             branchRow?.ApplyWorkspace(result.Data, DateTimeOffset.UtcNow);
+            if (reconnectClone && member == SelectedMember && member.IsOfflineClone)
+                cloneReconnectFeedback = Loc.F("Work.CloneReconnectRequested", member.Name);
             attempt = null;
             WatchBranchFeedback(target.IsBase ? null : target.BranchId);
             if (!target.IsBase && conversation?.Branches is { } branches) _ = branches.RefreshSessionsAsync();
@@ -645,7 +663,20 @@ public sealed class ConversationWorkspaceViewModel(ServiceGateway gateway, Guid 
         }
     }
 
-    private void OnMemberChanged(object? sender, PropertyChangedEventArgs args) => RefreshSelection();
+    private void OnMemberChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        // A failed process launch can leave the native workspace pending indefinitely.
+        if (cloneReconnectFeedback is not null)
+            cloneReconnectFeedback = SelectedMember switch
+            {
+                { IsOfflineClone: true, Member.CloneStartState: FriendCloneStartStates.Pending or FriendCloneStartStates.Starting } clone
+                    => Loc.F("Work.CloneReconnectRequested", clone.Name),
+                { IsOfflineClone: true, Member.CloneStartState: FriendCloneStartStates.Failed } clone
+                    => $"{Loc.T("Member.0305")} {clone.Member.CloneStartDetail}".TrimEnd(),
+                _ => null
+            };
+        RefreshSelection();
+    }
 
     private void RefreshSelection()
     {
@@ -699,6 +730,8 @@ public sealed class WorkspaceMemberViewModel : ObservableObject
     public WorkspaceMemberViewModel(MemberView member) => this.member = member;
 
     internal MemberView Member => member;
+    internal bool IsOfflineClone => member.ScopeBranchId is not null
+        && (member.Receiver is not { Status: ReceiverStatuses.Live, ExpiresAt: { } expires } || expires <= DateTimeOffset.UtcNow);
     public Guid MembershipId => member.MembershipId;
     public Guid AgentId => member.AgentId;
     public string Name => member.Name;

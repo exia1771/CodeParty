@@ -107,6 +107,49 @@ test('stopping the supervisor cancels an in-flight pending request', async t => 
   await running;
 });
 
+test('a restarted source supervisor launches the same clone with its existing private state', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'clone-supervisor-restart-'));
+  const template = await writeTemplate(dir);
+  const membershipId = randomUUID();
+  const intent = { agent_id: agentId, clone_membership_id: membershipId };
+  const reports = [];
+  const launches = [];
+  const makeSupervisor = sourceId => new CloneSupervisor({
+    hub: { base_url: 'http://hub' }, source_receiver_instance_id: sourceId,
+    state_dir: path.join(dir, 'state'), launch: { command: 'node', args: ['{config}'], config_template: template },
+  }, {
+    sourceToken: 'synthetic', fetchImpl: fakeHub({ agents: [], reports, calls: [] }),
+    spawnImpl: (_, [file], { env }) => {
+      launches.push({ file, membershipId: env.HARNESSHUB_CLONE_MEMBERSHIP_ID, instanceId: env.HARNESSHUB_CLONE_RECEIVER_INSTANCE_ID });
+      return child();
+    },
+  });
+  const before = makeSupervisor(sourceInstance);
+  let after;
+  t.after(async () => {
+    await before.stopChildren();
+    await after?.stopChildren();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await before.launch(intent);
+  await before.markReady(before.children.get(agentId));
+  const first = JSON.parse(await readFile(launches[0].file, 'utf8'));
+  const stored = path.join(first.state_dir, 'synthetic-native-session');
+  await writeFile(stored, 'clone-owned state');
+  await before.stop();
+  await before.stopChildren();
+
+  after = makeSupervisor(randomUUID());
+  await after.launch(intent);
+  await after.markReady(after.children.get(agentId));
+  const second = JSON.parse(await readFile(launches[1].file, 'utf8'));
+  assert.deepEqual([second.state_dir, second.dsh.home, second.dsh.workspace], [first.state_dir, first.dsh.home, first.dsh.workspace]);
+  assert.equal(await readFile(stored, 'utf8'), 'clone-owned state');
+  assert.deepEqual(launches.map(launch => launch.membershipId), [membershipId, membershipId]);
+  assert.notEqual(launches[0].instanceId, launches[1].instanceId);
+  assert.deepEqual(reports.map(report => report.state), ['ready', 'failed', 'ready']);
+});
+
 const secondAgent = '77777777-7777-4777-8777-777777777777';
 
 test('three live clones and a same-name replacement keep separate processes and identities', async t => {

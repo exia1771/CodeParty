@@ -8,6 +8,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
@@ -108,9 +109,12 @@ internal static partial class ConversationBranchChecks
                 menu.PlacementTarget = avatar;
                 menu.IsOpen = true;
                 Drain();
-                Choose(menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "旁问")));
+                var action = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "旁问"));
+                Assert(action.Icon is HubIcon { Kind: "Chat", IsVisible: true }, "missing conversation icon in avatar menu");
+                Choose(action);
                 WaitFor(() => main.OwnedWindows.OfType<SideQuestionWindow>().Any(window => window.IsLoaded), "avatar draft");
                 var draft = main.OwnedWindows.OfType<SideQuestionWindow>().Single();
+                Assert(HubWindowChrome.GetTitleIcon(draft) == "Chat", "missing conversation icon on draft");
                 Assert(((TextBlock)draft.FindName("RecipientName")).Text == name
                     && !Descendants<ComboBox>(draft).Any() && ((TextBox)draft.FindName("Composer")).Text.Length == 0,
                     "the clicked friend was not locked or the draft contained a quote");
@@ -230,7 +234,7 @@ internal static partial class ConversationBranchChecks
                 && branches.ViewedBranchId == hub.B2 && branches.SideQuestions.Count == 1, "source or primary branch changed");
             FlatThreadBarViewModel Bar() => group.ChatItems.OfType<FlatThreadBarViewModel>().Single(bar => bar.Root == source);
             Button BarButton(string name) => Descendants<Button>(Realize(Bar())).Single(button => button.Name == name);
-            Assert(header.IsVisible && header.Content is HubIcon && Equals(header.ToolTip, "旁问") && Bar().HasSideQuestions,
+            Assert(header.IsVisible && header.Content is HubIcon { Kind: "Chat", IsVisible: true } && Equals(header.ToolTip, "旁问") && Bar().HasSideQuestions,
                 "missing header icon, tooltip or divider");
             CheckLists();
             first.Close();
@@ -265,12 +269,43 @@ internal static partial class ConversationBranchChecks
             source.IsThreadFolded = true;
             group.RefreshChatStream();
             WaitFor(() => !Bar().IsExpanded && !group.ChatItems.Contains(reply), "folded source reply");
+            main.Width = main.MinWidth;
+            chat.Width = 420;
+            void CheckNarrowDivider(string label, string screenshot)
+            {
+                Drain();
+                var side = BarButton("SideQuestionButton");
+                var count = BarButton("FlatThreadCountButton");
+                var toggle = BarButton("FlatThreadToggleButton");
+                double Right(Button button) => button.TranslatePoint(new Point(button.ActualWidth, 0), chat).X;
+                Assert(Descendants<HubIcon>(side).Any(icon => icon is { Kind: "Chat", IsVisible: true })
+                    && new ButtonAutomationPeer(side).GetName() == label
+                    && Right(count) <= side.TranslatePoint(default, chat).X
+                    && Right(side) <= toggle.TranslatePoint(default, chat).X && Right(toggle) <= chat.ActualWidth,
+                    "narrow divider lost the side question or crowded the reply controls");
+                Save(main, screenshots, screenshot);
+            }
+            CheckNarrowDivider("旁问", "side-question-narrow.png");
+            var previous = AppLocalization.Current.Choice;
+            try
+            {
+                AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                CheckNarrowDivider("Side question", "side-question-narrow-en.png");
+            }
+            finally
+            {
+                AppLocalization.Current.Apply(previous);
+                Drain();
+            }
             Invoke(BarButton("FlatThreadCountButton"));
             WaitFor(() => Bar().IsExpanded && group.ChatItems.Contains(reply), "expand via reply count");
             Invoke(BarButton("FlatThreadCountButton"));
             WaitFor(() => !Bar().IsExpanded && !group.ChatItems.Contains(reply), "collapse via reply count");
             Assert(BarButton("SideQuestionButton").IsVisible && main.OpenChatWindows.Count == 1 && hub.CreateCalls.Count == 0,
                 "reply toggle lost side questions or opened a new window");
+            chat.ClearValue(FrameworkElement.WidthProperty);
+            main.Width = 1280;
+            Drain();
             Save(main, screenshots, "side-question-divider.png");
             main.Activate();
             Assert(group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(item => item.HistoryEntries.Any(entry => entry.Message == reply)), "missing source history");

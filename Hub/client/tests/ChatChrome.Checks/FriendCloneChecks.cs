@@ -13,6 +13,7 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Members;
 using HarnessHub.Client.Views.Shell;
@@ -31,6 +32,7 @@ internal static class FriendCloneChecks
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         CheckSilentReceiverLeaseRenewal();
+        CheckOfflineCloneReconnect();
         var hub = new CloneHub();
         var group = new GroupViewModel("合成克隆群", "分支克隆联调测试群", [Colors.CadetBlue, Colors.SteelBlue], [],
             new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
@@ -562,6 +564,85 @@ internal static class FriendCloneChecks
         SetPalette("Light");
     }
 
+    private static void CheckOfflineCloneReconnect()
+    {
+        foreach (var supported in new[] { false, true })
+        {
+            var hub = new CloneHub(entries: new MetaEntriesView
+            {
+                Http = true, Mcp = true, A2a = false, EventStream = true, FriendClones = true, FriendCloneReconnect = supported
+            });
+            var fence = new ReceiverWorkspaceView
+            {
+                BranchId = hub.BranchA, Generation = 4, RequestId = Guid.NewGuid(), HistoryAfterEventSeq = 0, State = "failed"
+            };
+            var clone = hub.AddOfflineClone(fence);
+            hub.SetSourceReceiverLease(ReceiverStatuses.Expired, DateTimeOffset.UtcNow.AddMinutes(-1));
+            var group = new GroupViewModel("分支重连", "", [Colors.Teal], [], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
+            { ProjectId = hub.ProjectId, TeamId = hub.TeamId };
+            using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+            Pump(connection.StartAsync());
+            var chat = new ChatView { DataContext = new ChatFixture(group) };
+            var window = new Window { Content = chat, Width = 480, Height = 680, ShowActivated = false, ShowInTaskbar = false };
+            window.Show();
+            try
+            {
+                ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
+                WaitFor(() => group.Members.Any(m => m.AgentId == clone.AgentId), "offline clone loaded");
+                var workspace = group.WorkspaceSessions!;
+                var member = group.Members.Single(m => m.AgentId == clone.AgentId);
+                var source = group.Members.Single(m => m.AgentId == hub.SourceAgentId);
+                Assert(!MemberSessionAction.For(group, source).CanRetryResume, "offline ordinary member could reconnect");
+                var avatar = Descendants<Button>(chat).First(b => b.CommandParameter is MemberViewModel author
+                    && author.AgentId == clone.AgentId && b.ContextMenu is not null);
+                var menu = avatar.ContextMenu!;
+                menu.PlacementTarget = avatar;
+                menu.IsOpen = true;
+                Drain();
+                var retry = menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.RetryResumeTitle));
+                Assert(retry.IsEnabled == supported && !menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, MemberSessionAction.Title)).IsEnabled,
+                    "offline clone bypassed Hub capability or offered a fresh session");
+                if (supported) retry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                menu.IsOpen = false;
+                if (!supported)
+                {
+                    Assert(!MemberSessionAction.For(group, member).RetryResume() && hub.SessionRequests.Count == 0,
+                        "legacy Hub received an offline clone request");
+                    continue;
+                }
+                WaitFor(() => !workspace.IsBusy && hub.SessionRequests.Count == 1, "offline clone request");
+                var request = hub.SessionRequests.Single();
+                Assert(request.MembershipId == clone.MembershipId && request.BranchId == hub.BranchA
+                    && request.ExpectedGeneration == fence.Generation && request.ExpectedRequestId == fence.RequestId
+                    && request.ResumeBranchSession == true && !request.ChangeWorkspace, "wrong clone or branch session fence");
+                Drain();
+                Assert(!member.Receiver.IsLive && workspace.Error is null
+                    && chat.FindName("BarSessionFeedback") is TextBlock { IsVisible: true } feedback
+                    && feedback.Text.Contains("已申请重新启动"), "reconnect acceptance did not show pending feedback");
+                hub.AdvanceCloneState(clone.AgentId, FriendCloneStartStates.Starting, null);
+                hub.EmitCloneEvent(clone.AgentId, hub.BranchA, FriendCloneStartStates.Starting, null);
+                WaitFor(() => member.CloneStartState == FriendCloneStartStates.Starting, "reconnect starting receipt");
+                hub.AdvanceCloneState(clone.AgentId, FriendCloneStartStates.Failed, "合成失败");
+                hub.EmitCloneEvent(clone.AgentId, hub.BranchA, FriendCloneStartStates.Failed, "合成失败");
+                WaitFor(() => member.CloneStartState == FriendCloneStartStates.Failed
+                    && workspace.ActionableFeedbackText?.Contains("合成失败") == true, "reconnect failure receipt");
+                var entry = workspace.Members.Single(item => item.MembershipId == clone.MembershipId);
+                entry.Update(entry.Member with { Receiver = new ReceiverStatusView
+                {
+                    Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Starting, Activity = ReceiverActivities.Idle,
+                    ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(2)
+                } });
+                Assert(!MemberSessionAction.For(group, member).CanRetryResume,
+                    "online clone starting a native session bypassed the normal availability checks");
+                Pump(group.Branches!.RequestSwitchToAsync(hub.BranchB));
+                Assert(!MemberSessionAction.For(group, member).RetryResume() && hub.SessionRequests.Count == 1,
+                    "another branch could restart the clone");
+            }
+            finally { window.Close(); }
+        }
+        Console.WriteLine("PASS: offline clone avatar reconnect, old Hub gate, request fence, pending feedback and branch isolation");
+    }
+
     private static void CheckFailedCloneProfile(string? screenshots)
     {
         var failed = new MemberViewModel("阿澈 - 2", "developer", Colors.Crimson, Colors.DarkRed, Presence.Idle, "", [])
@@ -625,6 +706,7 @@ internal static class FriendCloneChecks
         public readonly List<FriendClonePreviewQuery> PreviewCalls = [];
         public readonly List<CreateFriendCloneCommand> CreateCalls = [];
         public readonly List<SendMessageCommand> Sends = [];
+        public readonly List<RequestReceiverSessionCommand> SessionRequests = [];
         public readonly List<Guid> BranchMemberQueries = [];
         public long CurrentEventSeq => Interlocked.Read(ref eventSeq);
         public long LastDeliveredSeq { get; private set; }
@@ -643,7 +725,7 @@ internal static class FriendCloneChecks
         private readonly bool isDirectHub;
         private readonly string sourceDisplayName;
 
-        public CloneHub(bool isDirect = false, string sourceName = "小岚")
+        public CloneHub(bool isDirect = false, string sourceName = "小岚", MetaEntriesView? entries = null)
         {
             isDirectHub = isDirect;
             sourceDisplayName = sourceName;
@@ -724,6 +806,7 @@ internal static class FriendCloneChecks
             {
                 nameof(IAdminService.GetFriendClonePreviewAsync) => Task.FromResult(BuildPreview((FriendClonePreviewQuery)args![1]!)),
                 nameof(IAdminService.CreateFriendCloneAsync) => Task.FromResult(CreateClone((CreateFriendCloneCommand)args![1]!)),
+                nameof(IAdminService.RequestReceiverSessionAsync) => Task.FromResult(RequestSession((RequestReceiverSessionCommand)args![1]!)),
                 nameof(IAdminService.RemoveProjectMemberAsync) => Task.FromResult(RemoveClone((Guid)args![1]!)),
                 nameof(IAdminService.SetAgentProjectAccessAsync) => Task.FromResult(new CommandResult<OkResult>
                 {
@@ -762,7 +845,27 @@ internal static class FriendCloneChecks
             var stream = SearchChecksProxy.Make<IEventStreamService>((_, args) =>
                 ReadEvents((long)args![1]!, (CancellationToken)args[2]!));
 
-            Gateway = new ServiceGateway(queries, commands, admin, stream);
+            Gateway = new ServiceGateway(queries, commands, admin, stream, entries: entries);
+        }
+
+        public MemberView AddOfflineClone(ReceiverWorkspaceView workspace)
+        {
+            var clone = AddServerSideClone(BranchA, "分身") with { Workspace = workspace, CloneStartState = FriendCloneStartStates.Ready };
+            cloneMembers[^1] = clone;
+            branchMessages[BranchA][0] = branchMessages[BranchA][0] with
+            {
+                AuthorAgentId = clone.AgentId, AuthorPrincipalId = clone.AgentId.ToString("N"), AuthorName = clone.Name
+            };
+            return clone;
+        }
+
+        private CommandResult<ReceiverWorkspaceView> RequestSession(RequestReceiverSessionCommand command)
+        {
+            SessionRequests.Add(command);
+            var previous = cloneMembers.Single();
+            var pending = previous.Workspace! with { State = "pending", Generation = previous.Workspace!.Generation + 1, RequestId = Guid.NewGuid() };
+            cloneMembers[0] = previous with { Workspace = pending };
+            return new() { CommandId = Guid.NewGuid(), RequestId = "reconnect", Data = pending };
         }
 
         public void SetSourceReceiverLease(string status, DateTimeOffset expiresAt, DateTimeOffset? stoppedAt = null)

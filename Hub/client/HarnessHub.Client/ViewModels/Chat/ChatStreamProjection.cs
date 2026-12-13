@@ -189,7 +189,7 @@ public sealed class ChatStreamProjection : IDisposable
                 case ApprovalRunViewModel run when run.Cards.Any(card => card.MessageId == messageId):
                     run.Expand();
                     return run;
-                case FriendActivityBubbleViewModel bubble when bubble.CurrentMessage?.MessageId == messageId
+                case FriendActivityBubbleViewModel bubble when (bubble.CurrentMessage?.MessageId == messageId && MessageHost(messageId) == bubble)
                     || bubble.CurrentHistoryCard?.MessageId == messageId
                     || bubble.PendingInteractions.Any(card => card.MessageId == messageId):
                     return bubble;
@@ -937,9 +937,9 @@ public sealed class ChatStreamProjection : IDisposable
             var latestIsVisibleReply = bubble.LatestMessage?.MessageId is { } latestId
                 && displayParents.TryGetValue(latestId, out var latestRoot) && IsExpanded(latestRoot);
             bubble.UpdateHistory(topic, entries, messages, recipients, showLatestMessage: !latestIsVisibleReply);
-            var source = bubble.CurrentMessage;
-            bubble.IsChatChild = source?.MessageId is { } selectedId
-                && displayParents.TryGetValue(selectedId, out var selectedRoot) && IsExpanded(selectedRoot);
+            var source = bubble.HostedMessage;
+            bubble.IsChatChild = source?.MessageId is { } hostedId
+                && displayParents.TryGetValue(hostedId, out var hostedRoot) && IsExpanded(hostedRoot);
 
             // Keep unthreaded publications from this round in its history. A
             // thread or side question always keeps its own place in the stream.

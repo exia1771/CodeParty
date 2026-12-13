@@ -344,6 +344,11 @@ public sealed record MetaEntriesView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool FriendClones { get; init; }
 
+    /// <summary>A branch-scoped clone can be relaunched by the desktop session-resume command.</summary>
+    [JsonPropertyName("friend_clone_reconnect")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FriendCloneReconnect { get; init; }
+
     [JsonPropertyName("interaction_forms")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool InteractionForms { get; init; }

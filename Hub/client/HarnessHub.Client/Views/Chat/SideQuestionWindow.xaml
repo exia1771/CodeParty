@@ -5,7 +5,7 @@
         xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors"
         xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
         Title="{loc:T Chat.SideQuestion}" Width="460" Height="380" MinWidth="320" MinHeight="340"
-        behaviors:HubWindowChrome.TitleIcon="Question" WindowStartupLocation="CenterOwner"
+        behaviors:HubWindowChrome.TitleIcon="Chat" WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Brush.Surface.ReadingSolid}" Foreground="{DynamicResource Brush.Text}"
         FontFamily="{StaticResource Font.Ui}" UseLayoutRounding="True">
     <Border Style="{StaticResource Secondary.CanvasSurface}">

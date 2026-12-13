@@ -229,7 +229,6 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private Guid? triggerMessageId;
     private Guid? unloadedAnchorMessageId;
     private string? actionId;
-    private MessageItemViewModel? replacedStandaloneMessage;
     private int realToolCount;
     private int realSubagentCount;
     private int realBackgroundCommandCount;
@@ -344,11 +343,9 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public IReadOnlyList<MessageItemViewModel> CurrentRoundMessages => messages;
     public bool HasCurrentRoundMessages => messages.Count > 0;
 
-    internal MessageItemViewModel? ReplacedStandaloneMessage
-    {
-        get => replacedStandaloneMessage;
-        set => replacedStandaloneMessage = value;
-    }
+    // Only the round's default message can occupy a row on behalf of the activity.
+    // Browsing another entry changes the body without changing ownership of any row.
+    internal MessageItemViewModel? HostedMessage => latestEntry?.Message;
 
     // In-bubble history entries & arbitrary-index navigation.
     public ObservableCollection<BubbleHistoryEntryViewModel> HistoryEntries => historyEntries;
@@ -848,11 +845,10 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public void SelectEntry(int index)
     {
         if (index < 0 || index >= historyEntries.Count) return;
-        var previous = CurrentMessage;
         isViewingCurrentRound = false;
         selectedIndex = index;
         currentEntry = historyEntries[index];
-        PublishSelection(previous);
+        PublishSelection();
     }
 
     internal void UpdateState(
@@ -1558,21 +1554,17 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     private void JumpToLatest()
     {
-        var previous = CurrentMessage;
         isViewingCurrentRound = true;
         newMessagesWhileBrowsing = 0;
         selectedIndex = -1;
         currentEntry = null;
-        PublishSelection(previous);
+        PublishSelection();
     }
 
-    private void PublishSelection(MessageItemViewModel? previous)
+    private void PublishSelection()
     {
         SyncEntrySelectionFlags();
-        if (previous != CurrentMessage && group.ChatStream.ActiveBubbles.Contains(this))
-            group.RefreshChatStream();
-        else
-            RaiseAllDisplayProperties();
+        RaiseAllDisplayProperties();
     }
 
     private void GoPreviousPending()

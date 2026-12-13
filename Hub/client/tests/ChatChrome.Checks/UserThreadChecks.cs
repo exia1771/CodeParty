@@ -238,7 +238,15 @@ internal static class UserThreadChecks
             Check(activity.CurrentMessage == after && activity.IsBrowsingHistory && activity.ActivePendingInteraction == card,
                 "history selection hid the pending approval or failed to show the message");
             Toggle(b);
-            Check(!rows.Contains(after) && activity.IsChatChild && activity.CurrentEntry == segment, "opening reset the selected message");
+            Check(rows.Contains(after) && rows.IndexOf(activity) == rows.IndexOf(after) + 1 && !activity.IsChatChild
+                && activity.CurrentEntry == segment, "opening moved the live activity over its selected reply");
+            var expandedRows = rows.ToArray();
+            SelectHistory(activity.JumpToLatestCommand);
+            Check(rows.SequenceEqual(expandedRows) && !activity.HasCurrentMessage && activity.IsViewingLatest,
+                "returning to live status replaced an expanded reply");
+            SelectHistory(activity.PreviousMessageCommand);
+            Check(rows.SequenceEqual(expandedRows) && activity.CurrentMessage == after && activity.IsBrowsingHistory,
+                "previous history item displaced an expanded reply");
             Toggle(b);
             Check(!rows.Contains(after) && activity.CurrentEntry == segment, "folding reset the selected message");
             SelectHistory(activity.JumpToLatestCommand);
@@ -493,9 +501,10 @@ internal static class UserThreadChecks
             {
                 Check(rows.OfType<FlatThreadBarViewModel>().Single() == bar && bar.Root == root && bar.CountText == "4 条回复"
                     && rows.IndexOf(bar) == rows.IndexOf(root) + 1 && bubble.CurrentMessage == selected && bubble.IsChatChild
-                    && rows.Skip(rows.IndexOf(bar) + 1).SequenceEqual(chain.Select(m => m == selected ? (ChatItemViewModel)bubble : m))
+                    && rows.Skip(rows.IndexOf(bar) + 1).SequenceEqual([chain[0], chain[1], chain[2], bubble])
                     && chain.All(m => m.ChatRoot == root && group.ChatStream.DisplayParent(m.MessageId!.Value) == root
-                        && group.ChatStream.ResolveDisplayItem(m.MessageId.Value) == (m == selected ? bubble : (ChatItemViewModel)m))
+                        && (m == chain[3] ? group.ChatStream.MessageHost(m.MessageId.Value) == bubble
+                            : group.ChatStream.ResolveDisplayItem(m.MessageId.Value) == m))
                     && chain.Select(m => m.QuoteJumpTargetId).SequenceEqual(new Guid?[] { ids[0], ids[1], ids[2], ids[2] }),
                     "follow-up changed its original target, created a second divider or lost its chronological position");
             }
@@ -518,14 +527,50 @@ internal static class UserThreadChecks
                     new EventHandler<MessageIdRoutedEventArgs>((_, args) => target = args.MessageId), true);
                 Click((Button)View().FindName("BubbleQuoteButton"));
                 Check(target == ids[2], "activity quote did not navigate to the direct question");
+                var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
+                ListBoxItem Row(ChatItemViewModel item) => (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(item);
+                var activityView = View();
+                var activityRow = Row(bubble);
+                var top = activityRow.TranslatePoint(default, list).Y;
+                var ordinary = chain.Take(3).Select(message =>
+                {
+                    var row = Row(message);
+                    var surface = Descendants<Border>(row).Single(b => b.Name == "Bubble");
+                    return (message, row, surface, surface.CornerRadius, surface.Background, message.IsGroupStart);
+                }).ToArray();
+                var changes = 0;
+                void CountChanges(object? sender, NotifyCollectionChangedEventArgs args) => changes++;
+                rows.CollectionChanged += CountChanges;
+                void CheckSelection(MessageItemViewModel expected)
+                {
+                    Verify(expected);
+                    Check(changes == 0 && Row(bubble) == activityRow && View() == activityView
+                        && Math.Abs(activityRow.TranslatePoint(default, list).Y - top) <= 1
+                        && activityView.FindName("BodyText") is SelectableMessage { IsVisible: true } body
+                        && body.DataContext == expected && new TextRange(body.Document.ContentStart, body.Document.ContentEnd).Text.Trim() == expected.Body,
+                        "history navigation moved the activity or failed to render the selected message");
+                    foreach (var (message, row, surface, radius, background, start) in ordinary)
+                        Check(Row(message) == row && surface.IsVisible && surface.DataContext == message
+                            && surface.CornerRadius == radius && surface.Background == background && message.IsGroupStart == start,
+                            "history navigation changed an ordinary message row or its styling");
+                }
                 var first = bubble.HistoryEntries.Single(e => e.Message == chain[0]);
-                Click(Descendants<Button>(View()).Single(btn => btn.Command == first.SelectCommand));
-                Verify(chain[0]);
-                var latest = (Button)View().FindName("LatestMessageButton");
+                Click(Descendants<Button>(activityView).Single(btn => btn.Command == first.SelectCommand));
+                CheckSelection(chain[0]);
+                Click((Button)activityView.FindName("NextMessageButton"));
+                CheckSelection(chain[2]);
+                group.RefreshChatStream();
+                Drain();
+                CheckSelection(chain[2]);
+                Click((Button)activityView.FindName("PrevMessageButton"));
+                CheckSelection(chain[0]);
+                Phase1MainWindowFixture.SaveElement(window, output, reopen ? "flat-history-narrow.png" : "flat-history.png");
+                var latest = (Button)activityView.FindName("LatestMessageButton");
                 Check(latest.Content is HubIcon { Kind: "JumpToEnd" } && latest.IsEnabled && latest.ToolTip is string { Length: > 0 }
                     && Equals(AutomationProperties.GetName(latest), latest.ToolTip), "missing current activity icon or hint");
                 Click(latest);
-                Verify(chain[3]);
+                CheckSelection(chain[3]);
+                rows.CollectionChanged -= CountChanges;
                 root.IsThreadFolded = true;
                 Drain();
                 Check(!chain.Any(rows.Contains) && !bar.IsExpanded && rows.OfType<FlatThreadBarViewModel>().Single() == bar,
@@ -556,7 +601,7 @@ internal static class UserThreadChecks
             }
             finally { window.Close(); }
         }
-        Console.WriteLine("PASS: one divider for four replies, quote targets, message replacement, fold, reopen, current activity icon and silent completion.");
+        Console.WriteLine("PASS: one divider for four replies, quote targets, in-place history, ordinary row styling, fold, reopen, current activity icon and silent completion.");
     }
 
     private static void CheckAdjacentReplyViewport()
@@ -921,11 +966,11 @@ internal static class UserThreadChecks
                     channel.Confirmation.SetResult(new SendOutcome(SendState.Received, id, ServerCreatedAt: storedAt));
                     CheckPosition(anchor, "confirmation");
                     if (working && !reply) Check(rows[^1] == bubble, "timestamp correction did not exercise tail reuse");
-                    Check(sent.MessageId == id && rows.Contains(sent) && !rows.Contains(original) && !rows.Contains(latest),
-                        "confirmed message was missing or the original row was duplicated");
+                    Check(sent.MessageId == id && rows.Contains(sent) && rows.Contains(original) == original.ShowsThreadArea && !rows.Contains(latest),
+                        "confirmation lost the message or changed the active row");
                     if (reply)
-                        Check(rows[rows.IndexOf(bubble) + 1] is FlatThreadBarViewModel bar && bar.Root == original && bar.IsExpanded
-                            && sent.ChatRoot == original, "the original bubble lost its reply thread");
+                        Check(rows[rows.IndexOf(original) + 1] is FlatThreadBarViewModel bar && bar.Root == original && bar.IsExpanded
+                            && rows[rows.IndexOf(bar) + 1] == bubble && sent.ChatRoot == original, "the original message lost its reply thread");
                 }
             }
             var next = bubble.HistoryEntries.Single(e => e.Message == latest);
@@ -949,8 +994,8 @@ internal static class UserThreadChecks
             Check(barAfter.IsExpanded && replies.All(rows.Contains), "reopening lost the original replies");
             view = Descendants<FriendActivityBubbleView>(list).Single(v => v.DataContext == bubble);
             Click(Descendants<Button>(view).Single(btn => btn.Command == entry.SelectCommand));
-            Check(bubble.CurrentMessage == original && !rows.Contains(original)
-                && rows[rows.IndexOf(bubble) + 1] == barAfter && replies.All(rows.Contains),
+            Check(bubble.CurrentMessage == original && rows.Contains(original)
+                && rows[rows.IndexOf(original) + 1] == barAfter && rows[rows.IndexOf(barAfter) + 1] == bubble && replies.All(rows.Contains),
                 "returning to history lost the replies");
             Console.WriteLine("PASS: working and completed bubble replies and quotes preserve the selected source, container and viewport through confirmation.");
         }

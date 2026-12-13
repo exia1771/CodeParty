@@ -41,8 +41,11 @@ public static class MemberMenu
         }
 
         var action = MemberSessionAction.For(group, member);
-        var useFailureRetry = !action.CanRetryResume && failure is { HasReceiptFailure: true, CanRetry: true };
-        var retryTip = failure is { HasReceiptFailure: true } ? failure.AccessibleText : action.RetryResumeReason;
+        // The failed-workspace fallback starts a fresh native session. An offline
+        // clone can only be restarted through the Hub's explicit reconnect capability.
+        var offlineClone = action.IsOfflineClone || member.IsClone && !member.Receiver.IsLive;
+        var useFailureRetry = !offlineClone && !action.CanRetryResume && failure is { HasReceiptFailure: true, CanRetry: true };
+        var retryTip = !offlineClone && failure is { HasReceiptFailure: true } ? failure.AccessibleText : action.RetryResumeReason;
         var retryResume = new MenuItem
         {
             Header = MemberSessionAction.RetryResumeTitle,
@@ -191,7 +194,7 @@ public static class MemberMenu
         var item = new MenuItem
         {
             Header = Loc.T("Chat.SideQuestion"), IsEnabled = reason is null, ToolTip = reason,
-            Icon = new HubIcon { Kind = "Question", Width = 14, Height = 14 }
+            Icon = new HubIcon { Kind = "Chat", Width = 14, Height = 14 }
         };
         ToolTipService.SetShowOnDisabled(item, true);
         AutomationProperties.SetHelpText(item, reason ?? string.Empty);

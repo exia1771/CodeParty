@@ -25,6 +25,8 @@
 
 桌面专用 `IAdminService.RequestReceiverSessionAsync` 接收membership_id、change_workspace、requested_path。change_workspace=false保持期望目录；true+null使用Receiver默认目录。每个新请求递增generation并生成request_id，记录history_after_event_seq，返回pending；同幂等键重试复用原结果。该管理动作不映射HTTP/MCP。
 
+分支专属克隆好友离线时，`friend_clone_reconnect` 支持从所属分支用 `resume_branch_session=true` 和当前代次申请重新启动原克隆。原接收端的监督进程重新领取启动意图，继续使用该克隆自己的状态目录。已有本地原生会话可恢复时沿用原会话，无法恢复时以实际回执说明。克隆的成员、分支和待收取消息保留。进程重连通常沿用现有工作区代次，原生工作区已经失败时才创建恢复代次。启动进度使用 `receiver.clone_state_changed`，工作区仍以接收端回执为准。
+
 群设置Repository变化为选定的参与路由生成相同语义的新代次，不变目录不重开。初始generation=0使用项目的本地目录或Receiver默认目录。所有成员的目录准备成功之前不得把群目录选择显示为所有成员已应用。
 
 选定Connector的participation/context.workspace与桌面MemberView.workspace返回：generation、request_id、requested_path、history_after_event_seq、state(pending/ready/failed)、applied(回执)。其他Connector不可读取私有目录、机器或失败详情。
