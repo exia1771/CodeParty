@@ -69,7 +69,7 @@ internal static class RealSwitchBenchmark
                 + $"warm_group_ms={warmGroup.VisibleMs:F1} warm_group_setter_ms={warmGroup.SetterMs:F1} warm_group_idle_ms={warmGroup.IdleMs:F1} warm_group_gap_ms={warmGroup.MaxGapMs:F1} "
                 + $"cold_again_ms={coldAgain.VisibleMs:F1} cold_again_setter_ms={coldAgain.SetterMs:F1} "
                 + $"rapid_final_visible_ms={rapid.VisibleMs:F1} rapid_final_setter_ms={rapid.SetterMs:F1} rapid_final_gap_ms={rapid.MaxGapMs:F1} "
-                + $"rapid_selected={rapid.SelectedDirect} rapid_correct={rapid.ContentCorrect}");
+                + $"rapid_selected={rapid.Selected} rapid_correct={rapid.ContentCorrect}");
             if (window.IsVisible) window.Close();
             await BranchAsync();
         }
@@ -177,7 +177,7 @@ internal static class RealSwitchBenchmark
         if (!correct) throw new InvalidOperationException(label + ": branch visible content did not match");
         if (setter.Elapsed.TotalMilliseconds > 300 || visible > 1500)
             throw new InvalidOperationException($"{label}: branch switch exceeded the sanity budget (setter={setter.Elapsed.TotalMilliseconds:F1}ms visible={visible:F1}ms)");
-        return new SwitchSample(setter.Elapsed.TotalMilliseconds, idleMs, visible, gaps.DefaultIfEmpty(0).Max(), false, true);
+        return new SwitchSample(setter.Elapsed.TotalMilliseconds, idleMs, visible, gaps.DefaultIfEmpty(0).Max(), branches.ViewedBranchId == branchId, true);
     }
 
     private static async Task<SwitchSample> MeasureAsync(MainWindowViewModel model, ChatHistoryHost history, GroupViewModel target, string label)
@@ -209,7 +209,7 @@ internal static class RealSwitchBenchmark
         if (!correct) throw new InvalidOperationException(label + ": visible content did not match the target conversation");
         if (setter.Elapsed.TotalMilliseconds > 300 || visibleMs > 1500)
             throw new InvalidOperationException($"{label}: real switch exceeded the sanity budget (setter={setter.Elapsed.TotalMilliseconds:F1}ms visible={visibleMs:F1}ms)");
-        var sample = new SwitchSample(setter.Elapsed.TotalMilliseconds, idleMs, visibleMs, gaps.DefaultIfEmpty(0).Max(), target.IsDirect, correct);
+        var sample = new SwitchSample(setter.Elapsed.TotalMilliseconds, idleMs, visibleMs, gaps.DefaultIfEmpty(0).Max(), ReferenceEquals(model.SelectedGroup, target), correct);
         Console.WriteLine($"real_switch_case label=\"{label}\" setter_ms={sample.SetterMs:F1} idle_ms={sample.IdleMs:F1} visible_ms={sample.VisibleMs:F1} max_gap_ms={sample.MaxGapMs:F1} correct={correct}");
         return sample;
     }
@@ -243,21 +243,21 @@ internal static class RealSwitchBenchmark
         var correct = selected && await ContentCorrectAsync(history, group);
         if (!correct) throw new InvalidOperationException("rapid switching exposed stale content or the wrong conversation");
         if (visibleMs > 1500) throw new InvalidOperationException($"rapid real switch exceeded the sanity budget: {visibleMs:F1}ms");
-        var sample = new SwitchSample(setter.Elapsed.TotalMilliseconds, 0, visibleMs, gaps.DefaultIfEmpty(0).Max(), false, correct);
-        Console.WriteLine($"real_switch_rapid setter_first_ms={sample.SetterMs:F1} final_visible_ms={visibleMs:F1} max_gap_ms={sample.MaxGapMs:F1} selected_group={!selected}");
+        var sample = new SwitchSample(setter.Elapsed.TotalMilliseconds, 0, visibleMs, gaps.DefaultIfEmpty(0).Max(), selected, correct);
+        Console.WriteLine($"real_switch_rapid setter_first_ms={sample.SetterMs:F1} final_visible_ms={visibleMs:F1} max_gap_ms={sample.MaxGapMs:F1} selected_group={selected}");
         return sample;
     }
 
     private static bool Visible(ChatHistoryHost history, GroupViewModel target) =>
         ReferenceEquals(history.SelectedGroup, target) && !history.IsPreparing && history.ActiveList is { } list
-        && ReferenceEquals(list.ItemsSource, target.TimelineItems) && list.Items.Count > 0
+        && ReferenceEquals(list.ItemsSource, target.ChatItems) && list.Items.Count > 0
         && list.ItemContainerGenerator.ContainerFromIndex(list.Items.Count - 1) is FrameworkElement
         && Descendants<ScrollViewer>(list).FirstOrDefault() is { } viewer
         && viewer.ScrollableHeight - viewer.VerticalOffset <= 1;
 
     private static async Task<bool> ContentCorrectAsync(ChatHistoryHost history, GroupViewModel target)
     {
-        if (history.ActiveList is not { } list || !ReferenceEquals(list.ItemsSource, target.TimelineItems)) return false;
+        if (history.ActiveList is not { } list || !ReferenceEquals(list.ItemsSource, target.ChatItems)) return false;
         if (target.Items.LastOrDefault() is not MessageItemViewModel last) return true;
         try
         {
@@ -297,7 +297,7 @@ internal static class RealSwitchBenchmark
         }
     }
 
-    private sealed record SwitchSample(double SetterMs, double IdleMs, double VisibleMs, double MaxGapMs, bool SelectedDirect, bool ContentCorrect);
+    private sealed record SwitchSample(double SetterMs, double IdleMs, double VisibleMs, double MaxGapMs, bool Selected, bool ContentCorrect);
 
     private sealed class Info : IApplicationInfoQuery
     {
