@@ -99,7 +99,7 @@ internal static class UserThreadChecks
             "initial fold leaked conversation or swallowed a standalone message");
         a.IsThreadFolded = false;
         Check(activity.CurrentMessage is null && rows.IndexOf(earlier) == rows.IndexOf(Bar(a)) + 1
-            && rows.IndexOf(activity) == rows.IndexOf(relay) + 1
+            && rows.IndexOf(activity) == rows.IndexOf(reply) + 1 && rows.IndexOf(relay) == rows.IndexOf(activity) + 1
             && rows.OfType<MessageItemViewModel>().SequenceEqual(new[] { a, earlier, interleaved, progress, reply, relay, b, unknown }),
             "wire replies and top-level public messages did not merge in chronological order");
         var receipt = new ReceiverSteeredInput
@@ -173,9 +173,9 @@ internal static class UserThreadChecks
             Phase1MainWindowFixture.SaveElement(window, output, "user-folded.png");
             Toggle(b);
             Check(Bar(b).IsExpanded && rows.IndexOf(Bar(b)) == rows.IndexOf(b) + 1
-                && rows.IndexOf(after) == rows.IndexOf(Bar(b)) + 1 && rows.IndexOf(activity) == rows.IndexOf(alsoAfter) + 1
+                && rows.IndexOf(after) == rows.IndexOf(Bar(b)) + 1 && rows.IndexOf(activity) == rows.IndexOf(after) + 1
                 && !activity.HasCurrentMessage
-                && rows.IndexOf(alsoAfter) == rows.IndexOf(after) + 1 && rows.Count(x => x == after) == 1
+                && rows.IndexOf(alsoAfter) == rows.IndexOf(activity) + 1 && rows.Count(x => x == after) == 1
                 && Descendants<Button>(chat).Any(btn => btn.IsVisible && btn.IsEnabled && btn.Command == card.ConfirmCommand),
                 "opening B separated replies from their divider, duplicated text or hid pending controls");
             window.Width = 480;
@@ -212,6 +212,17 @@ internal static class UserThreadChecks
             Toggle(a);
             Toggle(b);
             Toggle(c);
+            double ActivityWidth()
+            {
+                HarnessHub.Client.Behaviors.ChatScroll.ScrollToEnd(list);
+                Drain();
+                var view = Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == activity);
+                var frame = (Border)view.FindName("BubbleSurface");
+                Check(frame.IsVisible && Math.Abs(frame.ActualWidth - ((FrameworkElement)frame.Parent).ActualWidth) <= 1,
+                    "activity frame did not fill the available column");
+                return frame.ActualWidth;
+            }
+            var liveWidth = ActivityWidth();
             Check(Bar(a).CountText == "5 条回复" && Bar(b).CountText == "2 条回复" && Bar(c).CountText == "1 条回复"
                 && rows.OfType<MessageItemViewModel>().SequenceEqual(new[] {
                 a, earlier, interleaved, progress, reply, relay, b, after, alsoAfter, unknown, c, final })
@@ -229,9 +240,9 @@ internal static class UserThreadChecks
                 && list.ItemContainerGenerator.ContainerFromItem(activity) is FrameworkElement { IsVisible: true },
                 "completion lost the last anchored bubble or retained live controls");
             Phase1MainWindowFixture.SaveElement(window, output, "user-static.png");
+            Check(Math.Abs(ActivityWidth() - liveWidth) <= 1, "activity width changed on completion");
             Toggle(c);
-            HarnessHub.Client.Behaviors.ChatScroll.ScrollToEnd(list);
-            Drain();
+            Check(Math.Abs(ActivityWidth() - liveWidth) <= 1, "activity width changed when folding");
             Check(activity.CurrentRoundMessages.Single() == final && !rows.Contains(final)
                 && rows.IndexOf(activity) == rows.IndexOf(Bar(c)) + 1
                 && Descendants<SelectableMessage>(chat).Any(body => body.IsVisible && body.DataContext == final),

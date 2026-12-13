@@ -318,11 +318,6 @@ public partial class FriendActivityBubbleView : UserControl
         if (menu.Items.Count == 0) menu.IsOpen = false;
     }
 
-    private void OnBubbleColumnSizeChanged(object sender, SizeChangedEventArgs args)
-    {
-        if (args.WidthChanged) ProcessFooter.MinWidth = Math.Clamp(args.NewSize.Width - 2, 0, 492);
-    }
-
     private void OnPendingRowSizeChanged(object sender, SizeChangedEventArgs args)
     {
         if (!args.WidthChanged) return;

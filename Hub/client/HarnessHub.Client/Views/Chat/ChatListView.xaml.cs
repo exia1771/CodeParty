@@ -798,9 +798,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         EnsureQuoteTargets(group);
         rebuilding = false;
 
-        // ChatScroll already holds the visible item across insertions. A second offset
-        // correction here would override that anchor after a multi-row history prepend,
-        // and queuing ScrollIntoView when VisibleRows did not change triggers redundant layout.
+        // A reader in history keeps the anchor captured in SyncVisibleRows.
         if (scrollPending || (rowsChanged && atEnd))
             QueueScrollToEnd(force: scrollPending);
     }
@@ -1012,6 +1010,10 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             }
             if (identical) return false;
         }
+
+        // Late observations and replies can land on either side of the viewport.
+        // Capture the reader's row before a replaced group or an insertion changes it.
+        if (!scrollPending) ChatScroll.HoldPosition(Rows);
 
         // Drop stale snapshots before inserting replacements. Moving every following row
         // around a stale phase header makes WPF unload even an unchanged, focused group.
@@ -1744,22 +1746,12 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         var phases = CollectPhases(group);
         var background = CollectBackground(group);
         var observed = Activities?.Items.Cast<object>() ?? Enumerable.Empty<object>();
-        return phases.Cast<object>().Concat(background).Concat(observed).Concat(CollectThoughts(group)).OrderBy(ActivityTime).ToList();
+        return phases.Cast<object>().Concat(background).Concat(observed).Concat(CollectThoughts(group)).ToList();
     }
 
     private bool MatchesActivity(ChatListActivityRowViewModel row) =>
         filter is not null && !filter.MentionsMe && !filter.PendingOnly
         && (row.IsPlan ? filter.ShowPlanChanges : row.IsSkill ? filter.ShowSkills : filter.ShowTools);
-
-    private static DateTimeOffset ActivityTime(object row) => row switch
-    {
-        ChatListPhaseRowViewModel phase => phase.StartedAt,
-        ChatListBackgroundRowViewModel background => background.StartedAt,
-        ChatListThoughtRowViewModel thought => thought.StartedAt,
-        ChatListActivityRowViewModel activity => activity.StartedAt,
-        MessageItemViewModel reply => reply.CreatedAt,
-        _ => DateTimeOffset.MinValue
-    };
 
     /// <summary>
     /// Loaded replies become rows of their own at their own time, so a root no longer carries them inline
@@ -1771,18 +1763,16 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     {
         if (filter is null || observedGroup is not { } group) return [];
         ObserveThreads(group);
-        var shown = new HashSet<Guid>();
-        foreach (var item in timeline)
-            if (item is MessageItemViewModel message && message.MessageId is { } id) shown.Add(id);
+        var shown = timeline.OfType<MessageItemViewModel>().Select(m => m.MessageId ?? m.ClientMessageId).ToHashSet();
 
         var rows = new List<object>();
         foreach (var reply in filter.LoadedReplies())
         {
-            if (reply.MessageId is { } id && shown.Contains(id)) continue;
+            if (shown.Contains(reply.MessageId ?? reply.ClientMessageId)) continue;
             rows.Add(reply);
         }
 
-        return rows.OrderBy(row => ((MessageItemViewModel)row).CreatedAt).ToList();
+        return rows;
     }
 
     /// <summary>Watch the open threads so replies that arrive or load later show up as rows without a manual refresh.</summary>
@@ -1841,42 +1831,30 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
 
     private List<object> Merge(IReadOnlyList<object> timeline, IReadOnlyList<object> activities, IReadOnlyList<object> replies)
     {
-        // 观测行与回复行都按自己的时间并入同一条全局顺序。
-        var timed = activities.Concat(replies).OrderBy(ActivityTime).ToList();
-        var rows = new List<object>(timeline.Count + timed.Count);
-        var historyEdge = timeline.FirstOrDefault(item => item is HistoryEdgeViewModel);
-        if (historyEdge is not null) rows.Add(historyEdge);
-
-        var timedIndex = 0;
-        foreach (var item in timeline)
-        {
-            if (item is HistoryEdgeViewModel) continue;
-            if (item is DayDividerViewModel day)
-            {
-                while (timedIndex < timed.Count && ActivityTime(timed[timedIndex]).LocalDateTime.Date < day.Date)
-                    rows.Add(timed[timedIndex++]);
-                if (filter!.ShowDayDividers) rows.Add(item);
-                continue;
-            }
-
-            var at = ItemTime(item);
-            while (timedIndex < timed.Count && at is { } time && ActivityTime(timed[timedIndex]) <= time)
-                rows.Add(timed[timedIndex++]);
-            rows.Add(item);
-        }
-        while (timedIndex < timed.Count) rows.Add(timed[timedIndex++]);
-        return rows;
+        // TimelineItems nests expanded replies under their roots. Sort all sources
+        // together before grouping, keeping source order for equal timestamps.
+        var headers = timeline.OfType<HistoryEdgeViewModel>().Take(1).Cast<object>();
+        if (filter!.ShowDayDividers) headers = headers.Concat(timeline.OfType<DayDividerViewModel>());
+        return headers.Concat(activities)
+            .Concat(timeline.Where(item => item is not HistoryEdgeViewModel and not DayDividerViewModel))
+            .Concat(replies).OrderBy(ItemTime).ToList();
     }
 
-    private static DateTimeOffset? ItemTime(object item) => item switch
+    private static DateTimeOffset ItemTime(object item) => item switch
     {
+        HistoryEdgeViewModel => DateTimeOffset.MinValue,
+        DayDividerViewModel day => new DateTimeOffset(day.Date),
+        ChatListPhaseRowViewModel phase => phase.StartedAt,
+        ChatListBackgroundRowViewModel background => background.StartedAt,
+        ChatListThoughtRowViewModel thought => thought.StartedAt,
+        ChatListActivityRowViewModel activity => activity.StartedAt,
         MessageItemViewModel message => message.CreatedAt,
         InteractionCardViewModel card => card.CreatedAt,
-        ApprovalRunViewModel run => run.Cards.Count > 0 ? run.Cards[0].CreatedAt : null,
+        ApprovalRunViewModel { Cards.Count: > 0 } run => run.Cards[0].CreatedAt,
         DecisionCardViewModel decision => decision.CreatedAt,
         TaskCardViewModel task => task.CreatedAt,
         SystemEventViewModel system => system.CreatedAt,
-        _ => null
+        _ => DateTimeOffset.MaxValue
     };
 
     private void TryScrollToEnd()

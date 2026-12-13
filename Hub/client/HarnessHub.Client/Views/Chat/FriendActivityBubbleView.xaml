@@ -475,7 +475,7 @@
         </Grid>
 
         <!-- Right column: clean outer header + priority horizontal pending bar + flat bubble card + standalone web cards -->
-        <StackPanel Grid.Column="1" HorizontalAlignment="Stretch" SizeChanged="OnBubbleColumnSizeChanged">
+        <StackPanel Grid.Column="1" HorizontalAlignment="Stretch">
             <!-- Outer header row above the bubble (identity, model and time) -->
             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,0,5">
                 <TextBlock x:Name="AuthorNameText" Text="{Binding AuthorName}" FontSize="13" FontWeight="SemiBold"
@@ -867,7 +867,7 @@
             </Grid>
 
             <!-- Bubble card surface (flat white / surface card, 1px hairline border, no identity color wash) -->
-            <Border x:Name="BubbleSurface" HorizontalAlignment="Left" CornerRadius="4,16,16,16"
+            <Border x:Name="BubbleSurface" HorizontalAlignment="Stretch" CornerRadius="4,16,16,16"
                     BorderThickness="1"
                     Background="{DynamicResource Brush.Bubble.Other}"
                     BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}"
@@ -879,13 +879,9 @@
                 <Border.Style>
                     <Style TargetType="Border">
                         <Setter Property="Margin" Value="0" />
-                        <Setter Property="MinWidth" Value="0" />
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding HasPendingInteractions}" Value="True">
                                 <Setter Property="Margin" Value="0,7,0,0" />
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding ShowsHistoryNavigation}" Value="True">
-                                <Setter Property="MinWidth" Value="180" />
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>

@@ -5,9 +5,7 @@ using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Contracts.Receivers;
 
 /// <summary>
-/// Regression checks for unanchored live activity bubbles. The tail is ordered by the actual
-/// activity start time, never by the conversation roster; confirmed anchors keep their exact
-/// message position. A late attribution may move only the confirmed bubble.
+/// Silent rounds retain their position in time independently of trigger attribution.
 /// </summary>
 internal static class ChatTailActivityOrderChecks
 {
@@ -15,10 +13,12 @@ internal static class ChatTailActivityOrderChecks
     {
         CheckRosterIndependentTailOrder();
         CheckConfirmedAnchorStaysAboveTail();
-        CheckLateAttributionMovesOnlyItsBubble();
+        CheckLateAttributionKeepsPosition();
+        CheckSilentCompletion(attributionFirst: true);
+        CheckSilentCompletion(attributionFirst: false);
         CheckCompletedRoundDoesNotResurface();
         CheckBroadcastSameActionKeepsOnlyAffectedMember();
-        Console.WriteLine("PASS: tail activity order is chronological across an out-of-order roster, confirmed anchors stay put, late attribution moves only its own bubble, completed snapshots stay out of chat, and a broadcast member still on the old round keeps its live bubble");
+        Console.WriteLine("PASS: chronological silent rounds, late attribution, completion, snapshots and broadcast isolation");
     }
 
     private static void CheckRosterIndependentTailOrder()
@@ -72,7 +72,7 @@ internal static class ChatTailActivityOrderChecks
         Assert(bBubble.AnchorRootMessageId is null, "the later unanchored activity acquired an invented anchor");
     }
 
-    private static void CheckLateAttributionMovesOnlyItsBubble()
+    private static void CheckLateAttributionKeepsPosition()
     {
         var a = Friend("A");
         var b = Friend("B");
@@ -104,10 +104,53 @@ internal static class ChatTailActivityOrderChecks
         Assert(aBubble.AnchorRootMessageId is null, "A was given an anchor it never received");
         Assert(bBubble.ActionId == "act:b" && aBubble.ActionId == "act:a",
             "late attribution replaced the wrong round key");
-        Assert(items.IndexOf(bBubble) < items.IndexOf(aBubble),
-            "B should move to its confirmed root while A remains in the tail");
-        Assert(Bubbles(group) == "B > A",
-            $"only B may move after late attribution; got {Bubbles(group)}");
+        Assert(items.IndexOf(aBubble) < items.IndexOf(bBubble) && Bubbles(group) == "A > B",
+            "B jumped above the earlier activity after late attribution");
+    }
+
+    private static void CheckSilentCompletion(bool attributionFirst)
+    {
+        var friend = Friend("Silent");
+        var group = Group([friend]);
+        var now = DateTimeOffset.UtcNow.AddMinutes(-1);
+        MessageItemViewModel Root(int seconds) => new(null, "Synthetic root", now.AddSeconds(seconds)) { MessageId = Guid.NewGuid() };
+        var trigger = Root(0);
+        var before = Root(10);
+        var after = Root(30);
+        group.Append(trigger);
+        group.Append(before);
+        SetTurn(friend, now.AddSeconds(20), "silent");
+        var rows = group.ChatItems;
+        var bubble = BubblesOf(group).Single();
+        group.Append(after);
+        void InPlace() => Assert(rows.IndexOf(bubble) == rows.IndexOf(before) + 1
+            && rows.IndexOf(after) == rows.IndexOf(bubble) + 1, "silent activity moved away from its start time");
+        InPlace();
+        void Attribute()
+        {
+            group.DefaultTurnAnchorResolver.SetTurnAttribution(null, friend.MembershipId!.Value, friend.AgentId!.Value,
+                "silent", trigger.MessageId, trigger.MessageId);
+            group.RefreshChatStream();
+            InPlace();
+        }
+        if (attributionFirst) Attribute();
+        var ended = now.AddSeconds(40);
+        friend.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Idle,
+            LastOutcome = new ReceiverOutcome { ActionId = "silent", EventId = Guid.NewGuid(), At = ended, Outcome = ReceiverOutcomes.NoPublicReply },
+            ReportedAt = ended, ExpiresAt = ended.AddMinutes(5)
+        }, true, ended));
+        group.Thinking.Update(group.Members);
+        group.RefreshChatStream();
+        InPlace();
+        Assert(bubble.IsHistoricalSnapshot && (attributionFirst || bubble.AnchorRootMessageId is null),
+            "completion lost the silent round or guessed a trigger");
+        if (!attributionFirst) Attribute();
+        Assert(bubble.AnchorRootMessageId == trigger.MessageId, "silent completion lost attribution");
+        group.ChatStream.ResetForHistoryClear();
+        Assert(rows.IndexOf(BubblesOf(group).Single()) == rows.IndexOf(after) + 1,
+            "outcome-only history was placed by its trigger instead of its reported time");
     }
 
     private static void CheckCompletedRoundDoesNotResurface()

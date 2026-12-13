@@ -32,6 +32,78 @@ using HarnessHub.Client.Views.Chat;
 /// </summary>
 internal static class ChatListModeChecks
 {
+    internal static void CheckThreadChronology()
+    {
+        var now = new DateTimeOffset(2026, 12, 12, 10, 0, 0, TimeSpan.Zero).ToLocalTime();
+        var friend = WorkPanelChecks.Friend("Synthetic author", Colors.Teal, Colors.SteelBlue);
+        var channel = new Channel();
+        var group = new GroupViewModel("Timeline", "", [Colors.Teal], [friend], channel) { ProjectId = Guid.NewGuid() };
+        var roots = Enumerable.Range(0, 80).Select(i => new MessageItemViewModel(null, $"Root {i}", now.AddMinutes(i * 2))
+            { MessageId = Guid.NewGuid() }).ToArray();
+        foreach (var root in roots) group.AppendTimeline(root, root.CreatedAt);
+        var thread = new ThreadViewModel(roots[0], group.Name, channel, _ => []) { IsLoading = false };
+        MessageItemViewModel Reply(int minute) => new(friend, "Synthetic reply", now.AddMinutes(minute))
+            { MessageId = Guid.NewGuid(), ParentMessageId = roots[0].MessageId };
+        var first = Reply(5);
+        thread.Append(first);
+        roots[0].ReplyCount = 1;
+        group.Thread = thread;
+        var project = group.ProjectId.Value;
+        using var feed = new TimelineActivitiesViewModel(new ServiceGateway(() => null, null), project, () => Guid.Empty);
+        group.SetTimelineActivities(feed);
+        var tool = new TimelineActivityView
+        {
+            Sequence = 1, ActivityId = "tool", MembershipId = friend.MembershipId!.Value, AgentId = friend.AgentId!.Value,
+            BranchId = Guid.Empty, SessionKey = "synthetic", Kind = "tool", Subtype = "edit", Status = "observed",
+            StartedAt = now.AddMinutes(3), ObservedAt = now.AddMinutes(3), TimeSource = "receiver_observed"
+        };
+        feed.ApplyPage(new(project, Guid.Empty, [tool], false, 1));
+        var view = new ChatListView { Group = group };
+        var window = Show(view, 760, 460);
+        try
+        {
+            view.Filter!.Granularity = ChatListGranularity.Expanded;
+            var list = (ListBox)view.FindName("Rows");
+            var viewer = Descendants<ScrollViewer>(list).First();
+            Pause(150);
+            void VerifyOrder()
+            {
+                var rows = view.VisibleRows.Where(r => r is MessageItemViewModel or ChatListActivityRowViewModel).ToArray();
+                Assert(rows.Take(5).SequenceEqual(new object[] { roots[0], roots[1], feed.Items.Single(), roots[2], first })
+                    && rows.Count(r => r == first) == 1, "native replies or tools inherited the root's timeline position");
+            }
+            VerifyOrder();
+            roots[0].IsThreadFolded = true;
+            VerifyOrder();
+            roots[0].IsThreadFolded = false;
+            VerifyOrder();
+            Pause(120);
+            viewer.ScrollToVerticalOffset(viewer.ScrollableHeight / 2);
+            Pause(160);
+            var anchor = Descendants<ListBoxItem>(list).First(row => row.DataContext is MessageItemViewModel
+                && row.TranslatePoint(default, viewer).Y is >= 0 and < 200).DataContext;
+            double Y() => ((FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(anchor)).TranslatePoint(default, viewer).Y;
+            var top = Y();
+            foreach (var minute in new[] { 9, 147 })
+            {
+                var late = Reply(minute);
+                thread.Append(late);
+                Pause(200);
+                Assert(view.VisibleRows.IndexOf(late) == view.VisibleRows.IndexOf(roots[minute / 2]) + 1
+                    && Math.Abs(top - Y()) <= 1, "a late reply was misplaced or shifted the reader");
+            }
+            HarnessHub.Client.Behaviors.ChatScroll.ScrollToEnd(list);
+            Pause(160);
+            var latest = Reply(161);
+            thread.Append(latest);
+            Pause(200);
+            Assert(view.VisibleRows[^1] == latest && Math.Abs(viewer.ScrollableHeight - viewer.VerticalOffset) <= 1,
+                "late native reply did not follow the end after returning to the bottom");
+            Console.WriteLine("PASS: mixed timeline order, folded and expanded replies, late inserts and resuming end follow");
+        }
+        finally { window.Close(); }
+    }
+
     public static void Run(string? output)
     {
         // Start the connection inside the WPF synchronization context. Its branch callbacks

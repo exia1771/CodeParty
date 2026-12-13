@@ -1116,6 +1116,7 @@ internal static class ChatRedesignPhase1Checks
             var summary = (TextBlock)view.FindName("LiveOnlyBodyText");
             var body = (SelectableMessage)view.FindName("BodyText");
             var bubbleColumn = (FrameworkElement)surface.Parent;
+            var widths = new Dictionary<double, double>();
 
             double MeasureNaturalWidth(TextBlock textBlock)
             {
@@ -1136,6 +1137,13 @@ internal static class ChatRedesignPhase1Checks
                 Drain();
                 window.UpdateLayout();
                 Drain();
+                if (surface.IsVisible)
+                {
+                    widths.TryAdd(window.Width, surface.ActualWidth);
+                    Assert(surface.ActualWidth > 0 && Math.Abs(surface.ActualWidth - bubbleColumn.ActualWidth) <= 1
+                        && Math.Abs(surface.ActualWidth - widths[window.Width]) <= 1,
+                        $"activity width changed at {window.Width}: initial={widths[window.Width]}, current={surface.ActualWidth}, column={bubbleColumn.ActualWidth}");
+                }
             }
 
             Settle();
@@ -1148,6 +1156,14 @@ internal static class ChatRedesignPhase1Checks
             var wideSummaryHeight = summary.ActualHeight;
             var wideBubbleHeight = surface.ActualHeight;
             var wideViewHeight = view.ActualHeight;
+            ApplyActivity("Synthetic thought", ReceiverWorkItemKinds.Thought);
+            Settle();
+            Assert(!bubble.HasTools, "thought unexpectedly counted as a tool");
+            ApplyActivity("Synthetic command", ReceiverWorkItemKinds.Command, longSummary);
+            Settle();
+            Assert(bubble.RealToolCount == 1, "command did not restore the tool count badge");
+            ApplyActivity(shortSummary);
+            Settle();
             Assert(Math.Abs(wideSummaryHeight - 21.0) <= 0.5,
                 $"wide single-line summary height drifted from 21 DIP: {wideSummaryHeight:F2}");
 
@@ -1202,6 +1218,7 @@ internal static class ChatRedesignPhase1Checks
             var narrowSummaryHeight = summary.ActualHeight;
             var narrowBubbleHeight = surface.ActualHeight;
             var narrowViewHeight = view.ActualHeight;
+            Assert(widths[420] < widths[1280], "activity width did not follow the narrow message column");
             Assert(Math.Abs(narrowSummaryHeight - wideSummaryHeight) <= 0.5,
                 $"narrow single-line summary height differed from wide: {narrowSummaryHeight:F2} vs {wideSummaryHeight:F2}");
 
@@ -1297,7 +1314,7 @@ internal static class ChatRedesignPhase1Checks
                 $"public message did not render normally in wide window (bodyH={body.ActualHeight:F1})");
             Phase1MainWindowFixture.SaveElement(chat, output, "activity-summary-wide-message.png");
 
-            Console.WriteLine($"PASS: activity-only bubble summary stays single-line truncated with constant height (wideW={wideLongWidth:F1}, narrowW={narrowLongWidth:F1}, lineH={wideSummaryHeight:F1}) and displays full body after friend replies");
+            Console.WriteLine($"PASS: fixed activity frame (wide={widths[1280]:F1}, narrow={widths[420]:F1}), single-line truncation and full reply body");
         }
         finally
         {

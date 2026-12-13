@@ -524,11 +524,11 @@ public sealed class ChatStreamProjection : IDisposable
 
         // 6. Partition evidence by member and round, independent of display position.
         var activeBubbleKeys = new HashSet<string>(StringComparer.Ordinal);
-        var bubblesByAnchorId = new Dictionary<Guid, List<FriendActivityBubbleViewModel>>();
+        var bubblesByReply = new Dictionary<Guid, List<FriendActivityBubbleViewModel>>();
         var messageAnchors = new Dictionary<MessageItemViewModel, Guid>();
         unloadedParents.Clear();
         var hostedCards = new HashSet<InteractionCardViewModel>(ReferenceEqualityComparer.Instance);
-        var tailBubbles = new List<(FriendActivityBubbleViewModel Bubble, DateTimeOffset StartedAt)>();
+        var timedBubbles = new List<FriendActivityBubbleViewModel>();
         liveState.Clear();
 
         foreach (var memberKey in memberOrder)
@@ -728,17 +728,28 @@ public sealed class ChatStreamProjection : IDisposable
             // Preserve one completed activity per friend. A turn may finish before
             // its snapshot arrives, even when it never produced a public message.
             string? retainedKey = null;
+            var retainSilentRound = false;
             if (!hasLiveState && !buckets.Values.Any(bucket => bucket.IsLive))
             {
                 var last = lastLiveActions.GetValueOrDefault(membership);
                 var outcome = member.Receiver.LastOutcome;
                 var lastAction = outcome?.ActionId is { } completed && (last.Action is null || outcome.At >= last.Started)
                     ? completed : last.Action;
+                // An outcome can beat its attribution page. Only retain an unmapped
+                // completion for the exact action seen live in this branch.
+                retainSilentRound = outcome is { Outcome: ReceiverOutcomes.NoPublicReply }
+                    && last.Action is not null && last.Action == outcome.ActionId;
                 if (lastAction is not null && resolver is DefaultFriendTurnAnchorResolver known
                     && known.TryGetTurn(currentBranch ?? Guid.Empty, membership, lastAction, out var turn))
                 {
                     var attribution = resolver.ProjectAttribution(group, turn, messageIndex);
                     retainedKey = GetOrCreate(ActionKey(attribution), attribution).Key;
+                }
+                else if (retainSilentRound)
+                {
+                    var pendingAnchor = new FriendTurnAttribution(null, ActionId: lastAction,
+                        MembershipId: membership, AgentId: member.AgentId);
+                    retainedKey = GetOrCreate(ActionKey(pendingAnchor), pendingAnchor).Key;
                 }
                 else if (lastAction is null)
                 {
@@ -776,7 +787,7 @@ public sealed class ChatStreamProjection : IDisposable
                     unloaded = target;
                     anchor = null;
                 }
-                if (!bucket.IsLive && (bKey != retainedKey || anchor is null) && bucket.PendingCards.Count == 0
+                if (!bucket.IsLive && (bKey != retainedKey || (anchor is null && !retainSilentRound)) && bucket.PendingCards.Count == 0
                     && !bucket.BackgroundTasks.Any(task => task.IsLiveRunning)) continue;
 
                 var bucketPlan = bucket.IsLive && !(isActivelyWorking && rawPlan is { IsLastKnown: true }) ? rawPlan : null;
@@ -812,19 +823,34 @@ public sealed class ChatStreamProjection : IDisposable
 
                 // Steering moves the activity, never the replies sent before the receipt.
                 // Only mirror replies from this destination while its own fold is closed.
-                var folded = anchor is { } rootId && messageIndex.TryGetValue(rootId, out var root)
-                    && root.IsMine && !IsExpanded(root)
+                var replies = anchor is { } rootId
                     ? bucket.Messages.Where(m => messageAnchors.GetValueOrDefault(m) == rootId).ToArray()
                     : [];
+                var folded = anchor is { } parentId && messageIndex.TryGetValue(parentId, out var root)
+                    && root.IsMine && !IsExpanded(root) ? replies : [];
                 bubble.UpdateState(folded, [], bucket.PendingCards, bucketActivityRow, bucketPlan,
                     bucket.BackgroundTasks, !bucket.IsLive, messageIndex, bucket.Snapshot, bucket.TimelineActivities);
                 foreach (var card in bucket.PendingCards) hostedCards.Add(card);
-                if (anchor is { } id)
+                // A later reply by a different friend must not push this activity down.
+                // A steering receipt can change the destination before the first new reply.
+                var lastReply = replies.OrderBy(m => m.ServerCreatedAt ?? m.CreatedAt).LastOrDefault();
+                var position = lastReply?.MessageId ?? (anchor != attr.AnchorRootMessageId ? anchor : null);
+                if (position is { } id)
                 {
-                    if (!bubblesByAnchorId.TryGetValue(id, out var list)) bubblesByAnchorId[id] = list = [];
+                    if (!bubblesByReply.TryGetValue(id, out var list)) bubblesByReply[id] = list = [];
                     list.Add(bubble);
                 }
-                else tailBubbles.Add((bubble, BucketStartedAt(member, bucket, bucketActivityRow, bucketPlan)));
+                else
+                {
+                    // The trigger is provenance, not the position of a silent round. Keep
+                    // the first observed start across attribution and completion updates.
+                    if (bubble.RoundStartedAt is null)
+                    {
+                        var start = BucketStartedAt(member, bucket, bucketActivityRow, bucketPlan);
+                        if (start != DateTimeOffset.MaxValue) bubble.RoundStartedAt = start;
+                    }
+                    timedBubbles.Add(bubble);
+                }
             }
         }
 
@@ -836,7 +862,7 @@ public sealed class ChatStreamProjection : IDisposable
             bubblesByKey.Remove(staleKey);
         }
 
-        ArrangeConversations(messageIndex, threadByReply, messageAnchors, bubblesByAnchorId, hostedCards, tailBubbles);
+        ArrangeConversations(messageIndex, threadByReply, messageAnchors, bubblesByReply, hostedCards, timedBubbles);
     }
 
     private bool IsExpanded(MessageItemViewModel root) =>
@@ -848,7 +874,7 @@ public sealed class ChatStreamProjection : IDisposable
         Dictionary<MessageItemViewModel, Guid> anchors,
         Dictionary<Guid, List<FriendActivityBubbleViewModel>> activities,
         HashSet<InteractionCardViewModel> hostedCards,
-        List<(FriendActivityBubbleViewModel Bubble, DateTimeOffset StartedAt)> tail)
+        List<FriendActivityBubbleViewModel> timedBubbles)
     {
         // Follow confirmed trigger chains and explicit replies only. An @mention
         // by itself does not identify a user message. Never guess from chronology.
@@ -907,7 +933,7 @@ public sealed class ChatStreamProjection : IDisposable
         var visibleActivities = new Dictionary<Guid, List<FriendActivityBubbleViewModel>>();
         foreach (var (id, list) in activities)
         {
-            var root = UserRoot(id) ?? messages.GetValueOrDefault(id);
+            var root = messages.GetValueOrDefault(id);
             // Preserve the exact reply anchor when expanded. With a folded ancestor
             // keep the activity and its pending controls at the nearest visible root.
             for (var ancestor = root; ancestor?.MessageId is { } key && displayParents.TryGetValue(key, out var parent);)
@@ -971,6 +997,8 @@ public sealed class ChatStreamProjection : IDisposable
             if (ordered.Length > 0) expandedThreads.Add((root, rootIndex, next.Count - 1));
         }
 
+        var timed = timedBubbles.OrderBy(b => b.RoundStartedAt ?? DateTimeOffset.MaxValue).ThenBy(b => b.StableOrder).ToArray();
+        var cursor = 0;
         foreach (var row in group.TimelineItems)
         {
             if (row is MessageItemViewModel { IsReply: true } || row is HistoryEdgeViewModel { IsThreadEdge: true }) continue;
@@ -978,6 +1006,15 @@ public sealed class ChatStreamProjection : IDisposable
             if (grouped.Contains(row)) continue;
             if (row is MessageItemViewModel { IsMine: false, MessageId: { } pendingId }
                 && group.AwaitingMessageAttribution?.Invoke(pendingId) == true) continue;
+            var at = row switch
+            {
+                DayDividerViewModel day => new DateTimeOffset(day.Date),
+                SystemEventViewModel system => system.CreatedAt,
+                ApprovalRunViewModel { Cards.Count: > 0 } run => run.Cards[0].CreatedAt,
+                _ => GroupViewModel.CreatedAtOf(row)
+            };
+            while (cursor < timed.Length && timed[cursor].RoundStartedAt < at)
+                next.Add(timed[cursor++]);
             row.IsChatChild = false;
             if (row is MessageItemViewModel visible)
                 visible.IsGroupStart = GroupViewModel.StartsGroup(next.LastOrDefault(), visible);
@@ -989,7 +1026,7 @@ public sealed class ChatStreamProjection : IDisposable
             if (AnchorIdOf(row) is { } id) EmitActivities(id);
         }
         foreach (var remaining in visibleActivities.Values) next.AddRange(remaining.OrderBy(b => b.StableOrder));
-        foreach (var entry in tail.OrderBy(entry => entry.StartedAt)) next.Add(entry.Bubble);
+        while (cursor < timed.Length) next.Add(timed[cursor++]);
         foreach (var stale in threadBarsByRoot.Keys.Where(r => !usedRoots.Contains(r) && !children.ContainsKey(r)).ToArray())
             threadBarsByRoot.Remove(stale);
         SyncCollection(next);
@@ -1000,25 +1037,22 @@ public sealed class ChatStreamProjection : IDisposable
     }
 
     /// <summary>
-    /// Start time used only to order unanchored live activity bubbles at the tail. The newest
-    /// evidence wins only when it is earlier than what is already known, so a late detail update
-    /// cannot move an older live round below a newer one. <see cref="DateTimeOffset.MaxValue"/>
-    /// means no time evidence: callers retain their existing roster order for that tie.
+    /// Prefer execution time. A completed round can arrive with only an outcome timestamp.
     /// </summary>
     private static DateTimeOffset BucketStartedAt(MemberViewModel member, RoundBucket bucket,
         ActivityRowViewModel? row, WorkPlanViewModel? plan)
     {
-        var start = DateTimeOffset.MaxValue;
-        if (bucket.IsLive && row is not null) start = Earlier(start, row.StartedAt);
         if (bucket.IsLive && member.Receiver.ActiveTurn is { } active &&
             (string.IsNullOrEmpty(bucket.Attribution.ActionId) ||
-             string.Equals(active.ActionId, bucket.Attribution.ActionId, StringComparison.Ordinal)))
-            start = Earlier(start, active.StartedAt);
+             string.Equals(active.ActionId, bucket.Attribution.ActionId, StringComparison.Ordinal))
+             && active.StartedAt != default)
+            return active.StartedAt;
+        var start = DateTimeOffset.MaxValue;
+        if (bucket.IsLive && row is not null) start = Earlier(start, row.StartedAt);
         if (bucket.Snapshot is { } snapshot)
         {
             start = Earlier(start, snapshot.FirstStartedAt);
             start = Earlier(start, snapshot.LastExecution?.StartedAt);
-            start = Earlier(start, snapshot.ObservedAt);
         }
         foreach (var activity in bucket.TimelineActivities)
             start = Earlier(start, activity.StartedAt == default ? activity.ObservedAt : activity.StartedAt);
@@ -1027,6 +1061,14 @@ public sealed class ChatStreamProjection : IDisposable
         if (plan is not null) start = Earlier(start, plan.UpdatedAt);
         foreach (var task in bucket.BackgroundTasks)
             start = Earlier(start, task.Row.Source.Task.StartedAt);
+        foreach (var card in bucket.PendingCards)
+            start = Earlier(start, card.CreatedAt);
+        if (start == DateTimeOffset.MaxValue)
+        {
+            start = Earlier(start, bucket.Snapshot?.LastOutcome?.At ?? bucket.Snapshot?.ObservedAt);
+            if (member.Receiver.LastOutcome is { } outcome && outcome.ActionId == bucket.Attribution.ActionId)
+                start = Earlier(start, outcome.At);
+        }
         return start;
     }
 

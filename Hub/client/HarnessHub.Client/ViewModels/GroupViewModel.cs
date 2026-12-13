@@ -1721,7 +1721,7 @@ public sealed partial class GroupViewModel : ObservableObject
         }
     }
 
-    private static DateTimeOffset? CreatedAtOf(ChatItemViewModel item) => item switch
+    internal static DateTimeOffset? CreatedAtOf(ChatItemViewModel item) => item switch
     {
         MessageItemViewModel message => message.ServerCreatedAt ?? message.CreatedAt,
         InteractionCardViewModel interaction => interaction.CreatedAt,
