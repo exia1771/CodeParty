@@ -587,17 +587,17 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     internal ReceiverWorkspaceView? ViewedOpenWorkspace(Guid membershipId) => sessions?.Items.FirstOrDefault(item =>
         item.MembershipId == membershipId && item.BranchId == ViewedBranchId && item.State == "open")?.Workspace;
 
-    internal bool? ModelSessionActive(Guid? branchId, Guid? membershipId)
+    internal (bool? Active, bool HasStarted) ModelSessionStatus(Guid? branchId, Guid? membershipId)
     {
-        if (sessions is null || branchId is null || membershipId is null) return null;
+        if (sessions is null || branchId is null || membershipId is null) return default;
         var session = sessions.Items.FirstOrDefault(item => item.BranchId == branchId && item.MembershipId == membershipId);
-        return session switch
-        {
-            null or { State: "closed" } => false,
-            { Session: ReceiverSessionStates.Ready } => true,
-            { Session: null } => null,
-            _ => false
-        };
+        if (session is null or { State: "closed" }) return (false, false);
+        if (session.Session == ReceiverSessionStates.Ready) return (true, true);
+
+        // A temporarily missing live report does not erase evidence from this session generation.
+        var hasStarted = session.HistoricalRuntime?.Generation == session.Workspace.Generation
+            || session.Workspace.Applied is { State: "ready", NativeHistory: not null };
+        return (session.Session is null ? null : false, hasStarted);
     }
 
     public static bool SupportsPermissionMode(MemberView member) =>
