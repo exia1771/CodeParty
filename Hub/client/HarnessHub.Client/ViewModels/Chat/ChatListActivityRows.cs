@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Localization;
@@ -126,16 +128,44 @@ public sealed class ChatListBackgroundRowViewModel : ObservableObject
     {
         Item = item;
         PropertyChangedEventManager.AddHandler(item, OnRowChanged, nameof(BackgroundTaskItemViewModel.Row));
+        CollectionChangedEventManager.AddHandler(item.Operations, OnOperationsChanged);
     }
 
     // All display properties delegate to the current snapshot of the same task.
     private void OnRowChanged(object? sender, PropertyChangedEventArgs args) => OnPropertyChanged(string.Empty);
+
+    private void OnOperationsChanged(object? sender, NotifyCollectionChangedEventArgs args)
+    {
+        OnPropertyChanged(nameof(CopyText));
+        OnPropertyChanged(nameof(HasCopyText));
+    }
 
     public BackgroundTaskItemViewModel Item { get; }
 
     public DateTimeOffset StartedAt => Item.Row.Source.Task.StartedAt;
 
     public string Title => Item.Title;
+
+    /// <summary>Full untruncated title for expanded details; compact rows continue using <see cref="Title"/>.</summary>
+    public string DetailTitle => Item.Row.Source.Task.Title is { } rawTitle && !string.IsNullOrWhiteSpace(rawTitle)
+        ? rawTitle.Trim()
+        : Title;
+
+    /// <summary>Full original content for the hover copy-all action.</summary>
+    public string? CopyText
+    {
+        get
+        {
+            if (Item.HasDetail && Item.HasResult) return $"{Item.Detail}\n\n{Item.Result}";
+            if (Item.HasDetail) return Item.Detail;
+            if (Item.HasResult) return Item.Result;
+            if (Item.Operations.Count > 0)
+                return string.Join("\n", Item.Operations.Select(operation => operation.Title));
+            return string.IsNullOrWhiteSpace(DetailTitle) ? null : DetailTitle;
+        }
+    }
+
+    public bool HasCopyText => !string.IsNullOrEmpty(CopyText);
 
     public string OwnerLine => Item.OwnerLine;
 
@@ -191,6 +221,7 @@ public sealed record ChatListPlanStep(string Text, string Status, int OperationC
 public sealed class ChatListActivityRowViewModel : ObservableObject
 {
     private string? snapshotSummary;
+    private string? snapshotDetail;
 
     public ChatListActivityRowViewModel(TimelineActivityView view)
     {
@@ -209,6 +240,8 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
 
     public bool IsSkill => !IsPlan && string.Equals(View.Subtype, "skill", StringComparison.OrdinalIgnoreCase);
 
+    public bool IsCommand => !IsPlan && string.Equals(View.Subtype, "command", StringComparison.OrdinalIgnoreCase);
+
     public bool IsTool => !IsPlan && !IsSkill;
 
     // The newest version supplies status. Equal timestamps retain the first observation's order.
@@ -224,20 +257,30 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
             OnPropertyChanged(nameof(Preview));
             OnPropertyChanged(nameof(PreviewTip));
             OnPropertyChanged(nameof(DetailSummary));
+            OnPropertyChanged(nameof(CopyText));
+            OnPropertyChanged(nameof(HasCopyText));
             OnPropertyChanged(nameof(Title));
             OnPropertyChanged(nameof(AccessibleText));
         }
     }
 
-    internal void AttachSnapshotSummary(string? value)
+    internal void AttachSnapshotSummary(string? value, string? detail = null)
     {
         var normalized = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-        if (string.Equals(snapshotSummary, normalized, StringComparison.Ordinal)) return;
+        var normalizedDetail = string.IsNullOrWhiteSpace(detail) ? null : detail.TrimEnd('\r', '\n');
+        if (string.Equals(snapshotSummary, normalized, StringComparison.Ordinal)
+            && string.Equals(snapshotDetail, normalizedDetail, StringComparison.Ordinal))
+        {
+            return;
+        }
         snapshotSummary = normalized;
+        snapshotDetail = normalizedDetail;
         OnPropertyChanged(nameof(HasExplicitSummary));
         OnPropertyChanged(nameof(Preview));
         OnPropertyChanged(nameof(PreviewTip));
         OnPropertyChanged(nameof(DetailSummary));
+        OnPropertyChanged(nameof(CopyText));
+        OnPropertyChanged(nameof(HasCopyText));
         OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(AccessibleText));
     }
@@ -253,6 +296,8 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
         OnPropertyChanged(nameof(Preview));
         OnPropertyChanged(nameof(PreviewTip));
         OnPropertyChanged(nameof(DetailSummary));
+        OnPropertyChanged(nameof(CopyText));
+        OnPropertyChanged(nameof(HasCopyText));
         OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(AccessibleText));
     }
@@ -381,10 +426,28 @@ public sealed class ChatListActivityRowViewModel : ObservableObject
         ? HasOwnSummary ? OneLine(View.Summary!) : PlanStepSummary ?? BuildFallbackSummary(includeSteps: true)
         : ExplicitSummary ?? BuildFallbackSummary(includeSteps: false);
 
-    /// <summary>Expanded detail summary: shows full explicit text for tools, or fallback summary for plans without recorded entries.</summary>
+    /// <summary>Expanded detail summary: shows full untruncated text for tools, or fallback summary for plans without recorded entries.</summary>
     public string? DetailSummary => IsPlan
         ? (PlanEntries is { Count: > 0 } ? null : Preview)
-        : HasOwnSummary ? View.Summary!.Trim() : !IsRedundantSummary(snapshotSummary) ? snapshotSummary!.Trim() : null;
+        : HasOwnSummary ? View.Summary!.Trim()
+        : !IsRedundantSummary(snapshotDetail) ? snapshotDetail
+        : !IsRedundantSummary(snapshotSummary) ? snapshotSummary!.Trim() : null;
+
+    /// <summary>Original full text for the hover copy-all button.</summary>
+    public string? CopyText => IsPlan
+        ? BuildPlanCopyText()
+        : HasOwnSummary ? View.Summary
+        : !IsRedundantSummary(snapshotDetail) ? snapshotDetail
+        : !IsRedundantSummary(snapshotSummary) ? snapshotSummary : null;
+
+    public bool HasCopyText => !string.IsNullOrEmpty(CopyText);
+
+    private string? BuildPlanCopyText()
+    {
+        if (PlanEntries is { Count: > 0 } entries)
+            return string.Join("\n", entries.Select(step => step.Text));
+        return string.IsNullOrWhiteSpace(DetailSummary) ? null : DetailSummary;
+    }
 
     public string? Timing => StepsText ?? DurationText;
 
@@ -456,6 +519,8 @@ public sealed class ChatListThoughtRowViewModel(MemberViewModel owner, string ke
     public string? Preview => IsExpanded ? null : item?.ThoughtPreview;
     public string? PreviewTip => null;
     public string? Detail => IsExpanded ? item?.Text : null;
+    public string? CopyText => IsExpanded ? item?.Text : null;
+    public bool HasCopyText => !string.IsNullOrEmpty(CopyText);
     public string? Timing => lastKnown ? Loc.T("Background.0025") : item?.IsRunning == true ? item.StatusLabel : item?.DurationText;
     public string StatusIconKind => item?.Status switch
     {
@@ -477,6 +542,8 @@ public sealed class ChatListThoughtRowViewModel(MemberViewModel owner, string ke
             if (!SetProperty(ref expanded, value)) return;
             OnPropertyChanged(nameof(Preview));
             OnPropertyChanged(nameof(Detail));
+            OnPropertyChanged(nameof(CopyText));
+            OnPropertyChanged(nameof(HasCopyText));
         }
     }
 
@@ -510,41 +577,24 @@ public sealed record ChatListActivityTag(string IconKind, string Label, int Coun
 /// <summary>One consecutive friend run. Keep the original row objects for expansion and locating.</summary>
 public sealed class ChatListActivityGroupViewModel : ObservableObject
 {
+    private readonly ObservableCollection<object> items;
     private bool isExpanded;
 
-    public ChatListActivityGroupViewModel(string key, IReadOnlyList<object> items)
+    public ChatListActivityGroupViewModel(string key, IReadOnlyList<object> initialItems)
     {
         Key = key;
-        Items = items;
+        items = new ObservableCollection<object>(initialItems);
         Tags = BuildTags();
         AppLocalization.Current.RegisterWeak(this, static target => ((ChatListActivityGroupViewModel)target).RefreshLabels());
-        Owner = items.Select(row => row switch
-        {
-            ChatListActivityRowViewModel tool => tool.Owner,
-            ChatListThoughtRowViewModel thought => thought.Owner,
-            MessageItemViewModel message => message.Author,
-            _ => null
-        }).FirstOrDefault(member => member is not null);
-        foreach (var background in items.OfType<ChatListBackgroundRowViewModel>())
-            PropertyChangedEventManager.AddHandler(background.Item, OnActivityChanged, nameof(BackgroundTaskItemViewModel.Row));
-        foreach (var activity in items.OfType<ChatListActivityRowViewModel>())
-            PropertyChangedEventManager.AddHandler(activity, OnActivityChanged, nameof(ChatListActivityRowViewModel.Preview));
-        foreach (var thought in items.OfType<ChatListThoughtRowViewModel>())
-            PropertyChangedEventManager.AddHandler(thought, OnActivityChanged, nameof(ChatListThoughtRowViewModel.StatusIconKind));
-        var durations = items.OfType<ChatListActivityRowViewModel>().Select(item => item.View.DurationMs).ToList();
-        if (durations.Count == items.Count && durations.Any(duration => duration.HasValue))
-        {
-            var total = durations.Sum() ?? 0;
-            DurationText = total < 1000 ? $"{total}ms" : $"{total / 1000.0:0.0}s";
-            HasPartialDuration = durations.Any(duration => duration is null);
-        }
+        foreach (var row in items) Subscribe(row);
+        RecomputeMetadata();
     }
 
-    public string Key { get; }
-    public IReadOnlyList<object> Items { get; }
-    public MemberViewModel? Owner { get; }
+    public string Key { get; private set; }
+    public IReadOnlyList<object> Items => items;
+    public MemberViewModel? Owner { get; private set; }
     public string? OwnerName => Owner?.Name ?? Items.OfType<ChatListBackgroundRowViewModel>().FirstOrDefault()?.Item.Owner.Name;
-    public string TimeText => Items[0] switch
+    public string TimeText => items.Count == 0 ? string.Empty : items[0] switch
     {
         ChatListActivityRowViewModel tool => tool.TimeText,
         ChatListThoughtRowViewModel thought => thought.TimeText,
@@ -552,6 +602,142 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
         MessageItemViewModel message => message.TimeText,
         _ => throw new InvalidOperationException()
     };
+
+    /// <summary>
+    /// Updates the grouped items in place so newly appended activities or messages preserve the group's
+    /// WPF container, child containers, and inner scroll position instead of recreating the row at offset 0.
+    /// </summary>
+    internal void UpdateItems(string nextKey, IReadOnlyList<object> run)
+    {
+        if (!string.Equals(Key, nextKey, StringComparison.Ordinal))
+        {
+            Key = nextKey;
+            OnPropertyChanged(nameof(Key));
+        }
+
+        var same = items.Count == run.Count;
+        if (same)
+        {
+            for (var index = 0; index < run.Count; index++)
+            {
+                if (!ReferenceEquals(items[index], run[index]))
+                {
+                    same = false;
+                    break;
+                }
+            }
+        }
+        if (same) return;
+
+        var retained = run.ToHashSet(ReferenceEqualityComparer.Instance);
+        for (var index = items.Count - 1; index >= 0; index--)
+        {
+            if (!retained.Contains(items[index]))
+            {
+                Unsubscribe(items[index]);
+                items.RemoveAt(index);
+            }
+        }
+
+        for (var index = 0; index < run.Count; index++)
+        {
+            if (index < items.Count && ReferenceEquals(items[index], run[index])) continue;
+            var existing = -1;
+            for (var scan = index + 1; scan < items.Count; scan++)
+            {
+                if (ReferenceEquals(items[scan], run[index]))
+                {
+                    existing = scan;
+                    break;
+                }
+            }
+
+            if (existing >= 0)
+            {
+                items.Move(existing, index);
+            }
+            else
+            {
+                Subscribe(run[index]);
+                items.Insert(index, run[index]);
+            }
+        }
+
+        RecomputeMetadata();
+        OnPropertyChanged(nameof(Owner));
+        OnPropertyChanged(nameof(OwnerName));
+        OnPropertyChanged(nameof(TimeText));
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(KindLabel));
+        OnPropertyChanged(nameof(CompactCount));
+        OnPropertyChanged(nameof(DurationText));
+        OnPropertyChanged(nameof(HasDuration));
+        OnPropertyChanged(nameof(HasPartialDuration));
+        OnPropertyChanged(nameof(Timing));
+        RefreshTags();
+        OnPropertyChanged(nameof(StatusIconKind));
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(SummaryPreview));
+        OnPropertyChanged(nameof(HasSummaryPreview));
+        OnPropertyChanged(nameof(PreviewTip));
+        OnPropertyChanged(nameof(AccessibleText));
+    }
+
+    private void Subscribe(object row)
+    {
+        switch (row)
+        {
+            case ChatListBackgroundRowViewModel background:
+                PropertyChangedEventManager.AddHandler(background.Item, OnActivityChanged, nameof(BackgroundTaskItemViewModel.Row));
+                break;
+            case ChatListActivityRowViewModel activity:
+                PropertyChangedEventManager.AddHandler(activity, OnActivityChanged, nameof(ChatListActivityRowViewModel.Preview));
+                break;
+            case ChatListThoughtRowViewModel thought:
+                PropertyChangedEventManager.AddHandler(thought, OnActivityChanged, nameof(ChatListThoughtRowViewModel.StatusIconKind));
+                break;
+        }
+    }
+
+    private void Unsubscribe(object row)
+    {
+        switch (row)
+        {
+            case ChatListBackgroundRowViewModel background:
+                PropertyChangedEventManager.RemoveHandler(background.Item, OnActivityChanged, nameof(BackgroundTaskItemViewModel.Row));
+                break;
+            case ChatListActivityRowViewModel activity:
+                PropertyChangedEventManager.RemoveHandler(activity, OnActivityChanged, nameof(ChatListActivityRowViewModel.Preview));
+                break;
+            case ChatListThoughtRowViewModel thought:
+                PropertyChangedEventManager.RemoveHandler(thought, OnActivityChanged, nameof(ChatListThoughtRowViewModel.StatusIconKind));
+                break;
+        }
+    }
+
+    private void RecomputeMetadata()
+    {
+        Owner = items.Select(row => row switch
+        {
+            ChatListActivityRowViewModel tool => tool.Owner,
+            ChatListThoughtRowViewModel thought => thought.Owner,
+            MessageItemViewModel message => message.Author,
+            _ => null
+        }).FirstOrDefault(member => member is not null);
+
+        var durations = items.OfType<ChatListActivityRowViewModel>().Select(item => item.View.DurationMs).ToList();
+        if (durations.Count == items.Count && durations.Any(duration => duration.HasValue))
+        {
+            var total = durations.Sum() ?? 0;
+            DurationText = total < 1000 ? $"{total}ms" : $"{total / 1000.0:0.0}s";
+            HasPartialDuration = durations.Any(duration => duration is null);
+        }
+        else
+        {
+            DurationText = null;
+            HasPartialDuration = false;
+        }
+    }
 
     private void OnActivityChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -643,9 +829,9 @@ public sealed class ChatListActivityGroupViewModel : ObservableObject
     }).CountBy(category => category)
       .Select(pair => new ChatListActivityTag(pair.Key.Item1, pair.Key.Item2, pair.Value)).ToArray();
 
-    public string? DurationText { get; }
+    public string? DurationText { get; private set; }
     public bool HasDuration => DurationText is not null;
-    public bool HasPartialDuration { get; }
+    public bool HasPartialDuration { get; private set; }
     public string? Timing => HasPartialDuration ? Loc.T("Chat.List.PartialDuration") : DurationText;
     public string StatusIconKind
     {

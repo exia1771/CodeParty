@@ -13,6 +13,7 @@
         <chatViews:InvolvesSelfVisibilityConverter x:Key="InvolvesSelfVisibility" />
         <chatViews:TrueToVisibilityConverter x:Key="VisibleWhenTrue" />
         <chatViews:NarrowRowConverter x:Key="NarrowRow" />
+        <chatViews:HasDetailCopyTextConverter x:Key="HasDetailCopyText" />
         <!-- 胶囊按钮：回复数量、定位这类行内次要操作，沿用凹陷面与既有圆角。 -->
         <Style x:Key="CapsuleButton" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
@@ -258,15 +259,82 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
+        <!-- Align details with the label after padding, marker, time, icon and gap. -->
+        <Style x:Key="AlignedDetailHost" TargetType="Border">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
+            <Setter Property="BorderThickness" Value="0,1,0,0" />
+            <Setter Property="Padding" Value="108,5,12,9" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
+                    <Setter Property="BorderThickness" Value="0" />
+                    <Setter Property="Padding" Value="108,0,12,7" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
 
         <!-- 超长展开详情逐条限高：短内容按自然高度展示，超过上限只在该条内部滚动。 -->
         <Style x:Key="DetailScrollViewer" TargetType="ScrollViewer" BasedOn="{StaticResource DialogScrollViewer}">
             <Setter Property="MaxHeight" Value="280" />
             <Setter Property="CanContentScroll" Value="False" />
             <EventSetter Event="PreviewMouseWheel" Handler="OnDetailPreviewMouseWheel" />
+            <EventSetter Event="Loaded" Handler="OnDetailScrollLoaded" />
+            <EventSetter Event="Unloaded" Handler="OnDetailScrollUnloaded" />
+            <EventSetter Event="ScrollChanged" Handler="OnDetailScrollChanged" />
         </Style>
         <Style x:Key="GroupDetailScrollViewer" TargetType="ScrollViewer" BasedOn="{StaticResource DetailScrollViewer}">
             <Setter Property="MaxHeight" Value="420" />
+        </Style>
+
+        <!-- 悬停在展开详情右上角浮现的复制全部按钮：浮层叠放、不挤压正文、自动避开纵向滚动条。 -->
+        <Style x:Key="DetailCopyButton" TargetType="Button">
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Panel.ZIndex" Value="2" />
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Margin" Value="0,4,4,0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="True" />
+            <Setter Property="IsTabStop" Value="False" />
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="ToolTip" Value="{loc:T Chat.0064}" />
+            <Setter Property="AutomationProperties.Name" Value="{loc:T Chat.0064}" />
+            <Setter Property="AutomationProperties.HelpText" Value="{loc:T Chat.0024}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" CornerRadius="6"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                SnapsToDevicePixels="True">
+                            <controls:HubIcon x:Name="CopyGlyph" Kind="Copy" Width="13" Height="13"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="Copied">
+                                <Setter TargetName="CopyGlyph" Property="Kind" Value="Check" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
         <Style x:Key="RecordHeading" TargetType="Button" BasedOn="{StaticResource ListRowButton}">
@@ -343,84 +411,148 @@
 
 
 
-        <!-- 列表内展开：正文、附件、代码、引用、分支/扩展引用沿用原行为，但不再套一层头像气泡。 -->
+        <!-- 列表内展开：正文、附件、代码、引用、分支/扩展引用沿用原行为，按需惰性实例化，悬停右上角提供原文复制。 -->
         <DataTemplate x:Key="MessageDetail">
-            <StackPanel>
-                <Border Margin="0,0,0,6" Padding="8,3" CornerRadius="0,6,6,0" BorderThickness="3,0,0,0"
-                        BorderBrush="{DynamicResource Brush.Accent}" Background="{DynamicResource Brush.Hover}" HorizontalAlignment="Left"
-                        Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}">
-                    <TextBlock Text="{Binding ReplyToText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                </Border>
-                <Grid Margin="0,0,0,6" HorizontalAlignment="Left"
-                      Visibility="{Binding ContextBranchText, Converter={StaticResource VisibleWhen}}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <controls:HubIcon Grid.Column="0" Kind="Branch" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center"
-                                      Foreground="{DynamicResource Brush.TextSubtle}" />
-                    <TextBlock Grid.Column="1" Text="{Binding ContextBranchText}" Style="{StaticResource Text.Caption}"
-                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="560" VerticalAlignment="Center" />
-                </Grid>
-                <Grid Margin="0,0,0,6" HorizontalAlignment="Left"
-                      Visibility="{Binding ExtensionMentionsText, Converter={StaticResource VisibleWhen}}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <controls:HubIcon Grid.Column="0" Kind="Extensions" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center"
-                                      Foreground="{DynamicResource Brush.AccentStrong}" />
-                    <TextBlock Grid.Column="1" Text="{Binding ExtensionMentionsText}" Style="{StaticResource Text.Caption}"
-                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="560" VerticalAlignment="Center" />
-                </Grid>
-                <controls:SelectableMessage FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" LineHeight="{DynamicResource Line.TimelineBody}" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.TextMuted}" FontWeight="Normal"
-                                            behaviors:RichText.Text="{Binding Body}" behaviors:RichText.IsPlainText="{Binding IsMine}"
-                                            AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
-                                            behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                            behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                            behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                            Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
-                <ContentControl Content="{Binding BubbleAttachments}" ContentTemplate="{DynamicResource AttachmentGalleryTemplate}"
-                                HorizontalContentAlignment="Stretch"
-                                Visibility="{Binding HasBubbleAttachments, Converter={StaticResource VisibleWhen}}" />
-                <ContentControl Content="{Binding}" ContentTemplate="{DynamicResource CodeBlockTemplate}"
-                                HorizontalContentAlignment="Stretch"
-                                Visibility="{Binding HasCode, Converter={StaticResource VisibleWhen}}" />
-                <ContentControl Content="{Binding WebAttachments}" ContentTemplate="{DynamicResource AttachmentGalleryTemplate}"
-                                HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" Margin="0,4,0,0"
-                                Visibility="{Binding HasWebAttachments, Converter={StaticResource VisibleWhen}}" />
-                <StackPanel Orientation="Horizontal" Margin="0,6,0,0" Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}">
-                    <TextBlock Text="{Binding StatusText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Chat.0594}" Margin="8,0,0,0" MinHeight="26" Padding="12,3"
-                            Command="{Binding CancelAttachmentUploadCommand}"
-                            Visibility="{Binding CanCancelAttachmentUpload, Converter={StaticResource VisibleWhen}}" />
-                    <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Chat.0595}" Margin="8,0,0,0" MinHeight="26" Padding="12,3"
-                            Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
-                            Visibility="{Binding IsFailed, Converter={StaticResource VisibleWhen}}" />
-                </StackPanel>
-            </StackPanel>
+            <Grid x:Name="DetailFrame" Background="Transparent">
+                <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                              IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                              DataContextChanged="OnDetailScrollDataContextChanged">
+                    <StackPanel>
+                        <Border Margin="0,0,0,6" Padding="8,3" CornerRadius="0,6,6,0" BorderThickness="3,0,0,0"
+                                BorderBrush="{DynamicResource Brush.Accent}" Background="{DynamicResource Brush.Hover}" HorizontalAlignment="Left"
+                                Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}">
+                            <TextBlock Text="{Binding ReplyToText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                        </Border>
+                        <Grid Margin="0,0,0,6" HorizontalAlignment="Left"
+                              Visibility="{Binding ContextBranchText, Converter={StaticResource VisibleWhen}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <controls:HubIcon Grid.Column="0" Kind="Branch" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource Brush.TextSubtle}" />
+                            <TextBlock Grid.Column="1" Text="{Binding ContextBranchText}" Style="{StaticResource Text.Caption}"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="560" VerticalAlignment="Center" />
+                        </Grid>
+                        <Grid Margin="0,0,0,6" HorizontalAlignment="Left"
+                              Visibility="{Binding ExtensionMentionsText, Converter={StaticResource VisibleWhen}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <controls:HubIcon Grid.Column="0" Kind="Extensions" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource Brush.AccentStrong}" />
+                            <TextBlock Grid.Column="1" Text="{Binding ExtensionMentionsText}" Style="{StaticResource Text.Caption}"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="560" VerticalAlignment="Center" />
+                        </Grid>
+                        <controls:SelectableMessage FontFamily="{DynamicResource Font.TimelineBody}" FontSize="{DynamicResource Size.TimelineBody}" LineHeight="{DynamicResource Line.TimelineBody}" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.TextMuted}" FontWeight="Normal"
+                                                    behaviors:RichText.Text="{Binding Body}" behaviors:RichText.IsPlainText="{Binding IsMine}"
+                                                    AutomationProperties.Name="{loc:T Chat.0592}" FocusVisualStyle="{x:Null}"
+                                                    behaviors:RichText.Names="{Binding DataContext.SelectedGroup.MentionMembers, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                    behaviors:RichText.SelfName="{Binding DataContext.SelectedGroup.UserSelfName, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                    behaviors:RichText.Folder="{Binding DataContext.SelectedGroup.ResourceFolder, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                    Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
+                        <ContentControl Content="{Binding BubbleAttachments}" ContentTemplate="{DynamicResource AttachmentGalleryTemplate}"
+                                        HorizontalContentAlignment="Stretch"
+                                        Visibility="{Binding HasBubbleAttachments, Converter={StaticResource VisibleWhen}}" />
+                        <ContentControl Content="{Binding}" ContentTemplate="{DynamicResource CodeBlockTemplate}"
+                                        HorizontalContentAlignment="Stretch"
+                                        Visibility="{Binding HasCode, Converter={StaticResource VisibleWhen}}" />
+                        <ContentControl Content="{Binding WebAttachments}" ContentTemplate="{DynamicResource AttachmentGalleryTemplate}"
+                                        HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" Margin="0,4,0,0"
+                                        Visibility="{Binding HasWebAttachments, Converter={StaticResource VisibleWhen}}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0" Visibility="{Binding StatusText, Converter={StaticResource VisibleWhen}}">
+                            <TextBlock Text="{Binding StatusText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                            <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Chat.0594}" Margin="8,0,0,0" MinHeight="26" Padding="12,3"
+                                    Command="{Binding CancelAttachmentUploadCommand}"
+                                    Visibility="{Binding CanCancelAttachmentUpload, Converter={StaticResource VisibleWhen}}" />
+                            <Button Style="{StaticResource CardSecondaryButton}" Content="{loc:T Chat.0595}" Margin="8,0,0,0" MinHeight="26" Padding="12,3"
+                                    Command="{x:Static chatViews:ChatView.RetryMessageCommand}" CommandParameter="{Binding}"
+                                    Visibility="{Binding IsFailed, Converter={StaticResource VisibleWhen}}" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+                <Button x:Name="CopyDetailButton" Style="{StaticResource DetailCopyButton}" Click="OnCopyDetailClick" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsMouseOver, ElementName=DetailFrame}" Value="True" />
+                        <Condition Binding="{Binding HasBody}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="CopyDetailButton" Property="Visibility" Value="Visible" />
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsMouseOver, ElementName=DetailFrame}" Value="True" />
+                        <Condition Binding="{Binding HasCode}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="CopyDetailButton" Property="Visibility" Value="Visible" />
+                </MultiDataTrigger>
+                <DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, ElementName=DetailScroll}" Value="Visible">
+                    <Setter TargetName="CopyDetailButton" Property="Margin" Value="0,4,22,0" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
         <DataTemplate x:Key="TaskDetail">
-            <StackPanel>
-                <TextBox Text="{Binding GoalSummary, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
-                         Foreground="{DynamicResource Brush.TextMuted}" />
-                <TextBox Text="{Binding ResultSummary, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
-                         Foreground="{DynamicResource Brush.TextMuted}" Margin="0,4,0,0" />
-                <TextBox Text="{Binding NextStep, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
-                         Foreground="{DynamicResource Brush.TextMuted}" Margin="0,4,0,0" />
-            </StackPanel>
+            <Grid x:Name="DetailFrame" Background="Transparent">
+                <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                              IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                              DataContextChanged="OnDetailScrollDataContextChanged">
+                    <StackPanel>
+                        <TextBox Text="{Binding GoalSummary, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
+                                 Foreground="{DynamicResource Brush.TextMuted}" />
+                        <TextBox Text="{Binding ResultSummary, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
+                                 Foreground="{DynamicResource Brush.TextMuted}" Margin="0,4,0,0" />
+                        <TextBox Text="{Binding NextStep, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
+                                 Foreground="{DynamicResource Brush.TextMuted}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </ScrollViewer>
+                <Button x:Name="CopyDetailButton" Style="{StaticResource DetailCopyButton}" Click="OnCopyDetailClick" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsMouseOver, ElementName=DetailFrame}" Value="True" />
+                        <Condition Binding="{Binding Converter={StaticResource HasDetailCopyText}}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="CopyDetailButton" Property="Visibility" Value="Visible" />
+                </MultiDataTrigger>
+                <DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, ElementName=DetailScroll}" Value="Visible">
+                    <Setter TargetName="CopyDetailButton" Property="Margin" Value="0,4,22,0" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
         <DataTemplate x:Key="DecisionDetail">
-            <StackPanel>
-                <TextBox Text="{Binding Title, Mode=OneWay}" Style="{StaticResource SelectableText}" FontWeight="SemiBold" />
-                <TextBox Text="{Binding Description, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="0,4,0,0"
-                         Foreground="{DynamicResource Brush.TextMuted}"
-                         Visibility="{Binding HasDescription, Converter={StaticResource VisibleWhen}}" />
-                <TextBox Text="{Binding StatusText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
-                         Foreground="{DynamicResource Brush.TextMuted}" Margin="0,4,0,0" />
-            </StackPanel>
+            <Grid x:Name="DetailFrame" Background="Transparent">
+                <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                              IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                              DataContextChanged="OnDetailScrollDataContextChanged">
+                    <StackPanel>
+                        <TextBox Text="{Binding Title, Mode=OneWay}" Style="{StaticResource SelectableText}" FontWeight="SemiBold" />
+                        <TextBox Text="{Binding Description, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="0,4,0,0"
+                                 Foreground="{DynamicResource Brush.TextMuted}"
+                                 Visibility="{Binding HasDescription, Converter={StaticResource VisibleWhen}}" />
+                        <TextBox Text="{Binding StatusText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
+                                 Foreground="{DynamicResource Brush.TextMuted}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </ScrollViewer>
+                <Button x:Name="CopyDetailButton" Style="{StaticResource DetailCopyButton}" Click="OnCopyDetailClick" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsMouseOver, ElementName=DetailFrame}" Value="True" />
+                        <Condition Binding="{Binding Converter={StaticResource HasDetailCopyText}}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="CopyDetailButton" Property="Visibility" Value="Visible" />
+                </MultiDataTrigger>
+                <DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, ElementName=DetailScroll}" Value="Visible">
+                    <Setter TargetName="CopyDetailButton" Property="Margin" Value="0,4,22,0" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
         <DataTemplate x:Key="MessageRow">
@@ -494,11 +626,7 @@
                     </Border>
                 </Grid>
                 <Border x:Name="DetailHost" Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
-                    <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
-                                  IsVisibleChanged="OnDetailScrollVisibilityChanged"
-                                  DataContextChanged="OnDetailScrollDataContextChanged">
-                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MessageDetail}" HorizontalContentAlignment="Stretch" />
-                    </ScrollViewer>
+                    <ContentControl x:Name="DetailPresenter" Focusable="False" HorizontalContentAlignment="Stretch" />
                 </Border>
             </StackPanel>
             </Border>
@@ -526,6 +654,8 @@
                 </Trigger>
                 <DataTrigger Binding="{Binding IsListExpanded}" Value="True">
                     <Setter TargetName="RowButton" Property="ToolTip" Value="{loc:T Chat.List.Collapse}" />
+                    <Setter TargetName="DetailPresenter" Property="Content" Value="{Binding}" />
+                    <Setter TargetName="DetailPresenter" Property="ContentTemplate" Value="{StaticResource MessageDetail}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=chatViews:ChatListView}, Converter={StaticResource NarrowRow}, ConverterParameter=600}" Value="True">
                     <Setter TargetName="QuoteCapsule" Property="MaxWidth" Value="84" />
@@ -570,7 +700,7 @@
                             <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
                                           IsVisibleChanged="OnDetailScrollVisibilityChanged"
                                           DataContextChanged="OnDetailScrollDataContextChanged">
-                                <ContentControl Content="{Binding}" Tag="TimelineApproval" HorizontalContentAlignment="Stretch" />
+                                <ContentControl x:Name="ApprovalCardPresenter" Tag="TimelineApproval" HorizontalContentAlignment="Stretch" />
                             </ScrollViewer>
                         </StackPanel>
                     </Border>
@@ -599,6 +729,7 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsListExpanded}" Value="True">
                     <Setter TargetName="ApprovalTitle" Property="TextWrapping" Value="Wrap" />
+                    <Setter TargetName="ApprovalCardPresenter" Property="Content" Value="{Binding}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -631,11 +762,16 @@
                         <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
                                       IsVisibleChanged="OnDetailScrollVisibilityChanged"
                                       DataContextChanged="OnDetailScrollDataContextChanged">
-                            <ItemsControl ItemsSource="{Binding Cards}" Focusable="False" />
+                            <ItemsControl x:Name="RunCards" Focusable="False" />
                         </ScrollViewer>
                     </Border>
                 </StackPanel>
             </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsListExpanded}" Value="True">
+                    <Setter TargetName="RunCards" Property="ItemsSource" Value="{Binding Cards}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
         <DataTemplate x:Key="TaskRow">
             <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
@@ -664,14 +800,16 @@
                         </Grid>
                     </Button>
                     <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
-                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
-                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
-                                      DataContextChanged="OnDetailScrollDataContextChanged">
-                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource TaskDetail}" HorizontalContentAlignment="Stretch" />
-                        </ScrollViewer>
+                        <ContentControl x:Name="DetailPresenter" Focusable="False" HorizontalContentAlignment="Stretch" />
                     </Border>
                 </StackPanel>
             </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsListExpanded}" Value="True">
+                    <Setter TargetName="DetailPresenter" Property="Content" Value="{Binding}" />
+                    <Setter TargetName="DetailPresenter" Property="ContentTemplate" Value="{StaticResource TaskDetail}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
         <DataTemplate x:Key="DecisionRow">
             <Border Style="{StaticResource Record}" Tag="{Binding IsListExpanded}">
@@ -700,14 +838,16 @@
                         </Grid>
                     </Button>
                     <Border Style="{StaticResource RowDetailHost}" Visibility="{Binding IsListExpanded, Converter={StaticResource VisibleWhen}}">
-                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
-                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
-                                      DataContextChanged="OnDetailScrollDataContextChanged">
-                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource DecisionDetail}" HorizontalContentAlignment="Stretch" />
-                        </ScrollViewer>
+                        <ContentControl x:Name="DetailPresenter" Focusable="False" HorizontalContentAlignment="Stretch" />
                     </Border>
                 </StackPanel>
             </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsListExpanded}" Value="True">
+                    <Setter TargetName="DetailPresenter" Property="Content" Value="{Binding}" />
+                    <Setter TargetName="DetailPresenter" Property="ContentTemplate" Value="{StaticResource DecisionDetail}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
         <DataTemplate x:Key="PhaseRow">
@@ -803,6 +943,70 @@
             </Button>
         </DataTemplate>
 
+        <DataTemplate x:Key="BackgroundDetailBody">
+            <Grid x:Name="DetailFrame" Background="Transparent">
+                <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                              IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                              DataContextChanged="OnDetailScrollDataContextChanged">
+                    <StackPanel>
+                        <TextBox Text="{Binding DetailTitle, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
+                                 Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,4" />
+                        <Border Background="{DynamicResource Brush.Surface.Sunken}" CornerRadius="6" Padding="10,8" Margin="0,0,0,4"
+                                Visibility="{Binding Item.HasDetail, Converter={StaticResource VisibleWhen}}">
+                            <TextBox Text="{Binding Item.Detail, Mode=OneWay}" Style="{StaticResource SelectableText}"
+                                     FontFamily="{StaticResource Font.Code}" FontSize="13" Foreground="{DynamicResource Brush.TextMuted}" />
+                        </Border>
+                        <TextBox Text="{Binding Item.Result, Mode=OneWay}" Style="{StaticResource SelectableDetailText}" Margin="0,4,0,0"
+                                 Visibility="{Binding Item.HasResult, Converter={StaticResource VisibleWhen}}" />
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource ChatJump}" Click="OnLocateInChatClick"
+                                    Visibility="{Binding UserAnchorMessageId, Converter={StaticResource VisibleWhen}}" />
+                            <TextBox Text="{Binding Item.TimesText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="0,4,0,0" />
+                        </DockPanel>
+                        <StackPanel Visibility="{Binding Item.HasHistorySection, Converter={StaticResource VisibleWhen}}">
+                            <DockPanel Margin="0,4,0,0">
+                                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26"
+                                        Command="{Binding Item.RetryHistoryCommand}" ToolTip="{loc:T Chat.0781}" AutomationProperties.Name="{loc:T Chat.0781}"
+                                        Visibility="{Binding Item.CanRetryHistory, Converter={StaticResource VisibleWhen}}">
+                                    <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
+                                </Button>
+                                <TextBox Text="{Binding Item.HistoryMessage, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" />
+                            </DockPanel>
+                            <TextBox Text="{Binding Item.HistoryStaleText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
+                                     Foreground="{DynamicResource Brush.Warning}"
+                                     Visibility="{Binding Item.IsHistoryStale, Converter={StaticResource VisibleWhen}}" />
+                            <ItemsControl ItemsSource="{Binding Item.Operations}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <DockPanel Margin="0,4" AutomationProperties.Name="{Binding AccessibleName}">
+                                            <controls:HubIcon Kind="{Binding CategoryIcon}" Width="14" Height="14" Margin="0,0,8,0"
+                                                              Foreground="{DynamicResource Brush.TextMuted}" />
+                                            <TextBox DockPanel.Dock="Right" Text="{Binding StatusLabel, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0" />
+                                            <TextBox DockPanel.Dock="Right" Text="{Binding DurationText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0" />
+                                            <TextBox Text="{Binding Title, Mode=OneWay}" Style="{StaticResource SelectableText}" />
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+                <Button x:Name="CopyDetailButton" Style="{StaticResource DetailCopyButton}" Click="OnCopyDetailClick" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsMouseOver, ElementName=DetailFrame}" Value="True" />
+                        <Condition Binding="{Binding HasCopyText}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="CopyDetailButton" Property="Visibility" Value="Visible" />
+                </MultiDataTrigger>
+                <DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, ElementName=DetailScroll}" Value="Visible">
+                    <Setter TargetName="CopyDetailButton" Property="Margin" Value="0,4,22,0" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
         <DataTemplate x:Key="BackgroundRow">
             <Border Style="{StaticResource Record}" Tag="{Binding Item.IsExpanded}">
                 <StackPanel>
@@ -835,52 +1039,7 @@
                         </Grid>
                     </Button>
                     <Border x:Name="BackgroundDetail" Style="{StaticResource RowDetailHost}" Visibility="{Binding Item.IsExpanded, Converter={StaticResource VisibleWhen}}">
-                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
-                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
-                                      DataContextChanged="OnDetailScrollDataContextChanged">
-                            <StackPanel>
-                                <TextBox Text="{Binding Title, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
-                                         Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,4" />
-                                <Border Background="{DynamicResource Brush.Surface.Sunken}" CornerRadius="6" Padding="10,8" Margin="0,0,0,4"
-                                        Visibility="{Binding Item.HasDetail, Converter={StaticResource VisibleWhen}}">
-                                    <TextBox Text="{Binding Item.Detail, Mode=OneWay}" Style="{StaticResource SelectableText}"
-                                             FontFamily="{StaticResource Font.Code}" FontSize="13" Foreground="{DynamicResource Brush.TextMuted}" />
-                                </Border>
-                                <TextBox Text="{Binding Item.Result, Mode=OneWay}" Style="{StaticResource SelectableDetailText}" Margin="0,4,0,0"
-                                         Visibility="{Binding Item.HasResult, Converter={StaticResource VisibleWhen}}" />
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" Style="{StaticResource ChatJump}" Click="OnLocateInChatClick"
-                                            Visibility="{Binding UserAnchorMessageId, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBox Text="{Binding Item.TimesText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="0,4,0,0" />
-                                </DockPanel>
-                                <StackPanel Visibility="{Binding Item.HasHistorySection, Converter={StaticResource VisibleWhen}}">
-                                    <DockPanel Margin="0,4,0,0">
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26"
-                                                Command="{Binding Item.RetryHistoryCommand}" ToolTip="{loc:T Chat.0781}" AutomationProperties.Name="{loc:T Chat.0781}"
-                                                Visibility="{Binding Item.CanRetryHistory, Converter={StaticResource VisibleWhen}}">
-                                            <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
-                                        </Button>
-                                        <TextBox Text="{Binding Item.HistoryMessage, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" />
-                                    </DockPanel>
-                                    <TextBox Text="{Binding Item.HistoryStaleText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
-                                             Foreground="{DynamicResource Brush.Warning}"
-                                             Visibility="{Binding Item.IsHistoryStale, Converter={StaticResource VisibleWhen}}" />
-                                    <ItemsControl ItemsSource="{Binding Item.Operations}" Focusable="False">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <DockPanel Margin="0,4" AutomationProperties.Name="{Binding AccessibleName}">
-                                                    <controls:HubIcon Kind="{Binding CategoryIcon}" Width="14" Height="14" Margin="0,0,8,0"
-                                                                      Foreground="{DynamicResource Brush.TextMuted}" />
-                                                    <TextBox DockPanel.Dock="Right" Text="{Binding StatusLabel, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0" />
-                                                    <TextBox DockPanel.Dock="Right" Text="{Binding DurationText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0" />
-                                                    <TextBox Text="{Binding Title, Mode=OneWay}" Style="{StaticResource SelectableText}" />
-                                                </DockPanel>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </StackPanel>
-                            </StackPanel>
-                        </ScrollViewer>
+                        <ContentControl x:Name="DetailPresenter" Focusable="False" HorizontalContentAlignment="Stretch" />
                     </Border>
                 </StackPanel>
             </Border>
@@ -898,6 +1057,10 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsRunning}" Value="True">
                     <Setter TargetName="State" Property="Foreground" Value="{Binding Foreground, ElementName=Glyph}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Item.IsExpanded}" Value="True">
+                    <Setter TargetName="DetailPresenter" Property="Content" Value="{Binding}" />
+                    <Setter TargetName="DetailPresenter" Property="ContentTemplate" Value="{StaticResource BackgroundDetailBody}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -1024,80 +1187,131 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
+        <DataTemplate x:Key="ThoughtDetailBody">
+            <Grid x:Name="DetailFrame" Background="Transparent">
+                <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                              IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                              DataContextChanged="OnDetailScrollDataContextChanged">
+                    <TextBox x:Name="ThoughtText" Text="{Binding Detail, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
+                             Foreground="{DynamicResource Brush.TextSubtle}" AutomationProperties.Name="{loc:T Work.0168}" />
+                </ScrollViewer>
+                <Button x:Name="CopyDetailButton" Style="{StaticResource DetailCopyButton}" Click="OnCopyDetailClick" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsMouseOver, ElementName=DetailFrame}" Value="True" />
+                        <Condition Binding="{Binding HasCopyText}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="CopyDetailButton" Property="Visibility" Value="Visible" />
+                </MultiDataTrigger>
+                <DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, ElementName=DetailScroll}" Value="Visible">
+                    <Setter TargetName="CopyDetailButton" Property="Margin" Value="0,4,22,0" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
         <DataTemplate x:Key="ThoughtRow">
             <Border Style="{StaticResource Record}" Tag="{Binding IsExpanded}">
                 <StackPanel>
                     <Button x:Name="RowButton" Style="{StaticResource ActivityHeading}" Tag="{Binding IsExpanded}" Click="OnRowClick"
                             Content="{Binding}" ContentTemplate="{StaticResource ActivityHeader}" />
-                    <Border x:Name="ThoughtDetail" Style="{StaticResource RowDetailHost}" Padding="108,5,12,9"
+                    <Border x:Name="ThoughtDetail" Style="{StaticResource AlignedDetailHost}"
                             IsVisibleChanged="OnActivityDetailVisibilityChanged"
                             Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
-                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
-                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
-                                      DataContextChanged="OnDetailScrollDataContextChanged">
-                            <TextBox x:Name="ThoughtText" Text="{Binding Detail, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
-                                     Foreground="{DynamicResource Brush.TextSubtle}" AutomationProperties.Name="{loc:T Work.0168}" />
-                        </ScrollViewer>
+                        <ContentControl x:Name="DetailPresenter" Focusable="False" HorizontalContentAlignment="Stretch" />
                     </Border>
                 </StackPanel>
             </Border>
             <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
-                    <Setter TargetName="ThoughtDetail" Property="BorderThickness" Value="0" />
-                    <Setter TargetName="ThoughtDetail" Property="Padding" Value="108,0,12,7" />
+                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                    <Setter TargetName="DetailPresenter" Property="Content" Value="{Binding}" />
+                    <Setter TargetName="DetailPresenter" Property="ContentTemplate" Value="{StaticResource ThoughtDetailBody}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
         <DataTemplate x:Key="ActivityDetailBody">
-            <StackPanel>
-                <TextBox x:Name="FullSummary" Text="{Binding DetailSummary, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
-                         Margin="0,0,8,4" Foreground="{DynamicResource Brush.TextMuted}"
-                         Visibility="{Binding DetailSummary, Converter={StaticResource VisibleWhen}}" />
-                <WrapPanel x:Name="ActivityMetadata" VerticalAlignment="Center">
-                    <TextBox x:Name="ActivityStatus" Text="{Binding StatusText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
-                             Foreground="{DynamicResource Brush.TextMuted}" />
-                    <TextBox Text="{Binding TimeRange, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0" />
-                    <TextBox Text="{Binding MetaText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0"
-                             Visibility="{Binding MetaText, Converter={StaticResource VisibleWhen}}" />
-                </WrapPanel>
-                <ItemsControl ItemsSource="{Binding PlanEntries}" Focusable="False" Margin="0,0,16,0">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border x:Name="StepBand" CornerRadius="6" Padding="8,5" Margin="0,1">
-                                <DockPanel>
-                                    <controls:HubIcon x:Name="Step" Kind="Clock" Width="14" Height="14" Margin="0,0,9,0"
-                                                      ToolTip="{loc:T Work.0226}" AutomationProperties.Name="{loc:T Work.0226}"
-                                                      Foreground="{DynamicResource Brush.TextSubtle}" />
-                                    <TextBox x:Name="StepCount" DockPanel.Dock="Right" Text="{Binding CountText, Mode=OneWay}"
-                                             Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0"
-                                             Visibility="{Binding CountText, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBox x:Name="StepText" Text="{Binding Text, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
-                                             Foreground="{DynamicResource Brush.TextSubtle}" />
-                                </DockPanel>
-                            </Border>
-                            <DataTemplate.Triggers>
-                                <DataTrigger Binding="{Binding Status}" Value="completed">
-                                    <Setter TargetName="Step" Property="Kind" Value="Check" />
-                                    <Setter TargetName="Step" Property="ToolTip" Value="{loc:T Chat.List.Status.Check}" />
-                                    <Setter TargetName="Step" Property="AutomationProperties.Name" Value="{loc:T Chat.List.Status.Check}" />
-                                    <Setter TargetName="Step" Property="Foreground" Value="{DynamicResource Brush.Accent}" />
-                                    <Setter TargetName="StepText" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding Status}" Value="in_progress">
-                                    <Setter TargetName="StepBand" Property="Background" Value="{DynamicResource Brush.Timeline.PlanSoft}" />
-                                    <Setter TargetName="Step" Property="Kind" Value="Play" />
-                                    <Setter TargetName="Step" Property="ToolTip" Value="{loc:T Ui.0053}" />
-                                    <Setter TargetName="Step" Property="AutomationProperties.Name" Value="{loc:T Ui.0053}" />
-                                    <Setter TargetName="Step" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
-                                    <Setter TargetName="StepText" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
-                                    <Setter TargetName="StepText" Property="FontWeight" Value="SemiBold" />
-                                </DataTrigger>
-                            </DataTemplate.Triggers>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </StackPanel>
+            <Grid x:Name="DetailFrame" Background="Transparent">
+                <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
+                              IsVisibleChanged="OnDetailScrollVisibilityChanged"
+                              DataContextChanged="OnDetailScrollDataContextChanged">
+                    <StackPanel>
+                        <Border x:Name="SummarySurface" Margin="0,0,8,4"
+                                Visibility="{Binding DetailSummary, Converter={StaticResource VisibleWhen}}">
+                            <TextBox x:Name="FullSummary" Text="{Binding DetailSummary, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
+                                     Foreground="{DynamicResource Brush.TextMuted}" />
+                        </Border>
+                        <WrapPanel x:Name="ActivityMetadata" VerticalAlignment="Center">
+                            <TextBox x:Name="ActivityStatus" Text="{Binding StatusText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}"
+                                     Foreground="{DynamicResource Brush.TextMuted}" />
+                            <TextBox Text="{Binding TimeRange, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0" />
+                            <TextBox Text="{Binding MetaText, Mode=OneWay}" Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0"
+                                     Visibility="{Binding MetaText, Converter={StaticResource VisibleWhen}}" />
+                        </WrapPanel>
+                        <ItemsControl ItemsSource="{Binding PlanEntries}" Focusable="False" Margin="0,0,16,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="StepBand" CornerRadius="6" Padding="8,5" Margin="0,1">
+                                        <DockPanel>
+                                            <controls:HubIcon x:Name="Step" Kind="Clock" Width="14" Height="14" Margin="0,0,9,0"
+                                                              ToolTip="{loc:T Work.0226}" AutomationProperties.Name="{loc:T Work.0226}"
+                                                              Foreground="{DynamicResource Brush.TextSubtle}" />
+                                            <TextBox x:Name="StepCount" DockPanel.Dock="Right" Text="{Binding CountText, Mode=OneWay}"
+                                                     Style="{StaticResource SelectableDetailMeta}" Margin="8,0,0,0"
+                                                     Visibility="{Binding CountText, Converter={StaticResource VisibleWhen}}" />
+                                            <TextBox x:Name="StepText" Text="{Binding Text, Mode=OneWay}" Style="{StaticResource SelectableDetailText}"
+                                                     Foreground="{DynamicResource Brush.TextSubtle}" />
+                                        </DockPanel>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding Status}" Value="completed">
+                                            <Setter TargetName="Step" Property="Kind" Value="Check" />
+                                            <Setter TargetName="Step" Property="ToolTip" Value="{loc:T Chat.List.Status.Check}" />
+                                            <Setter TargetName="Step" Property="AutomationProperties.Name" Value="{loc:T Chat.List.Status.Check}" />
+                                            <Setter TargetName="Step" Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+                                            <Setter TargetName="StepText" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="in_progress">
+                                            <Setter TargetName="StepBand" Property="Background" Value="{DynamicResource Brush.Timeline.PlanSoft}" />
+                                            <Setter TargetName="Step" Property="Kind" Value="Play" />
+                                            <Setter TargetName="Step" Property="ToolTip" Value="{loc:T Ui.0053}" />
+                                            <Setter TargetName="Step" Property="AutomationProperties.Name" Value="{loc:T Ui.0053}" />
+                                            <Setter TargetName="Step" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
+                                            <Setter TargetName="StepText" Property="Foreground" Value="{DynamicResource Brush.Timeline.Plan}" />
+                                            <Setter TargetName="StepText" Property="FontWeight" Value="SemiBold" />
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </ScrollViewer>
+                <Button x:Name="CopyDetailButton" Style="{StaticResource DetailCopyButton}" Click="OnCopyDetailClick" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsCommand}" Value="True">
+                    <Setter TargetName="SummarySurface" Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+                    <Setter TargetName="SummarySurface" Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
+                    <Setter TargetName="SummarySurface" Property="BorderThickness" Value="1" />
+                    <Setter TargetName="SummarySurface" Property="CornerRadius" Value="6" />
+                    <Setter TargetName="SummarySurface" Property="Padding" Value="10,7" />
+                    <Setter TargetName="SummarySurface" Property="Margin" Value="0,0,0,6" />
+                    <Setter TargetName="FullSummary" Property="FontFamily" Value="{StaticResource Font.Code}" />
+                    <Setter TargetName="FullSummary" Property="FontSize" Value="12.5" />
+                    <Setter TargetName="FullSummary" Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsMouseOver, ElementName=DetailFrame}" Value="True" />
+                        <Condition Binding="{Binding HasCopyText}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="CopyDetailButton" Property="Visibility" Value="Visible" />
+                </MultiDataTrigger>
+                <DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, ElementName=DetailScroll}" Value="Visible">
+                    <Setter TargetName="CopyDetailButton" Property="Margin" Value="0,4,22,0" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
         <DataTemplate x:Key="ActivityRow">
             <Border Style="{StaticResource Record}" Tag="{Binding IsExpanded}">
@@ -1113,14 +1327,10 @@
                         </Button.ContextMenu>
                     </Button>
                     <!-- Align details with the label after padding, marker, time, icon and gap. -->
-                    <Border x:Name="ActivityDetail" Style="{StaticResource RowDetailHost}" Padding="108,5,4,9"
+                    <Border x:Name="ActivityDetail" Style="{StaticResource AlignedDetailHost}"
                             IsVisibleChanged="OnActivityDetailVisibilityChanged"
                             Visibility="{Binding IsExpanded, Converter={StaticResource VisibleWhen}}">
-                        <ScrollViewer x:Name="DetailScroll" Style="{StaticResource DetailScrollViewer}"
-                                      IsVisibleChanged="OnDetailScrollVisibilityChanged"
-                                      DataContextChanged="OnDetailScrollDataContextChanged">
-                            <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ActivityDetailBody}" />
-                        </ScrollViewer>
+                        <ContentControl x:Name="DetailPresenter" Focusable="False" HorizontalContentAlignment="Stretch" />
                     </Border>
                 </StackPanel>
             </Border>
@@ -1128,9 +1338,9 @@
                 <DataTrigger Binding="{Binding UserAnchorMessageId}" Value="{x:Null}">
                     <Setter TargetName="RowButton" Property="ContextMenu" Value="{x:Null}" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="Details">
-                    <Setter TargetName="ActivityDetail" Property="BorderThickness" Value="0" />
-                    <Setter TargetName="ActivityDetail" Property="Padding" Value="108,0,4,7" />
+                <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                    <Setter TargetName="DetailPresenter" Property="Content" Value="{Binding}" />
+                    <Setter TargetName="DetailPresenter" Property="ContentTemplate" Value="{StaticResource ActivityDetailBody}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>

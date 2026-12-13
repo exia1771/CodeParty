@@ -1,12 +1,14 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -36,8 +38,30 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
     public static readonly DependencyProperty GroupProperty = DependencyProperty.Register(
         nameof(Group), typeof(GroupViewModel), typeof(ChatListView), new PropertyMetadata(null, OnGroupChanged));
 
+    private const double DetailBottomTolerance = 8d;
+
+    private sealed class DetailScrollRecord
+    {
+        public bool FollowBottom { get; set; } = true;
+        public double? SavedOffset { get; set; }
+    }
+
+    private sealed class DetailScrollTracker
+    {
+        public string? Key { get; set; }
+        public object? BoundDataContext { get; set; }
+        public DetailScrollRecord Record { get; set; } = new();
+        public bool PendingAutoScrollToEnd { get; set; }
+        public double TargetAutoOffset { get; set; }
+        public bool CatchUpQueued { get; set; }
+        public bool PendingRestore { get; set; }
+    }
+
     // BackgroundTasksViewModel retains the item by BackgroundTaskKey, replacing only its Row on progress.
     private readonly ConditionalWeakTable<BackgroundTaskItemViewModel, ChatListBackgroundRowViewModel> backgroundRows = new();
+    private readonly ConditionalWeakTable<ScrollViewer, DetailScrollTracker> scrollTrackers = new();
+    private readonly ConditionalWeakTable<Button, DispatcherTimer> copyFeedbackTimers = new();
+    private readonly Dictionary<string, DetailScrollRecord> expandedScrollStates = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, ChatListPhaseRowViewModel> phaseRows = [];
     private readonly Dictionary<Guid, ChatListCollapsedPhaseViewModel> collapsedPhaseRows = [];
     private readonly Dictionary<string, ChatListActivityGroupViewModel> activityGroups = [];
@@ -144,6 +168,9 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Filter)));
         }
     }
+
+    /// <summary>Optional test hook for verifying copy-all clicks without racing with the desktop clipboard.</summary>
+    internal Func<string, bool>? CopyTextWriter { get; set; }
 
     /// <summary>The DTO-backed activity feed; tests can inject a page through <see cref="TimelineActivitiesViewModel.ApplyPage"/>.</summary>
     public TimelineActivitiesViewModel? Activities => observedGroup?.TimelineActivities;
@@ -420,7 +447,14 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             Rows.UpdateLayout();
             if (Rows.ItemContainerGenerator.ContainerFromItem(current) is DependencyObject container
                 && FindGroupDetails(container)?.ItemContainerGenerator.ContainerFromItem(row) is FrameworkElement child)
+            {
+                if (FindDescendant<ScrollViewer>(container) is { Name: "GroupDetailScroll" } groupScroll
+                    && scrollTrackers.TryGetValue(groupScroll, out var groupTracker))
+                {
+                    groupTracker.PendingAutoScrollToEnd = false;
+                }
                 child.BringIntoView();
+            }
         });
         return true;
     }
@@ -535,6 +569,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         phaseRows.Clear();
         collapsedPhaseRows.Clear();
         activityGroups.Clear();
+        expandedScrollStates.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
@@ -635,6 +670,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         phaseRows.Clear();
         collapsedPhaseRows.Clear();
         activityGroups.Clear();
+        expandedScrollStates.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
@@ -654,6 +690,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         phaseRows.Clear();
         collapsedPhaseRows.Clear();
         activityGroups.Clear();
+        expandedScrollStates.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
@@ -752,6 +789,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         phaseRows.Clear();
         collapsedPhaseRows.Clear();
         activityGroups.Clear();
+        expandedScrollStates.Clear();
         ClearThoughtRows();
         expandedPhases.Clear();
         autoOpenedCards.Clear();
@@ -837,7 +875,12 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                 var key = RunKey(row);
                 if (friend != previous) start = key;
                 // An older page can extend a run ahead of its original (possibly filtered) first item.
-                else if (activityGroups.Remove(key, out var saved)) activityGroups.TryAdd(start!, saved);
+                else if (activityGroups.Remove(key, out var saved))
+                {
+                    activityGroups.TryAdd(start!, saved);
+                    if (expandedScrollStates.Remove($"group:{key}", out var scrollState))
+                        expandedScrollStates.TryAdd($"group:{start!}", scrollState);
+                }
                 boundaries[row] = start!;
             }
             previous = friend;
@@ -875,8 +918,10 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             }
             var run = rows.GetRange(first, index - first);
             activityGroups.TryGetValue(key, out var group);
-            if (group?.Key != key || !group.Items.SequenceEqual(run))
-                group = activityGroups[key] = new ChatListActivityGroupViewModel(key, run) { IsExpanded = group?.IsExpanded ?? false };
+            if (group is null)
+                group = activityGroups[key] = new ChatListActivityGroupViewModel(key, run);
+            else
+                group.UpdateItems(key, run);
             result.Add(group);
         }
         return result;
@@ -1144,16 +1189,17 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             }
             else if (row.HasOwnSummary)
             {
-                row.AttachSnapshotSummary(null);
+                row.AttachSnapshotSummary(null, null);
             }
             else if (plans.Count == 0)
             {
-                row.AttachSnapshotSummary(null);
+                row.AttachSnapshotSummary(null, null);
             }
             else
             {
                 workIndex ??= WorkSummaryIndex.Create(group, plans, items, currentBranchId);
-                row.AttachSnapshotSummary(workIndex.Resolve(row, currentBranchId));
+                var (summary, detail) = workIndex.Resolve(row, currentBranchId);
+                row.AttachSnapshotSummary(summary, detail);
             }
         }
     }
@@ -1404,11 +1450,11 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
             return new WorkSummaryIndex(byActivityId, byPlanMembership, byPlanAgentWithMembership, byPlanAgentWithoutMembership);
         }
 
-        public string? Resolve(ChatListActivityRowViewModel row, Guid currentBranchId)
+        public (string? Summary, string? Detail) Resolve(ChatListActivityRowViewModel row, Guid currentBranchId)
         {
             var view = row.View;
-            if (string.IsNullOrEmpty(view.SessionKey)) return null;
-            if (currentBranchId != Guid.Empty && view.BranchId != Guid.Empty && view.BranchId != currentBranchId) return null;
+            if (string.IsNullOrEmpty(view.SessionKey)) return default;
+            if (currentBranchId != Guid.Empty && view.BranchId != Guid.Empty && view.BranchId != currentBranchId) return default;
 
             if (byActivityId is not null
                 && view.MembershipId != Guid.Empty
@@ -1418,7 +1464,7 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                 && (row.Owner?.ParticipationConnectorId ?? Guid.Empty) == hashed.ConnectorId
                 && MatchesWorkScope(view, hashed.Plan, currentBranchId))
             {
-                return SelectWorkSummary(hashed.Item, row);
+                return SelectWorkContent(hashed.Item, row);
             }
 
             var kindBucket = KindBucketForSubtype(view.Subtype);
@@ -1458,20 +1504,81 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                     Scan(byPlanAgentWithoutMembership, new FallbackKey(view.BranchId, view.AgentId, view.SessionKey, kindBucket, view.StartedAt));
             }
 
-            return count == 1 && unique is not null ? SelectWorkSummary(unique, row) : null;
+            return count == 1 && unique is not null ? SelectWorkContent(unique, row) : default;
         }
     }
 
-    private static string? SelectWorkSummary(WorkItemViewModel item, ChatListActivityRowViewModel row)
+    private static (string? Summary, string? Detail) SelectWorkContent(WorkItemViewModel item, ChatListActivityRowViewModel row)
     {
-        if (item.IsThought) return null;
+        if (item.IsThought) return default;
         var summary = item.SummaryText?.Trim();
-        if (string.IsNullOrWhiteSpace(summary)) return null;
-        if (string.Equals(summary, row.KindLabel, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(summary, item.KindLabel, StringComparison.OrdinalIgnoreCase)
-            || (!string.IsNullOrWhiteSpace(row.View.Subtype) && string.Equals(summary, row.View.Subtype, StringComparison.OrdinalIgnoreCase)))
-            return null;
-        return summary;
+        if (string.IsNullOrWhiteSpace(summary) || IsRedundantWorkLabel(summary, item, row))
+            summary = null;
+
+        var detail = BuildWorkDetail(item, row);
+        if (summary is null && detail is null) return default;
+        return (summary ?? detail, detail ?? summary);
+    }
+
+    private static bool IsRedundantWorkLabel(string text, WorkItemViewModel item, ChatListActivityRowViewModel row) =>
+        string.Equals(text, row.KindLabel, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(text, item.KindLabel, StringComparison.OrdinalIgnoreCase)
+        || (!string.IsNullOrWhiteSpace(row.View.Subtype) && string.Equals(text, row.View.Subtype, StringComparison.OrdinalIgnoreCase));
+
+    private static string? BuildWorkDetail(WorkItemViewModel item, ChatListActivityRowViewModel row)
+    {
+        var resolvedTitle = WorkItemViewModel.ResolveSystemOrLiveTitle(item.Source)?.Trim();
+        if (string.IsNullOrWhiteSpace(resolvedTitle) || IsRedundantWorkLabel(resolvedTitle, item, row))
+            resolvedTitle = null;
+
+        var command = string.IsNullOrWhiteSpace(item.Command) ? null : item.Command!.TrimEnd('\r', '\n');
+        var text = string.IsNullOrWhiteSpace(item.Text) ? null : item.Text!.TrimEnd('\r', '\n');
+
+        string? primary;
+        if (command is not null)
+        {
+            primary = resolvedTitle is not null && !IsPrefixOf(resolvedTitle, command)
+                ? $"{resolvedTitle}\n{command}"
+                : command;
+            if (text is not null && !primary.Contains(text, StringComparison.Ordinal))
+                primary = $"{primary}\n{text}";
+        }
+        else if (text is not null)
+        {
+            primary = resolvedTitle is not null && !IsPrefixOf(resolvedTitle, text)
+                ? $"{resolvedTitle}\n{text}"
+                : text;
+        }
+        else
+        {
+            primary = resolvedTitle;
+        }
+
+        if (item.HasPaths)
+        {
+            if (primary is null)
+                return item.Paths.Count == 1 ? item.Paths[0] : string.Join("\n", item.Paths);
+
+            List<string>? extraPaths = null;
+            for (var index = 0; index < item.Paths.Count; index++)
+            {
+                var path = item.Paths[index];
+                if (string.IsNullOrWhiteSpace(path) || primary.Contains(path, StringComparison.Ordinal)) continue;
+                (extraPaths ??= []).Add(path);
+            }
+            if (extraPaths is not null)
+                primary = $"{primary}\n{string.Join("\n", extraPaths)}";
+        }
+
+        return primary;
+    }
+
+    private static bool IsPrefixOf(string candidate, string full)
+    {
+        var probe = candidate.EndsWith('…') ? candidate[..^1].TrimEnd()
+            : candidate.EndsWith("...", StringComparison.Ordinal) ? candidate[..^3].TrimEnd()
+            : candidate;
+        return probe.Length > 0 && full.TrimStart().StartsWith(probe, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1903,7 +2010,13 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
                 ? Math.Max(1d, viewer.ViewportHeight)
                 : Math.Max(1, SystemParameters.WheelScrollLines) * 16d;
             var delta = args.Delta / (double)Mouse.MouseWheelDeltaForOneLine * step;
-            viewer.ScrollToVerticalOffset(Math.Clamp(viewer.VerticalOffset - delta, 0, viewer.ScrollableHeight));
+            var nextOffset = Math.Clamp(viewer.VerticalOffset - delta, 0, viewer.ScrollableHeight);
+            var tracker = EnsureDetailTracker(viewer);
+            tracker.PendingAutoScrollToEnd = false;
+            tracker.PendingRestore = false;
+            tracker.Record.FollowBottom = viewer.ScrollableHeight - nextOffset <= DetailBottomTolerance;
+            tracker.Record.SavedOffset = nextOffset;
+            viewer.ScrollToVerticalOffset(nextOffset);
             args.Handled = true;
             return;
         }
@@ -1917,16 +2030,346 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         });
     }
 
+    private void OnDetailScrollLoaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ScrollViewer viewer || !viewer.IsVisible) return;
+        var tracker = EnsureDetailTracker(viewer);
+        ApplyDetailScrollPosition(viewer, tracker);
+    }
+
+    private void OnDetailScrollUnloaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is ScrollViewer viewer) HandleDetailScrollDetached(viewer);
+    }
+
     private void OnDetailScrollVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
     {
-        if (args.NewValue is false && IsVisible && sender is ScrollViewer viewer)
-            viewer.ScrollToVerticalOffset(0);
+        if (sender is not ScrollViewer viewer) return;
+        if (args.NewValue is true)
+        {
+            var tracker = EnsureDetailTracker(viewer);
+            ApplyDetailScrollPosition(viewer, tracker);
+            return;
+        }
+
+        if (args.NewValue is false)
+            HandleDetailScrollDetached(viewer);
     }
 
     private void OnDetailScrollDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
     {
-        if (args.OldValue is not null && !ReferenceEquals(args.OldValue, args.NewValue) && sender is ScrollViewer viewer)
-            viewer.ScrollToVerticalOffset(0);
+        if (sender is not ScrollViewer viewer) return;
+        if (args.NewValue is null)
+        {
+            HandleDetailScrollDetached(viewer);
+            return;
+        }
+        var tracker = EnsureDetailTracker(viewer);
+        if (viewer.IsVisible) ApplyDetailScrollPosition(viewer, tracker);
+    }
+
+    private void OnDetailScrollChanged(object sender, ScrollChangedEventArgs args)
+    {
+        if (sender is not ScrollViewer viewer || !ReferenceEquals(args.OriginalSource, viewer) || !viewer.IsVisible) return;
+        if (args.ExtentHeightChange == 0 && args.VerticalChange == 0 && args.ViewportHeightChange == 0) return;
+        var tracker = EnsureDetailTracker(viewer);
+        var reachedBottom = IsAtDetailBottom(viewer);
+
+        if (args.ExtentHeightChange != 0 || args.ViewportHeightChange != 0)
+        {
+            // Layout changes can arrive with WPF un-clamping a prior offset upward (VerticalChange > 0)
+            // or clamping downward as extent shrinks. Only an explicit upward move away from the bottom
+            // breaks follow-bottom during a combined layout pass.
+            if (tracker.Record.FollowBottom)
+            {
+                if (args.VerticalChange < 0 && !reachedBottom)
+                {
+                    tracker.PendingAutoScrollToEnd = false;
+                    tracker.PendingRestore = false;
+                    tracker.Record.FollowBottom = false;
+                    tracker.Record.SavedOffset = viewer.VerticalOffset;
+                    return;
+                }
+
+                if (viewer.ScrollableHeight - viewer.VerticalOffset > 0.5)
+                    ScrollDetailToEnd(viewer, tracker);
+                else
+                {
+                    tracker.PendingAutoScrollToEnd = false;
+                    tracker.Record.SavedOffset = viewer.VerticalOffset;
+                }
+                return;
+            }
+
+            if (tracker.PendingRestore)
+            {
+                if (Math.Abs(viewer.VerticalOffset - tracker.TargetAutoOffset) <= 1.0)
+                {
+                    tracker.PendingRestore = false;
+                    tracker.Record.SavedOffset = viewer.VerticalOffset;
+                }
+                else if (tracker.Record.SavedOffset is { } saved && viewer.ScrollableHeight > 0.5)
+                {
+                    var clamped = Math.Clamp(saved, 0, viewer.ScrollableHeight);
+                    tracker.TargetAutoOffset = clamped;
+                    viewer.ScrollToVerticalOffset(clamped);
+                }
+                return;
+            }
+
+            if (args.VerticalChange > 0 && reachedBottom)
+                tracker.Record.FollowBottom = true;
+            if (args.VerticalChange != 0)
+                tracker.Record.SavedOffset = viewer.VerticalOffset;
+            return;
+        }
+
+        if (tracker.PendingAutoScrollToEnd)
+        {
+            if (args.VerticalChange < 0 && !reachedBottom)
+            {
+                tracker.PendingAutoScrollToEnd = false;
+                tracker.Record.FollowBottom = false;
+                tracker.Record.SavedOffset = viewer.VerticalOffset;
+                return;
+            }
+
+            var matchedTarget = Math.Abs(viewer.VerticalOffset - tracker.TargetAutoOffset) <= 1.0
+                || (args.VerticalChange > 0 && reachedBottom);
+            tracker.PendingAutoScrollToEnd = false;
+            if (matchedTarget && tracker.Record.FollowBottom)
+            {
+                if (viewer.ScrollableHeight - viewer.VerticalOffset > 0.5)
+                    ScrollDetailToEnd(viewer, tracker);
+                else
+                    tracker.Record.SavedOffset = viewer.VerticalOffset;
+                return;
+            }
+        }
+
+        if (tracker.PendingRestore)
+        {
+            var matchedRestore = Math.Abs(viewer.VerticalOffset - tracker.TargetAutoOffset) <= 1.0;
+            tracker.PendingRestore = false;
+            if (matchedRestore)
+            {
+                tracker.Record.SavedOffset = viewer.VerticalOffset;
+                return;
+            }
+        }
+
+        tracker.PendingRestore = false;
+        tracker.Record.FollowBottom = reachedBottom;
+        tracker.Record.SavedOffset = viewer.VerticalOffset;
+    }
+
+    private DetailScrollTracker EnsureDetailTracker(ScrollViewer viewer)
+    {
+        var tracker = scrollTrackers.GetOrCreateValue(viewer);
+        var dataContext = viewer.DataContext;
+        var key = DetailScrollKey(dataContext);
+        if (!string.Equals(tracker.Key, key, StringComparison.Ordinal))
+        {
+            if (tracker.Key is not null && !IsRowExpanded(tracker.BoundDataContext))
+                expandedScrollStates.Remove(tracker.Key);
+
+            tracker.Key = key;
+            tracker.BoundDataContext = dataContext;
+            tracker.PendingAutoScrollToEnd = false;
+            tracker.PendingRestore = false;
+
+            if (key is not null)
+            {
+                if (!expandedScrollStates.TryGetValue(key, out var record))
+                    expandedScrollStates[key] = record = new DetailScrollRecord();
+                tracker.Record = record;
+            }
+            else
+            {
+                tracker.Record = new DetailScrollRecord();
+            }
+        }
+        else
+        {
+            tracker.BoundDataContext = dataContext;
+        }
+
+        return tracker;
+    }
+
+    private void HandleDetailScrollDetached(ScrollViewer viewer)
+    {
+        if (!scrollTrackers.TryGetValue(viewer, out var tracker)) return;
+        if (tracker.Key is not null && !IsRowExpanded(tracker.BoundDataContext))
+        {
+            expandedScrollStates.Remove(tracker.Key);
+            tracker.Record = new DetailScrollRecord();
+            tracker.Key = null;
+        }
+        tracker.PendingAutoScrollToEnd = false;
+        tracker.PendingRestore = false;
+    }
+
+    private void ApplyDetailScrollPosition(ScrollViewer viewer, DetailScrollTracker tracker)
+    {
+        if (!viewer.IsVisible) return;
+        if (tracker.Record.FollowBottom)
+        {
+            ScrollDetailToEnd(viewer, tracker);
+        }
+        else if (tracker.Record.SavedOffset is { } saved)
+        {
+            tracker.PendingAutoScrollToEnd = false;
+            tracker.PendingRestore = true;
+            var target = Math.Clamp(saved, 0, viewer.ScrollableHeight);
+            tracker.TargetAutoOffset = target;
+            viewer.ScrollToVerticalOffset(target);
+            QueueDetailScrollCatchUp(viewer, tracker);
+        }
+    }
+
+    private void ScrollDetailToEnd(ScrollViewer viewer, DetailScrollTracker tracker)
+    {
+        if (!viewer.IsVisible || !tracker.Record.FollowBottom) return;
+        var target = viewer.ScrollableHeight;
+        tracker.PendingRestore = false;
+        if (target - viewer.VerticalOffset > 0.5)
+        {
+            tracker.PendingAutoScrollToEnd = true;
+            tracker.TargetAutoOffset = target;
+            viewer.ScrollToVerticalOffset(target);
+        }
+        tracker.Record.SavedOffset = target;
+        QueueDetailScrollCatchUp(viewer, tracker);
+    }
+
+    private void QueueDetailScrollCatchUp(ScrollViewer viewer, DetailScrollTracker tracker)
+    {
+        if (tracker.CatchUpQueued) return;
+        tracker.CatchUpQueued = true;
+        // Render runs before Loaded so RevealRow's Loaded BringIntoView wins when locating an older child.
+        viewer.Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+        {
+            tracker.CatchUpQueued = false;
+            if (!viewer.IsLoaded || !viewer.IsVisible) return;
+            if (tracker.Record.FollowBottom)
+            {
+                if (viewer.ScrollableHeight - viewer.VerticalOffset > 0.5)
+                {
+                    tracker.PendingAutoScrollToEnd = true;
+                    tracker.TargetAutoOffset = viewer.ScrollableHeight;
+                    viewer.ScrollToVerticalOffset(viewer.ScrollableHeight);
+                }
+                tracker.Record.SavedOffset = viewer.ScrollableHeight;
+            }
+            else if (tracker.PendingRestore && tracker.Record.SavedOffset is { } saved)
+            {
+                var clamped = Math.Clamp(saved, 0, viewer.ScrollableHeight);
+                if (Math.Abs(viewer.VerticalOffset - clamped) > 0.5)
+                {
+                    tracker.TargetAutoOffset = clamped;
+                    viewer.ScrollToVerticalOffset(clamped);
+                }
+                else
+                {
+                    tracker.PendingRestore = false;
+                }
+            }
+        });
+    }
+
+    private static bool IsAtDetailBottom(ScrollViewer viewer) =>
+        viewer.ScrollableHeight <= 0.5 || viewer.ScrollableHeight - viewer.VerticalOffset <= DetailBottomTolerance;
+
+    private static string? DetailScrollKey(object? row) => row switch
+    {
+        ChatListActivityGroupViewModel group => $"group:{group.Key}",
+        ChatListActivityRowViewModel activity => $"activity:{activity.View.ActivityId}",
+        ChatListThoughtRowViewModel thought => $"thought:{thought.Key}",
+        ChatListBackgroundRowViewModel background => $"background:{background.Item.Key.MembershipId:N}:{background.Item.Key.BranchId:N}:{background.Item.Key.SessionKey}:{background.Item.Key.TaskId}",
+        MessageItemViewModel message => $"message:{message.MessageId ?? message.ClientMessageId}",
+        InteractionCardViewModel interaction => $"interaction:{interaction.InteractionId:N}",
+        ApprovalRunViewModel { Cards.Count: > 0 } run => $"approval-run:{run.Cards[0].InteractionId:N}",
+        TaskCardViewModel task => $"task:{task.TaskId:N}",
+        DecisionCardViewModel decision => $"decision:{decision.MessageId:N}",
+        _ => null
+    };
+
+    private static bool IsRowExpanded(object? row) => row switch
+    {
+        ChatListActivityGroupViewModel group => group.IsExpanded,
+        ChatListActivityRowViewModel activity => activity.IsExpanded,
+        ChatListThoughtRowViewModel thought => thought.IsExpanded,
+        ChatListBackgroundRowViewModel background => background.Item.IsExpanded,
+        ChatItemViewModel item => item.IsListExpanded,
+        _ => false
+    };
+
+    internal static string? ResolveCopyText(object? row) => row switch
+    {
+        ChatListActivityRowViewModel activity => activity.CopyText,
+        ChatListThoughtRowViewModel thought => thought.CopyText,
+        ChatListBackgroundRowViewModel background => background.CopyText,
+        MessageItemViewModel message => ResolveMessageCopyText(message),
+        TaskCardViewModel task => JoinNonEmpty(task.GoalSummary, task.ResultSummary, task.NextStep),
+        ProposalCardViewModel proposal => JoinNonEmpty(proposal.Title, proposal.Description, proposal.StatusText),
+        ExecutionApprovalCardViewModel approval => JoinNonEmpty(approval.TaskTitle, approval.RequestNote, approval.StatusText),
+        DecisionCardViewModel decision => decision.FallbackTitle,
+        _ => null
+    };
+
+    private static string? ResolveMessageCopyText(MessageItemViewModel message)
+    {
+        if (message.HasBody && message.HasCode) return $"{message.Body}\n\n{message.CodeBlock}";
+        if (message.HasBody) return message.Body;
+        if (message.HasCode) return message.CodeBlock;
+        return null;
+    }
+
+    private static string? JoinNonEmpty(params string?[] parts)
+    {
+        List<string>? nonEmpty = null;
+        foreach (var part in parts)
+        {
+            if (string.IsNullOrWhiteSpace(part)) continue;
+            (nonEmpty ??= []).Add(part);
+        }
+        return nonEmpty is null ? null : string.Join("\n", nonEmpty);
+    }
+
+    private void OnCopyDetailClick(object sender, RoutedEventArgs args)
+    {
+        args.Handled = true;
+        if (sender is not Button button) return;
+        var text = ResolveCopyText(button.DataContext);
+        if (string.IsNullOrEmpty(text)) return;
+
+        var copied = (CopyTextWriter ?? Presentation.ClipboardText.TrySet)(text);
+        button.Tag = copied ? "Copied" : null;
+        button.ToolTip = copied ? Loc.T("Chat.0026") : Loc.T("Chat.0027");
+        System.Windows.Automation.AutomationProperties.SetHelpText(button,
+            copied ? Loc.T("Chat.0028") : Presentation.ClipboardText.BusyMessage);
+
+        if (copyFeedbackTimers.TryGetValue(button, out var existing))
+            existing.Stop();
+
+        var timer = new DispatcherTimer(TimeSpan.FromSeconds(1.6), DispatcherPriority.Background, (_, _) =>
+        {
+            if (copyFeedbackTimers.TryGetValue(button, out var active)) active.Stop();
+            button.Tag = null;
+            button.ToolTip = Loc.T("Chat.0064");
+            System.Windows.Automation.AutomationProperties.SetHelpText(button, Loc.T("Chat.0024"));
+        }, button.Dispatcher);
+        copyFeedbackTimers.AddOrUpdate(button, timer);
+        button.Unloaded -= OnCopyDetailButtonUnloaded;
+        button.Unloaded += OnCopyDetailButtonUnloaded;
+        timer.Start();
+    }
+
+    private void OnCopyDetailButtonUnloaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button button && copyFeedbackTimers.TryGetValue(button, out var timer))
+            timer.Stop();
     }
 
     private static DependencyObject? ParentOf(DependencyObject element) =>
@@ -2158,4 +2601,13 @@ public partial class ChatListView : UserControl, INotifyPropertyChanged
         }
         return null;
     }
+}
+
+internal sealed class HasDetailCopyTextConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        !string.IsNullOrEmpty(ChatListView.ResolveCopyText(value));
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Binding.DoNothing;
 }

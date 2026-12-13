@@ -1428,6 +1428,7 @@ internal static class ChatListModeChecks
         }
 
         CheckExpandedDetailBoundsAndFilterPanel(output);
+        CheckDetailFollowBottomAndLiveUpdates(output);
         CheckFilteredHiddenUpdatesStability();
     }
 
@@ -1496,12 +1497,18 @@ internal static class ChatListModeChecks
         var longThoughtAt = NextTime();
         AddSeparator("思考分隔 2");
 
-        // 3. 活动：短工具 vs 超长工具 vs 超长计划
+        // 3. 活动：短工具 vs 超长工具 vs 快照补全超长命令（附件 1 场景）vs 超长计划
         var shortActivityAt = NextTime();
         AddSeparator("活动分隔 1");
         const string activityCopyToken = "ACTIVITY_COPY_TOKEN_720";
         var longActivityAt = NextTime();
         AddSeparator("活动分隔 2");
+        const string hydratedCommandTailToken = "HYDRATED_CMD_TAIL_TOKEN_999";
+        var hydratedCommandAt = NextTime();
+        var fullHydratedCommand =
+            "\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command \"git worktree list | Select-String -Pattern 'astra|hakimi|main|codex' | ForEach-Object { $_.Line.Trim() } ; Write-Output '" + hydratedCommandTailToken + "'\"\n"
+            + string.Join("\n", Enumerable.Range(2, 26).Select(i => $"Write-Output \"hydrated command line {i:00}: full text stays scrollable and copyable\""));
+        AddSeparator("活动分隔 2b");
         var longPlanAt = NextTime();
         AddSeparator("活动分隔 3");
 
@@ -1558,6 +1565,12 @@ internal static class ChatListModeChecks
                         Id = "thought-long", Kind = ReceiverWorkItemKinds.Thought, Status = ReceiverWorkItemStatuses.Completed,
                         StartedAt = longThoughtAt, EndedAt = longThoughtAt.AddSeconds(2), DurationMs = 1800,
                         Title = "超长思考", Text = LongLines("思考正文", thoughtCopyToken, 44)
+                    },
+                    new ReceiverWorkItem
+                    {
+                        Id = "work-cmd-hydrated", Kind = ReceiverWorkItemKinds.Command, Status = ReceiverWorkItemStatuses.Completed,
+                        StartedAt = hydratedCommandAt, EndedAt = hydratedCommandAt.AddMilliseconds(276), DurationMs = 276,
+                        Command = fullHydratedCommand
                     }
                 ]
             }
@@ -1652,6 +1665,14 @@ internal static class ChatListModeChecks
                 Summary = LongLines("工具详情", activityCopyToken, 44), Status = ReceiverWorkItemStatuses.Completed,
                 StartedAt = longActivityAt, EndedAt = longActivityAt.AddSeconds(2), ObservedAt = longActivityAt,
                 DurationMs = 2100, TimeSource = "receiver_observed"
+            },
+            new()
+            {
+                Sequence = 6, ActivityId = "act-hydrated-cmd", AgentId = agentId, MembershipId = membershipId,
+                BranchId = branchId, SessionKey = "detail-scroll-session", Kind = "tool", Subtype = "command",
+                Summary = null, Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = hydratedCommandAt, EndedAt = hydratedCommandAt.AddMilliseconds(276), ObservedAt = hydratedCommandAt,
+                DurationMs = 276, TimeSource = "receiver_observed"
             },
             new()
             {
@@ -1840,9 +1861,78 @@ internal static class ChatListModeChecks
                     $"{label}: detail scroll introduced horizontal overflow (ScrollableWidth={detailScroll.ScrollableWidth:F1})");
             }
 
-            void CheckShortDetail(object row, Action<bool> setExpanded, Func<FrameworkElement, IInputElement> wheelTarget,
-                double maxShortHeight, string label)
+            void AssertHoverCopyAll(FrameworkElement container, ScrollViewer detailScroll, FrameworkElement? bodyControl,
+                string expectedText, string label, Action? capture = null)
             {
+                var frame = Descendants<Grid>(container).First(g => g.Name == "DetailFrame");
+                var copyBtn = Descendants<Button>(frame).Single(b => b.Name == "CopyDetailButton");
+                Assert(!copyBtn.IsVisible, $"{label}: hover copy button was visible before hovering detail");
+
+                frame.UpdateLayout();
+                detailScroll.UpdateLayout();
+                var viewportBefore = detailScroll.ViewportWidth;
+                var bodyWidthBefore = bodyControl?.ActualWidth ?? 0;
+
+                var hoverKey = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+                var previousHover = frame.IsMouseOver;
+                string? capturedCopy = null;
+                var previousWriter = surface.CopyTextWriter;
+                surface.CopyTextWriter = text => { capturedCopy = text; return true; };
+                try
+                {
+                    frame.SetValue(hoverKey, true);
+                    Drain();
+                    frame.UpdateLayout();
+                    detailScroll.UpdateLayout();
+
+                    Assert(copyBtn.IsVisible, $"{label}: hover copy button did not appear on detail hover");
+                    var viewportAfter = detailScroll.ViewportWidth;
+                    Assert(Math.Abs(viewportAfter - viewportBefore) <= 0.5,
+                        $"{label}: hover copy button squeezed detail viewport ({viewportBefore:F1} -> {viewportAfter:F1})");
+                    if (bodyControl is not null)
+                    {
+                        Assert(Math.Abs(bodyControl.ActualWidth - bodyWidthBefore) <= 0.5,
+                            $"{label}: hover copy button squeezed body text width ({bodyWidthBefore:F1} -> {bodyControl.ActualWidth:F1})");
+                    }
+
+                    var copyPos = copyBtn.TransformToAncestor(frame).Transform(new Point(0, 0));
+                    var copyRight = copyPos.X + copyBtn.ActualWidth;
+                    Assert(copyPos.Y >= 0 && copyPos.Y <= 12 && copyRight <= frame.ActualWidth + 0.5,
+                        $"{label}: hover copy button was not placed at top-right ({copyPos.X:F1},{copyPos.Y:F1}, right={copyRight:F1}, frameW={frame.ActualWidth:F1})");
+                    if (detailScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible)
+                    {
+                        Assert(copyRight <= detailScroll.ViewportWidth + 1.5,
+                            $"{label}: hover copy button overlapped vertical scrollbar (copyRight={copyRight:F1}, viewportW={detailScroll.ViewportWidth:F1})");
+                    }
+
+                    capture?.Invoke();
+
+                    var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(copyBtn);
+                    ((System.Windows.Automation.Provider.IInvokeProvider)peer).Invoke();
+                    Drain();
+                    Assert(string.Equals(capturedCopy, expectedText, StringComparison.Ordinal),
+                        $"{label}: copy-all button copied wrong text (len={capturedCopy?.Length ?? -1} vs expected={expectedText.Length})");
+                    Assert(Equals(copyBtn.Tag, "Copied"), $"{label}: copy-all button did not show copied feedback");
+                }
+                finally
+                {
+                    surface.CopyTextWriter = previousWriter;
+                    frame.SetValue(hoverKey, previousHover);
+                    Drain();
+                }
+
+                Assert(!copyBtn.IsVisible, $"{label}: hover copy button stayed visible after hover ended");
+            }
+
+            void CheckShortDetail(object row, Action<bool> setExpanded, Func<FrameworkElement, IInputElement> wheelTarget,
+                double maxShortHeight, string label, string? expectedCopyText = null)
+            {
+                var collapsedContainer = RealizeTopRow(row);
+                Assert(!Descendants<ScrollViewer>(collapsedContainer).Any(sv => sv.Name == "DetailScroll")
+                    && !Descendants<Button>(collapsedContainer).Any(b => b.Name == "CopyDetailButton"),
+                    $"{label}: collapsed detail eagerly instantiated ScrollViewer or CopyDetailButton");
+
                 setExpanded(true);
                 Drain();
                 var container = RealizeTopRow(row);
@@ -1856,6 +1946,11 @@ internal static class ChatListModeChecks
                     $"{label}: short detail should size to content without scrollbar (H={detailScroll.ActualHeight:F1}, scrollable={detailScroll.ScrollableHeight:F1}, vis={detailScroll.ComputedVerticalScrollBarVisibility})");
                 AssertNoHorizontalOverflow(container, detailScroll, label);
 
+                if (expectedCopyText is not null)
+                {
+                    AssertHoverCopyAll(container, detailScroll, wheelTarget(container) as FrameworkElement, expectedCopyText, label);
+                }
+
                 var outerBefore = outerScroll.VerticalOffset;
                 var direction = outerBefore < outerScroll.ScrollableHeight - 40 ? -120 : 120;
                 SendWheel(wheelTarget(container), direction);
@@ -1866,14 +1961,29 @@ internal static class ChatListModeChecks
             }
 
             void CheckLongDetail(object row, Action<bool> setExpanded, Func<FrameworkElement, IInputElement> wheelTarget,
-                double maxCap, Action<FrameworkElement>? verifyCopy, string label, bool keepExpanded = false)
+                double maxCap, Action<FrameworkElement>? verifyCopy, string label, bool keepExpanded = false,
+                string? expectedCopyText = null, Action? captureHover = null)
             {
+                var collapsedContainer = RealizeTopRow(row);
+                if (row is ChatListActivityGroupViewModel)
+                {
+                    var details = Descendants<ItemsControl>(collapsedContainer).FirstOrDefault(ic => ic.Name == "Details");
+                    Assert(details is null || details.ItemsSource is null, $"{label}: collapsed group eagerly bound Details.ItemsSource");
+                }
+                else
+                {
+                    Assert(!Descendants<ScrollViewer>(collapsedContainer).Any(sv => sv.Name == "DetailScroll")
+                        && !Descendants<Button>(collapsedContainer).Any(b => b.Name == "CopyDetailButton"),
+                        $"{label}: collapsed detail eagerly instantiated ScrollViewer or CopyDetailButton");
+                }
+
                 setExpanded(true);
                 Drain();
                 var container = RealizeTopRow(row);
                 CenterInOuter(container);
                 var detailScroll = Descendants<ScrollViewer>(container).First(sv => sv.Name is "DetailScroll" or "GroupDetailScroll");
                 detailScroll.UpdateLayout();
+                Drain();
                 Assert(detailScroll.IsVisible, $"{label}: long detail scroll was not visible");
                 Assert(detailScroll.ActualHeight <= maxCap + 0.5
                     && detailScroll.ScrollableHeight > 80
@@ -1881,15 +1991,32 @@ internal static class ChatListModeChecks
                     $"{label}: oversized detail did not cap at {maxCap} DIP with internal scroll (H={detailScroll.ActualHeight:F1}, scrollable={detailScroll.ScrollableHeight:F1}, vis={detailScroll.ComputedVerticalScrollBarVisibility})");
                 AssertNoHorizontalOverflow(container, detailScroll, label);
 
-                // 内部滚轮：只滚动该条内部，外层列表保持原地不动。
+                // 展开时应定位到最新位置（底部）。
+                Assert(detailScroll.VerticalOffset >= detailScroll.ScrollableHeight - 1.5,
+                    $"{label}: opening oversized detail did not start at latest bottom (offset={detailScroll.VerticalOffset:F1}, scrollable={detailScroll.ScrollableHeight:F1})");
+
+                // 从底部向上滚动：只滚动该条内部，外层列表保持原地不动。
+                var outerBefore = outerScroll.VerticalOffset;
+                var bottomOffset = detailScroll.VerticalOffset;
+                SendWheel(wheelTarget(container), 120);
+                Assert(detailScroll.VerticalOffset < bottomOffset - 1,
+                    $"{label}: wheel up from bottom did not scroll inner detail ({bottomOffset:F1} -> {detailScroll.VerticalOffset:F1})");
+                Assert(Math.Abs(outerScroll.VerticalOffset - outerBefore) <= 0.5,
+                    $"{label}: scrolling inner detail up moved outer list ({outerBefore:F1} -> {outerScroll.VerticalOffset:F1})");
+
+                // 滚到顶部边界后继续向上滚：仍锁定在该条内部，不泄漏给外层列表。
                 detailScroll.ScrollToVerticalOffset(0);
                 Drain();
-                var outerBefore = outerScroll.VerticalOffset;
+                SendWheel(wheelTarget(container), 120);
+                Assert(Math.Abs(outerScroll.VerticalOffset - outerBefore) <= 0.5,
+                    $"{label}: wheel at inner top boundary leaked to outer list ({outerBefore:F1} -> {outerScroll.VerticalOffset:F1})");
+
+                // 内部向下滚动：只滚动该条内部，外层列表保持原地不动。
                 SendWheel(wheelTarget(container), -120);
                 Assert(detailScroll.VerticalOffset > 1,
                     $"{label}: wheel down did not scroll inner detail (offset={detailScroll.VerticalOffset:F1})");
                 Assert(Math.Abs(outerScroll.VerticalOffset - outerBefore) <= 0.5,
-                    $"{label}: scrolling inner detail moved outer list ({outerBefore:F1} -> {outerScroll.VerticalOffset:F1})");
+                    $"{label}: scrolling inner detail down moved outer list ({outerBefore:F1} -> {outerScroll.VerticalOffset:F1})");
 
                 // 滚到底部边界后再继续向下滚：仍锁定在该条内部，不泄漏给外层列表。
                 detailScroll.ScrollToVerticalOffset(detailScroll.ScrollableHeight);
@@ -1898,23 +2025,29 @@ internal static class ChatListModeChecks
                 Assert(Math.Abs(outerScroll.VerticalOffset - outerBefore) <= 0.5,
                     $"{label}: wheel at inner bottom boundary leaked to outer list ({outerBefore:F1} -> {outerScroll.VerticalOffset:F1})");
 
-                // 复制检查前滚回顶部，确保目标字符在可视区内可命中并可复制。
+                // 悬停右上角一键复制全部原文且不挤压正文。
+                if (expectedCopyText is not null)
+                {
+                    AssertHoverCopyAll(container, detailScroll, wheelTarget(container) as FrameworkElement, expectedCopyText, label, captureHover);
+                }
+
+                // 局部选中复制检查前滚回顶部，确保目标字符在可视区内可命中并可复制。
                 detailScroll.ScrollToVerticalOffset(0);
                 Drain();
                 verifyCopy?.Invoke(container);
 
-                // 收起再展开：内部滚动位置归零。
-                detailScroll.ScrollToVerticalOffset(Math.Min(120, detailScroll.ScrollableHeight));
-                Drain();
-                Assert(detailScroll.VerticalOffset > 10, $"{label}: test setup failed to scroll detail before collapse");
+                // 收起再展开：再次回到最新位置（底部）。
+                Assert(detailScroll.VerticalOffset <= 0.5, $"{label}: test setup failed to hold detail at top before collapse");
                 setExpanded(false);
                 Drain();
                 setExpanded(true);
                 Drain();
                 container = RealizeTopRow(row);
                 detailScroll = Descendants<ScrollViewer>(container).First(sv => sv.Name is "DetailScroll" or "GroupDetailScroll");
-                Assert(detailScroll.VerticalOffset <= 0.5,
-                    $"{label}: reopening collapsed detail did not reset scroll offset (offset={detailScroll.VerticalOffset:F1})");
+                detailScroll.UpdateLayout();
+                Drain();
+                Assert(detailScroll.VerticalOffset >= detailScroll.ScrollableHeight - 1.5,
+                    $"{label}: reopening collapsed detail did not return to latest bottom (offset={detailScroll.VerticalOffset:F1}, scrollable={detailScroll.ScrollableHeight:F1})");
 
                 if (!keepExpanded)
                 {
@@ -1955,6 +2088,7 @@ internal static class ChatListModeChecks
             var longThought = surface.VisibleRows.OfType<ChatListThoughtRowViewModel>().Single(r => r.Key.EndsWith(":thought-long", StringComparison.Ordinal));
             var shortActivity = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(r => r.View.ActivityId == "act-short");
             var longActivity = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(r => r.View.ActivityId == "act-long");
+            var hydratedCommand = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(r => r.View.ActivityId == "act-hydrated-cmd");
             var longPlan = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(r => r.View.ActivityId == "act-long-plan");
             var shortCommand = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().Single(r => r.Item.Row.Source.Task.Id == "bg-short-cmd");
             var longCommand = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().Single(r => r.Item.Row.Source.Task.Id == "bg-long-cmd");
@@ -1962,9 +2096,21 @@ internal static class ChatListModeChecks
             var shortGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Count == 2);
             var longGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Count == 16);
 
-            // B. 会话消息（短 + 长，并覆盖 Run ContentElement 滚轮与复制）
+            // 核对附件 1 同类长命令：摘要保持紧凑单行省略，展开详情与复制原文保留完整命令（不截断为 120 字）。
+            Assert(hydratedCommand.HasExplicitSummary
+                && hydratedCommand.Preview is { Length: <= 141 } previewText
+                && previewText.Contains('…')
+                && !previewText.Contains('\n')
+                && !previewText.Contains(hydratedCommandTailToken, StringComparison.Ordinal),
+                $"hydrated command header summary was not compact single line: '{hydratedCommand.Preview}'");
+            Assert(string.Equals(hydratedCommand.DetailSummary, fullHydratedCommand, StringComparison.Ordinal)
+                && string.Equals(hydratedCommand.CopyText, fullHydratedCommand, StringComparison.Ordinal),
+                $"hydrated command expanded detail was truncated (detailLen={hydratedCommand.DetailSummary?.Length ?? -1} vs fullLen={fullHydratedCommand.Length})");
+
+            // B. 会话消息（短 + 长，并覆盖 Run ContentElement 滚轮与悬停复制）
             CheckShortDetail(shortMessage, v => shortMessage.IsListExpanded = v,
-                c => Descendants<SelectableMessage>(c).Single(m => m.IsVisible), 120, "short-message");
+                c => Descendants<SelectableMessage>(c).Single(m => m.IsVisible), 120, "short-message",
+                expectedCopyText: shortMessage.Body);
             CheckLongDetail(longMessage, v => longMessage.IsListExpanded = v,
                 c =>
                 {
@@ -1974,47 +2120,56 @@ internal static class ChatListModeChecks
                 },
                 itemMaxHeight,
                 c => AssertMessageCopy(Descendants<SelectableMessage>(c).Single(m => m.IsVisible), messageCopyToken, "long-message"),
-                "long-message", keepExpanded: true);
+                "long-message", keepExpanded: true, expectedCopyText: longMessage.Body);
             Save(window, output, "list-detail-scroll-wide-light.png");
             longMessage.IsListExpanded = false;
             Drain();
 
-            // C. 思考（短 + 长 + 复制）
+            // C. 思考（短 + 长 + 悬停复制）
             CheckShortDetail(shortThought, v => shortThought.IsExpanded = v,
-                c => Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible), 90, "short-thought");
+                c => Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible), 90, "short-thought",
+                expectedCopyText: "短思考详情：只有一行，应按自然高度展开。");
             CheckLongDetail(longThought, v => longThought.IsExpanded = v,
                 c => Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible),
                 itemMaxHeight,
                 c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible), thoughtCopyToken, "long-thought"),
-                "long-thought");
+                "long-thought", expectedCopyText: LongLines("思考正文", thoughtCopyToken, 44));
 
-            // D. 活动（短工具 + 超长工具 + 超长计划）
+            // D. 活动（短工具 + 超长工具 + 快照补全超长命令 + 超长计划）
             CheckShortDetail(shortActivity, v => shortActivity.IsExpanded = v,
-                c => Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible), 100, "short-activity");
+                c => Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible), 100, "short-activity",
+                expectedCopyText: shortActivity.View.Summary);
             CheckLongDetail(longActivity, v => longActivity.IsExpanded = v,
                 c => Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible),
                 itemMaxHeight,
                 c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible), activityCopyToken, "long-activity"),
-                "long-activity");
+                "long-activity", expectedCopyText: longActivity.View.Summary);
+            CheckLongDetail(hydratedCommand, v => hydratedCommand.IsExpanded = v,
+                c => Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible),
+                itemMaxHeight,
+                c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible), hydratedCommandTailToken, "hydrated-command"),
+                "hydrated-command", expectedCopyText: fullHydratedCommand,
+                captureHover: () => Save(window, output, "list-detail-command-hover-wide-light.png"));
             CheckLongDetail(longPlan, v => longPlan.IsExpanded = v,
                 c => Descendants<TextBox>(c).First(t => t.Name == "StepText" && t.IsVisible),
                 itemMaxHeight,
                 c => AssertTextBoxCopy(Descendants<TextBox>(c).First(t => t.Name == "StepText" && t.IsVisible), "计划步骤 01", "long-plan"),
-                "long-plan");
+                "long-plan", expectedCopyText: string.Join("\n", longPlanEntries.Select(e => e.Text)));
 
             // E. 后台（短命令 + 超长命令 + 超长子帮手操作列表）
             CheckShortDetail(shortCommand, v => shortCommand.Item.IsExpanded = v,
-                c => Descendants<TextBox>(c).First(t => t.IsVisible && t.Text == shortCommand.Item.Detail), 160, "short-background");
+                c => Descendants<TextBox>(c).First(t => t.IsVisible && t.Text == shortCommand.Item.Detail), 160, "short-background",
+                expectedCopyText: $"{shortCommand.Item.Detail}\n\n{shortCommand.Item.Result}");
             CheckLongDetail(longCommand, v => longCommand.Item.IsExpanded = v,
                 c => Descendants<TextBox>(c).Single(t => t.IsVisible && t.Text == longCommand.Item.Detail),
                 itemMaxHeight,
                 c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.IsVisible && t.Text == longCommand.Item.Detail), backgroundCopyToken, "long-background-command"),
-                "long-background-command");
+                "long-background-command", expectedCopyText: $"{longCommand.Item.Detail}\n\n{longCommand.Item.Result}");
             CheckLongDetail(longSubagent, v => longSubagent.Item.IsExpanded = v,
                 c => Descendants<TextBox>(c).First(t => t.IsVisible && t.Text.Contains("子帮手操作 01", StringComparison.Ordinal)),
                 itemMaxHeight,
                 c => AssertTextBoxCopy(Descendants<TextBox>(c).First(t => t.IsVisible && t.Text.Contains("子帮手操作 01", StringComparison.Ordinal)), "子帮手操作 01", "long-background-subagent"),
-                "long-background-subagent");
+                "long-background-subagent", expectedCopyText: string.Join("\n", subagentItem.Operations.Select(op => op.Title)));
 
             // F. 聚合详情（短聚合 + 超长聚合 + 嵌套超长子活动与嵌套短子活动的滚轮优先级与复制）
             CheckShortDetail(shortGroup, v => shortGroup.IsExpanded = v,
@@ -2032,6 +2187,8 @@ internal static class ChatListModeChecks
             CenterInOuter(groupContainer);
             var groupScroll = Descendants<ScrollViewer>(groupContainer).Single(sv => sv.Name == "GroupDetailScroll");
             var groupDetails = Descendants<ItemsControl>(groupContainer).Single(ic => ic.Name == "Details");
+            groupScroll.ScrollToVerticalOffset(0);
+            Drain();
             var nestedShort = (ChatListActivityRowViewModel)longGroup.Items[0];
             var nestedLong = (ChatListActivityRowViewModel)longGroup.Items[1];
             nestedLong.IsExpanded = true;
@@ -2041,16 +2198,18 @@ internal static class ChatListModeChecks
             var nestedLongScroll = Descendants<ScrollViewer>(nestedLongContainer).Single(sv => sv.Name == "DetailScroll");
             var nestedLongSummary = Descendants<TextBox>(nestedLongContainer).Single(t => t.Name == "FullSummary" && t.IsVisible);
             Assert(nestedLongScroll.ActualHeight <= itemMaxHeight + 0.5 && nestedLongScroll.ScrollableHeight > 80
-                && nestedLongScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible,
-                $"nested long child inside group did not cap/scroll (H={nestedLongScroll.ActualHeight:F1}, scrollable={nestedLongScroll.ScrollableHeight:F1})");
+                && nestedLongScroll.ComputedVerticalScrollBarVisibility == Visibility.Visible
+                && nestedLongScroll.VerticalOffset >= nestedLongScroll.ScrollableHeight - 1.5,
+                $"nested long child inside group did not cap/scroll at bottom (H={nestedLongScroll.ActualHeight:F1}, scrollable={nestedLongScroll.ScrollableHeight:F1}, offset={nestedLongScroll.VerticalOffset:F1})");
 
             var groupOffsetBefore = groupScroll.VerticalOffset;
             var outerOffsetBefore = outerScroll.VerticalOffset;
-            SendWheel(nestedLongSummary, -120);
-            Assert(nestedLongScroll.VerticalOffset > 1, "wheel over nested oversized child did not scroll child");
+            SendWheel(nestedLongSummary, 120);
+            Assert(nestedLongScroll.VerticalOffset < nestedLongScroll.ScrollableHeight - 1, "wheel up over nested oversized child did not scroll child");
             Assert(Math.Abs(groupScroll.VerticalOffset - groupOffsetBefore) <= 0.5
                 && Math.Abs(outerScroll.VerticalOffset - outerOffsetBefore) <= 0.5,
                 $"wheel over nested oversized child leaked to group/outer (group {groupOffsetBefore:F1}->{groupScroll.VerticalOffset:F1}, outer {outerOffsetBefore:F1}->{outerScroll.VerticalOffset:F1})");
+            AssertHoverCopyAll(nestedLongContainer, nestedLongScroll, nestedLongSummary, nestedLong.View.Summary!, "group-nested-long-child");
             nestedLongScroll.ScrollToVerticalOffset(0);
             Drain();
             AssertTextBoxCopy(nestedLongSummary, groupChildCopyToken, "group-nested-long-child");
@@ -2077,7 +2236,7 @@ internal static class ChatListModeChecks
             longGroup.IsExpanded = false;
             Drain();
 
-            // G. 窄窗（440 DIP）+ 深浅主题：核对所有五类超长详情不横向溢出、维持限高内部滚动与复制
+            // G. 窄窗（440 DIP）+ 深浅主题：核对所有超长详情与快照补全命令不横向溢出、维持限高内部滚动与悬停复制
             window.Width = 440;
             window.Height = 820;
             Pause(300);
@@ -2093,7 +2252,7 @@ internal static class ChatListModeChecks
                         c => Descendants<SelectableMessage>(c).Single(m => m.IsVisible),
                         itemMaxHeight,
                         c => AssertMessageCopy(Descendants<SelectableMessage>(c).Single(m => m.IsVisible), messageCopyToken, $"narrow-{paletteName}-message"),
-                        $"narrow-{paletteName}-message", keepExpanded: true);
+                        $"narrow-{paletteName}-message", keepExpanded: true, expectedCopyText: longMessage.Body);
                     Save(window, output, $"list-detail-scroll-narrow-{paletteName.ToLowerInvariant()}.png");
                     longMessage.IsListExpanded = false;
                     Drain();
@@ -2102,19 +2261,26 @@ internal static class ChatListModeChecks
                         c => Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible),
                         itemMaxHeight,
                         c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.Name == "ThoughtText" && t.IsVisible), thoughtCopyToken, $"narrow-{paletteName}-thought"),
-                        $"narrow-{paletteName}-thought");
+                        $"narrow-{paletteName}-thought", expectedCopyText: LongLines("思考正文", thoughtCopyToken, 44));
 
                     CheckLongDetail(longActivity, v => longActivity.IsExpanded = v,
                         c => Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible),
                         itemMaxHeight,
                         c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible), activityCopyToken, $"narrow-{paletteName}-activity"),
-                        $"narrow-{paletteName}-activity");
+                        $"narrow-{paletteName}-activity", expectedCopyText: longActivity.View.Summary);
+
+                    CheckLongDetail(hydratedCommand, v => hydratedCommand.IsExpanded = v,
+                        c => Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible),
+                        itemMaxHeight,
+                        c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.Name == "FullSummary" && t.IsVisible), hydratedCommandTailToken, $"narrow-{paletteName}-hydrated-cmd"),
+                        $"narrow-{paletteName}-hydrated-cmd", expectedCopyText: fullHydratedCommand,
+                        captureHover: paletteName == "Dark" ? () => Save(window, output, "list-detail-command-hover-narrow-dark.png") : null);
 
                     CheckLongDetail(longCommand, v => longCommand.Item.IsExpanded = v,
                         c => Descendants<TextBox>(c).Single(t => t.IsVisible && t.Text == longCommand.Item.Detail),
                         itemMaxHeight,
                         c => AssertTextBoxCopy(Descendants<TextBox>(c).Single(t => t.IsVisible && t.Text == longCommand.Item.Detail), backgroundCopyToken, $"narrow-{paletteName}-background"),
-                        $"narrow-{paletteName}-background");
+                        $"narrow-{paletteName}-background", expectedCopyText: $"{longCommand.Item.Detail}\n\n{longCommand.Item.Result}");
 
                     CheckLongDetail(longGroup, v => longGroup.IsExpanded = v,
                         c => Descendants<Button>(c).First(b => b.Name == "RowButton" && b.DataContext == longGroup.Items[0]),
@@ -2129,7 +2295,466 @@ internal static class ChatListModeChecks
                 }
             }
 
-            Console.WriteLine("PASS: trajectory expanded details cap per item with internal scrolling (short details content-sized, filter bottom summary removed) across messages, thoughts, activities, background tasks, aggregated groups, copy, and narrow light/dark windows.");
+            Console.WriteLine("PASS: trajectory expanded details cap per item with lazy loading, full hydrated commands, bottom-initial inner scroll, hover copy-all without squeezing body, and wide/narrow light/dark support.");
+        }
+        finally
+        {
+            window.Close();
+            feed.Dispose();
+            Drain();
+        }
+    }
+
+    internal static void CheckDetailFollowBottomAndLiveUpdates(string? output)
+    {
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var friend = new MemberViewModel("实时轨迹好友", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Working, "", [])
+        {
+            AgentId = agentId,
+            MembershipId = membershipId
+        };
+        friend.SetShowThoughts(true);
+        var group = new GroupViewModel("轨迹内层跟底与更新验证", "合成数据", [Colors.CadetBlue, Colors.SteelBlue], [friend], new Channel())
+        {
+            ProjectId = projectId
+        };
+        group.SetUserCallName("Exia");
+
+        var baseTime = DateTimeOffset.Now.AddMinutes(-30);
+        var cursor = baseTime;
+        DateTimeOffset NextTime() => cursor = cursor.AddSeconds(10);
+
+        void AddSeparator(string text)
+        {
+            var at = NextTime();
+            group.AppendTimeline(new MessageItemViewModel(null, text, at) { MessageId = Guid.NewGuid() }, at);
+        }
+
+        for (var i = 1; i <= 8; i++) AddSeparator($"外层顶部填充 {i:00}");
+
+        var liveThoughtAt = NextTime();
+        AddSeparator("分隔-思考");
+        var liveBgAt = NextTime();
+        AddSeparator("分隔-后台");
+        var liveActivityAt = NextTime();
+        AddSeparator("分隔-活动");
+        var liveGroupStart = NextTime();
+
+        var owner = new WorkOwner(agentId, friend.Name, friend.Initial, friend.StartColor, friend.EndColor, friend.AvatarImage, true);
+        var owners = new Dictionary<Guid, WorkOwner> { [agentId] = owner };
+        var workRevision = 1;
+
+        static string BuildLines(string prefix, int count) =>
+            string.Join("\n", Enumerable.Range(1, count).Select(i => $"{prefix} 第 {i:000} 行：合成实时长内容用于核对内层跟底与翻旧保位。"));
+
+        string ApplyThought(int lineCount)
+        {
+            var text = BuildLines("实时思考", lineCount);
+            var snapshot = new ReceiverWorkSnapshot
+            {
+                UpdatedAt = cursor.AddSeconds(workRevision),
+                Files = [],
+                Plan = [],
+                Steps = [],
+                UnplannedActivity = new ReceiverWorkActivity
+                {
+                    Items =
+                    [
+                        new ReceiverWorkItem
+                        {
+                            Id = "live-thought-stream", Kind = ReceiverWorkItemKinds.Thought, Status = ReceiverWorkItemStatuses.Running,
+                            StartedAt = liveThoughtAt, Title = "实时长思考", Text = text
+                        }
+                    ]
+                }
+            };
+            group.Work.Apply(new ReceiverWorkListView
+            {
+                ProjectId = projectId,
+                Items =
+                [
+                    new ReceiverWorkView
+                    {
+                        AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId,
+                        SessionKey = "live-detail-session", Revision = workRevision++, ReceivedAt = cursor.AddSeconds(workRevision),
+                        Current = true, Snapshot = snapshot, BranchId = branchId
+                    }
+                ]
+            }, owners);
+            return text;
+        }
+
+        const string bgCommandDetail = "powershell.exe -Command \"Get-ChildItem -Recurse | Select-Object FullName, Length\"";
+        string ApplyBackgroundOutput(int lineCount)
+        {
+            var result = BuildLines("实时输出", lineCount);
+            var task = new ReceiverBackgroundTask
+            {
+                Id = "live-bg-cmd", Kind = ReceiverBackgroundTaskKinds.Command,
+                Title = "实时输出后台命令", Detail = bgCommandDetail, Result = result,
+                Status = ReceiverWorkItemStatuses.Running, StartedAt = liveBgAt, UpdatedAt = liveBgAt.AddSeconds(lineCount)
+            };
+            var bgView = new BackgroundTaskView
+            {
+                AgentId = agentId, AgentName = friend.Name, MembershipId = membershipId, BranchId = branchId,
+                SessionKey = "live-detail-session", ReceivedAt = liveBgAt.AddSeconds(lineCount), Live = true, Task = task
+            };
+            group.Background.Apply([bgView], [BackgroundTaskRow.Create(bgView, owner, liveBgAt.AddSeconds(lineCount))]);
+            return result;
+        }
+
+        var currentThoughtText = ApplyThought(30);
+        var currentBgOutput = ApplyBackgroundOutput(30);
+
+        var seq = 1L;
+        var initialActivityText = BuildLines("实时活动命令", 30);
+        var initialActivities = new List<TimelineActivityView>
+        {
+            new()
+            {
+                Sequence = seq++, ActivityId = "live-act-single", AgentId = agentId, MembershipId = membershipId,
+                BranchId = branchId, SessionKey = "live-detail-session", Kind = "tool", Subtype = "command",
+                Summary = initialActivityText, Status = ReceiverWorkItemStatuses.Running,
+                StartedAt = liveActivityAt, ObservedAt = liveActivityAt, TimeSource = "receiver_observed"
+            }
+        };
+        for (var i = 0; i < 16; i++)
+        {
+            var at = liveGroupStart.AddSeconds(i);
+            initialActivities.Add(new TimelineActivityView
+            {
+                Sequence = seq++, ActivityId = $"live-grp-{i:00}", AgentId = agentId, MembershipId = membershipId,
+                BranchId = branchId, SessionKey = "live-detail-session", Kind = "tool", Subtype = "command",
+                Summary = $"实时聚合初始活动 {i:00}", Status = ReceiverWorkItemStatuses.Completed,
+                StartedAt = at, EndedAt = at.AddMilliseconds(150), ObservedAt = at, DurationMs = 150, TimeSource = "receiver_observed"
+            });
+        }
+
+        var initialPage = new TimelineActivityPage(projectId, branchId, initialActivities, false, seq, null, "complete");
+        var never = SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name));
+        var admin = SearchChecksProxy.Make<IAdminService>((method, _) =>
+            method.Name == nameof(IAdminService.GetTimelineActivitiesAsync)
+                ? Task.FromResult(initialPage)
+                : throw new NotSupportedException(method.Name));
+        var gateway = new ServiceGateway(never,
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            entries: new MetaEntriesView { Http = true, Mcp = true, A2a = true, EventStream = true, TimelineActivities = true });
+        var feed = new TimelineActivitiesViewModel(gateway, projectId, () => branchId);
+        group.SetTimelineActivities(feed);
+        feed.Start();
+
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 860, 820);
+        try
+        {
+            ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)view.FindName("MessageHistory"));
+            view.SetListMode(true);
+            Pause(350);
+
+            var surface = (ChatListView)view.FindName("ListSurface");
+            var list = (ListBox)surface.FindName("Rows");
+
+            FrameworkElement Realize(object row)
+            {
+                list.ScrollIntoView(row);
+                list.UpdateLayout();
+                Pause(100);
+                list.UpdateLayout();
+                return list.ItemContainerGenerator.ContainerFromItem(row) as FrameworkElement
+                    ?? throw new InvalidOperationException($"row {row.GetType().Name} was not realized");
+            }
+
+            static void Wheel(IInputElement target, int delta)
+            {
+                var preview = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, delta)
+                {
+                    RoutedEvent = UIElement.PreviewMouseWheelEvent,
+                    Source = target
+                };
+                target.RaiseEvent(preview);
+                if (!preview.Handled)
+                {
+                    target.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, delta)
+                    {
+                        RoutedEvent = UIElement.MouseWheelEvent,
+                        Source = target
+                    });
+                }
+                Drain();
+            }
+
+            void VerifyHoverCopy(FrameworkElement container, string expectedText, string label)
+            {
+                var frame = Descendants<Grid>(container).First(g => g.Name == "DetailFrame");
+                var copyBtn = Descendants<Button>(frame).Single(b => b.Name == "CopyDetailButton");
+                var hoverKey = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+                string? copied = null;
+                var prevWriter = surface.CopyTextWriter;
+                surface.CopyTextWriter = text => { copied = text; return true; };
+                try
+                {
+                    frame.SetValue(hoverKey, true);
+                    Drain();
+                    Assert(copyBtn.IsVisible, $"{label}: hover copy button did not appear after live update");
+                    var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(copyBtn);
+                    ((System.Windows.Automation.Provider.IInvokeProvider)peer).Invoke();
+                    Drain();
+                    Assert(string.Equals(copied, expectedText, StringComparison.Ordinal),
+                        $"{label}: copied text did not reflect latest updated content (len={copied?.Length ?? -1} vs expected={expectedText.Length})");
+                }
+                finally
+                {
+                    surface.CopyTextWriter = prevWriter;
+                    frame.SetValue(hoverKey, false);
+                    Drain();
+                }
+            }
+
+            var liveGroupCounter = 16;
+            void AppendGroupItems(int count)
+            {
+                var batch = new List<TimelineActivityView>(count);
+                for (var i = 0; i < count; i++)
+                {
+                    var idx = liveGroupCounter++;
+                    var at = liveGroupStart.AddSeconds(idx);
+                    batch.Add(new TimelineActivityView
+                    {
+                        Sequence = seq++, ActivityId = $"live-grp-{idx:00}", AgentId = agentId, MembershipId = membershipId,
+                        BranchId = branchId, SessionKey = "live-detail-session", Kind = "tool", Subtype = "command",
+                        Summary = $"实时追加活动 {idx:00}", Status = ReceiverWorkItemStatuses.Completed,
+                        StartedAt = at, EndedAt = at.AddMilliseconds(120), ObservedAt = at, DurationMs = 120, TimeSource = "receiver_observed"
+                    });
+                }
+                feed.ApplyPage(new TimelineActivityPage(projectId, branchId, batch, false, seq, null, "complete"));
+                Drain();
+                Pause(80);
+            }
+
+            // 1. 聚合详情：展开到底 -> 新增继续跟底 -> 上翻看旧内容保持位置（绝不跳回顶部）-> 回底恢复跟底（宽窗 + 窄窗）
+            var liveGroup = surface.VisibleRows.OfType<ChatListActivityGroupViewModel>().Single(g => g.Items.Count == 16);
+            liveGroup.IsExpanded = true;
+            Drain();
+            var groupContainer = Realize(liveGroup);
+            var groupScroll = Descendants<ScrollViewer>(groupContainer).Single(sv => sv.Name == "GroupDetailScroll");
+            groupScroll.UpdateLayout();
+            Drain();
+            Assert(groupScroll.ScrollableHeight > 80 && groupScroll.VerticalOffset >= groupScroll.ScrollableHeight - 1.5,
+                $"live group did not open at bottom (offset={groupScroll.VerticalOffset:F1}, scrollable={groupScroll.ScrollableHeight:F1})");
+
+            var scrollableBefore = groupScroll.ScrollableHeight;
+            AppendGroupItems(3);
+            groupContainer.UpdateLayout();
+            Drain();
+            Assert(ReferenceEquals(list.ItemContainerGenerator.ContainerFromItem(liveGroup), groupContainer)
+                && ReferenceEquals(Descendants<ScrollViewer>(groupContainer).Single(sv => sv.Name == "GroupDetailScroll"), groupScroll),
+                "appending items to expanded group recreated its WPF container or ScrollViewer");
+            Assert(groupScroll.ScrollableHeight > scrollableBefore + 40
+                && groupScroll.VerticalOffset >= groupScroll.ScrollableHeight - 1.5,
+                $"live group at bottom did not follow newly appended items (offset={groupScroll.VerticalOffset:F1}, scrollable={scrollableBefore:F1}->{groupScroll.ScrollableHeight:F1})");
+
+            // 上翻查看旧内容：继续新增内容时必须保持原地，既不跳回顶部 0 也不强拉到底部。
+            var anyChildBtn = Descendants<Button>(groupContainer).First(b => b.Name == "RowButton" && b.DataContext != liveGroup);
+            Wheel(anyChildBtn, 240);
+            Wheel(anyChildBtn, 240);
+            var pinnedOffset = groupScroll.VerticalOffset;
+            Assert(pinnedOffset > 10 && pinnedOffset < groupScroll.ScrollableHeight - 40,
+                $"failed to scroll live group into mid history (offset={pinnedOffset:F1}, scrollable={groupScroll.ScrollableHeight:F1})");
+            var scrollableMid = groupScroll.ScrollableHeight;
+            AppendGroupItems(4);
+            groupContainer.UpdateLayout();
+            Drain();
+            Assert(groupScroll.ScrollableHeight > scrollableMid + 40
+                && Math.Abs(groupScroll.VerticalOffset - pinnedOffset) <= 1.5,
+                $"live group shifted reader position while viewing older items ({pinnedOffset:F1} -> {groupScroll.VerticalOffset:F1}, scrollable={scrollableMid:F1}->{groupScroll.ScrollableHeight:F1})");
+
+            // 回到底部后，新增内容恢复自动跟底。
+            groupScroll.ScrollToEnd();
+            Drain();
+            var scrollableBackAtEnd = groupScroll.ScrollableHeight;
+            AppendGroupItems(2);
+            groupContainer.UpdateLayout();
+            Drain();
+            Assert(groupScroll.ScrollableHeight > scrollableBackAtEnd + 20
+                && groupScroll.VerticalOffset >= groupScroll.ScrollableHeight - 1.5,
+                $"live group did not resume following bottom after reader returned to end (offset={groupScroll.VerticalOffset:F1}, scrollable={scrollableBackAtEnd:F1}->{groupScroll.ScrollableHeight:F1})");
+            liveGroup.IsExpanded = false;
+            Drain();
+
+            // 2. 实时思考流：展开到底 -> 跟底追加 -> 上翻保位 -> 回底恢复跟底 -> 复制最新全文
+            var liveThought = surface.VisibleRows.OfType<ChatListThoughtRowViewModel>().Single(r => r.Key.EndsWith(":live-thought-stream", StringComparison.Ordinal));
+            liveThought.IsExpanded = true;
+            Drain();
+            var thoughtContainer = Realize(liveThought);
+            var thoughtScroll = Descendants<ScrollViewer>(thoughtContainer).Single(sv => sv.Name == "DetailScroll");
+            var thoughtBox = Descendants<TextBox>(thoughtContainer).Single(t => t.Name == "ThoughtText");
+            thoughtScroll.UpdateLayout();
+            Drain();
+            Assert(thoughtScroll.ScrollableHeight > 80 && thoughtScroll.VerticalOffset >= thoughtScroll.ScrollableHeight - 1.5,
+                $"live thought did not open at bottom (offset={thoughtScroll.VerticalOffset:F1}, scrollable={thoughtScroll.ScrollableHeight:F1})");
+
+            var thoughtScrollBefore = thoughtScroll.ScrollableHeight;
+            currentThoughtText = ApplyThought(45);
+            Drain();
+            thoughtScroll.UpdateLayout();
+            Drain();
+            Assert(thoughtScroll.ScrollableHeight > thoughtScrollBefore + 40
+                && thoughtScroll.VerticalOffset >= thoughtScroll.ScrollableHeight - 1.5,
+                $"live thought at bottom did not follow streamed growth (offset={thoughtScroll.VerticalOffset:F1}, scrollable={thoughtScrollBefore:F1}->{thoughtScroll.ScrollableHeight:F1})");
+
+            Wheel(thoughtBox, 240);
+            Wheel(thoughtBox, 240);
+            var thoughtPinned = thoughtScroll.VerticalOffset;
+            Assert(thoughtPinned > 10 && thoughtPinned < thoughtScroll.ScrollableHeight - 40,
+                $"failed to scroll live thought up into older lines (offset={thoughtPinned:F1}, scrollable={thoughtScroll.ScrollableHeight:F1})");
+            var thoughtMidScrollable = thoughtScroll.ScrollableHeight;
+            currentThoughtText = ApplyThought(60);
+            Drain();
+            thoughtScroll.UpdateLayout();
+            Drain();
+            Assert(thoughtScroll.ScrollableHeight > thoughtMidScrollable + 40
+                && Math.Abs(thoughtScroll.VerticalOffset - thoughtPinned) <= 1.5,
+                $"live thought jumped while reading older lines ({thoughtPinned:F1} -> {thoughtScroll.VerticalOffset:F1})");
+
+            thoughtScroll.ScrollToEnd();
+            Drain();
+            var thoughtEndScrollable = thoughtScroll.ScrollableHeight;
+            currentThoughtText = ApplyThought(70);
+            Drain();
+            thoughtScroll.UpdateLayout();
+            Drain();
+            Assert(thoughtScroll.ScrollableHeight > thoughtEndScrollable + 20
+                && thoughtScroll.VerticalOffset >= thoughtScroll.ScrollableHeight - 1.5,
+                $"live thought did not resume following bottom (offset={thoughtScroll.VerticalOffset:F1}, scrollable={thoughtEndScrollable:F1}->{thoughtScroll.ScrollableHeight:F1})");
+            VerifyHoverCopy(thoughtContainer, currentThoughtText, "live-thought");
+            liveThought.IsExpanded = false;
+            Drain();
+
+            // 3. 实时后台命令输出：展开到底 -> 跟底追加输出 -> 上翻保位 -> 回底恢复跟底 -> 复制完整命令+最新输出
+            var liveBg = surface.VisibleRows.OfType<ChatListBackgroundRowViewModel>().Single(r => r.Item.Row.Source.Task.Id == "live-bg-cmd");
+            liveBg.Item.IsExpanded = true;
+            Drain();
+            var bgContainer = Realize(liveBg);
+            var bgScroll = Descendants<ScrollViewer>(bgContainer).Single(sv => sv.Name == "DetailScroll");
+            var bgResultBox = Descendants<TextBox>(bgContainer).Single(t => t.IsVisible && t.Text == currentBgOutput);
+            bgScroll.UpdateLayout();
+            Drain();
+            Assert(bgScroll.ScrollableHeight > 80 && bgScroll.VerticalOffset >= bgScroll.ScrollableHeight - 1.5,
+                $"live background command did not open at bottom (offset={bgScroll.VerticalOffset:F1}, scrollable={bgScroll.ScrollableHeight:F1})");
+
+            var bgScrollBefore = bgScroll.ScrollableHeight;
+            currentBgOutput = ApplyBackgroundOutput(45);
+            Drain();
+            bgScroll.UpdateLayout();
+            Drain();
+            Assert(bgScroll.ScrollableHeight > bgScrollBefore + 40
+                && bgScroll.VerticalOffset >= bgScroll.ScrollableHeight - 1.5,
+                $"live background output at bottom did not follow growth (offset={bgScroll.VerticalOffset:F1}, scrollable={bgScrollBefore:F1}->{bgScroll.ScrollableHeight:F1})");
+
+            Wheel(bgResultBox, 240);
+            Wheel(bgResultBox, 240);
+            var bgPinned = bgScroll.VerticalOffset;
+            Assert(bgPinned > 10 && bgPinned < bgScroll.ScrollableHeight - 40,
+                $"failed to scroll live background output up (offset={bgPinned:F1}, scrollable={bgScroll.ScrollableHeight:F1})");
+            var bgMidScrollable = bgScroll.ScrollableHeight;
+            currentBgOutput = ApplyBackgroundOutput(60);
+            Drain();
+            bgScroll.UpdateLayout();
+            Drain();
+            Assert(bgScroll.ScrollableHeight > bgMidScrollable + 40
+                && Math.Abs(bgScroll.VerticalOffset - bgPinned) <= 1.5,
+                $"live background output shifted reader while inspecting older output ({bgPinned:F1} -> {bgScroll.VerticalOffset:F1})");
+
+            bgScroll.ScrollToEnd();
+            Drain();
+            var bgEndScrollable = bgScroll.ScrollableHeight;
+            currentBgOutput = ApplyBackgroundOutput(70);
+            Drain();
+            bgScroll.UpdateLayout();
+            Drain();
+            Assert(bgScroll.ScrollableHeight > bgEndScrollable + 20
+                && bgScroll.VerticalOffset >= bgScroll.ScrollableHeight - 1.5,
+                $"live background output did not resume following bottom (offset={bgScroll.VerticalOffset:F1}, scrollable={bgEndScrollable:F1}->{bgScroll.ScrollableHeight:F1})");
+            VerifyHoverCopy(bgContainer, $"{bgCommandDetail}\n\n{currentBgOutput}", "live-background");
+            liveBg.Item.IsExpanded = false;
+            Drain();
+
+            // 4. 窄窗（440 DIP）下实时活动修订更新：上翻保位不归零，回底后修订增长继续跟底
+            window.Width = 440;
+            window.Height = 820;
+            Pause(250);
+            var liveAct = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(a => a.View.ActivityId == "live-act-single");
+            liveAct.IsExpanded = true;
+            Drain();
+            var actContainer = Realize(liveAct);
+            var actScroll = Descendants<ScrollViewer>(actContainer).Single(sv => sv.Name == "DetailScroll");
+            var actSummaryBox = Descendants<TextBox>(actContainer).Single(t => t.Name == "FullSummary");
+            actScroll.UpdateLayout();
+            Drain();
+            Assert(actScroll.ScrollableHeight > 80 && actScroll.VerticalOffset >= actScroll.ScrollableHeight - 1.5,
+                $"narrow live activity did not open at bottom (offset={actScroll.VerticalOffset:F1}, scrollable={actScroll.ScrollableHeight:F1})");
+
+            Wheel(actSummaryBox, 240);
+            Wheel(actSummaryBox, 240);
+            var actPinned = actScroll.VerticalOffset;
+            Assert(actPinned > 10 && actPinned < actScroll.ScrollableHeight - 40,
+                $"failed to scroll narrow live activity up (offset={actPinned:F1}, scrollable={actScroll.ScrollableHeight:F1})");
+
+            var updatedActText1 = BuildLines("实时活动命令", 45);
+            feed.ApplyPage(new TimelineActivityPage(projectId, branchId,
+            [
+                new TimelineActivityView
+                {
+                    Sequence = seq++, ActivityId = "live-act-single", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "live-detail-session", Kind = "tool", Subtype = "command",
+                    Summary = updatedActText1, Status = ReceiverWorkItemStatuses.Running,
+                    StartedAt = liveActivityAt, ObservedAt = liveActivityAt.AddSeconds(5), TimeSource = "receiver_observed"
+                }
+            ], false, seq, null, "complete"));
+            Drain();
+            Pause(80);
+            liveAct = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(a => a.View.ActivityId == "live-act-single");
+            actContainer = Realize(liveAct);
+            actScroll = Descendants<ScrollViewer>(actContainer).Single(sv => sv.Name == "DetailScroll");
+            actScroll.UpdateLayout();
+            Drain();
+            Assert(Math.Abs(actScroll.VerticalOffset - actPinned) <= 1.5,
+                $"narrow activity revision jumped while reading older lines ({actPinned:F1} -> {actScroll.VerticalOffset:F1})");
+
+            actScroll.ScrollToEnd();
+            Drain();
+            var actEndScrollable = actScroll.ScrollableHeight;
+            var updatedActText2 = BuildLines("实时活动命令", 60);
+            feed.ApplyPage(new TimelineActivityPage(projectId, branchId,
+            [
+                new TimelineActivityView
+                {
+                    Sequence = seq++, ActivityId = "live-act-single", AgentId = agentId, MembershipId = membershipId,
+                    BranchId = branchId, SessionKey = "live-detail-session", Kind = "tool", Subtype = "command",
+                    Summary = updatedActText2, Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = liveActivityAt, EndedAt = liveActivityAt.AddSeconds(10), ObservedAt = liveActivityAt.AddSeconds(10),
+                    DurationMs = 10000, TimeSource = "receiver_observed"
+                }
+            ], false, seq, null, "complete"));
+            Drain();
+            Pause(80);
+            liveAct = surface.VisibleRows.OfType<ChatListActivityRowViewModel>().Single(a => a.View.ActivityId == "live-act-single");
+            actContainer = Realize(liveAct);
+            actScroll = Descendants<ScrollViewer>(actContainer).Single(sv => sv.Name == "DetailScroll");
+            actScroll.UpdateLayout();
+            Drain();
+            Assert(actScroll.ScrollableHeight > actEndScrollable + 40
+                && actScroll.VerticalOffset >= actScroll.ScrollableHeight - 1.5,
+                $"narrow activity revision at bottom did not follow updated content (offset={actScroll.VerticalOffset:F1}, scrollable={actEndScrollable:F1}->{actScroll.ScrollableHeight:F1})");
+            VerifyHoverCopy(actContainer, updatedActText2, "narrow-live-activity");
+
+            Console.WriteLine("PASS: trajectory expanded details follow bottom on open and live updates, hold position while reading older content, resume following at bottom, and copy latest full text in wide and narrow windows.");
         }
         finally
         {
