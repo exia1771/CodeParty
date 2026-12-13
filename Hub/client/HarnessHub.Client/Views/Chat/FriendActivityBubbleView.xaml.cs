@@ -291,6 +291,13 @@ public partial class FriendActivityBubbleView : UserControl
                 CommandParameter = message
             });
         }
+        if (group.StartSideQuestionCommand.CanExecute(message))
+            menu.Items.Add(new MenuItem
+            {
+                Header = Loc.T("Chat.SideQuestion"),
+                Command = group.StartSideQuestionCommand,
+                CommandParameter = message
+            });
         menu.Items.Add(new MenuItem
         {
             Header = Loc.T("Chat.0064"),

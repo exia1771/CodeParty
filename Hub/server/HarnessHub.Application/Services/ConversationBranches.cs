@@ -44,18 +44,18 @@ internal static class ConversationBranches
     }
 
     /// <summary>Every new message goes to the command's target branch, read in the same write transaction.</summary>
-    public static ConversationBranch Place(CommandContext context, Project project, Message message)
+    public static void Place(CommandContext context, Project project, Message message) =>
+        TargetBranch(context, project).RecordMessage(message, context.Now);
+
+    public static ConversationBranch TargetBranch(CommandContext context, Project project)
     {
         var branchId = Target(context, project);
-        var branch = branchId == project.ActiveBranchId
+        return branchId == project.ActiveBranchId
             ? ActiveBranch(context.Session, project)
             : project.Branches.FirstOrDefault(item => item.BranchId == branchId)
               ?? context.Session.Query<ConversationBranch>().SingleOrDefault(item => item.ProjectId == project.Id &&
                   item.BranchId == branchId && item.DeletedAt == null)
               ?? throw Fail.NotFound("Branch");
-        message.PlaceInBranch(branch.BranchId);
-        branch.RecordMessage(message, context.Now);
-        return branch;
     }
 
     /// <summary>A reply or thread never crosses branches: the target must be in the command's branch.</summary>
@@ -94,37 +94,60 @@ internal static class ConversationBranches
     public static string ContextVersion(Project project, long eventCursor, Guid branchId, long generation) =>
         ContextVersion(project, eventCursor) + $";bs:{branchId:N}.{generation}";
 
-    public static ConversationBranchView View(ConversationBranch branch, Guid activeBranchId) => new()
+    // Imported messages can be visible without a branch row, but a side question needs a navigable source.
+    public static IQueryable<Message> VisibleSideQuestionSources(IDataSession session, Guid projectId) =>
+        VisibleMessages(session).Where(message => message.ProjectId == projectId &&
+            session.QueryNoTracking<ConversationBranch>().Any(branch => branch.ProjectId == projectId &&
+                branch.BranchId == message.BranchId && branch.DeletedAt == null));
+
+    private static HashSet<Guid> VisibleSourceIds(IDataSession session, Guid projectId, IReadOnlyList<ConversationBranch> branches)
     {
-        BranchId = branch.BranchId,
-        ProjectId = branch.ProjectId,
-        Ordinal = branch.Ordinal,
-        Title = branch.Title,
-        TitleIsCustom = branch.CustomTitle is not null,
-        IsActive = branch.BranchId == activeBranchId,
-        MessageCount = branch.MessageCount,
-        WorkspacePath = branch.WorkspacePath,
-        WorkspaceFolderLocked = branch.LastMessageAt is not null,
-        HistoryClearedAfterSeq = branch.HistoryClearedAfterSeq,
-        CreatedAt = branch.CreatedAt,
-        LastActiveAt = branch.LastActiveAt,
-        Version = branch.Version,
-        NotifyUnmentionedMembers = branch.NotifyUnmentionedMembers
-    };
+        var ids = branches.Where(row => row.SideQuestionSourceMessageId.HasValue)
+            .Select(row => row.SideQuestionSourceMessageId!.Value).Distinct().ToArray();
+        return ids.Length == 0 ? [] : VisibleSideQuestionSources(session, projectId)
+            .Where(message => ids.Contains(message.Id)).Select(message => message.Id).ToHashSet();
+    }
+
+    private static ConversationBranchView View(ConversationBranch branch, Guid activeBranchId, HashSet<Guid> visibleSourceIds)
+    {
+        var showSource = branch.SideQuestionSourceMessageId is { } id && visibleSourceIds.Contains(id);
+        return new()
+        {
+            BranchId = branch.BranchId,
+            ProjectId = branch.ProjectId,
+            SideQuestionSourceBranchId = showSource ? branch.SideQuestionSourceBranchId : null,
+            SideQuestionSourceMessageId = showSource ? branch.SideQuestionSourceMessageId : null,
+            IsSideQuestion = branch.SideQuestionSourceMessageId.HasValue,
+            SideQuestionRecipientAgentId = branch.SideQuestionRecipientAgentId,
+            Ordinal = branch.Ordinal,
+            Title = branch.Title,
+            TitleIsCustom = branch.CustomTitle is not null,
+            IsActive = branch.BranchId == activeBranchId,
+            MessageCount = branch.MessageCount,
+            WorkspacePath = branch.WorkspacePath,
+            WorkspaceFolderLocked = branch.LastMessageAt is not null,
+            HistoryClearedAfterSeq = branch.HistoryClearedAfterSeq,
+            CreatedAt = branch.CreatedAt,
+            LastActiveAt = branch.LastActiveAt,
+            Version = branch.Version,
+            NotifyUnmentionedMembers = branch.NotifyUnmentionedMembers
+        };
+    }
 
     public static ConversationBranchView View(IDataSession session, Project project, ConversationBranch branch) =>
-        View(branch, project.ActiveBranchId) with
+        View(branch, project.ActiveBranchId, VisibleSourceIds(session, project.Id, [branch])) with
         { EstimatedTokens = BranchTokenEstimates.ForProject(session, project, [branch])[branch.BranchId] };
 
     public static ConversationBranchesView ListView(IDataSession session, Project project, DateTimeOffset now, bool includeWorkspace = true)
     {
         var rows = session.QueryNoTracking<ConversationBranch>().Where(branch => branch.ProjectId == project.Id && branch.DeletedAt == null).ToList();
+        var visibleSourceIds = VisibleSourceIds(session, project.Id, rows);
         var estimates = BranchTokenEstimates.ForProject(session, project, rows);
         var sessions = BranchSessionProjections.List(session, project, now);
         var background = BranchSessionProjections.CurrentRunningBackgroundTasks(session).Where(item => item.ProjectId == project.Id).ToList();
         var ordered = rows.OrderByDescending(branch => branch.BranchId == project.ActiveBranchId)
             .ThenByDescending(branch => branch.LastActiveAt).ThenByDescending(branch => branch.Ordinal)
-            .Select(branch => View(branch, project.ActiveBranchId) with
+            .Select(branch => View(branch, project.ActiveBranchId, visibleSourceIds) with
             { WorkspacePath = includeWorkspace ? branch.WorkspacePath : null,
                 WorkspaceFolderLocked = includeWorkspace ? branch.LastMessageAt is not null : null,
                 SessionSummary = BranchSessionProjections.Summary(sessions, branch.BranchId, background),

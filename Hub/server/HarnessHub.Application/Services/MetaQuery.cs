@@ -69,6 +69,7 @@ public sealed class MetaQuery : IMetaQuery
                 SessionTasks = true,
                 // branch-sessions.md §2.
                 BranchSessions = true,
+                SideQuestions = true,
                 ReceiverModelSettings = true,
                 // receiver-route-model-settings.md §3 and conversation-branches.md §2.
                 ReceiverRouteModelOverrides = true,

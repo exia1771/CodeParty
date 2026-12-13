@@ -713,7 +713,7 @@ internal static class ReplyQuoteChecks
         }
     }
 
-    private static void InvokePopupControlService(IInputElement target)
+    internal static void InvokePopupControlService(IInputElement target)
     {
         var pcsType = typeof(FrameworkElement).Assembly.GetType("System.Windows.Controls.PopupControlService")!;
         var current = pcsType.GetProperty("Current", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(null)!;

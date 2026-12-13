@@ -19,6 +19,9 @@ internal sealed class ConversationBranchConfiguration : IEntityTypeConfiguration
         builder.HasKey(item => item.BranchId);
         builder.Property(item => item.BranchId).HasColumnName("branch_id");
         builder.Property(item => item.ProjectId).HasColumnName("project_id").IsRequired();
+        builder.Property(item => item.SideQuestionSourceBranchId).HasColumnName("side_question_source_branch_id");
+        builder.Property(item => item.SideQuestionSourceMessageId).HasColumnName("side_question_source_message_id");
+        builder.Property(item => item.SideQuestionRecipientAgentId).HasColumnName("side_question_recipient_agent_id");
         builder.Property(item => item.Ordinal).HasColumnName("ordinal").IsRequired();
         builder.Property(item => item.DefaultPermissionMode).HasColumnName("default_permission_mode").HasMaxLength(24);
         builder.Property(item => item.PermissionSettingsVersion).HasColumnName("permission_settings_version");

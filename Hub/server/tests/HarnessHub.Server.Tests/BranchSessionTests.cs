@@ -76,6 +76,63 @@ public sealed partial class BranchSessionTests(ServerTestFixture fixture) : ICla
     }
 
     [Fact]
+    public async Task Side_question_and_follow_up_keep_their_own_deliveries_and_outputs_during_a_main_turn()
+    {
+        var route = await RouteAsync(branchSessions: true);
+        var project = route.ProjectId;
+        var view = await Queries.GetConversationBranchesAsync(project);
+        var main = view.ActiveBranchId;
+        var generation = await BaseGenerationAsync(route);
+        var source = await SendAsync(route, "Synthetic source excerpt plus unselected text", main);
+        var turn = new ReceiverActiveTurn
+        {
+            ExecutionId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow,
+            ActionId = ReceiverKeys.ActionId(await EventIdAsync(project, source))
+        };
+        using (var report = await ReportRawAsync(route, true, baseTurn: turn))
+            Assert.Equal(HttpStatusCode.OK, report.StatusCode);
+
+        var created = await Admin.CreateConversationBranchAsync(project, new CreateConversationBranchCommand
+        {
+            ExpectedActiveBranchId = main, ExpectedBranchRevision = view.BranchRevision, CreateOnly = true,
+            SideQuestionSourceBranchId = main, SideQuestionSourceMessageId = source
+        }, fixture.Options());
+        var side = created.Data.Branches.Single(item => item.SideQuestionSourceMessageId == source).BranchId;
+        Assert.Empty(await RowsAsync(route));
+        var question = await SendAsync(route, "> Synthetic source excerpt\n\nFirst question", side);
+        var row = Assert.Single(await RowsAsync(route));
+        using (var ready = await ReportRawAsync(route, true, [Element(row, side)], baseTurn: turn))
+            Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
+
+        async Task<Guid> Answer(Guid trigger)
+        {
+            var evt = await EventIdAsync(project, trigger);
+            using var result = await fixture.PostCommandRawAsync(route.World.Developer.Client, project, CommandOperations.MessagesSend,
+                JsonSerializer.SerializeToElement(new SendMessageCommand
+                {
+                    ClientMessageId = Guid.NewGuid().ToString("N"), MembershipId = route.MembershipId, Body = "Synthetic answer"
+                }, HarnessJson.Options), $"act:e{evt:N}:1");
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            using var json = JsonDocument.Parse(await result.Content.ReadAsStringAsync());
+            return json.RootElement.GetProperty("data").GetProperty("message_id").GetGuid();
+        }
+        var answer = await Answer(question);
+        var followUp = await SendAsync(route, "Follow-up", side);
+        var second = await Answer(followUp);
+        var mainAnswer = await Answer(source);
+        Assert.Equal(side, await InboxBranchAsync(route, question));
+        Assert.Equal(side, await InboxBranchAsync(route, followUp));
+        Assert.Equal(main, await InboxBranchAsync(route, source));
+        Assert.Equal(generation, await BaseGenerationAsync(route));
+        Assert.Equal(row.SessionGeneration, Assert.Single(await RowsAsync(route)).SessionGeneration);
+        Assert.Equal(main, (await Queries.GetConversationBranchesAsync(project)).ActiveBranchId);
+        var sideMessages = (await Queries.GetBranchMessagesAsync(project, side, null, null)).Items;
+        Assert.True(sideMessages.Select(message => message.MessageId).ToHashSet().SetEquals([question, answer, followUp, second]));
+        var mainMessages = (await Queries.GetBranchMessagesAsync(project, main, null, null)).Items;
+        Assert.True(mainMessages.Select(message => message.MessageId).ToHashSet().SetEquals([source, mainAnswer]));
+    }
+
+    [Fact]
     public async Task Sending_into_another_branch_opens_that_branch_session_and_routes_the_delivery_there()
     {
         Assert.True(fixture.GetService<IMetaQuery>().GetMeta().Entries.BranchSessions);

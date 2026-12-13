@@ -59,6 +59,12 @@ public sealed class ConversationBranchMigrationTests : IDisposable
             Assert.All(projects.Values, project => Assert.False(project.SwitchHarnessOnBranchView));
             var branches = await context.ConversationBranches.AsNoTracking().ToDictionaryAsync(item => item.ProjectId);
             Assert.Equal(2, branches.Count);
+            Assert.All(branches.Values, row =>
+            {
+                Assert.Null(row.SideQuestionSourceBranchId);
+                Assert.Null(row.SideQuestionSourceMessageId);
+                Assert.Null(row.SideQuestionRecipientAgentId);
+            });
             var initial = branches[group];
             Assert.Equal(1, initial.Ordinal);
             Assert.Equal(3, initial.MessageCount);

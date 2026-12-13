@@ -123,6 +123,9 @@ public static class ChatScroll
     internal static int NavigationVersion(ItemsControl list) =>
         (list.GetValue(StateProperty) as ScrollState)?.NavigationVersion ?? 0;
 
+    internal static bool HoldBubble(ItemsControl list, Guid sourceId) =>
+        list.GetValue(StateProperty) is ScrollState state && state.HoldBubble(sourceId);
+
     internal static void TrackLocalAppend(ItemsControl list, object item)
     {
         if (!list.Items.Contains(item) && list.GetValue(StateProperty) is ScrollState state)
@@ -520,6 +523,21 @@ public static class ChatScroll
                 expansionContainer.RequestBringIntoView -= OnBringIntoView;
                 expansionContainer = null;
             }
+        }
+
+        public bool HoldBubble(Guid sourceId)
+        {
+            if (viewer is null || itemsHost is not VirtualizingPanel panel) return false;
+            foreach (var row in panel.Children.OfType<ListBoxItem>())
+            {
+                if (!row.IsVisible || row.DataContext is not FriendActivityBubbleViewModel bubble
+                    || bubble.CurrentMessage?.MessageId != sourceId) continue;
+                var top = row.TranslatePoint(default, viewer).Y;
+                if (top >= viewer.ViewportHeight || top + row.ActualHeight <= 0) continue;
+                HoldExpansion(row, resumeFollow: false);
+                return true;
+            }
+            return false;
         }
 
         public void HoldExpansion(FrameworkElement header, bool resumeFollow)
@@ -1108,6 +1126,16 @@ public static class ChatScroll
                 CancelPending();
                 LocalAppend = null;
                 ScrollToEnd(force: true);
+                return;
+            }
+
+            // Server time can move a confirmed quote or reply above its source.
+            // Anchor the visible bubble before the virtualizing panel measures the move.
+            if (eventArgs.Action == NotifyCollectionChangedAction.Move && !held && !following && !revealing && !readerScrollPending
+                && eventArgs.NewItems is [MessageItemViewModel { IsMine: true } moved]
+                && (moved.ReplyToMessageId ?? moved.ComposerQuotes.LastOrDefault()?.SourceMessageId) is { } sourceId)
+            {
+                HoldBubble(sourceId);
                 return;
             }
 

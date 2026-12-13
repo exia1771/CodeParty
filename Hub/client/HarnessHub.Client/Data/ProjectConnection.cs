@@ -106,9 +106,18 @@ public sealed class ProjectMessageChannel(ServiceGateway gateway, Guid projectId
             return new SendOutcome(SendState.Failed,
                 Error: Loc.T("Conn.0014") + UiError.From(exception).Message + Loc.T("Conn.0015"));
         }
+        catch (HarnessHubBusinessException exception) when (message.IsFirstSideQuestion
+            && exception.Code is BusinessErrorCodes.ResourceBusy or BusinessErrorCodes.ValidationError
+                or BusinessErrorCodes.NotFound or BusinessErrorCodes.Forbidden)
+        {
+            // A rejected first question can be edited and addressed again. A lost
+            // transport acknowledgement above must keep the original request intact.
+            return new SendOutcome(SendState.Failed, Error: UiError.From(exception).Message, RestoreDraft: true);
+        }
         catch (ComposerAttachmentException exception)
         {
-            return new SendOutcome(SendState.Failed, Error: exception.Message, RestoreDraft: extensionMentions.Count > 0);
+            return new SendOutcome(SendState.Failed, Error: exception.Message,
+                RestoreDraft: extensionMentions.Count > 0 || message.IsFirstSideQuestion && !message.AttachmentCommitUnconfirmed);
         }
         catch (Exception exception)
         {

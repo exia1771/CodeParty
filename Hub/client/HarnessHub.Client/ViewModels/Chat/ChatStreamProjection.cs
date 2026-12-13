@@ -257,7 +257,7 @@ public sealed class ChatStreamProjection : IDisposable
     {
         if (args.PropertyName is nameof(GroupViewModel.Members) or nameof(GroupViewModel.DirectFriend)
             or nameof(GroupViewModel.Thread) or nameof(GroupViewModel.TurnAnchorResolver)
-            or nameof(GroupViewModel.UserCallName) or null or "")
+            or nameof(GroupViewModel.UserCallName) or nameof(GroupViewModel.MentionMembers) or null or "")
         {
             Rebuild();
         }
@@ -849,7 +849,8 @@ public sealed class ChatStreamProjection : IDisposable
                     : [];
                 var history = attr.ActionId is { } action ? historyByRound.GetValueOrDefault((membership, action)) : null;
                 bubble.UpdateState(replies, history ?? [], bucket.PendingCards, bucketActivityRow, bucketPlan,
-                    bucket.BackgroundTasks, !bucket.IsLive, messageIndex, bucket.Snapshot, bucket.TimelineActivities);
+                    bucket.BackgroundTasks, !bucket.IsLive, messageIndex, bucket.Snapshot, bucket.TimelineActivities,
+                    deferDisplayNotification: true);
                 if (history is not null) hostedCards.UnionWith(history);
                 foreach (var card in bucket.PendingCards) hostedCards.Add(card);
                 // A later reply by a different friend must not push this activity down.
@@ -949,6 +950,17 @@ public sealed class ChatStreamProjection : IDisposable
         foreach (var (reply, thread) in threads)
             AddMessage(reply, thread.Root);
 
+        // The same sender can address several friends through different turns or
+        // direct reply targets in one topic. Only the indicator spans those turns.
+        var recipients = group.MentionMembers.Where(member => member.AgentId.HasValue)
+            .DistinctBy(member => member.AgentId).ToDictionary(member => member.AgentId!.Value);
+        foreach (var bubble in bubblesByKey.Values)
+        {
+            var root = bubble.AnchorRootMessageId is { } anchor ? UserRoot(anchor) ?? messages.GetValueOrDefault(anchor) : null;
+            var replies = root is not null ? children.GetValueOrDefault(root) : null;
+            bubble.UpdateHistory(root?.MessageId, replies, messages, recipients);
+        }
+
         var next = new List<ChatItemViewModel>();
         var usedRoots = new HashSet<MessageItemViewModel>();
         var visibleActivities = new Dictionary<Guid, List<FriendActivityBubbleViewModel>>();
@@ -968,21 +980,29 @@ public sealed class ChatStreamProjection : IDisposable
             atRoot.AddRange(list);
         }
 
+        var hostedRoots = new Dictionary<FriendActivityBubbleViewModel, MessageItemViewModel>();
         void EmitActivities(Guid id)
         {
-            if (visibleActivities.Remove(id, out var list))
-                next.AddRange(list.OrderBy(b => b.StableOrder));
+            if (!visibleActivities.Remove(id, out var list)) return;
+            foreach (var bubble in list.OrderBy(b => b.StableOrder))
+            {
+                next.Add(bubble);
+                if (hostedRoots.TryGetValue(bubble, out var root)) EmitHeader(root, next.Count - 1);
+            }
         }
 
         // Determine visibility from the reply tree first. The tree does not dictate
         // placement: a reply to an earlier root can arrive after several later roots.
         var visible = new List<ChatItemViewModel>(group.TimelineItems.Count);
+        var sideSources = group.Branches?.SideQuestions.Select(item => item.SideQuestionSourceMessageId).ToHashSet();
         void CollectThread(MessageItemViewModel root)
         {
             children.TryGetValue(root, out var replies);
             var removed = moved.GetValueOrDefault(root);
-            if (replies is null && (!root.ShowsThreadArea || (removed > 0 && (root.ReplyCount ?? 0) <= removed && root.NewReplyCount == 0
-                && root.InlineThread is { IsLoading: false, Error: null, OlderCursor: null }))) return;
+            var hasSideQuestions = sideSources?.Contains(root.MessageId) == true;
+            var hasReplies = replies is not null || (root.ShowsThreadArea && !(removed > 0 && (root.ReplyCount ?? 0) <= removed && root.NewReplyCount == 0
+                && root.InlineThread is { IsLoading: false, Error: null, OlderCursor: null }));
+            if (!hasReplies && !hasSideQuestions) return;
             if (!usedRoots.Add(root)) return;
             var ordered = replies?.OrderBy(m => m.ChatTime).ToArray() ?? [];
             // A card already renders its own thread toggle. Only the replies need virtualized rows.
@@ -994,7 +1014,7 @@ public sealed class ChatStreamProjection : IDisposable
             {
                 if (!threadBarsByRoot.TryGetValue(root, out var bar))
                     threadBarsByRoot[root] = bar = new FlatThreadBarViewModel(root);
-                bar.Refresh(ordered, removed);
+                bar.Refresh(ordered, removed, hasReplies, hasSideQuestions);
                 if (!bar.IsExpanded) return;
             }
             if (root.InlineThread is { } open)
@@ -1009,7 +1029,7 @@ public sealed class ChatStreamProjection : IDisposable
                 reply.IsChatChild = true;
                 reply.ChatRoot = root;
                 visible.Add(reply);
-                if (!reply.IsReply || children.ContainsKey(reply)) CollectThread(reply);
+                if (!reply.IsReply || children.ContainsKey(reply) || sideSources?.Contains(reply.MessageId) == true) CollectThread(reply);
             }
         }
 
@@ -1046,6 +1066,19 @@ public sealed class ChatStreamProjection : IDisposable
             }
             if (row.CardThreadRoots is { } cardRoots)
                 foreach (var cardRoot in cardRoots) CollectThread(cardRoot);
+        }
+
+        // A public message shown in a bubble can itself own a native thread.
+        // When the outer topic is folded, use the existing bubble as its visible
+        // root without adding another copy of the message or opening the topic.
+        foreach (var bubble in bubblesByKey.Values)
+        {
+            var source = bubble.IsViewingLatest && bubble.IsHistoricalSnapshot ? bubble.LatestMessage : bubble.CurrentEntry?.Message;
+            if (source is null || (!source.ShowsThreadArea && sideSources?.Contains(source.MessageId) != true)
+                || !grouped.Contains(source)
+                || usedRoots.Contains(source) || visible.Contains(source)) continue;
+            CollectThread(source);
+            if (usedRoots.Contains(source)) hostedRoots[bubble] = source;
         }
 
         foreach (var stale in filteredRuns.Keys.Where(run => !activeRuns.Contains(run)).ToArray()) filteredRuns.Remove(stale);
@@ -1097,6 +1130,8 @@ public sealed class ChatStreamProjection : IDisposable
             next.Add(row);
             var rowIndex = next.Count - 1;
             if (row is MessageItemViewModel root) EmitHeader(root, rowIndex);
+            if (row is FriendActivityBubbleViewModel timed && hostedRoots.TryGetValue(timed, out var hosted))
+                EmitHeader(hosted, rowIndex);
             if (row.CardThreadRoots is { } cardRoots)
                 foreach (var cardRoot in cardRoots) EmitHeader(cardRoot, rowIndex);
             if (AnchorIdOf(row) is { } id) EmitActivities(id);
@@ -1105,7 +1140,7 @@ public sealed class ChatStreamProjection : IDisposable
         }
         foreach (var (root, span) in spans)
             if (span.End > span.Start) expandedThreads.Add((root, span.Start, span.End));
-        foreach (var remaining in visibleActivities.Values) next.AddRange(remaining.OrderBy(b => b.StableOrder));
+        foreach (var remaining in visibleActivities.Keys.ToArray()) EmitActivities(remaining);
         foreach (var stale in threadBarsByRoot.Keys.Where(r => !usedRoots.Contains(r) && !children.ContainsKey(r)).ToArray())
             threadBarsByRoot.Remove(stale);
         SyncCollection(next);
@@ -1177,22 +1212,15 @@ public sealed class ChatStreamProjection : IDisposable
 
     private void SyncCollection(IReadOnlyList<ChatItemViewModel> next)
     {
+        var nextSet = new HashSet<ChatItemViewModel>(next, ReferenceEqualityComparer.Instance);
         var previousSuppress = items.SuppressInsertHold;
         items.SuppressInsertHold = true;
         try
         {
-            var nextSet = new HashSet<ChatItemViewModel>(next, ReferenceEqualityComparer.Instance);
             for (var i = items.Count - 1; i >= 0; i--)
             {
                 if (!nextSet.Contains(items[i]))
                     items.RemoveAt(i);
-            }
-
-            if (next.Count > 0 && (items.Count == 0 || !ReferenceEquals(items[^1], next[^1])))
-            {
-                var existingTail = items.IndexOf(next[^1]);
-                if (existingTail >= 0)
-                    items.RemoveAt(existingTail);
             }
 
             for (var index = 0; index < next.Count; index++)
@@ -1220,6 +1248,15 @@ public sealed class ChatStreamProjection : IDisposable
         finally
         {
             items.SuppressInsertHold = previousSuppress;
+        }
+
+        // Relay attribution can change the display parent in this very pass. Publish
+        // once the rows are final, distinguishing folded replies from unloaded ones.
+        foreach (var bubble in bubblesByKey.Values)
+        {
+            var last = bubble.IsHistoricalSnapshot ? bubble.LatestMessage : null;
+            var folded = last?.MessageId is { } id && displayParents.ContainsKey(id) && !nextSet.Contains(last);
+            bubble.PublishDisplay(folded ? last : null);
         }
     }
 

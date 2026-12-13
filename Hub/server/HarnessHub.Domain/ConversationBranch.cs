@@ -12,6 +12,9 @@ public sealed class ConversationBranch
 
     public Guid BranchId { get; private set; }
     public Guid ProjectId { get; private set; }
+    public Guid? SideQuestionSourceBranchId { get; private set; }
+    public Guid? SideQuestionSourceMessageId { get; private set; }
+    public Guid? SideQuestionRecipientAgentId { get; private set; }
 
     /// <summary>1 for the initial branch, then creation order within the project; never reused.</summary>
     public int Ordinal { get; private set; }
@@ -45,10 +48,14 @@ public sealed class ConversationBranch
     public DateTimeOffset LastActiveAt => LastMessageAt is { } last && last > ActivatedAt ? last : ActivatedAt;
 
     public static ConversationBranch Create(Guid branchId, Guid projectId, int ordinal, string? customTitle,
-        string createdByPrincipalId, DateTimeOffset now) => new()
+        string createdByPrincipalId, DateTimeOffset now, Guid? sideQuestionSourceBranchId = null,
+        Guid? sideQuestionSourceMessageId = null, Guid? sideQuestionRecipientAgentId = null) => new()
     {
         BranchId = branchId,
         ProjectId = projectId,
+        SideQuestionSourceBranchId = sideQuestionSourceBranchId,
+        SideQuestionSourceMessageId = sideQuestionSourceMessageId,
+        SideQuestionRecipientAgentId = sideQuestionRecipientAgentId,
         Ordinal = ordinal,
         CustomTitle = customTitle,
         CreatedAt = now,
@@ -57,22 +64,25 @@ public sealed class ConversationBranch
         Version = 1
     };
 
+    public void SelectSideQuestionRecipient(Guid agentId) => SideQuestionRecipientAgentId ??= agentId;
+
     public void Activate(DateTimeOffset now) => ActivatedAt = now;
 
     /// <summary>Counts a new message; the first top-level text message with a visible first line names the branch once.</summary>
     public void RecordMessage(Message message, DateTimeOffset now)
     {
+        message.PlaceInBranch(BranchId);
         MessageCount = checked(MessageCount + 1);
         LastMessageAt = LastMessageAt is { } last && last > now ? last : now;
         if (AutoTitle is null && message.ParentMessageId is null && message.Kind == "text")
-            AutoTitle = DeriveAutoTitle(message.Body);
+            AutoTitle = DeriveAutoTitle(message.Body, skipLeadingQuote: SideQuestionSourceMessageId.HasValue);
     }
 
     /// <summary>Migration/startup backfill of the initial branch's automatic title; never replaces an existing one.</summary>
     public bool BackfillAutoTitle(string body)
     {
         if (AutoTitle is not null) return false;
-        AutoTitle = DeriveAutoTitle(body);
+        AutoTitle = DeriveAutoTitle(body, skipLeadingQuote: SideQuestionSourceMessageId.HasValue);
         return AutoTitle is not null;
     }
 
@@ -110,11 +120,12 @@ public sealed class ConversationBranch
     }
 
     /// <summary>First non-blank line, whitespace runs collapsed, at most 40 UTF-16 units without splitting a surrogate pair.</summary>
-    public static string? DeriveAutoTitle(string? body)
+    public static string? DeriveAutoTitle(string? body, bool skipLeadingQuote = false)
     {
         if (string.IsNullOrEmpty(body)) return null;
         foreach (var rawLine in body.Split('\n'))
         {
+            if (skipLeadingQuote && rawLine.TrimStart().StartsWith('>')) continue;
             var builder = new System.Text.StringBuilder();
             var pendingSpace = false;
             foreach (var character in rawLine)

@@ -698,6 +698,18 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("project_id");
 
+                    b.Property<string>("SideQuestionRecipientAgentId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("side_question_recipient_agent_id");
+
+                    b.Property<string>("SideQuestionSourceBranchId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("side_question_source_branch_id");
+
+                    b.Property<string>("SideQuestionSourceMessageId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("side_question_source_message_id");
+
                     b.Property<int>("Version")
                         .HasColumnType("INTEGER")
                         .HasColumnName("version");

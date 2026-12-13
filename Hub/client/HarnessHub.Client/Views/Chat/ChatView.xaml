@@ -214,6 +214,8 @@
                       Visibility="{Binding ShowsReplyAction, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0809}" Command="{Binding PlacementTarget.Tag.QuoteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
+            <MenuItem Header="{loc:T Chat.SideQuestion}" Command="{Binding PlacementTarget.Tag.StartSideQuestionCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding}" Visibility="{Binding IsEnabled, RelativeSource={RelativeSource Self}, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
             <MenuItem Header="{Binding ThreadToggleText}" Command="{Binding PlacementTarget.Tag.ToggleThreadCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
@@ -442,6 +444,8 @@
                       Visibility="{Binding ShowsReplyAction, Converter={StaticResource VisibleWhen}}" InputGestureText="Enter" />
             <MenuItem Header="{loc:T Chat.0809}" Command="{Binding PlacementTarget.Tag.QuoteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding HasBody, Converter={StaticResource VisibleWhen}}" />
+            <MenuItem Header="{loc:T Chat.SideQuestion}" Command="{Binding PlacementTarget.Tag.StartSideQuestionCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding}" Visibility="{Binding IsEnabled, RelativeSource={RelativeSource Self}, Converter={StaticResource VisibleWhen}}" />
             <MenuItem Header="{loc:T Chat.0064}" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}" />
             <MenuItem Header="{Binding ThreadToggleText}" Command="{Binding PlacementTarget.Tag.ToggleThreadCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"
                       Visibility="{Binding ShowsThreadToggle, Converter={StaticResource VisibleWhen}}" />
@@ -782,24 +786,20 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="12.5" FontWeight="SemiBold"
-                               Foreground="{DynamicResource Brush.AccentStrong}" Margin="0,0,12,0">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="Text" Value="{Binding CountText}" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding HasPreviewSummary}" Value="True">
-                                        <Setter Property="Text" Value="{Binding PreviewSuffixText}" />
-                                        <Setter Property="FontWeight" Value="Normal" />
-                                        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,0,6,0">
+                        <Button x:Name="FlatThreadCountButton" Style="{StaticResource ThreadToggleButton}" Padding="5,4"
+                                Visibility="{Binding HasReplies, Converter={StaticResource VisibleWhen}}"
+                                Click="OnFlatThreadToggle" AutomationProperties.Name="{Binding AccessibleText}">
+                            <TextBlock Text="{Binding ReplyLabel}" />
+                        </Button>
+                        <Button x:Name="SideQuestionButton" Style="{StaticResource ThreadToggleButton}" Padding="5,4"
+                                Visibility="{Binding HasSideQuestions, Converter={StaticResource VisibleWhen}}"
+                                Content="{loc:T Chat.SideQuestion}" Click="OnSideQuestionsClick" />
+                    </StackPanel>
                     <Rectangle Grid.Column="2" Height="1" VerticalAlignment="Center" Fill="{DynamicResource Brush.BorderHairline}" />
                     <Button x:Name="FlatThreadToggleButton" Grid.Column="3" Style="{StaticResource ThreadToggleButton}"
                             Foreground="{DynamicResource Brush.TextSubtle}" FontWeight="Normal" Padding="8,2,2,2" Margin="6,0,36,0"
+                            Visibility="{Binding HasReplies, Converter={StaticResource VisibleWhen}}"
                             Click="OnFlatThreadToggle" AutomationProperties.Name="{Binding AccessibleText}">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="{Binding ToggleLabel}" FontSize="12" VerticalAlignment="Center" />
@@ -1654,6 +1654,10 @@
                                           Click="OnListTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabList}" />
                         </StackPanel>
                         <WrapPanel x:Name="HeaderTools" Margin="0,0,0,4" WindowChrome.IsHitTestVisibleInChrome="True">
+                            <ToggleButton x:Name="SideQuestionsButton" Style="{StaticResource ThreadToggleButton}" Height="34"
+                                          Content="{loc:T Chat.SideQuestion}" Click="OnSideQuestionsClick"
+                                          Visibility="{Binding SelectedGroup.Branches.HasSideQuestions, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                                          AutomationProperties.Name="{loc:T Chat.SideQuestion}" />
                             <Button x:Name="SearchButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Command="ApplicationCommands.Find" CommandTarget="{Binding ElementName=Root}"
                                     CommandParameter="{Binding RelativeSource={RelativeSource Self}}"
@@ -2129,6 +2133,21 @@
                             </Grid.RowDefinitions>
                             <!-- 正在回复与待发送引用：各自独立展示与配色，回复用绿色主题条、引用用信息蓝条与独立标签 -->
                             <StackPanel Grid.Row="0" Grid.ColumnSpan="2">
+                                <DockPanel x:Name="SideQuestionRecipient" LastChildFill="False" Margin="12,4,10,4"
+                                           Visibility="{Binding SelectedGroup.ShowsSideQuestionRecipient, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                                    <TextBlock Text="{loc:T Chat.SideQuestion.To}" Style="{StaticResource Text.Caption}"
+                                               VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <ComboBox x:Name="SideQuestionRecipientPicker" Style="{StaticResource Secondary.ComboBox}" Width="174"
+                                              ItemsSource="{Binding SelectedGroup.SideQuestionFriends}" DisplayMemberPath="Name" SelectedValuePath="AgentId"
+                                              IsSynchronizedWithCurrentItem="False"
+                                              SelectedValue="{Binding SelectedGroup.SideQuestionRecipientId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                              Visibility="{Binding SelectedGroup.CanChooseSideQuestionRecipient, Converter={StaticResource VisibleWhen}}"
+                                              AutomationProperties.Name="{loc:T Chat.SideQuestion.Choose}" ToolTip="{loc:T Chat.SideQuestion.Choose}" />
+                                    <TextBlock x:Name="SideQuestionRecipientName" MaxWidth="190" TextTrimming="CharacterEllipsis"
+                                               Text="{Binding SelectedGroup.SideQuestionRecipientName}" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}"
+                                               Visibility="{Binding SelectedGroup.CanChooseSideQuestionRecipient, Converter={StaticResource CollapsedWhen}}" />
+                                </DockPanel>
                                 <!-- 正在回复：右键“回复”进入，有回复目标才占位；发出后作为缩进气泡跟在它下面 -->
                                 <Grid x:Name="ComposerReply" Margin="2,2,2,2" behaviors:Motion.RevealOffsetY="6"
                                       Visibility="{Binding SelectedGroup.ReplyPreview, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">

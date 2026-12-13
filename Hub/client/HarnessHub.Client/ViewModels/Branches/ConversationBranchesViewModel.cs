@@ -6,6 +6,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Mvvm;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Commands;
 using HarnessHub.Contracts.Errors;
@@ -465,7 +466,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
     private string? notifyError;
 
     /// <summary>Group conversations only; direct chats have no unmentioned-message delivery.</summary>
-    public bool ShowsNotifySetting => IsSupported && IsGroupConversation;
+    public bool ShowsNotifySetting => IsSupported && IsGroupConversation && ViewedBranch?.IsSideQuestion != true;
 
     /// <summary>The shown branch's switch; while a change is in flight it shows the requested value, then the service's.</summary>
     public bool ViewedNotifyUnmentioned
@@ -668,6 +669,22 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
 
     /// <summary>"在新窗口打开": the host opens (or brings forward) the window bound to this branch.</summary>
     public event Action<Guid>? OpenWindowRequested;
+    internal event Action<Guid, ComposerQuoteViewModel>? SideQuestionCreated;
+
+    public IReadOnlyList<ConversationBranchItemViewModel> SideQuestions { get; private set; } = [];
+    public bool HasSideQuestions => SideQuestions.Count > 0;
+    internal bool CanStartSideQuestion => gateway.SupportsSideQuestions && CanCreate && ViewedBranchId.HasValue;
+
+    private void RefreshSideQuestions()
+    {
+        var next = Branches.Where(item => item.SideQuestionSourceMessageId.HasValue
+            && item.SideQuestionSourceBranchId == ViewedBranchId).ToArray();
+        if (SideQuestions.SequenceEqual(next)) return;
+        SideQuestions = next;
+        OnPropertyChanged(nameof(SideQuestions));
+        OnPropertyChanged(nameof(HasSideQuestions));
+        group.RefreshChatStream();
+    }
 
     // ---- Inputs from the live connection ---------------------------------------------------------------
 
@@ -951,7 +968,11 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         RefreshSelectable();
         RebuildMembers();
         RaiseUnread();
-        if (previous != id) ViewedBranchChanged?.Invoke();
+        if (previous != id)
+        {
+            RefreshSideQuestions();
+            ViewedBranchChanged?.Invoke();
+        }
     }
 
     public void RefreshViewProperties()
@@ -964,6 +985,39 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
             nameof(IsNotifySaving), nameof(NotifyToggleTip) })
             OnPropertyChanged(name);
         CommandManager.InvalidateRequerySuggested();
+    }
+
+    internal async Task StartSideQuestionAsync(ComposerQuoteViewModel quote)
+    {
+        if (!CanStartSideQuestion || ViewedBranchId is not { } source || quote.SourceMessageId is not { } message) return;
+        await EnsureListAsync();
+        if (lifetime.IsCancellationRequested || !CanStartSideQuestion || ViewedBranchId != source || ActiveBranchId is not { } active) return;
+        if (!IsListLoaded)
+        {
+            group.BranchNotice = Error ?? Loc.T("Chat.SideQuestion.Failed");
+            return;
+        }
+
+        var revision = branchRevision;
+        var key = KeyFor($"side-question:{source:N}:{message:N}:{active:N}:{revision}");
+        var result = await RunBranchCommandAsync(
+            () => gateway.AdminAsync(admin => admin.CreateConversationBranchAsync(projectId,
+                new CreateConversationBranchCommand
+                {
+                    ExpectedBranchRevision = revision, ExpectedActiveBranchId = active, CreateOnly = true,
+                    SideQuestionSourceBranchId = source, SideQuestionSourceMessageId = message
+                }, new CommandOptions { IdempotencyKey = key })), _ => string.Empty);
+        if (lifetime.IsCancellationRequested) return;
+
+        // CreateOnly leaves the revision unchanged. Identify our creation in the command's
+        // own response, never by diffing a branch list that can refresh during the await.
+        var created = result?.Branches.MaxBy(item => item.Ordinal);
+        if (created is null || created.SideQuestionSourceBranchId != source || created.SideQuestionSourceMessageId != message)
+        {
+            group.BranchNotice = Error ?? Loc.T("Chat.SideQuestion.Failed");
+            return;
+        }
+        SideQuestionCreated?.Invoke(created.BranchId, quote);
     }
 
     private async Task CreateAsync()
@@ -1120,7 +1174,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         if (deletedBranches.Add(id)) BranchDeleted?.Invoke(id);
     }
 
-    private async Task RunBranchCommandAsync(Func<Task<CommandResult<ConversationBranchesView>>> call, Func<ConversationBranchesView, string> describe)
+    private async Task<ConversationBranchesView?> RunBranchCommandAsync(Func<Task<CommandResult<ConversationBranchesView>>> call, Func<ConversationBranchesView, string> describe)
     {
         IsBusy = true;
         Error = null;
@@ -1128,19 +1182,21 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         try
         {
             var result = await call();
-            if (lifetime.IsCancellationRequested) return;
+            if (lifetime.IsCancellationRequested) return null;
             attempt = null;
             listSerial++;
             ApplyList(result.Data);
             Notice = describe(result.Data);
+            return result.Data;
         }
         catch (Exception exception)
         {
-            if (lifetime.IsCancellationRequested) return;
+            if (lifetime.IsCancellationRequested) return null;
             if (exception is HarnessHubBusinessException { Code: not BusinessErrorCodes.StorageBusy }) attempt = null;
             Error = DescribeError(exception);
             if (exception is HarnessHubBusinessException { Code: BusinessErrorCodes.BranchConflict or BusinessErrorCodes.InvalidTransition or BusinessErrorCodes.VersionConflict or BusinessErrorCodes.NotFound })
                 _ = RefreshAsync();
+            return null;
         }
         finally
         {
@@ -1296,6 +1352,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         ApplySessions();
         RefreshSelectable();
         foreach (var id in removed) NoteDeleted(id);
+        RefreshSideQuestions();
         OnPropertyChanged(nameof(IsListLoaded));
         OnPropertyChanged(nameof(ActiveBranch));
     }
@@ -1557,6 +1614,7 @@ public sealed class ConversationBranchesViewModel : ObservableObject, IDisposabl
         BranchDeleted = null;
         ShowRequested = null;
         OpenWindowRequested = null;
+        SideQuestionCreated = null;
     }
 }
 
@@ -1690,9 +1748,15 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     }
 
     public Guid BranchId => view.BranchId;
+    public Guid? SideQuestionSourceBranchId => view.SideQuestionSourceBranchId;
+    public Guid? SideQuestionSourceMessageId => view.SideQuestionSourceMessageId;
+    public bool IsSideQuestion => view.IsSideQuestion || view.SideQuestionSourceMessageId.HasValue;
+    public Guid? SideQuestionRecipientAgentId => view.SideQuestionRecipientAgentId;
+    internal Guid? DraftRecipientId { get; set; }
+    internal bool IsRecipientLocked { get; set; }
     public int Ordinal => view.Ordinal;
     public string Title => !view.TitleIsCustom && view.Ordinal > 0 && IsDefaultPlaceholderTitle(view.Title, view.Ordinal)
-        ? Loc.F("Branch.DefaultTitleFormat", view.Ordinal)
+        ? Loc.F(IsSideQuestion ? "Chat.SideQuestion.Title" : "Branch.DefaultTitleFormat", view.Ordinal)
         : view.Title;
     public bool TitleIsCustom => view.TitleIsCustom;
 

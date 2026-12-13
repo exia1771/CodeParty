@@ -79,6 +79,7 @@ internal static partial class ConversationBranchChecks
     public static void Run(string? screenshots)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckSideQuestions(screenshots);
         CheckFirstLoadView();
         CheckOpensOnLatestBranch();
         CheckMemberPopOutUsesLatestDirectBranch();
@@ -101,7 +102,7 @@ internal static partial class ConversationBranchChecks
         CheckWorkFilter();
         CheckHeaderTitleFallback();
         CheckModelPicker(screenshots);
-        Console.WriteLine("PASS: conversation branches (local viewing without switch, branch_id sends, branch title header + fallback, SessionStateText below title, 新窗口 in the right button group, per-branch 运行中/后台剩余/未开启, send hint, send-to-activate progress, member rows idle/pending/failed + base retry, unsupported friends + 设为主分支 gates, unread marks, pinned branch windows + ShownBranchChanged + deleted branch, per-branch history, late reads dropped, BRANCH_CONFLICT keeps draft, @branch chips + payload + limit, create/rename/delete, work filter) and the model picker");
+        Console.WriteLine("PASS: conversation branches (local viewing without switch, branch_id sends, branch title header + fallback, session status in branch list, 新窗口 in the right button group, per-branch 运行中/后台剩余/未开启, send hint, send-to-activate progress, member rows idle/pending/failed + base retry, unsupported friends + 设为主分支 gates, unread marks, pinned branch windows + ShownBranchChanged + deleted branch, per-branch history, late reads dropped, BRANCH_CONFLICT keeps draft, @branch chips + payload + limit, create/rename/delete, work filter) and the model picker");
     }
 
     private static void CheckDeleteOnlyBranch()
@@ -328,7 +329,7 @@ internal static partial class ConversationBranchChecks
             Assert(ReferenceEquals(extensionsWindow.DataContext, group.WorkspaceSessions!.Extensions), "extensions button opened a different conversation");
             extensionsWindow.Close();
 
-            // Header: the retired browse card / start pill are gone; the title names the branch and the line below states its session status.
+            // Header: the retired browse card / start pill are gone; the title names the branch without repeating session status.
             Assert(chat.FindName("BrowseCard") is null && chat.FindName("StartSessionButton") is null && chat.FindName("BranchBrowseTag") is null,
                 "the retired browse card / 启动会话 pill is still in the chat view");
             WaitFor(() => branches.IsListLoaded && branches.ViewedSession is not null, "session list");
@@ -362,8 +363,8 @@ internal static partial class ConversationBranchChecks
             Assert(permissionMenu.FontFamily.Source == font && modeChoices.Any(item => Equals(item.Header, "完全权限"))
                 && modeChoices.All(item => item.FontFamily.Source == font), "permission menu lost its Chinese labels or UI font fallback");
             permissionMenu.IsOpen = false;
-            Assert(branches.SendHint is null && hint.Text.StartsWith(group.ComposerHint, StringComparison.Ordinal)
-                && hint.Text.Contains("粘贴", StringComparison.Ordinal) && composerArea.IsVisible && group.CanSend, "running branch shows a send hint or hides the composer");
+            Assert(branches.SendHint is null && hint.IsVisible && hint.Text == group.ComposerHint
+                && composerArea.IsVisible && group.CanSend, "running branch must show the normal composer placeholder and allow sending");
             Save(window, screenshots, "branch-heading.png");
 
             // Window: list sorted by most recent activity (2026-11-06, primary not pinned first), titles, counts, last active, status.
@@ -1237,12 +1238,17 @@ internal static partial class ConversationBranchChecks
         try
         {
             ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
-            var thinking = (FrameworkElement)chat.FindName("ActivityBar");
-            WaitFor(() => thinking.IsVisible, "thinking line in the primary branch");
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            bool ShowsWorkingBubble() => history.ActiveList is { } list
+                && Descendants<FriendActivityBubbleView>(list).Any(view => view.IsVisible
+                    && view.DataContext is FriendActivityBubbleViewModel { IsWorking: true, Member.Name: "小岚" });
+            WaitFor(ShowsWorkingBubble, "working friend bubble in the primary branch");
             branches.RequestSwitchCommand.Execute(branches.Branches.Single(item => item.BranchId == hub.B2));
             WaitFor(() => branches.ViewedBranchId == hub.B2 && Bodies(group).SequenceEqual(hub.Messages[hub.B2].Select(message => message.Body)), "view B2");
-            Assert(chat.ActivityLayout is { } memberLayout && memberLayout.Rows.All(row => !row.IsWorking && !row.HasStep && !row.HasActivity),
-                "another branch retained the base session's execution progress in its member pills");
+            ChatSwitchCoverChecks.WaitReady(history);
+            Assert(!ShowsWorkingBubble() && !group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(row => row.IsWorking)
+                && group.Activity.AllRows.Count == 5 && group.Activity.AllRows.All(row => !row.IsWorking && !row.HasStep && !row.HasActivity),
+                "another branch retained the base session's execution progress in chat or the member panel");
             Assert(hub.SwitchCalls.Count == 0 && group.CanSend && group.Draft == "固定查看草稿" && group.BranchReferences.Count == 0
                 && group.BranchNotice!.Contains("指向它自己的引用已移除", StringComparison.Ordinal),
                 "viewing switched, blocked sending, lost the draft or kept a self-reference");
@@ -1387,10 +1393,16 @@ internal static partial class ConversationBranchChecks
             && group.Activity.AllRows.SingleOrDefault(row => ReferenceEquals(row.Member, friend))?.IsWorking == true
             && group.TurnControls!.Targets.Count == 1, "active turn act-race-1 in B1");
 
-        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var host = new ChatFixture(group);
+        var members = new ActivityOverflowView { Host = host, FillsHost = true, Width = 364 };
+        var chat = new ChatView { DataContext = host, MemberPanel = members };
+        var content = new DockPanel();
+        DockPanel.SetDock(members, Dock.Right);
+        content.Children.Add(members);
+        content.Children.Add(chat);
         var window = new Window
         {
-            Content = chat, Width = 1980, Height = 720, ShowActivated = false, ShowInTaskbar = false,
+            Content = content, Width = 1980, Height = 720, ShowActivated = false, ShowInTaskbar = false,
             Title = "Synthetic A-end switch-to-empty-B race"
         };
         window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
@@ -1725,27 +1737,27 @@ internal static partial class ConversationBranchChecks
             if (row.Name != "青禾")
                 Assert(row.InlineText is null, $"{phase}: online idle member '{row.Name}' had unexpected inline text '{row.InlineText}'");
         }
-        var bar = (FrameworkElement)chat.FindName("ActivityBar");
-        var layout = chat.ActivityLayout!;
-        var overflow = (Button)chat.FindName("ActivityOverflow");
-        Assert(bar.IsVisible && layout.Rows.Count == ActivityBarViewModel.MaxRows && layout.HasOverflow
-            && layout.OverflowText == "+2" && overflow.IsVisible && Equals(overflow.Content, "+2"),
-            $"{phase}: activity bar overflow expected '+2' over 3 slots (rows={layout.Rows.Count}, text='{layout.OverflowText}', visible={overflow.IsVisible}, content='{overflow.Content}')");
-        var realized = Descendants<Grid>(bar).Where(grid => grid.Name == "ActivityRow").ToArray();
-        Assert(realized.Length == layout.Rows.Count,
-            $"{phase}: expected {layout.Rows.Count} realized ActivityRow visuals, got {realized.Length}");
-        foreach (var grid in realized)
+        // Activity lives in chat bubbles and the member panel. Empty branches must
+        // have neither leftover bubbles nor busy controls on any of the five rows.
+        var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+        Assert(!group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any()
+            && history.ActiveList is { } list && !Descendants<FriendActivityBubbleView>(list).Any(view => view.IsVisible),
+            $"{phase}: empty branch retained a previous activity bubble");
+        var members = (ItemsControl)chat.MemberPanel!.FindName("OverflowItems");
+        Assert(members.IsVisible && members.Items.Count == group.Activity.AllRows.Count,
+            $"{phase}: the member panel did not display all five friends");
+        foreach (var row in group.Activity.AllRows)
         {
-            var row = (ActivityRowViewModel)grid.DataContext;
-            var avatar = Descendants<HarnessHub.Client.Controls.Avatar>(grid).Single(item => item.Name == "ActivityAvatar");
-            var wash = Descendants<Border>(grid).Single(border => border.Name == "Wash");
-            var metrics = Descendants<Grid>(grid).Single(panel => panel.Name == "RowMetrics");
-            var turn = Descendants<Button>(grid).Single(button => button.Name == "ActivityTurn");
-            var detail = Descendants<TextBlock>(grid).Single(text => text.Name == "RowDetail").Text ?? string.Empty;
-            Assert(avatar.Connection == row.AvatarConnection && wash.Opacity == 0
-                && metrics.Visibility == Visibility.Collapsed && turn.Visibility != Visibility.Visible
-                && !detail.Contains("结束", StringComparison.Ordinal) && !detail.Contains("已停止", StringComparison.Ordinal),
-                $"{phase}: realized ActivityRow '{row.Name}' showed non-idle visuals (dot={avatar.Connection}, wash={wash.Opacity}, metrics={metrics.Visibility}, detail='{detail}')");
+            var container = members.ItemContainerGenerator.ContainerFromItem(row) as FrameworkElement
+                ?? throw new InvalidOperationException($"{phase}: missing member panel row for {row.Name}");
+            var avatar = Descendants<Avatar>(container).Single();
+            var turn = Descendants<Button>(container).Single(button => button.Name == "OverflowRowTurn");
+            var step = Descendants<DockPanel>(container).Single(panel => panel.Name == "OverflowStep");
+            var elapsed = Descendants<TextBlock>(container).Single(text => text.Name == "OverflowElapsed");
+            var detail = Descendants<TextBlock>(container).Single(text => text.Name == "OverflowActivityText");
+            Assert(avatar.IsVisible && avatar.Connection == row.AvatarConnection && !step.IsVisible && !turn.IsVisible
+                && !elapsed.IsVisible && detail.Text == (row.InlineText ?? string.Empty),
+                $"{phase}: member panel showed stale activity or connection state for {row.Name}");
         }
     }
 
@@ -2558,6 +2570,7 @@ internal static partial class ConversationBranchChecks
         public readonly Guid ProjectId = Guid.NewGuid();
         public readonly Guid B1 = Guid.NewGuid(), B2 = Guid.NewGuid(), B3 = Guid.NewGuid(), B4 = Guid.NewGuid(), B5 = Guid.NewGuid();
         public Guid Created;
+        private int nextBranchOrdinal = 6;
         public Guid Active;
         /// <summary>Branches a desktop window reports as shown (branch-sessions §6.1); the session list derives foreground from it.</summary>
         public readonly HashSet<Guid> Foreground = [];
@@ -2565,6 +2578,8 @@ internal static partial class ConversationBranchChecks
         public readonly HashSet<Guid> Unsupported = [];
         public readonly List<IReadOnlyList<Guid>> ForegroundCalls = [];
         public bool RejectNextSend;
+        public Exception? NextSendFailure;
+        public readonly List<string?> SendKeys = [];
         private readonly Dictionary<(Guid Membership, Guid Branch), BranchSessionView> rows = [];
         private TaskCompletionSource<BranchSessionListView>? heldSessions;
         private (TaskCompletionSource<ProjectSnapshotView> Result, TaskCompletionSource Entered)? heldSnapshot;
@@ -2655,7 +2670,7 @@ internal static partial class ConversationBranchChecks
             });
             var commands = SearchChecksProxy.Make<ICommandService>((method, args) => method.Name switch
             {
-                nameof(ICommandService.SendMessageAsync) => Run(() => Send((SendMessageCommand)args![1]!)),
+                nameof(ICommandService.SendMessageAsync) => Run(() => Send((SendMessageCommand)args![1]!, (CommandOptions)args[2]!)),
                 _ => throw new NotSupportedException(method.Name)
             });
             var stream = SearchChecksProxy.Make<IEventStreamService>((_, args) => ReadEvents((long)args![1]!, (CancellationToken)args[2]!));
@@ -3082,13 +3097,20 @@ internal static partial class ConversationBranchChecks
             CreateCalls.Add(command);
             if (command.ExpectedBranchRevision != Revision || command.ExpectedActiveBranchId != Active) throw Conflict();
             Created = Guid.NewGuid();
+            var ordinal = nextBranchOrdinal++;
             Branches.Add(new ConversationBranchView
             {
-                BranchId = Created, ProjectId = ProjectId, Ordinal = 6, Title = "会话 6", IsActive = false, MessageCount = 0,
+                BranchId = Created, ProjectId = ProjectId, Ordinal = ordinal,
+                Title = command.Title ?? $"会话 {ordinal}", TitleIsCustom = command.Title is not null,
+                IsSideQuestion = command.SideQuestionSourceMessageId.HasValue,
+                SideQuestionRecipientAgentId = command.SideQuestionSourceBranchId is { } sourceId
+                    ? Messages[sourceId].FirstOrDefault(m => m.MessageId == command.SideQuestionSourceMessageId)?.AuthorAgentId : null,
+                SideQuestionSourceBranchId = command.SideQuestionSourceBranchId,
+                SideQuestionSourceMessageId = command.SideQuestionSourceMessageId,
+                IsActive = false, MessageCount = 0,
                 CreatedAt = DateTimeOffset.UtcNow, LastActiveAt = DateTimeOffset.UtcNow, Version = 1
             });
-            Messages[Created] = [Message(Created, "固定新分支里的第一句", DateTimeOffset.UtcNow.AddMinutes(1))];
-            Messages[Created].Clear();
+            Messages[Created] = [];
             if (!command.CreateOnly || Active == Guid.Empty) Activate(Created, BranchSessionModes.Fresh);
             return new() { RequestId = "fixed", CommandId = Guid.NewGuid(), Data = View() };
         }
@@ -3180,14 +3202,28 @@ internal static partial class ConversationBranchChecks
         }
 
         /// <summary>§4.1 / §4.2: the message lands in branch_id (or the primary branch) and opens a session there for every capable route.</summary>
-        private CommandResult<SendMessageResult> Send(SendMessageCommand command)
+        private CommandResult<SendMessageResult> Send(SendMessageCommand command, CommandOptions options)
         {
             Sends.Add(command);
+            SendKeys.Add(options.IdempotencyKey);
+            if (NextSendFailure is { } failure)
+            {
+                NextSendFailure = null;
+                throw failure;
+            }
             if (RejectNextSend) { RejectNextSend = false; throw Conflict(); }
             var branch = command.BranchId ?? Active;
             if (command.ExpectedBranchId is { } expected && expected != branch) throw Conflict();
             if (Branches.All(item => item.BranchId != branch)) throw new HarnessHubBusinessException(BusinessErrorCodes.NotFound, "Fixed synthetic missing branch.");
-            var message = Message(branch, command.Body, DateTimeOffset.UtcNow, command.ContextBranchIds?.ToArray());
+            var index = Branches.FindIndex(item => item.BranchId == branch);
+            if (Branches[index] is { IsSideQuestion: true } side)
+            {
+                Assert(command.Mentions is [var recipient] && (side.SideQuestionRecipientAgentId is null
+                    || side.SideQuestionRecipientAgentId == recipient), "missing or wrong recipient in side question request");
+                Branches[index] = side with { SideQuestionRecipientAgentId = command.Mentions!.Single() };
+            }
+            var message = Message(branch, command.Body, DateTimeOffset.UtcNow, command.ContextBranchIds?.ToArray())
+                with { Mentions = command.Mentions ?? [] };
             Messages[branch].Add(message);
             var opened = false;
             lock (members)

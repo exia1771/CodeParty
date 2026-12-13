@@ -204,6 +204,9 @@ public sealed record MetaEntriesView
     /// <summary>Several branches of one conversation can each run their own session (branch-sessions.md §2).</summary>
     [JsonPropertyName("branch_sessions")]
     public bool BranchSessions { get; init; }
+    /// <summary>Inactive branches can record their source message (conversation-branches.md §5).</summary>
+    [JsonPropertyName("side_questions")]
+    public bool SideQuestions { get; init; }
     /// <summary>session_tasks.set and plan-based task inference are served (session-tasks.md §2).</summary>
     [JsonPropertyName("session_tasks")]
     public bool SessionTasks { get; init; }

@@ -111,8 +111,11 @@ internal static partial class ConversationBranchChecks
             Pump(model.RefreshAsync());
             Assert(ReferenceEquals(PermissionChoice(menu, "完全权限"), selected)
                 && ReferenceEquals(System.Windows.Input.FocusManager.GetFocusedElement(menu), selected), "identical polling replaced the focused mode choice");
-            Assert(!Descendants<TextBlock>(permissions).Any() && permissions.ActualWidth == 38 && permissions.ActualHeight == 38,
-                "toolbar shield still has a numeric badge or reserved badge width");
+            var attach = (Button)chat.FindName("AttachFileButton");
+            Assert(permissions is { IsVisible: true, Content: HubIcon { Kind: "Shield" } }
+                && !Descendants<TextBlock>(permissions).Any() && permissions.RenderSize == attach.RenderSize
+                && permissions.ActualWidth == permissions.ActualHeight,
+                "toolbar shield must occupy one square icon slot without a numeric badge");
             var problemHeader = (StackPanel)selected.Header;
             var marker = problemHeader.Children.OfType<Border>().Single();
             var problem = marker.ToolTip as string;
@@ -153,12 +156,12 @@ internal static partial class ConversationBranchChecks
             hub.PermissionPolicies[hub.B1] = hub.Policy(hub.B1) with { Members = data };
             Pump(model.RefreshAsync());
 
-            // The visible pill keeps details/model/restart without personal permission actions.
-            // The complete member list now lives in the tiles regression; the retired +N window is not opened here.
-            WaitFor(() => Descendants<Button>(chat).Any(button => button.Name == "ActivityWho" && button.DataContext is ActivityRowViewModel { Name: "小岚" }), "working pill avatar");
-            var pill = Descendants<Button>(chat).First(button => button.Name == "ActivityWho" && button.DataContext is ActivityRowViewModel { Name: "小岚" });
+            Button? WorkingAvatar() => Descendants<Button>(chat).FirstOrDefault(button =>
+                button is { Name: "FriendAvatarButton", IsVisible: true,
+                    DataContext: FriendActivityBubbleViewModel { IsWorking: true, Member.Name: "小岚" } });
+            WaitFor(() => WorkingAvatar() is not null, "working bubble avatar");
             Assert(chat.FindName("MembersDock") is null, "the retired independent member dock is still mounted");
-            CheckMemberMenu(pill);
+            CheckMemberMenu(WorkingAvatar()!);
 
             void CheckMemberMenu(Button target)
             {

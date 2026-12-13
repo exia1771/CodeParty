@@ -108,7 +108,7 @@ public sealed partial class GroupViewModel : ObservableObject
             Draft = string.IsNullOrEmpty(Draft) ? text : Draft + (Draft.EndsWith('\n') ? string.Empty : "\n") + text;
             ComposerFocusRequested?.Invoke();
         });
-        sendCommand = new LocalCommand(() => Send(), () => CanSend && Composer.IsSendable && (!string.IsNullOrWhiteSpace(Draft) || Composer.HasReady || HasPendingQuotes));
+        sendCommand = new LocalCommand(() => Send(), () => CanSend && HasRequiredRecipient && Composer.IsSendable && (!string.IsNullOrWhiteSpace(Draft) || Composer.HasReady || HasPendingQuotes));
         SendCommand = sendCommand;
         ExplainBlockedSendCommand = new LocalCommand(() => Composer.ExplainBlockedSend(), () => Composer.HasItems);
         Composer.PropertyChanged += (_, changed) =>
@@ -184,6 +184,13 @@ public sealed partial class GroupViewModel : ObservableObject
             _ = OpenReplyThreadAsync(open, message);
         });
 
+        StartSideQuestionCommand = new RelayCommand(
+            parameter =>
+            {
+                if (parameter is MessageItemViewModel message) StartSideQuestion(message, message.Body);
+            },
+            parameter => parameter is MessageItemViewModel { IsStored: true, HasBody: true }
+                && Branches?.CanStartSideQuestion == true);
         QuoteCommand = new RelayCommand(parameter =>
         {
             if (parameter is not MessageItemViewModel message || !message.HasBody)
@@ -752,7 +759,44 @@ public sealed partial class GroupViewModel : ObservableObject
     public string ComposerHint => IsDirect ? Loc.F("Shell.0038", Name) : Loc.T("Shell.0039");
 
     /// <summary>Default send tooltip, or the concrete attachment reason while sending is blocked.</summary>
-    public string SendToolTip => Composer.SendBlockReason ?? Loc.T("Chat.0696");
+    public string SendToolTip => !HasRequiredRecipient ? Loc.T("Chat.SideQuestion.Choose") : Composer.SendBlockReason ?? Loc.T("Chat.0696");
+
+    private ConversationBranchItemViewModel? GroupSideQuestion =>
+        Branches is { IsGroupConversation: true, ViewedBranch: { IsSideQuestion: true } side } ? side : null;
+
+    public bool ShowsSideQuestionRecipient => GroupSideQuestion is not null;
+    public bool CanChooseSideQuestionRecipient => GroupSideQuestion is { SideQuestionRecipientAgentId: null, IsRecipientLocked: false };
+    public IReadOnlyList<MemberViewModel> SideQuestionFriends => ShowsSideQuestionRecipient
+        ? Members.Where(member => member is { AgentId: not null, MembershipId: not null, ScopeBranchId: null }).ToArray() : [];
+
+    public Guid? SideQuestionRecipientId
+    {
+        get => GroupSideQuestion is { } side ? side.SideQuestionRecipientAgentId ?? side.DraftRecipientId : null;
+        set
+        {
+            if (!CanChooseSideQuestionRecipient || GroupSideQuestion is not { } side || value is not { } id
+                || side.DraftRecipientId == id || !SideQuestionFriends.Any(member => member.AgentId == id)) return;
+            side.DraftRecipientId = id;
+            RefreshSideQuestionRecipient();
+        }
+    }
+
+    public string SideQuestionRecipientName => Members.FirstOrDefault(member => member.AgentId == SideQuestionRecipientId)?.Name
+        ?? Loc.T("Chat.SideQuestion.Unavailable");
+
+    private bool HasRequiredRecipient => !ShowsSideQuestionRecipient
+        || SideQuestionRecipientId is { } id && Members.Any(member => member.AgentId == id);
+
+    private void RefreshSideQuestionRecipient()
+    {
+        OnPropertyChanged(nameof(ShowsSideQuestionRecipient));
+        OnPropertyChanged(nameof(CanChooseSideQuestionRecipient));
+        OnPropertyChanged(nameof(SideQuestionFriends));
+        OnPropertyChanged(nameof(SideQuestionRecipientId));
+        OnPropertyChanged(nameof(SideQuestionRecipientName));
+        OnPropertyChanged(nameof(SendToolTip));
+        sendCommand?.RaiseCanExecuteChanged();
+    }
 
     public string Topic
     {
@@ -784,6 +828,7 @@ public sealed partial class GroupViewModel : ObservableObject
             if (SetProperty(ref members, value))
             {
                 OnPropertyChanged(nameof(MembersByActivity));
+                if (ShowsSideQuestionRecipient) RefreshSideQuestionRecipient();
                 OnPropertyChanged(nameof(MemberSummary));
                 OnPropertyChanged(nameof(DirectFriend));
                 OnPropertyChanged(nameof(MentionMembers));
@@ -1567,9 +1612,9 @@ public sealed partial class GroupViewModel : ObservableObject
         }
     }
 
-    internal static string FormatQuote(MessageItemViewModel message)
+    internal static string FormatQuote(MessageItemViewModel message, string? selectedText = null)
     {
-        var body = (message.Body ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').Trim('\n');
+        var body = (selectedText ?? message.Body ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').Trim('\n');
         if (string.IsNullOrWhiteSpace(body))
         {
             return string.Empty;
@@ -1636,6 +1681,14 @@ public sealed partial class GroupViewModel : ObservableObject
     public ICommand CopyCommand { get; }
 
     public ICommand QuoteCommand { get; }
+    public ICommand StartSideQuestionCommand { get; }
+
+    internal void StartSideQuestion(MessageItemViewModel message, string selectedText)
+    {
+        if (Branches is not { CanStartSideQuestion: true } source || !message.IsStored || string.IsNullOrWhiteSpace(selectedText)) return;
+        var quote = new ComposerQuoteViewModel(message.MessageId, message.AuthorName, selectedText, FormatQuote(message, selectedText));
+        _ = source.StartSideQuestionAsync(quote);
+    }
 
     public ICommand OpenMemberCommand { get; }
 
@@ -1847,6 +1900,7 @@ public sealed partial class GroupViewModel : ObservableObject
         BranchReferences.Clear();
         BranchNotice = null;
         OnPropertyChanged(nameof(Branches));
+        RefreshSideQuestionRecipient();
         OnPropertyChanged(nameof(CanSend));
         OnPropertyChanged(nameof(HeaderTitle));
         ObserveLiveRailBranches(value);
@@ -1865,6 +1919,8 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private void OnBranchesChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
+        if (args.PropertyName is nameof(ConversationBranchesViewModel.ViewedBranchId) or nameof(ConversationBranchesViewModel.IsListLoaded))
+            RefreshSideQuestionRecipient();
         if (args.PropertyName == nameof(ConversationBranchesViewModel.HasNoBranches))
         {
             OnPropertyChanged(nameof(CanSend));
@@ -1970,7 +2026,8 @@ public sealed partial class GroupViewModel : ObservableObject
         && !IsHistoryLoading
         && !Items.Any(item => item is not HistoryEdgeViewModel and not DayDividerViewModel);
 
-    public string EmptyBranchText => Loc.F("Shell.0055", Branches?.ActiveTitle ?? Loc.T("Shell.0054"));
+    public string EmptyBranchText => Branches?.ViewedBranch?.IsSideQuestion == true
+        ? Loc.T("Chat.SideQuestion.Empty") : Loc.F("Shell.0055", Branches?.ActiveTitle ?? Loc.T("Shell.0054"));
 
     public ICommand RemoveBranchReferenceCommand { get; }
 
@@ -2446,7 +2503,7 @@ public sealed partial class GroupViewModel : ObservableObject
 
     private void Send(ComposerMessageSent? onSent = null)
     {
-        if (!CanSend || (string.IsNullOrWhiteSpace(Draft) && !Composer.HasReady && !HasPendingQuotes)) return;
+        if (!CanSend || !HasRequiredRecipient || (string.IsNullOrWhiteSpace(Draft) && !Composer.HasReady && !HasPendingQuotes)) return;
         if (!Composer.IsSendable)
         {
             Composer.ExplainBlockedSend();
@@ -2468,6 +2525,11 @@ public sealed partial class GroupViewModel : ObservableObject
         var userDraft = Draft.Trim();
         var quotes = PendingQuotes.ToArray();
         var text = ComposeQuotedBody(quotes, userDraft);
+        if (SideQuestionRecipientId is { } selected && TextMentions(text).Any(id => id != selected))
+        {
+            BranchNotice = Loc.T("Chat.SideQuestion.OnlyRecipient");
+            return;
+        }
         // Answering into a thread: the open thread's own pipeline sends it as a reply (with the reply it answers,
         // if any), and it appears as an indented bubble under the root.
         if (ReplyTarget is { } target && ThreadFor(target) is { } open)
@@ -2510,6 +2572,7 @@ public sealed partial class GroupViewModel : ObservableObject
             IsNew = true,
             ReplyToText = ReplyPreview,
             MentionIds = ResolveMentions(text),
+            IsFirstSideQuestion = GroupSideQuestion is { SideQuestionRecipientAgentId: null },
             Attachments = taken?.Shown ?? [],
             Outgoing = taken?.Outgoing ?? [],
             ContextBranchReferences = BranchReferences.ToArray(),
@@ -2523,10 +2586,14 @@ public sealed partial class GroupViewModel : ObservableObject
         ExtensionReferences.Clear();
         PendingQuotes.Clear();
         BranchNotice = null;
+        bool CanRetry() => CanSend && message.IsFailed
+            && (!message.IsFirstSideQuestion || !message.IsRecoveredToComposer
+                && message.ExpectedBranchId == GroupSideQuestion?.BranchId
+                && message.MentionIds is [var target] && target == SideQuestionRecipientId);
         message.RetryCommand = new RelayCommand(parameter =>
         {
-            if (CanSend) StartMessageDelivery(message, parameter as ComposerMessageSent);
-        }, _ => CanSend && message.IsFailed);
+            if (CanRetry()) StartMessageDelivery(message, parameter as ComposerMessageSent);
+        }, _ => CanRetry());
         Draft = string.Empty;
         ReplyTarget = null;
         StartMessageDelivery(message, onSent, append: true);
@@ -2542,7 +2609,34 @@ public sealed partial class GroupViewModel : ObservableObject
         _ = DeliverAsync(message);
     }
 
-    private Task DeliverAsync(MessageItemViewModel message) => DeliverAsync(channel, message, Items, RestoreAfterBranchConflict,
+    private async Task DeliverAsync(MessageItemViewModel message)
+    {
+        var side = GroupSideQuestion;
+        if (side is not { SideQuestionRecipientAgentId: null } || message.ExpectedBranchId != side.BranchId)
+        {
+            await DeliverToChannelAsync(message);
+            return;
+        }
+
+        // A timeout can mean the first send committed. Keep its target visible
+        // and fixed through retries, including while a branch refresh is delayed.
+        side.IsRecipientLocked = true;
+        RefreshSideQuestionRecipient();
+        try
+        {
+            await DeliverToChannelAsync(message);
+            if (message.MessageId.HasValue && Branches is { } current) await current.RefreshAsync();
+        }
+        finally
+        {
+            if (message.IsRecoveredToComposer && !unconfirmedTimelineMessages.Any(other =>
+                other.IsFirstSideQuestion && other.ExpectedBranchId == side.BranchId))
+                side.IsRecipientLocked = false;
+            RefreshSideQuestionRecipient();
+        }
+    }
+
+    private Task DeliverToChannelAsync(MessageItemViewModel message) => DeliverAsync(channel, message, Items, RestoreAfterBranchConflict,
         isAttached: () => Items.Contains(message) || message.IsTimelineBuildAttached, onDetachedFailure: RestoreDetachedSend,
         onRestoreDraft: item => RestoreAfterCanceledUpload(item, null),
         onWorkspaceSelectionRequired: RecordPreflightWorkspaceSelection,
@@ -2626,7 +2720,10 @@ public sealed partial class GroupViewModel : ObservableObject
     }
 
     /// <summary>"@名字" mentions of known members become member ids for the service.</summary>
-    internal IReadOnlyList<Guid> ResolveMentions(string text)
+    internal IReadOnlyList<Guid> ResolveMentions(string text) =>
+        SideQuestionRecipientId is { } recipient ? [recipient] : TextMentions(text);
+
+    private IReadOnlyList<Guid> TextMentions(string text)
     {
         // Same longest-name rule as the highlight, so what is marked is exactly who is notified.
         var mentioned = MentionText.Find(text, MentionText.NamesOf(MentionMembers), fallback: false)

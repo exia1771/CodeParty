@@ -60,13 +60,17 @@
 
 | 方法 | 输入 | 返回 |
 | --- | --- | --- |
-| `CreateConversationBranchAsync(projectId)` | expected_branch_revision、expected_active_branch_id、title?、create_only? | `CommandResult<ConversationBranchesView>` |
+| `CreateConversationBranchAsync(projectId)` | expected_branch_revision、expected_active_branch_id、title?、create_only?、side_question_source_branch_id?、side_question_source_message_id? | `CommandResult<ConversationBranchesView>` |
 | `SwitchConversationBranchAsync(projectId)` | expected_branch_revision、expected_active_branch_id、branch_id | 同上 |
 | `RenameConversationBranchAsync(projectId, branchId)` | expected_version、title? | `CommandResult<ConversationBranchView>` |
 
 全部使用现有`CommandOptions`幂等键；同键同请求返回首次结果。版本/活动分支不符409 `BRANCH_CONFLICT`；切换到当前活动分支422 `INVALID_TRANSITION`；branch不属于本Project 404。归档Project 404；`task_directory_unavailable`的委托scope拒绝新建/切换（沿用其写入口拒绝码），改名允许。
 
 创建仅模式（`create_only=true`）校验管理员权限、Project、标题、分支 revision、活动 ID 和 200 分支上限。有活动分支时创建非活动分支，发出 `conversation.branch_updated`，保持路由代次与活动分支。列表为空时，手动新建的第一条分支立即成为活动分支。同幂等键重放只返回原结果。
+
+桌面仅在 `meta.entries.side_questions=true` 时提供旁问。创建旁问须同时指定 `create_only=true`、`side_question_source_branch_id` 和 `side_question_source_message_id`。两项来源 ID 必须非空且配对，格式或模式错误返回 `VALIDATION_ERROR`。源分支须属于本项目，源消息须在该分支的可见历史中，否则返回 `NOT_FOUND`。新分支只保存来源 ID，首条旁问通过正常发消息命令写入新分支。旁问分支的自动标题跳过开头的 Markdown 引用块，使用问题的首个非空行。分支列表与详情回读这对 ID，来源历史清空或源分支删除时隐藏关联，保留旁问分支。普通分支与旧数据不输出这两个字段。
+
+旁问分支返回 `is_side_question=true`，普通分支省略。普通群旁问只向单一好友投递。来源为好友时，创建时将该好友保存为 `side_question_recipient_agent_id`。来源为用户时，首条成功发送的消息须在 `mentions` 中指定一位好友，消息与收件人同时保存。追问可省略 `mentions`，服务端补上该好友。多人、改投或未选人返回 `VALIDATION_ERROR`，接收端不支持独立分支导致无法投递时回滚。未点名通知开关不会扩大旁问收件范围。隐藏来源时保留旁问标记与已选好友。私聊沿用原定向。
 
 ### 5.2 前置校验（同一事务内，任一失败整体回滚）
 

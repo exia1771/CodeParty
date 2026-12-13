@@ -154,6 +154,11 @@ public sealed partial class CommandService
 
                 if (existing is not null)
                 {
+                    // Replays use the original branch, even after the user has switched the primary branch.
+                    if (context.Principal.IsAdmin && mentions.Count == 0 && existing.Mentions is [var recipient] &&
+                        context.Session.QueryNoTracking<ConversationBranch>().Any(row => row.BranchId == existing.BranchId &&
+                            row.ProjectId == projectId && row.SideQuestionRecipientAgentId == recipient))
+                        mentions = existing.Mentions;
                     var existingHashes = context.Session.Query<MessageAttachment>()
                         .Where(a => a.MessageId == existing.Id)
                         .OrderBy(a => a.Ordinal)
@@ -223,6 +228,10 @@ public sealed partial class CommandService
 
                 // Keep historical client-message replays above unchanged. Only new sends
                 // must not appear successful while omitting an explicitly addressed friend.
+                var branch = ConversationBranches.TargetBranch(context, project);
+                var groupSideQuestion = project.ConversationKind == Contracts.Queries.ConversationKinds.Group && branch.SideQuestionSourceMessageId.HasValue;
+                if (groupSideQuestion)
+                    mentions = SideQuestionMentions(context, branch, mentions);
                 MessageAddressing.Validate(context, project, targetBranch, body, mentions, replyTarget);
                 var resolvedExtensionMentions = SharedSkillRules.ResolveMessageMentions(
                     context.Session, projectId, project.TeamId, targetBranch, command.ExtensionMentions);
@@ -251,12 +260,17 @@ public sealed partial class CommandService
                     context.Now,
                     authorConnector is null ? null : ReceiverEndpointProfiles.DisplayName(context.Session, authorConnector),
                     authorKind);
-                var branch = ConversationBranches.Place(context, project, message);
+                if (groupSideQuestion && context.Principal.IsAdmin)
+                    branch.SelectSideQuestionRecipient(mentions[0]);
+                branch.RecordMessage(message, context.Now);
                 if (contextBranchIds is not null) message.ReferenceBranches(contextBranchIds);
                 if (resolvedExtensionMentions is { Count: > 0 })
                     message.ReferenceExtensions(ReceiverModelSettingsRules.Json(resolvedExtensionMentions));
                 var threadId = parentMessageId ?? message.Id;
-                var recipients = ResolveMessageRecipients(context, project, branch.BranchId, replyTarget, threadId, mentions, effectiveTaskId);
+                // A side question is one-to-one even when the branch allows ambient group notifications.
+                var recipients = groupSideQuestion
+                    ? (context.Principal.IsAdmin ? mentions : Array.Empty<Guid>())
+                    : ResolveMessageRecipients(context, project, branch.BranchId, replyTarget, threadId, mentions, effectiveTaskId);
                 ConversationReceivers.PrepareDelivery(context, project, branch, recipients);
 
                 // Bytes go to the content-addressed store before any row: an orphan file after a
@@ -286,7 +300,7 @@ public sealed partial class CommandService
                         context.Now));
                 }
 
-                var ambientRecipients = ResolveAmbientMessageRecipients(context, project, branch)
+                var ambientRecipients = groupSideQuestion ? [] : ResolveAmbientMessageRecipients(context, project, branch)
                     .Where(recipient => !recipients.Contains(recipient.AgentId))
                     .ToArray();
                 var payload = new Dictionary<string, object?>
@@ -322,6 +336,8 @@ public sealed partial class CommandService
                 // branch-sessions.md §4.2 / §4.4: open each recipient's session in this branch (send-to-activate) and
                 // drop deliveries to receivers that can only run their base branch.
                 context.DeliverInBranch(messageEvent, project, message.BranchId);
+                if (groupSideQuestion && context.Principal.IsAdmin && !context.HasDelivery(messageEvent, mentions[0]))
+                    throw new BusinessException(BusinessErrorCodes.ResourceBusy, "接收端尚未确认支持此分支。请等接收端就绪后再发送。");
 
                 return Task.FromResult(new SendMessageResult
                 {
@@ -332,6 +348,19 @@ public sealed partial class CommandService
             },
             cancellationToken: cancellationToken,
             requestIdentity: requestIdentity);
+    }
+
+    private static IReadOnlyList<Guid> SideQuestionMentions(CommandContext context, ConversationBranch branch, IReadOnlyList<Guid> mentions)
+    {
+        var recipient = branch.SideQuestionRecipientAgentId;
+        if (!context.Principal.IsAdmin && (recipient is null || recipient != context.Principal.AgentId))
+            throw Fail.Forbidden("Only the selected friend may respond to this side question.");
+        if (mentions.Count > 1 || (mentions.Count == 1 && recipient.HasValue && mentions[0] != recipient))
+            throw Fail.Validation("旁问只能发给选定的好友。", "mentions");
+        if (!context.Principal.IsAdmin || mentions.Count == 1) return mentions;
+        if (recipient is null) throw Fail.Validation("请为旁问选择一位好友。", "mentions");
+        ProjectMembership.EnsureTargetMember(context.Session, branch.ProjectId, recipient.Value, "mentions", branchId: branch.BranchId);
+        return [recipient.Value];
     }
 
     private StoredAttachment[] StoreStagedAttachments(PreparedStagedAttachments staged, CancellationToken cancellationToken)

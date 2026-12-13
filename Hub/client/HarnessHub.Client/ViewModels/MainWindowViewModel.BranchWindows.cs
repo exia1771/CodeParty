@@ -1,6 +1,7 @@
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.Data.Local;
+using HarnessHub.Client.ViewModels.Chat;
 
 namespace HarnessHub.Client.ViewModels;
 
@@ -15,6 +16,8 @@ public sealed partial class MainWindowViewModel
 {
     private readonly Dictionary<(Guid Project, Guid Branch), GroupViewModel> branchViews = [];
     private readonly Dictionary<(Guid Project, Guid Branch), string> branchDrafts = [];
+    // Like an open composer, retain an unsent selection in memory only. The server stores IDs, never this draft.
+    private readonly Dictionary<(Guid Project, Guid Branch), ComposerQuoteViewModel> sideQuestionDrafts = [];
     private readonly HashSet<(Guid Project, Guid Branch)> forgottenBranchDrafts = [];
     private readonly List<ChatWindowViewModel> popOutWindows = [];
     private readonly Dictionary<Guid, HashSet<Guid>> reportedForeground = [];
@@ -89,7 +92,9 @@ public sealed partial class MainWindowViewModel
     }
 
     /// <summary>"在新窗口打开" a branch: opens (or brings forward) the window bound to (conversation, branch).</summary>
-    public void OpenBranchWindow(GroupViewModel source, Guid branchId)
+    public void OpenBranchWindow(GroupViewModel source, Guid branchId) => OpenBranchWindow(source, branchId, null);
+
+    private void OpenBranchWindow(GroupViewModel source, Guid branchId, ComposerQuoteViewModel? firstQuote)
     {
         if (isShuttingDown) return;
         source = source.BranchViewSource ?? source;
@@ -99,12 +104,14 @@ public sealed partial class MainWindowViewModel
             view = CreateBranchView(source, projectId, branchId);
             branchViews[(projectId, branchId)] = view;
         }
+        if (firstQuote is not null) view.PendingQuotes.Add(firstQuote);
+        else if (sideQuestionDrafts.Remove((projectId, branchId), out var pending)) view.PendingQuotes.Add(pending);
         PopOutRequested?.Invoke(view);
     }
 
     private GroupViewModel CreateBranchView(GroupViewModel source, Guid projectId, Guid branchId)
     {
-        var view = new GroupViewModel(source.Name, source.Topic, source.Palette, [], new ProjectMessageChannel(gateway, projectId))
+        var view = new GroupViewModel(source.Name, source.Topic, source.Palette, [], new ProjectMessageChannel(gateway, projectId, () => branchId))
         {
             ProjectId = projectId,
             TeamId = source.TeamId,
@@ -173,6 +180,7 @@ public sealed partial class MainWindowViewModel
         if (projectId is { } project)
         {
             forgottenBranchDrafts.Add((project, branchId));
+            sideQuestionDrafts.Remove((project, branchId));
             branchDrafts.Remove((project, branchId));
             UiState?.ForgetBranchDraft(project, branchId);
         }
@@ -184,6 +192,8 @@ public sealed partial class MainWindowViewModel
     /// <summary>The conversation left the list (deleted, archived): its branch windows close with it.</summary>
     private void CloseBranchViews(GroupViewModel source)
     {
+        foreach (var key in sideQuestionDrafts.Keys.Where(key => key.Project == source.ProjectId).ToArray())
+            sideQuestionDrafts.Remove(key);
         foreach (var view in branchViews.Values.Where(view => ReferenceEquals(view.BranchViewSource, source)).ToList())
             ConversationRemoved?.Invoke(view);
     }
@@ -191,7 +201,11 @@ public sealed partial class MainWindowViewModel
     /// <summary>Wires a new live connection to the window host: foreground report, "新窗口", deleted branches.</summary>
     private void Observe(ProjectConnection created, GroupViewModel group)
     {
-        if (group.Branches is { } branches) branches.SharesReadStateAcrossWindows = true;
+        if (group.Branches is { } branches)
+        {
+            branches.SharesReadStateAcrossWindows = true;
+            branches.SideQuestionCreated += (branchId, quote) => OpenBranchWindow(group, branchId, quote);
+        }
         created.ShownBranchChanged += ScheduleForegroundReport;
         created.BranchWindowRequested += branchId => OpenBranchWindow(group, branchId);
         created.BranchRemoved += branchId => OnBranchRemoved(group.ProjectId, branchId);
@@ -232,6 +246,10 @@ public sealed partial class MainWindowViewModel
         if (window.SelectedGroup is { IsBranchView: true, ProjectId: { } project, PinnedBranchId: { } branch }
             && branchViews.TryGetValue((project, branch), out var view) && ReferenceEquals(view, window.SelectedGroup))
         {
+            if (!forgottenBranchDrafts.Contains((project, branch))
+                && view.Branches?.ViewedBranch?.SideQuestionSourceMessageId is { } source
+                && view.PendingQuotes.FirstOrDefault(q => q.SourceMessageId == source) is { } pending)
+                sideQuestionDrafts[(project, branch)] = pending;
             FlushBranchDraft(view);
             branchViews.Remove((project, branch));
         }

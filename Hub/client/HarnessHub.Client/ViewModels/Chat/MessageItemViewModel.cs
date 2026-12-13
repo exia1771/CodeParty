@@ -539,6 +539,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
     }
 
     internal bool IsRecoveredToComposer { get; set; }
+    internal bool IsFirstSideQuestion { get; init; }
     internal bool IsTimelineBuildAttached { get; set; }
 
     public string? SteeringStatus

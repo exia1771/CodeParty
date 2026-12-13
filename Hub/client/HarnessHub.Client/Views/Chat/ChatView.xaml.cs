@@ -989,6 +989,7 @@ public partial class ChatView : UserControl
 
     private void OnComposerFocusRequested()
     {
+        HoldComposerBubble(ObservedGroup?.ReplyTarget?.MessageId);
         if (Window.GetWindow(this) is not { IsActive: true }) return;
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
@@ -998,6 +999,7 @@ public partial class ChatView : UserControl
 
     private void OnComposerQuoteInserted()
     {
+        HoldComposerBubble(ObservedGroup?.PendingQuotes.LastOrDefault()?.SourceMessageId);
         if (Composer is null) return;
         ComposerQuotesScroller?.ScrollToEnd();
         if (Window.GetWindow(this) is not { IsActive: true }) return;
@@ -1071,9 +1073,29 @@ public partial class ChatView : UserControl
 
     private void OnSendAvailabilityChanged(object? sender, EventArgs args) => composerSendCommand.RaiseCanExecuteChanged();
 
+    private bool HoldComposerBubble(Guid? sourceId)
+    {
+        if (sourceId is not { } id || IsListMode || MessageHistory.ActiveList is not { } list || !ChatScroll.HoldBubble(list, id))
+            return false;
+        CancelComposerPosition();
+        navigation?.Cancel();
+        return true;
+    }
+
     private void SendFromComposer()
     {
         if (ObservedGroup is not { } group || !group.SendCommand.CanExecute(null)) return;
+        var sourceId = group.ReplyTarget?.MessageId ?? group.PendingQuotes.LastOrDefault()?.SourceMessageId;
+        if (HoldComposerBubble(sourceId))
+        {
+            // Supplying the callback also prevents a delayed confirmation from
+            // unfolding a different, outer thread while the reader is browsing.
+            group.SendFromComposer((thread, message, _) =>
+            {
+                if (thread is null && MessageHistory.ActiveList is { } list) ChatScroll.TrackLocalAppend(list, message);
+            });
+            return;
+        }
         TrackComposerPosition(group, group.SendFromComposer);
     }
 
@@ -1210,7 +1232,8 @@ public partial class ChatView : UserControl
                     DataContext: MessageItemViewModel { ChatRoot: { } root } } container) continue;
                 var top = container.TranslatePoint(default, list).Y;
                 if (top >= firstTop || top + container.ActualHeight <= 48) continue;
-                var target = root.InlineThread?.TimelineRoot ?? root;
+                var target = root.InlineThread is { } thread && group.TryGetExpandedChatThreadSpan(thread, out var index, out _)
+                    ? group.ChatItems[index] : root.InlineThread?.TimelineRoot ?? root;
                 if (list.ItemContainerGenerator.ContainerFromItem(target) is FrameworkElement rootRow)
                 {
                     if (rootRow.TranslatePoint(default, list).Y >= -24) continue;
@@ -1256,26 +1279,38 @@ public partial class ChatView : UserControl
 
     private async void OnStickyFold(object sender, RoutedEventArgs args)
     {
-        CancelComposerPosition();
-        navigation?.Cancel();
         if (StickyRoot.DataContext is not MessageItemViewModel root || MessageHistory.ActiveList is not { } list) return;
-        // Preserve a neighbouring topic while removing the current one's replies.
-        // When the whole viewport disappears, the folded root is the nearest useful target.
-        var neighbour = FindVisualDescendant<VirtualizingPanel>(list)?.Children.OfType<ListBoxItem>()
-            .Where(item => item.IsVisible && item.DataContext is MessageItemViewModel other && other.ChatRoot != root)
-            .Select(item => (Row: item.DataContext, Top: item.TranslatePoint(default, list).Y, Height: item.ActualHeight))
-            .Where(item => item.Top < list.ActualHeight && item.Top + item.Height > StickyTopInset())
-            .OrderBy(item => item.Top).FirstOrDefault();
+        // Hold the first readable neighbour before removing replies, just like the inline toggle.
+        bool SurvivesFold(MessageItemViewModel message)
+        {
+            for (var parent = message.ChatRoot; parent is not null; parent = parent.ChatRoot)
+                if (parent == root) return false;
+            return true;
+        }
+
+        var panel = FindVisualDescendant<VirtualizingStackPanel>(list);
+        var neighbour = panel?.Children.OfType<ListBoxItem>()
+            .Where(item => item.IsVisible && item.DataContext is MessageItemViewModel other && SurvivesFold(other))
+            .Select(item => (Row: item, Top: item.TranslatePoint(default, list).Y))
+            .Where(item => item.Top < list.ActualHeight && item.Top + item.Row.ActualHeight > StickyTopInset())
+            .OrderBy(item => item.Top).FirstOrDefault().Row;
+        if (neighbour is not null && panel is not null)
+        {
+            var relativeTop = panel.GetItemOffset(neighbour) - panel.VerticalOffset;
+            ToggleThread(root, neighbour);
+            // Start the next measure at the retained row, before virtualization can
+            // recycle it. HoldExpansion corrects any height changes during layout.
+            panel.SetVerticalOffset(Math.Max(0, panel.GetItemOffset(neighbour) - relativeTop));
+            return;
+        }
         ToggleThread(root);
         if (!ReferenceEquals(MessageHistory.ActiveList, list)) return;
+
+        // All visible replies disappeared. Return to the folded root.
         try
         {
-            bool Current() => ReferenceEquals(MessageHistory.ActiveList, list);
-            if (neighbour is { Row: not null } keep && list.Items.Contains(keep.Row))
-                await ChatScroll.ScrollToElementAsync(list, keep.Row, null, CancellationToken.None, Current,
-                    () => keep.Top, markLocation: false);
-            else
-                await ChatScroll.ScrollToItemAsync(list, ResolveThreadRootDisplayTarget(list, root), CancellationToken.None, Current);
+            await ChatScroll.ScrollToItemAsync(list, ResolveThreadRootDisplayTarget(list, root), CancellationToken.None,
+                () => ReferenceEquals(MessageHistory.ActiveList, list));
         }
         catch (OperationCanceledException) { }
         catch (InvalidOperationException) { }
@@ -1292,6 +1327,47 @@ public partial class ChatView : UserControl
         return target;
     }
 
+    private void OnSideQuestionsClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ButtonBase button || ObservedGroup?.Branches is not { } branches) return;
+        args.Handled = true;
+        if (button.ContextMenu is { IsOpen: true } shown)
+        {
+            shown.IsOpen = false;
+            if (button is ToggleButton toggle) toggle.IsChecked = false;
+            return;
+        }
+
+        var targets = branches.SideQuestions;
+        if (button.DataContext is FlatThreadBarViewModel bar)
+        {
+            targets = targets.Where(item => item.SideQuestionSourceMessageId == bar.Root.MessageId).ToArray();
+            if (targets.Count == 1)
+            {
+                branches.OpenWindowCommand.Execute(targets[0]);
+                return;
+            }
+        }
+
+        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
+        foreach (var item in targets)
+            menu.Items.Add(new MenuItem
+            {
+                Header = item.Title,
+                Command = branches.OpenWindowCommand,
+                CommandParameter = item
+            });
+
+        button.ContextMenu = menu;
+        menu.Closed += (_, _) =>
+        {
+            if (!ReferenceEquals(button.ContextMenu, menu)) return;
+            if (button is ToggleButton toggle) toggle.IsChecked = false;
+            button.ContextMenu = null;
+        };
+        menu.IsOpen = true;
+    }
+
     private void OnFlatThreadToggle(object sender, RoutedEventArgs args)
     {
         if (sender is not FrameworkElement { DataContext: FlatThreadBarViewModel bar } button) return;
@@ -1306,17 +1382,17 @@ public partial class ChatView : UserControl
         ToggleThread(root, button);
     }
 
-    private void ToggleThread(MessageItemViewModel root, FrameworkElement? button = null)
+    private void ToggleThread(MessageItemViewModel root, FrameworkElement? anchor = null)
     {
         if (ObservedGroup is not { } group) return;
         CancelComposerPosition();
         navigation?.Cancel();
-        if (button is not null)
+        if (anchor is not null)
         {
             // The loading caption alone can still fit within the bottom tolerance.
             // Do not re-pin before the first page of replies arrives.
             var loading = root.HasThread && !root.IsThreadExpanded && root.InlineThread is null or { IsLoading: true };
-            ChatScroll.HoldExpansion(button, resumeFollow: !loading);
+            ChatScroll.HoldExpansion(anchor, resumeFollow: !loading);
         }
         else HoldReadingPosition();
         if (group.ChatStream.ToggleLocalThread(root))

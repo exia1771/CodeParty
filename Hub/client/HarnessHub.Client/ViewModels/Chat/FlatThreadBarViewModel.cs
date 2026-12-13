@@ -27,6 +27,9 @@ public sealed class FlatThreadBarViewModel : ChatItemViewModel
     public ObservableCollection<MemberViewModel> Participants => participants;
     public bool IncludesUser => includesUser;
     public int PreviewCount => ChatStreamProjection.DefaultCollapsedPreviewCount;
+    public bool HasSideQuestions { get; private set; }
+    public bool HasReplies { get; private set; }
+    public string ReplyLabel => PreviewSuffixText ?? CountText;
     public bool HasPreviewSummary => PreviewSuffixText is not null;
     public string? PreviewSuffixText => !IsExpanded && PreviewCount > 0 && totalCount is { } total && PreviewCount < total
         ? Loc.F("Chat.Thread.RepliesShowingRecent", total, PreviewCount) : null;
@@ -54,9 +57,9 @@ public sealed class FlatThreadBarViewModel : ChatItemViewModel
         : Loc.T("Chat.Thread.ExpandAll");
 
     public override string AccessibleText =>
-        $"{PreviewSuffixText ?? CountText}，{ToggleLabel}";
+        HasReplies ? $"{ReplyLabel}，{ToggleLabel}" : Loc.T("Chat.SideQuestion");
 
-    internal void Refresh(IReadOnlyList<MessageItemViewModel> replies, int movedOut)
+    internal void Refresh(IReadOnlyList<MessageItemViewModel> replies, int movedOut, bool hasReplies, bool hasSideQuestions)
     {
         loadedCount = replies.Count;
         var native = Root.InlineThread?.Replies.OfType<MessageItemViewModel>().Count() ?? 0;
@@ -76,6 +79,9 @@ public sealed class FlatThreadBarViewModel : ChatItemViewModel
             if (nextMembers.Count == 3) break;
         }
 
+        var actionsChanged = hasReplies != HasReplies || hasSideQuestions != HasSideQuestions;
+        HasReplies = hasReplies;
+        HasSideQuestions = hasSideQuestions;
         var changed = includesUser != sawUser
             || participants.Count != nextMembers.Count
             || participants.Where((m, i) => !ReferenceEquals(m, nextMembers[i])).Any();
@@ -87,7 +93,7 @@ public sealed class FlatThreadBarViewModel : ChatItemViewModel
         }
 
         var state = (loadedCount, totalCount, Root.NewReplyCount, IsExpanded, IsLoading, Error);
-        if (!changed && state == lastState) return;
+        if (!changed && !actionsChanged && state == lastState) return;
         lastState = state;
         OnPropertyChanged(string.Empty);
     }

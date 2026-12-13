@@ -2842,7 +2842,10 @@ internal static class ChatRedesignPhase1Checks
         Assert(!Shape(markers[1]).HasAnimatedProperties && Shape(markers[1]).ActualWidth == 19,
             "reduced motion retained the previous marker animation");
         var jump = (Button)live.FindName("LocateInChatButton");
-        Assert(Descendants<HubIcon>(jump).Any(icon => icon.Kind == "Chat") && jump.Focus(), "locate-in-chat action is not a focusable Chat icon");
+        Assert(!jump.IsVisible, "a history card exposed the message locate action");
+        InvokeButton(markers[2]);
+        Drain();
+        Assert(jump.IsVisible && Descendants<HubIcon>(jump).Any(icon => icon.Kind == "Chat") && jump.Focus(), "locate-in-chat action is not a focusable Chat icon");
         var language = AppLocalization.Current.Choice;
         try
         {
@@ -2873,6 +2876,8 @@ internal static class ChatRedesignPhase1Checks
         Assert(!chat.IsListMode && located == bubble.LocateMessageTargetId && located == fixture.Root2.MessageId,
             $"LocateInChatButton did not jump to the conversation anchor message: listMode={chat.IsListMode}, located={located}");
 
+        InvokeButton(markers[1]);
+        Drain();
         chat.NavigateToList(bubble.BuildListNavigationTarget());
         Drain();
         Assert(chat.IsListMode && chat.LastListNavigationTarget?.InteractionId == card.InteractionId
@@ -4676,6 +4681,7 @@ internal static class ChatRedesignPhase1Checks
         // Priority unit assertions on FriendActivityBubbleViewModel
         var priorityBubble = new FriendActivityBubbleViewModel(group, member, member.AgentId!.Value.ToString("N"), "prio");
         priorityBubble.UpdateState([friendInline], [], [], null, null, [], historical: true, new Dictionary<Guid, MessageItemViewModel>());
+        priorityBubble.SelectEntry(0);
         Assert(priorityBubble.LocateMessageTargetId == quotedId && priorityBubble.CanLocateInChat && priorityBubble.ShowInlineLocateAction,
             "fallback to QuoteJumpTargetId failed when trigger/anchor are null");
         priorityBubble.UnloadedAnchorMessageId = unloadedAnchorId;
@@ -4686,6 +4692,7 @@ internal static class ChatRedesignPhase1Checks
         Assert(priorityBubble.LocateMessageTargetId == triggerId, "TriggerMessageId did not take highest priority");
         var emptyBubble = new FriendActivityBubbleViewModel(group, member, member.AgentId!.Value.ToString("N"), "empty");
         emptyBubble.UpdateState([friendNoTarget], [], [], null, null, [], historical: true, new Dictionary<Guid, MessageItemViewModel>());
+        emptyBubble.SelectEntry(0);
         Assert(emptyBubble.LocateMessageTargetId is null && !emptyBubble.CanLocateInChat && !emptyBubble.ShowInlineLocateAction,
             "bubble without any target still exposed locate-in-chat action");
 
@@ -4761,21 +4768,21 @@ internal static class ChatRedesignPhase1Checks
                 return Descendants<FriendActivityBubbleView>(view).Single(v => ReferenceEquals(v.DataContext, vm));
             }
 
-            // (a) Current page jump via footer LocateInChatButton
+            // (a) A message with a footer still locates from the body.
             var currentView = RealizeBubble(friendCurrent);
             var currentBtn = (Button)currentView.FindName("LocateInChatButton");
-            Assert(currentBtn.IsVisible && !((Button)currentView.FindName("InlineLocateInChatButton")).IsVisible,
-                "footer bubble did not show LocateInChatButton cleanly");
+            Assert(currentBtn.IsVisible && currentBtn.VerticalAlignment == VerticalAlignment.Top
+                && !((Border)currentView.FindName("ProcessFooter")).IsAncestorOf(currentBtn),
+                "message locate action should be at the top of the body");
             InvokeButton(currentBtn);
             Drain();
             Assert(!view.IsListMode && feedback.Visibility == Visibility.Collapsed && loadedHistoryTargets.Count == 0,
                 "current-page locate should resolve via fast path without error feedback");
 
-            // (b) Inline locate button when !HasFooter (replied message fallback)
-            var inlineVm = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.CurrentMessage == friendInline);
+            // (b) The same button supports the quoted-message fallback.
             var inlineView = RealizeBubble(friendInline);
-            var inlineBtn = (Button)inlineView.FindName("InlineLocateInChatButton");
-            Assert(!inlineVm.HasFooter && inlineBtn.IsVisible, "footerless bubble did not expose InlineLocateInChatButton");
+            var inlineBtn = (Button)inlineView.FindName("LocateInChatButton");
+            Assert(inlineBtn.IsVisible, "quoted message did not expose the locate action");
             InvokeButton(inlineBtn);
             Drain();
             Assert(!view.IsListMode && feedback.Visibility == Visibility.Collapsed,

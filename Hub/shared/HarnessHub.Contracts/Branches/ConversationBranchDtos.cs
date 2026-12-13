@@ -66,6 +66,22 @@ public sealed record ConversationBranchView
     [JsonPropertyName("project_id")]
     public required Guid ProjectId { get; init; }
 
+    [JsonPropertyName("side_question_source_branch_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? SideQuestionSourceBranchId { get; init; }
+
+    [JsonPropertyName("side_question_source_message_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? SideQuestionSourceMessageId { get; init; }
+
+    [JsonPropertyName("is_side_question")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsSideQuestion { get; init; }
+
+    [JsonPropertyName("side_question_recipient_agent_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? SideQuestionRecipientAgentId { get; init; }
+
     /// <summary>Desktop-only explicit folder override. Null inherits the project or receiver workspace.</summary>
     [JsonPropertyName("workspace_path")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -172,6 +188,14 @@ public sealed record CreateConversationBranchCommand
     [JsonPropertyName("create_only")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CreateOnly { get; init; }
+
+    [JsonPropertyName("side_question_source_branch_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? SideQuestionSourceBranchId { get; init; }
+
+    [JsonPropertyName("side_question_source_message_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? SideQuestionSourceMessageId { get; init; }
 
     /// <summary>Optional custom title; omitted means automatic.</summary>
     [JsonPropertyName("title")]

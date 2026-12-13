@@ -280,6 +280,11 @@
                                 <Setter TargetName="Marker" Property="Background" Value="{DynamicResource Brush.Accent}" />
                                 <Setter TargetName="Marker" Property="Opacity" Value="1" />
                             </DataTrigger>
+                            <!-- Keep the recipient color on the selected pill as well as the dot. -->
+                            <DataTrigger Binding="{Binding HasRecipients}" Value="True">
+                                <Setter TargetName="Marker" Property="Background" Value="{Binding RecipientBrush}" />
+                                <Setter TargetName="Marker" Property="Opacity" Value="1" />
+                            </DataTrigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Marker" Property="Opacity" Value="0.78" />
                             </Trigger>
@@ -443,7 +448,6 @@
                     Click="OnAvatarClick"
                     ContextMenu="{StaticResource ActivityAvatarMenu}"
                     ToolTip="{StaticResource ActivityAvatarRuntimeTip}"
-                    ToolTipService.IsEnabled="{Binding ShowsAvatarConnectionDot}"
                     ToolTipService.InitialShowDelay="250"
                     AutomationProperties.Name="{Binding Member.AccessibleSummary}"
                     behaviors:DoubleClick.Command="{Binding DataContext.PopOutCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
@@ -947,7 +951,7 @@
                             <TextBlock Text="{loc:T Chat.Activity.CurrentActivity}" />
                         </Button>
                     </Grid>
-                    <Grid>
+                    <Grid Visibility="{Binding ShowsBodyArea, Converter={StaticResource VisibleWhen}}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
@@ -1108,7 +1112,8 @@
                                        Visibility="{Binding HasCurrentContent, Converter={StaticResource CollapsedWhen}}" />
                         </StackPanel>
 
-                        <Button x:Name="InlineLocateInChatButton" Grid.Column="2" Style="{StaticResource ListAction}" Margin="0,0,8,0"
+                        <Button x:Name="LocateInChatButton" Grid.Column="2" Style="{StaticResource ListAction}"
+                                VerticalAlignment="Top" Margin="0,0,8,0"
                                 Click="OnLocateInChatClick"
                                 Visibility="{Binding ShowInlineLocateAction, Converter={StaticResource VisibleWhen}}" />
                     </Grid>
@@ -1139,17 +1144,19 @@
                             Padding="12,6,10,6" Visibility="{Binding HasFooter, Converter={StaticResource VisibleWhen}}">
                         <StackPanel>
                             <DockPanel x:Name="RoundHeader">
-                                <Button x:Name="LocateInChatButton" DockPanel.Dock="Right" Style="{StaticResource ListAction}"
-                                        Visibility="{Binding CanLocateInChat, Converter={StaticResource VisibleWhen}}"
-                                        Click="OnLocateInChatClick" />
-                                <StackPanel x:Name="SnapshotBadge" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,9,0"
-                                            ToolTip="{loc:T Chat.Activity.SnapshotLabel}" AutomationProperties.Name="{loc:T Chat.Activity.SnapshotLabel}"
-                                            Visibility="{Binding HasActivitySnapshot, Converter={StaticResource VisibleWhen}}">
-                                    <controls:HubIcon Kind="History" Width="17" Height="17" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    <TextBlock Text="{Binding SnapshotStatus}" FontSize="12.5" Margin="5,0,0,0" VerticalAlignment="Center"
-                                               MaxWidth="106" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brush.TextMuted}"
-                                               ToolTip="{Binding SnapshotStatus}" Visibility="{Binding SnapshotStatus, Converter={StaticResource VisibleWhen}}" />
-                                </StackPanel>
+                                <Border x:Name="SnapshotBadge" Style="{StaticResource TurnStatusBorder}"
+                                        Visibility="{Binding HasActivitySnapshot, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="SnapshotStatusText" Text="{Binding SnapshotStatus}" MaxWidth="115"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,7,0"
+                                                   Visibility="{Binding SnapshotStatus, Converter={StaticResource VisibleWhen}}" />
+                                        <Border x:Name="HistoryStatusIcon" Width="24" Height="24" Background="Transparent"
+                                                ToolTip="{Binding SnapshotTip}" AutomationProperties.Name="{Binding SnapshotTip}">
+                                            <controls:HubIcon Kind="History" Width="17" Height="17"
+                                                              Foreground="{DynamicResource Brush.TextMuted}" />
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
                                 <!-- 「工作中」这类状态只是显示：只有右侧的停止 / 继续按钮响应点击和键盘
                                      （2026-12-13 用户：“工作中这个按钮触发区域只有中间的按钮才是，其他地方不会触发点击，仅作为显示”）。 -->
                                 <Border x:Name="TurnStatusPill" Style="{StaticResource TurnStatusBorder}"

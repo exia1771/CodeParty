@@ -75,6 +75,9 @@ public sealed class CommandContext
         }
     }
 
+    internal bool HasDelivery(EventRecord record, Guid recipient) =>
+        inbox.Any(item => ReferenceEquals(item.Event, record) && item.Recipient == recipient);
+
     /// <summary>Task work needs more than chat / review; a restricted participant cannot inherit it from ownership.</summary>
     public bool HasTaskParticipation =>
         Principal.IsAdmin ||
