@@ -8,6 +8,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
@@ -24,6 +25,7 @@ internal static class UserThreadChecks
     public static void Run(string? output)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckAdjacentReplyViewport();
         CheckInterleavedThreads(output);
         ChatRedesignPhase1Checks.CheckRealAttributionLoaderAndNoFalseFallbacks();
         ChatRedesignPhase1Checks.CheckSnapshotIncrementalContinuationAndHistoryEdge();
@@ -321,6 +323,63 @@ internal static class UserThreadChecks
         Check(rows.IndexOf(late) == rows.IndexOf(Bar(olderRoot)) + 1 && rows.Count(x => x == late) == 1,
             "paged message location is wrong");
         Console.WriteLine("PASS: user roots, mixed replies, interleaved senders A to B to C, retained static activity, independent rounds, stale receipt, approval, real fold, narrow indentation, navigation and paging.");
+    }
+
+    private static void CheckAdjacentReplyViewport()
+    {
+        var channel = new Channel();
+        var friend = WorkPanelChecks.Friend("Riley", Colors.Teal, Colors.SteelBlue);
+        var group = new GroupViewModel("Adjacent replies", "", [Colors.Teal], [friend], channel);
+        var now = DateTimeOffset.Now.AddHours(-6);
+        var roots = Enumerable.Range(0, 220).Select(i => new MessageItemViewModel(i % 3 == 0 ? null : friend,
+            $"Synthetic history {i}", now.AddMinutes(i)) { MessageId = Guid.NewGuid() }).ToArray();
+        foreach (var message in roots) group.AppendTimeline(message, message.CreatedAt);
+        var root = roots[110];
+        var thread = new ThreadViewModel(root, group.Name, channel, _ => []) { IsLoading = false };
+        for (var i = 0; i < 12; i++)
+            thread.Append(new MessageItemViewModel(i % 2 == 0 ? friend : null, $"Reply {i}", root.CreatedAt.AddSeconds(30 + i * 20))
+                { MessageId = Guid.NewGuid(), ParentMessageId = root.MessageId });
+        root.ReplyCount = thread.Replies.Count;
+        group.Thread = thread;
+        root.IsThreadFolded = true;
+        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var window = new Window { Content = chat, Width = 1000, Height = 800, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            var host = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(host);
+            var list = host.ActiveList!;
+            var viewer = Descendants<ScrollViewer>(list).First();
+            var bar = group.ChatItems.OfType<FlatThreadBarViewModel>().Single();
+            FrameworkElement Row(object item) => (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(item);
+            double Y(object item) => Row(item).TranslatePoint(default, viewer).Y;
+            void Toggle()
+            {
+                var button = Descendants<Button>(Row(bar)).Single(btn => btn.Name == "FlatThreadToggleButton");
+                ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
+                Phase1MainWindowFixture.PumpTask(Task.Delay(150));
+            }
+            void Place(double top) => Phase1MainWindowFixture.PumpTask(ChatScroll.ScrollToElementAsync(
+                list, bar, null, CancellationToken.None, () => true, () => top, markLocation: false));
+            foreach (var top in new[] { 146d, 18d })
+            {
+                Place(top);
+                var anchor = Y(root);
+                Toggle();
+                Check(root.IsThreadExpanded && Math.Abs(Y(root) - anchor) <= 1 && Math.Abs(Y(bar) - top) <= 1
+                    && Y(thread.Replies[0]) + 32 <= viewer.ViewportHeight, "opening a readable reply moved the reader");
+                Toggle();
+                Check(root.IsThreadFolded && Math.Abs(Y(root) - anchor) <= 1, "folding moved the reader");
+            }
+            Place(viewer.ViewportHeight - Row(bar).ActualHeight - 4);
+            Toggle();
+            var replyTop = Y(thread.Replies[0]);
+            Check(root.IsThreadExpanded && replyTop >= 55 && replyTop + 32 <= viewer.ViewportHeight + 1,
+                "opening below the viewport did not reveal the first reply");
+            Console.WriteLine("PASS: adjacent replies preserve middle and top anchors, offscreen replies still scroll into view");
+        }
+        finally { window.Close(); }
     }
 
     private static void CheckInterleavedThreads(string? output)

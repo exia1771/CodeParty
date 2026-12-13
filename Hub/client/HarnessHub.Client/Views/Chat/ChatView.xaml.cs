@@ -1394,7 +1394,18 @@ public partial class ChatView : UserControl
         {
             // A distant late reply should not scroll past intervening conversations.
             var at = list.Items.IndexOf(root);
-            if (at >= 0 && list.Items.IndexOf(reply) == at + 2) await RevealLoadedReplyAsync(thread, reply);
+            if (at < 0 || list.Items.IndexOf(reply) != at + 2) return;
+
+            // Acquiring a navigation hold cancels the reading anchor. Only do
+            // that when the start of the reply actually needs to be revealed.
+            if (list.ItemContainerGenerator.ContainerFromItem(reply) is FrameworkElement { IsVisible: true, ActualHeight: > 0 } row
+                && FindVisualDescendant<ScrollViewer>(list) is { } viewer)
+            {
+                var top = row.TranslatePoint(default, viewer).Y;
+                var inset = StickyRoot.IsVisible ? StickyTopInset() : 0;
+                if (top >= inset - 1 && top + Math.Min(32, row.ActualHeight) <= viewer.ViewportHeight + 1) return;
+            }
+            await RevealLoadedReplyAsync(thread, reply);
         }
     }
 
