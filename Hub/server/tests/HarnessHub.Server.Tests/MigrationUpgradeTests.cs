@@ -20,6 +20,33 @@ public sealed class MigrationUpgradeTests : IDisposable
     }
 
     [Fact]
+    public async Task Chat_anchor_history_upgrade_preserves_the_existing_single_receipt()
+    {
+        await using var connection = new SqliteConnection($"Data Source={Path.Combine(directory, "chat-anchors.db")};Pooling=False");
+        await connection.OpenAsync();
+        await using var context = new HarnessHubDbContext(new DbContextOptionsBuilder<HarnessHubDbContext>().UseSqlite(connection).Options);
+        await context.GetService<IMigrator>().MigrateAsync("20261213051412_AddChatDisplayAnchor");
+        var anchor = Guid.NewGuid();
+        await using (var seed = connection.CreateCommand())
+        {
+            seed.CommandText = """
+                PRAGMA foreign_keys = OFF;
+                INSERT INTO chat_activity_turns (project_id, branch_id, membership_id, agent_id, connector_id, source_event_id,
+                    observed_at, display_anchor_message_id, display_anchor_received_at)
+                VALUES ($id, $id, $id, $id, $id, $id, '2026-12-13T01:02:04.000Z', $anchor, '2026-12-13T01:02:03.000Z');
+                """;
+            seed.Parameters.AddWithValue("$id", Guid.NewGuid().ToString());
+            seed.Parameters.AddWithValue("$anchor", anchor.ToString());
+            await seed.ExecuteNonQueryAsync();
+        }
+        await context.Database.MigrateAsync();
+        var turn = await context.ChatActivityTurns.SingleAsync();
+        Assert.Equal(anchor, turn.DisplayAnchorMessageId);
+        Assert.Equal(new DateTimeOffset(2026, 12, 13, 1, 2, 3, TimeSpan.Zero), turn.DisplayAnchorReceivedAt);
+        Assert.Null(turn.PreviousDisplayAnchorsJson);
+    }
+
+    [Fact]
     public async Task Existing_groups_keep_ambient_notifications_disabled_when_upgrading()
     {
         await using var connection = new SqliteConnection($"Data Source={Path.Combine(directory, "group-notifications.db")};Pooling=False");

@@ -36,6 +36,7 @@ public sealed class ReceiverTurnProgressTests(ServerTestFixture fixture) : IClas
         var branch = route.Binding.BranchId!.Value;
         var original = Assert.Single((await Admin.GetChatActivitySnapshotsAsync(project, branch, new())).Items);
         Assert.Null(original.DisplayAnchor);
+        Assert.Null(original.DisplayAnchors);
         Assert.NotNull(original.Attribution.AnchorMessageId);
 
         async Task<ReceiverSteeredInput> Steer(Guid branchId)
@@ -58,6 +59,13 @@ public sealed class ReceiverTurnProgressTests(ServerTestFixture fixture) : IClas
         var input = await Steer(branch);
         using (var accepted = await PostReportAsync(route, route.Turn, steered: input))
             Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        var delayed = (await Steer(branch)) with { ReceivedAt = input.ReceivedAt.AddSeconds(1) };
+        var latest = (await Steer(branch)) with { ReceivedAt = input.ReceivedAt.AddSeconds(2) };
+        foreach (var receipt in new[] { latest, delayed, input, latest })
+        {
+            using var accepted = await PostReportAsync(route, route.Turn, steered: receipt);
+            Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        }
         using (var done = await PostReportAsync(route, null, ReceiverActivities.Idle, inFlight: 0))
             Assert.Equal(HttpStatusCode.OK, done.StatusCode);
 
@@ -67,14 +75,26 @@ public sealed class ReceiverTurnProgressTests(ServerTestFixture fixture) : IClas
         var cold = Assert.Single((await remote.Create<IAdminService>().GetChatActivitySnapshotsAsync(project, branch, new())).Items);
         Assert.Equal(original.Attribution, cold.Attribution);
         Assert.Equal(original.Sequence, cold.Sequence);
-        Assert.Equal(new ChatActivityDisplayAnchor(input.MessageId, input.ReceivedAt), cold.DisplayAnchor);
-        Assert.Equal(cold.DisplayAnchor, Assert.Single((await Admin.GetChatActivitySnapshotsAsync(project, branch, query)).Items).DisplayAnchor);
+        var expected = new[] { input, delayed, latest }.Select(receipt =>
+            new ChatActivityDisplayAnchor(receipt.MessageId, receipt.ReceivedAt)).ToArray();
+        Assert.Equal(expected[^1], cold.DisplayAnchor);
+        Assert.Equal(expected, cold.DisplayAnchors);
+        Assert.Equal(expected, Assert.Single((await Admin.GetChatActivitySnapshotsAsync(project, branch, query)).Items).DisplayAnchors);
 
         using var legacyCall = RpcRequest("admin", nameof(IAdminService.GetChatActivitySnapshotsAsync), project, branch, query);
         legacyCall.Headers.Add(DesktopProtocol.ChatActivitySnapshotContextHeader, DesktopProtocol.Version);
         var old = await ReadDesktopJsonAsync(desktop, legacyCall);
         Assert.False(old.GetProperty("items")[0].TryGetProperty("display_anchor", out _));
+        Assert.False(old.GetProperty("items")[0].TryGetProperty("display_anchors", out _));
         Assert.Null(Assert.Single(old.Deserialize<ChatActivitySnapshotPage>(HarnessJson.Options)!.Items).DisplayAnchor);
+
+        using var singleCall = RpcRequest("admin", nameof(IAdminService.GetChatActivitySnapshotsAsync), project, branch, query);
+        singleCall.Headers.Add(DesktopProtocol.ChatDisplayAnchorHeader, DesktopProtocol.Version);
+        var single = await ReadDesktopJsonAsync(desktop, singleCall);
+        Assert.False(single.GetProperty("items")[0].TryGetProperty("display_anchors", out _));
+        var previousVersion = Assert.Single(single.Deserialize<ChatActivitySnapshotPage>(HarnessJson.Options)!.Items);
+        Assert.Equal(cold.DisplayAnchor, previousVersion.DisplayAnchor);
+        Assert.Null(previousVersion.DisplayAnchors);
 
         var next = route.Turn with { ExecutionId = Guid.NewGuid(), StartedAt = fixture.Clock.UtcNow,
             ActionId = await SendInputAsync(route, "Next turn", null) };
@@ -83,6 +103,12 @@ public sealed class ReceiverTurnProgressTests(ServerTestFixture fixture) : IClas
         var after = (await Admin.GetChatActivitySnapshotsAsync(project, branch, new())).Items;
         Assert.Null(Assert.Single(after, item => item.Attribution.ActionId == next.ActionId).DisplayAnchor);
         Assert.Equal(cold.DisplayAnchor, Assert.Single(after, item => item.Attribution.ActionId == route.Turn.ActionId).DisplayAnchor);
+        var firstPage = await Admin.GetChatActivitySnapshotsAsync(project, branch, new() { Limit = 1 });
+        Assert.True(firstPage.HasMore);
+        Assert.Null(Assert.Single(firstPage.Items).DisplayAnchors);
+        var priorPage = await Admin.GetChatActivitySnapshotsAsync(project, branch,
+            new() { Limit = 1, BeforeSequence = firstPage.NextSequence });
+        Assert.Equal(expected, Assert.Single(priorPage.Items).DisplayAnchors);
 
         var other = await CreateNonBaseBranchAsync(project, "Independent");
         var otherAction = await SendInputAsync(route, "Branch turn", other);
@@ -94,6 +120,7 @@ public sealed class ReceiverTurnProgressTests(ServerTestFixture fixture) : IClas
             Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
         var otherSnapshot = Assert.Single((await Admin.GetChatActivitySnapshotsAsync(project, other, new())).Items);
         Assert.Equal(otherInput.MessageId, otherSnapshot.DisplayAnchor?.MessageId);
+        Assert.Equal(otherSnapshot.DisplayAnchor, Assert.Single(otherSnapshot.DisplayAnchors!));
         Assert.Empty((await Admin.GetChatActivitySnapshotsAsync(project, other, query)).Items);
         Assert.Empty((await Admin.GetChatActivitySnapshotsAsync(project, branch,
             query with { Turns = [new(Guid.NewGuid(), route.Turn.ActionId)] })).Items);

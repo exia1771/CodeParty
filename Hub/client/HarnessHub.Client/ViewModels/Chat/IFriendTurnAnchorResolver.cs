@@ -135,7 +135,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
 
     // A steering receipt changes only the display location. The server's original
     // delivery, message and snapshot attribution remain available for navigation.
-    private readonly Dictionary<(Guid BranchId, Guid MembershipId, string ActionId), ReceiverSteeredInput> steering = [];
+    private readonly Dictionary<(Guid BranchId, Guid MembershipId, string ActionId), List<ChatActivityDisplayAnchor>> steering = [];
 
     internal bool ObserveSteering(Guid? branch, Guid membership, ReceiverActiveTurn turn, ReceiverSteeredInput receipt)
     {
@@ -143,24 +143,29 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         if (membership == Guid.Empty || receipt.MessageId == Guid.Empty || turn.StartedAt == default
             || receipt.ReceivedAt < turn.StartedAt || NormalizeAction(turn.ActionId) is not { } action) return false;
         var key = (branch ?? Guid.Empty, membership, action);
-        if (steering.TryGetValue(key, out var previous) && receipt.ReceivedAt <= previous.ReceivedAt) return false;
-        steering[key] = receipt;
+        if (!steering.TryGetValue(key, out var history)) steering[key] = history = [];
+        if (history.Count > 0 && (receipt.ReceivedAt <= history[^1].ReceivedAt
+            || history.Any(item => item.MessageId == receipt.MessageId))) return false;
+        history.Add(new ChatActivityDisplayAnchor(receipt.MessageId, receipt.ReceivedAt));
         return true;
     }
 
+    // The activity follows the latest receipt. Public messages use only the
+    // receipts already in effect when the server recorded that message.
     internal Guid? DisplayAnchor(GroupViewModel group, FriendTurnAttribution attribution,
-        IReadOnlyDictionary<Guid, MessageItemViewModel> messages)
+        IReadOnlyDictionary<Guid, MessageItemViewModel> messages, DateTimeOffset? sentAt = null)
     {
-        if (attribution.MembershipId is not { } member || attribution.ActionId is not { } action)
-            return attribution.AnchorRootMessageId;
-
-        var key = (BranchKeyOf(group), member, action);
-        var stored = snapshotsByTurn.GetValueOrDefault(key)?.DisplayAnchor;
-        if (steering.TryGetValue(key, out var receipt) && (stored is null || receipt.ReceivedAt > stored.ReceivedAt)
-            && messages.TryGetValue(receipt.MessageId, out var liveTarget) && liveTarget.IsMine)
-            return receipt.MessageId;
-        return stored is not null && messages.TryGetValue(stored.MessageId, out var target) && target.IsMine
-            ? stored.MessageId : attribution.AnchorRootMessageId;
+        if (attribution.MembershipId is { } member && attribution.ActionId is { } action
+            && steering.TryGetValue((BranchKeyOf(group), member, action), out var history))
+        {
+            for (var i = history.Count - 1; i >= 0; i--)
+            {
+                var receipt = history[i];
+                if (sentAt is { } time && receipt.ReceivedAt > time) continue;
+                if (!messages.TryGetValue(receipt.MessageId, out var target) || target.IsMine) return receipt.MessageId;
+            }
+        }
+        return attribution.AnchorRootMessageId;
     }
 
     private static Guid BranchKeyOf(GroupViewModel group) =>
@@ -296,6 +301,22 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
             if (existing?.DisplayAnchor is { } previous
                 && (snapshot.DisplayAnchor is null || previous.ReceivedAt > snapshot.DisplayAnchor.ReceivedAt))
                 incoming = snapshot with { DisplayAnchor = previous };
+            // Merge detail/history pages with live receipts, including intermediate
+            // positions missed while disconnected. Legacy servers send just the last one.
+            if (snapshot.DisplayAnchors is { Count: > 0 } || snapshot.DisplayAnchor is not null)
+            {
+                if (!steering.TryGetValue(key, out var history)) steering[key] = history = [];
+                var count = history.Count;
+                var ids = history.Select(item => item.MessageId).ToHashSet();
+                foreach (var receipt in snapshot.DisplayAnchors ?? [])
+                    if (ids.Add(receipt.MessageId)) history.Add(receipt);
+                if (snapshot.DisplayAnchor is { } latest && ids.Add(latest.MessageId)) history.Add(latest);
+                if (count != history.Count)
+                {
+                    history.Sort((left, right) => left.ReceivedAt.CompareTo(right.ReceivedAt));
+                    changed = true;
+                }
+            }
             if (existing is null || !SnapshotEquals(existing, incoming))
             {
                 snapshotsByTurn[key] = incoming with { Attribution = turnAttributions[key] };
@@ -326,6 +347,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
     private static bool SnapshotEquals(ChatActivitySnapshotView a, ChatActivitySnapshotView b) =>
         a.Sequence == b.Sequence
         && a.DisplayAnchor == b.DisplayAnchor
+        && (a.DisplayAnchors ?? []).SequenceEqual(b.DisplayAnchors ?? [])
         && a.FirstStartedAt == b.FirstStartedAt
         && a.ObservedAt == b.ObservedAt
         && Equals(a.LastExecution, b.LastExecution)

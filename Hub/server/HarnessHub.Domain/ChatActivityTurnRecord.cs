@@ -23,11 +23,14 @@ public sealed class ChatActivityTurnRecord
     public DateTimeOffset? ContextObservedAt { get; private set; }
     public Guid? DisplayAnchorMessageId { get; private set; }
     public DateTimeOffset? DisplayAnchorReceivedAt { get; private set; }
+    public string? PreviousDisplayAnchorsJson { get; private set; }
 
-    public void ObserveDisplayAnchor(Guid messageId, DateTimeOffset receivedAt, DateTimeOffset observedAt)
+    public void ObserveDisplayAnchors(Guid latestMessageId, DateTimeOffset latestReceivedAt,
+        string? previousAnchorsJson, DateTimeOffset observedAt)
     {
-        DisplayAnchorMessageId = messageId;
-        DisplayAnchorReceivedAt = receivedAt;
+        DisplayAnchorMessageId = latestMessageId;
+        DisplayAnchorReceivedAt = latestReceivedAt;
+        PreviousDisplayAnchorsJson = previousAnchorsJson;
         ObservedAt = observedAt;
     }
 

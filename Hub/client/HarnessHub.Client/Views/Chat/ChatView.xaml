@@ -1817,7 +1817,7 @@
                 <!-- 列表模式复用同一个 SelectedGroup 的真实时间线；气泡树保持存活，切回时不重新加载。 -->
                 <chatViews:ChatListView x:Name="ListSurface" Group="{Binding SelectedGroup}" Panel.ZIndex="2"
                                         Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                <!-- 2026-11-10 一期 R6：右侧垂直导航条（我的消息锚点 + 好友回复气泡），盖在消息列表右侧的留白上 -->
+                <!-- 右侧留白显示我的消息及涉及我的消息标记。 -->
                 <chatViews:ChatNavigator x:Name="Navigator" Margin="0,6,4,10" Panel.ZIndex="4"
                                          Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource CollapsedWhen}}"
                                          List="{Binding ActiveList, ElementName=MessageHistory}" Group="{Binding SelectedGroup}" />

@@ -28,6 +28,7 @@ internal sealed class ChatActivityTurnRecordConfiguration : IEntityTypeConfigura
         builder.Property(row => row.ContextObservedAt).HasColumnName("context_observed_at");
         builder.Property(row => row.DisplayAnchorMessageId).HasColumnName("display_anchor_message_id");
         builder.Property(row => row.DisplayAnchorReceivedAt).HasColumnName("display_anchor_received_at");
+        builder.Property(row => row.PreviousDisplayAnchorsJson).HasColumnName("previous_display_anchors_json");
         builder.HasIndex(row => new { row.ProjectId, row.BranchId, row.Id });
         builder.HasIndex(row => new { row.ProjectId, row.BranchId, row.MembershipId, row.SourceEventId }).IsUnique();
         builder.HasIndex(row => new { row.ProjectId, row.BranchId, row.MembershipId, row.Id });

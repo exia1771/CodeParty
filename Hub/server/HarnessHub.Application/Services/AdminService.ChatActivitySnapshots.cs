@@ -78,12 +78,13 @@ public sealed partial class AdminService
             var connector = observed?.ConnectorId ?? plan?.ConnectorId ?? usageRows.FirstOrDefault()?.ConnectorId;
             if (agent is null || resolver.Delivered(key.MembershipId, agent.Value, connector, key.SourceEventId) is not { } source)
                 continue;
+            var anchors = observed is null ? null : ChatActivityTurns.DisplayAnchors(observed)
+                .Where(anchor => resolver.VisibleMessage(anchor.MessageId) is { AuthorKind: "user" }).ToArray();
             items.Add(new ChatActivitySnapshotView
             {
                 Attribution = resolver.Turn(key.MembershipId, agent.Value, source),
-                DisplayAnchor = observed is { DisplayAnchorMessageId: { } anchor, DisplayAnchorReceivedAt: { } received }
-                    && resolver.VisibleMessage(anchor) is { AuthorKind: "user" }
-                        ? new ChatActivityDisplayAnchor(anchor, received) : null,
+                DisplayAnchor = anchors?.LastOrDefault(),
+                DisplayAnchors = anchors is { Length: > 0 } ? anchors : null,
                 Sequence = observed?.Id,
                 FirstStartedAt = observed?.FirstStartedAt,
                 ObservedAt = observed?.ObservedAt,

@@ -144,7 +144,7 @@ internal static class ApprovalRunChecks
         }
         finally { window.Close(); }
     }
-    private static InteractionCardViewModel Card(int index, bool pending = false)
+    internal static InteractionCardViewModel Card(int index, bool pending = false)
     {
         var card = new InteractionCardViewModel(Guid.NewGuid(), Guid.NewGuid(), null, $"固定审批 {index}", DateTimeOffset.UtcNow.AddMinutes(index), (_, _) => Task.CompletedTask);
         card.Apply(View(card, pending, 1));

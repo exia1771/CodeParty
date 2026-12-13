@@ -11,6 +11,29 @@ internal static class ChatActivityTurns
 {
     public const int RetainedPerRoute = 2000;
 
+    // The original columns always hold the latest receipt, including on upgraded databases.
+    internal static List<ChatActivityDisplayAnchor> DisplayAnchors(ChatActivityTurnRecord row)
+    {
+        var anchors = row.PreviousDisplayAnchorsJson is { } json
+            ? JsonSerializer.Deserialize<List<ChatActivityDisplayAnchor>>(json, HarnessJson.Options)! : [];
+        if (row.DisplayAnchorMessageId is { } id && row.DisplayAnchorReceivedAt is { } received)
+            anchors.Add(new(id, received));
+        return anchors;
+    }
+
+    private static void RecordDisplayAnchor(ChatActivityTurnRecord row, ReceiverSteeredInput receipt, DateTimeOffset now)
+    {
+        var anchors = DisplayAnchors(row);
+        if (anchors.Any(anchor => anchor.MessageId == receipt.MessageId)) return;
+        // A delayed receipt can fill in a boundary without moving the live bubble back.
+        var index = anchors.FindIndex(anchor => anchor.ReceivedAt > receipt.ReceivedAt);
+        anchors.Insert(index < 0 ? anchors.Count : index, new(receipt.MessageId, receipt.ReceivedAt));
+        var latest = anchors[^1];
+        anchors.RemoveAt(anchors.Count - 1);
+        row.ObserveDisplayAnchors(latest.MessageId, latest.ReceivedAt,
+            anchors.Count == 0 ? null : JsonSerializer.Serialize(anchors, HarnessJson.Options), now);
+    }
+
     public static void Observe(CommandContext context, ProjectMember member, IRouteSession route,
         Guid branchId, Guid connectorId, ReceiverActiveTurn? active, ReceiverOutcome? outcome, ReceiverRuntime? runtime,
         ReceiverSteeredInput? steeredInput)
@@ -53,7 +76,7 @@ internal static class ChatActivityTurns
             // previous outcome in the same report or to a subsequent execution.
             var displayChanged = execution is not null && steeredInput is not null
                 && steeredInput.ReceivedAt >= execution.StartedAt
-                && (row?.DisplayAnchorReceivedAt is not { } last || steeredInput.ReceivedAt > last);
+                && row?.DisplayAnchorMessageId != steeredInput.MessageId;
             if (!executionChanged && !outcomeChanged && !contextChanged && !displayChanged) continue;
             // Validate delivery and branch visibility, even for an outcome-only report.
             // No implicit source from the current user/message, clock or an inbox entry alone.
@@ -73,7 +96,7 @@ internal static class ChatActivityTurns
                 && resolver.Delivered(member.MembershipId, member.AgentId, connectorId, receipt.EventId) is { } input
                 && input.Event.Seq > source.Event.Seq && input.MessageId == receipt.MessageId
                 && resolver.VisibleMessage(receipt.MessageId) is { AuthorKind: "user" })
-                row.ObserveDisplayAnchor(receipt.MessageId, receipt.ReceivedAt, context.Now);
+                RecordDisplayAnchor(row, receipt, context.Now);
             if (result is not null) row.ObserveOutcome(result.Outcome, result.At, context.Now);
             if (contextChanged && runtime is { Context: { } observedContext })
                 row.ObserveContext(JsonSerializer.Serialize(observedContext with { PublicSummary = null }, HarnessJson.Options),

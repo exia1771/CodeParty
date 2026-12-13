@@ -26,7 +26,7 @@ public sealed record ChatActivityUsageView(string EntryId, DateTimeOffset? Occur
     ReceiverUsageModel? Model, ReceiverRuntimeUsage Usage, long? TurnDurationMs,
     ReceiverOutputThroughput? OutputThroughput, ReceiverCostEstimate? Cost);
 
-/// <summary>Last accepted user steering input for display only. It does not change delivery attribution.</summary>
+/// <summary>Accepted user steering input for display only. It does not change delivery attribution.</summary>
 public sealed record ChatActivityDisplayAnchor(Guid MessageId, DateTimeOffset ReceivedAt);
 
 /// <summary>Historical observation only. LastExecution is not live or a stop capability. LastOutcome is independently observed.</summary>
@@ -35,6 +35,9 @@ public sealed record ChatActivitySnapshotView
     public required ActivityTurnAttribution Attribution { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ChatActivityDisplayAnchor? DisplayAnchor { get; init; }
+    /// <summary>Verified steering inputs in receipt order, including the latest. Older gateways omit this field.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ChatActivityDisplayAnchor>? DisplayAnchors { get; init; }
     public long? Sequence { get; init; }
     public DateTimeOffset? FirstStartedAt { get; init; }
     public DateTimeOffset? ObservedAt { get; init; }

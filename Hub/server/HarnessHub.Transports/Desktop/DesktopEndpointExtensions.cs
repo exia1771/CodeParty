@@ -368,9 +368,17 @@ public static class DesktopEndpointExtensions
         }
         // Older desktops reject unknown response fields. No new query parameter
         // is needed, so the same request also works against earlier gateways.
-        if (result is ChatActivitySnapshotPage snapshots
-            && context.Request.Headers[DesktopProtocol.ChatDisplayAnchorHeader] != DesktopProtocol.Version)
-            result = snapshots with { Items = snapshots.Items.Select(item => item with { DisplayAnchor = null }).ToArray() };
+        if (result is ChatActivitySnapshotPage snapshots)
+        {
+            var includeAnchor = context.Request.Headers[DesktopProtocol.ChatDisplayAnchorHeader] == DesktopProtocol.Version;
+            var includeAnchors = context.Request.Headers[DesktopProtocol.ChatDisplayAnchorsHeader] == DesktopProtocol.Version;
+            if (!includeAnchor || !includeAnchors)
+                result = snapshots with { Items = snapshots.Items.Select(item => item with
+                {
+                    DisplayAnchor = includeAnchor ? item.DisplayAnchor : null,
+                    DisplayAnchors = includeAnchors ? item.DisplayAnchors : null
+                }).ToArray() };
+        }
         var responseOptions = ResponseOptions(context);
         if (context.Request.Headers[DesktopMessageReceipts.Header] == DesktopMessageReceipts.Version)
         {

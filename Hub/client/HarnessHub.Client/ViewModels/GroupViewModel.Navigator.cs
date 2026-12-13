@@ -12,9 +12,7 @@ public sealed record FriendReplyCue(Guid RootId, MemberViewModel Friend, DateTim
 }
 
 /// <summary>
-/// Reply cues for the chat's right-hand navigator: “由于好友可能会回复其他好友信息，现在没有好的定位方式……增加一个好友回复提示的小气泡”.
-/// A cue lives until its root message has been on screen (the navigator calls <see cref="DismissReplyCue"/>), and the list
-/// is cleared with the timeline (conversation / branch switch).
+/// Keep the bounded reply data for timeline consumers. The navigator only renders message markers.
 /// </summary>
 public sealed partial class GroupViewModel
 {

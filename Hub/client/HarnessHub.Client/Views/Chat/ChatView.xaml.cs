@@ -1681,6 +1681,19 @@ public partial class ChatView : UserControl
                 if (target.Thread is { } ownerThread && !group.ContainsInlineThread(ownerThread))
                     throw new OperationCanceledException(token);
 
+                // A top-level wire message may belong under an earlier display
+                // root. Load that page through the normal authorized history path,
+                // then expand and highlight the original message, not the root.
+                if (group.ChatStream.UnloadedDisplayParent(messageId) is { } missing)
+                {
+                    var parent = await owner.NavigateToMessageAsync(missing, token);
+                    if (!Current() || !ReferenceEquals(parent.Group, group)) throw new OperationCanceledException(token);
+                    if (group.ChatStream.UnloadedDisplayParent(messageId) == missing)
+                        throw new InvalidOperationException(Loc.T("Conn.0004"));
+                    until = DateTime.UtcNow.AddSeconds(3);
+                    continue;
+                }
+
                 // A late attribution can fold the row after the host returns or while
                 // WPF realizes it. Always re-resolve the original ID under this hold.
                 group.ChatStream.ExpandForNavigation(messageId);
@@ -1716,7 +1729,8 @@ public partial class ChatView : UserControl
                         return;
                     }
                     catch (OperationCanceledException) when (StillHere() && !list.Items.Contains(row)
-                        && group.ChatStream.DisplayParent(messageId) is not null)
+                        && (group.ChatStream.DisplayParent(messageId) is not null
+                            || group.ChatStream.UnloadedDisplayParent(messageId) is not null))
                     {
                         // The projected row disappeared, but the user did not cancel or switch chats.
                     }

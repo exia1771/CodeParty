@@ -5613,36 +5613,28 @@ internal static class ChatRedesignPhase1Checks
             Assert(!view.IsListMode && feedback.Visibility == Visibility.Collapsed,
                 "locating Alice's bubble-hosted reply from Bob's reply bubble failed");
 
-            // 8. Real FriendReplyCue click on an attributed friend reply (74440a41) while thread is folded:
-            //    unfolds thread, resolves Bob's activity bubble cleanly below ReplyTopInset, dismisses cue with zero error!
+            // 8. A hidden reply reminder leaves the thread folded. Ordinary navigation still reveals Bob's reply.
             window.Height = 460;
             root.IsThreadFolded = true;
             group.RefreshChatStream();
             Drain();
+            var countBeforeReplyCue = bar.CountText;
             group.ReplyCues.Add(new FriendReplyCue(rootId, bob, DateTimeOffset.UtcNow, r2BobId));
             Drain();
             var navigator = (ChatNavigator)view.FindName("Navigator");
-            var cueCanvas = (Canvas)navigator.FindName("Cues");
-            var cueDeadline = DateTime.UtcNow.AddSeconds(2);
-            while (cueCanvas.Children.Count == 0 && DateTime.UtcNow < cueDeadline) { Drain(); Thread.Sleep(10); }
-            Assert(cueCanvas.Children.Count == 1, $"ChatNavigator did not render FriendReplyCue (count={cueCanvas.Children.Count})");
-            var cueVisual = (FrameworkElement)cueCanvas.Children[0];
-            cueVisual.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
-            {
-                RoutedEvent = UIElement.MouseLeftButtonUpEvent
-            });
-            var dismissDeadline = DateTime.UtcNow.AddSeconds(3);
-            while (group.ReplyCues.Count > 0 && DateTime.UtcNow < dismissDeadline) { Drain(); Thread.Sleep(10); }
+            Assert(navigator.FindName("Cues") is null && !Descendants<Avatar>(navigator).Any()
+                && root.IsThreadFolded && bar.CountText == countBeforeReplyCue,
+                "a reply reminder appeared or changed the folded thread");
+            Phase1MainWindowFixture.PumpTask(view.JumpToMessageAsync(group, r2BobId));
             Drain();
-            Assert(group.ReplyCues.Count == 0 && root.IsThreadExpanded && feedback.Visibility == Visibility.Collapsed,
-                $"clicking attributed FriendReplyCue failed or kept cue (cues={group.ReplyCues.Count}, expanded={root.IsThreadExpanded}, feedback='{feedback.Text}')");
-            var cueBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.CurrentMessage == r2Bob);
-            var cueBubbleContainer = list.ItemContainerGenerator.ContainerFromItem(cueBubble) as FrameworkElement;
+            Assert(root.IsThreadExpanded && feedback.Visibility == Visibility.Collapsed,
+                "ordinary navigation did not reveal the attributed reply");
+            var replyContainer = list.ItemContainerGenerator.ContainerFromItem(r2Bob) as FrameworkElement;
             var chatScroll = Descendants<ScrollViewer>(list).First();
-            Assert(cueBubbleContainer is { IsVisible: true }, "attributed FriendReplyCue target bubble container was not realized after jump");
-            var bubbleTop = cueBubbleContainer!.TranslatePoint(default, chatScroll).Y;
+            Assert(replyContainer is { IsVisible: true }, "attributed reply bubble container was not realized after jump");
+            var bubbleTop = replyContainer!.TranslatePoint(default, chatScroll).Y;
             Assert(bubbleTop >= 55 && bubbleTop <= chatScroll.ViewportHeight,
-                $"attributed FriendReplyCue target bubble was covered by StickyRoot or off-viewport (top={bubbleTop:F1}, viewport={chatScroll.ViewportHeight:F1})");
+                $"attributed reply bubble was covered by StickyRoot or off-viewport (top={bubbleTop:F1}, viewport={chatScroll.ViewportHeight:F1})");
         }
         finally { window.Close(); Drain(); }
 

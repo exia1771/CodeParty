@@ -466,6 +466,10 @@ namespace HarnessHub.Infrastructure.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("observed_at");
 
+                    b.Property<string>("PreviousDisplayAnchorsJson")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("previous_display_anchors_json");
+
                     b.Property<string>("ProjectId")
                         .IsRequired()
                         .HasColumnType("TEXT")
