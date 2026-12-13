@@ -296,6 +296,9 @@ public sealed class MessageItemViewModel : ChatItemViewModel
 
     public bool HasWebAttachments => WebAttachments.Count > 0;
 
+    public bool HasMessageReferences => !string.IsNullOrEmpty(ReplyToText) || DisplayQuotes.Count > 0
+        || !string.IsNullOrEmpty(ContextBranchText) || HasExtensionReferences;
+
     /// <summary>False when a message only carries standalone HTML preview cards so no empty bubble frame is rendered.</summary>
     public bool HasBubbleContent => HasBody || HasCode || HasBubbleAttachments
         || !string.IsNullOrEmpty(ReplyToText) || !string.IsNullOrEmpty(ContextBranchText) || HasExtensionReferences;
@@ -333,6 +336,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
             if (contextBranchText == value) return;
             contextBranchText = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(HasMessageReferences));
             OnPropertyChanged(nameof(HasBubbleContent));
         }
     }
@@ -349,6 +353,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
             OnPropertyChanged();
             OnPropertyChanged(nameof(HasExtensionReferences));
             OnPropertyChanged(nameof(ExtensionMentionsText));
+            OnPropertyChanged(nameof(HasMessageReferences));
             OnPropertyChanged(nameof(HasBubbleContent));
         }
     }
@@ -374,6 +379,7 @@ public sealed class MessageItemViewModel : ChatItemViewModel
         {
             if (SetProperty(ref replyToText, value))
             {
+                OnPropertyChanged(nameof(HasMessageReferences));
                 OnPropertyChanged(nameof(HasBubbleContent));
             }
         }

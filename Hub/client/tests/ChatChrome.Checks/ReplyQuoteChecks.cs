@@ -183,6 +183,16 @@ internal static class ReplyQuoteChecks
             var body25 = Descendants<SelectableMessage>(list).Single(b => b.Name == "BodyText" && ReferenceEquals(b.DataContext, items[25]));
             Assert(body25.Selection.IsEmpty, "recycled container retained non-empty Selection across virtualization");
             var bubble25 = FindAncestor<Border>(body25, b => b.Name == "Bubble")!;
+            // Recycled plain rows should not build the quote/reference subtree.
+            // The original author preview can arrive after the body is visible.
+            Assert(!Descendants<Button>(bubble25).Any(button => button.Name == "Quote"),
+                "a plain message eagerly created a reply header");
+            items[25].ReplyToText = "Synthetic preview";
+            await Until(() => Descendants<Button>(bubble25).Any(button => button.Name == "Quote" && button.IsVisible));
+            items[25].ReplyToText = null;
+            Drain();
+            Assert(!Descendants<Button>(bubble25).Any(button => button.Name == "Quote" && button.IsVisible),
+                "a removed reply preview was still visible");
             InvokePopupControlService(body25);
             CheckMenuReplyAndQuote(bubble25.ContextMenu, group, items[25], "recycled item[25] BubbleMenu");
             bubble25.ContextMenu!.IsOpen = false;

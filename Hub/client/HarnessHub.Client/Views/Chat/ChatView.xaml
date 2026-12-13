@@ -405,14 +405,16 @@
         <!-- 药丸头像悬停：上下文组织结构（2026-11-10 Exia：“鼠标悬浮上去显示上下文组织结构”，“是头像部分”）。
              已用 / 窗口 + 占用条；系统 / 工具 / 消息三段构成条 + 图例数值；未上报时写原因，不画 0。 -->
 
-        <ToolTip x:Key="RuntimeTip" x:Shared="False" Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0"
-                 Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="{loc:T Chat.0589}">
+        <DataTemplate x:Key="MessageRuntimeContent">
             <!-- 与全景坞头像共用同一份 MemberRuntimeCardViewModel / MemberRuntimeCardTemplate（Themes/HoverCards.xaml） -->
             <StackPanel TextElement.Foreground="{DynamicResource Brush.Text}">
                 <TextBlock FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,6"><Run Text="{Binding AuthorName, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding TimeText, Mode=OneWay}"/></TextBlock>
                 <ContentPresenter Content="{Binding Author.RuntimeCard}" ContentTemplate="{StaticResource MemberRuntimeCardTemplate}" />
             </StackPanel>
-        </ToolTip>
+        </DataTemplate>
+        <ToolTip x:Key="RuntimeTip" x:Shared="False" Placement="Top" HasDropShadow="False" Background="Transparent" BorderThickness="0" Padding="0"
+                 Template="{StaticResource RuntimeCardTemplate}" controls:HoverCard.Hint="{loc:T Chat.0589}"
+                 Content="{Binding}" ContentTemplate="{StaticResource MessageRuntimeContent}" />
 
         <Style x:Key="AvatarButton" TargetType="Button">
             <Setter Property="Focusable" Value="False" />
@@ -493,6 +495,60 @@
         <!-- 附件区同样延迟实例化：大多数消息没有附件，不应为每条消息解析一整套附件/网页卡 XAML。 -->
         <DataTemplate x:Key="AttachmentGalleryTemplate">
             <chatViews:AttachmentGallery Attachments="{Binding}" />
+        </DataTemplate>
+
+        <!-- 普通行不创建引用控件。回复摘要或分支资料补到时再由模板触发器装入。 -->
+        <DataTemplate x:Key="MessageReferencesTemplate">
+            <StackPanel>
+                <!-- 可点击定位的引用条（平铺回复 / 引用，对齐 chat-mode.html .quote） -->
+                <Button x:Name="Quote" Style="{StaticResource ChatQuoteButton}" Margin="0,0,0,7"
+                        Click="OnQuoteJumpClick"
+                        ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
+                        AutomationProperties.Name="{Binding ReplyToText}"
+                        Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}">
+                    <DockPanel MaxWidth="675">
+                        <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,6,0"
+                                          Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding ReplyToText}" Style="{StaticResource ReferenceSummary}" />
+                    </DockPanel>
+                </Button>
+                <ItemsControl x:Name="SentQuotes" ItemsSource="{Binding DisplayQuotes}" Focusable="False"
+                              ItemTemplate="{StaticResource SentQuoteTemplate}"
+                              Visibility="{Binding DisplayQuotes.Count, Converter={StaticResource VisibleWhen}}">
+                    <ItemsControl.ItemContainerStyle>
+                        <Style TargetType="ContentPresenter">
+                            <Setter Property="Margin" Value="0,0,0,5" />
+                        </Style>
+                    </ItemsControl.ItemContainerStyle>
+                </ItemsControl>
+
+                <!-- @分支引用 -->
+                <Grid x:Name="BranchRefs" Margin="0,0,0,6" HorizontalAlignment="Left"
+                      Visibility="{Binding ContextBranchText, Converter={StaticResource VisibleWhen}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <controls:HubIcon Grid.Column="0" Kind="Branch" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
+                    <TextBlock Grid.Column="1" Text="{Binding ContextBranchText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="420" VerticalAlignment="Center" />
+                </Grid>
+
+                <!-- @扩展引用 -->
+                <Grid x:Name="ExtensionRefs" Margin="0,0,0,6" HorizontalAlignment="Left"
+                      Visibility="{Binding ExtensionMentionsText, Converter={StaticResource VisibleWhen}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <controls:HubIcon Grid.Column="0" Kind="Extensions" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
+                    <TextBlock Grid.Column="1" Text="{Binding ExtensionMentionsText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="420" VerticalAlignment="Center" />
+                </Grid>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsMine}" Value="True">
+                    <Setter TargetName="Quote" Property="Background" Value="{DynamicResource Brush.Bubble.MineMentionBg}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
         <!-- 第一阶段聊天消息：干净平铺。好友=左48px头像+气泡外头行+纯白细边气泡（无身份底彩/色脊，仅@我时显示3px强调色左竖条）；
@@ -581,50 +637,8 @@
                                     HorizontalAlignment="Left" VerticalAlignment="Top"
                                     Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}" />
                             <StackPanel Margin="16,11,16,12">
-                                <!-- 可点击定位的引用条（平铺回复 / 引用，对齐 chat-mode.html .quote） -->
-                                <Button x:Name="Quote" Style="{StaticResource ChatQuoteButton}" Margin="0,0,0,7"
-                                        Click="OnQuoteJumpClick"
-                                        ToolTip="{loc:T Chat.Thread.JumpToQuoted}"
-                                        AutomationProperties.Name="{Binding ReplyToText}"
-                                        Visibility="{Binding ReplyToText, Converter={StaticResource VisibleWhen}}">
-                                    <DockPanel MaxWidth="675">
-                                        <controls:HubIcon Kind="Quote" Width="13" Height="13" Margin="0,0,6,0"
-                                                          Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
-                                        <TextBlock Text="{Binding ReplyToText}" Style="{StaticResource ReferenceSummary}" />
-                                    </DockPanel>
-                                </Button>
-                                <ItemsControl x:Name="SentQuotes" ItemsSource="{Binding DisplayQuotes}" Focusable="False"
-                                              ItemTemplate="{StaticResource SentQuoteTemplate}"
-                                              Visibility="{Binding DisplayQuotes.Count, Converter={StaticResource VisibleWhen}}">
-                                    <ItemsControl.ItemContainerStyle>
-                                        <Style TargetType="ContentPresenter">
-                                            <Setter Property="Margin" Value="0,0,0,5" />
-                                        </Style>
-                                    </ItemsControl.ItemContainerStyle>
-                                </ItemsControl>
-
-                                <!-- @分支引用 -->
-                                <Grid x:Name="BranchRefs" Margin="0,0,0,6" HorizontalAlignment="Left"
-                                      Visibility="{Binding ContextBranchText, Converter={StaticResource VisibleWhen}}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <controls:HubIcon Grid.Column="0" Kind="Branch" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                    <TextBlock Grid.Column="1" Text="{Binding ContextBranchText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="420" VerticalAlignment="Center" />
-                                </Grid>
-
-                                <!-- @扩展引用 -->
-                                <Grid x:Name="ExtensionRefs" Margin="0,0,0,6" HorizontalAlignment="Left"
-                                      Visibility="{Binding ExtensionMentionsText, Converter={StaticResource VisibleWhen}}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <controls:HubIcon Grid.Column="0" Kind="Extensions" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
-                                    <TextBlock Grid.Column="1" Text="{Binding ExtensionMentionsText}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="420" VerticalAlignment="Center" />
-                                </Grid>
-
+                                <ContentControl x:Name="MessageReferences" Focusable="False" IsTabStop="False"
+                                                HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
                                 <StackPanel>
                                     <controls:SelectableMessage x:Name="BodyText" HorizontalAlignment="Left" Foreground="{DynamicResource Brush.Text}"
                                                                 FontFamily="{DynamicResource Font.ChatBody}" FontSize="{DynamicResource Size.ChatBody}" LineHeight="{DynamicResource Line.ChatBody}"
@@ -670,6 +684,11 @@
                 </StackPanel>
             </Grid>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding HasMessageReferences}" Value="True">
+                    <Setter TargetName="MessageReferences" Property="ContentTemplate" Value="{StaticResource MessageReferencesTemplate}" />
+                    <Setter TargetName="MessageReferences" Property="Content" Value="{Binding}" />
+                    <Setter TargetName="MessageReferences" Property="Visibility" Value="Visible" />
+                </DataTrigger>
                 <!-- 同一人连续发言：不重复头像与头部行，保持左侧列对齐 -->
                 <DataTrigger Binding="{Binding IsGroupStart}" Value="False">
                     <Setter TargetName="Row" Property="Margin" Value="0,4,0,0" />
@@ -694,7 +713,6 @@
                     <Setter TargetName="Bubble" Property="Background" Value="{DynamicResource Brush.Bubble.Mine}" />
                     <Setter TargetName="Bubble" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.MineBorder}" />
                     <Setter TargetName="BodyText" Property="Foreground" Value="{DynamicResource Brush.Bubble.MineText}" />
-                    <Setter TargetName="Quote" Property="Background" Value="{DynamicResource Brush.Bubble.MineMentionBg}" />
                     <Setter TargetName="StandaloneWebCardsHost" Property="HorizontalAlignment" Value="Right" />
                     <Setter TargetName="Status" Property="HorizontalAlignment" Value="Right" />
                     <Setter TargetName="MineDeliveredIcon" Property="Visibility" Value="Visible" />
