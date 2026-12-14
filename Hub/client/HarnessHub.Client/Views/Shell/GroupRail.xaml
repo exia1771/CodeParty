@@ -167,6 +167,8 @@
         <Style x:Key="RailAvatarItem" TargetType="ListBoxItem">
             <EventSetter Event="PreviewMouseRightButtonDown" Handler="OnRailItemRightButtonDown" />
             <EventSetter Event="PreviewMouseLeftButtonDown" Handler="OnRailItemClick" />
+            <EventSetter Event="MouseEnter" Handler="OnRailItemMouseEnter" />
+            <EventSetter Event="MouseLeave" Handler="OnRailItemMouseLeave" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Margin" Value="0,3" />
@@ -354,14 +356,13 @@
                      AutomationProperties.Name="{loc:T Shell.0187}">
                 <ListBox.ItemTemplate>
                     <DataTemplate>
-                        <Grid x:Name="EntryRoot" Width="64" MinHeight="82" AutomationProperties.Name="{Binding AccessibleName}">
+                        <Grid x:Name="EntryRoot" Width="64" MinHeight="82" Background="Transparent" AutomationProperties.Name="{Binding AccessibleName}">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="48" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
                             <Grid x:Name="AvatarHitArea" Grid.Row="0" Width="48" Height="48" HorizontalAlignment="Center"
-                                  Background="Transparent"
-                                  MouseEnter="OnAvatarMouseEnter" MouseLeave="OnAvatarMouseLeave">
+                                  Background="Transparent">
                                 <controls:GroupAvatar Size="44" Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center" Initial="{Binding Initial}" StartColor="{Binding StartColor}" EndColor="{Binding EndColor}"
                                                       Cells="{Binding AvatarCells}" ImageSource="{Binding AvatarImage}"
                                                       Visibility="{Binding IsGroup, Converter={StaticResource VisibleWhen}}" />

@@ -2,6 +2,8 @@ using System.IO;
 using System.Net.Http;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -170,13 +172,14 @@ internal static class UsageDashboardChecks
             var currencyCombo = (ComboBox)window.FindName("CurrencySelector");
             var moreToggle = (System.Windows.Controls.Primitives.ToggleButton)window.FindName("MoreFiltersToggle");
             var moreDrawer = (FrameworkElement)window.FindName("MoreFiltersDrawer");
-            var heatmapChart = (HarnessHub.Client.Controls.UsageHeatmapChart)window.FindName("HeatmapChart");
+            var overview = (UsageDashboardOverviewView)window.FindName("OverviewViewHost");
+            var heatmapChart = (HarnessHub.Client.Controls.UsageHeatmapChart)overview.FindName("HeatmapChart");
             var trendChart = (HarnessHub.Client.Controls.UsageTrendChart)window.FindName("TrendChart");
             var stackedChart = (HarnessHub.Client.Controls.UsageColumnChart)window.FindName("StackedColumnChart");
             var dailyChart = (HarnessHub.Client.Controls.UsageColumnChart)window.FindName("DailyColumnChart");
             var donutChart = (HarnessHub.Client.Controls.UsageDonutChart)window.FindName("SplitDonutChart");
             var detailsTable = (DataGrid)window.FindName("DetailsTable");
-            var costTitleText = (TextBlock)window.FindName("SummaryCostTitleText");
+            var costTitleText = (TextBlock)overview.FindName("SummaryCostTitleText");
             var statusLegend = (FrameworkElement)window.FindName("StatusLegend");
 
             // TitleBar alignment: page title and Minimize/Maximize/Close share one exact vertical centerline inside TitleBar.
@@ -199,8 +202,8 @@ internal static class UsageDashboardChecks
 
             Assert(window.FindName("DimensionSelector") is null && window.FindName("MetricSelector") is null && window.FindName("TokenSparkline") is null && window.FindName("RunKpiCard") is null,
                 "removed redundant top-bar Dimension/Metric dropdowns, KPI sparklines, or legacy RunKpiCard still exist");
-            var cacheHitKpi = (FrameworkElement)window.FindName("CacheHitKpiCard");
-            var cacheHitValueText = (TextBlock)window.FindName("KpiCacheHitValueText");
+            var cacheHitKpi = (FrameworkElement)overview.FindName("CacheHitKpiCard");
+            var cacheHitValueText = (TextBlock)overview.FindName("KpiCacheHitValueText");
             Assert(cacheHitKpi.IsVisible && cacheHitValueText.IsVisible && vm.SummaryRunCountText == "24",
                 $"Overview CacheHitKpiCard missing or legacy RunCount data was lost (runCount='{vm.SummaryRunCountText}')");
             Assert(vm.SummaryCacheHitPrimaryText == "≈72.2%" && cacheHitValueText.Text == "≈72.2%"
@@ -849,9 +852,9 @@ internal static class UsageDashboardChecks
             window.Height = 760;
             vm.IsOverviewTab = true;
             Drain();
-            var firstKpi = (FrameworkElement)window.FindName("FirstKpiCard");
-            var costKpi = (FrameworkElement)window.FindName("CostKpiCard");
-            var turnKpi = (FrameworkElement)window.FindName("TurnKpiCard");
+            var firstKpi = (FrameworkElement)overview.FindName("FirstKpiCard");
+            var costKpi = (FrameworkElement)overview.FindName("CostKpiCard");
+            var turnKpi = (FrameworkElement)overview.FindName("TurnKpiCard");
             Assert(Grid.GetRow(firstKpi) == 0 && Grid.GetColumn(firstKpi) == 0
                 && Grid.GetRow(costKpi) == 0 && Grid.GetColumn(costKpi) == 1
                 && Grid.GetRow(turnKpi) == 1 && Grid.GetColumn(turnKpi) == 0
@@ -1005,12 +1008,12 @@ internal static class UsageDashboardChecks
             window.UpdateLayout();
             Drain();
 
-            var barItemsList = (ItemsControl)window.FindName("BarItemsList");
+            var barItemsList = (ItemsControl)overview.FindName("BarItemsList");
             var longRankMarquee = Descendants<HarnessHub.Client.Controls.MarqueeText>(barItemsList)
                 .FirstOrDefault(m => m.Child is TextBlock tb && tb.Text == longModelDisplay);
             Assert(longRankMarquee is not null && longRankMarquee.IsOverflowing && !longRankMarquee.IsScrolling,
                 $"wide Overview long model ranking did not use idle overflowing MarqueeText (found={longRankMarquee is not null}, overflow={longRankMarquee?.IsOverflowing})");
-            var wideRankMax = ((UsageDashboardWindow)window).RankTitleMaxWidth;
+            var wideRankMax = overview.RankTitleMaxWidth;
             Assert(Math.Abs(wideRankMax - 340d) < 1.0, $"expected wide RankTitleMaxWidth=340, got {wideRankMax}");
 
             // Select the long model in the filter dropdown and check cap + full tooltip + single-line layout.
@@ -1049,8 +1052,8 @@ internal static class UsageDashboardChecks
             var narrowLongModelY = modelCombo.TranslatePoint(new Point(0, 0), filterWrap).Y;
             var narrowLongTimeY = timeCombo.TranslatePoint(new Point(0, 0), filterWrap).Y;
             Assert(modelCombo.ActualWidth <= 106.5 && Math.Abs(narrowLongModelY - narrowLongTimeY) < 2.0
-                && Math.Abs(((UsageDashboardWindow)window).RankTitleMaxWidth - 160d) < 1.0,
-                $"narrow long model broke filter layout or ranking width (comboW={modelCombo.ActualWidth:0.0}, deltaY={Math.Abs(narrowLongModelY - narrowLongTimeY):0.0}, rankMax={((UsageDashboardWindow)window).RankTitleMaxWidth:0.0})");
+                && Math.Abs(overview.RankTitleMaxWidth - 160d) < 1.0,
+                $"narrow long model broke filter layout or ranking width (comboW={modelCombo.ActualWidth:0.0}, deltaY={Math.Abs(narrowLongModelY - narrowLongTimeY):0.0}, rankMax={overview.RankTitleMaxWidth:0.0})");
             if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-long-model-narrow.png");
 
             // Clean up synthetic long-model state and verify en-US live switch of Today · UTC + Turns column before subsequent checks.
@@ -1118,6 +1121,7 @@ internal static class UsageDashboardChecks
             // 10. C06 Independent Model Request Usage view, honesty bounds, pagination, legacy fallback, and screenshots.
             Assert(hub.RequestQueriesCount == 0, "Overview, Trends and Details must not query Requests while hidden");
             VerifyRequestUsageTab(hub, fixedRates, screenshots);
+            VerifySharedFilters(fixedRates, screenshots);
 
             Console.WriteLine("PASS: global usage dashboard (Overview/Trends/Details + C06 Requests partial-coverage tab, filters, pagination, honesty bounds, Light/Dark/HighContrast/Narrow themes)");
         }
@@ -1126,6 +1130,179 @@ internal static class UsageDashboardChecks
             SetPalette("Light");
             window.Close();
         }
+    }
+
+    private static void VerifySharedFilters(FixedExchangeRateProvider rates, string? screenshots)
+    {
+        var hub = new UsageHub();
+        hub.FilterSyntheticDays = true;
+        var vm = new UsageDashboardViewModel(hub.Gateway, () => hub.TeamId, rates, requestUsageEnabled: true);
+        var window = new UsageDashboardWindow(vm) { ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        T Find<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+        void Select(string name)
+        {
+            var radio = Find<RadioButton>(name);
+            Assert(radio.IsVisible && radio.IsEnabled, $"{name} not reachable");
+            var peer = new System.Windows.Automation.Peers.RadioButtonAutomationPeer(radio);
+            ((System.Windows.Automation.Provider.ISelectionItemProvider)peer.GetPattern(
+                System.Windows.Automation.Peers.PatternInterface.SelectionItem)!).Select();
+            Drain();
+        }
+        void Invoke(string name)
+        {
+            var button = Find<Button>(name);
+            Assert(button.IsVisible && button.IsEnabled, $"{name} not reachable");
+            var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
+            ((System.Windows.Automation.Provider.IInvokeProvider)peer.GetPattern(
+                System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
+            Drain();
+        }
+        try
+        {
+            WaitFor(() => vm.HasLoadedView && !vm.IsLoading, "shared filter dashboard");
+            var time = Find<ComboBox>("TimePresetSelector");
+            var friend = Find<ComboBox>("FriendSelector");
+            var model = Find<ComboBox>("ModelSelector");
+            var table = Find<DataGrid>("DetailsTable");
+            Select("TrendsTabButton");
+            Select("TrendTurnsToggle");
+            Assert(vm.IsMetricTurns && !Find<FrameworkElement>("SplitLegend").IsVisible,
+                "turn series must not show the input/output legend");
+            Select("TrendTokensToggle");
+            Assert(vm.TrendShowSplitSeries && Find<FrameworkElement>("SplitLegend").IsVisible, "split series legend missing");
+            time.SetCurrentValue(ComboBox.SelectedItemProperty, vm.TimePresetOptions.Single(p => p.Value == UsageDashboardTimePreset.AllHistory));
+            WaitFor(() => !vm.IsLoading && vm.IsTrendAggregatedByWeek, "weekly trend");
+            var week = vm.TrendPoints.First(p => p.RangeEndDate.HasValue && p.RangeEndDate.Value.DayNumber - p.Date.DayNumber == 6
+                && p.Date <= hub.HighlightDay && p.RangeEndDate >= hub.HighlightDay.AddDays(-16));
+            vm.SelectTrendPointCommand.Execute(week);
+            Drain();
+            Assert(vm.ShowPeriodAction && vm.PeriodLabel.Contains(week.Date.ToString("yyyy-MM-dd"), StringComparison.Ordinal)
+                && vm.PeriodLabel.Contains(week.RangeEndDate!.Value.ToString("yyyy-MM-dd"), StringComparison.Ordinal),
+                "weekly selection lost the bucket bounds");
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-week.png");
+            Invoke("ViewPeriodButton");
+            WaitFor(() => vm.IsTableDays && vm.IsDetailsTab && !vm.IsLoading, "weekly detail drilldown");
+            Assert(hub.LastQuery?.From?.UtcDateTime.Date == week.Date.ToDateTime(TimeOnly.MinValue)
+                && hub.LastQuery.To?.UtcDateTime.Date == week.RangeEndDate!.Value.AddDays(1).ToDateTime(TimeOnly.MinValue),
+                "weekly drilldown must query the whole UTC interval");
+            Select("TableScopeFriends");
+            table.SelectedItem = vm.TableRows.First(row => row.FriendData?.AgentId == hub.FriendAId);
+            Drain();
+            Assert(Find<FrameworkElement>("DetailsQuickFilterBar").IsVisible, "selected friend has no quick action");
+            Select("TableScopeModels");
+            Assert(!Find<FrameworkElement>("DetailsQuickFilterBar").IsVisible, "friend action survived a table scope change");
+            vm.SelectedDisplayCurrency = "USD";
+            Invoke("ResetFiltersButton");
+            WaitFor(() => !vm.IsLoading && vm.IsLast30Days, "reset shared filters");
+            Assert(!vm.HasActiveFilterSummary && vm.SelectedDisplayCurrency == "CNY", "reset left currency active");
+            Select("OverviewTabButton");
+            var tile = vm.HeatmapChartWeeks.SelectMany(w => w.Days).First(d => d.Date == hub.HighlightDay);
+            vm.SelectHeatmapTileCommand.Execute(tile);
+            Drain();
+            Invoke("ViewPeriodButton");
+            WaitFor(() => vm.IsDetailsTab && !vm.IsLoading, "day drilldown");
+            Assert(vm.IsTableDays && hub.LastQuery?.To - hub.LastQuery?.From == TimeSpan.FromDays(1)
+                && vm.SelectedTableRow?.DateSortValue == hub.HighlightDay, "calendar drilldown lost day selection");
+            friend.SetCurrentValue(ComboBox.SelectedItemProperty, vm.FriendOptions.Single(o => o.AgentId == hub.FriendAId));
+            WaitFor(() => !vm.IsLoading, "friend filter");
+            model.SetCurrentValue(ComboBox.SelectedItemProperty, vm.ModelOptions.Single(o => o.ModelId == "gpt-5"));
+            WaitFor(() => !vm.IsLoading && hub.LastQuery?.ModelId == "gpt-5", "model filter");
+            Select("RequestsTabButton");
+            WaitFor(() => vm.HasRequestLoadedView && !vm.IsRequestsLoading, "request tab with shared scope");
+            Assert(hub.LastRequestQuery is { Offset: 0, ModelId: "gpt-5" } request && request.AgentIds?.Single() == hub.FriendAId
+                && request.From == hub.LastQuery!.From && request.To == hub.LastQuery.To, "requests lost shared filters");
+
+            var delayed = new TaskCompletionSource<RequestUsageView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var old = hub.QueryRequestUsage(hub.LastRequestQuery!);
+            hub.CustomRequestQueryHandler = _ => delayed.Task;
+            var stale = vm.RefreshRequestsAsync();
+            Select("OverviewTabButton");
+            time.SetCurrentValue(ComboBox.SelectedItemProperty, vm.TimePresetOptions.Single(p => p.Value == UsageDashboardTimePreset.Last7Days));
+            WaitFor(() => !vm.IsLoading && hub.LastQuery?.To - hub.LastQuery?.From == TimeSpan.FromDays(7), "changed scope");
+            delayed.SetResult(old);
+            Pump(stale);
+            hub.CustomRequestQueryHandler = null;
+            Select("RequestsTabButton");
+            WaitFor(() => !vm.IsRequestsLoading && hub.LastRequestQuery?.To - hub.LastRequestQuery?.From == TimeSpan.FromDays(7),
+                "a late request result replaced the current scope");
+            Assert(vm.SelectedFriend.AgentId == hub.FriendAId && vm.SelectedModelOption.ModelId == "gpt-5",
+                "request reload dropped friend/model selections");
+            Select("TrendsTabButton");
+            Invoke("ResetFiltersButton");
+            WaitFor(() => !vm.IsLoading && vm.IsLast30Days && !vm.HasActiveFilterSummary, "reset after request return");
+            window.Width = 420;
+            window.Height = 720;
+            Drain();
+            foreach (var item in new FrameworkElement[] { time, friend, model, Find<RadioButton>("RequestsTabButton"),
+                Find<Button>("RefreshButton"), Find<FrameworkElement>("MoreFiltersToggle"), Find<RadioButton>("TrendStackedStyleToggle") })
+            {
+                var point = item.TranslatePoint(new Point(item.ActualWidth / 2, item.ActualHeight / 2), window);
+                Assert(item.ActualHeight >= 22 && window.InputHitTest(point) is DependencyObject hit &&
+                    (ReferenceEquals(hit, item) || item.IsAncestorOf(hit)), $"420px {item.Name} not reachable");
+            }
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-trends-compact.png");
+            Select("OverviewTabButton");
+            time.SetCurrentValue(ComboBox.SelectedItemProperty, vm.TimePresetOptions.Single(p => p.Value == UsageDashboardTimePreset.AllHistory));
+            var overview = Find<UsageDashboardOverviewView>("OverviewViewHost");
+            var scroll = (ScrollViewer)overview.FindName("HeatmapScroll");
+            WaitFor(() => !vm.IsLoading && scroll.ScrollableWidth > 0 && scroll.HorizontalOffset >= scroll.ScrollableWidth - 1,
+                "long calendar opened at the recent end");
+            scroll.ScrollToLeftEnd();
+            Drain();
+            var oldTile = vm.HeatmapChartWeeks.SelectMany(w => w.Days).First(d => d.Date == hub.HighlightDay.AddDays(-240));
+            vm.SelectHeatmapTileCommand.Execute(oldTile);
+            Drain();
+            Assert(scroll.HorizontalOffset < 1 && vm.ShowPeriodAction, "historical day selection moved to recent weeks");
+            vm.ClearPeriodCommand.Execute(null);
+            Select("TrendsTabButton");
+            time.SetCurrentValue(ComboBox.SelectedItemProperty, vm.TimePresetOptions.Single(p => p.Value == UsageDashboardTimePreset.Last30Days));
+            WaitFor(() => !vm.IsLoading && vm.HeatmapChartWeeks.Count <= 6, "short range while overview is hidden");
+            time.SetCurrentValue(ComboBox.SelectedItemProperty, vm.TimePresetOptions.Single(p => p.Value == UsageDashboardTimePreset.AllHistory));
+            WaitFor(() => !vm.IsLoading && vm.HeatmapChartWeeks.Count > 6, "long range while overview is hidden");
+            Select("OverviewTabButton");
+            WaitFor(() => scroll.ScrollableWidth > 0 && scroll.HorizontalOffset >= scroll.ScrollableWidth - 1,
+                "reopening changed calendar at recent end");
+            time.SetCurrentValue(ComboBox.SelectedItemProperty, vm.TimePresetOptions.Single(p => p.Value == UsageDashboardTimePreset.CustomUtc));
+            Drain();
+            Invoke("PickFromButton");
+            var calendar = Find<Calendar>("RangeCalendar");
+            Assert(calendar.IsVisible, "calendar did not open");
+            calendar.SelectedDate = DateTime.UtcNow.Date.AddDays(-8);
+            Drain();
+            Invoke("PickToButton");
+            calendar.SelectedDate = DateTime.UtcNow.Date.AddDays(-1);
+            Drain();
+            Invoke("ApplyDatesButton");
+            WaitFor(() => !vm.IsLoading && hub.LastQuery?.To - hub.LastQuery?.From == TimeSpan.FromDays(8), "calendar dates");
+            Select("DetailsTabButton");
+            Assert(table.FrozenColumnCount == 1 && table.Columns[2].Visibility == Visibility.Collapsed
+                && table.Columns.Where(c => c.Visibility == Visibility.Visible).Sum(c => c.ActualWidth) <= table.ActualWidth,
+                "compact table did not keep primary columns");
+            if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-details-compact.png");
+            var original = AppLocalization.Current.Choice;
+            try
+            {
+                AppLocalization.Current.Apply(LanguageChoice.EnUs);
+                Drain();
+                Select("TrendsTabButton");
+                Select("TrendStackedStyleToggle");
+                foreach (var box in new[] { time, friend, model })
+                {
+                    var label = Descendants<TextBlock>(box).Single(block => block.Name == "SelectedLabel");
+                    Assert(box.SelectedIndex >= 0 && !string.IsNullOrWhiteSpace(label.Text)
+                        && label.Text == box.SelectedItem.ToString(),
+                        $"language switch left {box.Name} blank (index={box.SelectedIndex}, count={box.Items.Count}, bound={box.GetBindingExpression(ComboBox.SelectedItemProperty) is not null})");
+                }
+                Assert(vm.DailyActivityChartTitle == "Daily Turns", "localized chart heading stale");
+                Assert(Find<FrameworkElement>("StackedColumnChart").IsVisible &&
+                    Find<FrameworkElement>("TrendStackedStyleToggle").TranslatePoint(default, window).X < window.ActualWidth - 20,
+                    "compact English trend action unreachable");
+                if (screenshots is not null) SaveWindow(window, screenshots, "usage-dashboard-trends-en-compact.png");
+            }
+            finally { AppLocalization.Current.Apply(original); }
+        }
+        finally { window.Close(); }
     }
 
     private static void VerifyAdaptiveDetails()
@@ -1532,6 +1709,7 @@ internal static class UsageDashboardChecks
         public UsageDashboardQuery? LastQuery;
         public int QueriesCount;
         public bool ForceEmptyResponse;
+        public bool FilterSyntheticDays;
         public Func<UsageDashboardQuery, Task<UsageDashboardView>?>? CustomQueryHandler;
         public RequestUsageQuery? LastRequestQuery;
         public int RequestQueriesCount;
@@ -2001,7 +2179,9 @@ internal static class UsageDashboardChecks
                 LifetimeCostByCurrency = lifetime,
                 Friends = friends,
                 ByModel = models,
-                ByDay = days,
+                ByDay = FilterSyntheticDays && query.From is { } start && query.To is { } end
+                    ? days.Where(d => d.Date >= DateOnly.FromDateTime(start.UtcDateTime) && d.Date < DateOnly.FromDateTime(end.UtcDateTime)).ToList()
+                    : days,
                 Performance = new UsageDashboardPerformanceView
                 {
                     AverageTurnDurationMs = 2450,
@@ -2420,6 +2600,20 @@ internal static class UsageDashboardChecks
             if (screenshots is not null)
                 SaveWindow(window, screenshots, "usage-dashboard-requests-bymodel.png");
 
+            var probeRequestsHost = (UsageDashboardRequestsView)window.FindName("RequestsViewHost");
+            ((RadioButton)probeRequestsHost.FindName("ReqScopeFriends")).IsChecked = true;
+            Drain();
+            Assert(reqVm.ShowRequestGroupTable && reqVm.RequestGroupRows.Count == 2,
+                "ByFriend request aggregate view did not populate 2 friends");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-byfriend.png");
+            ((RadioButton)probeRequestsHost.FindName("ReqScopeDays")).IsChecked = true;
+            Drain();
+            Assert(reqVm.ShowRequestGroupTable && reqVm.RequestGroupRows.Count >= 1,
+                "ByDay request aggregate view did not populate day rows");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-byday.png");
+
             reqVm.IsRequestRowsSubView = true;
             Drain();
             window.Width = 460;
@@ -2435,6 +2629,8 @@ internal static class UsageDashboardChecks
             Drain();
             Assert(reqCacheReadCol.Visibility == Visibility.Visible && groupCacheReadCol.Visibility == Visibility.Visible,
                 "Clicking ToggleExtraReqColumnsButton did not expand request/group cache-read columns");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-narrow-expanded.png");
             toggleCols.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Drain();
             if (screenshots is not null)
@@ -2469,7 +2665,11 @@ internal static class UsageDashboardChecks
                 && reqVm.RequestCountText == "3"
                 && reqVm.RequestCacheRead.PrimaryText == "≈1.44k",
                 $"Page 1 pagination state mismatch: count={reqVm.RequestRows.Count}, next={reqVm.CanGoNextRequestPage}, text='{reqVm.RequestPageStatusText}', cache='{reqVm.RequestCacheRead.PrimaryText}'");
-            reqVm.NextRequestsPageCommand.Execute(null);
+            var paginationHost = (UsageDashboardRequestsView)window.FindName("RequestsViewHost");
+            var prevPageButton = (Button)paginationHost.FindName("PrevRequestsPageButton");
+            var nextPageButton = (Button)paginationHost.FindName("NextRequestsPageButton");
+            Assert(!prevPageButton.IsEnabled && nextPageButton.IsEnabled, "pagination buttons did not follow page 1 command state");
+            ((IInvokeProvider)new ButtonAutomationPeer(nextPageButton).GetPattern(PatternInterface.Invoke)).Invoke();
             WaitFor(() => !reqVm.IsRequestsLoading && reqVm.RequestRows.Count == 1, "Request pagination page 2");
             Assert(reqVm.CanGoPreviousRequestPage
                 && !reqVm.CanGoNextRequestPage
@@ -2477,7 +2677,8 @@ internal static class UsageDashboardChecks
                 && reqVm.RequestCacheRead.PrimaryText == "≈1.44k"
                 && reqVm.RequestPageStatusText.Contains("3–3", StringComparison.Ordinal),
                 $"Page 2 pagination mismatch: prev={reqVm.CanGoPreviousRequestPage}, next={reqVm.CanGoNextRequestPage}, total='{reqVm.RequestCountText}', cache='{reqVm.RequestCacheRead.PrimaryText}'");
-            reqVm.PreviousRequestsPageCommand.Execute(null);
+            Assert(prevPageButton.IsEnabled && !nextPageButton.IsEnabled, "pagination buttons did not follow page 2 command state");
+            ((IInvokeProvider)new ButtonAutomationPeer(prevPageButton).GetPattern(PatternInterface.Invoke)).Invoke();
             WaitFor(() => !reqVm.IsRequestsLoading && reqVm.RequestRows.Count == 2, "Request pagination back to page 1");
             hub.CustomRequestQueryHandler = null;
 
@@ -2489,7 +2690,31 @@ internal static class UsageDashboardChecks
                 && reqVm.RequestCacheRead.PrimaryText == "—"
                 && reqVm.RequestLatencySubtitle.Contains("未知（0 样本）", StringComparison.Ordinal),
                 $"Empty request view state mismatch: empty={reqVm.ShowRequestEmptyState}, lat='{reqVm.RequestLatencyPrimaryText}', cache='{reqVm.RequestCacheRead.PrimaryText}', sub='{reqVm.RequestLatencySubtitle}'");
+            Drain();
+            var emptyRequestsHost = (UsageDashboardRequestsView)window.FindName("RequestsViewHost");
+            var emptyStateCard = (FrameworkElement)emptyRequestsHost.FindName("RequestEmptyStateCard");
+            var requestContentGrid = (FrameworkElement)emptyRequestsHost.FindName("RequestContentGrid");
+            Assert(emptyStateCard.IsVisible && !requestContentGrid.IsVisible,
+                "Empty-state card did not become visible after request loading ended");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-empty.png");
             hub.ForceEmptyRequestsResponse = false;
+
+            // Verify loading start/end re-notifies ShowRequestEmptyState / HasRequestDataContent while in flight.
+            var loadGate = new TaskCompletionSource<RequestUsageView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            hub.CustomRequestQueryHandler = _ => loadGate.Task;
+            var gatedLoad = reqVm.RefreshRequestsAsync(resetOffset: true);
+            Drain();
+            Assert(reqVm.IsRequestsLoading && !reqVm.ShowRequestEmptyState && !reqVm.HasRequestDataContent
+                && emptyStateCard.Visibility != Visibility.Visible,
+                "Request loading start did not hide empty/content states");
+            loadGate.SetResult(hub.QueryRequestUsage(new RequestUsageQuery { Offset = 0, Limit = 50 }));
+            Pump(gatedLoad);
+            Drain();
+            Assert(!reqVm.IsRequestsLoading && reqVm.HasRequestDataContent
+                && !reqVm.ShowRequestEmptyState && requestContentGrid.IsVisible && !emptyStateCard.IsVisible,
+                "Request loading end did not restore loaded content state");
+            hub.CustomRequestQueryHandler = null;
 
             // 7. Verify Legacy Hub (!SupportsRequestUsage in meta) skips RPC & enters IsRequestUsageUnsupported
             var callsBeforeLegacy = hub.RequestQueriesCount;
@@ -2501,6 +2726,25 @@ internal static class UsageDashboardChecks
                 "Legacy Hub without meta receiver_request_usage must not call GetRequestUsageAsync");
             Assert(legacyVm.HasLoadedView && !legacyVm.IsUnsupported,
                 "Legacy Hub unsupported Requests view must leave Overview/Turn view intact");
+            var legacyWindow = new UsageDashboardWindow(legacyVm) { ShowActivated = false, ShowInTaskbar = false, Width = 1120, Height = 860 };
+            legacyWindow.Show();
+            try
+            {
+                Drain();
+                WaitFor(() => !legacyVm.IsRequestsLoading, "Legacy Requests window render");
+                var legacyRequestsHost = (UsageDashboardRequestsView)legacyWindow.FindName("RequestsViewHost");
+                var unsupportedCard = (FrameworkElement)legacyRequestsHost.FindName("RequestUnsupportedBanner");
+                var legacyEmptyCard = (FrameworkElement)legacyRequestsHost.FindName("RequestEmptyStateCard");
+                Assert(unsupportedCard.IsVisible && !legacyEmptyCard.IsVisible,
+                    "Legacy service did not show the dedicated unsupported state card");
+                if (screenshots is not null)
+                    SaveWindow(legacyWindow, screenshots, "usage-dashboard-requests-unsupported.png");
+            }
+            finally
+            {
+                legacyWindow.Close();
+                Drain();
+            }
 
             // 8. Verify NotSupportedException from server also enters IsRequestUsageUnsupported cleanly
             var errVm = new UsageDashboardViewModel(hub.UnsupportedGateway, () => hub.TeamId, fixedRates, requestUsageEnabled: true);

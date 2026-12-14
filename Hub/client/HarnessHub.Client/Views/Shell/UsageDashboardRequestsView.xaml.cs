@@ -1,6 +1,9 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using HarnessHub.Client.Localization;
+using HarnessHub.Client.ViewModels;
 
 namespace HarnessHub.Client.Views.Shell;
 
@@ -13,6 +16,8 @@ public partial class UsageDashboardRequestsView : UserControl
     public UsageDashboardRequestsView()
     {
         InitializeComponent();
+        DataContextChanged += (_, args) => BindCostHeaders(args.NewValue);
+        Loaded += (_, _) => BindCostHeaders(DataContext);
     }
 
     public void ApplyResponsiveMode(bool useCompactKpi, bool useNarrowTable)
@@ -30,6 +35,15 @@ public partial class UsageDashboardRequestsView : UserControl
         }
     }
 
+    private void BindCostHeaders(object? dataContext)
+    {
+        if (dataContext is not UsageDashboardViewModel) return;
+        BindingOperations.SetBinding(ReqCostColumn, DataGridColumn.HeaderProperty,
+            new Binding(nameof(UsageDashboardViewModel.RequestCostTitle)) { Source = dataContext, Mode = BindingMode.OneWay });
+        BindingOperations.SetBinding(GroupCostColumn, DataGridColumn.HeaderProperty,
+            new Binding(nameof(UsageDashboardViewModel.RequestCostTitle)) { Source = dataContext, Mode = BindingMode.OneWay });
+    }
+
     private void OnToggleExtraColumnsClick(object sender, RoutedEventArgs e)
     {
         forceShowExtraColumns = !forceShowExtraColumns;
@@ -38,7 +52,7 @@ public partial class UsageDashboardRequestsView : UserControl
 
     private void ApplyKpiLayout(bool compact)
     {
-        var valueSize = compact ? 20d : 24d;
+        var valueSize = compact ? 20d : 25d;
         ReqCountValueText.FontSize = valueSize;
         ReqTokenValueText.FontSize = valueSize;
         ReqCostValueText.FontSize = valueSize;
@@ -84,24 +98,24 @@ public partial class UsageDashboardRequestsView : UserControl
 
             Grid.SetColumn(ReqCountCard, 0); Grid.SetRow(ReqCountCard, 0);
             ReqCountCard.BorderThickness = new Thickness(0, 0, 1, 0);
-            ReqCountCard.Padding = new Thickness(16, 14, 16, 14);
+            ReqCountCard.Padding = new Thickness(18, 14, 18, 14);
 
             Grid.SetColumn(ReqTokenCard, 1); Grid.SetRow(ReqTokenCard, 0);
             ReqTokenCard.BorderThickness = new Thickness(0, 0, 1, 0);
-            ReqTokenCard.Padding = new Thickness(16, 14, 16, 14);
+            ReqTokenCard.Padding = new Thickness(18, 14, 18, 14);
 
             Grid.SetColumn(ReqCostCard, 2); Grid.SetRow(ReqCostCard, 0);
             ReqCostCard.BorderThickness = new Thickness(0, 0, 1, 0);
-            ReqCostCard.Padding = new Thickness(16, 14, 16, 14);
+            ReqCostCard.Padding = new Thickness(18, 14, 18, 14);
 
             Grid.SetColumn(ReqLatencyCard, 3); Grid.SetRow(ReqLatencyCard, 0);
             ReqLatencyCard.BorderThickness = new Thickness(0, 0, 1, 0);
-            ReqLatencyCard.Padding = new Thickness(16, 14, 16, 14);
+            ReqLatencyCard.Padding = new Thickness(18, 14, 18, 14);
 
             Grid.SetColumn(ReqCacheHitCard, 4); Grid.SetRow(ReqCacheHitCard, 0);
             Grid.SetColumnSpan(ReqCacheHitCard, 1);
             ReqCacheHitCard.BorderThickness = new Thickness(0);
-            ReqCacheHitCard.Padding = new Thickness(16, 14, 16, 14);
+            ReqCacheHitCard.Padding = new Thickness(18, 14, 18, 14);
         }
     }
 
@@ -124,9 +138,11 @@ public partial class UsageDashboardRequestsView : UserControl
         GroupDurationColumn.Visibility = vis;
         GroupTtftColumn.Visibility = vis;
 
-        ToggleExtraReqColumnsButton.Visibility = narrowTable ? Visibility.Visible : Visibility.Collapsed;
-        ToggleExtraReqColumnsButton.Content = forceShowExtraColumns
+        var label = forceShowExtraColumns
             ? Loc.T("Usage.Requests.ToggleColumnsCompact")
             : Loc.T("Usage.Requests.ToggleColumns");
+        ToggleExtraReqColumnsButton.Visibility = narrowTable ? Visibility.Visible : Visibility.Collapsed;
+        ToggleExtraReqColumnsButton.Content = label;
+        AutomationProperties.SetName(ToggleExtraReqColumnsButton, label);
     }
 }

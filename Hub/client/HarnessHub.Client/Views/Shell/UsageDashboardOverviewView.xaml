@@ -1,0 +1,599 @@
+<UserControl x:Class="HarnessHub.Client.Views.Shell.UsageDashboardOverviewView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
+             xmlns:loc="clr-namespace:HarnessHub.Client.Localization">
+    <UserControl.Resources>
+        <Style x:Key="OverviewSurfacePanel" TargetType="Border">
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="20,15,20,16" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+
+        <Style x:Key="OverviewStateBadge" TargetType="Border">
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="6,1" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <Style x:Key="OverviewSegmentGroup" TargetType="Border">
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="2.5" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <Style x:Key="OverviewSegmentPill" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Padding" Value="10,3" />
+            <Setter Property="MinHeight" Value="24" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Pill" CornerRadius="6" Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="Transparent" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+                                <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="OverviewRankingRowButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="8,1.5" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="RowBorder" CornerRadius="10"
+                                    Background="{TemplateBinding Background}"
+                                    Padding="12,10">
+                                <ContentPresenter TextElement.Foreground="{DynamicResource Brush.Text}" />
+                            </Border>
+                            <Border x:Name="SelBar" Width="3" CornerRadius="1.5" HorizontalAlignment="Left"
+                                    Margin="-5,9,0,9" Background="{DynamicResource Brush.SelectionBar}"
+                                    Visibility="Collapsed" IsHitTestVisible="False" />
+                            <Border x:Name="HcOutline" CornerRadius="10"
+                                    BorderBrush="{DynamicResource Brush.SelectedOutline}" BorderThickness="1.5"
+                                    Visibility="Collapsed" IsHitTestVisible="False" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource Brush.Surface.SelectedRow}" />
+                                <Setter TargetName="SelBar" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="HcOutline" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="OverviewDateUnknownButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="RowBorder" CornerRadius="8" Background="{TemplateBinding Background}"
+                                BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1"
+                                Padding="12,8">
+                            <Grid>
+                                <Border x:Name="SelBar" Width="3" CornerRadius="1.5" HorizontalAlignment="Left"
+                                        Margin="-9,1,0,1" Background="{DynamicResource Brush.SelectionBar}"
+                                        Visibility="Collapsed" IsHitTestVisible="False" />
+                                <ContentPresenter TextElement.Foreground="{DynamicResource Brush.Text}" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource Brush.Surface.SelectedRow}" />
+                                <Setter TargetName="RowBorder" Property="BorderBrush" Value="{DynamicResource Brush.SelectionBar}" />
+                                <Setter TargetName="SelBar" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="OverviewQuickFilterAction" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="BtnBox" CornerRadius="6" Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ContentPresenter VerticalAlignment="Center" />
+                                <controls:HubIcon Kind="ChevronRight" Width="12" Height="12" Margin="3,0,0,0"
+                                                  Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="BtnBox" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <StackPanel Visibility="{Binding HasChartContent, Converter={StaticResource VisibleWhen}}">
+        <!-- 1. 用了多少：统一 4 格核心指标卡片（宽屏 4x1 / 窄屏 2x2）+ 可选部分数据注脚 -->
+        <Border x:Name="KpiSurfaceCard" Style="{StaticResource OverviewSurfacePanel}" Padding="0" Margin="0,0,0,14">
+            <StackPanel>
+                <Grid x:Name="KpiGrid">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition x:Name="KpiCol0" Width="*" />
+                        <ColumnDefinition x:Name="KpiCol1" Width="*" />
+                        <ColumnDefinition x:Name="KpiCol2" Width="*" />
+                        <ColumnDefinition x:Name="KpiCol3" Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 格 1：总 Token + 3px 输入/输出比例条 -->
+                    <Border x:Name="FirstKpiCard" Grid.Column="0" Grid.Row="0" Padding="20,16,20,16"
+                            BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,1,0"
+                            Background="Transparent" ToolTip="{Binding SummaryTotalTokens.TooltipText}"
+                            AutomationProperties.HelpText="{Binding SummaryTotalTokens.TooltipText}">
+                        <StackPanel>
+                            <DockPanel>
+                                <Border DockPanel.Dock="Right" Style="{StaticResource OverviewStateBadge}"
+                                        Visibility="{Binding SummaryTotalTokenBadge, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{Binding SummaryTotalTokenBadge}" FontSize="10" FontWeight="Medium"
+                                               Foreground="{DynamicResource Brush.TextMuted}" />
+                                </Border>
+                                <TextBlock Text="{loc:T Usage.0056}" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <TextBlock x:Name="KpiTokenValueText" Text="{Binding SummaryTotalTokens.PrimaryText}"
+                                       FontFamily="{StaticResource Font.Display}" Typography.NumeralAlignment="Tabular"
+                                       FontSize="26" FontWeight="SemiBold" Margin="0,5,0,3"
+                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding SummaryTokenBreakdownLine}" FontSize="11.5"
+                                       Typography.NumeralAlignment="Tabular"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis" />
+                            <Grid Height="3" Margin="0,10,0,0"
+                                  Visibility="{Binding SummaryHasSplit, Converter={StaticResource VisibleWhen}}">
+                                <Border CornerRadius="1.5" Background="{DynamicResource Brush.Surface.Sunken}" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="{Binding SummaryInputSplitStar}" />
+                                        <ColumnDefinition Width="2" />
+                                        <ColumnDefinition Width="{Binding SummaryOutputSplitStar}" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" CornerRadius="1.5" Background="{DynamicResource Brush.Usage.Input}" />
+                                    <Border Grid.Column="2" CornerRadius="1.5" Background="{DynamicResource Brush.Usage.Output}" />
+                                </Grid>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 格 2：估算费用（标题直显当前币种） -->
+                    <Border x:Name="CostKpiCard" Grid.Column="1" Grid.Row="0" Padding="20,16,20,16"
+                            BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,1,0"
+                            Background="Transparent" ToolTip="{Binding SummaryCostTooltip}"
+                            AutomationProperties.HelpText="{Binding SummaryCostTooltip}">
+                        <StackPanel>
+                            <DockPanel>
+                                <Border DockPanel.Dock="Right" Style="{StaticResource OverviewStateBadge}"
+                                        Visibility="{Binding SummaryCostStateBadge, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{Binding SummaryCostStateBadge}" FontSize="10" FontWeight="Medium"
+                                               Foreground="{DynamicResource Brush.TextMuted}" />
+                                </Border>
+                                <TextBlock x:Name="SummaryCostTitleText" Text="{Binding SummaryCostTitle}"
+                                           FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <TextBlock x:Name="SummaryCostValueText" Text="{Binding SummaryCostPrimaryText}"
+                                       FontFamily="{StaticResource Font.Display}" Typography.NumeralAlignment="Tabular"
+                                       FontSize="26" FontWeight="SemiBold" Margin="0,5,0,3"
+                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding SummaryCostLifetimeLine}" FontSize="11.5"
+                                       Typography.NumeralAlignment="Tabular"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding SummaryCostLifetimeTooltip}"
+                                       Visibility="{Binding HasSummaryLifetimeCosts, Converter={StaticResource VisibleWhen}}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 格 3：对话回合 -->
+                    <Border x:Name="TurnKpiCard" Grid.Column="2" Grid.Row="0" Padding="20,16,20,16"
+                            BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,1,0"
+                            Background="Transparent" ToolTip="{Binding SummaryAvgTurnTooltip}"
+                            AutomationProperties.HelpText="{Binding SummaryAvgTurnTooltip}">
+                        <StackPanel>
+                            <TextBlock Text="{loc:T Usage.0182}" FontSize="12" FontWeight="Medium"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" />
+                            <TextBlock x:Name="KpiTurnValueText" Text="{Binding SummaryTurnCountText}"
+                                       FontFamily="{StaticResource Font.Display}" Typography.NumeralAlignment="Tabular"
+                                       FontSize="26" FontWeight="SemiBold" Margin="0,5,0,3"
+                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding SummaryTurnSubtitle}" FontSize="11.5"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 格 4：缓存命中率 -->
+                    <Border x:Name="CacheHitKpiCard" Grid.Column="3" Grid.Row="0" Padding="20,16,20,16"
+                            BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0"
+                            Background="Transparent" ToolTip="{Binding SummaryCacheHitTooltip}"
+                            AutomationProperties.HelpText="{Binding SummaryCacheHitTooltip}">
+                        <StackPanel>
+                            <DockPanel>
+                                <Border DockPanel.Dock="Right" Style="{StaticResource OverviewStateBadge}"
+                                        Visibility="{Binding SummaryCacheHitBadge, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{Binding SummaryCacheHitBadge}" FontSize="10" FontWeight="Medium"
+                                               Foreground="{DynamicResource Brush.TextMuted}" />
+                                </Border>
+                                <TextBlock x:Name="SummaryCacheHitTitleText" Text="{loc:T Usage.CacheHit.Title}"
+                                           FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <TextBlock x:Name="KpiCacheHitValueText" Text="{Binding SummaryCacheHitPrimaryText}"
+                                       FontFamily="{StaticResource Font.Display}" Typography.NumeralAlignment="Tabular"
+                                       FontSize="26" FontWeight="SemiBold" Margin="0,5,0,3"
+                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding SummaryCacheHitSubtitle}" FontSize="11.5"
+                                       Typography.NumeralAlignment="Tabular"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis" />
+                            <Grid Height="3" Margin="0,10,0,0"
+                                  Visibility="{Binding SummaryHasCacheHitBar, Converter={StaticResource VisibleWhen}}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="{Binding SummaryCacheHitFillStar}" />
+                                    <ColumnDefinition Width="{Binding SummaryCacheHitRemainderStar}" />
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Grid.ColumnSpan="2" CornerRadius="1.5" Background="{DynamicResource Brush.Meter.Track}" />
+                                <Border Grid.Column="0" CornerRadius="1.5" Background="{DynamicResource Brush.Usage.CacheRead}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- 部分数据 / 数据未知轻量说明栏（完整数据时自动隐藏） -->
+                <Border x:Name="KpiFooterNotice" BorderBrush="{DynamicResource Brush.BorderHairline}"
+                        BorderThickness="0,1,0,0" Padding="20,8" Background="Transparent">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSummaryPartial}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsSummaryUnknown}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Data.Partial}"
+                                 VerticalAlignment="Center" Margin="0,0,7,0" />
+                        <TextBlock Text="{Binding SummaryCompletenessText}" FontSize="11.5"
+                                   Foreground="{DynamicResource Brush.TextSubtle}"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding SummaryCompletenessText}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!-- 2. 何时在用：全宽活跃度热力图卡片 -->
+        <Border x:Name="HeatmapCard" Style="{StaticResource OverviewSurfacePanel}" Margin="0,0,0,14">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <DockPanel Grid.Row="0" Margin="0,0,0,12">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel x:Name="HeatmapLegend" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{loc:T Usage.0301}" FontSize="11" Foreground="{DynamicResource Brush.TextFaint}"
+                                       VerticalAlignment="Center" Margin="0,0,5,0" />
+                            <Border Width="11" Height="11" CornerRadius="3" Margin="1.5,0"
+                                    BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0.5"
+                                    Background="{DynamicResource Brush.Heatmap.0}" />
+                            <Border Width="11" Height="11" CornerRadius="3" Margin="1.5,0"
+                                    BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0.5"
+                                    Background="{DynamicResource Brush.Heatmap.1}" />
+                            <Border Width="11" Height="11" CornerRadius="3" Margin="1.5,0"
+                                    BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0.5"
+                                    Background="{DynamicResource Brush.Heatmap.2}" />
+                            <Border Width="11" Height="11" CornerRadius="3" Margin="1.5,0"
+                                    BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0.5"
+                                    Background="{DynamicResource Brush.Heatmap.3}" />
+                            <Border Width="11" Height="11" CornerRadius="3" Margin="1.5,0"
+                                    BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0.5"
+                                    Background="{DynamicResource Brush.Heatmap.4}" />
+                            <TextBlock Text="{loc:T Usage.0302}" FontSize="11" Foreground="{DynamicResource Brush.TextFaint}"
+                                       VerticalAlignment="Center" Margin="5,0,0,0" />
+                            <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Data.Partial}"
+                                     VerticalAlignment="Center" Margin="10,0,4,0" />
+                            <TextBlock Text="{loc:T Usage.0106}" FontSize="11" Foreground="{DynamicResource Brush.TextFaint}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <Border x:Name="HeatmapHeaderSeparator" Width="1" Height="14" Margin="12,0"
+                                Background="{DynamicResource Brush.BorderHairline}" VerticalAlignment="Center" />
+
+                        <Border Style="{StaticResource OverviewSegmentGroup}">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="HeatmapTokensMetric" GroupName="OverviewMetric"
+                                             Style="{StaticResource OverviewSegmentPill}"
+                                             Content="Token" IsChecked="{Binding IsMetricTokens, Mode=TwoWay}"
+                                             AutomationProperties.Name="{loc:T Usage.0299}" />
+                                <RadioButton x:Name="HeatmapTurnsMetric" GroupName="OverviewMetric"
+                                             Style="{StaticResource OverviewSegmentPill}"
+                                             Content="{loc:T Usage.0100}" IsChecked="{Binding IsMetricTurns, Mode=TwoWay}"
+                                             AutomationProperties.Name="{loc:T Usage.0300}" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{loc:T Usage.0137}" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
+                        <TextBlock Text="{loc:T Usage.0303}" FontSize="12"
+                                   Foreground="{DynamicResource Brush.TextSubtle}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                </DockPanel>
+
+                <ScrollViewer x:Name="HeatmapScroll" Grid.Row="1"
+                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <controls:UsageHeatmapChart x:Name="HeatmapChart" MinHeight="196" VerticalAlignment="Stretch"
+                                                Weeks="{Binding HeatmapChartWeeks}"
+                                                AccentBrush="{DynamicResource Brush.AccentStrong}"
+                                                CellBackgroundBrush="{DynamicResource Brush.Surface.Sunken}"
+                                                BorderBrush="{DynamicResource Brush.Border}"
+                                                TextBrush="{DynamicResource Brush.TextMuted}"
+                                                SelectionBrush="{DynamicResource Brush.SelectionBar}"
+                                                WarningBrush="{DynamicResource Brush.Data.Partial}"
+                                                SelectTileCommand="{Binding SelectHeatmapTileCommand}"
+                                                AutomationProperties.Name="{loc:T Usage.0304}" />
+                </ScrollViewer>
+
+                <Button x:Name="DateUnknownButton" Grid.Row="2" Margin="0,10,0,0"
+                        Style="{StaticResource OverviewDateUnknownButton}"
+                        DataContext="{Binding DateUnknownCell}"
+                        Visibility="{Binding Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                        Command="{Binding DataContext.SelectHeatmapCellCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        CommandParameter="{Binding}"
+                        MouseEnter="OnChartItemMouseEnter" MouseLeave="OnChartItemMouseLeave"
+                        ToolTip="{Binding TooltipText}" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
+                        AutomationProperties.Name="{Binding TooltipText}">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding ShortLabel}" FontSize="11.5"
+                                   Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
+                        <TextBlock Text="{loc:T Usage.0305}" FontSize="12.5" FontWeight="Medium"
+                                   Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
+                    </DockPanel>
+                </Button>
+            </Grid>
+        </Border>
+
+        <!-- 3. 谁在用：全宽好友 / 模型排行卡片（选中高亮 + 下钻快速筛选） -->
+        <Border x:Name="RankingCard" Style="{StaticResource OverviewSurfacePanel}" Padding="0">
+            <StackPanel>
+                <DockPanel x:Name="RankingHeaderDock" Margin="20,14,20,8">
+                    <Border DockPanel.Dock="Right" Style="{StaticResource OverviewSegmentGroup}">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="RankingFriendsToggle" GroupName="OverviewRankingDim"
+                                         Style="{StaticResource OverviewSegmentPill}"
+                                         Content="{loc:T Ui.0046}" IsChecked="{Binding IsByFriend, Mode=TwoWay}"
+                                         AutomationProperties.Name="{loc:T Usage.0306}" />
+                            <RadioButton x:Name="RankingModelsToggle" GroupName="OverviewRankingDim"
+                                         Style="{StaticResource OverviewSegmentPill}"
+                                         Content="{loc:T Chat.0433}" IsChecked="{Binding IsByModel, Mode=TwoWay}"
+                                         AutomationProperties.Name="{loc:T Usage.0307}" />
+                        </StackPanel>
+                    </Border>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding BarChartSectionTitle}" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding SelectedMetricOption.Label}" FontSize="12"
+                                   Foreground="{DynamicResource Brush.TextSubtle}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- 列表区（列头与数据行共享 SharedSizeGroup 对齐） -->
+                <StackPanel Grid.IsSharedSizeScope="True" Margin="0,0,0,8"
+                            Visibility="{Binding HasBars, Converter={StaticResource VisibleWhen}}">
+                    <Grid x:Name="RankingColumnHeaders" Margin="20,2,20,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" MinWidth="84" SharedSizeGroup="RankName" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" MinWidth="72" SharedSizeGroup="RankVal" />
+                            <ColumnDefinition Width="Auto" MinWidth="72" SharedSizeGroup="RankCost" />
+                            <ColumnDefinition Width="22" SharedSizeGroup="RankIcon" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="2" Text="{Binding SelectedMetricOption.Label}" FontSize="11"
+                                   Foreground="{DynamicResource Brush.TextFaint}" HorizontalAlignment="Right" Margin="0,0,16,0" />
+                        <TextBlock Grid.Column="3" Text="{Binding CostColumnHeader}" FontSize="11"
+                                   Foreground="{DynamicResource Brush.TextFaint}" HorizontalAlignment="Right" Margin="0,0,10,0" />
+                    </Grid>
+
+                    <ItemsControl x:Name="BarItemsList" ItemsSource="{Binding BarItems}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button Style="{StaticResource OverviewRankingRowButton}"
+                                        Command="{Binding DataContext.SelectBarCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}"
+                                        MouseEnter="OnChartItemMouseEnter"
+                                        MouseLeave="OnChartItemMouseLeave"
+                                        AutomationProperties.Name="{Binding TooltipText}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" MinWidth="84" SharedSizeGroup="RankName" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" MinWidth="72" SharedSizeGroup="RankVal" />
+                                            <ColumnDefinition Width="Auto" MinWidth="72" SharedSizeGroup="RankCost" />
+                                            <ColumnDefinition Width="22" SharedSizeGroup="RankIcon" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <!-- 名称 + 轻量状态徽标 -->
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                                            <controls:MarqueeText x:Name="RankTitleMarquee" VerticalAlignment="Center"
+                                                                  MaxWidth="{Binding RankTitleMaxWidth, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                                                <controls:MarqueeText.Style>
+                                                    <Style TargetType="controls:MarqueeText">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+                                                                <Setter Property="IsActive" Value="True" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+                                                                <Setter Property="IsActive" Value="True" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </controls:MarqueeText.Style>
+                                                <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Brush.Text}" />
+                                            </controls:MarqueeText>
+                                            <Border Style="{StaticResource OverviewStateBadge}" Margin="6,0,0,0"
+                                                    Visibility="{Binding HasSecondaryBadge, Converter={StaticResource VisibleWhen}}">
+                                                <TextBlock Text="{Binding SecondaryBadge}" FontSize="9.5" FontWeight="Medium"
+                                                           Foreground="{DynamicResource Brush.TextMuted}" />
+                                            </Border>
+                                        </StackPanel>
+
+                                        <!-- 比例进度条（选中项加深为主题强色） -->
+                                        <Grid Grid.Column="1" Height="6" VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <Border CornerRadius="3" Background="{DynamicResource Brush.Surface.Sunken}" />
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="{Binding FillStar}" />
+                                                    <ColumnDefinition Width="{Binding RemainderStar}" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" CornerRadius="3">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="{DynamicResource Brush.Heatmap.3}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                                    <Setter Property="Background" Value="{DynamicResource Brush.AccentStrong}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                </Border>
+                                            </Grid>
+                                        </Grid>
+
+                                        <!-- 主数值（未知项降权弱化，保留语义区分） -->
+                                        <TextBlock Grid.Column="2" Text="{Binding PrimaryValueText}" FontSize="13"
+                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                   Margin="0,0,16,0">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsUnknown}" Value="True">
+                                                            <Setter Property="FontWeight" Value="Normal" />
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.TextFaint}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+
+                                        <!-- 估算折算费用 -->
+                                        <TextBlock Grid.Column="3" Text="{Binding CostSummaryText}" FontSize="12"
+                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,0,10,0" />
+
+                                        <!-- 4 态完整度图标 -->
+                                        <controls:UsageStatusIcon Grid.Column="4" Kind="{Binding StatusKind}"
+                                                                  AccentBrush="{DynamicResource Brush.AccentStrong}"
+                                                                  MutedBrush="{DynamicResource Brush.TextMuted}" />
+                                    </Grid>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <!-- 选中项快速筛选栏（保留原有下钻 -> 仅看此好友 / 仅看此模型 能力） -->
+                <Border x:Name="RankingQuickFilterBar" Padding="20,10" CornerRadius="0,0,11,11"
+                        BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,1,0,0"
+                        Background="{DynamicResource Brush.Surface.SelectedRow}"
+                        Visibility="{Binding HasQuickFilterAction, Converter={StaticResource VisibleWhen}}">
+                    <DockPanel>
+                        <Button x:Name="RankingQuickFilterButton" DockPanel.Dock="Right"
+                                Style="{StaticResource OverviewQuickFilterAction}"
+                                Content="{Binding SelectedDetail.QuickFilterActionLabel}"
+                                Command="{Binding ApplyQuickFilterCommand}"
+                                AutomationProperties.Name="{loc:T Usage.0308}" />
+                        <TextBlock Text="{Binding SelectedDetailQuickSummary}" FontSize="12"
+                                   Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
+                                   TextWrapping="Wrap" ToolTip="{Binding SelectedDetailQuickSummary}" />
+                    </DockPanel>
+                </Border>
+
+                <TextBlock Text="{loc:T Usage.0309}" Style="{StaticResource Text.Caption}" Margin="20,14"
+                           Visibility="{Binding HasBars, Converter={StaticResource CollapsedWhen}}" />
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

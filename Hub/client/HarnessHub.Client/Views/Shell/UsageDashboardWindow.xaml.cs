@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,20 +11,18 @@ namespace HarnessHub.Client.Views.Shell;
 
 public partial class UsageDashboardWindow : Window
 {
-    public static readonly DependencyProperty RankTitleMaxWidthProperty = DependencyProperty.Register(
-        nameof(RankTitleMaxWidth), typeof(double), typeof(UsageDashboardWindow), new PropertyMetadata(340d));
+    public static readonly DependencyProperty ShowTableBarsProperty = DependencyProperty.Register(
+        nameof(ShowTableBars), typeof(bool), typeof(UsageDashboardWindow));
 
-    public double RankTitleMaxWidth
+    public bool ShowTableBars
     {
-        get => (double)GetValue(RankTitleMaxWidthProperty);
-        private set => SetValue(RankTitleMaxWidthProperty, value);
+        get => (bool)GetValue(ShowTableBarsProperty);
+        private set => SetValue(ShowTableBarsProperty, value);
     }
 
     private readonly UsageDashboardViewModel viewModel;
     private int currentHeaderMode = -1;
-    private int currentKpiMode = -1;
     private int currentTrendsMode = -1;
-    private int currentDetailsMode = -1;
     private bool forceShowExtraTableColumns;
 
     public UsageDashboardWindow(UsageDashboardViewModel viewModel, Action<Window>? applyTitleBar = null)
@@ -45,7 +44,6 @@ public partial class UsageDashboardWindow : Window
             ApplyResponsiveLayout(ActualWidth);
             SyncTableSortIndicators();
             SyncCostColumnHeader();
-            ScrollHeatmapToLatestIfNeeded();
             _ = viewModel.EnsureLoadedAsync();
         };
         Closed += (_, _) =>
@@ -81,26 +79,6 @@ public partial class UsageDashboardWindow : Window
         ChartTooltipOverlay.Show(e.Tooltip, e.AnchorElement, e.Anchor, TooltipOverlayCanvas, topSafe, e.Placement);
     }
 
-    private void OnChartItemMouseEnter(object sender, MouseEventArgs e)
-    {
-        if (sender is FrameworkElement element)
-        {
-            var model = element.DataContext switch
-            {
-                UsageBarItem item => item.RichTooltip ?? ChartHover.FromPlainText(item.Title, item.TooltipText),
-                UsageHeatmapCell cell => cell.RichTooltip ?? ChartHover.FromPlainText(cell.ShortLabel, cell.TooltipText),
-                _ => null
-            };
-            if (model is not null) ChartHover.RaiseHover(element, model, new Point(element.ActualWidth / 2d, 0));
-        }
-    }
-
-    private void OnChartItemMouseLeave(object sender, MouseEventArgs e)
-    {
-        if (sender is UIElement ui)
-            ChartHover.RaiseHover(ui, null, default);
-    }
-
     private void OnDashboardScrollChanged(object sender, ScrollChangedEventArgs e)
     {
         if (Math.Abs(e.VerticalChange) > 0.1 || Math.Abs(e.HorizontalChange) > 0.1)
@@ -115,7 +93,18 @@ public partial class UsageDashboardWindow : Window
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(UsageDashboardViewModel.TableSortColumn)
+        if (e.PropertyName == nameof(UsageDashboardViewModel.TimePresetOptions))
+        {
+            // Localization replaces all three lists. Restore the selected records after WPF
+            // has finished resetting the item collections, including translated “All” rows.
+            Dispatcher.InvokeAsync(() =>
+            {
+                TimePresetSelector.SelectedIndex = TimePresetSelector.Items.IndexOf(viewModel.SelectedTimePresetOption);
+                FriendSelector.SelectedIndex = FriendSelector.Items.IndexOf(viewModel.SelectedFriend);
+                ModelSelector.SelectedIndex = ModelSelector.Items.IndexOf(viewModel.SelectedModelOption);
+            }, System.Windows.Threading.DispatcherPriority.DataBind);
+        }
+        else if (e.PropertyName is nameof(UsageDashboardViewModel.TableSortColumn)
             or nameof(UsageDashboardViewModel.TableSortDescending)
             or nameof(UsageDashboardViewModel.TableScope)
             or nameof(UsageDashboardViewModel.TableRows))
@@ -129,6 +118,7 @@ public partial class UsageDashboardWindow : Window
             ChartTooltipOverlay.Hide();
         }
         else if (e.PropertyName is nameof(UsageDashboardViewModel.ActiveTab)
+            or nameof(UsageDashboardViewModel.ShowPeriodAction)
             or nameof(UsageDashboardViewModel.TrendChartStyle)
             or nameof(UsageDashboardViewModel.ExchangeRateSnapshot)
             or nameof(UsageDashboardViewModel.BarItems)
@@ -138,22 +128,33 @@ public partial class UsageDashboardWindow : Window
             if (e.PropertyName == nameof(UsageDashboardViewModel.ActiveTab))
                 DashboardScroll.ScrollToTop();
         }
-        else if (e.PropertyName is nameof(UsageDashboardViewModel.HeatmapChartWeeks))
-        {
-            ScrollHeatmapToLatestIfNeeded();
-        }
-    }
-
-    private void ScrollHeatmapToLatestIfNeeded()
-    {
-        if (HeatmapScroll is null || viewModel.HeatmapChartWeeks.Count <= 6) return;
-        Dispatcher.BeginInvoke(() => HeatmapScroll.ScrollToRightEnd());
     }
 
     internal void SyncCostColumnHeader()
     {
         if (CostColumn is not null)
             CostColumn.Header = viewModel.CostColumnHeader;
+    }
+
+    private void OnPickDate(object sender, RoutedEventArgs e)
+    {
+        DatePopup.IsOpen = false;
+        var box = sender == PickFromButton ? CustomFromBox : CustomToBox;
+        DatePopup.PlacementTarget = box;
+        RangeCalendar.DisplayMode = CalendarMode.Month;
+        RangeCalendar.SelectedDate = DateTime.TryParseExact(box.Text.Trim(), "yyyy-MM-dd",
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null;
+        RangeCalendar.DisplayDate = RangeCalendar.SelectedDate ?? DateTime.UtcNow.Date;
+        DatePopup.IsOpen = true;
+    }
+
+    private void OnDatePicked(object sender, SelectionChangedEventArgs e)
+    {
+        if (!DatePopup.IsOpen || RangeCalendar.SelectedDate is not { } date) return;
+        var text = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (DatePopup.PlacementTarget == CustomFromBox) viewModel.CustomFromText = text;
+        else viewModel.CustomToText = text;
+        DatePopup.IsOpen = false;
     }
 
     private void OnMinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -197,26 +198,35 @@ public partial class UsageDashboardWindow : Window
     {
         var effectiveWidth = width > 0 ? width : Width;
 
-        // 1. Dedicated TitleBar stays visible at every width; ToolbarPanel switches cleanly between
-        //    1-row (>= 820px) and compact 2-row (< 820px, tighter padding below 520px) so 460px first screen stays intact.
-        var headerMode = effectiveWidth < 520 ? 2 : effectiveWidth < 820 ? 1 : 0;
+        // Dedicated TitleBar stays visible at every width; ToolbarPanel switches cleanly between
+        //    1-row (>= 960px) and compact 2-row (< 960px, tighter padding below 560px) so 460px first screen stays intact.
+        var headerMode = effectiveWidth < 560 ? 2 : effectiveWidth < 960 ? 1 : 0;
         if (headerMode != currentHeaderMode)
         {
             currentHeaderMode = headerMode;
 
-            ModelSelector.MaxWidth = headerMode == 0 ? 300d : headerMode == 1 ? 168d : 106d;
+            FilterWrapPanel.HorizontalAlignment = headerMode == 0 ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+            FilterWrapPanel.Width = headerMode == 0 ? 442 : double.NaN;
+            ModelSelector.MaxWidth = headerMode == 2 ? 106 : 300;
+            FilterWrapPanel.ColumnDefinitions[2].Width = headerMode == 2 ? new GridLength(106) : new GridLength(1.15, GridUnitType.Star);
+            foreach (var selector in new[] { TimePresetSelector, FriendSelector, ModelSelector })
+            {
+                selector.Padding = headerMode == 2 ? new Thickness(7, 0, 6, 0) : new Thickness(10, 0, 8, 0);
+                selector.FontSize = headerMode == 2 ? 12 : 13;
+                ((FrameworkElement)selector.Tag).Visibility = headerMode == 2 ? Visibility.Collapsed : Visibility.Visible;
+            }
 
-            var compactNavPadding = headerMode == 2 ? new Thickness(8, 0, 8, 0) : new Thickness(11, 0, 11, 0);
+            var compactNavPadding = headerMode == 2 ? new Thickness(8, 0, 8, 0) : new Thickness(13, 0, 13, 0);
             OverviewTabButton.Padding = compactNavPadding;
             TrendsTabButton.Padding = compactNavPadding;
             DetailsTabButton.Padding = compactNavPadding;
             RequestsTabButton.Padding = compactNavPadding;
 
-            ToolbarPanel.Margin = headerMode == 2 ? new Thickness(12, 4, 12, 5) : new Thickness(14, 6, 14, 6);
+            ToolbarPanel.Margin = headerMode == 0 ? new Thickness(12, 0, 20, 0) : new Thickness(10, 0, 10, 9);
             WindowTitleBadge.Margin = headerMode == 2 ? new Thickness(12, 0, 0, 0) : new Thickness(14, 0, 0, 0);
 
-            var pagePad = headerMode == 2 ? 12d : 16d;
-            StatusBannerHost.Margin = new Thickness(pagePad, headerMode == 2 ? 8d : 12d, pagePad, 0);
+            var pagePad = headerMode == 2 ? 12d : headerMode == 1 ? 16d : 22d;
+            StatusBannerHost.Margin = new Thickness(pagePad, headerMode == 2 ? 10d : 16d, pagePad, 0);
             ScrollContentHost.Margin = new Thickness(pagePad, 0, pagePad, headerMode == 2 ? 10d : pagePad);
             DetailsViewHost.Margin = new Thickness(pagePad, 0, pagePad, pagePad);
             RequestsViewHost.Margin = new Thickness(pagePad, 0, pagePad, pagePad);
@@ -237,72 +247,24 @@ public partial class UsageDashboardWindow : Window
             }
         }
 
-        // 2. Unified KPI summary strip: 4x1 on wide screens (>= 900px), always 2x2 on medium/narrow screens (420..899px)
-        //    so all 4 KPIs + the heatmap stay visible together on narrow windows.
-        var kpiMode = effectiveWidth < 900 ? 1 : 0;
-        if (kpiMode != currentKpiMode)
-        {
-            currentKpiMode = kpiMode;
-            var kpiValueFont = kpiMode == 1 ? 21d : 25d;
-            KpiTokenValueText.FontSize = kpiValueFont;
-            SummaryCostValueText.FontSize = kpiValueFont;
-            KpiTurnValueText.FontSize = kpiValueFont;
-            KpiCacheHitValueText.FontSize = kpiValueFont;
+        var compactKpi = effectiveWidth < 900;
+        var compactPage = effectiveWidth < 760;
+        OverviewViewHost.ApplyResponsiveMode(compactKpi, compactPage);
+        RequestsViewHost.ApplyResponsiveMode(compactKpi, compactPage);
 
-            if (kpiMode == 1)
-            {
-                KpiCol0.Width = new GridLength(1, GridUnitType.Star);
-                KpiCol1.Width = new GridLength(1, GridUnitType.Star);
-                KpiCol2.Width = new GridLength(0);
-                KpiCol3.Width = new GridLength(0);
-
-                Grid.SetColumn(FirstKpiCard, 0); Grid.SetRow(FirstKpiCard, 0);
-                FirstKpiCard.BorderThickness = new Thickness(0, 0, 1, 1);
-                FirstKpiCard.Padding = new Thickness(12, 8, 12, 8);
-
-                Grid.SetColumn(CostKpiCard, 1); Grid.SetRow(CostKpiCard, 0);
-                CostKpiCard.BorderThickness = new Thickness(0, 0, 0, 1);
-                CostKpiCard.Padding = new Thickness(12, 8, 12, 8);
-
-                Grid.SetColumn(TurnKpiCard, 0); Grid.SetRow(TurnKpiCard, 1);
-                TurnKpiCard.BorderThickness = new Thickness(0, 0, 1, 0);
-                TurnKpiCard.Padding = new Thickness(12, 8, 12, 8);
-
-                Grid.SetColumn(CacheHitKpiCard, 1); Grid.SetRow(CacheHitKpiCard, 1);
-                CacheHitKpiCard.BorderThickness = new Thickness(0);
-                CacheHitKpiCard.Padding = new Thickness(12, 8, 12, 8);
-            }
-            else
-            {
-                KpiCol0.Width = new GridLength(1, GridUnitType.Star);
-                KpiCol1.Width = new GridLength(1, GridUnitType.Star);
-                KpiCol2.Width = new GridLength(1, GridUnitType.Star);
-                KpiCol3.Width = new GridLength(1, GridUnitType.Star);
-
-                Grid.SetColumn(FirstKpiCard, 0); Grid.SetRow(FirstKpiCard, 0);
-                FirstKpiCard.BorderThickness = new Thickness(0, 0, 1, 0);
-                FirstKpiCard.Padding = new Thickness(18, 15, 18, 15);
-
-                Grid.SetColumn(CostKpiCard, 1); Grid.SetRow(CostKpiCard, 0);
-                CostKpiCard.BorderThickness = new Thickness(0, 0, 1, 0);
-                CostKpiCard.Padding = new Thickness(18, 15, 18, 15);
-
-                Grid.SetColumn(TurnKpiCard, 2); Grid.SetRow(TurnKpiCard, 0);
-                TurnKpiCard.BorderThickness = new Thickness(0, 0, 1, 0);
-                TurnKpiCard.Padding = new Thickness(18, 15, 18, 15);
-
-                Grid.SetColumn(CacheHitKpiCard, 3); Grid.SetRow(CacheHitKpiCard, 0);
-                CacheHitKpiCard.BorderThickness = new Thickness(0);
-                CacheHitKpiCard.Padding = new Thickness(18, 15, 18, 15);
-            }
-        }
-
-        // 3. Trends bottom row: Daily Activity + Input/Output Donut side-by-side at >= 760px, stacked below.
-        var trendsMode = effectiveWidth < 760 ? 1 : 0;
+        // Stack the charts below 760 DIP and keep the primary columns in view.
+        var trendsMode = compactPage ? 1 : 0;
         if (trendsMode != currentTrendsMode)
         {
             currentTrendsMode = trendsMode;
-            RankTitleMaxWidth = trendsMode == 1 ? 160d : 340d;
+            ApplyDetailsColumnVisibility(compactPage);
+            Grid.SetRow(TrendActions, trendsMode);
+            Grid.SetColumn(TrendActions, 1 - trendsMode);
+            Grid.SetColumnSpan(TrendActions, trendsMode + 1);
+            TrendActions.Margin = trendsMode == 1 ? new Thickness(0, 10, 0, 0) : new Thickness();
+            TrendActions.HorizontalAlignment = trendsMode == 1 ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            TrendChartCard.Padding = trendsMode == 1 ? new Thickness(12) : new Thickness(18, 15, 18, 15);
+
             if (trendsMode == 1)
             {
                 TrendsCol0.Width = new GridLength(1, GridUnitType.Star);
@@ -312,13 +274,6 @@ public partial class UsageDashboardWindow : Window
                 Grid.SetColumn(SplitDonutCard, 0); Grid.SetRow(SplitDonutCard, 1);
                 TrendChart.Height = 200;
                 StackedColumnChart.Height = 200;
-                KpiSurfaceCard.Margin = new Thickness(0, 0, 0, 8);
-                HeatmapCard.Padding = new Thickness(12, 8, 12, 8);
-                HeatmapCard.Margin = new Thickness(0, 0, 0, 8);
-                HeatmapChart.MinHeight = 124;
-                RankingHeaderDock.Margin = new Thickness(12, 8, 12, 6);
-                RankingQuickFilterBar.Padding = new Thickness(12, 5, 12, 5);
-                HeatmapLegend.Visibility = Visibility.Collapsed;
             }
             else
             {
@@ -329,31 +284,24 @@ public partial class UsageDashboardWindow : Window
                 Grid.SetColumn(SplitDonutCard, 2); Grid.SetRow(SplitDonutCard, 0);
                 TrendChart.Height = 268;
                 StackedColumnChart.Height = 268;
-                KpiSurfaceCard.Margin = new Thickness(0, 0, 0, 14);
-                HeatmapCard.Padding = new Thickness(18, 15, 18, 15);
-                HeatmapCard.Margin = new Thickness(0, 0, 0, 14);
-                HeatmapChart.MinHeight = 186;
-                RankingHeaderDock.Margin = new Thickness(18, 14, 18, 12);
-                RankingQuickFilterBar.Padding = new Thickness(18, 9, 18, 9);
-                HeatmapLegend.Visibility = Visibility.Visible;
             }
         }
 
-        // 4. Details table narrow mode: hide low-frequency duration/throughput columns by default under 760px with 1-click toggle.
-        var detailsMode = effectiveWidth < 760 ? 1 : 0;
-        if (detailsMode != currentDetailsMode)
-        {
-            currentDetailsMode = detailsMode;
-            ApplyDetailsColumnVisibility(detailsMode == 1);
-        }
-
-        RequestsViewHost.ApplyResponsiveMode(kpiMode == 1, detailsMode == 1);
+        ShowTableBars = effectiveWidth >= 1100;
     }
 
     private void ApplyDetailsColumnVisibility(bool isNarrow)
     {
         var showExtra = !isNarrow || forceShowExtraTableColumns;
         var vis = showExtra ? Visibility.Visible : Visibility.Collapsed;
+        NameColumn.MinWidth = showExtra ? 132 : 101;
+        TotalColumn.MinWidth = showExtra ? 82 : 66;
+        TurnsColumn.MinWidth = showExtra ? 58 : 50;
+        CostColumn.MinWidth = showExtra ? 90 : 84;
+        StateColumn.MinWidth = showExtra ? 54 : 46;
+        InputTokensColumn.Visibility = vis;
+        OutputTokensColumn.Visibility = vis;
+        RunCountColumn.Visibility = vis;
         AvgTurnColumn.Visibility = vis;
         ThroughputColumn.Visibility = vis;
         CacheHitColumn.Visibility = vis;

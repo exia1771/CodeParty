@@ -57,6 +57,7 @@ internal static class RailAvatarChecks
         CheckLayout(shell, group, working, output);
         CheckViewportBatches(output);
         CheckHoverCardSortingAndEmptyStates(output);
+        CheckHoverCardSharedAvatarAndNameTrigger();
         CheckHoverCardNonCurrentDormantDirectAndClickSwitch(output);
         CheckHoverCardDelayedNavigationRaces();
         CheckHoverCardFailuresOldServerAndWindowDismissal(output);
@@ -471,6 +472,113 @@ internal static class RailAvatarChecks
             rail.CloseHoverCard();
         }
         finally { window.Close(); shell.Shutdown(); Drain(); }
+    }
+
+    private static void CheckHoverCardSharedAvatarAndNameTrigger()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var member = Member("悬停好友", Presence.Idle, "");
+        var projectId = Guid.NewGuid();
+        var group = new GroupViewModel("双区合一群", "群聊", Palette, [member], new Channel())
+        {
+            ProjectId = projectId,
+            TeamId = Guid.NewGuid()
+        };
+        group.ApplyRailBranches(new ConversationBranchesView
+        {
+            ProjectId = projectId,
+            BranchRevision = 1,
+            ActiveBranchId = Guid.NewGuid(),
+            Branches =
+            [
+                new ConversationBranchView
+                {
+                    ProjectId = projectId, Ordinal = 1, BranchId = Guid.NewGuid(), Title = "稳定悬浮会话",
+                    TitleIsCustom = true, IsActive = true, MessageCount = 3,
+                    CreatedAt = now.AddHours(-1), LastActiveAt = now.AddMinutes(-2), Version = 1
+                }
+            ]
+        }, now);
+
+        var shell = Shell(member);
+        shell.Groups.Add(group);
+        shell.SelectedGroup = group;
+
+        var rail = new GroupRail { DataContext = shell };
+        var window = new Window
+        {
+            Content = rail,
+            Width = 360,
+            Height = 480,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false,
+            ShowInTaskbar = false
+        };
+        window.Show();
+        try
+        {
+            Drain();
+            window.UpdateLayout();
+            Drain();
+
+            var entry = shell.RailEntries.Single(row => ReferenceEquals(row.Conversation, group));
+            var item = Descendants<ListBoxItem>(rail).Single(row => ReferenceEquals(row.DataContext, entry));
+            var avatar = Descendants<Grid>(item).Single(grid => grid.Name == "AvatarHitArea");
+            var name = Descendants<TextBlock>(item).Single(text => text.Name == "EntryName");
+
+            var avatarBounds = Bounds(avatar, rail);
+            var nameBounds = Bounds(name, rail);
+            var gapPoint = new Point((avatarBounds.Left + avatarBounds.Right) / 2, (avatarBounds.Bottom + nameBounds.Top) / 2);
+            foreach (var (label, point) in new[]
+            {
+                ("avatar center", new Point((avatarBounds.Left + avatarBounds.Right) / 2, (avatarBounds.Top + avatarBounds.Bottom) / 2)),
+                ("avatar-to-name gap", gapPoint),
+                ("name center", new Point((nameBounds.Left + nameBounds.Right) / 2, (nameBounds.Top + nameBounds.Bottom) / 2))
+            })
+            {
+                var hit = VisualTreeHelper.HitTest(rail, point)?.VisualHit;
+                Assert(hit is not null && IsVisualDescendantOf(hit, item),
+                    $"shared hover trigger has a hit-test gap at {label} ({point.X:F1},{point.Y:F1})");
+            }
+
+            // Entering the shared ListBoxItem opens the hover card anchored to the unified item.
+            HoverOpen(rail, entry);
+            Assert(ReferenceEquals(rail.HoverPopup.PlacementTarget, item),
+                "hover card PlacementTarget should be the unified ListBoxItem covering avatar and name");
+
+            // Moving pointer between avatar and name (child leave/enter inside the same ListBoxItem) must keep the card open past close grace.
+            RaiseMouse(avatar, UIElement.MouseLeaveEvent);
+            RaiseMouse(name, UIElement.MouseEnterEvent);
+            WaitMs(260);
+            Assert(rail.IsHoverCardOpen && ReferenceEquals(rail.HoverPopup.DataContext, entry),
+                "moving pointer from avatar to name closed or flickered the hover card");
+
+            RaiseMouse(name, UIElement.MouseLeaveEvent);
+            RaiseMouse(avatar, UIElement.MouseEnterEvent);
+            WaitMs(260);
+            Assert(rail.IsHoverCardOpen && ReferenceEquals(rail.HoverPopup.DataContext, entry),
+                "moving pointer from name back to avatar closed or flickered the hover card");
+
+            // Leaving the unified ListBoxItem closes after grace.
+            RaiseMouse(item, UIElement.MouseLeaveEvent);
+            WaitFor(() => !rail.IsHoverCardOpen);
+            Assert(!rail.IsHoverCardOpen, "leaving the unified rail item did not close the hover card");
+        }
+        finally
+        {
+            rail.CloseHoverCard();
+            window.Close();
+            Drain();
+        }
+    }
+
+    private static bool IsVisualDescendantOf(DependencyObject node, DependencyObject ancestor)
+    {
+        for (DependencyObject? current = node; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (ReferenceEquals(current, ancestor)) return true;
+        }
+        return false;
     }
 
     private static void CheckHoverCardNonCurrentDormantDirectAndClickSwitch(string? output)
@@ -1372,11 +1480,8 @@ internal static class RailAvatarChecks
         Dispatcher.PushFrame(frame);
     }
 
-    private static FrameworkElement AvatarHitAreaOf(GroupRail rail, RailEntryViewModel entry)
-    {
-        var item = Descendants<ListBoxItem>(rail).Single(row => ReferenceEquals(row.DataContext, entry));
-        return Descendants<Grid>(item).Single(grid => grid.Name == "AvatarHitArea");
-    }
+    private static FrameworkElement AvatarHitAreaOf(GroupRail rail, RailEntryViewModel entry) =>
+        Descendants<ListBoxItem>(rail).Single(row => ReferenceEquals(row.DataContext, entry));
 
     private static void RaiseMouse(UIElement element, RoutedEvent routedEvent) =>
         element.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = routedEvent });

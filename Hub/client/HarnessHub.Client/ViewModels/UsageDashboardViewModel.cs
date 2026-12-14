@@ -117,6 +117,10 @@ public sealed record UsageTableRow(
     UsageDashboardModelView? ModelData,
     UsageDashboardDayView? DayData)
 {
+    public double TokenFraction { get; init; }
+    public bool ShowTokenBar => TokenFraction > 0;
+    public GridLength TokenBarWidth => new(TokenFraction, GridUnitType.Star);
+    public GridLength TokenBarRemainder => new(1 - TokenFraction, GridUnitType.Star);
     public bool HasBadge => !string.IsNullOrWhiteSpace(Badge);
     public string TurnCountTooltip => Loc.F("Usage.0052", TurnCount.ToString("N0", CultureInfo.InvariantCulture));
     public string RunCountTooltip => Loc.F("Usage.0053", RunCount.ToString("N0", CultureInfo.InvariantCulture));
@@ -285,6 +289,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     private ExchangeRateSnapshot? exchangeRateSnapshot;
     private CurrencyConversionResult? summaryConvertedCost;
     private CurrencyConversionResult? summaryConvertedLifetime;
+    private (string From, string To)? appliedDates;
     private string customFromText = DateTime.UtcNow.AddDays(-29).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     private string customToText = DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     private string? activeModelProvider;
@@ -363,6 +368,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => !IsAnyLoading);
         ResetFiltersCommand = new RelayCommand(() => _ = ResetFiltersAsync());
         ApplyCustomRangeCommand = new RelayCommand(() => _ = RefreshAsync());
+        ViewPeriodCommand = new RelayCommand(() => _ = ViewPeriodAsync());
+        ClearPeriodCommand = new RelayCommand(ClearPeriod);
         ClearModelFilterCommand = new RelayCommand(() => _ = SetModelFilterAsync(null, null, null));
         ToggleMoreFiltersCommand = new RelayCommand(() => IsMoreFiltersOpen = !IsMoreFiltersOpen);
         SelectBarCommand = new RelayCommand(p => { if (p is UsageBarItem bar) SelectBar(bar); });
@@ -384,6 +391,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     public ICommand RefreshCommand { get; }
     public ICommand ResetFiltersCommand { get; }
     public ICommand ApplyCustomRangeCommand { get; }
+    public ICommand ViewPeriodCommand { get; }
+    public ICommand ClearPeriodCommand { get; }
     public ICommand ClearModelFilterCommand { get; }
     public ICommand ToggleMoreFiltersCommand { get; }
     public ICommand SelectBarCommand { get; }
@@ -431,6 +440,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 value = UsageDashboardViewTab.Overview;
             if (SetProperty(ref activeTab, value))
             {
+                OnPropertyChanged(nameof(ShowPeriodAction));
                 OnPropertyChanged(nameof(IsOverviewTab));
                 OnPropertyChanged(nameof(IsTrendsTab));
                 OnPropertyChanged(nameof(IsDetailsTab));
@@ -473,6 +483,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(IsTrendLineStyle));
                 OnPropertyChanged(nameof(IsTrendStackedStyle));
+                OnPropertyChanged(nameof(ShowSplitLegend));
                 OnPropertyChanged(nameof(TrendChartHeaderTitle));
             }
         }
@@ -490,8 +501,10 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         set { if (value) TrendChartStyle = UsageTrendChartStyle.Stacked; }
     }
 
+    public bool ShowSplitLegend => IsTrendStackedStyle || TrendShowSplitSeries;
+
     public string TrendChartHeaderTitle => IsTrendStackedStyle
-        ? Loc.T("Usage.0059")
+        ? Loc.T(IsTrendAggregatedByWeek ? "Usage.0319" : "Usage.0059")
         : TrendSectionTitle;
 
     public ExchangeRateSnapshot? ExchangeRateSnapshot
@@ -552,6 +565,10 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         OnPropertyChanged(nameof(SelectedDimensionOption));
         OnPropertyChanged(nameof(MetricOptions));
         OnPropertyChanged(nameof(SelectedMetricOption));
+        OnPropertyChanged(nameof(TrendSectionTitle));
+        OnPropertyChanged(nameof(TrendChartHeaderTitle));
+        OnPropertyChanged(nameof(DailyActivityChartTitle));
+        OnPropertyChanged(nameof(PeriodLabel));
         OnPropertyChanged(nameof(TimePresetOptions));
         OnPropertyChanged(nameof(SelectedTimePresetOption));
         OnPropertyChanged(nameof(ModelSelectorTooltip));
@@ -622,7 +639,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         || HasValidationError
         || !string.Equals(SelectedDisplayCurrency, "CNY", StringComparison.Ordinal);
 
-    public bool ShowSecondaryFilterRow => IsMoreFiltersOpen || IsCustomUtc || HasValidationError;
+    public bool ShowSecondaryFilterRow => IsMoreFiltersOpen || HasValidationError;
 
     public string ActiveFilterSummaryText
     {
@@ -634,7 +651,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             if (TimePreset == UsageDashboardTimePreset.Today) parts.Add(Loc.T("Usage.TimeTodaySummary"));
             else if (TimePreset == UsageDashboardTimePreset.Last7Days) parts.Add(Loc.T("Usage.0070"));
             else if (TimePreset == UsageDashboardTimePreset.AllHistory) parts.Add(Loc.T("Usage.0068"));
-            else if (TimePreset == UsageDashboardTimePreset.CustomUtc) parts.Add($"UTC {CustomFromText.Trim()} ~ {CustomToText.Trim()}");
+            else if (IsCustomUtc && appliedDates is { } dates) parts.Add($"UTC {dates.From} ~ {dates.To}");
             if (IncludeArchived) parts.Add(Loc.T("Usage.0071"));
             if (!string.Equals(SelectedDisplayCurrency, "CNY", StringComparison.Ordinal)) parts.Add(SelectedDisplayCurrency);
             return string.Join(" · ", parts);
@@ -666,9 +683,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         ? Loc.T("Usage.0072")
         : Loc.T("Usage.0073");
 
-    public string ModelSelectorFullTooltip => SelectedModelOption.IsAll
+    public string ModelSelectorFullTooltip => SelectedModelOption.IsAll || IsModelCatalogIncomplete
         ? ModelSelectorTooltip
-        : $"{SelectedModelOption.DisplayName}{Environment.NewLine}{ModelSelectorTooltip}";
+        : SelectedModelOption.DisplayName;
 
     public UsageModelFilterOption SelectedModelOption
     {
@@ -712,6 +729,20 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             {
                 knownFriends.Clear();
                 knownModels.Clear();
+                suppressFilterReload = true;
+                try
+                {
+                    SelectedFriend = FriendOptions[0];
+                    SelectedModelOption = ModelOptions[0];
+                    activeModelId = activeModelProvider = activeModelLabel = null;
+                    RebuildFriendOptions();
+                    RebuildModelOptions();
+                    OnPropertyChanged(nameof(HasActiveModelFilter));
+                    OnPropertyChanged(nameof(ActiveModelFilterLabel));
+                    OnPropertyChanged(nameof(ActiveFilterSummaryText));
+                    OnPropertyChanged(nameof(HasActiveFilterSummary));
+                }
+                finally { suppressFilterReload = false; }
                 lastModelCatalogScopeKey = null;
                 IsModelCatalogIncomplete = false;
                 selectedDrilldownKey = null;
@@ -849,6 +880,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         {
             if (SetProperty(ref timePreset, value))
             {
+                appliedDates = null;
+                if (value == UsageDashboardTimePreset.CustomUtc) IsMoreFiltersOpen = true;
                 OnPropertyChanged(nameof(IsToday));
                 OnPropertyChanged(nameof(IsLast7Days));
                 OnPropertyChanged(nameof(IsLast30Days));
@@ -963,7 +996,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     public bool ShowEmptyState => !IsLoading && !IsUnsupported && !HasError
         && currentView is not null
-        && currentView.Friends.Count == 0
+        && currentView.Friends.All(friend => friend.TurnCount == 0 && friend.RunCount == 0 && friend.TotalTokens.Value is null or 0)
         && currentView.ByModel.Count == 0
         && currentView.ByDay.Count == 0
         && currentView.TurnCount == 0
@@ -976,7 +1009,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         UsageDashboardTimePreset.Last7Days => Loc.T("Usage.0080"),
         UsageDashboardTimePreset.Last30Days => Loc.T("Usage.0081"),
         UsageDashboardTimePreset.AllHistory => Loc.T("Usage.0082"),
-        UsageDashboardTimePreset.CustomUtc => Loc.F("Usage.0083", CustomFromText.Trim(), CustomToText.Trim()),
+        UsageDashboardTimePreset.CustomUtc when appliedDates is { } dates => Loc.F("Usage.0083", dates.From, dates.To),
+        UsageDashboardTimePreset.CustomUtc => Loc.T("Usage.0069"),
         _ => Loc.T("Usage.0084")
     };
 
@@ -1366,7 +1400,10 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     public bool TrendShowSplitSeries
     {
         get => trendShowSplitSeries;
-        private set => SetProperty(ref trendShowSplitSeries, value);
+        private set
+        {
+            if (SetProperty(ref trendShowSplitSeries, value)) OnPropertyChanged(nameof(ShowSplitLegend));
+        }
     }
 
     public UsageDailyBarMetric DailyBarMetric
@@ -1396,7 +1433,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         set { if (value) DailyBarMetric = UsageDailyBarMetric.RunCount; }
     }
 
-    public string DailyActivityChartTitle => IsDailyMetricRuns ? Loc.T("Usage.0118") : Loc.T("Usage.0119");
+    public string DailyActivityChartTitle => IsTrendAggregatedByWeek
+        ? $"{Loc.T("Usage.0181")} · {Loc.T(IsDailyMetricRuns ? "Usage.0188" : "Usage.0100")}"
+        : Loc.T(IsDailyMetricRuns ? "Usage.0118" : "Usage.0119");
 
     public IReadOnlyList<UsageColumnPoint> DailyActivityColumns
     {
@@ -1427,7 +1466,12 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     public bool IsTrendAggregatedByWeek
     {
         get => isTrendAggregatedByWeek;
-        private set => SetProperty(ref isTrendAggregatedByWeek, value);
+        private set
+        {
+            if (!SetProperty(ref isTrendAggregatedByWeek, value)) return;
+            OnPropertyChanged(nameof(DailyActivityChartTitle));
+            OnPropertyChanged(nameof(TrendChartHeaderTitle));
+        }
     }
 
     public IReadOnlyList<double> TokenSparkline { get => tokenSparkline; private set => SetProperty(ref tokenSparkline, value); }
@@ -1540,8 +1584,9 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         get => selectedTableRow;
         set
         {
-            if (SetProperty(ref selectedTableRow, value) && !syncingTableSelection && value is not null)
-                SelectTableRow(value);
+            if (!SetProperty(ref selectedTableRow, value)) return;
+            if (!syncingTableSelection && value is not null) SelectTableRow(value);
+            OnPropertyChanged(nameof(ShowTableAction));
         }
     }
 
@@ -1554,12 +1599,14 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(HasSelectedDetail));
                 OnPropertyChanged(nameof(HasQuickFilterAction));
+                OnPropertyChanged(nameof(ShowTableAction));
                 OnPropertyChanged(nameof(SelectedDetailQuickSummary));
             }
         }
     }
 
     public bool HasSelectedDetail => SelectedDetail is not null;
+    public bool ShowTableAction => SelectedTableRow is not null && HasQuickFilterAction;
     public bool HasQuickFilterAction => !string.IsNullOrWhiteSpace(SelectedDetail?.QuickFilterActionLabel);
     public string SelectedDetailQuickSummary => SelectedDetail is { } d
         ? $"{d.Title} · {d.TotalTokens.PrimaryText} · {d.TurnCountText}"
@@ -1684,14 +1731,20 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     public async Task RefreshAsync()
     {
+        // A late result from the other tab must not replace a newer scope or its shared catalog.
+        SelectedPeriod = null;
         if (IsRequestsTab)
         {
+            ++querySequence;
+            IsLoading = false;
             turnScopeDirty = true;
             requestScopeDirty = true;
             await RefreshRequestsAsync(resetOffset: true);
             return;
         }
 
+        ++requestSequence;
+        IsRequestsLoading = false;
         requestOffset = 0;
         requestScopeDirty = true;
 
@@ -1721,6 +1774,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             if (knownFriends.Count == 0)
                 await PopulateKnownFriendsAsync(team.TeamId);
 
+            if (seq != querySequence) return;
             var effectiveIncludeArchived = IncludeArchived || SelectedFriend.Archived;
             var modelScopeKey = $"{team.TeamId:N}|{SelectedFriend.AgentId?.ToString("N") ?? "all"}|{effectiveIncludeArchived}|{fromUtc?.UtcTicks ?? -1}|{toUtc?.UtcTicks ?? -1}";
             var query = new UsageDashboardQuery
@@ -1844,6 +1898,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         {
             SelectedFriend = FriendOptions[0];
             IncludeArchived = false;
+            SelectedDisplayCurrency = "CNY";
             activeModelProvider = null;
             activeModelId = null;
             activeModelLabel = null;
@@ -1887,6 +1942,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         try
         {
             var agents = await gateway.AdminAsync(admin => admin.GetTeamAgentsAsync(teamId));
+            if (SelectedTeam?.TeamId != teamId) return;
             foreach (var agent in agents.Agents)
                 knownFriends[agent.AgentId] = (agent.Name, agent.Archived, false);
             RebuildFriendOptions();
@@ -2034,7 +2090,8 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 return true;
             case UsageDashboardTimePreset.CustomUtc:
                 if (!DateOnly.TryParseExact(CustomFromText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var startDate)
-                    || !DateOnly.TryParseExact(CustomToText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var endDate))
+                    || !DateOnly.TryParseExact(CustomToText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var endDate)
+                    || endDate == DateOnly.MaxValue)
                 {
                     from = null;
                     to = null;
@@ -2055,6 +2112,10 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                     validationMessage = Loc.T("Usage.0127");
                     return false;
                 }
+                appliedDates = (CustomFromText.Trim(), CustomToText.Trim());
+                OnPropertyChanged(nameof(TimeWindowBadge));
+                OnPropertyChanged(nameof(HasActiveFilterSummary));
+                OnPropertyChanged(nameof(ActiveFilterSummaryText));
                 from = new DateTimeOffset(startDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
                 to = new DateTimeOffset(endDate.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
                 return true;
@@ -2147,6 +2208,16 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
         BuildDailyColumns(currentView);
         RebuildTableRows();
 
+        if (IsDetailsTab && SelectedTableRow is { } selected)
+        {
+            SelectTableRow(selected);
+            return;
+        }
+        if (SelectedPeriod is { Start: { } start, End: { } end })
+        {
+            SelectPeriod(start, end);
+            return;
+        }
         // Preserve user's active selection across metric switches, or pick top item / summary automatically.
         var matchedBar = selectedDrilldownKey is not null
             ? BarItems.FirstOrDefault(b => b.Key == selectedDrilldownKey)
@@ -2163,14 +2234,19 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             : null;
         if (matchedDay is not null)
         {
+            var period = SelectedPeriod;
             SelectHeatmapCell(matchedDay);
+            SelectedPeriod = period;
             return;
         }
 
         if (BarItems.Count > 0)
             SelectBar(BarItems[0]);
         else if (DateUnknownCell is { } unknownDay)
+        {
             SelectHeatmapCell(unknownDay);
+            SelectedPeriod = null;
+        }
         else
             SelectedDetail = BuildSummaryDetail(currentView);
     }
@@ -2527,6 +2603,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     private void SelectBar(UsageBarItem bar)
     {
+        SelectedPeriod = null;
         selectedDrilldownKey = bar.Key;
         UpdateSelectionFlags();
         SelectedDetail = bar.FriendData is { } friend
@@ -2538,9 +2615,65 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                     : currentView is not null ? BuildSummaryDetail(currentView) : null;
     }
 
-    private void SelectTrendPoint(UsageTrendPoint point) => SelectDateDrilldown(point.Date);
+    private sealed record Period(DateOnly? Start, DateOnly? End);
+    private Period? selectedPeriod;
+    private Period? SelectedPeriod
+    {
+        get => selectedPeriod;
+        set
+        {
+            if (!SetProperty(ref selectedPeriod, value)) return;
+            OnPropertyChanged(nameof(ShowPeriodAction));
+            OnPropertyChanged(nameof(PeriodLabel));
+        }
+    }
 
-    private void SelectColumnPoint(UsageColumnPoint point) => SelectDateDrilldown(point.Date);
+    public bool ShowPeriodAction => SelectedPeriod is not null && (IsOverviewTab || IsTrendsTab);
+    public string PeriodLabel => SelectedPeriod switch
+    {
+        { Start: { } start, End: { } end } => Loc.F("Usage.0165", start, end),
+        { Start: { } day } => $"{day:yyyy-MM-dd} (UTC)",
+        _ => Loc.T("Usage.0237")
+    };
+
+    private void SelectTrendPoint(UsageTrendPoint point) => SelectPeriod(point.Date, point.RangeEndDate);
+    private void SelectColumnPoint(UsageColumnPoint point) => SelectPeriod(point.Date, point.RangeEndDate);
+
+    private void SelectPeriod(DateOnly start, DateOnly? end)
+    {
+        if (end is null)
+        {
+            SelectDateDrilldown(start);
+            return;
+        }
+        // A weekly point represents the entire clipped UTC interval, even when its first days are empty.
+        SelectedPeriod = new(start, end);
+        selectedDrilldownKey = $"day:{start:yyyy-MM-dd}";
+        SelectedDetail = null;
+        UpdateSelectionFlags();
+    }
+
+    private void ClearPeriod()
+    {
+        SelectedPeriod = null;
+        selectedDrilldownKey = null;
+        SelectedDetail = null;
+        UpdateSelectionFlags();
+    }
+
+    private async Task ViewPeriodAsync()
+    {
+        if (SelectedPeriod is not { } period) return;
+        SelectedPeriod = null;
+        TableScope = UsageTableScope.Days;
+        ActiveTab = UsageDashboardViewTab.Details;
+        if (period.Start is not { } start) return; // Unknown dates exist only in the all-history list.
+        CustomFromText = start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        CustomToText = (period.End ?? start).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        TimePreset = UsageDashboardTimePreset.CustomUtc;
+        IsMoreFiltersOpen = false;
+        await RefreshAsync();
+    }
 
     private void SelectDateDrilldown(DateOnly date)
     {
@@ -2550,6 +2683,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             SelectHeatmapCell(cell);
             return;
         }
+        SelectedPeriod = new(date, null);
         var dayData = currentView?.ByDay.FirstOrDefault(d => !d.DateUnknown && d.Date == date);
         selectedDrilldownKey = $"day:{date:yyyy-MM-dd}";
         UpdateSelectionFlags();
@@ -2567,6 +2701,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     private void SelectHeatmapCell(UsageHeatmapCell cell)
     {
+        SelectedPeriod = new(cell.Date, null);
         selectedDrilldownKey = cell.Key;
         UpdateSelectionFlags();
         SelectedDetail = cell.DayData is { } day
@@ -2576,6 +2711,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
 
     private void SelectTableRow(UsageTableRow row)
     {
+        SelectedPeriod = null;
         selectedDrilldownKey = row.Key;
         UpdateSelectionFlags();
         SelectedDetail = row.FriendData is { } friend
@@ -2678,7 +2814,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
     private sealed record ChartTimeBucket(
         DateOnly Start,
         DateOnly End,
-        DateOnly FocusDate,
         bool IsAggregated,
         bool HasAnyRecord,
         long? InputTokens,
@@ -2727,12 +2862,11 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 dated.TryGetValue(d, out var day);
                 if (day is null)
                 {
-                    buckets.Add(new ChartTimeBucket(d, d, d, false, false, 0, 0, 0, false, false, false, false, 0, 0, null, [], false));
+                    buckets.Add(new ChartTimeBucket(d, d, false, false, 0, 0, 0, false, false, false, false, 0, 0, null, [], false));
                 }
                 else
                 {
                     buckets.Add(new ChartTimeBucket(
-                        d,
                         d,
                         d,
                         false,
@@ -2768,13 +2902,11 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             bool missingIn = false, missingOut = false, missingTotal = false, partial = false;
             bool allExplicitZero = true;
             var weekCosts = new List<UsageDashboardCostSummary>();
-            DateOnly? firstDataDay = null;
 
             for (var d = bStart; d <= bEnd; d = d.AddDays(1))
             {
                 if (!dated.TryGetValue(d, out var day)) continue;
                 hasRecord = true;
-                firstDataDay ??= d;
                 turns += day.TurnCount;
                 runs += day.RunCount;
                 if (day.Completeness == "partial") partial = true;
@@ -2794,7 +2926,6 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             buckets.Add(new ChartTimeBucket(
                 bStart,
                 bEnd,
-                firstDataDay ?? bStart,
                 true,
                 hasRecord,
                 hasRecord ? (hasKnownIn ? inSum : null) : 0,
@@ -2917,7 +3048,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             var actVal = showRuns ? (double)b.RunCount : (double)b.TurnCount;
             var actTip = Loc.F("Usage.0169", header, b.TurnCount, b.RunCount, rangeSuffix);
             var actRich = BuildActivityRichTooltip(b, showRuns, rangeTooltip);
-            activity.Add(new UsageColumnPoint(b.FocusDate, actVal, null, b.HasPartial, selected, actTip, endOpt, RichTooltip: actRich));
+            activity.Add(new UsageColumnPoint(b.Start, actVal, null, b.HasPartial, selected, actTip, endOpt, RichTooltip: actRich));
 
             // Keep known Input/Output sides strictly honest: never draw unsplit totals as Input and never display missing sides as 0.
             double? stackPrimary = b.HasAnyRecord ? (b.InputTokens is { } iv ? Math.Max(0L, iv) : null) : 0d;
@@ -2927,7 +3058,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             var stackRich = BuildSplitRichTooltip(b, rangeTooltip);
 
             stacked.Add(new UsageColumnPoint(
-                b.FocusDate,
+                b.Start,
                 stackPrimary,
                 stackSecondary,
                 b.HasPartial,
@@ -2958,6 +3089,12 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
             _ => []
         };
 
+        if (rows.Max(row => row.TotalTokensValue) is long max && max > 0)
+        {
+            for (var index = 0; index < rows.Count; index++)
+                if (rows[index].TotalTokensValue is long tokens && tokens > 0)
+                    rows[index] = rows[index] with { TokenFraction = (double)tokens / max };
+        }
         TableRows = SortTableRows(rows, TableSortColumn, TableSortDescending);
         syncingTableSelection = true;
         try
@@ -3302,7 +3439,7 @@ public sealed partial class UsageDashboardViewModel : ObservableObject
                 : BuildSplitRichTooltip(b, rangeTooltip);
 
             points.Add(new UsageTrendPoint(
-                b.FocusDate,
+                b.Start,
                 primary,
                 secondary,
                 b.TurnCount,

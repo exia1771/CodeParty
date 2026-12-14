@@ -92,7 +92,7 @@ public partial class GroupRail : UserControl
         if (ReferenceEquals(RailList.SelectedItem, entry)) shell.OpenRailEntry(entry);
     }
 
-    private void OnAvatarMouseEnter(object sender, MouseEventArgs e)
+    private void OnRailItemMouseEnter(object sender, MouseEventArgs e)
     {
         if (sender is not FrameworkElement target || target.DataContext is not RailEntryViewModel entry) return;
 
@@ -119,7 +119,7 @@ public partial class GroupRail : UserControl
         }
     }
 
-    private void OnAvatarMouseLeave(object sender, MouseEventArgs e)
+    private void OnRailItemMouseLeave(object sender, MouseEventArgs e)
     {
         if (sender is not FrameworkElement target) return;
 
@@ -130,7 +130,8 @@ public partial class GroupRail : UserControl
             pendingHoverEntry = null;
         }
 
-        if (ReferenceEquals(target, activeHoverTarget) || pendingHoverTarget is null)
+        var pointerMovedToOtherPending = pendingHoverTarget is not null && !ReferenceEquals(pendingHoverTarget, target);
+        if (!pointerMovedToOtherPending && (ReferenceEquals(target, activeHoverTarget) || pendingHoverTarget is null))
         {
             isPointerInAnchor = false;
         }
@@ -143,7 +144,7 @@ public partial class GroupRail : UserControl
                 hoverCloseTimer.Start();
             }
         }
-        else
+        else if (!pointerMovedToOtherPending)
         {
             CancelPreparedTip();
         }
