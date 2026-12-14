@@ -1080,69 +1080,80 @@
                                 </StackPanel>
                             </Border>
 
-                            <Border Style="{StaticResource CardFlush}">
-                                <StackPanel>
-                                    <StackPanel.Resources>
-                                        <DataTemplate x:Key="FontName">
-                                            <TextBlock x:Name="FamilyName" Text="{Binding}" TextTrimming="CharacterEllipsis" />
-                                            <DataTemplate.Triggers>
-                                                <DataTrigger Binding="{Binding}" Value="">
-                                                    <Setter TargetName="FamilyName" Property="Text" Value="{loc:T Language.FollowSystem}" />
-                                                </DataTrigger>
-                                            </DataTemplate.Triggers>
-                                        </DataTemplate>
-                                        <Style x:Key="FontPicker" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
-                                            <Setter Property="ItemsSource" Value="{Binding Families}" />
-                                            <Setter Property="ItemTemplate" Value="{StaticResource FontName}" />
-                                            <Setter Property="MaxDropDownHeight" Value="320" />
-                                        </Style>
-                                    </StackPanel.Resources>
-                                    <ItemsControl x:Name="FontOptions" ItemsSource="{Binding Settings.TextFonts}" Focusable="False">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Grid>
-                                                    <Border Style="{StaticResource DirectoryDivider}" />
-                                                    <StackPanel Margin="18,14">
-                                                        <DockPanel>
-                                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                                <TextBox x:Name="FontPixels" Width="54" MinHeight="30" Padding="4,0" VerticalContentAlignment="Center"
-                                                                         TextAlignment="Center" FontSize="13.5" Style="{StaticResource FormTextBox}"
-                                                                         Text="{Binding Size, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                                         LostKeyboardFocus="OnFontSizeLostFocus" AutomationProperties.Name="{Binding SizeLabel}" />
-                                                                <TextBlock Text="px" FontSize="12.5" Foreground="{DynamicResource Brush.TextSubtle}"
-                                                                           VerticalAlignment="Center" Margin="6,0,6,0" />
-                                                                <Button Style="{StaticResource IconButton}" Width="28" Height="28"
-                                                                        Command="{Binding ResetSize}" AutomationProperties.Name="{Binding ResetLabel}" ToolTip="{Binding ResetLabel}">
-                                                                    <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
-                                                                </Button>
-                                                            </StackPanel>
-                                                            <TextBlock x:Name="AreaLabel" Text="{Binding Label}" Style="{StaticResource RowLabel}"
-                                                                       VerticalAlignment="Center" Margin="0,0,12,0" />
-                                                        </DockPanel>
-                                                        <Grid Margin="0,10,0,0">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="*" />
-                                                                <ColumnDefinition Width="12" />
-                                                                <ColumnDefinition Width="*" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <StackPanel Grid.Column="0">
-                                                                <TextBlock Text="{loc:T Settings.ChineseFont}" FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,0,0,4" />
-                                                                <ComboBox x:Name="ChineseFamilyPicker" Style="{StaticResource FontPicker}"
+                            <!-- 字体：菜单、会话正文、轨迹正文各自独立圆角卡片，上层放名称/字号/重置，下层沿用浅底缩进子区分行排布中英文字体 -->
+                            <ItemsControl x:Name="FontOptions" ItemsSource="{Binding Settings.TextFonts}" Focusable="False">
+                                <ItemsControl.Resources>
+                                    <DataTemplate x:Key="FontName">
+                                        <TextBlock x:Name="FamilyName" Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding}" Value="">
+                                                <Setter TargetName="FamilyName" Property="Text" Value="{loc:T Language.FollowSystem}" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                    <Style x:Key="FontPicker" TargetType="ComboBox" BasedOn="{StaticResource Secondary.ComboBox}">
+                                        <Setter Property="ItemsSource" Value="{Binding Families}" />
+                                        <Setter Property="ItemTemplate" Value="{StaticResource FontName}" />
+                                        <Setter Property="MaxDropDownHeight" Value="320" />
+                                    </Style>
+                                </ItemsControl.Resources>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border x:Name="FontCard" Style="{StaticResource CardFlush}">
+                                            <StackPanel>
+                                                <Border Style="{StaticResource CardFirstRow}">
+                                                    <DockPanel>
+                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <TextBox x:Name="FontPixels" Width="54" MinHeight="30" Padding="4,0" VerticalContentAlignment="Center"
+                                                                     TextAlignment="Center" FontSize="13.5" Style="{StaticResource FormTextBox}"
+                                                                     Text="{Binding Size, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                     LostKeyboardFocus="OnFontSizeLostFocus" AutomationProperties.Name="{Binding SizeLabel}" />
+                                                            <TextBlock Text="px" FontSize="12.5" Foreground="{DynamicResource Brush.TextSubtle}"
+                                                                       VerticalAlignment="Center" Margin="6,0,6,0" />
+                                                            <Button Style="{StaticResource IconButton}" Width="28" Height="28"
+                                                                    Command="{Binding ResetSize}" AutomationProperties.Name="{Binding ResetLabel}" ToolTip="{Binding ResetLabel}">
+                                                                <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
+                                                            </Button>
+                                                        </StackPanel>
+                                                        <TextBlock x:Name="AreaLabel" Text="{Binding Label}" Style="{StaticResource RowLabel}"
+                                                                   VerticalAlignment="Center" Margin="0,0,12,0" />
+                                                    </DockPanel>
+                                                </Border>
+                                                <Border Style="{StaticResource CardNest}">
+                                                    <Border BorderBrush="{DynamicResource Brush.AccentSoft}" BorderThickness="2,0,0,0" Padding="14,4,0,4">
+                                                        <StackPanel Grid.IsSharedSizeScope="True">
+                                                            <Grid Margin="0,2,0,8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="FontFieldLabel" />
+                                                                    <ColumnDefinition Width="*" MinWidth="12" />
+                                                                    <ColumnDefinition Width="100*" MaxWidth="248" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="{loc:T Settings.ChineseFont}" FontSize="13.5"
+                                                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                                                                <ComboBox x:Name="ChineseFamilyPicker" Grid.Column="2" Style="{StaticResource FontPicker}"
+                                                                          HorizontalAlignment="Stretch"
                                                                           SelectedItem="{Binding ChineseFamily, Mode=TwoWay}" AutomationProperties.Name="{Binding ChineseLabel}" />
-                                                            </StackPanel>
-                                                            <StackPanel Grid.Column="2">
-                                                                <TextBlock Text="{loc:T Settings.EnglishFont}" FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,0,0,4" />
-                                                                <ComboBox x:Name="FamilyPicker" Style="{StaticResource FontPicker}"
+                                                            </Grid>
+                                                            <Grid Margin="0,0,0,2">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="FontFieldLabel" />
+                                                                    <ColumnDefinition Width="*" MinWidth="12" />
+                                                                    <ColumnDefinition Width="100*" MaxWidth="248" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="{loc:T Settings.EnglishFont}" FontSize="13.5"
+                                                                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                                                                <ComboBox x:Name="FamilyPicker" Grid.Column="2" Style="{StaticResource FontPicker}"
+                                                                          HorizontalAlignment="Stretch"
                                                                           SelectedItem="{Binding Family, Mode=TwoWay}" AutomationProperties.Name="{Binding EnglishLabel}" />
-                                                            </StackPanel>
-                                                        </Grid>
-                                                    </StackPanel>
-                                                </Grid>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </StackPanel>
-                            </Border>
+                                                            </Grid>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </Border>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
 
                             <Border Style="{StaticResource CardFlush}">
                                 <StackPanel DataContext="{Binding Settings}">

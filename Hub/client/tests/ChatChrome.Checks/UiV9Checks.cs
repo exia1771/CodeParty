@@ -381,18 +381,40 @@ internal static class UiV9Checks
             Assert(Math.Abs(track.CornerRadius.TopLeft - 11) < 0.1 && Math.Abs(thumb.CornerRadius.TopLeft - 8) < 0.1,
                 $"ToggleSwitch is not pill-shaped (track={track.CornerRadius.TopLeft}, thumb={thumb.CornerRadius.TopLeft})");
 
-            // 5. Layered font settings: roomy pickers at 920px AND >= 110px at narrow 560px.
+            // 5. Three independent rounded font cards (upper: name + size + reset; lower: Attachment 2 recessed sub-area with stacked Chinese/English rows).
             var options = (ItemsControl)window.FindName("FontOptions");
+            var fontCards = Descendants<Border>(options).Where(b => b.Name == "FontCard" && b.IsVisible).ToArray();
             var pickers = Descendants<ComboBox>(options).Where(c => c.Name == "FamilyPicker" && c.IsVisible).ToArray();
             var chinese = Descendants<ComboBox>(options).Where(c => c.Name == "ChineseFamilyPicker" && c.IsVisible).ToArray();
             var inputs = Descendants<TextBox>(options).Where(c => c.Name == "FontPixels" && c.IsVisible).ToArray();
-            Assert(pickers.Length == 3 && chinese.Length == 3 && inputs.Length == 3,
-                "Layered font settings did not render 3 Chinese/English pickers and 3 size boxes");
+            Assert(fontCards.Length == 3 && pickers.Length == 3 && chinese.Length == 3 && inputs.Length == 3,
+                $"Expected 3 independent FontCard rows with 3 pickers/inputs each (cards={fontCards.Length}, en={pickers.Length}, zh={chinese.Length}, px={inputs.Length})");
+            for (var i = 0; i < fontCards.Length; i++)
+            {
+                Assert(Math.Abs(fontCards[i].CornerRadius.TopLeft - 12) < 0.1,
+                    $"FontCard[{i}] corner radius expected 12, got {fontCards[i].CornerRadius.TopLeft}");
+                var cnBounds = chinese[i].TransformToAncestor(fontCards[i]).TransformBounds(new Rect(chinese[i].RenderSize));
+                var enBounds = pickers[i].TransformToAncestor(fontCards[i]).TransformBounds(new Rect(pickers[i].RenderSize));
+                Assert(enBounds.Top >= cnBounds.Bottom + 4,
+                    $"FontCard[{i}] Chinese/English rows should be stacked vertically (cn.Bottom={cnBounds.Bottom:F1}, en.Top={enBounds.Top:F1})");
+                Assert(Math.Abs(cnBounds.Width - enBounds.Width) < 1.0 && Math.Abs(cnBounds.Right - enBounds.Right) < 1.0,
+                    $"FontCard[{i}] Chinese/English pickers should align on right edge with matching widths (cn={cnBounds.Width:F1}, en={enBounds.Width:F1})");
+                if (i > 0)
+                {
+                    var prev = fontCards[i - 1].TransformToAncestor(options).TransformBounds(new Rect(fontCards[i - 1].RenderSize));
+                    var curr = fontCards[i].TransformToAncestor(options).TransformBounds(new Rect(fontCards[i].RenderSize));
+                    Assert(curr.Top - prev.Bottom >= 10,
+                        $"FontCard[{i}] missing vertical gap from previous card (gap={curr.Top - prev.Bottom:F1})");
+                }
+            }
             Assert(pickers.Concat(chinese).All(p => p.ActualWidth >= 220),
                 $"Wide font pickers too narrow: min={pickers.Concat(chinese).Min(p => p.ActualWidth):F1}");
 
             Save(window, screenshots, "ui-v9-settings-appearance-light.png");
             var scroll = (ScrollViewer)window.FindName("ContentScroll");
+            scroll.ScrollToVerticalOffset(190);
+            Drain();
+            Save(window, screenshots, "ui-v9-settings-fonts-light.png");
             scroll.ScrollToBottom();
             Drain();
             Save(window, screenshots, "ui-v9-settings-appearance-switches-light.png");
@@ -409,6 +431,9 @@ internal static class UiV9Checks
                 Save(window, screenshots, "ui-v9-settings-input-dark.png");
                 shell.AllSettings.IsAppearance = true;
                 SettleReveal();
+                scroll.ScrollToVerticalOffset(190);
+                Drain();
+                Save(window, screenshots, "ui-v9-settings-fonts-dark.png");
                 scroll.ScrollToBottom();
                 Drain();
                 Save(window, screenshots, "ui-v9-settings-appearance-switches-dark.png");
@@ -423,16 +448,31 @@ internal static class UiV9Checks
             Drain();
             window.UpdateLayout();
             Drain();
-            Assert(pickers.Concat(chinese).All(p => p.ActualWidth >= 110),
+            Assert(pickers.Concat(chinese).All(p => p.ActualWidth >= 150),
                 $"Narrow 560px font pickers collapsed: min={pickers.Concat(chinese).Min(p => p.ActualWidth):F1}");
+            for (var i = 0; i < fontCards.Length; i++)
+            {
+                var cnBounds = chinese[i].TransformToAncestor(fontCards[i]).TransformBounds(new Rect(chinese[i].RenderSize));
+                var enBounds = pickers[i].TransformToAncestor(fontCards[i]).TransformBounds(new Rect(pickers[i].RenderSize));
+                Assert(cnBounds.Right <= fontCards[i].ActualWidth + 0.5 && enBounds.Right <= fontCards[i].ActualWidth + 0.5,
+                    $"Narrow 560px FontCard[{i}] picker overflowed card width ({fontCards[i].ActualWidth:F1})");
+            }
+            scroll.ScrollToVerticalOffset(190);
+            Drain();
             Save(window, screenshots, "ui-v9-settings-appearance-narrow560.png");
+            scroll.ScrollToTop();
+            Drain();
 
-            // Bilingual live switch check.
+            // Bilingual live switch check (also verifies narrow 560px English font pickers stay within card bounds).
             var enRadio = (RadioButton)window.FindName("LanguageEnglishOption");
             ((ISelectionItemProvider)new RadioButtonAutomationPeer(enRadio).GetPattern(PatternInterface.SelectionItem)!).Select();
             Drain();
+            window.UpdateLayout();
+            Drain();
             Assert(AppLocalization.Current.IsEnglish && window.Title == "All Settings",
                 $"English live switch failed (title='{window.Title}')");
+            Assert(pickers.Concat(chinese).All(p => p.ActualWidth >= 140),
+                $"Narrow 560px English font pickers too narrow: min={pickers.Concat(chinese).Min(p => p.ActualWidth):F1}");
             var enDeleteConfirm = Loc.T("Shell.0085");
             var enDeleteSettings = Loc.T("Settings.0536");
             Assert(enDeleteConfirm.Contains("will be kept", StringComparison.Ordinal)
