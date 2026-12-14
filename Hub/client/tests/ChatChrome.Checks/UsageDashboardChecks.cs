@@ -2524,14 +2524,13 @@ internal static class UsageDashboardChecks
 
             // Verify loading start/end re-notifies ShowRequestEmptyState / HasRequestDataContent while in flight.
             var loadGate = new TaskCompletionSource<RequestUsageView>(TaskCreationOptions.RunContinuationsAsynchronously);
-            RequestUsageQuery? gatedQuery = null;
-            hub.CustomRequestQueryHandler = q => { gatedQuery = q; return loadGate.Task; };
+            hub.CustomRequestQueryHandler = _ => loadGate.Task;
             var gatedLoad = reqVm.RefreshRequestsAsync(resetOffset: true);
             Drain();
             Assert(reqVm.IsRequestsLoading && !reqVm.ShowRequestEmptyState && !reqVm.HasRequestDataContent
                 && emptyStateCard.Visibility != Visibility.Visible,
                 "Request loading start did not hide empty/content states");
-            loadGate.SetResult(hub.QueryRequestUsage(gatedQuery!));
+            loadGate.SetResult(hub.QueryRequestUsage(new RequestUsageQuery { Offset = 0, Limit = 50 }));
             Pump(gatedLoad);
             Drain();
             Assert(!reqVm.IsRequestsLoading && reqVm.HasRequestDataContent
