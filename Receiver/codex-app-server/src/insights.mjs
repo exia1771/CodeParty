@@ -159,6 +159,10 @@ export class RouteInsights {
     const ownsTurn = this.#active && this.#nativeTurnId === turnId;
     if (generationProgress && ownsTurn) {
       this.#contextBreakdown = generationProgress.breakdown;
+      // Only the card sees provisional session counters. A completed ACP result
+      // replaces them and remains the sole source for turn usage and cost.
+      this.#preview = generationProgress.sessionTotal
+        ? { total: generationProgress.sessionTotal, used: this.#contextUsed, generation: true } : null;
       if (generationProgress.liveOutput !== undefined)
         this.#checkpoint = turnCheckpoint(this.#startedTick, generationProgress.liveOutput, this.#throughputTokenBasis, receivedTick);
       this.#touch();
@@ -179,7 +183,8 @@ export class RouteInsights {
       this.#touch();
       return;
     }
-    this.#preview = null;
+    if (this.#preview?.generation && ownsTurn && !turnUsage) this.#preview.used = nextContextUsed;
+    else this.#preview = null;
     if (ownsTurn
       && Number.isSafeInteger(durationApiMs) && durationApiMs > 0
       && Number.isSafeInteger(resultOutputTokens) && resultOutputTokens >= 0) {

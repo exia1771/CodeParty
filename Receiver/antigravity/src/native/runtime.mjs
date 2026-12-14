@@ -16,7 +16,7 @@ import { performance } from 'node:perf_hooks';
 import { AcpPeer } from './peer.mjs';
 import { AntigravityPlan } from './plan.mjs';
 import { AntigravityBackground } from './background.mjs';
-import { readContextGeneration, readGenerationProgress } from './context-breakdown.mjs';
+import { addGenerationTotals, readContextGeneration, readGenerationProgress } from './context-breakdown.mjs';
 import { startLifecycleHooks } from './lifecycle-hooks.mjs';
 import { HELPER_TOOL, helperToolArguments, startHelperBridge } from './helper-bridge.mjs';
 import { HELPER_NATIVE_VERSION, runHelperSession } from './helper-session.mjs';
@@ -883,6 +883,7 @@ export class NativeRuntime extends EventEmitter {
   _watchGenerations(thread, turn, index) {
     if (index === null) return;
     let output = 0, reading = false;
+    let sessionTotal = turn.usageBase;
     const timer = setInterval(async () => {
       if (reading || !turn.active || thread.active !== turn || thread.closing) return;
       reading = true;
@@ -891,12 +892,14 @@ export class NativeRuntime extends EventEmitter {
       if (!progress || !turn.active || thread.active !== turn || thread.closing || this.closed) return;
       index = progress.index;
       output = output === null || progress.output === null ? null : output + progress.output;
+      sessionTotal = addGenerationTotals(sessionTotal, progress.total);
       // Native request counts are progress only. ACP owns final usage and session accounting.
       const liveOutput = turn.usageSnapshot?.outputTokens == null && output !== null && this.entries.receiver_output_throughput === true
         && this.entries.receiver_output_throughput_checkpoints === true
         ? { value: output, quality: 'reported', source: 'antigravity.gen_metadata.output_tokens' } : undefined;
       this.emit('usage', { threadId: thread.id, turnId: turn.id, receivedTick: performance.now(),
         runtimeRefresh: true, generationProgress: { liveOutput,
+          sessionTotal: this.entries.receiver_session_usage === true ? sessionTotal : null,
           breakdown: this.entries.receiver_runtime_v2 === true ? progress.breakdown : null } });
     }, 1000);
     timer.unref();
@@ -1729,7 +1732,10 @@ export class NativeRuntime extends EventEmitter {
       attachmentBindingFile: attachmentSetup.attachmentBindingFile,
       attachmentServerName: attachmentSetup.attachmentServerName ?? null,
       helperBinding,
-      tokenTotals: null,
+      // A resumed session needs a complete native baseline. Never use the first
+      // post-restart prompt as the entirety of a session with unknown history.
+      tokenTotals: resumed && this.entries.receiver_runtime === true && this.entries.receiver_session_usage === true
+        ? (await readGenerationProgress(this.options.home, sessionId, -1))?.total ?? null : null,
       contextUsedTokens: null,
       contextWindowTokens: null,
       lastTurnId: null,
@@ -2007,6 +2013,7 @@ export class NativeRuntime extends EventEmitter {
 
     await thread.background?.refresh();
     const contextIndex = this.entries.receiver_runtime === true && (this.entries.receiver_runtime_v2 === true
+      || this.entries.receiver_session_usage === true
       || this.entries.receiver_output_throughput === true && this.entries.receiver_output_throughput_checkpoints === true)
       ? await readContextGeneration(this.options.home, threadId) : null;
     if (!this.ready || this.closed || this.peer?.closed || thread.closing || this.threads.get(threadId) !== thread) {
@@ -2262,6 +2269,9 @@ export class NativeRuntime extends EventEmitter {
   getMetadata(threadId) {
     const thread = this.threads.get(threadId);
     return {
+      ...(thread?.tokenTotals ? { usageSnapshot: { turnId: thread.lastTurnId ?? 'session-usage',
+        tokenUsage: { total: { ...thread.tokenTotals }, last: { totalTokens: thread.contextUsedTokens },
+          modelContextWindow: thread.contextWindowTokens } } } : {}),
       model: thread?.settings?.model || null,
       modelProvider: null,
       reasoningEffort: thread?.settings?.reasoningEffort || null,

@@ -70,16 +70,40 @@ function decodeBreakdown(bytes) {
   return Object.fromEntries([...totals].map(([key, value]) => [key, { value, quality: 'estimated', source: SOURCE }]));
 }
 
-// agy 1.5.30 ChatModel -> ModelUsageStats -> output_tokens (includes thinking).
-// Compacted generations still have usage but only the latest retains the breakdown.
-function outputTokens(bytes) {
-  for (const field of [1, 4, 3]) {
+// agy 1.5.30 ChatModel -> ModelUsageStats. Compacted generations retain these
+// counters even though only the latest generation retains the breakdown.
+function generationUsage(bytes) {
+  for (const field of [1, 4]) {
     let child;
     for (const [id, value] of fields(bytes)) if (id === field) { child = value; break; }
-    if (child === undefined) return null;
+    if (!(child instanceof Uint8Array)) return null;
     bytes = child;
   }
-  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
+  const counts = new Map();
+  for (const [id, value] of fields(bytes)) {
+    if (![2, 3, 4, 5, 9].includes(id)) continue;
+    if (!Number.isSafeInteger(value) || value < 0 || counts.has(id)) return null;
+    counts.set(id, value);
+  }
+  const outputTokens = counts.get(3);
+  if (!outputTokens) return null;
+  // Input, cache write and cache read are disjoint proto3 counters.
+  const cacheWriteInputTokens = counts.get(4) ?? 0, cachedInputTokens = counts.get(5) ?? 0;
+  const inputTokens = (counts.get(2) ?? 0) + cacheWriteInputTokens + cachedInputTokens;
+  const reasoningOutputTokens = counts.get(9) ?? 0;
+  const total = inputTokens > 0 && reasoningOutputTokens <= outputTokens
+    ? { inputTokens, outputTokens, cachedInputTokens, cacheWriteInputTokens, reasoningOutputTokens } : null;
+  return { outputTokens, total };
+}
+
+export function addGenerationTotals(base, next) {
+  if (!base || !next) return null;
+  const result = {};
+  for (const key of Object.keys(next)) {
+    if (base[key] == null || !Number.isSafeInteger(base[key] + next[key])) return null;
+    result[key] = base[key] + next[key];
+  }
+  return result;
 }
 
 export async function readGenerationProgress(home, sessionId, afterIndex, latestOnly = false) {
@@ -101,18 +125,22 @@ export async function readGenerationProgress(home, sessionId, afterIndex, latest
     const rows = db.prepare(`SELECT idx, CASE WHEN length(data) <= 16777216 THEN data END AS data
       FROM gen_metadata WHERE idx > ? ORDER BY idx DESC`).iterate(afterIndex);
     let latest, output = 0, expected;
+    let total = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, reasoningOutputTokens: 0 };
     for (const { idx, data } of rows) {
       if (!latest) {
         latest = { index: idx, breakdown: data ? decodeBreakdown(data) : null };
         if (latestOnly) return latest;
         expected = idx;
       }
-      const tokens = data && outputTokens(data);
-      if (idx !== expected || !tokens) return { ...latest, output: null };
+      const usage = data && generationUsage(data);
+      if (idx !== expected || !usage) return { ...latest, output: null, total: null };
       expected--;
-      output += tokens;
+      output += usage.outputTokens;
+      total = addGenerationTotals(total, usage.total);
     }
-    return latest ? { ...latest, output: expected === afterIndex && Number.isSafeInteger(output) ? output : null } : null;
+    if (!latest) return null;
+    if (expected !== afterIndex || !Number.isSafeInteger(output)) return { ...latest, output: null, total: null };
+    return { ...latest, output, total };
   } catch {
     // Missing/busy databases, changed schemas and malformed records leave normal ACP usage intact.
     return null;

@@ -70,6 +70,7 @@ Authentication credentials are stored in the instance's isolated home directory 
 - **Branch Friend Cloning**: Automatically claims branch clone requests with isolated branch workspaces and runtime directories when connected to a clone-capable Hub.
 
 - **Context breakdown**. On Hubs that support v2 runtime metrics, the friend's context card shows estimates for the latest model request. System covers instructions and customizations such as rules, skills and subagent definitions. Tools covers built-in and MCP tool definitions. Messages covers the native chat history. The receiver reads counters from `gen_metadata` in its own session database. Unclassified groups are omitted, so the three amounts can differ from the ACP total. If no compatible record was written during the turn, only the usual context totals are available. Verified with agy 1.5.29 on WSL for new and resumed sessions.
+- **Session cache hit rate** divides cumulative cache reads by all input tokens, including uncached input, cache reads and cache writes. On resume, the receiver rebuilds totals from consecutive native request records for that session. The card refreshes as requests finish. Final ACP usage settles the turn. Incomplete history leaves the session ratio unknown.
 
 ## Configuration Example & Troubleshooting
 

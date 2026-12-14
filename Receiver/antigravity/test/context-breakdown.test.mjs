@@ -151,6 +151,63 @@ test('live generation counters refresh the card without settling ACP usage', { t
   assert.equal((await readGenerationProgress(f.home, f.id, 2)).output, null);
 });
 
+const usageRow = (input, cached, written = 0) => message(1, message(4, concat(
+  number(1, 1535), number(2, input), number(3, 20),
+  ...(written ? [number(4, written)] : []), ...(cached ? [number(5, cached)] : []), number(9, 5))));
+
+test('resumed session cache hits are visible before, during and after the first prompt without double counting',
+  { timeout: 8000 }, async t => {
+  const f = await fixture(t);
+  f.insert(0, usageRow(100, 0));
+  f.insert(1, usageRow(50, 800, 50));
+  const peer = new FakeAcpPeer({ onResume: () => ({ sessionId: f.id, configOptions: defaultConfigOptions() }) });
+  const runtime = new NativeRuntime({ home: f.home, workspace: f.home, peer });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  runtime.setEntries({ receiver_runtime: true, receiver_session_usage: true });
+  await runtime.open({ savedThreadId: f.id });
+  const view = new RouteInsights({ source: 'antigravity' });
+  view.setMetadata(runtime.getMetadata(f.id));
+  const session = () => view.block({ sessionUsage: true, costEstimates: true }).session_usage;
+  assert.equal(session().input_tokens.value, 1000);
+  assert.equal(session().cached_input_tokens.value, 800);
+  assert.equal(session().cache_write_input_tokens.value, 50);
+  assert.equal(view.block().session_usage, undefined);
+  const ready = Promise.withResolvers();
+  runtime.on('native-turn-started', event => view.beginNativeTurn(event));
+  runtime.on('usage', event => {
+    view.setUsage(event);
+    if (event.generationProgress) ready.resolve();
+  });
+  peer.onPrompt = async () => {
+    f.insert(2, usageRow(100, 900));
+    await ready.promise;
+    peer.sendUpdate(f.id, { sessionUpdate: 'usage_update', used: 500, size: 10000 });
+    assert.equal(session().input_tokens.value, 2000);
+    assert.equal(session().cached_input_tokens.value, 1700);
+    assert.equal(view.costCounters().cached, 0);
+    return { stopReason: 'end_turn', usage: { inputTokens: 300, cachedReadTokens: 1000,
+      cachedWriteTokens: 0, outputTokens: 40, thoughtTokens: 8, totalTokens: 1340 } };
+  };
+  view.startTurn();
+  await runtime.prompt(f.id, 'synthetic');
+  view.endTurn();
+  assert.equal(session().input_tokens.value, 2300);
+  assert.equal(session().cached_input_tokens.value, 1800);
+  assert.equal(view.block().usage.cached_input_tokens.value, 1000);
+  assert.equal(view.costCounters().cached, 1000);
+});
+
+test('incomplete history cannot supply a session cache ratio', async t => {
+  const f = await fixture(t);
+  f.insert(1, usageRow(100, 700));
+  assert.equal((await readGenerationProgress(f.home, f.id, -1)).total, null);
+  f.insert(0, message(1, message(4, number(3, 10))));
+  const partial = await readGenerationProgress(f.home, f.id, -1);
+  assert.equal(partial.total, null);
+  assert.equal(partial.output, 30);
+});
+
 test('a conversation directory linked to another home cannot supply another instance’s counts', async t => {
   const f = await fixture(t);
   f.insert(0, generation([[1, 100], [2, 60], [7, 50]]));
