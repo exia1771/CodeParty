@@ -336,7 +336,7 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,10,0,4" KeyboardNavigation.TabNavigation="Local">
+            <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,10,0,0" KeyboardNavigation.TabNavigation="Local">
                 <ToggleButton x:Name="ExpandAction" Style="{StaticResource RailBrandToggle}"
                               IsChecked="{Binding IsRailExpanded}" ToolTip="{loc:T Shell.0184}"
                               AutomationProperties.Name="{loc:T Shell.0185}" Margin="0,1,0,3">
@@ -347,9 +347,11 @@
                         ToolTip="{loc:T Shell.0186}" AutomationProperties.Name="{loc:T Chat.0141}" Margin="0,1">
                     <controls:HubIcon Kind="Search" />
                 </Button>
+                <Rectangle x:Name="RailSearchDivider" Width="28" Height="1" Margin="0,4,0,0"
+                           HorizontalAlignment="Center" Fill="{DynamicResource Brush.Border}" />
             </StackPanel>
 
-            <ListBox x:Name="RailList" Grid.Row="1" Style="{StaticResource RailList}" Margin="0,6,0,0"
+            <ListBox x:Name="RailList" Grid.Row="1" Style="{StaticResource RailList}" Margin="0,4,0,0"
                      ItemsSource="{Binding RailEntries}" SelectedItem="{Binding SelectedRailEntry, Mode=TwoWay}"
                      ItemContainerStyle="{StaticResource RailAvatarItem}"
                      IsSynchronizedWithCurrentItem="False"
@@ -398,7 +400,7 @@
             </ListBox>
 
             <StackPanel Grid.Row="2" Margin="0,2,0,8" KeyboardNavigation.TabNavigation="Local">
-                <Rectangle Width="28" Height="1" Margin="0,4,0,5" HorizontalAlignment="Center" Fill="{DynamicResource Brush.Border}" />
+                <Rectangle x:Name="RailBottomDivider" Width="28" Height="1" Margin="0,4,0,5" HorizontalAlignment="Center" Fill="{DynamicResource Brush.Border}" />
                 <Button x:Name="DiscoverAction" Style="{StaticResource RailAction}" Command="{Binding OpenFriendsCommand}"
                         ToolTip="{loc:T Shell.0076}" AutomationProperties.Name="{loc:T Shell.0076}">
                     <controls:HubIcon Kind="Person" Width="17" Height="17" />

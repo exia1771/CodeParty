@@ -66,6 +66,37 @@ internal static class RailAvatarChecks
         CheckRightClickKeepsSelection();
         CheckCloneBlockedFromGroupAndDirectCommands();
         CheckCreateRailBranchResult();
+        CheckMainWindowRailDivider(output);
+    }
+
+    public static void RunMainWindowDividerOnly(string? output) => CheckMainWindowRailDivider(output);
+
+    private static void CheckMainWindowRailDivider(string? output)
+    {
+        using var fixture = Phase1MainWindowFixture.Open(width: 900, height: 660,
+            theme: HarnessHub.Client.Appearance.ThemeChoice.Light, railExpanded: false);
+        var rail = (GroupRail)fixture.Window.FindName("Rail")!;
+        var search = (Button)rail.FindName("RailSearchButton");
+        var list = (ListBox)rail.FindName("RailList");
+        var divider = (System.Windows.Shapes.Rectangle)rail.FindName("RailSearchDivider");
+        var bottom = (System.Windows.Shapes.Rectangle)rail.FindName("RailBottomDivider");
+        Assert(divider.IsVisible && divider.ActualWidth == 28 && divider.ActualHeight == 1
+            && Equals(divider.Fill, bottom.Fill) && Equals(divider.Fill, rail.FindResource("Brush.Border")),
+            "real MainWindow rail is missing the 28x1 Brush.Border divider under search");
+        var dividerBounds = Bounds(divider, rail);
+        Assert(dividerBounds.Top >= Bounds(search, rail).Bottom - .5 && dividerBounds.Bottom <= Bounds(list, rail).Top + .5,
+            $"real MainWindow rail divider is outside the search-to-list gap: {dividerBounds}");
+        fixture.CaptureWindow(output, "rail-divider-main-light.png");
+        fixture.SetTheme(HarnessHub.Client.Appearance.ThemeChoice.Dark);
+        Drain();
+        Assert(divider.IsVisible && Equals(divider.Fill, bottom.Fill), "MainWindow rail divider vanished in dark theme");
+        fixture.CaptureWindow(output, "rail-divider-main-dark.png");
+        fixture.SetTheme(HarnessHub.Client.Appearance.ThemeChoice.Light);
+        fixture.SetViewport(760, 560, railExpanded: false);
+        Drain();
+        Assert(divider.IsVisible && Bounds(divider, rail).Bottom <= Bounds(list, rail).Top + .5,
+            "narrow MainWindow rail clipped the divider above the session list");
+        fixture.CaptureWindow(output, "rail-divider-main-narrow.png");
     }
 
     private static void CheckCreateRailBranchResult()
@@ -371,9 +402,20 @@ internal static class RailAvatarChecks
             var expand = (ToggleButton)rail.FindName("ExpandAction");
             var search = (Button)rail.FindName("RailSearchButton");
             var list = (ListBox)rail.FindName("RailList");
+            var topDivider = (System.Windows.Shapes.Rectangle)rail.FindName("RailSearchDivider");
+            var bottomDivider = (System.Windows.Shapes.Rectangle)rail.FindName("RailBottomDivider");
             Assert(expand.IsChecked == shell.IsRailExpanded, "ExpandAction is not bound to IsRailExpanded");
             Assert(Bounds(expand, rail).Bottom <= Bounds(list, rail).Top + 1 && Bounds(search, rail).Bottom <= Bounds(list, rail).Top + 1,
                 "search / expand are not above the avatar list");
+            Assert(topDivider.IsVisible && Math.Abs(topDivider.ActualWidth - 28) < .5 && Math.Abs(topDivider.ActualHeight - 1) < .5,
+                $"rail search divider is missing or sized {topDivider.ActualWidth}x{topDivider.ActualHeight}, expected 28x1");
+            Assert(Equals(topDivider.Fill, bottomDivider.Fill) && Equals(topDivider.Fill, rail.FindResource("Brush.Border")),
+                "rail search divider does not reuse the bottom divider Brush.Border style");
+            var searchBounds = Bounds(search, rail);
+            var dividerBounds = Bounds(topDivider, rail);
+            var firstItemBounds = Bounds(items[0], rail);
+            Assert(dividerBounds.Top >= searchBounds.Bottom - .5 && dividerBounds.Bottom <= firstItemBounds.Top + .5,
+                $"rail search divider is not between the magnifier and the first avatar: search={searchBounds}, divider={dividerBounds}, first={firstItemBounds}");
             var groupName = Descendants<TextBlock>(groupItem).Single(text => text.Text == group.Name);
             Assert(groupName.FontSize >= 12 && groupName.FontSize <= 13, $"avatar name font is {groupName.FontSize}, expected 12–13");
             Assert(groupItem.ActualHeight >= 80, $"avatar row is {groupItem.ActualHeight} high, expected a readable two-line row");
@@ -390,9 +432,19 @@ internal static class RailAvatarChecks
                 Application.Current.Resources.MergedDictionaries.Add(dictionary);
                 Drain();
                 Save(host, output, $"rail-avatars-{palette.ToLowerInvariant()}.png");
+                if (palette == "Dark") Save(rail, output, "rail-search-divider-dark.png");
                 Application.Current.Resources.MergedDictionaries.Remove(dictionary);
                 Drain();
             }
+            Save(rail, output, "rail-search-divider-light.png");
+            host.Height = 420;
+            Drain();
+            Assert(topDivider.IsVisible && Bounds(topDivider, rail).Bottom <= Bounds(items[0], rail).Top + .5
+                && Bounds(items[0], rail).Bottom <= rail.ActualHeight + .5,
+                "narrow rail clipped the search divider or the first avatar");
+            Save(rail, output, "rail-search-divider-narrow.png");
+            host.Height = 640;
+            Drain();
         }
         finally { window.Close(); Drain(); }
     }
