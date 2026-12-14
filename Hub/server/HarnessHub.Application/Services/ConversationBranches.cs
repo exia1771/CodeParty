@@ -272,9 +272,11 @@ internal static class ConversationBranches
     public static ConversationBranchView View(IDataSession session, Project project, ConversationBranch branch)
     {
         var (visibleMessageIds, visibleBranchOnly) = VisibleSources(session, project.Id, [branch]);
+        var summaries = BranchTraceSummaries.ForProject(session, project, [branch]);
         return View(branch, project.ActiveBranchId, visibleMessageIds, visibleBranchOnly) with
         {
-            EstimatedTokens = BranchTokenEstimates.ForProject(session, project, [branch])[branch.BranchId]
+            EstimatedTokens = BranchTokenEstimates.ForProject(session, project, [branch])[branch.BranchId],
+            LatestTraceSummary = summaries.GetValueOrDefault(branch.BranchId)
         };
     }
 
@@ -283,6 +285,7 @@ internal static class ConversationBranches
         var rows = VisibleBranches(session, project.Id).ToList();
         var (visibleMessageIds, visibleBranchOnly) = VisibleSources(session, project.Id, rows);
         var estimates = BranchTokenEstimates.ForProject(session, project, rows);
+        var summaries = includeWorkspace ? BranchTraceSummaries.ForProject(session, project, rows) : null;
         var sessions = BranchSessionProjections.List(session, project, now);
         var background = BranchSessionProjections.CurrentRunningBackgroundTasks(session).Where(item => item.ProjectId == project.Id).ToList();
         var ordered = rows.OrderByDescending(branch => branch.BranchId == project.ActiveBranchId)
@@ -291,7 +294,8 @@ internal static class ConversationBranches
             { WorkspacePath = includeWorkspace ? branch.WorkspacePath : null,
                 WorkspaceFolderLocked = includeWorkspace ? branch.LastMessageAt is not null : null,
                 SessionSummary = BranchSessionProjections.Summary(sessions, branch.BranchId, background),
-                EstimatedTokens = estimates[branch.BranchId] }).ToArray();
+                EstimatedTokens = estimates[branch.BranchId],
+                LatestTraceSummary = summaries?.GetValueOrDefault(branch.BranchId) }).ToArray();
         return new ConversationBranchesView
         {
             ProjectId = project.Id,

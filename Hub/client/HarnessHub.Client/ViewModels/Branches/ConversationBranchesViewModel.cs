@@ -1721,6 +1721,7 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     private string? renameError;
     private bool isViewed;
     private BranchSessionSummary? session;
+    private string? liveTraceSummary;
 
     public ConversationBranchItemViewModel(ConversationBranchView view)
     {
@@ -1830,7 +1831,10 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     }
 
     public string SessionText => session?.Text ?? Loc.T("Branch.0162");
-    public string SessionTone => session?.Tone ?? "off";
+    public string SessionTone => session?.Tone
+        ?? (view.SessionSummary is { OpenMembers: > 0 } summary
+            ? (summary.RunningMembers > 0 ? "run" : "background")
+            : "off");
 
     /// <summary>One visible row status for waiting, retrying, working, unconfirmed processing, blocked or model trouble; idle rows keep the time.</summary>
     public bool HasRailAttention => session is { } summary
@@ -1853,6 +1857,33 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     public string? UnsupportedText => session is { UnsupportedCount: > 0 } summary
         ? Loc.F("Branch.0163", summary.UnsupportedCount)
         : null;
+
+    /// <summary>Desktop-only single-line summary of the newest visible message or trace activity in this branch.</summary>
+    public string? LatestTraceSummary => !string.IsNullOrWhiteSpace(liveTraceSummary)
+        ? liveTraceSummary
+        : view.LatestTraceSummary;
+
+    public bool HasLatestTraceSummary => !string.IsNullOrWhiteSpace(LatestTraceSummary);
+
+    public bool HasRailSubtitle => HasRailAttention || HasLatestTraceSummary;
+
+    public bool ShowRailSubtitleSeparator => HasRailAttention && HasLatestTraceSummary;
+
+    internal void SetLiveTraceSummary(string? summary)
+    {
+        var normalized = string.IsNullOrWhiteSpace(summary) ? null : summary.Trim();
+        if (string.Equals(liveTraceSummary, normalized, StringComparison.Ordinal)) return;
+        liveTraceSummary = normalized;
+        RaiseTraceSummary();
+    }
+
+    private void RaiseTraceSummary()
+    {
+        OnPropertyChanged(nameof(LatestTraceSummary));
+        OnPropertyChanged(nameof(HasLatestTraceSummary));
+        OnPropertyChanged(nameof(HasRailSubtitle));
+        OnPropertyChanged(nameof(ShowRailSubtitleSeparator));
+    }
 
     public string TitleKindText => TitleIsCustom ? Loc.T("Branch.0164") : Loc.T("Branch.0165");
     public string MessageCountText => Loc.F("Branch.0166", MessageCount);
@@ -1904,10 +1935,18 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     {
         var previousPath = view.WorkspacePath;
         var previousLock = view.WorkspaceFolderLocked;
+        var previousSummary = view.LatestTraceSummary;
+        var clearedAdvanced = next.HistoryClearedAfterSeq > view.HistoryClearedAfterSeq;
         if (next.Version < view.Version && next.IsActive == view.IsActive && next.MessageCount == view.MessageCount
-            && next.EstimatedTokens == view.EstimatedTokens && next.HistoryClearedAfterSeq == view.HistoryClearedAfterSeq) return;
+            && next.EstimatedTokens == view.EstimatedTokens && next.HistoryClearedAfterSeq == view.HistoryClearedAfterSeq
+            && string.Equals(next.LatestTraceSummary, view.LatestTraceSummary, StringComparison.Ordinal)) return;
         if (previousLock == true || next.WorkspaceFolderLocked is null)
             next = next with { WorkspaceFolderLocked = previousLock };
+        if (next.LatestTraceSummary is null && previousSummary is not null
+            && next.MessageCount == view.MessageCount && next.HistoryClearedAfterSeq == view.HistoryClearedAfterSeq)
+            next = next with { LatestTraceSummary = previousSummary };
+        if (clearedAdvanced)
+            liveTraceSummary = null;
         view = next.Version < view.Version ? next with
         {
             Title = view.Title, TitleIsCustom = view.TitleIsCustom, Version = view.Version,
@@ -1929,7 +1968,8 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     internal void ApplySession(BranchSessionSummary? next)
     {
         session = next;
-        foreach (var name in new[] { nameof(Session), nameof(SessionText), nameof(SessionTone), nameof(HasRailAttention), nameof(RailStatusTone), nameof(UnsupportedText), nameof(AccessibleName) })
+        foreach (var name in new[] { nameof(Session), nameof(SessionText), nameof(SessionTone), nameof(HasRailAttention), nameof(RailStatusTone),
+            nameof(HasRailSubtitle), nameof(ShowRailSubtitleSeparator), nameof(UnsupportedText), nameof(AccessibleName) })
             OnPropertyChanged(name);
     }
 
@@ -1937,7 +1977,8 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     {
         foreach (var name in new[] { nameof(Title), nameof(TitleIsCustom), nameof(IsActive), nameof(MessageCount), nameof(LastActiveAt), nameof(Version),
             nameof(TitleKindText), nameof(MessageCountText), nameof(LastActiveText), nameof(MetaText), nameof(AccessibleName), nameof(ReferenceSubtitle),
-            nameof(NotifyUnmentionedMembers), nameof(EstimatedTokens), nameof(TokenText), nameof(TokenTip), nameof(LastActiveShortText) })
+            nameof(NotifyUnmentionedMembers), nameof(EstimatedTokens), nameof(TokenText), nameof(TokenTip), nameof(LastActiveShortText),
+            nameof(SessionTone), nameof(LatestTraceSummary), nameof(HasLatestTraceSummary), nameof(HasRailSubtitle), nameof(ShowRailSubtitleSeparator) })
             OnPropertyChanged(name);
         CommandManager.InvalidateRequerySuggested();
     }

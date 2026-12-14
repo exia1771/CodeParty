@@ -24,26 +24,26 @@
     </Style>
 
     <Style x:Key="Secondary.SectionTitle" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="13" />
-        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="14.5" />
+        <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
     </Style>
 
     <Style x:Key="Secondary.SectionSubhead" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="11.5" />
-        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
     </Style>
 
     <Style x:Key="Secondary.FieldLabel" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="13.5" />
+        <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-        <Setter Property="Margin" Value="0,0,0,5" />
+        <Setter Property="Margin" Value="0,0,0,6" />
     </Style>
 
     <Style x:Key="Secondary.Hint" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="12.5" />
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
@@ -87,61 +87,61 @@
         <Setter Property="BorderThickness" Value="0,1,0,0" />
     </Style>
 
-    <!-- 左侧导航轨局部灰底（用于全部设置等左右分栏窗口：灰底为辅、右区白底为主） -->
+    <!-- 左侧导航轨局部灰底（用于全部设置等左右分栏窗口：柔和边栏底色 + 极细分隔线） -->
     <Style x:Key="Secondary.NavRailPanel" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.Glass.Fill}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
         <Setter Property="BorderThickness" Value="0,0,1,0" />
-        <Setter Property="Padding" Value="12,10,12,14" />
+        <Setter Property="Padding" Value="10,12,10,14" />
     </Style>
 
-    <!-- 标准平面分区容器：8px 圆角 + 1px 细边 + 不透明卡片底，零重阴影 -->
+    <!-- 标准圆角分组容器：12px 圆角 + 1px 细边 + 不透明卡片底 -->
     <Style x:Key="Secondary.SectionPanel" TargetType="Border">
-        <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="16,14" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="18,15" />
         <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Bubble.OtherBorder}" />
         <Setter Property="BorderThickness" Value="1" />
     </Style>
 
-    <!-- 列表 / 分行平面容器：外框 8px 圆角 + 1px 细边，内部按行用细分隔线切分 -->
+    <!-- 列表 / 分行圆角容器：外框 12px 圆角 + 1px 细边，内部按行用细分隔线切分 -->
     <Style x:Key="Secondary.SectionFlushPanel" TargetType="Border">
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="0" />
         <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Bubble.OtherBorder}" />
         <Setter Property="BorderThickness" Value="1" />
     </Style>
 
     <!-- 列表分区内的标题条 -->
     <Style x:Key="Secondary.SectionHeaderRow" TargetType="Border">
-        <Setter Property="Padding" Value="16,10" />
-        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="Padding" Value="18,11" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
         <Setter Property="BorderThickness" Value="0,0,0,1" />
     </Style>
 
     <!-- 分区内的平面列表行（无叠卡，仅顶部细分隔线，首行与标题条底边重合、末行不与容器底边双线） -->
     <Style x:Key="Secondary.FlatRow" TargetType="Border">
-        <Setter Property="Padding" Value="16,11" />
+        <Setter Property="Padding" Value="18,12" />
         <Setter Property="Margin" Value="0,-1,0,0" />
         <Setter Property="Background" Value="Transparent" />
-        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
         <Setter Property="BorderThickness" Value="0,1,0,0" />
     </Style>
 
     <!-- 轻度下沉的内嵌区（用于展开详情、只读提示词/凭证块、空态说明） -->
     <Style x:Key="Secondary.InsetPanel" TargetType="Border">
-        <Setter Property="CornerRadius" Value="6" />
-        <Setter Property="Padding" Value="12,10" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Padding" Value="14,11" />
         <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHairline}" />
         <Setter Property="BorderThickness" Value="1" />
     </Style>
 
     <!-- 1px 细分隔线 -->
     <Style x:Key="Secondary.HairlineDivider" TargetType="Border">
         <Setter Property="Height" Value="1" />
-        <Setter Property="Background" Value="{DynamicResource Brush.Border}" />
+        <Setter Property="Background" Value="{DynamicResource Brush.BorderHairline}" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
     </Style>
 
@@ -226,13 +226,14 @@
 
     <!-- ==================== 导航、折叠与主题感知输入控件 ==================== -->
 
-    <!-- 左侧导航项（全部设置等分栏窗口）：悬停轻底色，选中为强调软底 + 左侧 3px 指示条 + HC 描边 -->
+    <!-- 左侧导航项（全部设置等分栏窗口）：悬停轻底色，选中为白底卡片浮起 + HC 描边；图标在调用端仅以颜色高亮 -->
     <Style x:Key="Secondary.NavItem" TargetType="RadioButton">
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
         <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
         <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
-        <Setter Property="Padding" Value="12,8" />
-        <Setter Property="Margin" Value="0,0,0,3" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="Padding" Value="10,7" />
+        <Setter Property="Margin" Value="0,0,0,2" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="FocusVisualStyle" Value="{DynamicResource FocusRing}" />
@@ -240,11 +241,10 @@
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
                     <Grid>
-                        <Border x:Name="Frame" CornerRadius="6" Background="Transparent"
+                        <Border x:Name="Shadow" CornerRadius="8" Background="{DynamicResource Brush.Surface.Card}"
+                                Effect="{DynamicResource Effect.Raised}" Opacity="0" IsHitTestVisible="False" />
+                        <Border x:Name="Frame" CornerRadius="8" Background="Transparent"
                                 BorderBrush="Transparent" BorderThickness="1" />
-                        <Border x:Name="Indicator" Width="3" Height="16" CornerRadius="1.5"
-                                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="3,0,0,0"
-                                Background="{DynamicResource Brush.SelectionBar}" Opacity="0" />
                         <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Stretch" VerticalAlignment="Center" />
                     </Grid>
                     <ControlTemplate.Triggers>
@@ -253,11 +253,11 @@
                             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                            <Setter TargetName="Shadow" Property="Opacity" Value="1" />
+                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
                             <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
-                            <Setter TargetName="Indicator" Property="Opacity" Value="1" />
                             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                            <Setter Property="FontWeight" Value="SemiBold" />
+                            <Setter Property="FontWeight" Value="Medium" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -270,8 +270,9 @@
         <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
         <Setter Property="FontFamily" Value="{DynamicResource Font.Menu}" />
         <Setter Property="FontSize" Value="{DynamicResource Size.Menu}" />
-        <Setter Property="Padding" Value="12,8" />
-        <Setter Property="Margin" Value="0,0,0,3" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="Padding" Value="10,7" />
+        <Setter Property="Margin" Value="0,0,0,2" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="FocusVisualStyle" Value="{DynamicResource FocusRing}" />
@@ -279,7 +280,7 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Grid>
-                        <Border x:Name="Frame" CornerRadius="6" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" />
+                        <Border x:Name="Frame" CornerRadius="8" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" />
                         <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Stretch" VerticalAlignment="Center" />
                     </Grid>
                     <ControlTemplate.Triggers>
@@ -289,7 +290,7 @@
                         </Trigger>
                         <Trigger Property="Tag" Value="True">
                             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                            <Setter Property="FontWeight" Value="SemiBold" />
+                            <Setter Property="FontWeight" Value="Medium" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -298,7 +299,7 @@
     </Style>
 
     <Style x:Key="Secondary.NavSubItem" TargetType="RadioButton" BasedOn="{StaticResource Secondary.NavItem}">
-        <Setter Property="Padding" Value="36,6,12,6" />
+        <Setter Property="Padding" Value="36,6,10,6" />
     </Style>
 
     <!-- 平面折叠切换按钮（取代负边距 GhostButton） -->
@@ -399,7 +400,7 @@
             <Setter.Value>
                 <ControlTemplate TargetType="ComboBoxItem">
                     <Border x:Name="Row" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
-                            CornerRadius="5" Margin="2,1" BorderBrush="Transparent" BorderThickness="1">
+                            CornerRadius="6" Margin="2,1" BorderBrush="Transparent" BorderThickness="1">
                         <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}" />
                     </Border>
                     <ControlTemplate.Triggers>
@@ -409,7 +410,7 @@
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                             <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
-                            <Setter Property="FontWeight" Value="SemiBold" />
+                            <Setter Property="FontWeight" Value="Medium" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.48" />
@@ -426,9 +427,9 @@
         <Setter Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="13.5" />
         <Setter Property="Padding" Value="10,5,28,5" />
-        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="MinHeight" Value="34" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="IsTextSearchEnabled" Value="True" />
@@ -443,7 +444,7 @@
                                       IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
                             <ToggleButton.Template>
                                 <ControlTemplate TargetType="ToggleButton">
-                                    <Border x:Name="Frame" CornerRadius="6"
+                                    <Border x:Name="Frame" CornerRadius="8"
                                             Background="{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                             BorderBrush="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                             BorderThickness="{Binding BorderThickness, RelativeSource={RelativeSource AncestorType=ComboBox}}">
@@ -474,7 +475,7 @@
                         <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
                                AllowsTransparency="True" Focusable="False" PopupAnimation="None">
                             <Border Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
-                                    CornerRadius="7" Background="{DynamicResource Brush.Surface.Card}"
+                                    CornerRadius="10" Background="{DynamicResource Brush.Surface.Card}"
                                     BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1" Padding="2">
                                 <ScrollViewer SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
                                     <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />

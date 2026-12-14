@@ -70,7 +70,7 @@ internal static class ModelPickerWindowChecks
             window.UpdateLayout();
             Drain();
 
-            var accentSoft = (Brush)Application.Current.FindResource("Brush.AccentSoft");
+            var activeSurface = (Brush)Application.Current.FindResource("Brush.Surface.Card");
             var buttons = Descendants<Button>(details).Where(b => b.Name == "BranchMain").ToArray();
             Assert(buttons.Length == 3, $"Expected 3 branch rows, found {buttons.Length}");
 
@@ -78,23 +78,23 @@ internal static class ModelPickerWindowChecks
             var fill1 = (Border)buttons[1].Template.FindName("Fill", buttons[1]);
             var fill2 = (Border)buttons[2].Template.FindName("Fill", buttons[2]);
 
-            Assert(Equals(fill0.Background, accentSoft) && Math.Abs(fill0.Opacity - 1) < 0.01,
-                "Active session row did not receive Brush.AccentSoft background");
+            Assert(Equals(fill0.Background, activeSurface) && Math.Abs(fill0.Opacity - 1) < 0.01,
+                "Active session row did not receive Brush.Surface.Card highlight");
             Assert(fill1.Opacity == 0 && fill2.Opacity == 0,
                 "Inactive session rows must not show active background fill");
             Save(window, screenshots, "session-list-active-light.png");
 
-            // Switch active session to second row -> pale green highlight follows cleanly.
+            // Switch active session to second row -> main-session card highlight follows cleanly.
             viewed.IsViewed = false;
             second.IsViewed = true;
             Drain();
             window.UpdateLayout();
             Drain();
 
-            Assert(fill0.Opacity == 0 && !Equals(fill0.Background, accentSoft),
-                "Previous session row retained active green fill after switching");
-            Assert(Equals(fill1.Background, accentSoft) && Math.Abs(fill1.Opacity - 1) < 0.01,
-                "Newly selected session row did not receive Brush.AccentSoft background");
+            Assert(fill0.Opacity == 0 && !Equals(fill0.Background, activeSurface),
+                "Previous session row retained active card highlight after switching");
+            Assert(Equals(fill1.Background, activeSurface) && Math.Abs(fill1.Opacity - 1) < 0.01,
+                "Newly selected session row did not receive Brush.Surface.Card highlight");
             Assert(fill2.Opacity == 0, "Third session row should remain unhighlighted");
             Save(window, screenshots, "session-list-switched-light.png");
 
@@ -102,9 +102,9 @@ internal static class ModelPickerWindowChecks
             var dark = new ResourceDictionary { Source = new Uri("pack://application:,,,/HarnessHub.Client;component/Themes/Palette.Dark.xaml") };
             Application.Current.Resources.MergedDictionaries.Add(dark);
             Drain();
-            var darkAccentSoft = (Brush)Application.Current.FindResource("Brush.AccentSoft");
-            Assert(Equals(fill1.Background, darkAccentSoft) && Math.Abs(fill1.Opacity - 1) < 0.01,
-                "Active session row did not resolve Dark Brush.AccentSoft");
+            var darkActiveSurface = (Brush)Application.Current.FindResource("Brush.Surface.Card");
+            Assert(Equals(fill1.Background, darkActiveSurface) && Math.Abs(fill1.Opacity - 1) < 0.01,
+                "Active session row did not resolve Dark Brush.Surface.Card");
             Save(window, screenshots, "session-list-active-dark.png");
             Application.Current.Resources.MergedDictionaries.Remove(dark);
             Drain();

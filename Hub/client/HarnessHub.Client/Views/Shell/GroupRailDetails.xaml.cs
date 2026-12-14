@@ -135,11 +135,6 @@ public partial class GroupRailDetails : UserControl
         if (TryBranch(sender, out var shell, out var group, out var item)) shell.DeleteRailBranch(group, item, Confirm);
     }
 
-    private void OnCollapseDetails(object sender, RoutedEventArgs e)
-    {
-        if (Shell is { } shell) shell.IsRailExpanded = false;
-    }
-
     private async void OnCreateBranch(object sender, RoutedEventArgs e)
     {
         if (Group is not { } group || Shell is not { } shell) return;

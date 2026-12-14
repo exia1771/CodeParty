@@ -65,8 +65,7 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <!-- 分支行主体：整行可点（查看这个会话），键盘 Tab / Enter 可用；
-             正在查看的会话使用淡绿色底色（Brush.AccentSoft，与模型选择器一致），其余行悬停/按下用中性浅底。 -->
+        <!-- 分支行主体：仅主会话窗口当前查看的会话（IsViewed）高亮卡片，其余行保持透明、悬停用中性浅底。 -->
         <Style x:Key="RailBranchButton" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
@@ -76,17 +75,20 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Grid Background="Transparent">
-                            <Border x:Name="Fill" CornerRadius="8" Background="{DynamicResource Brush.Hover}"
+                            <Border x:Name="SelectedShadow" CornerRadius="9" Background="{DynamicResource Brush.Surface.Card}"
+                                    Effect="{DynamicResource Effect.Raised}" Opacity="0" IsHitTestVisible="False" />
+                            <Border x:Name="Fill" CornerRadius="9" Background="{DynamicResource Brush.Hover}"
                                     BorderBrush="Transparent" BorderThickness="1" Opacity="0" />
-                            <ContentPresenter Margin="8,0,6,0" VerticalAlignment="Center" />
+                            <ContentPresenter Margin="10,7,10,7" VerticalAlignment="Center" />
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Fill" Property="Opacity" Value="1" />
                             </Trigger>
                             <DataTrigger Binding="{Binding IsViewed}" Value="True">
-                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                <Setter TargetName="Fill" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                                <Setter TargetName="SelectedShadow" Property="Opacity" Value="1" />
+                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brush.Surface.Card}" />
+                                <Setter TargetName="Fill" Property="BorderBrush" Value="{DynamicResource Brush.Bubble.OtherBorder}" />
                                 <Setter TargetName="Fill" Property="Opacity" Value="1" />
                             </DataTrigger>
                             <Trigger Property="IsPressed" Value="True">
@@ -98,11 +100,10 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <!-- 一行分支（2026-11-17 平铺，无树线/缩进、无独立卡片）：状态图标 · 名称 · 未读 …… 累计 Token · 最后活跃 | 弹出 · 删除（悬停 / 键盘进入时出现）。
-             2026-11-17 Exia：去掉灰色卡片边框与不同色底纹，统一中性灰/白；查看中/未读只用灰阶文字深浅 + 字重区分，
-             不再画独立卡片描边或彩色底纹。状态不只靠颜色：运行中实心、后台半实心环、未开启空心环，悬停说明与读屏都写明状态。 -->
+        <!-- 两行分支项（对照设计源与附件 1）：第一行 [仅激活/后台显示的状态点] 标题 + 时间/未读；第二行最新轨迹摘要（含状态优先前缀）。
+             仅主会话窗口（IsViewed）卡片高亮，普通空闲会话不显示状态图标，去除非必要悬浮提示。 -->
         <DataTemplate x:Key="DetailBranchRow" DataType="{x:Type branches:ConversationBranchItemViewModel}">
-            <Grid x:Name="BranchRow" MinHeight="38" Background="Transparent">
+            <Grid x:Name="BranchRow" MinHeight="52" Background="Transparent">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -111,43 +112,59 @@
                     <ContextMenu Opened="OnRailBranchMenuOpened" />
                 </Grid.ContextMenu>
                 <Button x:Name="BranchMain" Grid.Column="0" Grid.ColumnSpan="2" Style="{StaticResource RailBranchButton}" Margin="1,1,1,1"
-                        Click="OnRailBranchClick" ToolTip="{Binding TokenTip}"
-                        AutomationProperties.Name="{Binding AccessibleName}" AutomationProperties.HelpText="{loc:T Shell.0191}">
-                    <DockPanel Margin="0,3">
-                        <TextBlock x:Name="BranchStatus" DockPanel.Dock="Right" Text="{Binding SessionText}" FontSize="11" Margin="8,0,0,0"
-                                   MaxWidth="122" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                   Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
-                                   Visibility="{Binding HasRailAttention, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                        <TextBlock x:Name="BranchTime" DockPanel.Dock="Right" Text="{Binding LastActiveShortText}" FontSize="11" Margin="8,0,0,0"
-                                   Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center" />
-                        <Grid Width="10" Height="10" VerticalAlignment="Center" Margin="0,1,8,0" UseLayoutRounding="True" SnapsToDevicePixels="True">
-                            <Ellipse x:Name="StatusRing" StrokeThickness="1.5" Stroke="{DynamicResource Brush.TextSubtle}" />
-                            <Ellipse x:Name="StatusCore" Margin="2.5" Fill="Transparent" />
+                        Click="OnRailBranchClick"
+                        AutomationProperties.Name="{Binding AccessibleName}">
+                    <StackPanel>
+                        <DockPanel>
+                            <Border x:Name="BranchUnread" DockPanel.Dock="Right" CornerRadius="8" MinWidth="16" Height="16" Padding="5,0" Margin="6,0,0,0"
+                                    Background="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
+                                    Visibility="{Binding HasUnread, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="{Binding UnreadText}">
+                                <TextBlock Text="{Binding UnreadCount}" FontSize="10" FontWeight="Medium" Foreground="{DynamicResource Brush.OnAccent}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock x:Name="BranchTime" DockPanel.Dock="Right" Text="{Binding LastActiveShortText}" FontSize="11" Margin="8,0,0,0"
+                                       Foreground="{DynamicResource Brush.TextFaint}" VerticalAlignment="Center" />
+                            <Grid x:Name="StatusIndicator" Width="8" Height="8" VerticalAlignment="Center" Margin="0,1,7,0"
+                                  Visibility="Collapsed" UseLayoutRounding="True" SnapsToDevicePixels="True">
+                                <Ellipse x:Name="StatusRing" StrokeThickness="1.5" Stroke="Transparent" />
+                                <Ellipse x:Name="StatusCore" Margin="2" Fill="Transparent" />
+                            </Grid>
+                            <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
+                                       FontWeight="Normal" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Brush.Text}" />
+                        </DockPanel>
+                        <Grid x:Name="BranchSubtitleRow" Margin="0,3,0,0"
+                              Visibility="{Binding HasRailSubtitle, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="BranchStatus" Grid.Column="0" Text="{Binding SessionText}" FontSize="11.5"
+                                       MaxWidth="148" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                       Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
+                                       Visibility="{Binding HasRailAttention, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                            <TextBlock x:Name="BranchSubtitleSep" Grid.Column="1" Text=" · " FontSize="11.5"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
+                                       Visibility="{Binding ShowRailSubtitleSeparator, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+                            <TextBlock x:Name="BranchSummary" Grid.Column="2" Text="{Binding LatestTraceSummary}" FontSize="11.5"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                       Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
+                                       Visibility="{Binding HasLatestTraceSummary, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                         </Grid>
-                        <Border x:Name="BranchUnread" DockPanel.Dock="Right" CornerRadius="7" MinWidth="14" Height="14" Padding="4,0" Margin="6,0,0,0"
-                                Background="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
-                                Visibility="{Binding HasUnread, Converter={StaticResource VisibleWhen}}" AutomationProperties.Name="{Binding UnreadText}">
-                            <TextBlock Text="{Binding UnreadCount}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Brush.OnAccent}"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock x:Name="BranchTitle" Text="{Binding Title}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                                   Foreground="{DynamicResource Brush.TextMuted}" />
-                    </DockPanel>
+                    </StackPanel>
                 </Button>
-                <!-- 重命名（2026-11-10 Exia：“给会话分支右键菜单加一个重命名”）：右键“重命名”后整行变成输入框；
-                     Enter 保存、Esc 取消、失去焦点也保存；标题不合法时红框 + 读屏 / 悬停写明原因 -->
-                <TextBox x:Name="RenameBox" Grid.Column="0" Grid.ColumnSpan="2" Margin="1,1,1,1" Padding="6,2" FontSize="12.5" VerticalContentAlignment="Center"
+                <!-- 重命名：右键“重命名”后整行变成输入框；Enter 保存、Esc 取消、失去焦点也保存 -->
+                <TextBox x:Name="RenameBox" Grid.Column="0" Grid.ColumnSpan="2" Margin="1,1,1,1" Padding="8,4" FontSize="13" VerticalContentAlignment="Center"
                          Text="{Binding EditTitle, UpdateSourceTrigger=PropertyChanged}" MaxLength="80"
                          Background="{DynamicResource Brush.Composer.Fill}" Foreground="{DynamicResource Brush.Text}"
                          BorderBrush="{DynamicResource Brush.Accent}" BorderThickness="1" behaviors:RailTree.IsAction="True"
                          ToolTip="{Binding RenameError}" AutomationProperties.Name="{loc:F Shell.0192, Path=Title}"
-                         AutomationProperties.HelpText="{loc:T Shell.0193}"
                          KeyDown="OnRailRenameKeyDown" LostKeyboardFocus="OnRailRenameLostFocus" IsVisibleChanged="OnRailRenameShown"
                          Visibility="{Binding IsEditing, Converter={StaticResource VisibleWhen}}" />
-                <!-- 行内操作：只在鼠标悬停时盖在时间与 Token 上（带不透明底），不挤压名称；点击后焦点留在行上也不常驻、不弹提示
-                     （2026-11-10 Exia：“改为悬浮显示……删除会话分支的鼠标悬浮提示，没必要”） -->
-                <Border x:Name="BranchActions" Grid.Column="1" CornerRadius="8" Padding="2,0" Margin="0,3,2,3" Opacity="0" IsHitTestVisible="False"
-                        Background="{DynamicResource Brush.Composer.Fill}">
+                <!-- 行内操作：鼠标悬停时盖在第一行右侧 -->
+                <Border x:Name="BranchActions" Grid.Column="1" CornerRadius="8" Padding="2,0" Margin="0,5,4,0" VerticalAlignment="Top" Opacity="0" IsHitTestVisible="False"
+                        Background="{DynamicResource Brush.Surface.Card}">
                     <StackPanel Orientation="Horizontal">
                         <Button Style="{StaticResource RailMiniButton}" Width="24" Height="24" Click="OnRailBranchPopOut"
                                 AutomationProperties.Name="{loc:F Branch.0191, Path=Title}">
@@ -163,11 +180,7 @@
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding HasUnread}" Value="True">
                     <Setter TargetName="BranchTime" Property="Visibility" Value="Collapsed" />
-                    <Setter TargetName="BranchTitle" Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                    <Setter TargetName="BranchTitle" Property="FontWeight" Value="SemiBold" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding HasRailAttention}" Value="True">
-                    <Setter TargetName="BranchTime" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="BranchTitle" Property="FontWeight" Value="Medium" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding RailStatusTone}" Value="waiting">
                     <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
@@ -185,11 +198,13 @@
                     <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding SessionTone}" Value="run">
-                    <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Connection.Ready}" />
+                    <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Presence.Working}" />
                     <Setter TargetName="StatusCore" Property="Margin" Value="0" />
-                    <Setter TargetName="StatusCore" Property="Fill" Value="{DynamicResource Brush.Connection.Ready}" />
+                    <Setter TargetName="StatusCore" Property="Fill" Value="{DynamicResource Brush.Presence.Working}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding SessionTone}" Value="background">
+                    <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
                     <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Info}" />
                     <Setter TargetName="StatusCore" Property="Fill" Value="{DynamicResource Brush.Info}" />
                 </DataTrigger>
@@ -201,8 +216,7 @@
                     <Setter TargetName="RenameBox" Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsViewed}" Value="True">
-                    <Setter TargetName="BranchTitle" Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                    <Setter TargetName="BranchTitle" Property="FontWeight" Value="SemiBold" />
+                    <Setter TargetName="BranchTitle" Property="FontWeight" Value="Medium" />
                 </DataTrigger>
                 <Trigger SourceName="BranchRow" Property="IsMouseOver" Value="True">
                     <Setter TargetName="BranchActions" Property="Opacity" Value="1" />
@@ -216,14 +230,14 @@
         </DataTemplate>
     </UserControl.Resources>
 
-    <Border Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0">
+    <Border Background="{DynamicResource Brush.Glass.Fill}" BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,1,0">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <StackPanel Grid.Row="0" Margin="14,10,10,6"
+            <StackPanel Grid.Row="0" Margin="14,14,10,8"
                         Visibility="{Binding SelectedRailEntry, Converter={StaticResource VisibleWhen}}">
                 <DockPanel>
                     <Button x:Name="CreateBranchButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="4,0,0,0"
@@ -243,13 +257,9 @@
                             Visibility="{Binding SelectedRailEntry.IsFriend, Converter={StaticResource VisibleWhen}}">
                         <controls:HubIcon Kind="Person" Width="15" Height="15" />
                     </Button>
-                    <Button x:Name="CollapseDetailsButton" DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="26" Height="26" Margin="0,0,6,0"
-                            Click="OnCollapseDetails" ToolTip="{loc:T Shell.0184}" AutomationProperties.Name="{loc:T Shell.0185}">
-                        <controls:HubIcon Kind="ChevronLeft" Width="12" Height="12" />
-                    </Button>
-                    <TextBlock x:Name="DetailsTitle" Text="{Binding SelectedRailEntry.Name}" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
+                    <TextBlock x:Name="DetailsTitle" Text="{Binding SelectedRailEntry.Name}" FontFamily="{DynamicResource Font.Menu}" FontSize="14" FontWeight="Medium"
                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                               Foreground="{DynamicResource Brush.TextMuted}" />
+                               Foreground="{DynamicResource Brush.Text}" />
                 </DockPanel>
                 <Border CornerRadius="7" Padding="7,1" Margin="0,4,0,0" HorizontalAlignment="Left"
                         Background="{DynamicResource Brush.WarningSoft}"

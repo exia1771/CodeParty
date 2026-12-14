@@ -241,10 +241,10 @@ internal static class RailAvatarChecks
             Drain();
             var busyStatus = Descendants<TextBlock>(details).Single(text => text.Name == "BranchStatus" && ReferenceEquals(text.DataContext, busyBranch));
             var busyTime = Descendants<TextBlock>(details).Single(text => text.Name == "BranchTime" && ReferenceEquals(text.DataContext, busyBranch));
-            Assert(busyStatus.IsVisible && busyStatus.Text.Contains("工作中", StringComparison.Ordinal) && !busyTime.IsVisible
+            Assert(busyStatus.IsVisible && busyStatus.Text.Contains("工作中", StringComparison.Ordinal) && busyTime.IsVisible
                 && busyBranch.RailStatusTone == "working"
                 && Equals(busyStatus.Foreground, details.FindResource("Brush.AccentStrong")),
-                "a running branch did not replace the secondary time with its live confirmed working status");
+                "a running branch did not surface its live confirmed working status on row 2 while keeping time on row 1");
 
             // Legacy / pre-E5 unconfirmed processing must stay visible and must NOT claim "working" tone or AccentStrong.
             var previousLanguage = AppLocalization.Current.Choice;
@@ -271,7 +271,7 @@ internal static class RailAvatarChecks
                 busyBranch.ApplySession(legacySummary);
                 Drain();
                 Assert(busyBranch.HasRailAttention && busyBranch.RailStatusTone == "processing"
-                    && busyStatus.IsVisible && !busyTime.IsVisible
+                    && busyStatus.IsVisible && busyTime.IsVisible
                     && busyStatus.Text == "处理中 · 原生进展未确认 · 1 位好友"
                     && Equals(busyStatus.Foreground, details.FindResource("Brush.TextMuted"))
                     && !Equals(busyStatus.Foreground, details.FindResource("Brush.AccentStrong")),
@@ -309,7 +309,7 @@ internal static class RailAvatarChecks
                 busyBranch.ApplySession(new BranchSessionSummary(2, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1, Retrying: 1));
                 Drain();
                 Assert(busyBranch.HasRailAttention && busyBranch.RailStatusTone == "retrying"
-                    && busyStatus.IsVisible && !busyTime.IsVisible
+                    && busyStatus.IsVisible && busyTime.IsVisible
                     && busyStatus.Text.StartsWith("连不上服务，重试中", StringComparison.Ordinal)
                     && Equals(busyStatus.Foreground, details.FindResource("Brush.Warning")),
                     $"retrying branch was hidden or wrong tone: tone={busyBranch.RailStatusTone}, text='{busyStatus.Text}'");
@@ -339,15 +339,14 @@ internal static class RailAvatarChecks
             busyBranch.ApplySession(new BranchSessionSummary(2, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1, Blocked: 1));
             Drain();
             var mixedStatuses = Descendants<TextBlock>(details).Where(text => ReferenceEquals(text.DataContext, busyBranch)
-                && text.IsVisible && (text.Name is "BranchStatus" or "BranchTime")).ToArray();
-            Assert(mixedStatuses.Length == 1 && mixedStatuses[0].Name == "BranchStatus",
+                && text.IsVisible && text.Name == "BranchStatus").ToArray();
+            Assert(mixedStatuses.Length == 1 && mixedStatuses[0].Text.StartsWith("工作中", StringComparison.Ordinal),
                 $"a mixed working/blocked branch rendered {string.Join(" | ", mixedStatuses.Select(text => text.Name + ":" + text.Text))}");
             busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Blocked: 1));
             Drain();
             var blockedStatuses = Descendants<TextBlock>(details).Where(text => ReferenceEquals(text.DataContext, busyBranch)
-                && text.IsVisible && (text.Name is "BranchStatus" or "BranchTime")).ToArray();
-            Assert(blockedStatuses.Length == 1 && blockedStatuses[0].Name == "BranchStatus"
-                && blockedStatuses[0].Text.Contains("接入受阻", StringComparison.Ordinal),
+                && text.IsVisible && text.Name == "BranchStatus").ToArray();
+            Assert(blockedStatuses.Length == 1 && blockedStatuses[0].Text.Contains("接入受阻", StringComparison.Ordinal),
                 $"a blocked-only branch did not show one blocking status: {string.Join(" | ", blockedStatuses.Select(text => text.Name + ":" + text.Text))}");
             busyBranch.ApplySession(new BranchSessionSummary(1, true, null, 0, false, DateTimeOffset.UtcNow, Working: 1));
             Drain();

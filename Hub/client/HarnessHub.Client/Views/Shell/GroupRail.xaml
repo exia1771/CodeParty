@@ -94,6 +94,38 @@
             </Setter>
         </Style>
 
+        <Style x:Key="RailBrandToggle" TargetType="ToggleButton">
+            <Setter Property="Width" Value="44" />
+            <Setter Property="Height" Value="40" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="behaviors:Motion.PressFeedback" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Grid Background="Transparent">
+                            <Border x:Name="ActionSurface" CornerRadius="10" Background="Transparent" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ActionSurface" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ActionSurface" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="RailAction" TargetType="ButtonBase" BasedOn="{StaticResource IconButton}">
             <Setter Property="Width" Value="44" />
             <Setter Property="Height" Value="38" />
@@ -294,7 +326,7 @@
         </ContextMenu>
     </UserControl.Resources>
 
-    <Border Width="72" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0">
+    <Border Width="72" Background="{DynamicResource Brush.BackdropSolid}" BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="0,0,1,0">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -302,13 +334,15 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,6,0,4" KeyboardNavigation.TabNavigation="Local">
-                <ToggleButton x:Name="ExpandAction" Style="{StaticResource IconButton}" Width="44" Height="40" Content="&#xE700;" FontSize="16"
+            <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,10,0,4" KeyboardNavigation.TabNavigation="Local">
+                <ToggleButton x:Name="ExpandAction" Style="{StaticResource RailBrandToggle}"
                               IsChecked="{Binding IsRailExpanded}" ToolTip="{loc:T Shell.0184}"
-                              AutomationProperties.Name="{loc:T Shell.0185}" Margin="0,1">
+                              AutomationProperties.Name="{loc:T Shell.0185}" Margin="0,1,0,3">
+                    <controls:BrandToggleIcon x:Name="BrandIcon" Width="32" Height="32"
+                                              IsExpanded="{Binding IsRailExpanded}" />
                 </ToggleButton>
-                <Button x:Name="RailSearchButton" Style="{StaticResource IconButton}" Width="44" Height="40" HorizontalAlignment="Center" Command="{Binding OpenSearchCommand}"
-                        ToolTip="{loc:T Shell.0186}" AutomationProperties.Name="{loc:T Chat.0141}" Margin="0,2,0,1">
+                <Button x:Name="RailSearchButton" Style="{StaticResource IconButton}" Width="44" Height="38" HorizontalAlignment="Center" Command="{Binding OpenSearchCommand}"
+                        ToolTip="{loc:T Shell.0186}" AutomationProperties.Name="{loc:T Chat.0141}" Margin="0,1">
                     <controls:HubIcon Kind="Search" />
                 </Button>
             </StackPanel>

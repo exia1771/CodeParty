@@ -131,6 +131,7 @@ public sealed partial class GroupViewModel : ObservableObject
             OnPropertyChanged(nameof(LastTimeText));
             OnPropertyChanged(nameof(LastActivityAt));
             RaiseFolderLock();
+            SyncViewedBranchLiveTraceSummary();
         };
         InitializeApprovalRuns();
         ObserveLanguage<GroupViewModel>(static self =>
@@ -1984,7 +1985,10 @@ public sealed partial class GroupViewModel : ObservableObject
     private void OnBranchesChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
         if (args.PropertyName is nameof(ConversationBranchesViewModel.ViewedBranchId) or nameof(ConversationBranchesViewModel.IsListLoaded))
+        {
             RefreshSideQuestionRecipient();
+            SyncViewedBranchLiveTraceSummary();
+        }
         if (args.PropertyName == nameof(ConversationBranchesViewModel.HasNoBranches))
         {
             OnPropertyChanged(nameof(CanSend));
@@ -2814,6 +2818,42 @@ public sealed partial class GroupViewModel : ObservableObject
                 System.Threading.Thread.Sleep(30);
             }
         }
+    }
+
+    private void SyncViewedBranchLiveTraceSummary()
+    {
+        var viewed = branches?.ViewedBranch ?? RailBranches.FirstOrDefault(item => item.IsViewed);
+        if (viewed is null) return;
+        if (timelineFolderBranchId is { } timelineBranch && timelineBranch != viewed.BranchId) return;
+        if (LastMessage is { } message)
+        {
+            var body = FormatLiveBranchSnippet(message);
+            if (!string.IsNullOrEmpty(body))
+            {
+                viewed.SetLiveTraceSummary(string.IsNullOrWhiteSpace(message.AuthorName) ? body : $"{message.AuthorName}：{body}");
+                return;
+            }
+        }
+        if (!IsHistoryLoading && timelineFolderBranchId == viewed.BranchId && Items.Count == 0)
+            viewed.SetLiveTraceSummary(null);
+    }
+
+    private static string? FormatLiveBranchSnippet(MessageItemViewModel message)
+    {
+        if (!string.IsNullOrWhiteSpace(message.Body))
+        {
+            foreach (var rawLine in message.Body.Split('\n'))
+            {
+                var trimmed = rawLine.Trim();
+                if (trimmed.Length == 0 || trimmed.StartsWith("```", StringComparison.Ordinal)) continue;
+                while (trimmed.Length > 0 && (trimmed[0] == '#' || trimmed[0] == '>'))
+                    trimmed = trimmed[1..].TrimStart();
+                if (trimmed.Length == 0) continue;
+                return Shorten(trimmed, 72);
+            }
+        }
+        if (message.HasAttachments) return "[附件]";
+        return null;
     }
 
     private static string Shorten(string text, int length)

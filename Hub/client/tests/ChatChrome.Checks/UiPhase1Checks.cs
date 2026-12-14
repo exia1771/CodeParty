@@ -265,12 +265,14 @@ internal static class UiPhase1Checks
             Assert(tokenItems.Count(item => item.TokenText is not null) == 2
                 && tokenItems.Where(item => item.TokenText is not null).All(item =>
                     item.TokenText!.StartsWith("≈", StringComparison.Ordinal) && item.TokenText != "≈0"
-                    && Equals(rows.Single(row => ReferenceEquals(row.DataContext, item)).ToolTip, item.TokenTip)),
-                "details lost token estimates, fabricated unknown totals as zero, or dropped the hover detail");
+                    && !string.IsNullOrWhiteSpace(item.TokenTip))
+                && rows.All(row => row.ToolTip is null),
+                "details lost token estimates, fabricated unknown totals as zero, or retained redundant branch hover tooltips");
             Assert(Descendants<TextBlock>(details).Count(text => text.Name == "BranchTime" && text.IsVisible && text.Text.Length > 0) == 3,
                 "details lost branch activity times");
-            Assert(Descendants<Ellipse>(details).Count(shape => shape.Name == "StatusRing") == 3,
-                "details lost the distinct branch status rings");
+            Assert(Descendants<Grid>(details).Count(grid => grid.Name == "StatusIndicator" && grid.IsVisible) == 1
+                && Descendants<Grid>(details).Count(grid => grid.Name == "StatusIndicator" && !grid.IsVisible) == 2,
+                "only the running branch should show a status indicator while idle rows stay clean");
             Assert(Descendants<Border>(details).Where(border => border.Name == "BranchActions")
                 .All(actions => actions.Opacity == 0 && !actions.IsHitTestVisible),
                 "branch actions appeared before pointer hover or keyboard focus");
