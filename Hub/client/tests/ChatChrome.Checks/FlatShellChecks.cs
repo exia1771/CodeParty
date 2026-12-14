@@ -203,7 +203,7 @@ internal static class FlatShellChecks
                 "chat header still contains the moved BackgroundTasksSlot button");
             Assert(chat.FindName("PanelToggleButton") is null && chat.FindName("ConversationMoreButton") is null
                 && chat.FindName("FolderInfoButton") is null && chat.FindName("MembersAndTasksButton") is Button { IsVisible: true }
-                && chat.FindName("SearchButton") is Button { IsVisible: false },
+                && chat.FindName("SearchButton") is null or Button { IsVisible: false },
                 "the project-free group must expose members directly without unavailable search or legacy menu");
             Assert(chat.FindName("EditGroupButton") is null && chat.FindName("InviteButton") is null && chat.FindName("DecisionRulesButton") is null,
                 "group editor actions still appear in the header");
