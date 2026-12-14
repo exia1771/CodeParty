@@ -79,12 +79,12 @@ internal static class FlatShellChecks
             var navigation = (HarnessHub.Client.Views.Shell.GroupRail)rail;
             Assert(navigation.FindName("WindowMenuButton") is null, "obsolete bottom window menu remains");
 
-            // UX-03.02/03: the second-level list does not repeat the chat title at display size, the
-            // empty list is a compact action instead of a blank column, and it has a direct collapse path.
+            // UX-03.02/03 & v9: the second-level list shows a compact medium-weight header (not a display heading),
+            // the empty list is a compact action instead of a blank column, and collapse lives on the left rail's double-bubble brand toggle.
             var detailsPane = (HarnessHub.Client.Views.Shell.GroupRailDetails)window.FindName("RailDetails");
             var detailsTitle = (TextBlock)detailsPane.FindName("DetailsTitle");
-            Assert(detailsTitle.FontSize <= 13 && Equals(detailsTitle.Foreground, detailsTitle.FindResource("Brush.TextMuted")),
-                $"rail details still repeats the chat title at {detailsTitle.FontSize} DIP or primary emphasis");
+            Assert(detailsTitle.FontSize <= 14.5 && detailsTitle.FontWeight == FontWeights.Medium,
+                $"rail details header should stay compact at {detailsTitle.FontSize} DIP / {detailsTitle.FontWeight}");
             var emptyBranches = (FrameworkElement)detailsPane.FindName("EmptyBranches");
             var emptyCreate = (Button)detailsPane.FindName("EmptyCreateBranchButton");
             Assert(emptyBranches.IsVisible && emptyBranches.ActualHeight <= 110 && emptyCreate.IsVisible
@@ -116,11 +116,16 @@ internal static class FlatShellChecks
             model.SelectedGroup = target;
             model.IsRailExpanded = true;
             Drain();
-            var collapse = (Button)detailsPane.FindName("CollapseDetailsButton");
-            Assert(collapse.IsVisible, "the second-level list has no direct collapse action");
-            collapse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(detailsPane.FindName("CollapseDetailsButton") is null,
+                "v9 removed the redundant collapse button inside the second-level list");
+            var brandToggle = (ToggleButton)navigation.FindName("ExpandAction");
+            var brandIcon = (BrandToggleIcon)navigation.FindName("BrandIcon");
+            Assert(brandToggle.IsVisible && brandIcon.IsVisible && brandIcon.IsExpanded,
+                "left rail brand toggle icon is missing or out of sync with expanded state");
+            brandToggle.IsChecked = false;
             Drain();
-            Assert(!model.IsRailExpanded && !detailsPane.IsVisible, "the collapse action did not close the second-level list");
+            Assert(!model.IsRailExpanded && !detailsPane.IsVisible && !brandIcon.IsExpanded,
+                "the brand toggle did not close the second-level list");
             model.IsRailExpanded = true;
             Drain();
 
@@ -198,7 +203,7 @@ internal static class FlatShellChecks
                 "chat header still contains the moved BackgroundTasksSlot button");
             Assert(chat.FindName("PanelToggleButton") is null && chat.FindName("ConversationMoreButton") is null
                 && chat.FindName("FolderInfoButton") is null && chat.FindName("MembersAndTasksButton") is Button { IsVisible: true }
-                && chat.FindName("SearchButton") is Button { IsVisible: false },
+                && chat.FindName("SearchButton") is null or Button { IsVisible: false },
                 "the project-free group must expose members directly without unavailable search or legacy menu");
             Assert(chat.FindName("EditGroupButton") is null && chat.FindName("InviteButton") is null && chat.FindName("DecisionRulesButton") is null,
                 "group editor actions still appear in the header");

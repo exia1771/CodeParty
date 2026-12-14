@@ -1660,13 +1660,6 @@
                                           Click="OnListTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabList}" />
                         </StackPanel>
                         <WrapPanel x:Name="HeaderTools" Margin="0,0,0,4" WindowChrome.IsHitTestVisibleInChrome="True">
-                            <Button x:Name="SearchButton" Style="{StaticResource IconButton}" Width="34" Height="34"
-                                    Command="ApplicationCommands.Find" CommandTarget="{Binding ElementName=Root}"
-                                    CommandParameter="{Binding RelativeSource={RelativeSource Self}}"
-                                    Visibility="{Binding Search.CanOpen, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                                    ToolTip="{loc:T Chat.0141}" AutomationProperties.Name="{loc:T Chat.0141}" AutomationProperties.AcceleratorKey="Ctrl+F">
-                                <controls:HubIcon Kind="Search" Width="16" Height="16" />
-                            </Button>
                             <Button x:Name="MembersAndTasksButton" Style="{StaticResource IconButton}" Width="34" Height="34"
                                     Click="OnMembersAndTasksClick" ToolTip="{loc:T Chat.Header.MembersAndTasks}"
                                     Visibility="{Binding SelectedGroup.Branches.ViewedBranch.IsSideQuestion, Converter={StaticResource CollapsedWhen}, FallbackValue=Visible}"

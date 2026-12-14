@@ -40,6 +40,7 @@ public sealed partial class GroupViewModel
     {
         TimelineActivitiesChanged?.Invoke();
         chatStream?.RefreshActivities(revisions);
+        SyncViewedBranchLiveTraceSummary();
     }
 
     /// <summary>Default deterministic attribution store aligned with Sol's 4-map contract.</summary>

@@ -7,7 +7,7 @@
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:settings="clr-namespace:HarnessHub.Client.Views.Settings">
     <!-- 浮在会话上方，用不透明的密玻璃底：透视玻璃会把停靠面板的 Brush.Glass.Fill 换成薄雾，浮层若跟着变透明就读不清（2026-11-09 Exia：“快捷设置直接纯透明了”） -->
-    <controls:GlassCard CornerRadius="8" HasShadow="False" Padding="18,14,18,16" Background="{DynamicResource Brush.Glass.FillDense}">
+    <controls:GlassCard CornerRadius="12" HasShadow="False" Padding="18,14,18,16" Background="{DynamicResource Brush.Glass.FillDense}">
         <StackPanel DataContext="{Binding Settings}">
             <DockPanel Margin="0,0,0,8">
                 <Button x:Name="CloseButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="11"
@@ -37,14 +37,14 @@
             </Border>
             <TextBlock Text="{Binding CloseHint}" Style="{StaticResource Text.Caption}" Margin="0,8,0,12" TextWrapping="Wrap" />
 
-            <Border Height="1" Background="{DynamicResource Brush.Border}" Margin="0,0,0,10" />
+            <Border Height="1" Background="{DynamicResource Brush.BorderHairline}" Margin="0,0,0,10" />
             <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}" Margin="0,0,0,8"
                     Visibility="{Binding DataContext.Update.HasAvailableUpdate, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                     Command="{Binding DataContext.OpenUpdateSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                     AutomationProperties.Name="{loc:T Settings.0545}">
                 <DockPanel>
                     <Ellipse DockPanel.Dock="Right" Width="8" Height="8" Fill="{DynamicResource Brush.AccentStrong}" Margin="10,0,0,0" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding DataContext.Update.LatestVersionText, RelativeSource={RelativeSource AncestorType=UserControl}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding DataContext.Update.LatestVersionText, RelativeSource={RelativeSource AncestorType=UserControl}}" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
                 </DockPanel>
             </Button>
             <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FontFamily="{DynamicResource Font.Menu}" FontSize="{DynamicResource Size.Menu}"
@@ -53,7 +53,7 @@
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Right" Style="{StaticResource Text.Icon}" Text="&#xE8A7;" FontSize="12" Margin="10,0,0,0" />
                     <StackPanel>
-                        <TextBlock Text="{loc:T Settings.0309}" FontWeight="SemiBold" />
+                        <TextBlock Text="{loc:T Settings.0309}" FontWeight="Medium" />
 
                     </StackPanel>
                 </DockPanel>

@@ -15,6 +15,7 @@ public sealed partial class QueryService
     {
         public required Message Message { get; init; }
         public long Seq { get; init; }
+        public int Scope { get; init; }
     }
 
     // These cursors are request bindings, never authorization credentials. No source text is stored.
@@ -27,19 +28,46 @@ public sealed partial class QueryService
         where message.ProjectId == projectId && created.ProjectId == projectId && created.Type == "message.created"
         select new CreationRow { Message = message, Seq = created.Seq };
 
-    public async Task<PageResult<MessageSearchHitView>> SearchMessagesAsync(
-        Guid projectId, string query, string? cursor, CancellationToken cancellationToken = default)
+    public Task<PageResult<MessageSearchHitView>> SearchMessagesAsync(
+        Guid projectId, string query, string? cursor, CancellationToken cancellationToken = default) =>
+        SearchBodyAsync(projectId, null, null, query, cursor, cancellationToken);
+
+    public Task<PageResult<MessageSearchHitView>> SearchGlobalMessagesAsync(Guid projectId, Guid? viewedBranchId,
+        IReadOnlyList<Guid> otherProjectIds, string query, string? cursor, CancellationToken cancellationToken = default)
+    {
+        if (!accessor.Current.IsAdmin) throw Fail.NotFound("Project");
+        return SearchBodyAsync(projectId, viewedBranchId, otherProjectIds, query, cursor, cancellationToken);
+    }
+
+    private async Task<PageResult<MessageSearchHitView>> SearchBodyAsync(Guid projectId, Guid? viewedBranchId,
+        IReadOnlyList<Guid>? otherProjectIds, string query, string? cursor, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         await using var session = await sessions.BeginReadAsync(cancellationToken);
         _ = LoadProject(session, projectId);
         SearchText.ValidateQuery(query);
+        var kind = otherProjectIds is null ? "search" : "global-search";
         var hash = CanonicalJson.Sha256(query);
         var creations = MessageCreations(session, projectId);
+        if (otherProjectIds is not null)
+        {
+            var ids = otherProjectIds.Append(projectId).Distinct().Order().ToArray();
+            hash = CanonicalJson.Sha256($"{hash}/{viewedBranchId:N}/{string.Join(',', ids)}");
+            creations = from message in ConversationBranches.VisibleMessages(session)
+                        join project in session.QueryNoTracking<Project>() on message.ProjectId equals project.Id
+                        join created in session.QueryNoTracking<EventRecord>() on message.Id equals created.EntityId
+                        where ids.Contains(project.Id) && project.ArchivedAt == null && project.ConversationKind != "task"
+                            && created.ProjectId == project.Id && created.Type == "message.created"
+                        select new CreationRow
+                        {
+                            Message = message, Seq = created.Seq,
+                            Scope = message.ProjectId != projectId ? 2 : message.BranchId == viewedBranchId ? 0 : 1
+                        };
+        }
         cancellationToken.ThrowIfCancellationRequested();
         var maximum = creations.Select(row => (long?)row.Seq).Max() ?? 0;
         var state = cursor is null ? null : ReadHistoryCursor(cursor);
-        if (state is not null && (state.Kind != "search" || state.Project != projectId ||
+        if (state is not null && (state.Kind != kind || state.Project != projectId ||
             state.QueryHash != hash || state.Target is not null || state.Root is not null || state.Direction != "older" ||
             state.Upper > maximum)) throw InvalidHistoryCursor();
         var upper = state?.Upper ?? maximum;
@@ -49,11 +77,22 @@ public sealed partial class QueryService
         if (state is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!matches.Any(row => row.Seq == state.Boundary)) throw InvalidHistoryCursor();
-            matches = matches.Where(row => row.Seq < state.Boundary);
+            if (otherProjectIds is null)
+            {
+                if (!matches.Any(row => row.Seq == state.Boundary)) throw InvalidHistoryCursor();
+                matches = matches.Where(row => row.Seq < state.Boundary);
+            }
+            else
+            {
+                var scope = matches.Where(row => row.Seq == state.Boundary).Select(row => (int?)row.Scope).SingleOrDefault()
+                    ?? throw InvalidHistoryCursor();
+                matches = matches.Where(row => row.Scope > scope || row.Scope == scope && row.Seq < state.Boundary);
+            }
         }
         cancellationToken.ThrowIfCancellationRequested();
-        var rows = matches.OrderByDescending(row => row.Seq).Take(options.PageSizeEffective + 1).ToList();
+        var ordered = otherProjectIds is null ? matches.OrderByDescending(row => row.Seq)
+            : matches.OrderBy(row => row.Scope).ThenByDescending(row => row.Seq);
+        var rows = ordered.Take(options.PageSizeEffective + 1).ToList();
         var hasMore = rows.Count > options.PageSizeEffective;
         if (hasMore) rows.RemoveAt(rows.Count - 1);
         cancellationToken.ThrowIfCancellationRequested();
@@ -61,22 +100,28 @@ public sealed partial class QueryService
         var threadIds = rows.Select(row => row.Message.ParentMessageId ?? row.Message.Id).Distinct().ToArray();
         cancellationToken.ThrowIfCancellationRequested();
         // One aggregate row per thread in this page; reply bodies and private thoughts are never loaded.
-        var replyCounts = threadIds.Length == 0 ? new Dictionary<Guid, int>() : ConversationBranches.VisibleMessages(session)
-            .Where(message => message.ProjectId == projectId && message.ParentMessageId != null && threadIds.Contains(message.ParentMessageId.Value))
-            .GroupBy(message => message.ParentMessageId)
-            .Select(group => new { ThreadId = group.Key!.Value, Count = group.Count() })
-            .ToDictionary(group => group.ThreadId, group => group.Count);
+        var projects = rows.Select(row => row.Message.ProjectId).Distinct().ToArray();
+        var replyCounts = threadIds.Length == 0 ? new Dictionary<(Guid, Guid), int>() : ConversationBranches.VisibleMessages(session)
+            .Where(message => projects.Contains(message.ProjectId) && message.ParentMessageId != null && threadIds.Contains(message.ParentMessageId.Value))
+            .GroupBy(message => new { message.ProjectId, message.ParentMessageId })
+            .Select(group => new { group.Key.ProjectId, ThreadId = group.Key.ParentMessageId!.Value, Count = group.Count() })
+            .ToDictionary(group => (group.ProjectId, group.ThreadId), group => group.Count);
+        var branchIds = rows.Select(row => row.Message.BranchId).Distinct().ToArray();
+        var titles = otherProjectIds is null || rows.Count == 0 ? null : session.QueryNoTracking<ConversationBranch>()
+            .Where(branch => projects.Contains(branch.ProjectId) && branchIds.Contains(branch.BranchId))
+            .ToDictionary(branch => (branch.ProjectId, branch.BranchId), branch => branch.Title);
         cancellationToken.ThrowIfCancellationRequested();
         var items = new List<MessageSearchHitView>(rows.Count);
         foreach (var row in rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var message = row.Message;
-            var replyCount = replyCounts.GetValueOrDefault(message.ParentMessageId ?? message.Id);
+            var replyCount = replyCounts.GetValueOrDefault((message.ProjectId, message.ParentMessageId ?? message.Id));
             var (excerpt, start) = SearchText.Excerpt(message.Body, normalized);
             items.Add(new MessageSearchHitView
             {
-                MessageId = message.Id, ProjectId = projectId, ParentMessageId = message.ParentMessageId,
+                MessageId = message.Id, ProjectId = message.ProjectId, ParentMessageId = message.ParentMessageId,
+                BranchTitle = titles?.GetValueOrDefault((message.ProjectId, message.BranchId)),
                 HasThread = message.ParentMessageId is not null || replyCount > 0, ThreadReplyCount = replyCount,
                 ThreadId = message.ParentMessageId ?? message.Id, AuthorAgentId = message.AuthorAgentId,
                 AuthorName = names.Of(message),
@@ -86,7 +131,7 @@ public sealed partial class QueryService
         return new PageResult<MessageSearchHitView>
         {
             Items = items,
-            NextCursor = hasMore ? WriteHistoryCursor(new(1, "search", projectId, hash, null, null, upper, rows[^1].Seq, "older")) : null
+            NextCursor = hasMore ? WriteHistoryCursor(new(1, kind, projectId, hash, null, null, upper, rows[^1].Seq, "older")) : null
         };
     }
 

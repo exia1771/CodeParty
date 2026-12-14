@@ -67,12 +67,7 @@ public sealed partial class MainWindowViewModel
         get
         {
             if (SelectedGroup is not { } group) return null;
-            if (group.IsDirect && group.DirectAgentId is { } agentId)
-            {
-                return RailEntries.FirstOrDefault(entry => entry.Friend?.AgentId == agentId);
-            }
-
-            return RailEntries.FirstOrDefault(entry => ReferenceEquals(entry.Group, group));
+            return RailEntries.FirstOrDefault(entry => ReferenceEquals(entry.Conversation, group));
         }
         set
         {

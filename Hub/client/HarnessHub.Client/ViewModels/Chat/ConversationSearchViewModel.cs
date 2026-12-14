@@ -15,6 +15,11 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
 {
     private readonly ServiceGateway gateway;
     private readonly AttachmentFiles? attachments;
+    private readonly IReadOnlyCollection<GroupViewModel>? conversations;
+    private readonly Func<GroupViewModel, Guid?, Guid, Task>? navigateGlobal;
+    private Dictionary<Guid, GroupViewModel> otherGroups = [];
+    private Guid? preferredBranch;
+    private bool localSearch;
     private GroupViewModel? group;
     private CancellationTokenSource? searchCancellation;
     private CancellationTokenSource? contextCancellation;
@@ -53,10 +58,13 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
     private bool showsBackground;
     private bool sectionChosen;
 
-    public ConversationSearchViewModel(ServiceGateway gateway, AttachmentFiles? attachments = null)
+    public ConversationSearchViewModel(ServiceGateway gateway, AttachmentFiles? attachments = null,
+        IReadOnlyCollection<GroupViewModel>? conversations = null, Func<GroupViewModel, Guid?, Guid, Task>? navigateGlobal = null)
     {
         this.gateway = gateway;
         this.attachments = attachments;
+        this.conversations = conversations;
+        this.navigateGlobal = navigateGlobal;
         OpenCommand = new RelayCommand(Open, () => CanOpen);
         CloseCommand = new RelayCommand(Close);
         SearchCommand = new RelayCommand(() => _ = SearchAsync(), () => IsOpen && !IsSearching);
@@ -66,20 +74,20 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
         // branch-sessions §11: viewing is local everywhere, so a hit in another branch browses there, then jumps. A branch window
         // is pinned to its branch: a hit elsewhere opens that branch in its own window instead.
         JumpHitCommand = new RelayCommand(value => { if (value is MessageSearchHitViewModel hit) _ = JumpHitAsync(hit); },
-            value => value is MessageSearchHitViewModel hit && (!hit.IsOtherBranch || hit.BrowsesLocally && group?.Branches is { IsSupported: true })
+            value => value is MessageSearchHitViewModel hit && (navigateGlobal is not null || !hit.IsOtherBranch || hit.BrowsesLocally && group?.Branches is { IsSupported: true })
                 && CurrentHit(hit) && !IsJumping);
         // conversation-branches §4: a hit in another branch never jumps the timeline; view it read-only or switch explicitly.
         ViewHitContextCommand = new RelayCommand(value => { if (value is MessageSearchHitViewModel hit) _ = ViewHitContextAsync(hit); },
             value => value is MessageSearchHitViewModel hit && CurrentHit(hit) && !IsJumping);
         SwitchHitBranchCommand = new RelayCommand(value => { if (value is MessageSearchHitViewModel { BranchId: { } branch } && group?.Branches is { } branches) _ = branches.RequestSwitchToAsync(branch); },
-            value => value is MessageSearchHitViewModel { IsOtherBranch: true } hit && CurrentHit(hit) && group?.Branches is { IsSupported: true });
+            value => value is MessageSearchHitViewModel { OffersSwitch: true } hit && CurrentHit(hit) && group?.Branches is { IsSupported: true });
         OlderCommand = new RelayCommand(() => _ = LoadContextPageAsync(olderCursor), () => olderCursor is not null && !IsContextLoading);
         NewerCommand = new RelayCommand(() => _ = LoadContextPageAsync(newerCursor), () => newerCursor is not null && !IsContextLoading);
         BackToHitCommand = new RelayCommand(() => _ = BackToHitAsync(), () => hitTarget is not null && !IsContextLoading);
         OpenThreadCommand = new RelayCommand(value => { if (value is HistoryMessageViewModel message) _ = OpenThreadAsync(message); },
             value => value is HistoryMessageViewModel { CanOpenThread: true } && !IsThread && !IsContextLoading && !IsJumping);
         JumpCommand = new RelayCommand(value => { if (value is HistoryMessageViewModel message) _ = JumpAsync(message); },
-            value => value is HistoryMessageViewModel message && IsOpen && !disposed && group?.Branches?.IsActive(message.BranchId) != false &&
+            value => value is HistoryMessageViewModel message && IsOpen && !disposed && (navigateGlobal is not null || group?.Branches?.IsActive(message.BranchId) != false) &&
                 (ContextItems.Contains(message) || ReferenceEquals(Root, message)) && !IsContextLoading && !IsJumping);
         CloseContextCommand = new RelayCommand(CloseContext);
         RevealBackgroundHitCommand = new RelayCommand(value => { if (value is BackgroundTaskSearchHitViewModel hit) _ = RevealBackgroundHitAsync(hit); },
@@ -108,9 +116,10 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
         if (chosen) sectionChosen = true;
         if (!SetProperty(ref showsBackground, background, nameof(ShowsBackground))) return;
         OnPropertyChanged(nameof(ShowsMessages));
+        OnPropertyChanged(nameof(ScopeHint));
     }
 
-    public string ScopeHint => Loc.T("Chat.0133");
+    public string ScopeHint => Loc.T(ShowsBackground || localSearch || conversations is null ? "Chat.0133" : "Chat.GlobalSearch.Scope");
     public string MessagesTabText => hasSearched ? Loc.F("Chat.0134", Results.Count, (HasMore ? "+" : string.Empty)) : Loc.T("Ui.0011");
     public string BackgroundTabText => hasSearchedBackground ? Loc.F("Chat.0135", BackgroundResults.Count, (backgroundTruncated ? "+" : string.Empty)) : Loc.T("Background.0032");
     public bool IsBackgroundSearching { get => isBackgroundSearching; private set { if (SetProperty(ref isBackgroundSearching, value)) BackgroundChanged(); } }
@@ -220,6 +229,8 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
         CancelSearch();
         CloseContext();
         Results.Clear();
+        otherGroups.Clear();
+        localSearch = false;
         nextCursor = null;
         hasSearched = false;
         ResetBackground();
@@ -238,7 +249,8 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
     private void OnViewedBranchChanged()
     {
         CancelJump();
-        for (var index = 0; index < Results.Count; index++) Results[index] = new(Results[index].Source, group?.Branches, BrowsesLocally(group));
+        for (var index = 0; index < Results.Count; index++)
+            if (Results[index].ProjectId == group?.ProjectId) Results[index] = ProjectHit(Results[index].Source, group);
         for (var index = 0; index < BackgroundResults.Count; index++)
             BackgroundResults[index] = new(BackgroundResults[index].Source, BackgroundResults[index].ProjectId, group?.Branches, BrowsesLocally(group));
         OnPropertyChanged(nameof(ContextBranchText));
@@ -286,7 +298,11 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
 
     /// <summary>Read-only history around a hit (any branch): the existing history window, nothing switches.</summary>
     public Task ViewHitContextAsync(MessageSearchHitViewModel hit) => CurrentHit(hit) && !IsJumping
-        ? OpenHistoryWindowAsync(hit.MessageId, hit.IsReply, hit.BranchId) : Task.CompletedTask;
+        ? OpenHistoryWindowAsync(hit.MessageId, hit.IsReply, hit.BranchId, hit.TargetGroup) : Task.CompletedTask;
+
+    private MessageSearchHitViewModel ProjectHit(MessageSearchHitView hit, GroupViewModel owner) =>
+        new(hit, owner.Branches, navigateGlobal is not null || BrowsesLocally(owner),
+            otherGroups.GetValueOrDefault(hit.ProjectId));
 
     public async Task SearchAsync(bool append = false)
     {
@@ -302,23 +318,57 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
         CancelSearch();
         var request = searchSerial;
         var cancellation = searchCancellation = new CancellationTokenSource();
-        if (!append) { Results.Clear(); nextCursor = null; hasSearched = false; CloseContext(); _ = SearchBackgroundAsync(owner, projectId, keyword); }
+        if (!append)
+        {
+            Results.Clear();
+            nextCursor = null;
+            hasSearched = false;
+            CloseContext();
+            preferredBranch = owner.PinnedBranchId ?? owner.Branches?.ViewedBranchId;
+            otherGroups = conversations?.Where(item => item is { IsListed: true, IsTaskConversation: false, ProjectId: { } id } && id != projectId)
+                .ToDictionary(item => item.ProjectId!.Value) ?? [];
+            localSearch = conversations is null;
+            OnPropertyChanged(nameof(ScopeHint));
+            _ = SearchBackgroundAsync(owner, projectId, keyword);
+        }
         Error = null;
         IsSearching = true;
         try
         {
-            var page = await gateway.QueryAsync((queries, token) => queries.SearchMessagesAsync(projectId, keyword, cursor, token), cancellation.Token);
+            var ids = otherGroups.Keys.ToArray();
+            var branchId = preferredBranch;
+            var global = !localSearch;
+            PageResult<MessageSearchHitView> page;
+            try
+            {
+                page = await gateway.QueryAsync((queries, token) => global
+                    ? queries.SearchGlobalMessagesAsync(projectId, branchId, ids, keyword, cursor, token)
+                    : queries.SearchMessagesAsync(projectId, keyword, cursor, token), cancellation.Token);
+            }
+            catch (Exception ex) when (global && !append && ex is NotSupportedException or HarnessHubBusinessException
+                { Code: BusinessErrorCodes.UnsupportedCapability or BusinessErrorCodes.UnsupportedContractVersion })
+            {
+                if (!SearchCurrent(owner, request)) return;
+                localSearch = true;
+                otherGroups.Clear();
+                OnPropertyChanged(nameof(ScopeHint));
+                page = await gateway.QueryAsync((queries, token) => queries.SearchMessagesAsync(projectId, keyword, null, token), cancellation.Token);
+            }
             if (!SearchCurrent(owner, request)) return;
             ObserveBranches();
-            if (page.Items.Any(hit => hit.BranchId is not null) && owner.Branches is { IsListLoaded: false } branches)
+            if (page.Items.Any(hit => hit.ProjectId == projectId && hit.BranchId is not null) && owner.Branches is { IsListLoaded: false } branches)
             {
                 // Branch names for hits outside the current branch; a failed read only leaves them generic.
                 await branches.EnsureListAsync();
                 if (!SearchCurrent(owner, request)) return;
             }
-            var known = Results.Select(hit => hit.MessageId).ToHashSet();
-            foreach (var hit in page.Items.Where(hit => hit.ProjectId == projectId && (hit.BranchId is not { } branch || !deletedBranches.Contains(branch))
-                && known.Add(hit.MessageId))) Results.Add(new(hit, owner.Branches, BrowsesLocally(owner)));
+            var known = Results.Select(hit => (hit.ProjectId, hit.MessageId)).ToHashSet();
+            foreach (var hit in page.Items)
+            {
+                if (hit.ProjectId != projectId && !otherGroups.ContainsKey(hit.ProjectId)) continue;
+                if (hit.BranchId is { } branch && deletedBranches.Contains(branch)) continue;
+                if (known.Add((hit.ProjectId, hit.MessageId))) Results.Add(ProjectHit(hit, owner));
+            }
             nextCursor = page.NextCursor;
             hasSearched = true;
             PreferNonEmptySection();
@@ -331,12 +381,18 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
     public Task OpenHitThreadAsync(MessageSearchHitViewModel hit)
     {
         if (!CurrentHit(hit) || !hit.HasThread || IsJumping) return Task.CompletedTask;
-        return OpenHistoryWindowAsync(hit.MessageId, true, hit.BranchId);
+        return OpenHistoryWindowAsync(hit.MessageId, true, hit.BranchId, hit.TargetGroup);
     }
 
     public Task JumpHitAsync(MessageSearchHitViewModel hit)
     {
         if (!CurrentHit(hit) || IsJumping) return Task.CompletedTask;
+        if (hit.IsOtherBranch && navigateGlobal is not null)
+        {
+            var target = hit.TargetGroup ?? group!;
+            Close();
+            return navigateGlobal(target, hit.BranchId, hit.MessageId);
+        }
         if (!hit.IsOtherBranch) return JumpMessageAsync(hit.MessageId, fromHit: true);
         return hit.BrowsesLocally && hit.BranchId is { } branch ? BrowseThenJumpAsync(hit.MessageId, branch) : Task.CompletedTask;
     }
@@ -488,7 +544,8 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
         CommandManager.InvalidateRequerySuggested();
     }
 
-    private bool CurrentHit(MessageSearchHitViewModel hit) => IsOpen && !disposed && group?.ProjectId == hit.ProjectId && Results.Contains(hit);
+    private bool CurrentHit(MessageSearchHitViewModel hit) => IsOpen && !disposed && Results.Contains(hit) &&
+        (group?.ProjectId == hit.ProjectId || hit.TargetGroup is { IsListed: true } target && conversations?.Contains(target) == true);
 
     public Task BackToHitAsync() => hitTarget is { } target ? LoadContextAsync(target, contextOpenThread, null, clear: true) : Task.CompletedTask;
 
@@ -498,11 +555,11 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
         return OpenHistoryWindowAsync(message.MessageId, true, message.BranchId);
     }
 
-    private async Task OpenHistoryWindowAsync(Guid target, bool openThread, Guid? branchId)
+    private async Task OpenHistoryWindowAsync(Guid target, bool openThread, Guid? branchId, GroupViewModel? destination = null)
     {
         if (disposed || group is not { } sourceGroup) return;
-        var child = new ConversationSearchViewModel(gateway, attachments);
-        child.SetConversation(sourceGroup);
+        var child = new ConversationSearchViewModel(gateway, attachments, navigateGlobal: navigateGlobal);
+        child.SetConversation(destination ?? sourceGroup);
         child.Open();
         child.hitTarget = target;
         child.contextBranchId = branchId;
@@ -511,6 +568,12 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
         {
             token.ThrowIfCancellationRequested();
             if (disposed || !ReferenceEquals(group, sourceGroup)) throw new OperationCanceledException(token);
+            if (navigateGlobal is not null && (destination is not null || sourceGroup.Branches?.IsActive(branchId) == false))
+            {
+                Close();
+                await navigateGlobal(destination ?? sourceGroup, branchId, messageId);
+                return;
+            }
             if (JumpRequested is not { } navigate) throw new InvalidOperationException("No navigation host");
             await navigate(messageId, token);
             token.ThrowIfCancellationRequested();
@@ -530,7 +593,7 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
 
     public Task JumpAsync(HistoryMessageViewModel message)
     {
-        if (!IsOpen || IsJumping || IsContextLoading || group is null || group.Branches?.IsActive(message.BranchId) == false ||
+        if (!IsOpen || IsJumping || IsContextLoading || group is null || navigateGlobal is null && group.Branches?.IsActive(message.BranchId) == false ||
             !(ContextItems.Contains(message) || ReferenceEquals(Root, message))) return Task.CompletedTask;
         return JumpMessageAsync(message.MessageId, fromHit: false);
     }
@@ -678,13 +741,15 @@ public sealed class ConversationSearchViewModel : ObservableObject, IDisposable
 /// <summary>Plain excerpt segments. No HTML/Markdown parsing is permitted here.</summary>
 public sealed class MessageSearchHitViewModel
 {
-    public MessageSearchHitViewModel(MessageSearchHitView hit, Branches.ConversationBranchesViewModel? branches = null, bool browsesLocally = false)
+    public MessageSearchHitViewModel(MessageSearchHitView hit, Branches.ConversationBranchesViewModel? branches = null,
+        bool browsesLocally = false, GroupViewModel? targetGroup = null)
     {
         Source = hit;
         BranchId = hit.BranchId;
-        IsOtherBranch = branches is not null && !branches.IsActive(hit.BranchId);
+        TargetGroup = targetGroup;
+        IsOtherBranch = targetGroup is not null || branches is not null && !branches.IsActive(hit.BranchId);
         BrowsesLocally = browsesLocally;
-        BranchName = hit.BranchId is { } branch ? branches?.TitleOf(branch) ?? Loc.T("Conn.0002") : null;
+        BranchName = hit.BranchId is { } branch ? hit.BranchTitle ?? (targetGroup is null ? branches : targetGroup.Branches)?.TitleOf(branch) ?? Loc.T("Conn.0002") : null;
         MessageId = hit.MessageId;
         ThreadId = hit.ThreadId;
         ProjectId = hit.ProjectId;
@@ -700,6 +765,7 @@ public sealed class MessageSearchHitViewModel
         After = hit.Excerpt[(start + length)..];
     }
     public MessageSearchHitView Source { get; }
+    internal GroupViewModel? TargetGroup { get; }
     public Guid MessageId { get; }
     public Guid? BranchId { get; }
 
@@ -713,7 +779,8 @@ public sealed class MessageSearchHitViewModel
     public bool CanJumpHere => !IsOtherBranch || BrowsesLocally;
     public bool OffersSwitch => IsOtherBranch && !BrowsesLocally;
     public string? BranchName { get; }
-    public string? BranchText => IsOtherBranch ? Loc.F("Chat.0167", BranchName, (BrowsesLocally ? Loc.T("Chat.0165") : Loc.T("Chat.0166"))) : null;
+    public string? BranchText => TargetGroup is { } other ? BranchName is null ? other.Name : $"{other.Name} · {BranchName}"
+        : IsOtherBranch ? Loc.F("Chat.0167", BranchName, (BrowsesLocally ? Loc.T("Chat.0165") : Loc.T("Chat.0166"))) : null;
     public string JumpTip => IsOtherBranch ? Loc.F("Chat.0168", BranchName) : Loc.T("Chat.0169");
     public Guid ThreadId { get; }
     public Guid ProjectId { get; }

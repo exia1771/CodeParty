@@ -7,6 +7,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
@@ -69,7 +70,7 @@ internal static class ChatWindowEditChecks
 
     private static void CheckHeaderPanels(Window owner, ChatView chat)
     {
-        var search = (Button)chat.FindName("SearchButton");
+        Assert(chat.FindName("SearchButton") is null, "duplicate search action in header");
         var members = (Button)chat.FindName("MembersAndTasksButton");
         var filter = (ToggleButton)chat.FindName("ListFilterButton");
         var palette = (SearchPalette)chat.FindName("SearchPalette");
@@ -96,20 +97,26 @@ internal static class ChatWindowEditChecks
         Assert(panel.IsShown, "member panel did not open");
         Click(members);
         Assert(!panel.IsShown, "second member click did not close the panel");
-        Click(search);
+        if (owner is MainWindow main)
+            Click((Button)((GroupRail)main.FindName("Rail")).FindName("RailSearchButton"));
+        else
+            ApplicationCommands.Find.Execute(null, chat);
+        Drain();
         Assert(palette.IsOpen, "search did not open");
         ApplicationCommands.Find.Execute(null, chat);
         Drain();
         Assert(palette.IsOpen, "Ctrl+F toggled the open search palette");
-        Click(search);
-        Assert(!palette.IsOpen, "second search click did not close the palette");
+        Click(Descendants<Button>(palette).Single(button => button.IsVisible && button.Content is HubIcon { Kind: "Close" }));
+        WaitUntil(() => !palette.IsVisible);
+        Assert(!palette.IsOpen, "search did not close");
         Click(filter);
         Assert(popup.IsOpen, "filter did not open");
         Click(filter);
         Assert(!popup.IsOpen && filter.IsChecked == false, "second filter click did not close the popup");
 
         Click(members);
-        Click(search);
+        ApplicationCommands.Find.Execute(null, chat);
+        Drain();
         Assert(!panel.IsShown && palette.IsOpen, "search left the members panel open");
         Click(filter);
         Assert(!palette.IsOpen && popup.IsOpen, "filter left search open");

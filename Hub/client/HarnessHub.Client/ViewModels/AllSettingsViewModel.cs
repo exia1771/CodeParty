@@ -253,6 +253,7 @@ public sealed class AllSettingsViewModel : ObservableObject
     /// <summary>该页面当前是否可用（与搜索无关）。</summary>
     internal bool IsAvailable(SettingsCategory value) => value switch
     {
+        SettingsCategory.Deleted => false,
         SettingsCategory.DecisionProviders or SettingsCategory.DecisionPresets => ShowsDecisionNav,
         SettingsCategory.Proxy or SettingsCategory.Server => HasServer,
         // Key Vault 入口由客户端适配器决定；服务端能力只影响页面内的不可用提示。
@@ -267,6 +268,12 @@ public sealed class AllSettingsViewModel : ObservableObject
         get => category;
         set
         {
+            // 已删除设置页入口已移除，历史调用落回外观页；底层删除/归档语义保留。
+            if (value == SettingsCategory.Deleted)
+            {
+                value = SettingsCategory.Appearance;
+            }
+
             // Decision API 分组隐藏或当前 Hub 不支持时，外部入口落到实验室，用户可在那里查看状态或开启。
             if (value is SettingsCategory.DecisionProviders or SettingsCategory.DecisionPresets && !ShowsDecisionNav)
             {
@@ -326,12 +333,9 @@ public sealed class AllSettingsViewModel : ObservableObject
                     KeyVault?.SelectSection(KeyVaultSection.Credentials);
                     _ = KeyVault?.OpenAsync();
                 }
+                if (previous == SettingsCategory.Profile && value != SettingsCategory.Profile) _ = Profile.CommitPendingAsync();
                 if (value == SettingsCategory.Profile) _ = Profile.LoadAsync();
-                if (value == SettingsCategory.Deleted)
-                {
-                    _ = Archived.LoadAsync();
-                }
-                else if (value == SettingsCategory.Roles)
+                if (value == SettingsCategory.Roles)
                 {
                     _ = Roles.LoadAsync();
                 }
@@ -499,7 +503,6 @@ public sealed class SettingsNavFilter : ObservableObject
         new(SettingsCategory.Appearance, "外观", "Appearance", null, ["字体", "字号", "中文字体", "英文字体", "Chinese font", "English font", "菜单字体", "会话正文字体", "轨迹正文字体", "font", "font size", "主题", "浅色", "深色", "玻璃", "透视", "动态效果", "柔光", "好友状态", "语言", "中文", "英文", "简体中文", "English", "theme", "light", "dark", "language", "locale", "glass", "motion", "activity"]),
         new(SettingsCategory.Input, "聊天输入", "Chat Input", null, ["Enter", "发送", "会话分支", "快速列表", "长文本", "粘贴", "附件", "字符", "行数", "send", "input", "branch", "quick list", "paste", "attachment", "characters", "lines"]),
         new(SettingsCategory.Roles, "角色管理", "Roles", null, ["角色", "提示词", "role", "prompt"]),
-        new(SettingsCategory.Deleted, "已删除", "Deleted", null, ["已删除的群", "恢复", "归档", "deleted", "restore", "archive"]),
         new(SettingsCategory.Extensions, "MCP", "MCP", ExtensionsGroup, ["共享 MCP", "服务器", "server", "shared mcp", "extension"]),
         new(SettingsCategory.Skills, "Skill", "Skill", ExtensionsGroup, ["技能", "skill", "extension"]),
         new(SettingsCategory.DecisionProviders, "Provider", "Provider", DecisionGroup, ["Google", "API Key", "密钥", "provider", "key"]),

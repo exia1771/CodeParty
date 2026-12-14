@@ -301,6 +301,14 @@ public sealed class DesktopTransportTests(ServerTestFixture fixture) : IClassFix
         Assert.Equal(command.Body, lookup.Body);
         Assert.Null(lookup.AuthorAgentId);
         Assert.Contains((await queries.GetProjectsAsync()).Projects, project => project.ProjectId == world.Project.ProjectId);
+        var source = (await fixture.CreateWorldAsync(includeReviewer: false)).Project;
+        var results = await queries.SearchGlobalMessagesAsync(source.ProjectId, source.ActiveBranchId,
+            [world.Project.ProjectId], "Fixed desktop text", null);
+        var hit = Assert.Single(results.Items);
+        Assert.Equal(lookup.MessageId, hit.MessageId);
+        Assert.Equal(lookup.ProjectId, hit.ProjectId);
+        Assert.Equal(lookup.BranchId, hit.BranchId);
+        Assert.False(string.IsNullOrWhiteSpace(hit.BranchTitle));
     }
 
     [Fact]

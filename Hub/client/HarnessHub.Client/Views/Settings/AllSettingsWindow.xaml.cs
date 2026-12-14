@@ -22,6 +22,16 @@ public partial class AllSettingsWindow : Window
         input.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)?.UpdateTarget();
     }
 
+    private void OnCallNameLostFocus(object sender, KeyboardFocusChangedEventArgs args)
+        => _ = viewModel.AllSettings.Profile.CommitPendingAsync();
+
+    private void OnCallNameKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Enter) return;
+        args.Handled = true;
+        _ = viewModel.AllSettings.Profile.CommitPendingAsync();
+    }
+
     private static WeakReference<Window>? pendingReturnFocus;
     private readonly Action<Window> applyTitleBar;
     private readonly MainWindowViewModel viewModel;
@@ -146,6 +156,10 @@ public partial class AllSettingsWindow : Window
                 if (viewModel.AllSettings.KeyVault is { IsBusy: false } kv)
                     _ = kv.OpenAsync();
             }
+            else if (viewModel.AllSettings.IsProfileCategory)
+            {
+                ProfileCategory.Focus();
+            }
             else
             {
                 FirstCategory.Focus();
@@ -235,7 +249,11 @@ public partial class AllSettingsWindow : Window
             return;
         }
 
-        if (!e.Cancel) OwnedWindowFocus.ReturnToTarget(this, ResolveReturnFocusTarget());
+        if (!e.Cancel)
+        {
+            _ = viewModel.AllSettings.Profile.CommitPendingAsync();
+            OwnedWindowFocus.ReturnToTarget(this, ResolveReturnFocusTarget());
+        }
     }
 
     private void ShowDecisionProviderEditor(DecisionProviderEditorViewModel editor)
@@ -337,10 +355,12 @@ public partial class AllSettingsWindow : Window
     {
         var narrow = ActualWidth > 0 && ActualWidth < 680;
         NavColumn.Width = new GridLength(narrow ? 156 : 206);
-        NavRail.Padding = narrow ? new Thickness(8, 8, 8, 12) : new Thickness(12, 10, 12, 14);
-        ContentScroll.Padding = narrow ? new Thickness(18, 8, 18, 16) : new Thickness(28, 10, 28, 22);
+        NavRail.Padding = narrow ? new Thickness(8, 10, 8, 12) : new Thickness(10, 12, 10, 14);
+        ContentScroll.Padding = narrow ? new Thickness(18, 10, 18, 16) : new Thickness(28, 16, 28, 24);
+        var selectorRowPadding = narrow ? new Thickness(9, 14, 9, 14) : new Thickness(18, 14, 18, 14);
+        AppearanceThemeRow.Padding = selectorRowPadding;
+        AppearanceLanguageRow.Padding = selectorRowPadding;
         FontOptions.Tag = narrow;
-        FontHeaders.Margin = new Thickness(narrow ? 0 : 100, 0, 108, 1);
         MemoryPanel.ApplyResponsivePadding(narrow);
     }
 }

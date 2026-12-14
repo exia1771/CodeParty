@@ -173,7 +173,7 @@ internal static class DualRailChecks
             }
             else
             {
-                Assert(shown == normalCount && Math.Abs(branchRow.ActualHeight - 38) <= 1
+                Assert(shown == normalCount && Math.Abs(branchRow.ActualHeight - 52) <= 2
                     && Math.Abs(taskButton.ActualHeight - 34) <= 1,
                     "restoring menu size did not recover row heights or branch capacity");
                 Populate(2);

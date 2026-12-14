@@ -153,7 +153,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         languageStore = new LanguagePreferencesStore(avatars.DataDirectory);
         var savedLanguage = languageStore.Current;
         AppLocalization.Current.Apply(savedLanguage);
-        Search = new ConversationSearchViewModel(gateway, attachments);
+        Search = CreateConversationSearch(null);
         Settings = new SettingsViewModel { Language = savedLanguage };
         Settings.PropertyChanged += (_, changed) =>
         {
@@ -473,9 +473,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         return result;
     }
 
-    internal ConversationSearchViewModel CreateConversationSearch(GroupViewModel group)
+    internal event Func<GroupViewModel, Guid?, Guid, Task>? SearchNavigationRequested;
+
+    internal ConversationSearchViewModel CreateConversationSearch(GroupViewModel? group)
     {
-        var search = new ConversationSearchViewModel(gateway, attachments);
+        var search = new ConversationSearchViewModel(gateway, attachments, serviceGroups,
+            (target, branch, message) => SearchNavigationRequested?.Invoke(target.BranchViewSource ?? target, branch, message)
+                ?? Task.CompletedTask);
         search.SetConversation(group);
         return search;
     }
@@ -3349,7 +3353,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
             entry = new LiveConnection(cached);
             entry.Add(popOut);
             live[group] = entry;
-            _ = cached.ResumeAsync(IsBackgroundFor(group, entry));
+            entry.Ready = cached.ResumeAsync(IsBackgroundFor(group, entry));
             return (cached, false);
         }
 
@@ -3366,7 +3370,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         entry.Add(popOut);
         live[group] = entry;
         created.SetBackground(IsBackgroundFor(group, entry));
-        _ = StartConnectionAsync(created);
+        entry.Ready = StartConnectionAsync(created);
         return (created, true);
     }
 
@@ -3450,6 +3454,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IChatHost
         private bool main;
 
         public ProjectConnection Connection { get; } = connection;
+        public Task Ready { get; set; } = Task.CompletedTask;
 
         public bool HasMain => main;
 

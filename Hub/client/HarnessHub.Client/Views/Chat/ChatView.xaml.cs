@@ -646,13 +646,7 @@ public partial class ChatView : UserControl
         CommandBindings.Add(new CommandBinding(ApplicationCommands.Find,
             (_, args) =>
             {
-                // Ctrl+F still selects the search text when the palette is already open.
-                if (ReferenceEquals(args.Parameter, SearchButton) && SearchPalette.IsOpen)
-                {
-                    SearchPalette.Close(restoreFocus: false);
-                    SearchButton.Focus();
-                }
-                else OpenSearchPalette();
+                OpenSearchPalette();
                 args.Handled = true;
             },
             (_, args) => { args.CanExecute = Search?.CanOpen == true; args.Handled = true; }));
@@ -1456,7 +1450,7 @@ public partial class ChatView : UserControl
 
     private DispatcherTimer? locateFeedbackTimer;
 
-    private void ShowLocateFeedback(string message)
+    internal void ShowLocateFeedback(string message)
     {
         if (ChatLocateFeedback is null || string.IsNullOrWhiteSpace(message)) return;
         ChatLocateFeedback.Text = message;
@@ -1719,7 +1713,11 @@ public partial class ChatView : UserControl
         using var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         navigation = source;
         var token = source.Token;
-        using var hold = MessageHistory.ActiveList is { } initial ? ChatScroll.HoldNavigation(initial, source.Cancel) : null;
+        // A newly attached history still resets its list and scrolls to the end. Taking a hold
+        // before that reset cancels the jump. In this case ScrollToElementAsync takes its own
+        // hold below, once the target history is ready and bound to this group.
+        using var hold = !MessageHistory.IsPreparing && MessageHistory.ActiveList is { } initial
+            && IsChatItemsSource(initial.ItemsSource, group) ? ChatScroll.HoldNavigation(initial, source.Cancel) : null;
         bool Current() => !token.IsCancellationRequested && !IsListMode && IsLoaded && ReferenceEquals(DataContext, owner) &&
             ReferenceEquals(owner.SelectedGroup, group) && hold?.IsCurrent != false;
         try

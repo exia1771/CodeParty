@@ -39,6 +39,7 @@ internal static class ConversationSearchChecks
         Pump(CheckMenusAsync(output));
         Pump(CheckFencesAndErrorsAsync());
         Pump(CheckJumpAsync());
+        Pump(CheckGlobalSearchAsync());
         Pump(CheckDeletedBranchAsync());
         Pump(CheckBackgroundAndBrowseJumpAsync(output));
         Console.WriteLine("PASS: native search UIA, literal highlights, bounded old thread context, independent paging, read-only history and late-result fences");
@@ -65,15 +66,13 @@ internal static class ConversationSearchChecks
             var list = history.ActiveList!; var native = Find<SelectableMessage>(list).First(); var document = native.Document;
             native.Selection.Select(document.ContentStart, document.ContentEnd); var selection = native.Selection.Text; var source = group.Items.ToArray();
             var palette = (SearchPalette)chat.FindName("SearchPalette");
-            var searchButton = (Button)chat.FindName("SearchButton");
-            Assert(searchButton.IsVisible && searchButton.IsEnabled && searchButton.Command == ApplicationCommands.Find
-                && AutomationProperties.GetName(searchButton) == "搜索聊天记录", "header search must use the existing Find command");
+            Assert(chat.FindName("SearchButton") is null, "chat header still exposes a duplicate search action");
             Assert(chat.InputBindings.OfType<KeyBinding>().Any(binding => binding.Command == ApplicationCommands.Find && binding.Key == Key.F && binding.Modifiers == ModifierKeys.Control), "source chat has no Ctrl+F gesture");
             Assert(!palette.IsOpen && !palette.IsVisible && Panel.GetZIndex(palette) >= 50 && Grid.GetRow(palette) == 1
                 && Grid.GetRowSpan(palette) == ((Grid)palette.Parent).RowDefinitions.Count - 1, "palette must start below the header");
-            Invoke(searchButton);
+            ApplicationCommands.Find.Execute(null, chat);
             await Until(() => palette.IsOpen && palette.IsVisible);
-            Assert(window.OwnedWindows.Count == 0 && f.Model.IsOpen && ReferenceEquals(palette.Model, f.Model), "header search opened a separate window");
+            Assert(window.OwnedWindows.Count == 0 && f.Model.IsOpen && ReferenceEquals(palette.Model, f.Model), "Find opened a separate window");
             ApplicationCommands.Find.Execute(null, chat); await Layout();
             Assert(palette.IsOpen && ReferenceEquals(palette.Model, f.Model) && window.OwnedWindows.Count == 0, "a second Ctrl+F did not reuse the open palette");
             var keyword = (TextBox)palette.FindName("Keyword"); var results = (ListBox)palette.FindName("ResultList"); var card = (FrameworkElement)palette.FindName("Card");
@@ -202,6 +201,47 @@ internal static class ConversationSearchChecks
         var args = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, key) { RoutedEvent = preview ? Keyboard.PreviewKeyDownEvent : Keyboard.KeyDownEvent };
         target.RaiseEvent(args);
         if (preview && !args.Handled) target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, key) { RoutedEvent = Keyboard.KeyDownEvent });
+    }
+
+    private static async Task CheckGlobalSearchAsync()
+    {
+        using var f = new Fixture();
+        var owner = Group(f.ProjectId);
+        var pinned = Guid.NewGuid();
+        var source = new GroupViewModel("固定旁问", "", [Colors.CadetBlue, Colors.SteelBlue], [], new Channel())
+            { ProjectId = f.ProjectId, PinnedBranchId = pinned, BranchViewSource = owner };
+        var other = Group(Guid.NewGuid());
+        var branch = Guid.NewGuid();
+        (GroupViewModel, Guid?, Guid)? opened = null;
+        using var model = new ConversationSearchViewModel(f.Gateway, conversations: new[] { owner, other },
+            navigateGlobal: (group, id, message) => { opened = (group, id, message); return Task.CompletedTask; });
+        f.GlobalSearch = args =>
+        {
+            Assert((Guid)args[0]! == f.ProjectId && (Guid?)args[1] == pinned &&
+                ((IReadOnlyList<Guid>)args[2]!).Single() == other.ProjectId, "wrong pinned search scope");
+            return Task.FromResult(new PageResult<MessageSearchHitView>
+            {
+                Items = [f.Hit(other.ProjectId!.Value, f.ReplyId) with { BranchId = branch, BranchTitle = "目标分支" },
+                    f.Hit(Guid.NewGuid(), f.OtherId)]
+            });
+        };
+        model.SetConversation(source);
+        model.Open();
+        model.Query = "needle";
+        await model.SearchAsync();
+        var hit = model.Results.Single();
+        Assert(hit.BranchText == $"{other.Name} · 目标分支" && model.JumpHitCommand.CanExecute(hit) &&
+            !model.SwitchHitBranchCommand.CanExecute(hit), "foreign result identity or pinned action mismatch");
+        await model.OpenHitThreadAsync(hit);
+        Assert(f.ContextCalls.Single().Project == other.ProjectId && opened is null, "preview navigated or read the source conversation");
+        await model.JumpHitAsync(hit);
+        Assert(opened == (other, branch, f.ReplyId) && !model.IsOpen, "global jump lost the branch, message or destination");
+        f.GlobalSearch = _ => throw new HarnessHubBusinessException(BusinessErrorCodes.UnsupportedCapability, "older service");
+        model.Open();
+        model.Query = "old";
+        await model.SearchAsync();
+        await model.SearchAsync(append: true);
+        Assert(model.Results.Count == 3 && f.SearchCalls.Count == 2 && model.ScopeHint == "当前列表", "legacy service paging failed");
     }
 
     private static async Task CheckFencesAndErrorsAsync()
@@ -395,7 +435,7 @@ internal static class ConversationSearchChecks
         f.BackgroundSearch = (_, _, _) => Task.FromResult(new BackgroundTaskSearchResult {
             Items = [BgHit(active, "h1", "running", true), BgHit(other, "c1", "running", false)], Truncated = true });
         f.Model.SetConversation(group); f.Model.Open();
-        Assert(f.Model.MessagesTabText == "消息" && f.Model.BackgroundTabText == "后台任务" && f.Model.ScopeHint == "范围：所有会话分支 · 后台任务记录" && f.Model.ShowsMessages,
+        Assert(f.Model.MessagesTabText == "消息" && f.Model.BackgroundTabText == "后台任务" && f.Model.ScopeHint == "当前列表" && f.Model.ShowsMessages,
             "search scope / sections missing before the first search");
         f.Model.Query = "needle"; await f.Model.SearchAsync();
         await Until(() => !f.Model.IsBackgroundSearching && f.Model.BackgroundResults.Count == 2);
@@ -672,8 +712,9 @@ internal static class ConversationSearchChecks
         var top = target.TranslatePoint(default, viewer).Y;
         var bottom = top + target.ActualHeight;
         // A realized container can sit outside the viewport. Require both intersection and
-        // the author/highlight/header area, even when the message is taller than the viewport.
-        return target.IsVisible && bottom > 0 && top >= -1 && top + 64 <= viewer.ViewportHeight;
+        // the author/highlight/header area, allowing for fractional layout at the viewport edge.
+        const double edgeTolerance = 0.01;
+        return target.IsVisible && bottom > 0 && top >= -1 && top + 64 <= viewer.ViewportHeight + edgeTolerance;
     }
     private static string DescribeTarget(ListBox list, ConversationSearchViewModel model)
     {
@@ -706,6 +747,7 @@ internal static class ConversationSearchChecks
         public Guid OtherId { get; } = Guid.NewGuid();
         public ConversationSearchViewModel Model { get; }
         public ConversationBranchesView? BranchView { get; set; }
+        public Func<object?[], Task<PageResult<MessageSearchHitView>>>? GlobalSearch { get; set; }
         public ServiceGateway Gateway { get; }
         public ConcurrentQueue<(Guid Project, string Query, string? Cursor)> SearchCalls { get; } = new();
         public ConcurrentQueue<(Guid Project, Guid MessageId, bool OpenThread, string? Cursor)> ContextCalls { get; } = new();
@@ -722,6 +764,7 @@ internal static class ConversationSearchChecks
             Gateway = new ServiceGateway(SearchChecksProxy.Make<IQueryService>((method, args) =>
             {
                 if (method.Name == nameof(IQueryService.GetConversationBranchesAsync) && BranchView is { } branchView) return Task.FromResult(branchView);
+                if (method.Name == nameof(IQueryService.SearchGlobalMessagesAsync)) return GlobalSearch!(args!);
                 if (method.Name == nameof(IQueryService.SearchMessagesAsync))
                 {
                     SearchCalls.Enqueue(((Guid)args![0]!, (string)args[1]!, (string?)args[2]));

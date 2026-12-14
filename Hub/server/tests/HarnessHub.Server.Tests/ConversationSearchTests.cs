@@ -29,6 +29,50 @@ public sealed class ConversationSearchTests(ServerTestFixture fixture, ITestOutp
     private static readonly DateTimeOffset FixedTime = new(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public async Task Global_search_pages_by_viewed_branch_then_project_then_other_listed_chats()
+    {
+        var world = await fixture.CreateWorldAsync();
+        var project = world.Project.ProjectId;
+        var other = (await fixture.CreateWorldAsync()).Project.ProjectId;
+        var excluded = (await fixture.CreateWorldAsync()).Project.ProjectId;
+        var viewed = Guid.NewGuid();
+        await using (var session = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None))
+        {
+            session.Add(ConversationBranch.Create(viewed, project, 72, "Viewed", "synthetic", FixedTime));
+            await session.SaveChangesAsync(CancellationToken.None);
+            await session.CommitAsync(CancellationToken.None);
+        }
+        const string word = "synthetic-scope";
+        var first = await SeedAsync(project, 55, _ => word, branch: viewed);
+        var second = await SeedAsync(project, 51, _ => word);
+        var last = await SeedAsync(other, 3, _ => word);
+        await SeedAsync(excluded, 1, _ => word);
+        await SeedAsync(other, 1, _ => "unmatched", first[0]);
+        var page = await Queries.SearchGlobalMessagesAsync(project, viewed, [other], word, null);
+        Assert.NotNull(page.NextCursor);
+        var cursor = page.NextCursor;
+        await SeedAsync(other, 1, _ => word);
+        await ErrorAsync(BusinessErrorCodes.InvalidCursor, () => Queries.SearchGlobalMessagesAsync(project, null, [other], word, cursor));
+        await ErrorAsync(BusinessErrorCodes.InvalidCursor, () => Queries.SearchGlobalMessagesAsync(project, viewed, [excluded], word, cursor));
+        await ErrorAsync(BusinessErrorCodes.InvalidCursor, () => Queries.SearchMessagesAsync(project, word, cursor));
+        var hits = page.Items.ToList();
+        while (page.NextCursor is { } next)
+        {
+            page = await Queries.SearchGlobalMessagesAsync(project, viewed, [other], word, next);
+            hits.AddRange(page.Items);
+        }
+        Assert.Equal(first.Reverse().Concat(second.Reverse()).Concat(last.Reverse()), hits.Select(hit => hit.MessageId));
+        Assert.All(hits.Take(first.Length), hit => Assert.Equal("Viewed", hit.BranchTitle));
+        Assert.All(hits.TakeLast(last.Length), hit => Assert.Equal(other, hit.ProjectId));
+        Assert.All(hits, hit => Assert.Equal(0, hit.ThreadReplyCount));
+        var connector = new ExecutionPrincipal("synthetic", PrincipalKind.Connector, world.Team.TeamId,
+            world.Lead.Agent.AgentId, world.Lead.Connector.ConnectorId, world.Lead.AccessTokenId,
+            new HashSet<Guid> { project }, new HashSet<string>());
+        using (fixture.GetService<IPrincipalAccessor>().Push(connector))
+            await ErrorAsync(BusinessErrorCodes.NotFound, () => Queries.SearchGlobalMessagesAsync(project, viewed, [other], word, cursor));
+    }
+
+    [Fact]
     public async Task Thread_flags_cover_old_roots_replies_and_all_search_pages_without_cross_project_leaks()
     {
         var world = await fixture.CreateWorldAsync();
@@ -310,7 +354,7 @@ public sealed class ConversationSearchTests(ServerTestFixture fixture, ITestOutp
             audit.Materializations.Count, audit.Materializations.Max(entry => entry.Rows));
     }
 
-    private async Task<Guid[]> SeedAsync(Guid projectId, int count, Func<int, string> body, Guid? root = null, DateTimeOffset? at = null)
+    private async Task<Guid[]> SeedAsync(Guid projectId, int count, Func<int, string> body, Guid? root = null, DateTimeOffset? at = null, Guid? branch = null)
     {
         await using var session = await fixture.GetService<IDataSessionFactory>().BeginWriteAsync(CancellationToken.None);
         var ids = new Guid[count];
@@ -318,8 +362,10 @@ public sealed class ConversationSearchTests(ServerTestFixture fixture, ITestOutp
         for (var index = 0; index < count; index++)
         {
             ids[index] = Guid.NewGuid();
-            session.Add(Message.Create(ids[index], projectId, "fixed-synthetic-user", null, root, root, null,
-                body(index), [], "synthetic-" + ids[index].ToString("N"), at ?? FixedTime));
+            var message = Message.Create(ids[index], projectId, "fixed-synthetic-user", null, root, root, null,
+                body(index), [], "synthetic-" + ids[index].ToString("N"), at ?? FixedTime);
+            if (branch is { } id) message.PlaceInBranch(id);
+            session.Add(message);
             var created = EventRecord.Create(Guid.NewGuid(), projectId, "message.created", ids[index], null, "{}", null, at ?? FixedTime);
             events.Add(created);
             session.Add(created);

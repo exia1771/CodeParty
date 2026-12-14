@@ -80,7 +80,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock Text="{Binding EnabledLabel}" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding EnabledLabel}" FontSize="14" FontWeight="Normal" />
                                 <TextBlock Text="{loc:T Memory.Settings.MasterHint}" Style="{StaticResource Text.Caption}"
                                            TextWrapping="Wrap" Margin="0,2,12,0" />
                             </StackPanel>
@@ -90,9 +90,9 @@
                                       AutomationProperties.Name="{Binding EnabledLabel}" />
                         </Grid>
 
-                        <Border x:Name="ScopeCard" CornerRadius="7" Padding="14,4" Margin="0,12,0,0"
+                        <Border x:Name="ScopeCard" CornerRadius="10" Padding="14,4" Margin="0,12,0,0"
                                 Background="{DynamicResource Brush.Surface.Sunken}"
-                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                BorderBrush="{DynamicResource Brush.BorderHairline}" BorderThickness="1"
                                 IsEnabled="{Binding CanEditScopes}">
                             <StackPanel>
                                 <Grid Margin="0,7">
@@ -101,7 +101,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="{Binding ConversationLabel}" FontSize="12.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding ConversationLabel}" FontSize="13.5" FontWeight="Normal" />
                                         <TextBlock Text="{loc:T Memory.Settings.ScopeConversationHint}" Style="{StaticResource Text.Caption}"
                                                    TextWrapping="Wrap" Margin="0,1,12,0" />
                                     </StackPanel>
@@ -117,7 +117,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="{Binding FriendLabel}" FontSize="12.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding FriendLabel}" FontSize="13.5" FontWeight="Normal" />
                                         <TextBlock Text="{loc:T Memory.Settings.ScopeFriendHint}" Style="{StaticResource Text.Caption}"
                                                    TextWrapping="Wrap" Margin="0,1,12,0" />
                                     </StackPanel>
@@ -133,7 +133,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="{Binding GlobalLabel}" FontSize="12.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding GlobalLabel}" FontSize="13.5" FontWeight="Normal" />
                                         <TextBlock Text="{loc:T Memory.Settings.ScopeGlobalHint}" Style="{StaticResource Text.Caption}"
                                                    TextWrapping="Wrap" Margin="0,1,12,0" />
                                     </StackPanel>
@@ -152,8 +152,8 @@
             </StackPanel>
         </Border>
 
-        <Border Grid.Row="2" x:Name="EmptyStateCard" Padding="18,28" CornerRadius="8"
-                Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Border}"
+        <Border Grid.Row="2" x:Name="EmptyStateCard" Padding="18,28" CornerRadius="12"
+                Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}"
                 BorderThickness="1" VerticalAlignment="Top"
                 Visibility="{Binding IsEmpty, Converter={StaticResource VisibleWhen}}">
             <TextBlock x:Name="EmptyStateText" Text="{Binding EmptyText}" Style="{StaticResource Text.Caption}"

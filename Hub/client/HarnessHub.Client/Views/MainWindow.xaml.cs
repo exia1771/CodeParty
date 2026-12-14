@@ -141,6 +141,7 @@ public partial class MainWindow : Window
         };
         viewModel.ActivateRequested += BringToFront;
         viewModel.SearchRequested += OpenSearchPalette;
+        viewModel.SearchNavigationRequested += NavigateSearchResultAsync;
         viewModel.Settings.PropertyChanged += OnSettingsChanged;
         ChatView.PreviewMouseDown += (_, _) => viewModel.NoteMainChatOpened();
         ChatView.PreviewKeyDown += (_, _) => viewModel.NoteMainChatOpened();
@@ -1011,6 +1012,38 @@ public partial class MainWindow : Window
     /// 搜索聊天记录 (2026-11-10): Ctrl+F anywhere in the window — rail, chat or right panel — opens the chat's search palette.
     /// Dialog forms keep the keystroke; transient panels that would cover the chat close first.
     /// </summary>
+    private async Task NavigateSearchResultAsync(GroupViewModel group, Guid? branchId, Guid messageId)
+    {
+        if (isClosed) return;
+        BringToFront();
+        ChatView.SearchPalette.Close(restoreFocus: false);
+        viewModel.IsFriendsSection = false;
+        viewModel.DetailMember = null;
+        viewModel.IsSettingsOpen = false;
+        viewModel.IsOverviewOpen = false;
+        if (layout.RailOverlay) viewModel.IsRailExpanded = false;
+        var chat = ChatView;
+        try
+        {
+            var destination = await viewModel.SelectSearchTargetAsync(group, branchId);
+            if (destination.IsBranchView)
+            {
+                if (FindOpenChatWindow(destination) is not { } window) return;
+                chat = window.Chat;
+                chat.SearchPalette.Close(restoreFocus: false);
+            }
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            if (isClosed || !chat.IsLoaded || viewModel.SelectedGroup != group ||
+                branchId is { } id && id != Guid.Empty && destination.Branches?.ViewedBranchId != id) return;
+            await chat.JumpToMessageAsync(destination, messageId);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception)
+        {
+            if (!isClosed && viewModel.SelectedGroup == group) chat.ShowLocateFeedback(Loc.T("Chat.0783"));
+        }
+    }
+
     private void OpenSearchPalette()
     {
         if (viewModel.IsDeleteConfirmOpen || viewModel.IsEditFriendOpen || viewModel.IsAccessOpen || viewModel.IsCreateGroupOpen

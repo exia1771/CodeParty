@@ -138,6 +138,11 @@ public sealed record ConversationBranchView
     [JsonPropertyName("session_summary")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public BranchSessionSummaryView? SessionSummary { get; init; }
+
+    /// <summary>Desktop-only single-line summary of the branch's latest visible message or trace activity. Null on older servers or non-admin reads.</summary>
+    [JsonPropertyName("latest_trace_summary")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LatestTraceSummary { get; init; }
 }
 
 public sealed record BranchSessionSummaryView

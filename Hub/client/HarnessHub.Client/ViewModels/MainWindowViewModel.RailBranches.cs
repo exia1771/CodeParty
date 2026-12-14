@@ -180,6 +180,49 @@ public sealed partial class MainWindowViewModel
         }, serial);
     }
 
+    // Search uses the same selection as a rail click. Wait for cold start / resume before browsing,
+    // and yield to a newer rail selection even if its connection completed first.
+    internal async Task<GroupViewModel> SelectSearchTargetAsync(GroupViewModel group, Guid? branchId)
+    {
+        if (group.ProjectId is not { } projectId || !serviceGroups.Contains(group) || !group.IsListed) throw new InvalidOperationException();
+        OpenConversation(group);
+        var serial = railBranchNavigationSerial;
+        var generation = gateway.Generation;
+        async Task WaitForChatAsync(GroupViewModel target)
+        {
+            if (!live.TryGetValue(target, out var entry)) throw new InvalidOperationException();
+            await entry.Ready;
+            if (isShuttingDown || serial != railBranchNavigationSerial || generation != gateway.Generation ||
+                !ReferenceEquals(SelectedGroup, group) || live.GetValueOrDefault(target) != entry)
+                throw new OperationCanceledException();
+            if (!entry.Connection.IsLoaded) throw new InvalidOperationException();
+        }
+        await WaitForChatAsync(group);
+        if (branchId is null || branchId == Guid.Empty) return group;
+        if (group.Branches is not { IsSupported: true } branches) throw new InvalidOperationException();
+        var choice = branches.ViewSelectionSerial;
+        if (branches.IsListLoaded && branches.Branches.All(row => row.BranchId != branchId))
+            await branches.RefreshAsync();
+        else
+            await branches.EnsureListAsync();
+        if (branches.ViewSelectionSerial != choice || !IsRailBranchActionCurrent(group, branches, serial, generation, null))
+            throw new OperationCanceledException();
+        var hit = branches.Branches.FirstOrDefault(row => row.BranchId == branchId) ?? throw new InvalidOperationException();
+        var rowId = hit.SideQuestionSourceBranchId ?? hit.BranchId;
+        var row = branches.Branches.FirstOrDefault(item => item.BranchId == rowId) ?? throw new InvalidOperationException();
+        branches.ViewFromRail(row);
+        if (branches.ViewedBranchId != rowId) throw new InvalidOperationException();
+        group.RaiseRailBranches();
+        if (!hit.IsSideQuestion) return group;
+
+        // Side questions are deliberately absent from the list. Keep the source selected there.
+        OpenBranchWindow(group, hit.BranchId);
+        var side = branchViews[(projectId, hit.BranchId)];
+        await WaitForChatAsync(side);
+        if (branches.ViewedBranchId != rowId) throw new OperationCanceledException();
+        return side;
+    }
+
     /// <summary>Row pop-out button / menu: the branch in its own window (CB-C2).</summary>
     public void OpenRailBranchWindow(GroupViewModel group, ConversationBranchItemViewModel item) => OpenBranchWindow(group, item.BranchId);
 

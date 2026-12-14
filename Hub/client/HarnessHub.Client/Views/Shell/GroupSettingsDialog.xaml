@@ -185,7 +185,7 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 危险操作：和群聊列表右键“删除群聊”相同，确认后归档，可在全部设置恢复 -->
+                    <!-- 危险操作：和群聊列表右键“删除群聊”相同，确认后归档，聊天记录和文件会保留 -->
                     <Border Style="{StaticResource Secondary.SectionPanel}"
                             Visibility="{Binding ShowsPolicies, Converter={StaticResource VisibleWhen}}">
                         <DockPanel>
