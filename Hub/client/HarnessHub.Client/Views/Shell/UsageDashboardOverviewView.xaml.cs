@@ -20,6 +20,8 @@ public partial class UsageDashboardOverviewView : UserControl
     }
 
     private UsageDashboardViewModel? subscribedViewModel;
+    private string? lastHeatmapRangeSignature;
+    private bool pendingScrollToLatest;
     private int currentKpiMode = -1;
     private int currentPageMode = -1;
 
@@ -140,7 +142,7 @@ public partial class UsageDashboardOverviewView : UserControl
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         AttachViewModel(DataContext as UsageDashboardViewModel);
-        ScrollHeatmapToLatestIfNeeded();
+        SyncHeatmapRangeAndScrollIfNeeded();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -154,13 +156,13 @@ public partial class UsageDashboardOverviewView : UserControl
             return;
 
         AttachViewModel(e.NewValue as UsageDashboardViewModel);
-        ScrollHeatmapToLatestIfNeeded();
+        SyncHeatmapRangeAndScrollIfNeeded();
     }
 
     private void OnIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (IsVisible)
-            ScrollHeatmapToLatestIfNeeded();
+            SyncHeatmapRangeAndScrollIfNeeded();
     }
 
     private void AttachViewModel(UsageDashboardViewModel? next)
@@ -170,6 +172,8 @@ public partial class UsageDashboardOverviewView : UserControl
 
         DetachViewModel();
         subscribedViewModel = next;
+        lastHeatmapRangeSignature = null;
+        pendingScrollToLatest = false;
         if (subscribedViewModel is not null)
             subscribedViewModel.PropertyChanged += OnViewModelPropertyChanged;
     }
@@ -189,23 +193,68 @@ public partial class UsageDashboardOverviewView : UserControl
             || e.PropertyName is nameof(UsageDashboardViewModel.HeatmapChartWeeks)
                 or nameof(UsageDashboardViewModel.HasChartContent))
         {
-            ScrollHeatmapToLatestIfNeeded();
+            SyncHeatmapRangeAndScrollIfNeeded();
         }
     }
 
-    private void ScrollHeatmapToLatestIfNeeded()
+    private void SyncHeatmapRangeAndScrollIfNeeded()
     {
-        if (!IsLoaded || !IsVisible || HeatmapScroll is null || subscribedViewModel is not { HeatmapChartWeeks.Count: > 6 })
+        var vm = subscribedViewModel;
+        if (vm is null || !vm.HasChartContent)
+        {
+            lastHeatmapRangeSignature = null;
+            pendingScrollToLatest = false;
+            return;
+        }
+
+        var weeks = vm.HeatmapChartWeeks;
+        var signature = GetHeatmapRangeSignature(weeks);
+        if (weeks.Count <= 6)
+        {
+            lastHeatmapRangeSignature = signature;
+            pendingScrollToLatest = false;
+            return;
+        }
+
+        if (!string.Equals(signature, lastHeatmapRangeSignature, StringComparison.Ordinal))
+        {
+            lastHeatmapRangeSignature = signature;
+            pendingScrollToLatest = true;
+        }
+
+        if (pendingScrollToLatest && IsLoaded && IsVisible)
+            ScheduleScrollHeatmapToLatest();
+    }
+
+    private void ScheduleScrollHeatmapToLatest()
+    {
+        if (HeatmapScroll is null)
             return;
 
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
-            if (!IsLoaded || !IsVisible || HeatmapScroll is null || subscribedViewModel is not { HeatmapChartWeeks.Count: > 6 })
+            if (!pendingScrollToLatest || !IsLoaded || !IsVisible || HeatmapScroll is null
+                || subscribedViewModel is not { HasChartContent: true, HeatmapChartWeeks.Count: > 6 })
+            {
                 return;
+            }
 
             HeatmapScroll.UpdateLayout();
             HeatmapScroll.ScrollToRightEnd();
+            pendingScrollToLatest = false;
         });
+    }
+
+    private static string? GetHeatmapRangeSignature(IReadOnlyList<UsageHeatmapWeek>? weeks)
+    {
+        if (weeks is null || weeks.Count == 0)
+            return null;
+
+        var firstWeek = weeks[0];
+        var lastWeek = weeks[^1];
+        var firstKey = firstWeek.Days.Count > 0 ? firstWeek.Days[0].Key : firstWeek.WeekStartLabel;
+        var lastKey = lastWeek.Days.Count > 0 ? lastWeek.Days[^1].Key : lastWeek.WeekStartLabel;
+        return $"{weeks.Count}:{firstKey}:{lastKey}";
     }
 
     private void OnChartItemMouseEnter(object sender, MouseEventArgs e)

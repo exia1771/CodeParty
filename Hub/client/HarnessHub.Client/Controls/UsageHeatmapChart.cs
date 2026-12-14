@@ -98,13 +98,31 @@ public sealed class UsageHeatmapChart : FrameworkElement
     /// <summary>Exposed for automated layout checks: bounding rect covered by drawn heatmap tiles.</summary>
     public Rect LastGridBounds { get; private set; }
 
+    private const double CalendarLeftPad = 42d;
+    private const double CalendarTopPad = 20d;
+    private const double CalendarRightPad = 3d;
+    private const double CalendarBottomPad = 3d;
+    private const double CalendarMinCellHeight = 20d;
+
     protected override Size MeasureOverride(Size availableSize)
     {
         var weeks = Weeks;
         var count = weeks?.Count ?? 0;
-        var desiredH = count <= 2 ? 110d : 146d;
         var minW = count > 6 ? 24d + count * 18d : 220d;
         var w = double.IsInfinity(availableSize.Width) ? Math.Max(minW, 360d) : Math.Max(minW, availableSize.Width);
+        double desiredH;
+        if (count > 0 && count <= 6)
+        {
+            var gap = w >= 560d ? 6d : 4d;
+            var minFitH = CalendarTopPad + CalendarBottomPad
+                + count * CalendarMinCellHeight
+                + Math.Max(0, count - 1) * gap;
+            desiredH = count <= 2 ? Math.Max(110d, minFitH) : Math.Max(146d, minFitH);
+        }
+        else
+        {
+            desiredH = 146d;
+        }
         var h = double.IsInfinity(availableSize.Height) ? desiredH : Math.Max(desiredH, availableSize.Height);
         return new Size(w, h);
     }
@@ -220,32 +238,28 @@ public sealed class UsageHeatmapChart : FrameworkElement
         bool highContrast,
         DateOnly todayUtc)
     {
-        const double leftPad = 42d;
-        const double topPad = 20d;
-        const double rightPad = 2d;
-        const double bottomPad = 2d;
         var gap = ActualWidth >= 560d ? 6d : 4d;
 
         var rows = weeks.Count;
-        var gridW = Math.Max(40d, ActualWidth - leftPad - rightPad);
-        var gridH = Math.Max(28d, ActualHeight - topPad - bottomPad);
+        var gridW = Math.Max(40d, ActualWidth - CalendarLeftPad - CalendarRightPad);
+        var gridH = Math.Max(28d, ActualHeight - CalendarTopPad - CalendarBottomPad);
         var cellW = (gridW - gap * 6d) / 7d;
-        var cellH = Math.Max(18d, (gridH - gap * (rows - 1)) / rows);
+        var cellH = Math.Max(12d, (gridH - gap * (rows - 1)) / rows);
         var actualGridH = rows * cellH + (rows - 1) * gap;
-        var originY = topPad + Math.Max(0d, (gridH - actualGridH) / 2d);
+        var originY = CalendarTopPad + Math.Max(0d, (gridH - actualGridH) / 2d);
 
         var axisBrush = (!highContrast ? TryFindResource("Brush.TextFaint") as Brush : null) ?? TextBrush ?? Brushes.Gray;
 
         // Weekday column headers across the full width.
         for (var c = 0; c < 7; c++)
         {
-            var x = leftPad + c * (cellW + gap);
+            var x = CalendarLeftPad + c * (cellW + gap);
             var ft = new FormattedText(WeekdayLabels[c], CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
                 typeface, 11d, axisBrush, dpi);
-            drawing.DrawText(ft, new Point(x + (cellW - ft.Width) / 2d, Math.Max(0, (topPad - ft.Height) / 2d - 1)));
+            drawing.DrawText(ft, new Point(x + (cellW - ft.Width) / 2d, Math.Max(0, (CalendarTopPad - ft.Height) / 2d - 1)));
         }
 
-        LastGridBounds = new Rect(leftPad, originY, gridW, actualGridH);
+        LastGridBounds = new Rect(CalendarLeftPad, originY, gridW, actualGridH);
 
         for (var r = 0; r < rows; r++)
         {
@@ -256,14 +270,14 @@ public sealed class UsageHeatmapChart : FrameworkElement
             {
                 var rowFt = new FormattedText(week.WeekStartLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
                     typeface, 10.5, axisBrush, dpi);
-                drawing.DrawText(rowFt, new Point(Math.Max(0, leftPad - rowFt.Width - 8d), y + (cellH - rowFt.Height) / 2d));
+                drawing.DrawText(rowFt, new Point(Math.Max(0, CalendarLeftPad - rowFt.Width - 8d), y + (cellH - rowFt.Height) / 2d));
             }
 
             var days = week.Days;
             for (var c = 0; c < Math.Min(7, days.Count); c++)
             {
                 var tile = days[c];
-                var rect = new Rect(leftPad + c * (cellW + gap), y, cellW, cellH);
+                var rect = new Rect(CalendarLeftPad + c * (cellW + gap), y, cellW, cellH);
                 var labelFace = tile.Level >= 3 ? boldTypeface : typeface;
                 DrawTile(drawing, rect, tile, showDayText: cellW >= 24d && cellH >= 16d,
                     topLeftLabel: cellW >= 46d && cellH >= 24d, labelFace, dpi, highContrast, todayUtc);
@@ -382,19 +396,20 @@ public sealed class UsageHeatmapChart : FrameworkElement
 
         if (!highContrast && paletteBrush is not null)
         {
-            Pen? tilePen = null;
-            if (tile.IsSelected || isHovered)
+            drawing.DrawRoundedRectangle(paletteBrush, null, rect, radius, radius);
+            if (tile.IsSelected || isHovered || isToday)
             {
-                tilePen = new Pen(SelectionBrush ?? AccentBrush ?? Brushes.Teal, 2.0);
-                tilePen.Freeze();
+                var thickness = tile.IsSelected || isHovered ? 2.0 : 1.5;
+                var strokeBrush = tile.IsSelected || isHovered
+                    ? SelectionBrush ?? AccentBrush ?? Brushes.Teal
+                    : AccentBrush ?? Brushes.SeaGreen;
+                var pen = new Pen(strokeBrush, thickness);
+                pen.Freeze();
+                var half = thickness / 2d;
+                var strokeRect = new Rect(rect.X + half, rect.Y + half,
+                    Math.Max(0, rect.Width - thickness), Math.Max(0, rect.Height - thickness));
+                drawing.DrawRoundedRectangle(null, pen, strokeRect, Math.Max(1.5, radius - half), Math.Max(1.5, radius - half));
             }
-            else if (isToday)
-            {
-                tilePen = new Pen(AccentBrush ?? Brushes.SeaGreen, 1.5);
-                tilePen.Freeze();
-            }
-
-            drawing.DrawRoundedRectangle(paletteBrush, tilePen, rect, radius, radius);
         }
         else
         {
@@ -404,8 +419,11 @@ public sealed class UsageHeatmapChart : FrameworkElement
             var borderThickness = tile.IsSelected || isHovered ? 2.0 : 1.0;
             var borderPen = new Pen(borderBrush, borderThickness);
             borderPen.Freeze();
+            var half = borderThickness / 2d;
+            var strokeRect = new Rect(rect.X + half, rect.Y + half,
+                Math.Max(0, rect.Width - borderThickness), Math.Max(0, rect.Height - borderThickness));
 
-            drawing.DrawRoundedRectangle(CellBackgroundBrush ?? Brushes.WhiteSmoke, borderPen, rect, radius, radius);
+            drawing.DrawRoundedRectangle(CellBackgroundBrush ?? Brushes.WhiteSmoke, borderPen, strokeRect, radius, radius);
 
             var fillOpacity = tile.Level switch
             {

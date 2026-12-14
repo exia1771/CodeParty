@@ -245,7 +245,9 @@ internal static class UsageOverviewChecks
             friendsToggle.IsChecked = true;
             Drain();
 
-            // 5. Long-range (>65 weeks) AllHistory: auto-scroll HeatmapScroll to right end + DateUnknownButton hover & click + visibility switch re-scroll.
+            // 5. Long-range (>65 weeks) AllHistory: auto-scroll HeatmapScroll to right end on range change,
+            //    preserve scroll offset when clicking a historical week tile or ranking row,
+            //    and scroll to right end when range changes while Overview is hidden and then revealed.
             vm.IsAllHistory = true;
             WaitFor(() => !vm.IsLoading && vm.HeatmapChartWeeks.Count > 50, "long-range AllHistory load");
             Drain();
@@ -255,18 +257,43 @@ internal static class UsageOverviewChecks
                 && Math.Abs(heatmapScroll.HorizontalOffset - heatmapScroll.ScrollableWidth) < 2.0,
                 $"long-range heatmap did not auto-scroll to latest dates (offset={heatmapScroll.HorizontalOffset:0.0}, scrollable={heatmapScroll.ScrollableWidth:0.0})");
 
-            // Simulate switching to another tab (Collapsed) after scrolling left, then switching back (Visible) -> must re-scroll to right end.
-            heatmapScroll.ScrollToLeftEnd();
+            // Scroll to an older historical position and click a historical tile -> must keep scroll position!
+            var historicalOffset = Math.Max(24d, Math.Round(heatmapScroll.ScrollableWidth * 0.25));
+            heatmapScroll.ScrollToHorizontalOffset(historicalOffset);
             Drain();
-            Assert(heatmapScroll.HorizontalOffset < 1.0, "ScrollToLeftEnd did not move heatmap to start");
+            Assert(Math.Abs(heatmapScroll.HorizontalOffset - historicalOffset) < 1.0,
+                $"ScrollToHorizontalOffset did not move to historical offset (got {heatmapScroll.HorizontalOffset:0.0}, expected {historicalOffset:0.0})");
+
+            var historicalTile = vm.HeatmapChartWeeks[10].Days.First(t => t.InRange);
+            heatmapChart.SelectTileCommand!.Execute(historicalTile);
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(vm.SelectedDetail is { ScopeBadge: "UTC 单日明细" }
+                && Math.Abs(heatmapScroll.HorizontalOffset - historicalOffset) < 1.0,
+                $"clicking historical week tile snapped heatmap back to latest (offset={heatmapScroll.HorizontalOffset:0.0}, expected={historicalOffset:0.0})");
+
+            // Selecting a ranking row while scrolled to historical week must also keep scroll position.
+            vm.SelectBarCommand.Execute(vm.BarItems[1]);
+            Drain();
+            Assert(Math.Abs(heatmapScroll.HorizontalOffset - historicalOffset) < 1.0,
+                $"selecting ranking row snapped long-range heatmap back to latest (offset={heatmapScroll.HorizontalOffset:0.0}, expected={historicalOffset:0.0})");
+
+            // Switching range from Last30Days -> AllHistory while Overview is hidden (e.g. Trends tab) must scroll to latest upon return!
             overview.Visibility = Visibility.Collapsed;
+            Drain();
+            vm.IsLast30Days = true;
+            WaitFor(() => !vm.IsLoading && vm.HeatmapChartWeeks.Count <= 6, "switch to Last30Days while hidden");
+            Drain();
+            vm.IsAllHistory = true;
+            WaitFor(() => !vm.IsLoading && vm.HeatmapChartWeeks.Count > 50, "switch to AllHistory while hidden");
             Drain();
             overview.Visibility = Visibility.Visible;
             Drain();
             window.UpdateLayout();
             Drain();
             Assert(Math.Abs(heatmapScroll.HorizontalOffset - heatmapScroll.ScrollableWidth) < 2.0,
-                $"switching back to Overview did not re-scroll long-range heatmap to latest (offset={heatmapScroll.HorizontalOffset:0.0}, scrollable={heatmapScroll.ScrollableWidth:0.0})");
+                $"returning to Overview after long-range update while hidden did not scroll to latest (offset={heatmapScroll.HorizontalOffset:0.0}, scrollable={heatmapScroll.ScrollableWidth:0.0})");
 
             var dateUnknownBtn = (Button)overview.FindName("DateUnknownButton");
             Assert(dateUnknownBtn.IsVisible, "DateUnknownButton must appear when DateUnknownCell is present");
@@ -308,6 +335,10 @@ internal static class UsageOverviewChecks
                 && Math.Abs(heatmapChart.MinHeight - 124d) < 0.5
                 && Math.Abs(overview.RankTitleMaxWidth - 160d) < 0.5,
                 $"compact page layout flags mismatch (legend={heatmapLegend.IsVisible}, headers={rankingHeaders.IsVisible}, heatMinH={heatmapChart.MinHeight}, rankMax={overview.RankTitleMaxWidth})");
+            // Ensure final week row and today's border stay completely unclipped inside HeatmapChart and HeatmapScroll at 460px width.
+            Assert(heatmapChart.LastGridBounds.Bottom <= heatmapChart.ActualHeight - 2.0
+                && heatmapChart.LastGridBounds.Bottom <= heatmapScroll.ViewportHeight - 1.0,
+                $"narrow compact heatmap clipped bottom week row (gridBottom={heatmapChart.LastGridBounds.Bottom:0.0}, chartH={heatmapChart.ActualHeight:0.0}, viewportH={heatmapScroll.ViewportHeight:0.0}, weeks={vm.HeatmapChartWeeks.Count})");
 
             if (screenshots is not null)
                 SaveWindow(window, screenshots, "usage-overview-narrow.png");
