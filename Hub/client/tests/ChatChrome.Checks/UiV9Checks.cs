@@ -11,6 +11,7 @@ using System.Windows.Threading;
 using HarnessHub.Client.Appearance;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Data.Connection;
 using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
@@ -41,7 +42,8 @@ internal static class UiV9Checks
         CheckRailBrandIconAndTwoLineSessionList(screenshots);
         CheckSettingsVisualOverhaulAndFonts(screenshots);
         CheckSettingsProfileRolesAndNavScrollbar(screenshots);
-        Console.WriteLine("PASS: UI v9 (BrandToggleIcon collapse/expand, 2-line session list with trace summary & idle icon hidden, Material settings cards/pill switches/color-only nav icons/3 independent font cards/no redundant status/no Deleted nav/profile auto-save/roles empty state & error/left nav independent scrollbar)");
+        CheckProfileTeamAndGenerationRace();
+        Console.WriteLine("PASS: UI v9 (BrandToggleIcon collapse/expand, 2-line session list with trace summary & idle icon hidden, Material settings cards/pill switches/color-only nav icons/3 independent font cards/no redundant status/no Deleted nav/profile auto-save & team-generation isolation/roles empty state & error/left nav independent scrollbar)");
     }
 
     private static void CheckRailBrandIconAndTwoLineSessionList(string? screenshots)
@@ -788,6 +790,145 @@ internal static class UiV9Checks
             Drain();
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private static void CheckProfileTeamAndGenerationRace()
+    {
+        var teamA = Guid.NewGuid();
+        var teamB = Guid.NewGuid();
+        var currentTeam = teamA;
+        var currentGenName = new Dictionary<(long Gen, Guid Team), string?>
+        {
+            [(1, teamA)] = "Alpha",
+            [(1, teamB)] = "Beta",
+            [(2, teamA)] = "Gen2Alpha"
+        };
+        var sentKeys = new List<string>();
+        var savedEvents = new List<string?>();
+        TaskCompletionSource<CommandResult<UserCallNameView>>? pendingGate = null;
+
+        ServiceSet MakeSet(long gen)
+        {
+            var queries = ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+            {
+                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult
+                {
+                    Projects =
+                    [
+                        new ProjectView
+                        {
+                            ProjectId = Guid.NewGuid(), TeamId = currentTeam, Name = $"Team-{gen}",
+                            DispatchPaused = false, Version = 1, CreatedAt = DateTimeOffset.UtcNow,
+                            UserCallName = currentGenName[(gen, currentTeam)]
+                        }
+                    ]
+                }),
+                _ => throw new NotSupportedException(method.Name)
+            });
+            var commands = ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
+            var events = ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name));
+            var admin = ContextMenuServiceProxy.Make<IAdminService>((method, args) => method.Name switch
+            {
+                nameof(IAdminService.UpdateUserCallNameAsync) => HandleSave((Guid)args![0]!, (UpdateUserCallNameCommand)args[1]!, (CommandOptions)args[2]!),
+                _ => throw new NotSupportedException(method.Name)
+            });
+            return new ServiceSet(gen, null, null, queries, commands, admin, events, null);
+        }
+
+        Task<CommandResult<UserCallNameView>> HandleSave(Guid teamId, UpdateUserCallNameCommand cmd, CommandOptions opts)
+        {
+            Assert(!string.IsNullOrWhiteSpace(opts.IdempotencyKey), "IdempotencyKey must be captured before send");
+            sentKeys.Add(opts.IdempotencyKey);
+            if (pendingGate is { } gate)
+            {
+                pendingGate = null;
+                return gate.Task;
+            }
+            return Task.FromResult(new CommandResult<UserCallNameView>
+            {
+                RequestId = "req-race",
+                CommandId = Guid.NewGuid(),
+                Data = new UserCallNameView { TeamId = teamId, CallName = cmd.CallName }
+            });
+        }
+
+        ServiceSet? activeSet = MakeSet(1);
+        var gateway = new ServiceGateway(() => activeSet, null);
+        var profile = new UserProfileViewModel(gateway, () => Task.FromResult<Guid?>(currentTeam))
+        {
+            Saved = value => savedEvents.Add(value)
+        };
+
+        // 1. Team A save in flight -> switch to Team B & LoadAsync lands Team B -> late Team A success must NOT overwrite Team B.
+        var loadA = profile.LoadAsync();
+        WaitFor(() => loadA.IsCompleted);
+        Assert(profile.SavedName == "Alpha" && profile.Draft == "Alpha", $"Initial Team A load failed: '{profile.SavedName}'");
+
+        var gateA = new TaskCompletionSource<CommandResult<UserCallNameView>>();
+        pendingGate = gateA;
+        profile.Draft = "AlphaSlow";
+        var saveA = profile.CommitPendingAsync();
+        WaitFor(() => sentKeys.Count == 1 && profile.IsBusy);
+
+        currentTeam = teamB;
+        var loadB = profile.LoadAsync();
+        WaitFor(() => loadB.IsCompleted);
+        Assert(profile.SavedName == "Beta" && profile.Draft == "Beta" && !profile.IsBusy,
+            $"Team B read failed to land while Team A save was in flight (saved='{profile.SavedName}', draft='{profile.Draft}', busy={profile.IsBusy})");
+
+        gateA.SetResult(new CommandResult<UserCallNameView>
+        {
+            RequestId = "req-late-a",
+            CommandId = Guid.NewGuid(),
+            Data = new UserCallNameView { TeamId = teamA, CallName = "AlphaSlow" }
+        });
+        WaitFor(() => saveA.IsCompleted);
+        Drain();
+        Assert(profile.SavedName == "Beta" && profile.Draft == "Beta" && !profile.HasError && profile.Notice is null && savedEvents.Count == 0,
+            $"Late Team A response clobbered Team B (saved='{profile.SavedName}', draft='{profile.Draft}', savedEvents={savedEvents.Count})");
+
+        // 2. Team B save in flight -> switch back to Team A & LoadAsync lands Team A -> late Team B failure must NOT attach error to Team A.
+        var gateBFail = new TaskCompletionSource<CommandResult<UserCallNameView>>();
+        pendingGate = gateBFail;
+        profile.Draft = "BetaFail";
+        var saveB = profile.CommitPendingAsync();
+        WaitFor(() => sentKeys.Count == 2 && profile.IsBusy);
+
+        currentTeam = teamA;
+        var loadA2 = profile.LoadAsync();
+        WaitFor(() => loadA2.IsCompleted);
+        Assert(profile.SavedName == "Alpha" && profile.Draft == "Alpha" && !profile.IsBusy,
+            "Team A reload failed while Team B save was in flight");
+
+        gateBFail.SetException(new InvalidOperationException("stale Team B failure"));
+        WaitFor(() => saveB.IsCompleted);
+        Drain();
+        Assert(profile.SavedName == "Alpha" && profile.Draft == "Alpha" && !profile.HasError,
+            $"Late Team B failure leaked error onto Team A (err='{profile.Error}')");
+
+        // 3. Same team across connection generation switch (Gen 1 -> Gen 2): late Gen 1 response must NOT overwrite Gen 2!
+        var gateGen1 = new TaskCompletionSource<CommandResult<UserCallNameView>>();
+        pendingGate = gateGen1;
+        profile.Draft = "Gen1Slow";
+        var saveGen1 = profile.CommitPendingAsync();
+        WaitFor(() => sentKeys.Count == 3 && profile.IsBusy);
+
+        activeSet = MakeSet(2);
+        var loadGen2 = profile.LoadAsync();
+        WaitFor(() => loadGen2.IsCompleted);
+        Assert(profile.SavedName == "Gen2Alpha" && profile.Draft == "Gen2Alpha" && !profile.IsBusy,
+            $"Gen 2 load failed while Gen 1 save was in flight (saved='{profile.SavedName}', busy={profile.IsBusy})");
+
+        gateGen1.SetResult(new CommandResult<UserCallNameView>
+        {
+            RequestId = "req-late-gen1",
+            CommandId = Guid.NewGuid(),
+            Data = new UserCallNameView { TeamId = teamA, CallName = "Gen1Slow" }
+        });
+        WaitFor(() => saveGen1.IsCompleted);
+        Drain();
+        Assert(profile.SavedName == "Gen2Alpha" && profile.Draft == "Gen2Alpha" && !profile.HasError && savedEvents.Count == 0,
+            $"Late Gen 1 response clobbered Gen 2 (saved='{profile.SavedName}', savedEvents={savedEvents.Count})");
     }
 
     private static MainWindowViewModel CreateShell(string dataDir) =>
