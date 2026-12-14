@@ -815,23 +815,26 @@ internal static class UiV9Checks
         var sentKeys = new List<string>();
         var savedEvents = new List<string?>();
         TaskCompletionSource<CommandResult<UserCallNameView>>? pendingGate = null;
+        TaskCompletionSource<ProjectsResult>? pendingProjectsGate = null;
 
         ServiceSet MakeSet(long gen)
         {
             var queries = ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
             {
-                nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult
-                {
-                    Projects =
-                    [
-                        new ProjectView
-                        {
-                            ProjectId = Guid.NewGuid(), TeamId = currentTeam, Name = $"Team-{gen}",
-                            DispatchPaused = false, Version = 1, CreatedAt = DateTimeOffset.UtcNow,
-                            UserCallName = currentGenName[(gen, currentTeam)]
-                        }
-                    ]
-                }),
+                nameof(IQueryService.GetProjectsAsync) => pendingProjectsGate is { } projectsGate
+                    ? ConsumeProjectsGate(projectsGate)
+                    : Task.FromResult(new ProjectsResult
+                    {
+                        Projects =
+                        [
+                            new ProjectView
+                            {
+                                ProjectId = Guid.NewGuid(), TeamId = currentTeam, Name = $"Team-{gen}",
+                                DispatchPaused = false, Version = 1, CreatedAt = DateTimeOffset.UtcNow,
+                                UserCallName = currentGenName[(gen, currentTeam)]
+                            }
+                        ]
+                    }),
                 _ => throw new NotSupportedException(method.Name)
             });
             var commands = ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
@@ -842,6 +845,12 @@ internal static class UiV9Checks
                 _ => throw new NotSupportedException(method.Name)
             });
             return new ServiceSet(gen, null, null, queries, commands, admin, events, null);
+        }
+
+        Task<ProjectsResult> ConsumeProjectsGate(TaskCompletionSource<ProjectsResult> gate)
+        {
+            pendingProjectsGate = null;
+            return gate.Task;
         }
 
         Task<CommandResult<UserCallNameView>> HandleSave(Guid teamId, UpdateUserCallNameCommand cmd, CommandOptions opts)
@@ -938,6 +947,40 @@ internal static class UiV9Checks
         Drain();
         Assert(profile.SavedName == "Gen2Alpha" && profile.Draft == "Gen2Alpha" && !profile.HasError && savedEvents.Count == 0,
             $"Late Gen 1 response clobbered Gen 2 (saved='{profile.SavedName}', savedEvents={savedEvents.Count})");
+
+        // 4. Switching to a new team whose initial GetProjectsAsync is delayed: old team's unsaved draft must NOT be sent to new team on blur/close!
+        currentGenName[(2, teamB)] = "Gen2Beta";
+        profile.Draft = "UnsavedOldTeamDraft";
+        Drain();
+        var keysBeforeSwitch = sentKeys.Count;
+        var delayedProjectsGate = new TaskCompletionSource<ProjectsResult>();
+        pendingProjectsGate = delayedProjectsGate;
+        currentTeam = teamB;
+        var delayedLoadB = profile.LoadAsync();
+        WaitFor(() => pendingProjectsGate is null); // resolveTeam finished and GetProjectsAsync is awaiting
+        Assert(!profile.CanSave, "CanSave must stay false while new team's initial read is still in flight");
+
+        // Blur / window close while Team B's initial read is still pending must NOT commit Team A's unsaved draft to Team B!
+        var blockedCommit = profile.CommitPendingAsync();
+        WaitFor(() => blockedCommit.IsCompleted);
+        Assert(sentKeys.Count == keysBeforeSwitch,
+            $"Old team's unsaved draft leaked to new team during delayed initial read (keys={sentKeys.Count}, expected={keysBeforeSwitch})");
+
+        // Even a second LoadAsync for Team B before the first completes must NOT adopt Team A's unsaved draft as Team B's draft!
+        var secondLoadB = profile.LoadAsync();
+        WaitFor(() => secondLoadB.IsCompleted);
+        delayedProjectsGate.SetResult(new ProjectsResult { Projects = [] });
+        WaitFor(() => delayedLoadB.IsCompleted);
+        Assert(profile.SavedName == "Gen2Beta" && profile.Draft == "Gen2Beta",
+            $"Team B initial read did not settle draft cleanly (saved='{profile.SavedName}', draft='{profile.Draft}')");
+
+        // Once settled on Team B, normal edits and same-team retry work as expected!
+        profile.Draft = "TeamBEdited";
+        Assert(profile.CanSave, "CanSave should be enabled after new team's initial read settles");
+        var validCommitB = profile.CommitPendingAsync();
+        WaitFor(() => validCommitB.IsCompleted);
+        Assert(sentKeys.Count == keysBeforeSwitch + 1 && profile.SavedName == "TeamBEdited",
+            $"Commit after settled Team B load failed (keys={sentKeys.Count}, saved='{profile.SavedName}')");
     }
 
     private static MainWindowViewModel CreateShell(string dataDir) =>

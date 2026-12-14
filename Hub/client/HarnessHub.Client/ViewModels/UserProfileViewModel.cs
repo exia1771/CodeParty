@@ -22,6 +22,7 @@ public sealed class UserProfileViewModel : ObservableObject
     private readonly Func<Task<Guid?>> resolveTeam;
     private Guid? teamId;
     private long loadedGeneration;
+    private (Guid TeamId, long Generation)? draftOwner;
     private string draft = string.Empty;
     private string? saved;
     private string? error;
@@ -71,12 +72,17 @@ public sealed class UserProfileViewModel : ObservableObject
     public string? Notice { get => notice; private set => SetProperty(ref notice, value); }
     public bool IsBusy { get => isBusy; private set { if (SetProperty(ref isBusy, value)) RaiseState(); } }
     public bool HasTeam { get => hasTeam; private set => SetProperty(ref hasTeam, value); }
-    public bool CanSave => !IsBusy && HasTeam && teamId is not null && loadedGeneration == gateway.Generation && Validate(draft) is null && Normalize(draft) != saved;
+    public bool CanSave => !IsBusy && HasTeam && teamId is { } team && loadedGeneration == gateway.Generation
+        && IsDraftOwnedBy(team, loadedGeneration)
+        && Validate(draft) is null && Normalize(draft) != saved;
     public string SaveText => IsBusy ? Loc.T("Settings.0177") : Normalize(draft) is null && saved is not null ? Loc.T("Ui.0242") : Loc.T("Common.Save");
     public ICommand SaveCommand { get; }
 
     private bool IsCurrentContext(Guid team, long generation) =>
         teamId == team && loadedGeneration == generation && gateway.Generation == generation;
+
+    private bool IsDraftOwnedBy(Guid team, long generation) =>
+        draftOwner is { } owner && owner.TeamId == team && owner.Generation == generation;
 
     private bool IsBusyForCurrentContext =>
         activeSave is { } active && teamId == active.TeamId && loadedGeneration == active.Generation && gateway.Generation == active.Generation;
@@ -86,7 +92,8 @@ public sealed class UserProfileViewModel : ObservableObject
     /// <summary>
     /// Reads the current call name each time the page opens.
     /// Within the same team and connection generation, keeps any unsaved draft and failure feedback so the user can retry;
-    /// switching teams or connections resets the draft and lets the new team's read land even if an older save is still in flight.
+    /// switching teams or connections clears draft ownership until the new team's initial read settles so an old team's
+    /// draft can never be submitted to the new team, while still letting the new read land if an older save is in flight.
     /// </summary>
     public async Task LoadAsync()
     {
@@ -95,7 +102,9 @@ public sealed class UserProfileViewModel : ObservableObject
         var previousTeamId = teamId;
         var previousGeneration = loadedGeneration;
         var startDraftVersion = draftVersion;
-        var sameContextBeforeResolve = previousTeamId is not null && previousGeneration == generation;
+        var sameContextBeforeResolve = previousTeamId is { } prevTeam
+            && previousGeneration == generation
+            && IsDraftOwnedBy(prevTeam, generation);
         if (!IsBusyForCurrentContext)
         {
             Notice = null;
@@ -112,15 +121,18 @@ public sealed class UserProfileViewModel : ObservableObject
             HasTeam = team is not null;
             if (contextChanged)
             {
+                draftOwner = null;
                 attempt = null;
                 validationRejectedVersion = null;
                 pendingCommitAfterBusy = false;
                 SyncBusy();
                 Error = null;
                 Notice = null;
+                RaiseState();
             }
             if (team is not { } resolvedTeam)
             {
+                draftOwner = null;
                 if (contextChanged && draftVersion == startDraftVersion)
                     Apply(null, resetDraft: true);
                 else
@@ -133,16 +145,18 @@ public sealed class UserProfileViewModel : ObservableObject
             if (IsBusyForCurrentContext) return;
             var serverValue = Normalize(projects.Projects.FirstOrDefault(project => project.TeamId == resolvedTeam)?.UserCallName);
             var draftTypedDuringLoad = draftVersion != startDraftVersion;
-            var sameContextHasPendingDraft = !contextChanged
+            var hasSettledSameContext = !contextChanged && IsDraftOwnedBy(resolvedTeam, generation);
+            var sameContextHasPendingDraft = hasSettledSameContext
                 && (Normalize(draft) != saved || Error is not null)
                 && Normalize(draft) != serverValue;
             var resetDraft = !draftTypedDuringLoad && !sameContextHasPendingDraft;
-            if (resetDraft && !contextChanged && Normalize(draft) == serverValue)
+            if (resetDraft && hasSettledSameContext && Normalize(draft) == serverValue)
             {
                 attempt = null;
                 validationRejectedVersion = null;
                 Error = null;
             }
+            draftOwner = (resolvedTeam, generation);
             Apply(serverValue, resetDraft: resetDraft);
         }
         catch (Exception exception)
@@ -156,20 +170,23 @@ public sealed class UserProfileViewModel : ObservableObject
     /// <summary>A snapshot elsewhere saw the Hub's value (another window saved it): follow unless the user is editing.</summary>
     public void Observe(string? callName)
     {
+        if (teamId is { } team && !IsDraftOwnedBy(team, loadedGeneration))
+            return;
         var editing = IsBusyForCurrentContext || Normalize(draft) != saved;
         Apply(Normalize(callName), resetDraft: !editing);
     }
 
     /// <summary>
     /// Commits a valid pending call-name change on blur, category switch, or window close.
-    /// Never submits half-typed text on keystrokes, keeps any newer input typed while a request is in flight,
-    /// isolates results/errors by team and connection generation, and preserves clear semantics plus validation feedback.
+    /// Never submits half-typed text on keystrokes or an unowned draft before a new team's initial read finishes,
+    /// keeps any newer input typed while a request is in flight, isolates results/errors by team and connection generation,
+    /// and preserves clear semantics plus validation feedback.
     /// </summary>
     public async Task CommitPendingAsync()
     {
         if (!HasTeam || teamId is not { } team) return;
         var generation = gateway.Generation;
-        if (loadedGeneration != generation) return;
+        if (loadedGeneration != generation || !IsDraftOwnedBy(team, generation)) return;
         if (Validate(draft) is not null) return;
         if (validationRejectedVersion == draftVersion) return;
         var value = Normalize(draft);
@@ -188,7 +205,7 @@ public sealed class UserProfileViewModel : ObservableObject
         while (true)
         {
             pendingCommitAfterBusy = false;
-            if (!HasTeam || !IsCurrentContext(team, generation)) return;
+            if (!HasTeam || !IsCurrentContext(team, generation) || !IsDraftOwnedBy(team, generation)) return;
             if (validationRejectedVersion == draftVersion) return;
             var sentVersion = draftVersion;
             var value = Normalize(draft);
