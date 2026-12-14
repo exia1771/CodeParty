@@ -191,33 +191,65 @@ internal static class UiV9Checks
             // replaces the older message summary immediately in both VM and rendered BranchSummary.
             using var feed = new TimelineActivitiesViewModel(new ServiceGateway(() => null, null), projectId, () => mainBranchId);
             group.SetTimelineActivities(feed);
-            feed.ApplyPage(new TimelineActivityPage(
-                projectId,
-                mainBranchId,
-                [
-                    new TimelineActivityView
-                    {
-                        Sequence = 1,
-                        BranchId = mainBranchId,
-                        AgentId = member.AgentId!.Value,
-                        MembershipId = member.MembershipId!.Value,
-                        SessionKey = "sess-live-v9",
-                        ActivityId = "act-edit-null-1",
-                        Kind = "tool",
-                        Subtype = "edit",
-                        Summary = null,
-                        Status = "completed",
-                        StartedAt = now.AddSeconds(9),
-                        EndedAt = now.AddSeconds(10),
-                        ObservedAt = now.AddSeconds(10),
-                        TimeSource = "receiver_observed"
-                    }
-                ],
-                HasMore: false,
-                LatestSequence: 1));
-            Drain();
+            var summaryChanges = 0;
+            void CountSummary(object? _, System.ComponentModel.PropertyChangedEventArgs args)
+            {
+                if (args.PropertyName == nameof(ConversationBranchItemViewModel.LatestTraceSummary)) summaryChanges++;
+            }
+            mainItem.PropertyChanged += CountSummary;
+            try
+            {
+                feed.ApplyPage(new TimelineActivityPage(
+                    projectId,
+                    mainBranchId,
+                    [
+                        new TimelineActivityView
+                        {
+                            Sequence = 1,
+                            BranchId = mainBranchId,
+                            AgentId = member.AgentId!.Value,
+                            MembershipId = member.MembershipId!.Value,
+                            SessionKey = "sess-live-v9",
+                            ActivityId = "act-read-null-1",
+                            Kind = "tool",
+                            Subtype = "read",
+                            Summary = null,
+                            Status = "completed",
+                            StartedAt = now.AddSeconds(7),
+                            EndedAt = now.AddSeconds(8),
+                            ObservedAt = now.AddSeconds(8),
+                            TimeSource = "receiver_observed"
+                        },
+                        new TimelineActivityView
+                        {
+                            Sequence = 2,
+                            BranchId = mainBranchId,
+                            AgentId = member.AgentId!.Value,
+                            MembershipId = member.MembershipId!.Value,
+                            SessionKey = "sess-live-v9",
+                            ActivityId = "act-edit-null-2",
+                            Kind = "tool",
+                            Subtype = "edit",
+                            Summary = null,
+                            Status = "completed",
+                            StartedAt = now.AddSeconds(9),
+                            EndedAt = now.AddSeconds(10),
+                            ObservedAt = now.AddSeconds(10),
+                            TimeSource = "receiver_observed"
+                        }
+                    ],
+                    HasMore: false,
+                    LatestSequence: 2));
+                Drain();
+            }
+            finally
+            {
+                mainItem.PropertyChanged -= CountSummary;
+            }
             var mainSummaryBlock = Descendants<TextBlock>(details)
                 .Single(t => t.Name == "BranchSummary" && ReferenceEquals(t.DataContext, mainItem));
+            Assert(summaryChanges == 1,
+                $"multi-item ApplyPage should update LatestTraceSummary once on PageApplied (got {summaryChanges})");
             Assert(mainItem.LatestTraceSummary == "哈基米：编辑文件" && mainSummaryBlock.Text == "哈基米：编辑文件",
                 $"newer edit activity (Summary=null) did not replace message summary on viewed branch (vm='{mainItem.LatestTraceSummary}', ui='{mainSummaryBlock.Text}')");
 

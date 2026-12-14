@@ -28,22 +28,13 @@ public sealed partial class GroupViewModel
     {
         if (ReferenceEquals(timelineActivities, feed)) return;
         if (timelineActivities is not null)
-        {
             timelineActivities.PageApplied -= OnTimelineActivitiesChanged;
-            timelineActivities.Items.CollectionChanged -= OnTimelineActivitiesItemsChanged;
-        }
         timelineActivities = feed;
         if (timelineActivities is not null)
-        {
             timelineActivities.PageApplied += OnTimelineActivitiesChanged;
-            timelineActivities.Items.CollectionChanged += OnTimelineActivitiesItemsChanged;
-        }
         OnPropertyChanged(nameof(TimelineActivities));
         OnTimelineActivitiesChanged(null);
     }
-
-    private void OnTimelineActivitiesItemsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
-        => SyncViewedBranchLiveTraceSummary();
 
     private void OnTimelineActivitiesChanged(IReadOnlyDictionary<TimelineActivityView, TimelineActivityView>? revisions)
     {
