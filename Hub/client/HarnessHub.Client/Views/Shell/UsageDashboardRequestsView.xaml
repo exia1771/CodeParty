@@ -4,6 +4,7 @@
              xmlns:controls="clr-namespace:HarnessHub.Client.Controls"
              xmlns:loc="clr-namespace:HarnessHub.Client.Localization">
     <UserControl.Resources>
+        <!-- 与窗口表皮一致：8px 圆角、1px 细边、单层卡片，不叠卡 -->
         <Style x:Key="RequestSurfacePanel" TargetType="Border">
             <Setter Property="CornerRadius" Value="8" />
             <Setter Property="Padding" Value="18,15" />
@@ -21,12 +22,41 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
+        <!-- 请求行状态：成功 / 失败 / 取消 / 未知 用颜色区分，保留轻量徽标 -->
+        <Style x:Key="RequestStatusBadge" TargetType="Border" BasedOn="{StaticResource RequestStateBadge}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding StatusKey}" Value="succeeded">
+                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding StatusKey}" Value="failed">
+                    <Setter Property="Background" Value="{DynamicResource Brush.DangerSoft}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="RequestStatusText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding StatusKey}" Value="succeeded">
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding StatusKey}" Value="failed">
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Section-local segmented pill（与用量窗口顶栏分段一致） -->
         <Style x:Key="RequestSegmentPill" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="FontSize" Value="11" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Padding" Value="8,2.5" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="Padding" Value="9,3" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Template">
@@ -53,12 +83,13 @@
             </Setter>
         </Style>
 
+        <!-- 轻量表头：不再整条压深色底 -->
         <Style x:Key="RequestTableHeaderStyle" TargetType="DataGridColumnHeader">
-            <Setter Property="Background" Value="{DynamicResource Brush.Surface.Sunken}" />
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-            <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="Padding" Value="10,9" />
             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
             <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="HorizontalContentAlignment" Value="Right" />
@@ -103,7 +134,7 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="Padding" Value="10,8" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -115,6 +146,20 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- 缺项 / 未知统一显示为低对比 "—"，与真实 0 值拉开层次 -->
+        <Style x:Key="RequestValueText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Text, RelativeSource={RelativeSource Self}}" Value="—">
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="RequestMutedValueText" TargetType="TextBlock" BasedOn="{StaticResource RequestValueText}">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+        </Style>
     </UserControl.Resources>
 
     <Grid>
@@ -124,7 +169,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Margin="0,12,0,0">
-            <Border Style="{StaticResource RequestSurfacePanel}" Margin="0,0,0,10" Padding="14,10"
+            <Border Style="{StaticResource RequestSurfacePanel}" Margin="0,0,0,10" Padding="14,9"
                     Visibility="{Binding IsRequestsLoading, Converter={StaticResource VisibleWhen}}">
                 <TextBlock Text="{loc:T Usage.Requests.Loading}" Style="{StaticResource Text.Caption}" />
             </Border>
@@ -138,33 +183,20 @@
                     <TextBlock Text="{Binding RequestError}" Foreground="{DynamicResource Brush.Danger}" TextWrapping="Wrap" VerticalAlignment="Center" />
                 </DockPanel>
             </Border>
-
-            <Border x:Name="RequestUnsupportedBanner" Style="{StaticResource RequestSurfacePanel}" Margin="0,0,0,10" Padding="14,10"
-                    Background="{DynamicResource Brush.WarningSoft}" BorderBrush="{DynamicResource Brush.Warning}"
-                    Visibility="{Binding IsRequestUsageUnsupported, Converter={StaticResource VisibleWhen}}">
-                <TextBlock Text="{loc:T Usage.Requests.UnsupportedBanner}" FontWeight="SemiBold"
-                           Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" />
-            </Border>
-
-            <Border x:Name="RequestPartialBanner" Style="{StaticResource RequestSurfacePanel}" Margin="0,0,0,10" Padding="12,8"
-                    Background="{DynamicResource Brush.Surface.Sunken}"
-                    Visibility="{Binding ShowRequestPartialNotice, Converter={StaticResource VisibleWhen}}">
-                <DockPanel>
-                    <Border DockPanel.Dock="Right" Style="{StaticResource RequestStateBadge}" Margin="8,0,0,0"
-                            Visibility="{Binding HasUnknownDatesExcluded, Converter={StaticResource VisibleWhen}}">
-                        <TextBlock Text="{Binding UnknownDatesExcludedText}" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}" />
-                    </Border>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Style="{StaticResource RequestStateBadge}" Margin="0,0,8,0">
-                            <TextBlock Text="{Binding RequestCoverageBadge}" FontSize="10.5" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Brush.AccentStrong}" />
-                        </Border>
-                    </StackPanel>
-                    <TextBlock Text="{loc:T Usage.Requests.PartialNotice}" Style="{StaticResource Text.Caption}"
-                               FontSize="11.5" TextWrapping="Wrap" VerticalAlignment="Center" />
-                </DockPanel>
-            </Border>
         </StackPanel>
+
+        <!-- 旧服务：单独状态卡，不和“无样本”混在一起 -->
+        <Border x:Name="RequestUnsupportedBanner" Grid.Row="1" Style="{StaticResource RequestSurfacePanel}" Padding="28"
+                VerticalAlignment="Top"
+                Visibility="{Binding IsRequestUsageUnsupported, Converter={StaticResource VisibleWhen}}">
+            <StackPanel HorizontalAlignment="Center" MaxWidth="560">
+                <controls:HubIcon Kind="Info" Width="26" Height="26" HorizontalAlignment="Center" Margin="0,0,0,8"
+                                  Foreground="{DynamicResource Brush.TextMuted}" />
+                <TextBlock Text="{loc:T Usage.Requests.UnsupportedBanner}" FontSize="14" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Brush.Text}" HorizontalAlignment="Center" TextWrapping="Wrap"
+                           TextAlignment="Center" />
+            </StackPanel>
+        </Border>
 
         <Border x:Name="RequestEmptyStateCard" Grid.Row="1" Style="{StaticResource RequestSurfacePanel}" Padding="28"
                 VerticalAlignment="Top" Visibility="{Binding ShowRequestEmptyState, Converter={StaticResource VisibleWhen}}">
@@ -188,130 +220,182 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
+            <!-- 指标卡：与概览一致的平面指标条 + 底部口径脚注 -->
             <Border x:Name="RequestKpiSurfaceCard" Grid.Row="0" Style="{StaticResource RequestSurfacePanel}" Padding="0" Margin="0,0,0,12">
-                <Grid x:Name="RequestKpiGrid">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition x:Name="ReqKpiCol0" Width="*" />
-                        <ColumnDefinition x:Name="ReqKpiCol1" Width="*" />
-                        <ColumnDefinition x:Name="ReqKpiCol2" Width="*" />
-                        <ColumnDefinition x:Name="ReqKpiCol3" Width="*" />
-                        <ColumnDefinition x:Name="ReqKpiCol4" Width="*" />
-                    </Grid.ColumnDefinitions>
+                <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <Border x:Name="ReqCountCard" Grid.Column="0" Grid.Row="0" Padding="16,14"
-                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
-                            Background="Transparent" ToolTip="{Binding RequestCountTooltip}"
-                            AutomationProperties.HelpText="{Binding RequestCountTooltip}">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,6">
-                                <Border DockPanel.Dock="Right" Style="{StaticResource RequestStateBadge}"
+                    <Grid x:Name="RequestKpiGrid" Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition x:Name="ReqKpiCol0" Width="*" />
+                            <ColumnDefinition x:Name="ReqKpiCol1" Width="*" />
+                            <ColumnDefinition x:Name="ReqKpiCol2" Width="*" />
+                            <ColumnDefinition x:Name="ReqKpiCol3" Width="*" />
+                            <ColumnDefinition x:Name="ReqKpiCol4" Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <Border x:Name="ReqCountCard" Grid.Column="0" Grid.Row="0" Padding="18,14"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
+                                Background="Transparent" ToolTip="{Binding RequestCountTooltip}"
+                                AutomationProperties.HelpText="{Binding RequestCountTooltip}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,5">
+                                    <TextBlock Text="{loc:T Usage.Requests.KpiCount}" Style="{StaticResource Text.Caption}"
+                                               FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" />
+                                </DockPanel>
+                                <TextBlock x:Name="ReqCountValueText" Text="{Binding RequestCountText}" FontFamily="{StaticResource Font.Display}"
+                                           Typography.NumeralAlignment="Tabular" FontSize="25" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding RequestCountSummaryText}" Style="{StaticResource Text.Caption}"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
+                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border x:Name="ReqTokenCard" Grid.Column="1" Grid.Row="0" Padding="18,14"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
+                                Background="Transparent" ToolTip="{Binding RequestTotalTokens.TooltipText}"
+                                AutomationProperties.HelpText="{Binding RequestTotalTokens.TooltipText}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,5">
+                                    <Border DockPanel.Dock="Right" Style="{StaticResource RequestStateBadge}"
+                                            Visibility="{Binding RequestTotalTokens.StateTag, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="{Binding RequestTotalTokens.StateTag}" FontSize="10" Foreground="{DynamicResource Brush.TextMuted}" />
+                                    </Border>
+                                    <TextBlock Text="{loc:T Usage.Requests.KpiTokens}" Style="{StaticResource Text.Caption}"
+                                               FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" />
+                                </DockPanel>
+                                <TextBlock x:Name="ReqTokenValueText" Text="{Binding RequestTotalTokens.PrimaryText}" FontFamily="{StaticResource Font.Display}"
+                                           Typography.NumeralAlignment="Tabular" FontSize="25" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding RequestTokenBreakdownLine}" Style="{StaticResource Text.Caption}"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
+                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                <Grid Height="3" Margin="0,9,0,0"
+                                      Visibility="{Binding RequestHasSplit, Converter={StaticResource VisibleWhen}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="{Binding RequestInputSplitStar}" />
+                                        <ColumnDefinition Width="2" />
+                                        <ColumnDefinition Width="{Binding RequestOutputSplitStar}" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" CornerRadius="1.5" Background="{DynamicResource Brush.Usage.Input}" />
+                                    <Border Grid.Column="2" CornerRadius="1.5" Background="{DynamicResource Brush.Usage.Output}" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <Border x:Name="ReqCostCard" Grid.Column="2" Grid.Row="0" Padding="18,14"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
+                                Background="Transparent" ToolTip="{Binding RequestCostTooltip}"
+                                AutomationProperties.HelpText="{Binding RequestCostTooltip}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,5">
+                                    <Border DockPanel.Dock="Right" Style="{StaticResource RequestStateBadge}"
+                                            Visibility="{Binding RequestCostStateBadge, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="{Binding RequestCostStateBadge}" FontSize="10" Foreground="{DynamicResource Brush.TextMuted}" />
+                                    </Border>
+                                    <TextBlock Text="{Binding RequestCostTitle}" Style="{StaticResource Text.Caption}"
+                                               FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" />
+                                </DockPanel>
+                                <TextBlock x:Name="ReqCostValueText" Text="{Binding RequestCostPrimaryText}" FontFamily="{StaticResource Font.Display}"
+                                           Typography.NumeralAlignment="Tabular" FontSize="25" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding RequestCostFallbackText}" Style="{StaticResource Text.Caption}"
+                                           Foreground="{DynamicResource Brush.Warning}" FontSize="11.5" Margin="0,4,0,0"
+                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding RequestCostTooltip}"
+                                           Visibility="{Binding HasRequestCostFallback, Converter={StaticResource VisibleWhen}}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border x:Name="ReqLatencyCard" Grid.Column="3" Grid.Row="0" Padding="18,14"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0" Background="Transparent"
+                                ToolTip="{Binding RequestLatencyTooltip}"
+                                AutomationProperties.HelpText="{Binding RequestLatencyTooltip}">
+                            <StackPanel>
+                                <TextBlock Text="{loc:T Usage.Requests.KpiLatency}" Style="{StaticResource Text.Caption}"
+                                           FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" Margin="0,0,0,5" />
+                                <TextBlock x:Name="ReqLatencyValueText" Text="{Binding RequestLatencyPrimaryText}" FontFamily="{StaticResource Font.Display}"
+                                           Typography.NumeralAlignment="Tabular" FontSize="25" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding RequestLatencySubtitle}" Style="{StaticResource Text.Caption}"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
+                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border x:Name="ReqCacheHitCard" Grid.Column="4" Grid.Row="0" Padding="18,14"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0" Background="Transparent"
+                                ToolTip="{Binding RequestCacheRead.TooltipText}"
+                                AutomationProperties.HelpText="{Binding RequestCacheRead.TooltipText}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,5">
+                                    <Border DockPanel.Dock="Right" Style="{StaticResource RequestStateBadge}"
+                                            Visibility="{Binding RequestCacheRead.StateBadge, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="{Binding RequestCacheRead.StateBadge}" FontSize="10" Foreground="{DynamicResource Brush.TextMuted}" />
+                                    </Border>
+                                    <TextBlock Text="{loc:T Usage.Requests.KpiCacheRead}" Style="{StaticResource Text.Caption}"
+                                               FontSize="12" Foreground="{DynamicResource Brush.TextMuted}" />
+                                </DockPanel>
+                                <TextBlock x:Name="ReqCacheHitValueText" Text="{Binding RequestCacheRead.PrimaryText}" FontFamily="{StaticResource Font.Display}"
+                                           Typography.NumeralAlignment="Tabular" FontSize="25" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding RequestCacheRead.SubtitleText}" Style="{StaticResource Text.Caption}"
+                                           Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
+                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- 口径脚注：部分覆盖、排除的未知日期、缺项图例 -->
+                    <Border x:Name="RequestPartialBanner" Grid.Row="1"
+                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0" Padding="16,8">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Style="{StaticResource RequestStateBadge}" Margin="0,0,8,0"
                                         Visibility="{Binding RequestCoverageBadge, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="{Binding RequestCoverageBadge}" FontSize="10" Foreground="{DynamicResource Brush.TextMuted}" />
+                                    <TextBlock Text="{Binding RequestCoverageBadge}" FontSize="10.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.AccentStrong}" />
                                 </Border>
-                                <TextBlock Text="{loc:T Usage.Requests.KpiCount}" Style="{StaticResource Text.Caption}" FontSize="12" FontWeight="SemiBold" />
-                            </DockPanel>
-                            <TextBlock x:Name="ReqCountValueText" Text="{Binding RequestCountText}" FontFamily="{StaticResource Font.Display}"
-                                       Typography.NumeralAlignment="Tabular" FontSize="24" FontWeight="Bold"
-                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding RequestCountSummaryText}" Style="{StaticResource Text.Caption}"
-                                       Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
-                                       TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                    </Border>
-
-                    <Border x:Name="ReqTokenCard" Grid.Column="1" Grid.Row="0" Padding="16,14"
-                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
-                            Background="Transparent" ToolTip="{Binding RequestTotalTokens.TooltipText}"
-                            AutomationProperties.HelpText="{Binding RequestTotalTokens.TooltipText}">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,6">
-                                <Border DockPanel.Dock="Right" Style="{StaticResource RequestStateBadge}"
-                                        Visibility="{Binding RequestTotalTokens.StateTag, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="{Binding RequestTotalTokens.StateTag}" FontSize="10" Foreground="{DynamicResource Brush.TextMuted}" />
+                                <Border Style="{StaticResource RequestStateBadge}" Margin="0,0,8,0"
+                                        Visibility="{Binding HasUnknownDatesExcluded, Converter={StaticResource VisibleWhen}}">
+                                    <TextBlock Text="{Binding UnknownDatesExcludedText}" FontSize="10.5"
+                                               Foreground="{DynamicResource Brush.TextMuted}" />
                                 </Border>
-                                <TextBlock Text="{loc:T Usage.Requests.KpiTokens}" Style="{StaticResource Text.Caption}" FontSize="12" FontWeight="SemiBold" />
-                            </DockPanel>
-                            <TextBlock x:Name="ReqTokenValueText" Text="{Binding RequestTotalTokens.PrimaryText}" FontFamily="{StaticResource Font.Display}"
-                                       Typography.NumeralAlignment="Tabular" FontSize="24" FontWeight="Bold"
-                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding RequestTokenBreakdownLine}" Style="{StaticResource Text.Caption}"
-                                       Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
-                                       TextTrimming="CharacterEllipsis" />
-                            <Grid Height="3" Margin="0,8,0,0"
-                                  Visibility="{Binding RequestHasSplit, Converter={StaticResource VisibleWhen}}">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="{Binding RequestInputSplitStar}" />
-                                    <ColumnDefinition Width="2" />
-                                    <ColumnDefinition Width="{Binding RequestOutputSplitStar}" />
-                                </Grid.ColumnDefinitions>
-                                <Border Grid.Column="0" CornerRadius="1.5" Background="{DynamicResource Brush.Usage.Input}" />
-                                <Border Grid.Column="2" CornerRadius="1.5" Background="{DynamicResource Brush.Usage.Output}" />
-                            </Grid>
-                        </StackPanel>
-                    </Border>
+                            </StackPanel>
 
-                    <Border x:Name="ReqCostCard" Grid.Column="2" Grid.Row="0" Padding="16,14"
-                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
-                            Background="Transparent" ToolTip="{Binding RequestCostTooltip}"
-                            AutomationProperties.HelpText="{Binding RequestCostTooltip}">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,6">
-                                <Border DockPanel.Dock="Right" Style="{StaticResource RequestStateBadge}"
-                                        Visibility="{Binding RequestCostStateBadge, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="{Binding RequestCostStateBadge}" FontSize="10" Foreground="{DynamicResource Brush.TextMuted}" />
-                                </Border>
-                                <TextBlock Text="{Binding SummaryCostTitle}" Style="{StaticResource Text.Caption}" FontSize="12" FontWeight="SemiBold" />
-                            </DockPanel>
-                            <TextBlock x:Name="ReqCostValueText" Text="{Binding RequestCostPrimaryText}" FontFamily="{StaticResource Font.Display}"
-                                       Typography.NumeralAlignment="Tabular" FontSize="24" FontWeight="Bold"
-                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding RequestCostFallbackText}" Style="{StaticResource Text.Caption}"
-                                       Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
-                                       TextTrimming="CharacterEllipsis"
-                                       Visibility="{Binding HasRequestCostFallback, Converter={StaticResource VisibleWhen}}" />
-                        </StackPanel>
-                    </Border>
+                            <StackPanel x:Name="RequestLegend" Grid.Row="0" Grid.Column="1" Orientation="Horizontal"
+                                        VerticalAlignment="Center" Margin="8,0,0,0"
+                                        ToolTip="{loc:T Usage.Requests.PartialNotice}">
+                                <TextBlock Text="—" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                <TextBlock Text="{loc:T Update.0057}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" Margin="3,0,0,0" />
+                                <TextBlock Text="·" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" Margin="6,0" />
+                                <TextBlock Text="≈" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                <TextBlock Text="{loc:T Ui.0099}" FontSize="10.5" Foreground="{DynamicResource Brush.TextSubtle}" Margin="3,0,0,0" />
+                            </StackPanel>
 
-                    <Border x:Name="ReqLatencyCard" Grid.Column="3" Grid.Row="0" Padding="16,14"
-                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0" Background="Transparent"
-                            ToolTip="{Binding RequestLatencyTooltip}"
-                            AutomationProperties.HelpText="{Binding RequestLatencyTooltip}">
-                        <StackPanel>
-                            <TextBlock Text="{loc:T Usage.Requests.KpiLatency}" Style="{StaticResource Text.Caption}"
-                                       FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
-                            <TextBlock x:Name="ReqLatencyValueText" Text="{Binding RequestLatencyPrimaryText}" FontFamily="{StaticResource Font.Display}"
-                                       Typography.NumeralAlignment="Tabular" FontSize="24" FontWeight="Bold"
-                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding RequestLatencySubtitle}" Style="{StaticResource Text.Caption}"
-                                       Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
-                                       TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                    </Border>
-
-                    <Border x:Name="ReqCacheHitCard" Grid.Column="4" Grid.Row="0" Padding="16,14"
-                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0" Background="Transparent"
-                            ToolTip="{Binding RequestCacheRead.TooltipText}"
-                            AutomationProperties.HelpText="{Binding RequestCacheRead.TooltipText}">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,6">
-                                <Border DockPanel.Dock="Right" Style="{StaticResource RequestStateBadge}"
-                                        Visibility="{Binding RequestCacheRead.StateBadge, Converter={StaticResource VisibleWhen}}">
-                                    <TextBlock Text="{Binding RequestCacheRead.StateBadge}" FontSize="10" Foreground="{DynamicResource Brush.TextMuted}" />
-                                </Border>
-                                <TextBlock Text="{loc:T Usage.Requests.KpiCacheRead}" Style="{StaticResource Text.Caption}" FontSize="12" FontWeight="SemiBold" />
-                            </DockPanel>
-                            <TextBlock x:Name="ReqCacheHitValueText" Text="{Binding RequestCacheRead.PrimaryText}" FontFamily="{StaticResource Font.Display}"
-                                       Typography.NumeralAlignment="Tabular" FontSize="24" FontWeight="Bold"
-                                       Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding RequestCacheRead.SubtitleText}" Style="{StaticResource Text.Caption}"
-                                       Foreground="{DynamicResource Brush.TextSubtle}" FontSize="11.5" Margin="0,4,0,0"
-                                       TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
+                            <TextBlock Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
+                                       Text="{loc:T Usage.Requests.PartialNotice}" Style="{StaticResource Text.Caption}"
+                                       FontSize="11" Foreground="{DynamicResource Brush.TextSubtle}" Margin="0,5,0,0"
+                                       TextWrapping="Wrap"
+                                       Visibility="{Binding ShowRequestPartialNotice, Converter={StaticResource VisibleWhen}}" />
+                        </Grid>
                     </Border>
                 </Grid>
             </Border>
@@ -324,15 +408,16 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <DockPanel Grid.Row="0" Margin="14,10,14,10">
-                        <Button x:Name="ToggleExtraReqColumnsButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"
-                                FontSize="11" Padding="7,2" MinHeight="22" Margin="8,0,0,0" Visibility="Collapsed"
-                                Content="{loc:T Usage.Requests.ToggleColumns}" Click="OnToggleExtraColumnsClick"
-                                AutomationProperties.Name="{loc:T Usage.Requests.ToggleColumns}" />
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Grid.Row="0" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="14,8">
+                        <DockPanel>
+                            <Button x:Name="ToggleExtraReqColumnsButton" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"
+                                    FontSize="11" Padding="7,2" MinHeight="22" Margin="8,0,0,0" Visibility="Collapsed"
+                                    Content="{loc:T Usage.Requests.ToggleColumns}" Click="OnToggleExtraColumnsClick"
+                                    AutomationProperties.Name="{loc:T Usage.Requests.ToggleColumns}" />
                             <Border CornerRadius="5" Padding="2"
                                     Background="{DynamicResource Brush.Surface.Sunken}"
-                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                    HorizontalAlignment="Left" VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal">
                                     <RadioButton x:Name="ReqScopeRows" GroupName="RequestSubViewScope" Style="{StaticResource RequestSegmentPill}"
                                                  Content="{loc:T Usage.Requests.SubView.Rows}" IsChecked="{Binding IsRequestRowsSubView, Mode=TwoWay}"
@@ -348,8 +433,8 @@
                                                  AutomationProperties.Name="{loc:T Usage.Requests.SubView.ByDayName}" />
                                 </StackPanel>
                             </Border>
-                        </StackPanel>
-                    </DockPanel>
+                        </DockPanel>
+                    </Border>
 
                     <DataGrid x:Name="RequestRowsGrid" Grid.Row="1"
                               ItemsSource="{Binding RequestRows}"
@@ -359,9 +444,9 @@
                               CanUserResizeRows="False" CanUserSortColumns="False"
                               SelectionMode="Single" SelectionUnit="FullRow"
                               HeadersVisibility="Column" GridLinesVisibility="None"
-                              BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Brush.Border}"
+                              BorderThickness="0" BorderBrush="{DynamicResource Brush.Border}"
                               Background="Transparent" Foreground="{DynamicResource Brush.Text}"
-                              FontSize="12.5" MinRowHeight="42"
+                              FontSize="12.5" MinRowHeight="44"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                               ColumnHeaderStyle="{StaticResource RequestTableHeaderStyle}"
                               RowStyle="{StaticResource RequestTableRowStyle}"
@@ -373,7 +458,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding TimeText}" ToolTip="{Binding TimeTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource Brush.TextMuted}" />
+                                                   Style="{StaticResource RequestMutedValueText}" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -402,7 +487,7 @@
                                             <TextBlock Text="{Binding ModelTitle}" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
                                             <TextBlock Text="{Binding SourceText}" FontSize="10.5"
-                                                       Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis" />
+                                                       Foreground="{DynamicResource Brush.TextSubtle}" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
@@ -412,7 +497,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding TotalTokensText}" ToolTip="{Binding TotalTokensTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" FontWeight="SemiBold" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -421,7 +506,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding InputTokensText}" ToolTip="{Binding InputTokensTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -430,7 +515,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding OutputTokensText}" ToolTip="{Binding OutputTokensTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -440,16 +525,16 @@
                                     <DataTemplate>
                                         <TextBlock Text="{Binding CacheReadText}" ToolTip="{Binding CacheReadTooltip}"
                                                    AutomationProperties.HelpText="{Binding CacheReadTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
 
-                            <DataGridTemplateColumn Header="{loc:T Usage.0335}" Width="Auto" MinWidth="84">
+                            <DataGridTemplateColumn x:Name="ReqCostColumn" Header="{loc:T Usage.0335}" Width="Auto" MinWidth="88">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding CostText}" ToolTip="{Binding CostTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" FontWeight="SemiBold" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -458,7 +543,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding DurationText}" ToolTip="{Binding DurationTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -467,7 +552,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding TtftText}" ToolTip="{Binding TtftTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -476,7 +561,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding HttpStatusText}" ToolTip="{Binding HttpStatusTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -485,10 +570,9 @@
                                                     HeaderStyle="{StaticResource RequestTableCenterHeaderStyle}">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <Border Style="{StaticResource RequestStateBadge}" HorizontalAlignment="Center"
+                                        <Border Style="{StaticResource RequestStatusBadge}" HorizontalAlignment="Center"
                                                 ToolTip="{Binding RowTooltip}">
-                                            <TextBlock Text="{Binding StatusText}" FontSize="10.5" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource Brush.Text}" />
+                                            <TextBlock Text="{Binding StatusText}" Style="{StaticResource RequestStatusText}" />
                                         </Border>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
@@ -504,9 +588,9 @@
                               CanUserResizeRows="False" CanUserSortColumns="False"
                               SelectionMode="Single" SelectionUnit="FullRow"
                               HeadersVisibility="Column" GridLinesVisibility="None"
-                              BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Brush.Border}"
+                              BorderThickness="0" BorderBrush="{DynamicResource Brush.Border}"
                               Background="Transparent" Foreground="{DynamicResource Brush.Text}"
-                              FontSize="12.5" MinRowHeight="40"
+                              FontSize="12.5" MinRowHeight="42"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                               ColumnHeaderStyle="{StaticResource RequestTableHeaderStyle}"
                               RowStyle="{StaticResource RequestTableRowStyle}"
@@ -533,7 +617,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding RequestCountText}" ToolTip="{Binding StatusBreakdownTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" FontWeight="SemiBold" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -542,7 +626,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding TotalTokensText}" ToolTip="{Binding TotalTokensTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" FontWeight="SemiBold" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -551,7 +635,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding InputTokensText}" ToolTip="{Binding InputTokensTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -560,7 +644,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding OutputTokensText}" ToolTip="{Binding OutputTokensTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -570,16 +654,16 @@
                                     <DataTemplate>
                                         <TextBlock Text="{Binding CacheReadText}" ToolTip="{Binding CacheReadTooltip}"
                                                    AutomationProperties.HelpText="{Binding CacheReadTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
 
-                            <DataGridTemplateColumn Header="{loc:T Usage.0335}" Width="Auto" MinWidth="88">
+                            <DataGridTemplateColumn x:Name="GroupCostColumn" Header="{loc:T Usage.0335}" Width="Auto" MinWidth="88">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding CostText}" ToolTip="{Binding CostTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" FontWeight="SemiBold" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -588,7 +672,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding AvgDurationText}" ToolTip="{Binding AvgDurationTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -597,7 +681,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding AvgTtftText}" ToolTip="{Binding AvgTtftTooltip}"
-                                                   Typography.NumeralAlignment="Tabular" HorizontalAlignment="Right" />
+                                                   Style="{StaticResource RequestValueText}" HorizontalAlignment="Right" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>

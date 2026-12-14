@@ -147,8 +147,13 @@ public sealed partial class UsageDashboardViewModel
             if (SetProperty(ref isRequestsLoading, value))
             {
                 OnPropertyChanged(nameof(IsAnyLoading));
+                OnPropertyChanged(nameof(HasRequestLoadedView));
+                OnPropertyChanged(nameof(ShowRequestEmptyState));
+                OnPropertyChanged(nameof(HasRequestDataContent));
+                OnPropertyChanged(nameof(ShowRequestPartialNotice));
                 OnPropertyChanged(nameof(CanGoPreviousRequestPage));
                 OnPropertyChanged(nameof(CanGoNextRequestPage));
+                OnPropertyChanged(nameof(HasRequestPaginationBar));
                 CommandManager.InvalidateRequerySuggested();
             }
         }
@@ -165,6 +170,7 @@ public sealed partial class UsageDashboardViewModel
                 OnPropertyChanged(nameof(HasRequestDataContent));
                 OnPropertyChanged(nameof(ShowRequestEmptyState));
                 OnPropertyChanged(nameof(ShowRequestPartialNotice));
+                OnPropertyChanged(nameof(HasRequestPaginationBar));
             }
         }
     }
@@ -179,6 +185,8 @@ public sealed partial class UsageDashboardViewModel
                 OnPropertyChanged(nameof(HasRequestError));
                 OnPropertyChanged(nameof(ShowRequestEmptyState));
                 OnPropertyChanged(nameof(HasRequestDataContent));
+                OnPropertyChanged(nameof(ShowRequestPartialNotice));
+                OnPropertyChanged(nameof(HasRequestPaginationBar));
             }
         }
     }
@@ -187,19 +195,34 @@ public sealed partial class UsageDashboardViewModel
 
     public bool HasRequestLoadedView => currentRequestView is not null && !IsRequestUsageUnsupported;
 
+    private static bool HasRequestViewData(RequestUsageView view) =>
+        view.Totals.RequestCount > 0
+        || view.Rows.Count > 0
+        || view.Friends.Count > 0
+        || view.ByModel.Count > 0
+        || view.ByDay.Count > 0;
+
     public bool ShowRequestEmptyState => !IsRequestsLoading
         && !IsRequestUsageUnsupported
         && !HasRequestError
         && currentRequestView is { } view
-        && view.Totals.RequestCount == 0
-        && view.Rows.Count == 0
-        && view.Friends.Count == 0
-        && view.ByModel.Count == 0
-        && view.ByDay.Count == 0;
+        && !HasRequestViewData(view);
 
-    public bool HasRequestDataContent => HasRequestLoadedView && !ShowRequestEmptyState;
+    public bool HasRequestDataContent => HasRequestLoadedView
+        && !ShowRequestEmptyState
+        && (HasRequestViewData(currentRequestView!) || HasRequestError);
 
-    public bool ShowRequestPartialNotice => HasRequestLoadedView && !HasRequestError;
+    /// <summary>
+    /// Coverage is always partial for the request ledger, but keep the notice conditional so a future
+    /// complete response does not inherit a stale "partial" label.
+    /// </summary>
+    public bool IsRequestCoveragePartial => currentRequestView is { } view
+        && !string.Equals(view.Coverage, "complete", StringComparison.OrdinalIgnoreCase);
+
+    public bool ShowRequestPartialNotice => HasRequestLoadedView
+        && !IsRequestsLoading
+        && !HasRequestError
+        && (IsRequestCoveragePartial || HasUnknownDatesExcluded);
 
     public string RequestCoverageBadge
     {
@@ -263,7 +286,7 @@ public sealed partial class UsageDashboardViewModel
         private set => SetProperty(ref requestOutputSplitStar, value);
     }
 
-    public string RequestCostTitle => Loc.F("Usage.0057", SelectedDisplayCurrency);
+    public string RequestCostTitle => Loc.F("Usage.0058", SelectedDisplayCurrency);
 
     public string RequestCostPrimaryText => requestConvertedCost is { } conv
         ? conv.DisplayWithCurrencyText
@@ -274,16 +297,16 @@ public sealed partial class UsageDashboardViewModel
         get
         {
             if (requestConvertedCost is not { } conv) return null;
-            if (conv.IsMissingRate && conv.Amount is null) return Loc.T("Ui.0124");
             if (conv.Amount is null) return Loc.T("Update.0057");
-            return Loc.T("Usage.0106");
+            if (conv.IsPartial || conv.IsMissingRate) return Loc.T("Ui.0097");
+            return Loc.T("Ui.0099");
         }
     }
 
     public string RequestCostTooltip => requestConvertedCost?.TooltipText ?? Loc.T("Ui.0096");
 
     public string RequestCostFallbackText => requestConvertedCost is { IsMissingRate: true, MissingRateCurrencies.Count: > 0 } conv
-        ? Loc.F("Usage.0104", string.Join("、", conv.MissingRateCurrencies), conv.TargetCurrency)
+        ? Loc.F("Ui.0104", conv.TargetCurrency, string.Join("、", conv.MissingRateCurrencies))
         : string.Empty;
 
     public bool HasRequestCostFallback => !string.IsNullOrWhiteSpace(RequestCostFallbackText);
@@ -511,9 +534,9 @@ public sealed partial class UsageDashboardViewModel
         }
 
         var totals = view.Totals;
-        RequestCoverageBadge = string.Equals(view.Coverage, "partial", StringComparison.OrdinalIgnoreCase)
+        RequestCoverageBadge = IsRequestCoveragePartial
             ? Loc.T("Usage.Requests.CoveragePartialBadge")
-            : view.Coverage;
+            : string.Empty;
         UnknownDatesExcludedText = view.UnknownDatesExcluded > 0
             ? Loc.F("Usage.Requests.UnknownDatesExcluded", view.UnknownDatesExcluded)
             : string.Empty;
@@ -720,9 +743,9 @@ public sealed partial class UsageDashboardViewModel
             CostText: convertedCost.DisplayWithCurrencyText,
             CostTooltip: convertedCost.TooltipText,
             AvgDurationText: avgDurText,
-            AvgDurationTooltip: $"{avgDurText}（{totals.DurationSampleCount}）",
+            AvgDurationTooltip: Loc.F("Usage.Requests.KpiTtftValue", avgDurText, totals.DurationSampleCount),
             AvgTtftText: avgTtftText,
-            AvgTtftTooltip: $"{avgTtftText}（{totals.TtftSampleCount}）",
+            AvgTtftTooltip: Loc.F("Usage.Requests.KpiTtftValue", avgTtftText, totals.TtftSampleCount),
             StatusBreakdownTooltip: statusTip);
     }
 
