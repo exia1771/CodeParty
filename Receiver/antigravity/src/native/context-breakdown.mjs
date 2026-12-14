@@ -70,9 +70,19 @@ function decodeBreakdown(bytes) {
   return Object.fromEntries([...totals].map(([key, value]) => [key, { value, quality: 'estimated', source: SOURCE }]));
 }
 
-// Before submission take the generation index only. At completion accept only a newer
-// row from this session, including the first request after resuming an existing session.
-export async function readContextGeneration(home, sessionId, afterIndex) {
+// agy 1.5.30 ChatModel -> ModelUsageStats -> output_tokens (includes thinking).
+// Compacted generations still have usage but only the latest retains the breakdown.
+function outputTokens(bytes) {
+  for (const field of [1, 4, 3]) {
+    let child;
+    for (const [id, value] of fields(bytes)) if (id === field) { child = value; break; }
+    if (child === undefined) return null;
+    bytes = child;
+  }
+  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
+}
+
+export async function readGenerationProgress(home, sessionId, afterIndex, latestOnly = false) {
   if (!path.isAbsolute(home ?? '') || !UUID.test(sessionId) || afterIndex === null) return null;
   let db;
   try {
@@ -88,13 +98,30 @@ export async function readContextGeneration(home, sessionId, afterIndex) {
     if (afterIndex === undefined) {
       return db.prepare('SELECT idx FROM gen_metadata ORDER BY idx DESC LIMIT 1').get()?.idx ?? -1;
     }
-    const row = db.prepare(`SELECT CASE WHEN length(data) <= 16777216 THEN data END AS data
-      FROM gen_metadata WHERE idx > ? ORDER BY idx DESC LIMIT 1`).get(afterIndex);
-    return row?.data ? decodeBreakdown(row.data) : null;
+    const rows = db.prepare(`SELECT idx, CASE WHEN length(data) <= 16777216 THEN data END AS data
+      FROM gen_metadata WHERE idx > ? ORDER BY idx DESC`).iterate(afterIndex);
+    let latest, output = 0, expected;
+    for (const { idx, data } of rows) {
+      if (!latest) {
+        latest = { index: idx, breakdown: data ? decodeBreakdown(data) : null };
+        if (latestOnly) return latest;
+        expected = idx;
+      }
+      const tokens = data && outputTokens(data);
+      if (idx !== expected || !tokens) return { ...latest, output: null };
+      expected--;
+      output += tokens;
+    }
+    return latest ? { ...latest, output: expected === afterIndex && Number.isSafeInteger(output) ? output : null } : null;
   } catch {
     // Missing/busy databases, changed schemas and malformed records leave normal ACP usage intact.
     return null;
   } finally {
     db?.close();
   }
+}
+
+export async function readContextGeneration(home, sessionId, afterIndex) {
+  const result = await readGenerationProgress(home, sessionId, afterIndex, true);
+  return afterIndex === undefined ? result : result?.breakdown ?? null;
 }

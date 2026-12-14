@@ -1130,6 +1130,11 @@ export class DshNativeRuntime extends EventEmitter {
       const prompt = peer.request('session/prompt', { sessionId: threadId, prompt: content });
       turn.promptPromise = prompt;
       turn.promptToken = peer.activePrompt(threadId);
+      // Native projection flushes can land without a matching ACP usage_update.
+      if (this.#sessionUsageEnabled() && (this.#runtimeV2Enabled() || this.entries.receiver_output_throughput === true)) {
+        turn.progressTimer = setInterval(() => void this.#sampleProgress(projectId, threadId, turn, 1), 1000);
+        turn.progressTimer.unref();
+      }
       if (supportsPlanProgress(this.installationVersion) && typeof session.process.planProgressArm === 'function') {
         turn.planArm = randomUUID();
         void session.process.planProgressArm(threadId, turn.planArm).catch(() => {});
@@ -1190,6 +1195,7 @@ export class DshNativeRuntime extends EventEmitter {
 
   #finishTurn(turn, state) {
     if (turn.ended) return;
+    clearInterval(turn.progressTimer);
     turn.ended = true;
     turn.active = false;
     if (turn.planArm) {
@@ -1225,7 +1231,7 @@ export class DshNativeRuntime extends EventEmitter {
    * The profile flushes on assistant/message. Read live counters on the ACP signal;
    * only settlement after the prompt may turn them into billable turn counters.
    */
-  async #sampleProgress(projectId, threadId, turn) {
+  async #sampleProgress(projectId, threadId, turn, attempts = 5) {
     if (!this.#sessionUsageEnabled() || turn.statsSampling || !turn.active) return;
     const decode = this.#outputThroughputCallEnabled();
     const session = this.sessions.get(threadId);
@@ -1233,12 +1239,12 @@ export class DshNativeRuntime extends EventEmitter {
     turn.statsSampling = true;
     try {
       let snapshot = null;
-      for (let attempt = 0; attempt < 5; attempt += 1) {
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
         snapshot = await readProjectionCache(session.home, threadId);
         if (this.sessions.get(threadId) !== session || this.turns.get(projectId) !== turn || !turn.active) return;
         if (snapshot && (snapshot.tokenSeq != null && snapshot.tokenSeq > (turn.lastSnapshot?.tokenSeq ?? -1)
           || decode && snapshot.stats && (!turn.statsLast || snapshot.stats.ttftSteps > turn.statsLast.stats.ttftSteps))) break;
-        if (attempt < 4) await SLEEP(40);
+        if (attempt + 1 < attempts) await SLEEP(40);
       }
       if (!snapshot || turn.lastSnapshot && snapshot.createdAt !== turn.lastSnapshot.createdAt) return;
       const advanced = snapshot.totals && snapshot.tokenSeq > (turn.lastSnapshot?.tokenSeq ?? -1);

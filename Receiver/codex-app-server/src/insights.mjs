@@ -150,13 +150,21 @@ export class RouteInsights {
   }
 
   setUsage({ turnId, tokenUsage, turnUsage, contextBreakdown, durationApiMs, resultOutputTokens, turnOutputTokens,
-    receivedTick, fromSessionStart = false, preview } = {}) {
-    if (!text(turnId, 200) || !tokenUsage || typeof tokenUsage !== 'object') return;
+    receivedTick, fromSessionStart = false, preview, generationProgress } = {}) {
+    if (!text(turnId, 200)) return;
     // Ownership first: a late or foreign usage event must never touch this turn's sample.
     // The SDK result pair is accepted atomically, and only while the turn is still active,
     // so a completed sample keeps the exact id, tokens and duration it was published with.
     if (this.#active && this.#nativeTurnId && turnId !== this.#nativeTurnId) return;
     const ownsTurn = this.#active && this.#nativeTurnId === turnId;
+    if (generationProgress && ownsTurn) {
+      this.#contextBreakdown = generationProgress.breakdown;
+      if (generationProgress.liveOutput !== undefined)
+        this.#checkpoint = turnCheckpoint(this.#startedTick, generationProgress.liveOutput, this.#throughputTokenBasis, receivedTick);
+      this.#touch();
+      return;
+    }
+    if (!tokenUsage || typeof tokenUsage !== 'object') return;
     const total = tokenUsage.total;
     const next = total && typeof total === 'object'
       ? Object.fromEntries(Object.values(COUNTERS).map(key => [key, count(total[key])]))

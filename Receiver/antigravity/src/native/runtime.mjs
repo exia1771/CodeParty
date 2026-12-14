@@ -16,7 +16,7 @@ import { performance } from 'node:perf_hooks';
 import { AcpPeer } from './peer.mjs';
 import { AntigravityPlan } from './plan.mjs';
 import { AntigravityBackground } from './background.mjs';
-import { readContextGeneration } from './context-breakdown.mjs';
+import { readContextGeneration, readGenerationProgress } from './context-breakdown.mjs';
 import { startLifecycleHooks } from './lifecycle-hooks.mjs';
 import { HELPER_TOOL, helperToolArguments, startHelperBridge } from './helper-bridge.mjs';
 import { HELPER_NATIVE_VERSION, runHelperSession } from './helper-session.mjs';
@@ -878,6 +878,29 @@ export class NativeRuntime extends EventEmitter {
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       this._onToolUpdate(thread, turn, update);
     }
+  }
+
+  _watchGenerations(thread, turn, index) {
+    if (index === null) return;
+    let output = 0, reading = false;
+    const timer = setInterval(async () => {
+      if (reading || !turn.active || thread.active !== turn || thread.closing) return;
+      reading = true;
+      const progress = await readGenerationProgress(this.options.home, thread.id, index);
+      reading = false;
+      if (!progress || !turn.active || thread.active !== turn || thread.closing || this.closed) return;
+      index = progress.index;
+      output = output === null || progress.output === null ? null : output + progress.output;
+      // Native request counts are progress only. ACP owns final usage and session accounting.
+      const liveOutput = turn.usageSnapshot?.outputTokens == null && output !== null && this.entries.receiver_output_throughput === true
+        && this.entries.receiver_output_throughput_checkpoints === true
+        ? { value: output, quality: 'reported', source: 'antigravity.gen_metadata.output_tokens' } : undefined;
+      this.emit('usage', { threadId: thread.id, turnId: turn.id, receivedTick: performance.now(),
+        runtimeRefresh: true, generationProgress: { liveOutput,
+          breakdown: this.entries.receiver_runtime_v2 === true ? progress.breakdown : null } });
+    }, 1000);
+    timer.unref();
+    return timer;
   }
 
   _recordUsageUpdate(thread, turn, update, contextBreakdown = null) {
@@ -1983,7 +2006,8 @@ export class NativeRuntime extends EventEmitter {
     }
 
     await thread.background?.refresh();
-    const contextIndex = this.entries.receiver_runtime === true && this.entries.receiver_runtime_v2 === true
+    const contextIndex = this.entries.receiver_runtime === true && (this.entries.receiver_runtime_v2 === true
+      || this.entries.receiver_output_throughput === true && this.entries.receiver_output_throughput_checkpoints === true)
       ? await readContextGeneration(this.options.home, threadId) : null;
     if (!this.ready || this.closed || this.peer?.closed || thread.closing || this.threads.get(threadId) !== thread) {
       throw nativeError('PARTICIPATION_STALE', 'Session changed before input submission', { nativeInputNotSubmitted: true });
@@ -2032,6 +2056,7 @@ export class NativeRuntime extends EventEmitter {
     const content = promptContent(promptText, this.acceptsImages ? images : undefined);
 
     let result;
+    const generationTimer = this._watchGenerations(thread, turn, contextIndex);
     turn.timing = startPromptTiming(onTiming);
     try {
       const promptPromise = this.peer.request('session/prompt', {
@@ -2081,6 +2106,7 @@ export class NativeRuntime extends EventEmitter {
       await this._flushDeferredPermissionMode(thread);
       throw nativeError(code, auth ? 'Antigravity authentication required' : `Prompt failed: ${error.message}`);
     } finally {
+      clearInterval(generationTimer);
       turn.timing?.close();
       turn.timing = null;
     }

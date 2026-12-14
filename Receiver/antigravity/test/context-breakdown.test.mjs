@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { readContextGeneration } from '../src/native/context-breakdown.mjs';
+import { readContextGeneration, readGenerationProgress } from '../src/native/context-breakdown.mjs';
 import { NativeRuntime } from '../src/native/runtime.mjs';
 import { defaultConfigOptions, FakeAcpPeer } from './fake-peer.mjs';
 import { RouteInsights } from '../../codex-app-server/src/insights.mjs';
@@ -18,9 +18,13 @@ function varint(n) {
 }
 const number = (field, n) => concat(varint(field * 8), varint(n));
 const message = (field, bytes) => concat(varint(field * 8 + 2), varint(bytes.length), bytes);
-const generation = groups => [3, 10, 9, 1].reduce((inner, field) => message(field, inner),
-  concat(...groups.map(([type, count]) => message(1, concat(number(2, type), ...(count ? [number(4, count)] : []),
-    message(5, number(3, 999))))))); // Nested detail already belongs to its parent.
+function generation(groups, output) {
+  const usage = output ? message(4, number(3, output)) : Buffer.alloc(0);
+  const entries = groups.map(([type, count]) => message(1, concat(number(2, type),
+    ...(count ? [number(4, count)] : []), message(5, number(3, 999))))); // Children already counted.
+  const metadata = message(9, message(10, message(3, concat(...entries))));
+  return message(1, concat(usage, metadata));
+}
 
 async function fixture(t) {
   const home = await mkdtemp(path.join(tmpdir(), 'agy-context-'));
@@ -103,6 +107,48 @@ test('runtime emits only this completed turn’s fresh breakdown with both Hub e
   assert.equal(await run(true, false, true), undefined);
   assert.equal(await run(false, true, true), undefined);
   assert.equal(await run(true, true, true, 'cancelled'), undefined);
+});
+
+test('live generation counters refresh the card without settling ACP usage', { timeout: 8000 }, async t => {
+  const f = await fixture(t);
+  const peer = new FakeAcpPeer({ onResume: () => ({ sessionId: f.id, configOptions: defaultConfigOptions() }) });
+  const runtime = new NativeRuntime({ home: f.home, workspace: f.home, peer });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  await runtime.open({ savedThreadId: f.id });
+  runtime.setEntries({ receiver_runtime: true, receiver_runtime_v2: true,
+    receiver_output_throughput: true, receiver_output_throughput_checkpoints: true });
+  const view = new RouteInsights({ source: 'antigravity' });
+  const options = { runtimeV2: true, outputThroughput: true, outputThroughputCheckpoints: true };
+  const sample = n => generation([[1, 5], [2, n + 2], [7, 30]], n);
+  f.insert(0, sample(500));
+  const ready = Promise.withResolvers();
+  runtime.on('native-turn-started', event => view.beginNativeTurn(event));
+  runtime.on('usage', event => {
+    view.setUsage(event);
+    if (event.generationProgress) ready.resolve(view.block(options));
+  });
+  peer.onPrompt = async () => {
+    peer.sendUpdate(f.id, { sessionUpdate: 'usage_update', used: 220, size: 800, usage: { inputTokens: 100 } });
+    f.insert(1, message(1, message(4, number(3, 10)))); // compacted after the next request
+    f.insert(2, sample(25));
+    await ready.promise;
+    return { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 42 } };
+  };
+  view.startTurn();
+  await runtime.prompt(f.id, 'synthetic');
+  const live = await ready.promise;
+  assert.equal(live.context.breakdown.tools_tokens.value, 27);
+  assert.equal(live.output_throughput.output_tokens.value, 35);
+  assert.equal(live.output_throughput.timing_basis, 'turn_elapsed');
+  assert.equal(live.usage.input_tokens.value, 100);
+  assert.equal(live.usage.output_tokens.value, null);
+  view.endTurn();
+  assert.equal(view.block(options).usage.output_tokens.value, 42);
+  assert.equal(view.block(options).output_throughput.timing_basis, 'turn_wall');
+  assert.equal(await readGenerationProgress(f.home, f.id, 2), null);
+  f.insert(4, sample(7));
+  assert.equal((await readGenerationProgress(f.home, f.id, 2)).output, null);
 });
 
 test('a conversation directory linked to another home cannot supply another instance’s counts', async t => {

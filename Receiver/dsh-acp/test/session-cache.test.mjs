@@ -104,6 +104,16 @@ test('a cache document of another version or identity format is not trusted', ()
   assert.equal(parseProjectionCache(document()), null, 'nothing usable');
 });
 
+test('DSH 0.3 context projections retain the three counts and pressure, unknown revisions stay absent', () => {
+  const snapshot = ver => parseProjectionCache(document({ token: totals(1),
+    breakdown: breakdownAt(), breakdownVer: ver + 1,
+    extraRows: { contextPressure: { ver, seq: 10, val: pressureAt(55) } } }));
+  assert.deepEqual(snapshot(6).breakdown, { system: 600, tools: 700, messages: 800 });
+  assert.equal(snapshot(6).pressure.pressureTokens, 55);
+  assert.equal(snapshot(7).breakdown, null);
+  assert.equal(snapshot(7).pressure, null);
+});
+
 test('only rows of the expected version are read', () => {
   const token = { ver: 99, seq: 10, val: { totals: totals(1) } };
   const snapshot = parseProjectionCache(document({ pressure: pressureAt(50), extraRows: { tokenUsage: token } }));

@@ -471,6 +471,26 @@ test('a composition is not taken from a cache that has not advanced yet', async 
   }
 });
 
+test('DSH 0.3 cache flush without ACP usage notification refreshes breakdown and speed before completion', async () => {
+  const h = await harness({
+    entries: { receiver_runtime: true, receiver_runtime_v2: true, receiver_session_usage: true,
+      receiver_output_throughput: true, receiver_output_throughput_checkpoints: true },
+    resume: true, delayMs: 2400,
+    initial: { seq: 10, lastTurn: 0, totals: T0 },
+    cachePlan: [{ seq: 11, lastTurn: 1, totals: T1, breakdown: BREAKDOWN, breakdownVer: 7,
+      pressure: { used: 25010, window: 1000000 } }],
+  });
+  try {
+    h.state.events = 1;
+    const live = () => h.state.reports.find(r => r.runtime?.output_throughput?.timing_basis === 'turn_elapsed')?.runtime;
+    assert.ok(await h.until(live));
+    assert.equal(live().turn, null);
+    assert.equal(live().context.breakdown.tools_tokens.value, BREAKDOWN.toolsTokens);
+    assert.equal(live().usage, undefined);
+    assert.ok(await h.until(() => h.store.event(eventIds[0])?.state === 'completed'));
+  } finally { await h.connector.stop(); }
+});
+
 test('live DSH reports carry call speed, session cache and context, falling back to a checkpoint without stats', async () => {
   const stats = (steps, decodeTokens, decodeMs) => ({ turns: 1, steps, llmMs: 4000, toolMs: 0, ttftMs: 100,
     ttftSteps: steps, decodeTokens, decodeMs });

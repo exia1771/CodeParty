@@ -13,8 +13,8 @@ import path from 'node:path';
 
 export const CACHE_FILE_VERSION = 7;
 export const IDENTITY_FORMAT_VERSION = 4;
-// Row versions from DSH 0.2.1-rc.2. A row of another version is ignored, not trusted.
-const ROW_VERSIONS = { tokenUsage: 2, contextPressure: 5, turnBoundary: 2, contextBreakdown: 6, sessionStats: 1 };
+// DSH 0.3.0-rc.2 bumped both context projections, retaining the numeric fields below.
+const ROW_VERSIONS = { tokenUsage: [2], contextPressure: [5, 6], turnBoundary: [2], contextBreakdown: [6, 7], sessionStats: [1] };
 
 const TOKEN_KEYS = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
 // Native context composition. The Hub's Phase 2 breakdown is three estimated counters;
@@ -34,7 +34,7 @@ export function projectionCachePath(home, sessionId) {
 
 function rowOf(rows, name) {
   const row = rows?.[name];
-  if (!row || row.ver !== ROW_VERSIONS[name] || !isCount(row.seq)) return null;
+  if (!row || !ROW_VERSIONS[name].includes(row.ver) || !isCount(row.seq)) return null;
   if (!row.val || typeof row.val !== 'object' || Array.isArray(row.val)) return null;
   return row;
 }
