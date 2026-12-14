@@ -712,8 +712,9 @@ internal static class ConversationSearchChecks
         var top = target.TranslatePoint(default, viewer).Y;
         var bottom = top + target.ActualHeight;
         // A realized container can sit outside the viewport. Require both intersection and
-        // the author/highlight/header area, even when the message is taller than the viewport.
-        return target.IsVisible && bottom > 0 && top >= -1 && top + 64 <= viewer.ViewportHeight;
+        // the author/highlight/header area, allowing for fractional layout at the viewport edge.
+        const double edgeTolerance = 0.01;
+        return target.IsVisible && bottom > 0 && top >= -1 && top + 64 <= viewer.ViewportHeight + edgeTolerance;
     }
     private static string DescribeTarget(ListBox list, ConversationSearchViewModel model)
     {
