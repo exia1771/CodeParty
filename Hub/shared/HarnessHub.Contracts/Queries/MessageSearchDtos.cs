@@ -42,6 +42,10 @@ public sealed record MessageSearchHitView
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? BranchId { get; init; }
 
+    [JsonPropertyName("branch_title")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BranchTitle { get; init; }
+
     /// <summary>Plain source excerpt, not markup to execute. At most 320 UTF-16 code units.</summary>
     [JsonPropertyName("excerpt")]
     public required string Excerpt { get; init; }

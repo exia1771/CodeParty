@@ -169,7 +169,7 @@ internal static class DecisionChecks
             Drain();
             var actions = tools.Children.OfType<ButtonBase>().Where(b => b.IsVisible).Select(b => b.Name);
             Assert(tools.ActualHeight == browser.ActualHeight && actions.SequenceEqual(
-                ["SearchButton", "MembersAndTasksButton", "ExtensionsButton", "BrowserPreviewButton", "ListFilterButton"]),
+                ["MembersAndTasksButton", "ExtensionsButton", "BrowserPreviewButton", "ListFilterButton"]),
                 $"English minimum width should keep the pinned group actions on one row, got {tools.RenderSize}, {string.Join(", ", actions)}");
             FlatShellChecks.AssertHeaderHitTargets(window, chat);
             Save(window, screenshots, "popout-actions-en.png");

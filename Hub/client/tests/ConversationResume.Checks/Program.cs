@@ -38,6 +38,12 @@ internal static partial class Program
         });
         try
         {
+            if (args.Contains("--search-only"))
+            {
+                Pump(CheckSearchNavigationAsync());
+                Console.WriteLine("PASS: global search selection, live message and thread navigation");
+                return 0;
+            }
             if (args.Contains("--initial-approval-history-only"))
             {
                 Pump(CheckInitialApprovalHistoryAsync());

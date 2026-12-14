@@ -34,6 +34,11 @@ public interface IQueryService
     /// <summary>Desktop history search over public Body, including replies. Not exposed by HTTP/MCP.</summary>
     Task<PageResult<MessageSearchHitView>> SearchMessagesAsync(Guid projectId, string query, string? cursor, CancellationToken cancellationToken = default);
 
+    /// <summary>Desktop only. Viewed branch first, then its project, then other listed projects.</summary>
+    Task<PageResult<MessageSearchHitView>> SearchGlobalMessagesAsync(Guid projectId, Guid? viewedBranchId,
+        IReadOnlyList<Guid> otherProjectIds, string query, string? cursor, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Global message search is unavailable.");
+
     /// <summary>A bounded, independent history window. A reply always opens its own thread.</summary>
     Task<MessageContextView> GetMessageContextAsync(Guid projectId, Guid messageId, bool openThread, string? cursor, CancellationToken cancellationToken = default);
 
