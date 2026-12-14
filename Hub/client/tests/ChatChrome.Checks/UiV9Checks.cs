@@ -697,18 +697,27 @@ internal static class UiV9Checks
             SettleReveal();
             var rolesDesc = (TextBlock)window.FindName("RolesDescription");
             var rolesEmpty = (Border)window.FindName("RolesEmptyState");
+            var rolesEmptyDesc = (TextBlock)window.FindName("RolesEmptyDescription");
             var rolesTopBtn = (Button)window.FindName("RolesTopNewButton");
             var rolesEmptyBtn = (Button)window.FindName("RolesEmptyNewButton");
             var rolesErrBlock = (TextBlock)window.FindName("RolesError");
-            Assert(rolesDesc.IsVisible && !string.IsNullOrWhiteSpace(rolesDesc.Text),
-                "RolesDescription missing on Roles page");
-            Assert(rolesEmpty.IsVisible && rolesEmptyBtn.IsVisible && !rolesTopBtn.IsVisible,
-                $"Roles empty state should show exactly one create button (empty={rolesEmpty.IsVisible}, emptyBtn={rolesEmptyBtn.IsVisible}, topBtn={rolesTopBtn.IsVisible})");
+            Assert(rolesEmpty.IsVisible && rolesEmptyDesc.IsVisible && rolesEmptyDesc.Text == Loc.T("Settings.0444")
+                && !rolesDesc.IsVisible && rolesEmptyBtn.IsVisible && !rolesTopBtn.IsVisible,
+                $"Roles empty state should use single concise guidance and one create button (empty={rolesEmpty.IsVisible}, emptyDesc={rolesEmptyDesc.IsVisible}, topDesc={rolesDesc.IsVisible}, topBtn={rolesTopBtn.IsVisible})");
             var visibleNewRoleButtons = Descendants<Button>(window)
                 .Where(b => b.IsVisible && ReferenceEquals(b.Command, shell.AllSettings.Roles.NewRoleCommand))
                 .ToArray();
             Assert(visibleNewRoleButtons.Length == 1, $"Expected 1 visible New Role button in empty state, got {visibleNewRoleButtons.Length}");
             Save(window, screenshots, "ui-v9-settings-roles-empty-light.png");
+            window.Width = 560;
+            Drain();
+            window.UpdateLayout();
+            Drain();
+            Assert(rolesEmptyDesc.ActualHeight <= 24,
+                $"Roles empty guidance wrapped into orphan second line at 560 DIP (height={rolesEmptyDesc.ActualHeight:F1})");
+            Save(window, screenshots, "ui-v9-settings-roles-empty-narrow560.png");
+            window.Width = 920;
+            Drain();
             WithPalette("Dark", () =>
             {
                 Drain();
@@ -723,7 +732,7 @@ internal static class UiV9Checks
             Assert(rolesErrBlock.IsVisible && !rolesEmpty.IsVisible,
                 $"Roles load error must stay visible without empty state (errVisible={rolesErrBlock.IsVisible}, emptyVisible={rolesEmpty.IsVisible})");
 
-            // Populated roles: empty state hidden, top create button visible (still 1 create button total).
+            // Populated roles: empty state hidden, top guidance + single create button visible.
             rolesError = null;
             rolesList.Add(new TeamRoleView
             {
@@ -734,8 +743,8 @@ internal static class UiV9Checks
             _ = shell.AllSettings.Roles.LoadAsync();
             WaitFor(() => !shell.AllSettings.Roles.IsLoading && shell.AllSettings.Roles.HasItems);
             Drain();
-            Assert(!rolesEmpty.IsVisible && rolesTopBtn.IsVisible,
-                "Populated roles page should hide empty state and show top create button");
+            Assert(!rolesEmpty.IsVisible && rolesTopBtn.IsVisible && rolesDesc.IsVisible,
+                "Populated roles page should hide empty state and show top guidance + create button");
 
             // === 3. Left Nav DialogScrollViewer independent scrollbar column (wide & narrow 560 DIP) ===
             var navScroll = (ScrollViewer)window.FindName("NavScroll");

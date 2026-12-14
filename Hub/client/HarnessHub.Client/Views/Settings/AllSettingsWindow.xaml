@@ -1265,10 +1265,10 @@
                             </Border>
 
                             <StackPanel Visibility="{Binding ShowsRoles, Converter={StaticResource VisibleWhen}}">
-                                <DockPanel Margin="0,0,0,12">
+                                <DockPanel x:Name="RolesHeader" Margin="0,0,0,12"
+                                           Visibility="{Binding ShowsTopNewRoleButton, Converter={StaticResource VisibleWhen}}">
                                     <Button x:Name="RolesTopNewButton" DockPanel.Dock="Right" Style="{StaticResource CardPrimaryButton}" VerticalAlignment="Center" Margin="12,0,0,0"
                                             Command="{Binding NewRoleCommand}"
-                                            Visibility="{Binding ShowsTopNewRoleButton, Converter={StaticResource VisibleWhen}}"
                                             AutomationProperties.Name="{loc:T Settings.0108}" AutomationProperties.HelpText="{loc:T Settings.0445}">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
@@ -1284,7 +1284,7 @@
                                         <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE716;" />
                                         <TextBlock Text="{loc:T Settings.RolesEmptyTitle}" FontSize="14.5" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}"
                                                    HorizontalAlignment="Center" TextAlignment="Center" Margin="0,0,0,6" />
-                                        <TextBlock Text="{loc:T Settings.RolesEmptyHint}" Style="{StaticResource EmptyText}" TextWrapping="Wrap" MaxWidth="420" Margin="0,0,0,16" />
+                                        <TextBlock x:Name="RolesEmptyDescription" Text="{loc:T Settings.0444}" Style="{StaticResource EmptyText}" TextWrapping="Wrap" MaxWidth="420" Margin="0,0,0,16" />
                                         <Button x:Name="RolesEmptyNewButton" Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Center"
                                                 Command="{Binding NewRoleCommand}"
                                                 AutomationProperties.Name="{loc:T Settings.0108}" AutomationProperties.HelpText="{loc:T Settings.0445}">
