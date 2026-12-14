@@ -543,7 +543,7 @@ public sealed partial class UsageDashboardViewModel
         OnPropertyChanged(nameof(HasUnknownDatesExcluded));
 
         RequestCountText = totals.RequestCount.ToString("N0", CultureInfo.InvariantCulture);
-        RequestCountSummaryText = FormatStatusSummary(totals.StatusCounts, totals.HttpStatusCounts);
+        RequestCountSummaryText = FormatStatusSummary(totals.StatusCounts);
         RequestCountTooltip = FormatStatusTooltip(totals.RequestCount, totals.StatusCounts, totals.HttpStatusCounts);
 
         var partialScope = string.IsNullOrWhiteSpace(view.Coverage) ? "partial" : view.Coverage;
@@ -595,7 +595,7 @@ public sealed partial class UsageDashboardViewModel
         RequestLatencySubtitle = Loc.F(
             "Usage.Requests.KpiLatencySummary",
             totals.DurationSampleCount,
-            avgTtftShort is not null ? Loc.F("Usage.Requests.KpiTtftValue", avgTtftShort, totals.TtftSampleCount) : Loc.T("Usage.Requests.KpiTtftUnknown"));
+            avgTtftShort ?? Loc.T("Usage.Requests.KpiTtftUnknown"));
         RequestLatencyTooltip = Loc.F(
             "Usage.Requests.Tooltip.Latency",
             avgDurText,
@@ -950,9 +950,7 @@ public sealed partial class UsageDashboardViewModel
         _ => ("unknown", Loc.T("Usage.Requests.Status.Unknown"))
     };
 
-    private static string FormatStatusSummary(
-        IReadOnlyDictionary<string, int> statusCounts,
-        IReadOnlyDictionary<string, int> httpCounts)
+    private static string FormatStatusSummary(IReadOnlyDictionary<string, int> statusCounts)
     {
         var succeeded = LookupCaseInsensitive(statusCounts, "succeeded");
         var failed = LookupCaseInsensitive(statusCounts, "failed");
@@ -962,16 +960,6 @@ public sealed partial class UsageDashboardViewModel
         var baseSummary = Loc.F("Usage.Requests.KpiCountSummary", succeeded, failed, unknown);
         if (cancelled > 0)
             baseSummary += $" · {Loc.T("Usage.Requests.Status.Cancelled")} {cancelled}";
-
-        if (httpCounts.Count > 0)
-        {
-            var topHttp = httpCounts
-                .OrderByDescending(kv => kv.Value)
-                .ThenBy(kv => kv.Key, StringComparer.Ordinal)
-                .Take(2)
-                .Select(kv => $"HTTP {kv.Key}: {kv.Value}");
-            baseSummary += " · " + string.Join(", ", topHttp);
-        }
 
         return baseSummary;
     }
