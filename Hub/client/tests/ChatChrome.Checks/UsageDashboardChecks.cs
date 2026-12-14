@@ -2,6 +2,8 @@ using System.IO;
 using System.Net.Http;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -2420,6 +2422,20 @@ internal static class UsageDashboardChecks
             if (screenshots is not null)
                 SaveWindow(window, screenshots, "usage-dashboard-requests-bymodel.png");
 
+            var probeRequestsHost = (UsageDashboardRequestsView)window.FindName("RequestsViewHost");
+            ((RadioButton)probeRequestsHost.FindName("ReqScopeFriends")).IsChecked = true;
+            Drain();
+            Assert(reqVm.ShowRequestGroupTable && reqVm.RequestGroupRows.Count == 2,
+                "ByFriend request aggregate view did not populate 2 friends");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-byfriend.png");
+            ((RadioButton)probeRequestsHost.FindName("ReqScopeDays")).IsChecked = true;
+            Drain();
+            Assert(reqVm.ShowRequestGroupTable && reqVm.RequestGroupRows.Count >= 1,
+                "ByDay request aggregate view did not populate day rows");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-byday.png");
+
             reqVm.IsRequestRowsSubView = true;
             Drain();
             window.Width = 460;
@@ -2435,6 +2451,8 @@ internal static class UsageDashboardChecks
             Drain();
             Assert(reqCacheReadCol.Visibility == Visibility.Visible && groupCacheReadCol.Visibility == Visibility.Visible,
                 "Clicking ToggleExtraReqColumnsButton did not expand request/group cache-read columns");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-narrow-expanded.png");
             toggleCols.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Drain();
             if (screenshots is not null)
@@ -2469,7 +2487,11 @@ internal static class UsageDashboardChecks
                 && reqVm.RequestCountText == "3"
                 && reqVm.RequestCacheRead.PrimaryText == "≈1.44k",
                 $"Page 1 pagination state mismatch: count={reqVm.RequestRows.Count}, next={reqVm.CanGoNextRequestPage}, text='{reqVm.RequestPageStatusText}', cache='{reqVm.RequestCacheRead.PrimaryText}'");
-            reqVm.NextRequestsPageCommand.Execute(null);
+            var paginationHost = (UsageDashboardRequestsView)window.FindName("RequestsViewHost");
+            var prevPageButton = (Button)paginationHost.FindName("PrevRequestsPageButton");
+            var nextPageButton = (Button)paginationHost.FindName("NextRequestsPageButton");
+            Assert(!prevPageButton.IsEnabled && nextPageButton.IsEnabled, "pagination buttons did not follow page 1 command state");
+            ((IInvokeProvider)new ButtonAutomationPeer(nextPageButton).GetPattern(PatternInterface.Invoke)).Invoke();
             WaitFor(() => !reqVm.IsRequestsLoading && reqVm.RequestRows.Count == 1, "Request pagination page 2");
             Assert(reqVm.CanGoPreviousRequestPage
                 && !reqVm.CanGoNextRequestPage
@@ -2477,7 +2499,8 @@ internal static class UsageDashboardChecks
                 && reqVm.RequestCacheRead.PrimaryText == "≈1.44k"
                 && reqVm.RequestPageStatusText.Contains("3–3", StringComparison.Ordinal),
                 $"Page 2 pagination mismatch: prev={reqVm.CanGoPreviousRequestPage}, next={reqVm.CanGoNextRequestPage}, total='{reqVm.RequestCountText}', cache='{reqVm.RequestCacheRead.PrimaryText}'");
-            reqVm.PreviousRequestsPageCommand.Execute(null);
+            Assert(prevPageButton.IsEnabled && !nextPageButton.IsEnabled, "pagination buttons did not follow page 2 command state");
+            ((IInvokeProvider)new ButtonAutomationPeer(prevPageButton).GetPattern(PatternInterface.Invoke)).Invoke();
             WaitFor(() => !reqVm.IsRequestsLoading && reqVm.RequestRows.Count == 2, "Request pagination back to page 1");
             hub.CustomRequestQueryHandler = null;
 
@@ -2489,7 +2512,32 @@ internal static class UsageDashboardChecks
                 && reqVm.RequestCacheRead.PrimaryText == "—"
                 && reqVm.RequestLatencySubtitle.Contains("未知（0 样本）", StringComparison.Ordinal),
                 $"Empty request view state mismatch: empty={reqVm.ShowRequestEmptyState}, lat='{reqVm.RequestLatencyPrimaryText}', cache='{reqVm.RequestCacheRead.PrimaryText}', sub='{reqVm.RequestLatencySubtitle}'");
+            Drain();
+            var emptyRequestsHost = (UsageDashboardRequestsView)window.FindName("RequestsViewHost");
+            var emptyStateCard = (FrameworkElement)emptyRequestsHost.FindName("RequestEmptyStateCard");
+            var requestContentGrid = (FrameworkElement)emptyRequestsHost.FindName("RequestContentGrid");
+            Assert(emptyStateCard.IsVisible && !requestContentGrid.IsVisible,
+                "Empty-state card did not become visible after request loading ended");
+            if (screenshots is not null)
+                SaveWindow(window, screenshots, "usage-dashboard-requests-empty.png");
             hub.ForceEmptyRequestsResponse = false;
+
+            // Verify loading start/end re-notifies ShowRequestEmptyState / HasRequestDataContent while in flight.
+            var loadGate = new TaskCompletionSource<RequestUsageView>(TaskCreationOptions.RunContinuationsAsynchronously);
+            RequestUsageQuery? gatedQuery = null;
+            hub.CustomRequestQueryHandler = q => { gatedQuery = q; return loadGate.Task; };
+            var gatedLoad = reqVm.RefreshRequestsAsync(resetOffset: true);
+            Drain();
+            Assert(reqVm.IsRequestsLoading && !reqVm.ShowRequestEmptyState && !reqVm.HasRequestDataContent
+                && emptyStateCard.Visibility != Visibility.Visible,
+                "Request loading start did not hide empty/content states");
+            loadGate.SetResult(hub.QueryRequestUsage(gatedQuery!));
+            Pump(gatedLoad);
+            Drain();
+            Assert(!reqVm.IsRequestsLoading && reqVm.HasRequestDataContent
+                && !reqVm.ShowRequestEmptyState && requestContentGrid.IsVisible && !emptyStateCard.IsVisible,
+                "Request loading end did not restore loaded content state");
+            hub.CustomRequestQueryHandler = null;
 
             // 7. Verify Legacy Hub (!SupportsRequestUsage in meta) skips RPC & enters IsRequestUsageUnsupported
             var callsBeforeLegacy = hub.RequestQueriesCount;
@@ -2501,6 +2549,25 @@ internal static class UsageDashboardChecks
                 "Legacy Hub without meta receiver_request_usage must not call GetRequestUsageAsync");
             Assert(legacyVm.HasLoadedView && !legacyVm.IsUnsupported,
                 "Legacy Hub unsupported Requests view must leave Overview/Turn view intact");
+            var legacyWindow = new UsageDashboardWindow(legacyVm) { ShowActivated = false, ShowInTaskbar = false, Width = 1120, Height = 860 };
+            legacyWindow.Show();
+            try
+            {
+                Drain();
+                WaitFor(() => !legacyVm.IsRequestsLoading, "Legacy Requests window render");
+                var legacyRequestsHost = (UsageDashboardRequestsView)legacyWindow.FindName("RequestsViewHost");
+                var unsupportedCard = (FrameworkElement)legacyRequestsHost.FindName("RequestUnsupportedBanner");
+                var legacyEmptyCard = (FrameworkElement)legacyRequestsHost.FindName("RequestEmptyStateCard");
+                Assert(unsupportedCard.IsVisible && !legacyEmptyCard.IsVisible,
+                    "Legacy service did not show the dedicated unsupported state card");
+                if (screenshots is not null)
+                    SaveWindow(legacyWindow, screenshots, "usage-dashboard-requests-unsupported.png");
+            }
+            finally
+            {
+                legacyWindow.Close();
+                Drain();
+            }
 
             // 8. Verify NotSupportedException from server also enters IsRequestUsageUnsupported cleanly
             var errVm = new UsageDashboardViewModel(hub.UnsupportedGateway, () => hub.TeamId, fixedRates, requestUsageEnabled: true);
