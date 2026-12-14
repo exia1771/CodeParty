@@ -306,7 +306,7 @@ public sealed partial class UsageDashboardViewModel
     public string RequestCostTooltip => requestConvertedCost?.TooltipText ?? Loc.T("Ui.0096");
 
     public string RequestCostFallbackText => requestConvertedCost is { IsMissingRate: true, MissingRateCurrencies.Count: > 0 } conv
-        ? Loc.F("Ui.0104", conv.TargetCurrency, string.Join("、", conv.MissingRateCurrencies))
+        ? Loc.F("Usage.0178", string.Join("/", conv.MissingRateCurrencies), conv.TargetCurrency)
         : string.Empty;
 
     public bool HasRequestCostFallback => !string.IsNullOrWhiteSpace(RequestCostFallbackText);
