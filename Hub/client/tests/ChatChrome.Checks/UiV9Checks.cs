@@ -22,6 +22,7 @@ using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Branches;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Queries;
+using HarnessHub.Contracts.Receivers;
 
 /// <summary>
 /// Targeted WPF verification for UI refactor v9 (Items 1, 2, 4):
@@ -136,10 +137,15 @@ internal static class UiV9Checks
             Assert(brandIcon.IsExpanded && brandIcon.ExpansionProgress >= 0.9,
                 $"BrandToggleIcon should be expanded (IsExpanded={brandIcon.IsExpanded}, progress={brandIcon.ExpansionProgress:F2})");
 
-            // Item 2: two-line branch rows with LatestTraceSummary, idle indicator collapsed, active/bg visible, only main highlighted.
+            // Item 2: two-line branch rows with LatestTraceSummary ONLY on line 2 (no status prefix text),
+            // status stays in StatusIndicator icon (collapsed for idle rows), only main IsViewed highlighted.
             var branchButtons = Descendants<Button>(details).Where(b => b.Name == "BranchMain").ToArray();
             Assert(branchButtons.Length == 3, $"expected 3 branch rows, got {branchButtons.Length}");
             Assert(branchButtons.All(b => b.ToolTip is null), "BranchMain should not show redundant hover tooltips");
+            Assert(!Descendants<TextBlock>(details).Any(t => t.Name == "BranchStatus"),
+                "BranchStatus prefix text should be removed from subtitle row");
+            Assert(!Descendants<TextBlock>(details).Any(t => t.IsVisible && t.Text.Contains("工作中", StringComparison.Ordinal)),
+                "Subtitle row should not render '工作中' status prefix; status stays in the small icon");
 
             var cardBrush = (Brush)Application.Current.FindResource("Brush.Surface.Card");
             foreach (var button in branchButtons)
@@ -169,11 +175,51 @@ internal static class UiV9Checks
                 }
             }
 
-            // Live message update on viewed branch updates LatestTraceSummary immediately.
+            // Historical message loaded on currently opened branch must NOT overwrite a newer server trace summary.
+            group.AppendTimeline(new MessageItemViewModel(member, "旧的历史消息", now.AddMinutes(-2)), now.AddMinutes(-2));
+            Drain();
+            Assert(mainItem.LatestTraceSummary == "哈基米：已完成双气泡图标与设置圆角卡片重构",
+                $"historical message overwrote newer server trace summary (got '{mainItem.LatestTraceSummary}')");
+
+            // Live message newer than LastActiveAt updates viewed branch trace summary immediately.
             group.AppendTimeline(new MessageItemViewModel(member, "实时新消息同步到侧栏摘要", now.AddSeconds(5)), now.AddSeconds(5));
             Drain();
             Assert(mainItem.LatestTraceSummary == "哈基米：实时新消息同步到侧栏摘要",
                 $"live message did not update viewed branch trace summary (got '{mainItem.LatestTraceSummary}')");
+
+            // Newer normal edit tool activity (Kind=tool, Subtype=edit, Summary=null) on currently opened branch
+            // replaces the older message summary immediately in both VM and rendered BranchSummary.
+            using var feed = new TimelineActivitiesViewModel(new ServiceGateway(() => null, null), projectId, () => mainBranchId);
+            group.SetTimelineActivities(feed);
+            feed.ApplyPage(new TimelineActivityPage(
+                projectId,
+                mainBranchId,
+                [
+                    new TimelineActivityView
+                    {
+                        Sequence = 1,
+                        BranchId = mainBranchId,
+                        AgentId = member.AgentId!.Value,
+                        MembershipId = member.MembershipId!.Value,
+                        SessionKey = "sess-live-v9",
+                        ActivityId = "act-edit-null-1",
+                        Kind = "tool",
+                        Subtype = "edit",
+                        Summary = null,
+                        Status = "completed",
+                        StartedAt = now.AddSeconds(9),
+                        EndedAt = now.AddSeconds(10),
+                        ObservedAt = now.AddSeconds(10),
+                        TimeSource = "receiver_observed"
+                    }
+                ],
+                HasMore: false,
+                LatestSequence: 1));
+            Drain();
+            var mainSummaryBlock = Descendants<TextBlock>(details)
+                .Single(t => t.Name == "BranchSummary" && ReferenceEquals(t.DataContext, mainItem));
+            Assert(mainItem.LatestTraceSummary == "哈基米：编辑文件" && mainSummaryBlock.Text == "哈基米：编辑文件",
+                $"newer edit activity (Summary=null) did not replace message summary on viewed branch (vm='{mainItem.LatestTraceSummary}', ui='{mainSummaryBlock.Text}')");
 
             Save(host, screenshots, "ui-v9-rail-expanded-light.png");
 
@@ -182,6 +228,22 @@ internal static class UiV9Checks
                 Drain();
                 Save(host, screenshots, "ui-v9-rail-expanded-dark.png");
             });
+
+            // Server branch refresh with a newer summary replaces stale liveTraceSummary, and prepending older history does not regress it.
+            mainItem.Apply(new ConversationBranchView
+            {
+                ProjectId = projectId, Ordinal = 1, BranchId = mainBranchId, Title = "UI 重构 v9", TitleIsCustom = true, IsActive = true,
+                MessageCount = 19, CreatedAt = now.AddHours(-2), LastActiveAt = now.AddSeconds(5), Version = 4,
+                LatestTraceSummary = "哈基米：执行命令"
+            });
+            Drain();
+            Assert(mainItem.LatestTraceSummary == "哈基米：执行命令",
+                $"server branch refresh did not replace live summary (got '{mainItem.LatestTraceSummary}')");
+            group.PrependTimeline([(new MessageItemViewModel(member, "更早的历史消息", now.AddHours(-1)), now.AddHours(-1))], 0);
+            Drain();
+            Assert(mainItem.LatestTraceSummary == "哈基米：执行命令",
+                $"prepending older history regressed server trace summary (got '{mainItem.LatestTraceSummary}')");
+            group.SetTimelineActivities(null);
 
             // Toggle collapsed -> BrandToggleIcon animates smoothly down to overlapped bubbles (0.0).
             expand.IsChecked = false;
@@ -239,6 +301,18 @@ internal static class UiV9Checks
             Assert(shell.AllSettings.HasNoSearchResults, "Searching '已删除' should not match removed Deleted entry");
             shell.AllSettings.SearchText = string.Empty;
             Drain();
+
+            // 1b. Delete confirmation copy updated: no "留在本机" / "on this PC" / "on this device", preserves non-read/write & active-runs warnings.
+            var zhDeleteConfirm = Loc.T("Shell.0085");
+            var zhDeleteSettings = Loc.T("Settings.0536");
+            Assert(zhDeleteConfirm.Contains("历史记录会保留", StringComparison.Ordinal)
+                && zhDeleteConfirm.Contains("不能再读写", StringComparison.Ordinal)
+                && zhDeleteConfirm.Contains("还有执行在进行时不能删除", StringComparison.Ordinal)
+                && !zhDeleteConfirm.Contains("本机", StringComparison.Ordinal),
+                $"zh-CN Shell.0085 copy mismatch: '{zhDeleteConfirm}'");
+            Assert(zhDeleteSettings.Contains("聊天记录和文件会保留", StringComparison.Ordinal)
+                && !zhDeleteSettings.Contains("本机", StringComparison.Ordinal),
+                $"zh-CN Settings.0536 copy mismatch: '{zhDeleteSettings}'");
 
             // 2. Nav icon highlight uses color ONLY (FontWeight stays Normal, Foreground == Brush.AccentStrong when checked).
             var appearanceNav = (RadioButton)window.FindName("FirstCategory");
@@ -327,6 +401,18 @@ internal static class UiV9Checks
             Drain();
             Assert(AppLocalization.Current.IsEnglish && window.Title == "All Settings",
                 $"English live switch failed (title='{window.Title}')");
+            var enDeleteConfirm = Loc.T("Shell.0085");
+            var enDeleteSettings = Loc.T("Settings.0536");
+            Assert(enDeleteConfirm.Contains("will be kept", StringComparison.Ordinal)
+                && enDeleteConfirm.Contains("lose access", StringComparison.Ordinal)
+                && enDeleteConfirm.Contains("Cannot delete while runs are active", StringComparison.Ordinal)
+                && !enDeleteConfirm.Contains("this PC", StringComparison.OrdinalIgnoreCase)
+                && !enDeleteConfirm.Contains("this device", StringComparison.OrdinalIgnoreCase),
+                $"en-US Shell.0085 copy mismatch: '{enDeleteConfirm}'");
+            Assert(enDeleteSettings.Contains("will be kept", StringComparison.Ordinal)
+                && !enDeleteSettings.Contains("this PC", StringComparison.OrdinalIgnoreCase)
+                && !enDeleteSettings.Contains("this device", StringComparison.OrdinalIgnoreCase),
+                $"en-US Settings.0536 copy mismatch: '{enDeleteSettings}'");
             var sysRadio = (RadioButton)window.FindName("LanguageSystemOption");
             window.Width = 920;
             Drain();

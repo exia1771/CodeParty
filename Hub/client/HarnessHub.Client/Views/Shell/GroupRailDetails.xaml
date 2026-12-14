@@ -100,8 +100,8 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <!-- 两行分支项（对照设计源与附件 1）：第一行 [仅激活/后台显示的状态点] 标题 + 时间/未读；第二行最新轨迹摘要（含状态优先前缀）。
-             仅主会话窗口（IsViewed）卡片高亮，普通空闲会话不显示状态图标，去除非必要悬浮提示。 -->
+        <!-- 两行分支项（对照设计源与附件 1）：第一行 [仅激活/后台/异常显示的状态小图标] 标题 + 时间/未读；第二行仅显示最新轨迹摘要。
+             仅主会话窗口（IsViewed）卡片高亮，普通空闲会话不显示状态图标，去除行级非必要悬浮提示。 -->
         <DataTemplate x:Key="DetailBranchRow" DataType="{x:Type branches:ConversationBranchItemViewModel}">
             <Grid x:Name="BranchRow" MinHeight="52" Background="Transparent">
                 <Grid.ColumnDefinitions>
@@ -133,25 +133,10 @@
                                        FontWeight="Normal" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                        Foreground="{DynamicResource Brush.Text}" />
                         </DockPanel>
-                        <Grid x:Name="BranchSubtitleRow" Margin="0,3,0,0"
-                              Visibility="{Binding HasRailSubtitle, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="BranchStatus" Grid.Column="0" Text="{Binding SessionText}" FontSize="11.5"
-                                       MaxWidth="148" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                       Foreground="{DynamicResource Brush.AccentStrong}" VerticalAlignment="Center"
-                                       Visibility="{Binding HasRailAttention, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                            <TextBlock x:Name="BranchSubtitleSep" Grid.Column="1" Text=" · " FontSize="11.5"
-                                       Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
-                                       Visibility="{Binding ShowRailSubtitleSeparator, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                            <TextBlock x:Name="BranchSummary" Grid.Column="2" Text="{Binding LatestTraceSummary}" FontSize="11.5"
-                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                       Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
-                                       Visibility="{Binding HasLatestTraceSummary, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-                        </Grid>
+                        <TextBlock x:Name="BranchSummary" Margin="0,3,0,0" Text="{Binding LatestTraceSummary}" FontSize="11.5"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                   Foreground="{DynamicResource Brush.TextSubtle}" VerticalAlignment="Center"
+                                   Visibility="{Binding HasLatestTraceSummary, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                     </StackPanel>
                 </Button>
                 <!-- 重命名：右键“重命名”后整行变成输入框；Enter 保存、Esc 取消、失去焦点也保存 -->
@@ -182,21 +167,6 @@
                     <Setter TargetName="BranchTime" Property="Visibility" Value="Collapsed" />
                     <Setter TargetName="BranchTitle" Property="FontWeight" Value="Medium" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding RailStatusTone}" Value="waiting">
-                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding RailStatusTone}" Value="retrying">
-                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding RailStatusTone}" Value="processing">
-                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding RailStatusTone}" Value="blocked">
-                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding RailStatusTone}" Value="model">
-                    <Setter TargetName="BranchStatus" Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                </DataTrigger>
                 <DataTrigger Binding="{Binding SessionTone}" Value="run">
                     <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
                     <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Presence.Working}" />
@@ -207,6 +177,42 @@
                     <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
                     <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Info}" />
                     <Setter TargetName="StatusCore" Property="Fill" Value="{DynamicResource Brush.Info}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="processing">
+                    <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.TextMuted}" />
+                    <Setter TargetName="StatusCore" Property="Margin" Value="2" />
+                    <Setter TargetName="StatusCore" Property="Fill" Value="{DynamicResource Brush.TextMuted}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="working">
+                    <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Presence.Working}" />
+                    <Setter TargetName="StatusCore" Property="Margin" Value="0" />
+                    <Setter TargetName="StatusCore" Property="Fill" Value="{DynamicResource Brush.Presence.Working}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="waiting">
+                    <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Warning}" />
+                    <Setter TargetName="StatusCore" Property="Margin" Value="0" />
+                    <Setter TargetName="StatusCore" Property="Fill" Value="{DynamicResource Brush.Warning}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="retrying">
+                    <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Warning}" />
+                    <Setter TargetName="StatusCore" Property="Margin" Value="0" />
+                    <Setter TargetName="StatusCore" Property="Fill" Value="{DynamicResource Brush.Warning}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="blocked">
+                    <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Danger}" />
+                    <Setter TargetName="StatusCore" Property="Margin" Value="0" />
+                    <Setter TargetName="StatusCore" Property="Fill" Value="{DynamicResource Brush.Danger}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RailStatusTone}" Value="model">
+                    <Setter TargetName="StatusIndicator" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="StatusRing" Property="Stroke" Value="{DynamicResource Brush.Warning}" />
+                    <Setter TargetName="StatusCore" Property="Margin" Value="0" />
+                    <Setter TargetName="StatusCore" Property="Fill" Value="{DynamicResource Brush.Warning}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsEditing}" Value="True">
                     <Setter TargetName="BranchMain" Property="Visibility" Value="Hidden" />

@@ -107,7 +107,10 @@ internal static class BranchTraceSummaries
                 ? FormatMessage(message, agentNames, userCallName, attachmentMessages.Contains(message.Id))
                 : null;
 
-            if (activity is not null && activityText is not null && (message is null || messageText is null || activity.ObservedAt > message.CreatedAt))
+            if (activity is not null && activityText is not null
+                && (message is null || messageText is null
+                    || activity.ObservedAt > message.CreatedAt
+                    || (activity.ObservedAt == message.CreatedAt && message.AuthorAgentId is null)))
             {
                 result[branch.BranchId] = activityText;
             }
@@ -149,7 +152,23 @@ internal static class BranchTraceSummaries
         {
             snippet = activity.Kind switch
             {
-                "plan" => "更新计划",
+                "plan" => activity.Subtype switch
+                {
+                    "initial" => "计划开始",
+                    "adjustment" => "计划调整",
+                    "cleared" => "计划清空",
+                    _ => "更新计划"
+                },
+                "tool" => activity.Subtype switch
+                {
+                    "command" => "执行命令",
+                    "edit" => "编辑文件",
+                    "read" => "读取文件",
+                    "search" => "搜索",
+                    "fetch" => "抓取网页",
+                    "skill" => "加载 Skill",
+                    _ => "工具调用"
+                },
                 "skill" => "加载 Skill",
                 "subagent" => "子代理活动",
                 _ => null

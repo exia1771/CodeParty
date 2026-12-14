@@ -12,6 +12,7 @@ using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Contracts.Collaboration;
+using HarnessHub.Contracts.Receivers;
 using HarnessHub.Client.Localization;
 
 namespace HarnessHub.Client.ViewModels;
@@ -2820,39 +2821,137 @@ public sealed partial class GroupViewModel : ObservableObject
         }
     }
 
+    private string? lastObservedActivityKey;
+
     private void SyncViewedBranchLiveTraceSummary()
     {
         var viewed = branches?.ViewedBranch ?? RailBranches.FirstOrDefault(item => item.IsViewed);
         if (viewed is null) return;
         if (timelineFolderBranchId is { } timelineBranch && timelineBranch != viewed.BranchId) return;
+
+        string? messageSummary = null;
+        DateTimeOffset messageTime = default;
+        var hasMessage = false;
+        var messageFromUser = false;
         if (LastMessage is { } message)
         {
             var body = FormatLiveBranchSnippet(message);
             if (!string.IsNullOrEmpty(body))
             {
-                viewed.SetLiveTraceSummary(string.IsNullOrWhiteSpace(message.AuthorName) ? body : $"{message.AuthorName}：{body}");
-                return;
+                messageSummary = string.IsNullOrWhiteSpace(message.AuthorName) ? body : $"{message.AuthorName}：{body}";
+                messageTime = message.ChatTime;
+                hasMessage = true;
+                messageFromUser = message.Author is null;
             }
         }
-        if (!IsHistoryLoading && timelineFolderBranchId == viewed.BranchId && Items.Count == 0)
+
+        string? activitySummary = null;
+        string? activityKey = null;
+        DateTimeOffset activityTime = default;
+        var hasActivity = false;
+        if (timelineActivities is { Items.Count: > 0 })
+        {
+            var latestActivity = timelineActivities.Items
+                .Where(row => row.View.BranchId == viewed.BranchId || row.View.BranchId == Guid.Empty)
+                .OrderByDescending(row => row.View.ObservedAt)
+                .ThenByDescending(row => row.View.Sequence)
+                .FirstOrDefault();
+            if (latestActivity is not null)
+            {
+                var formatted = FormatLiveActivitySummary(latestActivity);
+                if (!string.IsNullOrEmpty(formatted))
+                {
+                    activitySummary = formatted;
+                    activityTime = latestActivity.View.ObservedAt;
+                    activityKey = $"{latestActivity.View.BranchId:N}:{latestActivity.View.Sequence}:{latestActivity.View.ActivityId}:{latestActivity.View.ObservedAt.UtcTicks}:{latestActivity.View.Status}:{latestActivity.View.Summary}";
+                    hasActivity = true;
+                }
+            }
+        }
+        if (!hasActivity)
+            lastObservedActivityKey = null;
+
+        if (hasActivity && (!hasMessage || activityTime > messageTime || (activityTime == messageTime && messageFromUser)))
+        {
+            if (!string.Equals(lastObservedActivityKey, activityKey, StringComparison.Ordinal) || !viewed.HasServerTraceSummary)
+            {
+                lastObservedActivityKey = activityKey;
+                viewed.SetLiveTraceSummary(activitySummary, activityTime);
+            }
+            return;
+        }
+
+        if (hasMessage)
+        {
+            // Do not let an already-loaded historical message overwrite a newer server trace summary (e.g. tool activity).
+            if (viewed.HasServerTraceSummary && messageTime <= viewed.LastActiveAt)
+                return;
+            viewed.SetLiveTraceSummary(messageSummary, messageTime);
+            return;
+        }
+
+        if (!IsHistoryLoading && timelineFolderBranchId == viewed.BranchId && Items.Count == 0 && !hasActivity)
             viewed.SetLiveTraceSummary(null);
+    }
+
+    private string? FormatLiveActivitySummary(ChatListActivityRowViewModel row)
+    {
+        var view = row.View;
+        var snippet = FormatCompactLine(view.Summary);
+        if (string.IsNullOrEmpty(snippet))
+        {
+            snippet = view.Kind switch
+            {
+                "plan" => view.Subtype switch
+                {
+                    "initial" => Loc.T("Chat.List.Plan.initial"),
+                    "adjustment" => Loc.T("Chat.List.Plan.adjustment"),
+                    "cleared" => Loc.T("Chat.List.Plan.cleared"),
+                    _ => Loc.T("Chat.List.Plan.adjustment")
+                },
+                "tool" => view.Subtype switch
+                {
+                    "command" => Loc.IsEnglish ? "Run command" : "执行命令",
+                    "edit" => Loc.IsEnglish ? "Edit file" : "编辑文件",
+                    "read" => Loc.IsEnglish ? "Read file" : "读取文件",
+                    "search" => Loc.T("Chat.List.Tool.search"),
+                    "fetch" => Loc.IsEnglish ? "Fetch web" : "抓取网页",
+                    "skill" => Loc.IsEnglish ? "Load Skill" : "加载 Skill",
+                    _ => Loc.IsEnglish ? "Tool call" : "工具调用"
+                },
+                "skill" => Loc.IsEnglish ? "Load Skill" : "加载 Skill",
+                "subagent" => Loc.IsEnglish ? "Subagent activity" : "子代理活动",
+                _ => null
+            };
+        }
+        if (string.IsNullOrEmpty(snippet)) return null;
+
+        var author = Members.FirstOrDefault(member => member.AgentId == view.AgentId)?.Name
+            ?? (DirectPeer?.AgentId == view.AgentId ? DirectPeer.Name : null)
+            ?? row.OwnerName;
+        return string.IsNullOrWhiteSpace(author) ? snippet : $"{author}：{snippet}";
     }
 
     private static string? FormatLiveBranchSnippet(MessageItemViewModel message)
     {
-        if (!string.IsNullOrWhiteSpace(message.Body))
+        var text = FormatCompactLine(message.Body);
+        if (!string.IsNullOrEmpty(text)) return text;
+        if (message.HasAttachments) return Loc.IsEnglish ? "[Attachment]" : "[附件]";
+        return null;
+    }
+
+    private static string? FormatCompactLine(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        foreach (var rawLine in text.Split('\n'))
         {
-            foreach (var rawLine in message.Body.Split('\n'))
-            {
-                var trimmed = rawLine.Trim();
-                if (trimmed.Length == 0 || trimmed.StartsWith("```", StringComparison.Ordinal)) continue;
-                while (trimmed.Length > 0 && (trimmed[0] == '#' || trimmed[0] == '>'))
-                    trimmed = trimmed[1..].TrimStart();
-                if (trimmed.Length == 0) continue;
-                return Shorten(trimmed, 72);
-            }
+            var trimmed = rawLine.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith("```", StringComparison.Ordinal)) continue;
+            while (trimmed.Length > 0 && (trimmed[0] == '#' || trimmed[0] == '>'))
+                trimmed = trimmed[1..].TrimStart();
+            if (trimmed.Length == 0) continue;
+            return Shorten(trimmed, 72);
         }
-        if (message.HasAttachments) return "[附件]";
         return null;
     }
 

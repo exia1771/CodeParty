@@ -1722,6 +1722,7 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     private bool isViewed;
     private BranchSessionSummary? session;
     private string? liveTraceSummary;
+    private DateTimeOffset? liveTraceSummaryAt;
 
     public ConversationBranchItemViewModel(ConversationBranchView view)
     {
@@ -1863,17 +1864,17 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
         ? liveTraceSummary
         : view.LatestTraceSummary;
 
+    internal bool HasServerTraceSummary => !string.IsNullOrWhiteSpace(view.LatestTraceSummary);
+
     public bool HasLatestTraceSummary => !string.IsNullOrWhiteSpace(LatestTraceSummary);
 
-    public bool HasRailSubtitle => HasRailAttention || HasLatestTraceSummary;
-
-    public bool ShowRailSubtitleSeparator => HasRailAttention && HasLatestTraceSummary;
-
-    internal void SetLiveTraceSummary(string? summary)
+    internal void SetLiveTraceSummary(string? summary, DateTimeOffset? observedAt = null)
     {
         var normalized = string.IsNullOrWhiteSpace(summary) ? null : summary.Trim();
-        if (string.Equals(liveTraceSummary, normalized, StringComparison.Ordinal)) return;
+        var nextAt = normalized is null ? null : observedAt;
+        if (string.Equals(liveTraceSummary, normalized, StringComparison.Ordinal) && liveTraceSummaryAt == nextAt) return;
         liveTraceSummary = normalized;
+        liveTraceSummaryAt = nextAt;
         RaiseTraceSummary();
     }
 
@@ -1881,8 +1882,6 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(LatestTraceSummary));
         OnPropertyChanged(nameof(HasLatestTraceSummary));
-        OnPropertyChanged(nameof(HasRailSubtitle));
-        OnPropertyChanged(nameof(ShowRailSubtitleSeparator));
     }
 
     public string TitleKindText => TitleIsCustom ? Loc.T("Branch.0164") : Loc.T("Branch.0165");
@@ -1945,8 +1944,13 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
         if (next.LatestTraceSummary is null && previousSummary is not null
             && next.MessageCount == view.MessageCount && next.HistoryClearedAfterSeq == view.HistoryClearedAfterSeq)
             next = next with { LatestTraceSummary = previousSummary };
-        if (clearedAdvanced)
+        if (clearedAdvanced
+            || !string.Equals(next.LatestTraceSummary, previousSummary, StringComparison.Ordinal)
+            || (next.LatestTraceSummary is not null && (liveTraceSummaryAt is null || next.LastActiveAt >= liveTraceSummaryAt)))
+        {
             liveTraceSummary = null;
+            liveTraceSummaryAt = null;
+        }
         view = next.Version < view.Version ? next with
         {
             Title = view.Title, TitleIsCustom = view.TitleIsCustom, Version = view.Version,
@@ -1969,7 +1973,7 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
     {
         session = next;
         foreach (var name in new[] { nameof(Session), nameof(SessionText), nameof(SessionTone), nameof(HasRailAttention), nameof(RailStatusTone),
-            nameof(HasRailSubtitle), nameof(ShowRailSubtitleSeparator), nameof(UnsupportedText), nameof(AccessibleName) })
+            nameof(UnsupportedText), nameof(AccessibleName) })
             OnPropertyChanged(name);
     }
 
@@ -1978,7 +1982,7 @@ public sealed class ConversationBranchItemViewModel : ObservableObject
         foreach (var name in new[] { nameof(Title), nameof(TitleIsCustom), nameof(IsActive), nameof(MessageCount), nameof(LastActiveAt), nameof(Version),
             nameof(TitleKindText), nameof(MessageCountText), nameof(LastActiveText), nameof(MetaText), nameof(AccessibleName), nameof(ReferenceSubtitle),
             nameof(NotifyUnmentionedMembers), nameof(EstimatedTokens), nameof(TokenText), nameof(TokenTip), nameof(LastActiveShortText),
-            nameof(SessionTone), nameof(LatestTraceSummary), nameof(HasLatestTraceSummary), nameof(HasRailSubtitle), nameof(ShowRailSubtitleSeparator) })
+            nameof(SessionTone), nameof(LatestTraceSummary), nameof(HasLatestTraceSummary) })
             OnPropertyChanged(name);
         CommandManager.InvalidateRequerySuggested();
     }
