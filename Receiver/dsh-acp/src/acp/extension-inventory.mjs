@@ -19,6 +19,14 @@ import { createPlanProgressHook } from './plan-progress-hook.mjs';
 export const name = 'harnesshub-extension-inventory';
 export const inject = ['agents', 'skills', 'tools', 'mcpResources', 'permissionPresets', 'sandboxPolicy', 'approval', 'sessions', 'sessionProjections'];
 
+// DSH 0.3 exposes the agent's visible tool definitions through getAll(scope).
+export function visibleMcpTools(registry, agent) {
+  const names = typeof registry.view === 'function'
+    ? [...registry.view(agent).visible.keys()]
+    : registry.getAll(agent).map(tool => tool.name);
+  return names.filter(name => name.startsWith('mcp__')).sort();
+}
+
 const modes = new Map([
   // Hub's existing automatic button selects DSH's native Auto, including its full
   // host execution scope. Auto is available only while the official reviewer is live.
@@ -400,7 +408,7 @@ export async function apply(ctx) {
         if (request.operation !== undefined) throw new Error();
         const snapshot = await ctx.skills.snapshot({ scope: agent, cwd: agent.session.header.cwd });
         const servers = [...ctx.mcpResources.layers.merge(agent, layer => layer.servers).keys()].sort();
-        const tools = [...ctx.tools.view(agent).visible.keys()].filter(value => value.startsWith('mcp__')).sort();
+        const tools = visibleMcpTools(ctx.tools, agent);
         const skills = snapshot.skills.map(skill => ({ name: skill.name, path: skill.path, provider: skill.provider })).sort((a, b) => a.path < b.path ? -1 : 1);
         reply({ complete: snapshot.complete === true, servers, tools, skills });
       } catch {
