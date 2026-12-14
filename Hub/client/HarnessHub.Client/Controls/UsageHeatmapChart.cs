@@ -103,7 +103,7 @@ public sealed class UsageHeatmapChart : FrameworkElement
         var weeks = Weeks;
         var count = weeks?.Count ?? 0;
         var desiredH = count <= 2 ? 110d : 146d;
-        var minW = count > 6 ? 24d + count * 13d : 220d;
+        var minW = count > 6 ? 24d + count * 18d : 220d;
         var w = double.IsInfinity(availableSize.Width) ? Math.Max(minW, 360d) : Math.Max(minW, availableSize.Width);
         var h = double.IsInfinity(availableSize.Height) ? desiredH : Math.Max(desiredH, availableSize.Height);
         return new Size(w, h);
@@ -203,11 +203,12 @@ public sealed class UsageHeatmapChart : FrameworkElement
         var boldTypeface = new Typeface(new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"),
             FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
         var highContrast = UsageTrendChart.IsHighContrastActive(this);
+        var todayUtc = DateOnly.FromDateTime(DateTime.UtcNow.Date);
 
         if (weeks.Count <= 6)
-            RenderCalendarMatrix(drawing, weeks, typeface, boldTypeface, dpi, highContrast);
+            RenderCalendarMatrix(drawing, weeks, typeface, boldTypeface, dpi, highContrast, todayUtc);
         else
-            RenderTimelineMatrix(drawing, weeks, typeface, dpi, highContrast);
+            RenderTimelineMatrix(drawing, weeks, typeface, dpi, highContrast, todayUtc);
     }
 
     private void RenderCalendarMatrix(
@@ -216,13 +217,14 @@ public sealed class UsageHeatmapChart : FrameworkElement
         Typeface typeface,
         Typeface boldTypeface,
         double dpi,
-        bool highContrast)
+        bool highContrast,
+        DateOnly todayUtc)
     {
-        const double leftPad = 40d;
-        const double topPad = 18d;
+        const double leftPad = 42d;
+        const double topPad = 20d;
         const double rightPad = 2d;
         const double bottomPad = 2d;
-        const double gap = 4d;
+        var gap = ActualWidth >= 560d ? 6d : 4d;
 
         var rows = weeks.Count;
         var gridW = Math.Max(40d, ActualWidth - leftPad - rightPad);
@@ -232,14 +234,14 @@ public sealed class UsageHeatmapChart : FrameworkElement
         var actualGridH = rows * cellH + (rows - 1) * gap;
         var originY = topPad + Math.Max(0d, (gridH - actualGridH) / 2d);
 
-        var textBrush = TextBrush ?? Brushes.Gray;
+        var axisBrush = (!highContrast ? TryFindResource("Brush.TextFaint") as Brush : null) ?? TextBrush ?? Brushes.Gray;
 
         // Weekday column headers across the full width.
         for (var c = 0; c < 7; c++)
         {
             var x = leftPad + c * (cellW + gap);
             var ft = new FormattedText(WeekdayLabels[c], CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-                typeface, 10.5, textBrush, dpi);
+                typeface, 11d, axisBrush, dpi);
             drawing.DrawText(ft, new Point(x + (cellW - ft.Width) / 2d, Math.Max(0, (topPad - ft.Height) / 2d - 1)));
         }
 
@@ -253,8 +255,8 @@ public sealed class UsageHeatmapChart : FrameworkElement
             if (!string.IsNullOrWhiteSpace(week.WeekStartLabel))
             {
                 var rowFt = new FormattedText(week.WeekStartLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    typeface, 10d, textBrush, dpi);
-                drawing.DrawText(rowFt, new Point(Math.Max(0, leftPad - rowFt.Width - 6d), y + (cellH - rowFt.Height) / 2d));
+                    typeface, 10.5, axisBrush, dpi);
+                drawing.DrawText(rowFt, new Point(Math.Max(0, leftPad - rowFt.Width - 8d), y + (cellH - rowFt.Height) / 2d));
             }
 
             var days = week.Days;
@@ -262,7 +264,9 @@ public sealed class UsageHeatmapChart : FrameworkElement
             {
                 var tile = days[c];
                 var rect = new Rect(leftPad + c * (cellW + gap), y, cellW, cellH);
-                DrawTile(drawing, rect, tile, showDayText: cellW >= 24d && cellH >= 16d, boldTypeface, dpi, highContrast);
+                var labelFace = tile.Level >= 3 ? boldTypeface : typeface;
+                DrawTile(drawing, rect, tile, showDayText: cellW >= 24d && cellH >= 16d,
+                    topLeftLabel: cellW >= 46d && cellH >= 24d, labelFace, dpi, highContrast, todayUtc);
                 hitRects.Add((rect, tile));
             }
         }
@@ -273,12 +277,13 @@ public sealed class UsageHeatmapChart : FrameworkElement
         IReadOnlyList<UsageHeatmapWeek> weeks,
         Typeface typeface,
         double dpi,
-        bool highContrast)
+        bool highContrast,
+        DateOnly todayUtc)
     {
         const double leftPad = 18d;
         const double topPad = 17d;
         const double rightPad = 2d;
-        const double bottomPad = 2d;
+        const double bottomPad = 12d;
 
         var cols = weeks.Count;
         var gap = cols > 24 ? 2.5d : 3.5d;
@@ -289,14 +294,14 @@ public sealed class UsageHeatmapChart : FrameworkElement
         var actualGridW = cols * cellW + (cols - 1) * gap;
         var actualGridH = 7 * cellH + 6 * gap;
 
-        var textBrush = TextBrush ?? Brushes.Gray;
+        var axisBrush = (!highContrast ? TryFindResource("Brush.TextFaint") as Brush : null) ?? TextBrush ?? Brushes.Gray;
         LastGridBounds = new Rect(leftPad, topPad, actualGridW, actualGridH);
 
         for (var r = 0; r < 7; r++)
         {
             var y = topPad + r * (cellH + gap);
             var ft = new FormattedText(WeekdayLabels[r], CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-                typeface, 9.5, textBrush, dpi);
+                typeface, 9.5, axisBrush, dpi);
             drawing.DrawText(ft, new Point(Math.Max(0, leftPad - ft.Width - 4d), y + (cellH - ft.Height) / 2d));
         }
 
@@ -309,7 +314,7 @@ public sealed class UsageHeatmapChart : FrameworkElement
             if (!string.IsNullOrWhiteSpace(week.MonthHeaderLabel))
             {
                 var headerFt = new FormattedText(week.MonthHeaderLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    typeface, 10d, textBrush, dpi);
+                    typeface, 10d, axisBrush, dpi);
                 if (x >= lastLabelRight + 6d && x + headerFt.Width <= ActualWidth)
                 {
                     drawing.DrawText(headerFt, new Point(x, 0));
@@ -322,10 +327,20 @@ public sealed class UsageHeatmapChart : FrameworkElement
             {
                 var tile = days[r];
                 var rect = new Rect(x, topPad + r * (cellH + gap), cellW, cellH);
-                DrawTile(drawing, rect, tile, showDayText: cellW >= 24d && cellH >= 16d, typeface, dpi, highContrast);
+                DrawTile(drawing, rect, tile, showDayText: cellW >= 24d && cellH >= 16d,
+                    topLeftLabel: false, typeface, dpi, highContrast, todayUtc);
                 hitRects.Add((rect, tile));
             }
         }
+    }
+
+    private static readonly Brush DarkTileTextBrush = CreateFrozenBrush(0x1E, 0x35, 0x2C);
+
+    private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
     }
 
     private void DrawTile(
@@ -333,71 +348,140 @@ public sealed class UsageHeatmapChart : FrameworkElement
         Rect rect,
         UsageHeatmapTile tile,
         bool showDayText,
+        bool topLeftLabel,
         Typeface typeface,
         double dpi,
-        bool highContrast)
+        bool highContrast,
+        DateOnly todayUtc)
     {
-        var radius = Math.Clamp(Math.Min(rect.Width, rect.Height) * 0.18, 2.5, 5.5);
+        var radius = Math.Clamp(Math.Min(rect.Width, rect.Height) * 0.22, 2.5, 7.0);
         var isHovered = tile.Key == hoveredKey;
-        var baseOpacity = tile.InRange ? 1.0 : 0.28;
+        var isFuture = !tile.InRange && tile.Date is { } d && d > todayUtc;
+        var isToday = tile.InRange && tile.Date == todayUtc;
 
+        Brush? paletteBrush = null;
+        if (!highContrast)
+            paletteBrush = TryFindResource($"Brush.Heatmap.{Math.Clamp(tile.Level, 0, 4)}") as Brush;
+
+        if (isFuture)
+        {
+            var dashPen = new Pen(BorderBrush ?? Brushes.LightGray, 1.0) { DashStyle = DashStyles.Dash };
+            dashPen.Freeze();
+            var inset = new Rect(rect.X + 0.5, rect.Y + 0.5, Math.Max(0, rect.Width - 1), Math.Max(0, rect.Height - 1));
+            if (!highContrast) drawing.PushOpacity(0.75);
+            drawing.DrawRoundedRectangle(Brushes.Transparent, dashPen, inset, radius, radius);
+            if (showDayText && !string.IsNullOrEmpty(tile.DayLabel))
+                DrawDayLabel(drawing, rect, tile.DayLabel, topLeftLabel, typeface, dpi,
+                    (!highContrast ? TryFindResource("Brush.TextFaint") as Brush : null) ?? TextBrush ?? Brushes.Gray);
+            if (!highContrast) drawing.Pop();
+            return;
+        }
+
+        var baseOpacity = tile.InRange ? 1.0 : 0.45;
         if (baseOpacity < 1.0) drawing.PushOpacity(baseOpacity);
 
-        var borderBrush = tile.IsSelected || isHovered
-            ? SelectionBrush ?? AccentBrush ?? Brushes.Teal
-            : BorderBrush ?? Brushes.LightGray;
-        var borderThickness = tile.IsSelected || isHovered ? 2.0 : 1.0;
-        var borderPen = new Pen(borderBrush, borderThickness);
-        borderPen.Freeze();
-
-        drawing.DrawRoundedRectangle(CellBackgroundBrush ?? Brushes.WhiteSmoke, borderPen, rect, radius, radius);
-
-        var fillOpacity = tile.Level switch
+        if (!highContrast && paletteBrush is not null)
         {
-            1 => highContrast ? 0.40 : 0.24,
-            2 => highContrast ? 0.65 : 0.48,
-            3 => highContrast ? 0.85 : 0.74,
-            4 => 1.0,
-            _ => 0.0
-        };
-
-        if (fillOpacity > 0)
-        {
-            var inner = new Rect(rect.X + 1, rect.Y + 1, Math.Max(0, rect.Width - 2), Math.Max(0, rect.Height - 2));
-            if (inner.Width > 0.5 && inner.Height > 0.5)
+            Pen? tilePen = null;
+            if (tile.IsSelected || isHovered)
             {
-                drawing.PushOpacity(fillOpacity);
-                drawing.DrawRoundedRectangle(AccentBrush ?? Brushes.SeaGreen, null, inner, Math.Max(1.5, radius - 0.8), Math.Max(1.5, radius - 0.8));
-                drawing.Pop();
+                tilePen = new Pen(SelectionBrush ?? AccentBrush ?? Brushes.Teal, 2.0);
+                tilePen.Freeze();
+            }
+            else if (isToday)
+            {
+                tilePen = new Pen(AccentBrush ?? Brushes.SeaGreen, 1.5);
+                tilePen.Freeze();
+            }
+
+            drawing.DrawRoundedRectangle(paletteBrush, tilePen, rect, radius, radius);
+        }
+        else
+        {
+            var borderBrush = tile.IsSelected || isHovered
+                ? SelectionBrush ?? AccentBrush ?? Brushes.Teal
+                : BorderBrush ?? Brushes.LightGray;
+            var borderThickness = tile.IsSelected || isHovered ? 2.0 : 1.0;
+            var borderPen = new Pen(borderBrush, borderThickness);
+            borderPen.Freeze();
+
+            drawing.DrawRoundedRectangle(CellBackgroundBrush ?? Brushes.WhiteSmoke, borderPen, rect, radius, radius);
+
+            var fillOpacity = tile.Level switch
+            {
+                1 => highContrast ? 0.40 : 0.24,
+                2 => highContrast ? 0.65 : 0.48,
+                3 => highContrast ? 0.85 : 0.74,
+                4 => 1.0,
+                _ => 0.0
+            };
+
+            if (fillOpacity > 0)
+            {
+                var inner = new Rect(rect.X + 1, rect.Y + 1, Math.Max(0, rect.Width - 2), Math.Max(0, rect.Height - 2));
+                if (inner.Width > 0.5 && inner.Height > 0.5)
+                {
+                    drawing.PushOpacity(fillOpacity);
+                    drawing.DrawRoundedRectangle(AccentBrush ?? Brushes.SeaGreen, null, inner, Math.Max(1.5, radius - 0.8), Math.Max(1.5, radius - 0.8));
+                    drawing.Pop();
+                }
             }
         }
 
         if (showDayText && !string.IsNullOrEmpty(tile.DayLabel))
         {
-            var labelBrush = PickDayLabelBrush(tile.Level, highContrast);
-            var fontSize = Math.Clamp(Math.Min(rect.Height * 0.46, rect.Width * 0.28), 9.5, 11.5);
-            var ft = new FormattedText(tile.DayLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                typeface, fontSize, labelBrush, dpi);
-            drawing.DrawText(ft, new Point(rect.X + (rect.Width - ft.Width) / 2d, rect.Y + (rect.Height - ft.Height) / 2d));
+            var labelBrush = PickDayLabelBrush(tile.Level, tile.InRange, paletteBrush, highContrast);
+            DrawDayLabel(drawing, rect, tile.DayLabel, topLeftLabel, typeface, dpi, labelBrush);
         }
 
         if (tile.IsPartial && rect.Width >= 9 && rect.Height >= 9)
         {
-            var dotR = Math.Clamp(Math.Min(rect.Width, rect.Height) * 0.11, 1.8, 2.6);
-            drawing.DrawEllipse(WarningBrush ?? Brushes.DarkOrange, null,
-                new Point(rect.Right - dotR - 2.5, rect.Top + dotR + 2.5), dotR, dotR);
+            var dotR = Math.Clamp(Math.Min(rect.Width, rect.Height) * 0.09, 2.0, 2.6);
+            var dotInset = topLeftLabel ? 5.0 : 2.5;
+            var dotBrush = (!highContrast ? TryFindResource("Brush.Data.Partial") as Brush : null) ?? WarningBrush ?? Brushes.DarkOrange;
+            drawing.DrawEllipse(dotBrush, null,
+                new Point(rect.Right - dotR - dotInset, rect.Top + dotR + dotInset), dotR, dotR);
         }
 
         if (baseOpacity < 1.0) drawing.Pop();
     }
 
-    private Brush PickDayLabelBrush(int level, bool highContrast)
+    private static void DrawDayLabel(
+        DrawingContext drawing,
+        Rect rect,
+        string dayLabel,
+        bool topLeft,
+        Typeface typeface,
+        double dpi,
+        Brush labelBrush)
     {
-        if (level < 3) return TextBrush ?? Brushes.Gray;
-        if (highContrast) return SystemColors.HighlightTextBrush;
-        if (AccentBrush is SolidColorBrush solid)
+        var fontSize = Math.Clamp(Math.Min(rect.Height * 0.44, rect.Width * 0.26), 9.5, 11.0);
+        var ft = new FormattedText(dayLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            typeface, fontSize, labelBrush, dpi);
+        var pt = topLeft
+            ? new Point(rect.X + 8d, rect.Y + Math.Max(4d, (rect.Height - ft.Height) * 0.38))
+            : new Point(rect.X + (rect.Width - ft.Width) / 2d, rect.Y + (rect.Height - ft.Height) / 2d);
+        drawing.DrawText(ft, pt);
+    }
+
+    private Brush PickDayLabelBrush(int level, bool inRange, Brush? paletteBrush, bool highContrast)
+    {
+        if (!inRange)
+            return (!highContrast ? TryFindResource("Brush.TextFaint") as Brush : null) ?? TextBrush ?? Brushes.Gray;
+        if (highContrast)
+            return level >= 3 ? SystemColors.HighlightTextBrush : (TextBrush ?? SystemColors.WindowTextBrush);
+        if (level <= 1)
+            return TextBrush ?? Brushes.Gray;
+        if (paletteBrush is SolidColorBrush solid)
         {
             var c = solid.Color;
+            var luma = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255d;
+            return luma > 0.585 ? DarkTileTextBrush : Brushes.White;
+        }
+        if (level < 3) return TextBrush ?? Brushes.Gray;
+        if (AccentBrush is SolidColorBrush accentSolid)
+        {
+            var c = accentSolid.Color;
             var luma = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255d;
             return luma > 0.56 ? Brushes.Black : Brushes.White;
         }
