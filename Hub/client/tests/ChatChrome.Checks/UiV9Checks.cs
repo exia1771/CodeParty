@@ -4,6 +4,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -20,6 +21,8 @@ using HarnessHub.Client.Views.Shell;
 using HarnessHub.Contracts;
 using HarnessHub.Contracts.Admin;
 using HarnessHub.Contracts.Branches;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Errors;
 using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
@@ -37,7 +40,8 @@ internal static class UiV9Checks
     {
         CheckRailBrandIconAndTwoLineSessionList(screenshots);
         CheckSettingsVisualOverhaulAndFonts(screenshots);
-        Console.WriteLine("PASS: UI v9 (BrandToggleIcon collapse/expand, 2-line session list with trace summary & idle icon hidden, Material settings cards/pill switches/color-only nav icons/layered fonts/no redundant status/no Deleted nav)");
+        CheckSettingsProfileRolesAndNavScrollbar(screenshots);
+        Console.WriteLine("PASS: UI v9 (BrandToggleIcon collapse/expand, 2-line session list with trace summary & idle icon hidden, Material settings cards/pill switches/color-only nav icons/3 independent font cards/no redundant status/no Deleted nav/profile auto-save/roles empty state & error/left nav independent scrollbar)");
     }
 
     private static void CheckRailBrandIconAndTwoLineSessionList(string? screenshots)
@@ -495,6 +499,292 @@ internal static class UiV9Checks
         {
             AppLocalization.Current.Apply(previousLanguage);
             window.Close();
+            Drain();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void CheckSettingsProfileRolesAndNavScrollbar(string? screenshots)
+    {
+        var previousLanguage = AppLocalization.Current.Choice;
+        AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+        var tempDir = Path.Combine(Path.GetTempPath(), "hh-ui-v9-polish-" + Guid.NewGuid().ToString("N"));
+        var teamA = Guid.NewGuid();
+        var teamB = Guid.NewGuid();
+        var activeTeam = teamA;
+        var serverCallNames = new Dictionary<Guid, string?> { [teamA] = "Exia", [teamB] = "TeamBUser" };
+        var savedCalls = new List<(Guid TeamId, string? CallName, string Key)>();
+        TaskCompletionSource<CommandResult<UserCallNameView>>? saveGate = null;
+        Exception? nextSaveError = null;
+        var rolesList = new List<TeamRoleView>();
+        Exception? rolesError = null;
+
+        var queries = ContextMenuServiceProxy.Make<IQueryService>((method, _) => method.Name switch
+        {
+            nameof(IQueryService.GetProjectsAsync) => Task.FromResult(new ProjectsResult
+            {
+                Projects =
+                [
+                    new ProjectView
+                    {
+                        ProjectId = Guid.NewGuid(), TeamId = activeTeam, Name = "Code Party",
+                        DispatchPaused = false, Version = 1, CreatedAt = DateTimeOffset.UtcNow,
+                        UserCallName = serverCallNames[activeTeam]
+                    }
+                ]
+            }),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var admin = ContextMenuServiceProxy.Make<IAdminService>((method, args) => method.Name switch
+        {
+            nameof(IAdminService.GetTeamsAsync) => Task.FromResult(new TeamsResult
+            {
+                Teams = [new TeamView { TeamId = activeTeam, Name = "Main Team", CreatedAt = DateTimeOffset.UtcNow, UserCallName = serverCallNames[activeTeam] }]
+            }),
+            nameof(IAdminService.UpdateUserCallNameAsync) => HandleUpdateCallName((Guid)args![0]!, (UpdateUserCallNameCommand)args[1]!, (CommandOptions)args[2]!),
+            nameof(IAdminService.GetTeamRolesAsync) => rolesError is not null
+                ? Task.FromException<TeamRolesResult>(rolesError)
+                : Task.FromResult(new TeamRolesResult { Roles = rolesList.ToArray() }),
+            _ => throw new NotSupportedException(method.Name)
+        });
+
+        Task<CommandResult<UserCallNameView>> HandleUpdateCallName(Guid teamId, UpdateUserCallNameCommand cmd, CommandOptions opts)
+        {
+            savedCalls.Add((teamId, cmd.CallName, opts.IdempotencyKey));
+            if (nextSaveError is not null)
+            {
+                var err = nextSaveError;
+                nextSaveError = null;
+                return Task.FromException<CommandResult<UserCallNameView>>(err);
+            }
+            if (saveGate is not null)
+            {
+                var gate = saveGate;
+                saveGate = null;
+                return gate.Task;
+            }
+            serverCallNames[teamId] = cmd.CallName;
+            return Task.FromResult(new CommandResult<UserCallNameView>
+            {
+                RequestId = "req-call-name",
+                CommandId = Guid.NewGuid(),
+                Data = new UserCallNameView { TeamId = teamId, CallName = cmd.CallName }
+            });
+        }
+
+        var shell = new MainWindowViewModel(new NullInfo(), queries,
+            ContextMenuServiceProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            admin,
+            ContextMenuServiceProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)),
+            new AvatarStore(tempDir));
+
+        var window = new AllSettingsWindow(shell, _ => { })
+        {
+            ShowActivated = false,
+            ShowInTaskbar = false
+        };
+        window.Show();
+        try
+        {
+            // === 1. Profile ("我"): remove Save button; auto-save on blur / category switch / close; protect concurrent typing & same-team retry ===
+            shell.AllSettings.Category = SettingsCategory.Profile;
+            WaitFor(() => shell.AllSettings.Profile.SavedName == "Exia");
+            SettleReveal();
+            Assert(window.FindName("SaveCallName") is null, "SaveCallName button should be removed from Profile");
+            var callNameBox = (TextBox)window.FindName("CallNameBox");
+            var callNameError = (TextBlock)window.FindName("CallNameError");
+            var callNameNotice = (TextBlock)window.FindName("CallNameNotice");
+            Assert(callNameBox.IsVisible && callNameBox.Text == "Exia", $"CallNameBox expected 'Exia', got '{callNameBox.Text}'");
+            Save(window, screenshots, "ui-v9-settings-profile-light.png");
+
+            // Typing without blur must NOT submit mid-typing text.
+            shell.AllSettings.Profile.Draft = "ExiaEdited";
+            Drain();
+            Assert(savedCalls.Count == 0, $"Typing alone should not trigger save (got {savedCalls.Count})");
+
+            // Blur (LostKeyboardFocus) commits the valid edit once.
+            callNameBox.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, callNameBox, (IInputElement)window.FindName("SettingsSearchBox"))
+            {
+                RoutedEvent = UIElement.LostKeyboardFocusEvent
+            });
+            WaitFor(() => shell.AllSettings.Profile.SavedName == "ExiaEdited");
+            Assert(savedCalls.Count == 1 && savedCalls[0].CallName == "ExiaEdited",
+                $"Blur save mismatch (count={savedCalls.Count})");
+            Assert(callNameNotice.IsVisible, "Expected saved notice after auto-save");
+
+            // In-flight save + user resumes typing: returning request keeps newer user draft and does NOT auto-send half-typed text!
+            var pendingGate = new TaskCompletionSource<CommandResult<UserCallNameView>>();
+            saveGate = pendingGate;
+            shell.AllSettings.Profile.Draft = "FirstCommit";
+            Drain();
+            callNameBox.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, callNameBox, (IInputElement)window.FindName("SettingsSearchBox"))
+            {
+                RoutedEvent = UIElement.LostKeyboardFocusEvent
+            });
+            WaitFor(() => savedCalls.Count == 2 && shell.AllSettings.Profile.IsBusy);
+            shell.AllSettings.Profile.Draft = "HalfTyp";
+            Drain();
+            serverCallNames[teamA] = "FirstCommit";
+            pendingGate.SetResult(new CommandResult<UserCallNameView>
+            {
+                RequestId = "req-first",
+                CommandId = Guid.NewGuid(),
+                Data = new UserCallNameView { TeamId = teamA, CallName = "FirstCommit" }
+            });
+            WaitFor(() => !shell.AllSettings.Profile.IsBusy);
+            Drain();
+            Assert(shell.AllSettings.Profile.SavedName == "FirstCommit",
+                $"In-flight save did not update SavedName (got '{shell.AllSettings.Profile.SavedName}')");
+            Assert(shell.AllSettings.Profile.Draft == "HalfTyp" && callNameBox.Text == "HalfTyp",
+                $"Returning request clobbered newer user input (draft='{shell.AllSettings.Profile.Draft}')");
+            Assert(savedCalls.Count == 2, $"Half-typed draft must not auto-send on return (count={savedCalls.Count})");
+
+            // Leaving Profile when Hub save FAILS -> re-entering same team preserves unsaved draft, error, and idempotency key for retry!
+            nextSaveError = new InvalidOperationException("模拟网络中断");
+            shell.AllSettings.Category = SettingsCategory.Appearance;
+            WaitFor(() => savedCalls.Count == 3 && !shell.AllSettings.Profile.IsBusy);
+            Assert(shell.AllSettings.Profile.HasError && shell.AllSettings.Profile.Draft == "HalfTyp",
+                $"Failed category-switch save lost error or draft (err='{shell.AllSettings.Profile.Error}', draft='{shell.AllSettings.Profile.Draft}')");
+            var failedKey = savedCalls[2].Key;
+
+            shell.AllSettings.Category = SettingsCategory.Profile;
+            Drain();
+            Thread.Sleep(60);
+            Drain();
+            Assert(shell.AllSettings.Profile.Draft == "HalfTyp" && shell.AllSettings.Profile.HasError && callNameError.IsVisible,
+                $"Same-team re-entry wiped unsaved draft or failure feedback (draft='{shell.AllSettings.Profile.Draft}', err='{shell.AllSettings.Profile.Error}')");
+
+            // Retrying on blur succeeds with the SAME idempotency key!
+            callNameBox.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, callNameBox, (IInputElement)window.FindName("SettingsSearchBox"))
+            {
+                RoutedEvent = UIElement.LostKeyboardFocusEvent
+            });
+            WaitFor(() => shell.AllSettings.Profile.SavedName == "HalfTyp" && !shell.AllSettings.Profile.IsBusy);
+            Assert(savedCalls.Count == 4 && savedCalls[3].Key == failedKey,
+                $"Retry did not reuse idempotency key (prev={failedKey}, retry={savedCalls.Last().Key})");
+
+            // Server validation error stays visible even when a background Observe arrives.
+            nextSaveError = new HarnessHubBusinessException(BusinessErrorCodes.ValidationError, "invalid",
+                new Dictionary<string, object?> { ["field"] = "call_name" });
+            shell.AllSettings.Profile.Draft = "BadServerName";
+            Drain();
+            callNameBox.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, callNameBox, (IInputElement)window.FindName("SettingsSearchBox"))
+            {
+                RoutedEvent = UIElement.LostKeyboardFocusEvent
+            });
+            WaitFor(() => savedCalls.Count == 5 && !shell.AllSettings.Profile.IsBusy);
+            Assert(shell.AllSettings.Profile.HasError && callNameError.IsVisible,
+                "Server call_name validation error did not stay visible");
+            shell.AllSettings.Profile.Observe("HalfTyp");
+            Drain();
+            Assert(shell.AllSettings.Profile.HasError && shell.AllSettings.Profile.Draft == "BadServerName",
+                "Background Observe wiped server validation error or draft");
+
+            // Switching to a DIFFERENT team resets draft & error and loads the new team's value!
+            activeTeam = teamB;
+            shell.AllSettings.Category = SettingsCategory.Appearance;
+            Drain();
+            shell.AllSettings.Category = SettingsCategory.Profile;
+            WaitFor(() => shell.AllSettings.Profile.SavedName == "TeamBUser");
+            Assert(shell.AllSettings.Profile.Draft == "TeamBUser" && !shell.AllSettings.Profile.HasError,
+                $"Team switch did not reset draft/error (draft='{shell.AllSettings.Profile.Draft}', err='{shell.AllSettings.Profile.Error}')");
+
+            // === 2. Roles ("角色管理"): purpose text, single-button empty state, load error preservation, populated single top button ===
+            shell.AllSettings.Category = SettingsCategory.Roles;
+            WaitFor(() => !shell.AllSettings.Roles.IsLoading && shell.AllSettings.Roles.ShowsEmpty);
+            SettleReveal();
+            var rolesDesc = (TextBlock)window.FindName("RolesDescription");
+            var rolesEmpty = (Border)window.FindName("RolesEmptyState");
+            var rolesTopBtn = (Button)window.FindName("RolesTopNewButton");
+            var rolesEmptyBtn = (Button)window.FindName("RolesEmptyNewButton");
+            var rolesErrBlock = (TextBlock)window.FindName("RolesError");
+            Assert(rolesDesc.IsVisible && !string.IsNullOrWhiteSpace(rolesDesc.Text),
+                "RolesDescription missing on Roles page");
+            Assert(rolesEmpty.IsVisible && rolesEmptyBtn.IsVisible && !rolesTopBtn.IsVisible,
+                $"Roles empty state should show exactly one create button (empty={rolesEmpty.IsVisible}, emptyBtn={rolesEmptyBtn.IsVisible}, topBtn={rolesTopBtn.IsVisible})");
+            var visibleNewRoleButtons = Descendants<Button>(window)
+                .Where(b => b.IsVisible && ReferenceEquals(b.Command, shell.AllSettings.Roles.NewRoleCommand))
+                .ToArray();
+            Assert(visibleNewRoleButtons.Length == 1, $"Expected 1 visible New Role button in empty state, got {visibleNewRoleButtons.Length}");
+            Save(window, screenshots, "ui-v9-settings-roles-empty-light.png");
+            WithPalette("Dark", () =>
+            {
+                Drain();
+                Save(window, screenshots, "ui-v9-settings-roles-empty-dark.png");
+            });
+
+            // Load failure preserves error and hides misleading empty state.
+            rolesError = new InvalidOperationException("角色列表读取失败");
+            _ = shell.AllSettings.Roles.LoadAsync();
+            WaitFor(() => !shell.AllSettings.Roles.IsLoading && shell.AllSettings.Roles.HasError);
+            Drain();
+            Assert(rolesErrBlock.IsVisible && !rolesEmpty.IsVisible,
+                $"Roles load error must stay visible without empty state (errVisible={rolesErrBlock.IsVisible}, emptyVisible={rolesEmpty.IsVisible})");
+
+            // Populated roles: empty state hidden, top create button visible (still 1 create button total).
+            rolesError = null;
+            rolesList.Add(new TeamRoleView
+            {
+                RoleKey = "custom-reviewer", DisplayName = "代码审查", Prompt = "关注回归风险与契约一致。",
+                Permissions = ["messages.send", "runs.execute"], AgentCount = 1, HolderCount = 1, Version = 1,
+                CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+            });
+            _ = shell.AllSettings.Roles.LoadAsync();
+            WaitFor(() => !shell.AllSettings.Roles.IsLoading && shell.AllSettings.Roles.HasItems);
+            Drain();
+            Assert(!rolesEmpty.IsVisible && rolesTopBtn.IsVisible,
+                "Populated roles page should hide empty state and show top create button");
+
+            // === 3. Left Nav DialogScrollViewer independent scrollbar column (wide & narrow 560 DIP) ===
+            var navScroll = (ScrollViewer)window.FindName("NavScroll");
+            var navScrollBar = (ScrollBar)navScroll.Template.FindName("PART_VerticalScrollBar", navScroll);
+            Assert(Grid.GetColumn(navScrollBar) == 1,
+                $"NavScroll scrollbar should live in dedicated Grid.Column 1 (got {Grid.GetColumn(navScrollBar)})");
+
+            void AssertNavItemsClearOfScrollBar(string label)
+            {
+                Drain();
+                window.UpdateLayout();
+                Drain();
+                Assert(navScrollBar.IsVisible, $"{label}: expected NavScroll vertical scrollbar to be visible at short height");
+                var barBounds = navScrollBar.TransformToAncestor(navScroll).TransformBounds(new Rect(navScrollBar.RenderSize));
+                var navButtons = Descendants<RadioButton>(navScroll).Where(r => r.IsVisible).ToArray();
+                Assert(navButtons.Length >= 5, $"{label}: expected visible nav items");
+                foreach (var rb in navButtons)
+                {
+                    var frame = (Border)rb.Template.FindName("Frame", rb);
+                    var frameBounds = frame.TransformToAncestor(navScroll).TransformBounds(new Rect(frame.RenderSize));
+                    Assert(frameBounds.Right <= barBounds.Left - 4,
+                        $"{label}: nav item '{rb.AutomationPropertiesGetName()}' highlight overlaps scrollbar (frame.Right={frameBounds.Right:F1}, bar.Left={barBounds.Left:F1})");
+                }
+            }
+
+            shell.AllSettings.Category = SettingsCategory.Input;
+            SettleReveal();
+            window.Height = 320;
+            window.Width = 920;
+            AssertNavItemsClearOfScrollBar("wide-920x320");
+            Save(window, screenshots, "ui-v9-settings-nav-scroll-light.png");
+
+            window.Width = 560;
+            AssertNavItemsClearOfScrollBar("narrow-560x320");
+            Save(window, screenshots, "ui-v9-settings-nav-scroll-narrow560.png");
+
+            // === 4. Window close clears call name when draft is blank ===
+            shell.AllSettings.Category = SettingsCategory.Profile;
+            WaitFor(() => shell.AllSettings.Profile.SavedName == "TeamBUser");
+            shell.AllSettings.Profile.Draft = "   ";
+            Drain();
+            var callsBeforeClose = savedCalls.Count;
+            window.Close();
+            WaitFor(() => savedCalls.Count == callsBeforeClose + 1 && !shell.AllSettings.Profile.IsBusy);
+            Assert(savedCalls.Last().CallName is null && shell.AllSettings.Profile.SavedName is null,
+                $"Window close did not commit clear call name (last='{savedCalls.Last().CallName}', saved='{shell.AllSettings.Profile.SavedName}')");
+        }
+        finally
+        {
+            AppLocalization.Current.Apply(previousLanguage);
+            if (window.IsVisible) window.Close();
             Drain();
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
         }

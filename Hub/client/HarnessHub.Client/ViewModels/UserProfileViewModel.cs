@@ -28,13 +28,17 @@ public sealed class UserProfileViewModel : ObservableObject
     private bool isBusy;
     private bool hasTeam = true;
     private int loadSequence;
+    private int draftVersion;
+    private int? validationRejectedVersion;
+    private bool pendingCommitAfterBusy;
+    private string? inFlightValue;
     private (string? Value, string Key)? attempt;
 
     public UserProfileViewModel(ServiceGateway gateway, Func<Task<Guid?>> resolveTeam)
     {
         this.gateway = gateway;
         this.resolveTeam = resolveTeam;
-        SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => CanSave);
+        SaveCommand = new RelayCommand(() => _ = CommitPendingAsync(), () => CanSave);
         ObserveLanguage(nameof(SavedText), nameof(SaveText));
     }
 
@@ -47,6 +51,10 @@ public sealed class UserProfileViewModel : ObservableObject
         set
         {
             if (!SetProperty(ref draft, value ?? string.Empty)) return;
+            draftVersion++;
+            validationRejectedVersion = null;
+            // The user resumed typing; never auto-submit an in-progress draft when an earlier save returns.
+            pendingCommitAfterBusy = false;
             Notice = null;
             Error = Validate(draft);
             RaiseState();
@@ -65,75 +73,164 @@ public sealed class UserProfileViewModel : ObservableObject
     public string SaveText => IsBusy ? Loc.T("Settings.0177") : Normalize(draft) is null && saved is not null ? Loc.T("Ui.0242") : Loc.T("Common.Save");
     public ICommand SaveCommand { get; }
 
-    /// <summary>Reads the current call name each time the page opens.</summary>
+    /// <summary>
+    /// Reads the current call name each time the page opens.
+    /// Within the same team, keeps any unsaved draft and failure feedback so the user can retry;
+    /// switching teams resets the draft and loads the new team's value.
+    /// </summary>
     public async Task LoadAsync()
     {
         var sequence = ++loadSequence;
-        Error = null;
-        Notice = null;
+        var previousTeamId = teamId;
+        var startDraftVersion = draftVersion;
+        if (!IsBusy)
+        {
+            Notice = null;
+            if (previousTeamId is null)
+                Error = null;
+        }
         try
         {
             var team = await resolveTeam();
             if (sequence != loadSequence) return;
+            var teamChanged = team != previousTeamId;
             teamId = team;
             HasTeam = team is not null;
-            if (team is null) { RaiseState(); return; }
+            if (teamChanged)
+            {
+                attempt = null;
+                validationRejectedVersion = null;
+                pendingCommitAfterBusy = false;
+                if (!IsBusy) Error = null;
+            }
+            if (team is null)
+            {
+                if (teamChanged && draftVersion == startDraftVersion)
+                    Apply(null, resetDraft: true);
+                else
+                    RaiseState();
+                return;
+            }
             var projects = await gateway.QueryAsync((queries, token) => queries.GetProjectsAsync(token), CancellationToken.None);
-            if (sequence != loadSequence) return;
-            Apply(projects.Projects.FirstOrDefault(project => project.TeamId == team)?.UserCallName, resetDraft: true);
+            if (sequence != loadSequence || IsBusy) return;
+            var serverValue = Normalize(projects.Projects.FirstOrDefault(project => project.TeamId == team)?.UserCallName);
+            var draftTypedDuringLoad = draftVersion != startDraftVersion;
+            var sameTeamHasPendingDraft = !teamChanged
+                && (Normalize(draft) != saved || Error is not null)
+                && Normalize(draft) != serverValue;
+            var resetDraft = !draftTypedDuringLoad && !sameTeamHasPendingDraft;
+            if (resetDraft && !teamChanged && Normalize(draft) == serverValue)
+            {
+                attempt = null;
+                validationRejectedVersion = null;
+                Error = null;
+            }
+            Apply(serverValue, resetDraft: resetDraft);
         }
         catch (Exception exception)
         {
-            if (sequence == loadSequence) Error = UiError.From(exception).Message;
+            if (sequence == loadSequence && !IsBusy && (teamId != previousTeamId || Error is null))
+                Error = UiError.From(exception).Message;
         }
     }
 
     /// <summary>A snapshot elsewhere saw the Hub's value (another window saved it): follow unless the user is editing.</summary>
     public void Observe(string? callName)
     {
-        var editing = Normalize(draft) != saved;
+        var editing = IsBusy || Normalize(draft) != saved;
         Apply(Normalize(callName), resetDraft: !editing);
     }
 
-    private async Task SaveAsync()
+    /// <summary>
+    /// Commits a valid pending call-name change on blur, category switch, or window close.
+    /// Never submits half-typed text on keystrokes, keeps any newer input typed while a request is in flight,
+    /// and preserves clear semantics plus server validation / failure feedback.
+    /// </summary>
+    public async Task CommitPendingAsync()
     {
-        if (!CanSave || teamId is not { } team) return;
+        if (!HasTeam || teamId is not { } team) return;
+        if (Validate(draft) is not null) return;
+        if (validationRejectedVersion == draftVersion) return;
         var value = Normalize(draft);
-        // The same value retried keeps its key (an uncertain result is not saved twice); a different value is a new attempt.
-        if (attempt is not { } current || current.Value != value) attempt = (value, $"user-call-name-{Guid.NewGuid():N}");
-        IsBusy = true;
-        Error = null;
-        Notice = null;
-        try
+        if (IsBusy)
         {
-            var result = await gateway.AdminAsync(admin => admin.UpdateUserCallNameAsync(team,
-                new UpdateUserCallNameCommand { CallName = value }, new CommandOptions { IdempotencyKey = attempt.Value.Key }));
-            attempt = null;
-            Apply(result.Data.CallName, resetDraft: true);
-            Notice = saved is null ? Loc.T("Ui.0243") : Loc.T("Ui.0244");
-            Saved?.Invoke(saved);
+            if (value != inFlightValue)
+                pendingCommitAfterBusy = true;
+            return;
         }
-        catch (Exception exception)
+        if (value == saved) return;
+        await SaveCoreAsync(team);
+    }
+
+    private async Task SaveCoreAsync(Guid team)
+    {
+        while (true)
         {
-            Error = exception is HarnessHubBusinessException { Code: BusinessErrorCodes.ValidationError } business
-                && business.Details?.GetValueOrDefault("field") is "call_name"
-                ? Loc.T("Ui.0245")
-                : UiError.From(exception).Message;
-        }
-        finally
-        {
-            IsBusy = false;
+            pendingCommitAfterBusy = false;
+            if (!HasTeam || teamId != team) return;
+            if (validationRejectedVersion == draftVersion) return;
+            var sentVersion = draftVersion;
+            var value = Normalize(draft);
+            if (Validate(draft) is not null || value == saved) return;
+
+            // The same value retried keeps its key (an uncertain result is not saved twice); a different value is a new attempt.
+            if (attempt is not { } current || current.Value != value) attempt = (value, $"user-call-name-{Guid.NewGuid():N}");
+            inFlightValue = value;
+            IsBusy = true;
+            Error = null;
+            Notice = null;
+            var succeeded = false;
+            try
+            {
+                var result = await gateway.AdminAsync(admin => admin.UpdateUserCallNameAsync(team,
+                    new UpdateUserCallNameCommand { CallName = value }, new CommandOptions { IdempotencyKey = attempt.Value.Key }));
+                attempt = null;
+                succeeded = true;
+                var unchangedDuringRequest = draftVersion == sentVersion;
+                Apply(result.Data.CallName, resetDraft: unchangedDuringRequest);
+                if (unchangedDuringRequest)
+                    Notice = saved is null ? Loc.T("Ui.0243") : Loc.T("Ui.0244");
+                Saved?.Invoke(saved);
+            }
+            catch (Exception exception)
+            {
+                var isCallNameValidation = exception is HarnessHubBusinessException { Code: BusinessErrorCodes.ValidationError } business
+                    && business.Details?.GetValueOrDefault("field") is "call_name";
+                if (draftVersion == sentVersion)
+                {
+                    if (isCallNameValidation) validationRejectedVersion = sentVersion;
+                    Error = isCallNameValidation
+                        ? Loc.T("Ui.0245")
+                        : UiError.From(exception).Message;
+                }
+            }
+            finally
+            {
+                inFlightValue = null;
+                IsBusy = false;
+            }
+
+            if (!pendingCommitAfterBusy) return;
+            if (!succeeded && draftVersion == sentVersion) return;
         }
     }
 
     private void Apply(string? value, bool resetDraft)
     {
         saved = Normalize(value);
-        if (resetDraft) draft = saved ?? string.Empty;
-        OnPropertyChanged(nameof(Draft));
+        if (resetDraft)
+        {
+            draft = saved ?? string.Empty;
+            validationRejectedVersion = null;
+            OnPropertyChanged(nameof(Draft));
+            Error = Validate(draft);
+        }
+        else if (Validate(draft) is { } localError)
+        {
+            Error = localError;
+        }
         OnPropertyChanged(nameof(SavedName));
         OnPropertyChanged(nameof(SavedText));
-        Error = Validate(draft);
         RaiseState();
     }
 

@@ -333,6 +333,7 @@ public sealed class AllSettingsViewModel : ObservableObject
                     KeyVault?.SelectSection(KeyVaultSection.Credentials);
                     _ = KeyVault?.OpenAsync();
                 }
+                if (previous == SettingsCategory.Profile && value != SettingsCategory.Profile) _ = Profile.CommitPendingAsync();
                 if (value == SettingsCategory.Profile) _ = Profile.LoadAsync();
                 if (value == SettingsCategory.Roles)
                 {

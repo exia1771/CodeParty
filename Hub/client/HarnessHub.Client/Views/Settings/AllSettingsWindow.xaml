@@ -228,7 +228,7 @@
                                 HorizontalAlignment="Right" Content="&#xE711;" Command="{Binding ClearSearchCommand}" ToolTip="{loc:T Chat.0581}"
                                 AutomationProperties.Name="{loc:T Chat.0726}" Visibility="{Binding SearchText, Converter={StaticResource VisibleWhen}}" />
                     </Grid>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <ScrollViewer x:Name="NavScroll" Style="{StaticResource DialogScrollViewer}">
                         <StackPanel x:Name="NavItems" KeyboardNavigation.DirectionalNavigation="Cycle">
                             <RadioButton x:Name="ProfileCategory" Style="{StaticResource Secondary.NavItem}" GroupName="Category" IsChecked="{Binding IsProfileCategory}" AutomationProperties.Name="{loc:T Shell.0003}"
                                          Visibility="{Binding Nav[Profile], Converter={StaticResource VisibleWhen}}">
@@ -1190,13 +1190,10 @@
                             <Border Style="{StaticResource Group}" Visibility="{Binding HasTeam, Converter={StaticResource VisibleWhen}}">
                                 <StackPanel>
                                     <TextBlock Text="{loc:T Settings.0434}" Style="{StaticResource Secondary.FieldLabel}" />
-                                    <DockPanel Margin="0,4,0,0">
-                                        <Button x:Name="SaveCallName" DockPanel.Dock="Right" Style="{StaticResource CardPrimaryButton}" Margin="10,0,0,0" MinWidth="76"
-                                                Command="{Binding SaveCommand}" Content="{Binding SaveText}" AutomationProperties.Name="{Binding SaveText}" />
-                                        <TextBox x:Name="CallNameBox" Style="{StaticResource FormTextBox}" Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}"
-                                                 MaxLength="64"
-                                                 AutomationProperties.Name="{loc:T Settings.0434}" AutomationProperties.HelpText="{loc:T Settings.0436}" />
-                                    </DockPanel>
+                                    <TextBox x:Name="CallNameBox" Style="{StaticResource FormTextBox}" Margin="0,6,0,0"
+                                             Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}" MaxLength="64"
+                                             LostKeyboardFocus="OnCallNameLostFocus" KeyDown="OnCallNameKeyDown"
+                                             AutomationProperties.Name="{loc:T Settings.0434}" AutomationProperties.HelpText="{loc:T Settings.0436}" />
                                     <TextBlock x:Name="CallNameSaved" Text="{Binding SavedText}" Style="{StaticResource RowSub}" Margin="0,8,0,0" />
                                     <TextBlock x:Name="CallNameError" behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="0,4,0,0"
                                                Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" />
@@ -1261,23 +1258,47 @@
                         <StackPanel DataContext="{Binding Roles}" Visibility="{Binding DataContext.AllSettings.IsRolesCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}"
                                     behaviors:Motion.RevealOffsetY="6">
                             <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" Margin="0,0,0,8" Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}}" />
-                            <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="0,0,0,8"
-                                       Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                            <TextBlock x:Name="RolesError" behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="0,0,0,10"
+                                       Visibility="{Binding HasError, Converter={StaticResource VisibleWhen}}" />
                             <Border Style="{StaticResource Group}" Visibility="{Binding ShowsNoTeam, Converter={StaticResource VisibleWhen}}">
                                 <TextBlock Text="{loc:T Settings.0443}" Style="{StaticResource RowSub}" Margin="0" />
                             </Border>
 
-                            <StackPanel Visibility="{Binding ShowsNoTeam, Converter={StaticResource CollapsedWhen}}">
-                                <Button Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Left" Margin="0,0,0,12" Command="{Binding NewRoleCommand}"
-                                        AutomationProperties.Name="{loc:T Settings.0108}" AutomationProperties.HelpText="{loc:T Settings.0445}">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
-                                        <TextBlock Text="{loc:T Settings.0108}" />
+                            <StackPanel Visibility="{Binding ShowsRoles, Converter={StaticResource VisibleWhen}}">
+                                <DockPanel Margin="0,0,0,12">
+                                    <Button x:Name="RolesTopNewButton" DockPanel.Dock="Right" Style="{StaticResource CardPrimaryButton}" VerticalAlignment="Center" Margin="12,0,0,0"
+                                            Command="{Binding NewRoleCommand}"
+                                            Visibility="{Binding ShowsTopNewRoleButton, Converter={StaticResource VisibleWhen}}"
+                                            AutomationProperties.Name="{loc:T Settings.0108}" AutomationProperties.HelpText="{loc:T Settings.0445}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
+                                            <TextBlock Text="{loc:T Settings.0108}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <TextBlock x:Name="RolesDescription" Text="{loc:T Settings.0444}" Style="{StaticResource RowSub}" Margin="0" VerticalAlignment="Center" />
+                                </DockPanel>
+
+                                <Border x:Name="RolesEmptyState" Style="{StaticResource EmptyState}"
+                                        Visibility="{Binding ShowsEmpty, Converter={StaticResource VisibleWhen}}">
+                                    <StackPanel HorizontalAlignment="Center">
+                                        <TextBlock Style="{StaticResource EmptyGlyph}" Text="&#xE716;" />
+                                        <TextBlock Text="{loc:T Settings.RolesEmptyTitle}" FontSize="14.5" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}"
+                                                   HorizontalAlignment="Center" TextAlignment="Center" Margin="0,0,0,6" />
+                                        <TextBlock Text="{loc:T Settings.RolesEmptyHint}" Style="{StaticResource EmptyText}" TextWrapping="Wrap" MaxWidth="420" Margin="0,0,0,16" />
+                                        <Button x:Name="RolesEmptyNewButton" Style="{StaticResource CardPrimaryButton}" HorizontalAlignment="Center"
+                                                Command="{Binding NewRoleCommand}"
+                                                AutomationProperties.Name="{loc:T Settings.0108}" AutomationProperties.HelpText="{loc:T Settings.0445}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Style="{StaticResource Text.Icon}" Text="&#xE710;" FontSize="11" Margin="0,1,6,0" />
+                                                <TextBlock Text="{loc:T Settings.0108}" />
+                                            </StackPanel>
+                                        </Button>
                                     </StackPanel>
-                                </Button>
+                                </Border>
 
                                 <!-- 角色卡片：标题行点一下展开 / 收起（ToggleButton，读屏念出展开状态），右侧“编辑”打开编辑窗口 -->
-                                <ItemsControl ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0446}">
+                                <ItemsControl ItemsSource="{Binding Items}" Focusable="False" AutomationProperties.Name="{loc:T Settings.0446}"
+                                              Visibility="{Binding HasItems, Converter={StaticResource VisibleWhen}}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border Style="{StaticResource Group}" Padding="10,8,12,8" Margin="0,0,0,10">

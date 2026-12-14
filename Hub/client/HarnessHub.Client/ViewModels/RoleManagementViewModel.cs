@@ -41,6 +41,7 @@ public sealed class RoleManagementViewModel : ObservableObject
         this.resolveTeam = resolveTeam;
         this.catalog = catalog;
         NewRoleCommand = new RelayCommand(() => OpenEditor(null), () => teamId is not null);
+        Items.CollectionChanged += (_, _) => RaiseListState();
     }
 
     public ObservableCollection<RoleItem> Items { get; } = [];
@@ -63,7 +64,7 @@ public sealed class RoleManagementViewModel : ObservableObject
         {
             if (SetProperty(ref isLoading, value))
             {
-                OnPropertyChanged(nameof(ShowsNoTeam));
+                RaiseListState();
             }
         }
     }
@@ -71,11 +72,39 @@ public sealed class RoleManagementViewModel : ObservableObject
     public string? Error
     {
         get => error;
-        private set => SetProperty(ref error, value);
+        private set
+        {
+            if (SetProperty(ref error, value))
+            {
+                OnPropertyChanged(nameof(HasError));
+                OnPropertyChanged(nameof(ShowsEmpty));
+            }
+        }
     }
+
+    public bool HasError => !string.IsNullOrWhiteSpace(error);
+
+    public bool HasItems => Items.Count > 0;
 
     /// <summary>No team yet: roles belong to a team, which the first friend or group creates.</summary>
     public bool ShowsNoTeam => !IsLoading && !hasTeam;
+
+    public bool ShowsRoles => !ShowsNoTeam;
+
+    /// <summary>Loaded cleanly with a team and zero roles: shows one focused empty-state card with a single create button.</summary>
+    public bool ShowsEmpty => !IsLoading && hasTeam && !HasError && Items.Count == 0;
+
+    /// <summary>Top create button stays visible only when roles already exist, avoiding duplicate buttons in the empty state.</summary>
+    public bool ShowsTopNewRoleButton => !ShowsNoTeam && Items.Count > 0;
+
+    private void RaiseListState()
+    {
+        OnPropertyChanged(nameof(ShowsNoTeam));
+        OnPropertyChanged(nameof(ShowsRoles));
+        OnPropertyChanged(nameof(HasItems));
+        OnPropertyChanged(nameof(ShowsEmpty));
+        OnPropertyChanged(nameof(ShowsTopNewRoleButton));
+    }
 
     /// <summary>Read when the category opens. Expanded cards and open edit windows stay as they are.</summary>
     public async Task LoadAsync()
@@ -113,7 +142,7 @@ public sealed class RoleManagementViewModel : ObservableObject
             if (sequence == loadSequence)
             {
                 IsLoading = false;
-                OnPropertyChanged(nameof(ShowsNoTeam));
+                RaiseListState();
                 CommandManager.InvalidateRequerySuggested();
             }
         }

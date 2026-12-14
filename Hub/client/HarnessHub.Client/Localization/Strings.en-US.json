@@ -3757,6 +3757,8 @@
   "Settings.0443": "No team yet. Discover Friends or start a chat before creating roles.",
   "Settings.0444": "Roles can include a role prompt; change a Friend's role in \"Edit Friend Profile\"",
   "Settings.0445": "Roles can include a role prompt; change a Friend's role in Edit Friend Profile",
+  "Settings.RolesEmptyTitle": "No roles yet",
+  "Settings.RolesEmptyHint": "Click \"New Role\" below to add a name and prompt to get started.",
   "Settings.0446": "Role list",
   "Settings.0447": "Permissions",
   "Settings.0448": "Role prompt",

@@ -22,6 +22,16 @@ public partial class AllSettingsWindow : Window
         input.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)?.UpdateTarget();
     }
 
+    private void OnCallNameLostFocus(object sender, KeyboardFocusChangedEventArgs args)
+        => _ = viewModel.AllSettings.Profile.CommitPendingAsync();
+
+    private void OnCallNameKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Enter) return;
+        args.Handled = true;
+        _ = viewModel.AllSettings.Profile.CommitPendingAsync();
+    }
+
     private static WeakReference<Window>? pendingReturnFocus;
     private readonly Action<Window> applyTitleBar;
     private readonly MainWindowViewModel viewModel;
@@ -146,6 +156,10 @@ public partial class AllSettingsWindow : Window
                 if (viewModel.AllSettings.KeyVault is { IsBusy: false } kv)
                     _ = kv.OpenAsync();
             }
+            else if (viewModel.AllSettings.IsProfileCategory)
+            {
+                ProfileCategory.Focus();
+            }
             else
             {
                 FirstCategory.Focus();
@@ -235,7 +249,11 @@ public partial class AllSettingsWindow : Window
             return;
         }
 
-        if (!e.Cancel) OwnedWindowFocus.ReturnToTarget(this, ResolveReturnFocusTarget());
+        if (!e.Cancel)
+        {
+            _ = viewModel.AllSettings.Profile.CommitPendingAsync();
+            OwnedWindowFocus.ReturnToTarget(this, ResolveReturnFocusTarget());
+        }
     }
 
     private void ShowDecisionProviderEditor(DecisionProviderEditorViewModel editor)
