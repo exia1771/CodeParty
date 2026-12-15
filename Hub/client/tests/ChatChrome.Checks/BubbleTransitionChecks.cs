@@ -623,26 +623,37 @@ internal static class BubbleTransitionChecks
 
             ReportFriend(liveFriend, action: null, working: false, startedAt: null);
             Assert(GhostCount(list) > 0, "exiting live bubble did not create an outer ghost");
-            // Let the list's own bottom-follow settle after the row removal before probing nested events.
-            PumpFor(20);
+            var settleWatch = Stopwatch.StartNew();
+            WaitForOuterViewportStable(list, viewer);
+            settleWatch.Stop();
             Assert(GhostCount(list) > 0, "exit ghost disappeared before inner-scroll assertion");
             var initialDelta = ChatItemMotion.FirstGhostScrollDelta(list);
             Assert(initialDelta is not null, "new exit ghost did not expose an outer scroll delta");
             var before = initialDelta!.Value;
             var outerBefore = viewer.VerticalOffset;
             Assert(outerBefore > 50, $"synthetic outer list did not stay scrolled after row removal (offset={outerBefore:0.0})");
+            var outerEventsDuringInner = 0;
+            ScrollChangedEventHandler outerLog = (_, args) =>
+            {
+                if (ReferenceEquals(args.OriginalSource, viewer)) outerEventsDuringInner++;
+            };
+            viewer.ScrollChanged += outerLog;
 
             // Scrolling an inner activity trajectory raises a bubbling ScrollChanged with vertical offset 0;
             // it must not move the outer list's exit ghost.
             innerViewport.ScrollToHorizontalOffset(innerViewport.ScrollableWidth - 1);
             innerViewport.UpdateLayout();
             PumpFor(10);
+            viewer.ScrollChanged -= outerLog;
+            Assert(outerEventsDuringInner == 0, $"inner activity scroll raised {outerEventsDuringInner} outer viewport events");
             Assert(GhostCount(list) > 0, "exit ghost disappeared before inner-scroll assertion");
             Assert(Math.Abs(viewer.VerticalOffset - outerBefore) < 0.5,
-                "inner activity scroll unexpectedly moved the outer chat viewport");
+                $"inner activity scroll unexpectedly moved the outer chat viewport (before={outerBefore:0.0}, after={viewer.VerticalOffset:0.0})");
             var afterInner = ChatItemMotion.FirstGhostScrollDelta(list);
             Assert(afterInner is not null && Math.Abs(afterInner.Value - before) < 0.01,
                 $"inner activity scroll moved outer exit ghost delta from {before:0.0} to {afterInner:0.0}");
+            Console.WriteLine($"INNER SCROLL CHECK: outer_settle_ms={settleWatch.Elapsed.TotalMilliseconds:0.0}, "
+                + $"outer_events_during_inner={outerEventsDuringInner}, ghost_delta={before:0.0}->{afterInner:0.0}");
 
             // The chat list's own vertical viewport still updates the ghost offset.
             var outerScrollFrom = viewer.VerticalOffset;
@@ -787,6 +798,42 @@ internal static class BubbleTransitionChecks
                 throw new InvalidOperationException("Timed out waiting for synthetic transition state.");
             PumpFor(20);
         }
+    }
+
+    private static void WaitForOuterViewportStable(ListBox list, ScrollViewer viewer, int timeoutMs = 1000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        var lastOffset = double.NaN;
+        var lastExtent = double.NaN;
+        var stableFrames = 0;
+        while (Environment.TickCount64 < deadline)
+        {
+            PumpFor(16);
+            list.UpdateLayout();
+            var offset = viewer.VerticalOffset;
+            var extent = viewer.ScrollableHeight;
+            if (ChatScroll.IsFollowPending(list) || !viewer.IsMeasureValid || !viewer.IsArrangeValid
+                || !ChatScroll.FollowsEnd(list))
+            {
+                stableFrames = 0;
+                lastOffset = offset;
+                lastExtent = extent;
+                continue;
+            }
+            if (Math.Abs(offset - lastOffset) < 0.01 && Math.Abs(extent - lastExtent) < 0.01 && extent - offset <= 1)
+            {
+                if (++stableFrames >= 2) return;
+            }
+            else
+            {
+                stableFrames = 0;
+            }
+            lastOffset = offset;
+            lastExtent = extent;
+        }
+        throw new InvalidOperationException(
+            $"outer chat viewport did not settle (offset={viewer.VerticalOffset:0.0}, extent={viewer.ScrollableHeight:0.0}, "
+            + $"followsEnd={ChatScroll.FollowsEnd(list)}, followPending={ChatScroll.IsFollowPending(list)})");
     }
 
     private static void PumpFor(int milliseconds)
