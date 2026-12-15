@@ -247,7 +247,7 @@ internal static class ModelPickerWindowChecks
         try
         {
             Drain();
-            // 1. Open -> stage model + effort + speed -> click CloseButton (×) -> 0 writes, reopen restores saved astra/medium/null.
+            // 1. Open -> stage model + effort + speed -> click outside -> 0 writes, reopen restores saved astra/medium/null.
             var popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to open");
             Drain();
             var view = directChat.ModelPickerView!;
@@ -290,11 +290,11 @@ internal static class ModelPickerWindowChecks
                 && popup.ProviderGroups.SelectMany(g => g.Models).Single(m => m.ModelId == astra) is { IsHighlighted: false, IsApplied: true, IsSelected: false },
                 "Pre-selecting next model did not move highlight cleanly while keeping applied badge");
 
-            var closeButton = (Button)view.FindName("CloseButton");
-            closeButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(view.FindName("CloseButton") is null, "model picker still shows the top-right close button");
+            ClickOutsidePopup(directHost);
             Drain();
             Assert(!directChat.IsModelPickerOpen && writes.Count == 0 && !directPicker.HasDraft,
-                "Clicking Close button did not close window or discard unapplied draft without submitting");
+                "Clicking outside did not close popup or discard unapplied draft without submitting");
 
             popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to reopen");
             Drain();
@@ -325,8 +325,8 @@ internal static class ModelPickerWindowChecks
             ((IInvokeProvider)new ButtonAutomationPeer(apply).GetPattern(PatternInterface.Invoke)!).Invoke();
             WaitForCondition(() => directChat.IsModelPickerOpen && directPicker.IsSubmitting && popup.IsApplyingAll,
                 "Apply should keep the popup until its save response");
-            Assert(!apply.IsEnabled && !((Button)directChat.ModelPickerView!.FindName("CloseButton")).IsEnabled,
-                "saving should prevent duplicate submission or accidentally losing the in-window draft");
+            Assert(!apply.IsEnabled && directChat.ModelPickerView!.FindName("CloseButton") is null,
+                "saving should prevent duplicate submission while the close button stays removed");
             finishApply.SetResult();
             finishApply = null;
             WaitForCondition(() => writes.Count == 1 && !directPicker.IsSubmitting && !directChat.IsModelPickerOpen,
@@ -343,9 +343,9 @@ internal static class ModelPickerWindowChecks
             directPicker.SetDraftModel("openai", astra, "low");
             directPicker.SetDraftServiceTier(ModelServiceTiers.Ultrafast);
             Drain();
-            ((Button)directChat.ModelPickerView!.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickOutsidePopup(directHost);
             Drain();
-            Assert(writes.Count == 1 && !directPicker.HasDraft, "Closing after staging a second draft submitted unexpectedly or left draft dirty");
+            Assert(writes.Count == 1 && !directPicker.HasDraft, "Closing outside after staging a second draft submitted unexpectedly or left draft dirty");
 
             popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to reopen after Apply+Close");
             Drain();
@@ -521,10 +521,10 @@ internal static class ModelPickerWindowChecks
                 && groupPicker1.HasDraft && groupPicker2.HasDraft && groupPopup.DraftCount == 2 && writes.IsEmpty,
                 "removed undo button remained or switching friends changed unapplied drafts");
 
-            ((Button)groupChat.ModelPickerView!.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickOutsidePopup(groupHost);
             Drain();
             Assert(!groupChat.IsModelPickerOpen && writes.Count == 0 && !groupPicker1.HasDraft && !groupPicker2.HasDraft,
-                "Closing group model picker did not discard unapplied drafts across all friends");
+                "Closing group model picker outside did not discard unapplied drafts across all friends");
 
             // Open via a member entry, then stage both independently. One confirmation covers both busy routes.
             groupPopup = groupChat.OpenModelPickerPopup(member2) ?? throw new InvalidOperationException("group member entry failed to open");
@@ -838,7 +838,7 @@ internal static class ModelPickerWindowChecks
         try
         {
             Drain();
-            // Item 1: Rapid open/close/reopen (CloseButton, Esc, deduplication & retargeting).
+            // Item 1: Rapid open/close/reopen (outside click, Esc, deduplication & retargeting).
             for (var round = 0; round < 3; round++)
             {
                 var opened = chat.OpenModelPickerPopup(round % 2 == 0 ? member1 : member2)
@@ -860,7 +860,7 @@ internal static class ModelPickerWindowChecks
                     "retargeting the open popup switched to a different instance or wrong member");
                 if (round % 2 == 0)
                 {
-                    ((Button)chat.ModelPickerView!.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    ClickOutsidePopup(host);
                 }
                 else
                 {
@@ -1481,6 +1481,33 @@ internal static class ModelPickerWindowChecks
                 "model popup search did not filter the catalog");
             searchBox.Text = string.Empty;
             Drain();
+
+            // 2b. Mouse presses inside the popup (search box, friend row, model choice, effort step) keep it open.
+            Assert(view.FindName("CloseButton") is null, "model picker still shows the removed top-right close button");
+            PressMouseInside(searchBox, "search box");
+            var memberListControl = (ListBox)view.FindName("MemberList");
+            var friendRow = Descendants<ListBoxItem>(memberListControl).FirstOrDefault()
+                ?? throw new InvalidOperationException("friend row missing from model popup");
+            PressMouseInside(friendRow, "friend row");
+            var providerListControl = (DependencyObject)view.FindName("ProviderGroupsList");
+            var modelChoice = Descendants<Button>(providerListControl).FirstOrDefault()
+                ?? throw new InvalidOperationException("model choice missing from model popup");
+            PressMouseInside(modelChoice, "model choice");
+            var effortListControl = (DependencyObject)view.FindName("EffortStepsList");
+            var effortChoice = Descendants<Button>(effortListControl).FirstOrDefault()
+                ?? throw new InvalidOperationException("effort step missing from model popup");
+            PressMouseInside(effortChoice, "effort step");
+
+            void PressMouseInside(UIElement target, string label)
+            {
+                target.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                {
+                    RoutedEvent = Mouse.PreviewMouseDownEvent
+                });
+                Drain();
+                Assert(chat.IsModelPickerOpen && popup.IsOpen && chat.ModelPickerView is not null,
+                    $"mouse press inside the popup ({label}) closed it");
+            }
 
             // 3. Esc closes and disposes the popup, discarding unapplied drafts.
             picker.SetDraftModel("openai", sol, "high");
@@ -2234,6 +2261,14 @@ internal static class ModelPickerWindowChecks
         target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
         {
             RoutedEvent = UIElement.PreviewKeyDownEvent
+        });
+    }
+
+    private static void ClickOutsidePopup(Window host)
+    {
+        host.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+        {
+            RoutedEvent = Mouse.PreviewMouseDownEvent
         });
     }
 

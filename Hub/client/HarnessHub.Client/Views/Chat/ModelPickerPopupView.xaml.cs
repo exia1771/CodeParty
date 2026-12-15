@@ -492,8 +492,6 @@ public partial class ModelPickerPopupView : UserControl
         }
     }
 
-    private void OnCloseClick(object sender, RoutedEventArgs e) => CloseRequested?.Invoke();
-
     private void OnHeaderMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (!FillsHost || e.ChangedButton != MouseButton.Left || e.ClickCount != 1
