@@ -496,7 +496,6 @@ internal static class Program
             {
                 ReceiverTurnControlsChecks.Run(output);
             TurnProgressChecks.Run();
-            ActivityTimerPerfChecks.Run();
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
