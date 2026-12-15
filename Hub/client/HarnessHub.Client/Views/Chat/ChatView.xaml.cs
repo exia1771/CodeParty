@@ -973,9 +973,9 @@ public partial class ChatView : UserControl
         }
     }
 
-    private double StickyTopInset() => StickyRoot.Visibility == Visibility.Visible ? StickyRoot.Margin.Top + StickyRoot.ActualHeight + 8 : 34;
+    private double StickyTopInset() => StickyRoot.Visibility == Visibility.Visible ? StickyRoot.ActualHeight + 12 : 24;
 
-    private double ReplyTopInset() => StickyRoot.Visibility == Visibility.Visible ? Math.Max(56, StickyRoot.Margin.Top + StickyRoot.ActualHeight + 8) : 56;
+    private double ReplyTopInset() => StickyRoot.Visibility == Visibility.Visible ? Math.Max(56, StickyRoot.ActualHeight + 12) : 56;
 
     internal Task NavigateReplyCueAsync(Guid messageId) => OnJumpRequestedAsync(messageId, CancellationToken.None);
 

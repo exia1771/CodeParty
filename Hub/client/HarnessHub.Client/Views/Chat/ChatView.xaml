@@ -1766,106 +1766,173 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <!-- 第一次使用：还没有群 -->
-                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="360" Panel.ZIndex="2"
-                            Visibility="{Binding ShowFirstRun, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" behaviors:Motion.RevealOffsetY="12">
-                    <TextBlock Text="{loc:T Chat.0645}" FontFamily="{StaticResource Font.Display}" FontSize="24" FontWeight="Bold"
-                               HorizontalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
-                    <TextBlock Text="{loc:T Chat.0646}" Style="{StaticResource Text.Caption}" FontSize="13"
-                               HorizontalAlignment="Center" TextAlignment="Center" Margin="0,6,0,16" />
-                    <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Center" Content="{loc:T Chat.0647}"
-                            Command="{Binding OpenCreateGroupCommand}" />
-                </StackPanel>
+                <!-- 会话视口：顶部为收起态轨迹把手预留固定 28 DIP 高度，不压住会话顶部正文；卷帘开合与拖动期间此高度不变，会话不重排也不跳动。 -->
+                <Grid x:Name="ReadingViewport" Grid.Row="0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border x:Name="TraceShadeHandleReserve" Grid.Row="0" Height="28" IsHitTestVisible="False"
+                            Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
 
-                <TextBlock Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                           Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
-
-                <!-- 新建的会话分支还没有消息：说明一下，并指向分支按钮（2026-11-04） -->
-                <StackPanel x:Name="EmptyBranchHint" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="360" Margin="24" Panel.ZIndex="2" IsHitTestVisible="False"
-                            Visibility="{Binding SelectedGroup.ShowsEmptyBranch, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                    <controls:HubIcon Kind="Branch" Width="28" Height="28" HorizontalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
-                    <TextBlock Text="{Binding SelectedGroup.EmptyBranchText}" Style="{StaticResource Text.Caption}" FontSize="13" Margin="0,10,0,0"
-                               TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
-                </StackPanel>
-
-                <StackPanel x:Name="NoBranchesHint" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" Panel.ZIndex="2"
-                            Visibility="{Binding SelectedGroup.Branches.HasNoBranches, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
-                    <TextBlock Text="{loc:T Chat.0648}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" />
-                    <Button Style="{StaticResource SoftButton}" Content="{loc:T Shell.0120}" Margin="0,12,0,0" HorizontalAlignment="Center"
-                            Command="{Binding SelectedGroup.Branches.CreateCommand}" />
-                </StackPanel>
-
-                <!-- 还没连上服务、也没有可显示的群（2026-11-08 服务端 / 客户端拆分）：说明原因，直接去 全部设置 → 连接服务 -->
-                <StackPanel x:Name="ServerSetupCard" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="380" Panel.ZIndex="2"
-                            Visibility="{Binding ShowServerSetup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" behaviors:Motion.RevealOffsetY="12">
-                    <TextBlock Text="{loc:T Chat.0649}" FontFamily="{StaticResource Font.Display}" FontSize="24" FontWeight="Bold"
-                               HorizontalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
-                    <TextBlock Text="{Binding Server.StatusText}" Style="{StaticResource Text.Caption}" FontSize="13" TextWrapping="Wrap"
-                               HorizontalAlignment="Center" TextAlignment="Center" Margin="0,6,0,16" behaviors:LiveRegion.IsLive="True" />
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <Button Style="{StaticResource SoftButton}" Content="{loc:T Chat.0650}" Margin="0,0,8,0"
-                                Visibility="{Binding Server.IsIncompatible, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
-                                Command="{Binding OpenUpdateSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0651}" />
-                        <Button Style="{StaticResource SoftButton}" Content="{loc:T Chat.0652}" Command="{Binding OpenServerSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0653}" />
-                        <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0654}" Margin="8,0,0,0" Command="{Binding ReconnectServerCommand}" AutomationProperties.Name="{loc:T Chat.0655}" />
+                    <!-- 第一次使用：还没有群 -->
+                    <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="360" Panel.ZIndex="2"
+                                Visibility="{Binding ShowFirstRun, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" behaviors:Motion.RevealOffsetY="12">
+                        <TextBlock Text="{loc:T Chat.0645}" FontFamily="{StaticResource Font.Display}" FontSize="24" FontWeight="Bold"
+                                   HorizontalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
+                        <TextBlock Text="{loc:T Chat.0646}" Style="{StaticResource Text.Caption}" FontSize="13"
+                                   HorizontalAlignment="Center" TextAlignment="Center" Margin="0,6,0,16" />
+                        <Button Style="{StaticResource SoftButton}" HorizontalAlignment="Center" Content="{loc:T Chat.0647}"
+                                Command="{Binding OpenCreateGroupCommand}" />
                     </StackPanel>
-                </StackPanel>
 
-                <StackPanel VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,32,0,0" Panel.ZIndex="3">
-                    <!-- 服务连接断开 / 令牌失效：已显示的群保留，提示状态并可去设置或重连；图标 + 文字，不只靠颜色 -->
-                    <Border x:Name="ServerConnectionBanner" Padding="14,6,6,6" CornerRadius="10" Margin="0,0,0,6"
-                            Background="{DynamicResource Brush.WarningSoft}" behaviors:Motion.RevealOffsetY="-8">
-                        <Border.Style>
-                            <Style TargetType="Border">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                                <Style.Triggers>
-                                    <MultiDataTrigger>
-                                        <MultiDataTrigger.Conditions>
-                                            <Condition Binding="{Binding IsServerConnected, FallbackValue=True}" Value="False" />
-                                            <Condition Binding="{Binding ShowServerSetup, FallbackValue=True}" Value="False" />
-                                        </MultiDataTrigger.Conditions>
-                                        <Setter Property="Visibility" Value="Visible" />
-                                    </MultiDataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Border.Style>
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="&#xE783;" Style="{StaticResource Text.Icon}" FontSize="12" Foreground="{DynamicResource Brush.Warning}" />
-                            <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Server.StatusText}" FontSize="12.5" Margin="8,0,10,0" VerticalAlignment="Center"
-                                       Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" MaxWidth="420" />
-                            <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0650}"
+                    <TextBlock Grid.Row="1" Text="{loc:T Common.Loading}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                               Visibility="{Binding IsLoading, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
+
+                    <!-- 新建的会话分支还没有消息：说明一下，并指向分支按钮（2026-11-04） -->
+                    <StackPanel x:Name="EmptyBranchHint" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="360" Margin="24" Panel.ZIndex="2" IsHitTestVisible="False"
+                                Visibility="{Binding SelectedGroup.ShowsEmptyBranch, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                        <controls:HubIcon Kind="Branch" Width="28" Height="28" HorizontalAlignment="Center" Foreground="{DynamicResource Brush.AccentStrong}" />
+                        <TextBlock Text="{Binding SelectedGroup.EmptyBranchText}" Style="{StaticResource Text.Caption}" FontSize="13" Margin="0,10,0,0"
+                                   TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
+                    </StackPanel>
+
+                    <StackPanel x:Name="NoBranchesHint" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" Panel.ZIndex="2"
+                                Visibility="{Binding SelectedGroup.Branches.HasNoBranches, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                        <TextBlock Text="{loc:T Chat.0648}" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" />
+                        <Button Style="{StaticResource SoftButton}" Content="{loc:T Shell.0120}" Margin="0,12,0,0" HorizontalAlignment="Center"
+                                Command="{Binding SelectedGroup.Branches.CreateCommand}" />
+                    </StackPanel>
+
+                    <!-- 还没连上服务、也没有可显示的群（2026-11-08 服务端 / 客户端拆分）：说明原因，直接去 全部设置 → 连接服务 -->
+                    <StackPanel x:Name="ServerSetupCard" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="380" Panel.ZIndex="2"
+                                Visibility="{Binding ShowServerSetup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" behaviors:Motion.RevealOffsetY="12">
+                        <TextBlock Text="{loc:T Chat.0649}" FontFamily="{StaticResource Font.Display}" FontSize="24" FontWeight="Bold"
+                                   HorizontalAlignment="Center" Foreground="{DynamicResource Brush.Text}" />
+                        <TextBlock Text="{Binding Server.StatusText}" Style="{StaticResource Text.Caption}" FontSize="13" TextWrapping="Wrap"
+                                   HorizontalAlignment="Center" TextAlignment="Center" Margin="0,6,0,16" behaviors:LiveRegion.IsLive="True" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Button Style="{StaticResource SoftButton}" Content="{loc:T Chat.0650}" Margin="0,0,8,0"
                                     Visibility="{Binding Server.IsIncompatible, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
                                     Command="{Binding OpenUpdateSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0651}" />
-                            <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0654}" Command="{Binding ReconnectServerCommand}" AutomationProperties.Name="{loc:T Chat.0655}" />
-                            <Button Style="{StaticResource GhostButton}" Content="{loc:T Shell.0109}" Command="{Binding OpenServerSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0653}" />
+                            <Button Style="{StaticResource SoftButton}" Content="{loc:T Chat.0652}" Command="{Binding OpenServerSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0653}" />
+                            <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0654}" Margin="8,0,0,0" Command="{Binding ReconnectServerCommand}" AutomationProperties.Name="{loc:T Chat.0655}" />
                         </StackPanel>
-                    </Border>
+                    </StackPanel>
 
-                    <!-- 服务异常：温和、持续，可重试 -->
-                    <Border Padding="14,6,6,6" CornerRadius="10" HorizontalAlignment="Center"
-                            Background="{DynamicResource Brush.WarningSoft}"
-                            Visibility="{Binding ServiceErrorText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" behaviors:Motion.RevealOffsetY="-8">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="&#xE7BA;" Style="{StaticResource Text.Icon}" FontSize="12" Foreground="{DynamicResource Brush.Warning}" />
-                            <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding ServiceErrorText}" FontSize="12.5" Margin="8,0,10,0" VerticalAlignment="Center"
-                                       Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" MaxWidth="420" />
-                            <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0595}" Command="{Binding RetryCommand}" />
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-                <!-- 聊天区右键（2026-11-10 一期 R10）：清除聊天记录 / 清除本会话所有好友的上下文（全部重开）/ 弹出当前窗口；
-                     右键消息本身仍是消息菜单（回复、复制…），只有空白处和没有菜单的条目落到这里。卷帘打开时会话保持挂载与原滚动位置。 -->
-                <controls:ChatHistoryHost x:Name="MessageHistory" SelectedGroup="{Binding SelectedGroup}"
-                                          HistoryTemplate="{StaticResource ChatHistoryTemplate}"
-                                          PopOutCommand="{Binding PopOutCommand}"
-                                          ContextMenuOpening="OnChatMenuOpening">
-                    <controls:ChatHistoryHost.ContextMenu>
-                        <ContextMenu x:Name="ChatMenu" />
-                    </controls:ChatHistoryHost.ContextMenu>
-                </controls:ChatHistoryHost>
-                <!-- 右侧留白显示我的消息及涉及我的消息标记。 -->
-                <chatViews:ChatNavigator x:Name="Navigator" Margin="0,6,4,10" Panel.ZIndex="4"
-                                         List="{Binding ActiveList, ElementName=MessageHistory}" Group="{Binding SelectedGroup}" />
+                    <StackPanel Grid.Row="1" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,10,0,0" Panel.ZIndex="3">
+                        <!-- 服务连接断开 / 令牌失效：已显示的群保留，提示状态并可去设置或重连；图标 + 文字，不只靠颜色 -->
+                        <Border x:Name="ServerConnectionBanner" Padding="14,6,6,6" CornerRadius="10" Margin="0,0,0,6"
+                                Background="{DynamicResource Brush.WarningSoft}" behaviors:Motion.RevealOffsetY="-8">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsServerConnected, FallbackValue=True}" Value="False" />
+                                                <Condition Binding="{Binding ShowServerSetup, FallbackValue=True}" Value="False" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </MultiDataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE783;" Style="{StaticResource Text.Icon}" FontSize="12" Foreground="{DynamicResource Brush.Warning}" />
+                                <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding Server.StatusText}" FontSize="12.5" Margin="8,0,10,0" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" MaxWidth="420" />
+                                <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0650}"
+                                        Visibility="{Binding Server.IsIncompatible, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}"
+                                        Command="{Binding OpenUpdateSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0651}" />
+                                <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0654}" Command="{Binding ReconnectServerCommand}" AutomationProperties.Name="{loc:T Chat.0655}" />
+                                <Button Style="{StaticResource GhostButton}" Content="{loc:T Shell.0109}" Command="{Binding OpenServerSettingsCommand}" AutomationProperties.Name="{loc:T Chat.0653}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 服务异常：温和、持续，可重试 -->
+                        <Border Padding="14,6,6,6" CornerRadius="10" HorizontalAlignment="Center"
+                                Background="{DynamicResource Brush.WarningSoft}"
+                                Visibility="{Binding ServiceErrorText, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" behaviors:Motion.RevealOffsetY="-8">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE7BA;" Style="{StaticResource Text.Icon}" FontSize="12" Foreground="{DynamicResource Brush.Warning}" />
+                                <TextBlock behaviors:LiveRegion.IsLive="True" Text="{Binding ServiceErrorText}" FontSize="12.5" Margin="8,0,10,0" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap" MaxWidth="420" />
+                                <Button Style="{StaticResource GhostButton}" Content="{loc:T Chat.0595}" Command="{Binding RetryCommand}" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    <!-- 聊天区右键（2026-11-10 一期 R10）：清除聊天记录 / 清除本会话所有好友的上下文（全部重开）/ 弹出当前窗口；
+                         右键消息本身仍是消息菜单（回复、复制…），只有空白处和没有菜单的条目落到这里。卷帘打开时会话保持挂载与原滚动位置。 -->
+                    <controls:ChatHistoryHost x:Name="MessageHistory" Grid.Row="1" SelectedGroup="{Binding SelectedGroup}"
+                                              HistoryTemplate="{StaticResource ChatHistoryTemplate}"
+                                              PopOutCommand="{Binding PopOutCommand}"
+                                              ContextMenuOpening="OnChatMenuOpening">
+                        <controls:ChatHistoryHost.ContextMenu>
+                            <ContextMenu x:Name="ChatMenu" />
+                        </controls:ChatHistoryHost.ContextMenu>
+                    </controls:ChatHistoryHost>
+                    <!-- 右侧留白显示我的消息及涉及我的消息标记。 -->
+                    <chatViews:ChatNavigator x:Name="Navigator" Grid.Row="1" Margin="0,6,4,10" Panel.ZIndex="4"
+                                             List="{Binding ActiveList, ElementName=MessageHistory}" Group="{Binding SelectedGroup}" />
+
+                    <!-- 读到展开的回复里、被回复的消息已经滚出上方时，把它钉在顶部：点它回去，箭头收起回复 -->
+                    <Grid x:Name="StickyRoot" Grid.Row="1" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,8,0,0" Panel.ZIndex="3"
+                          MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
+                          Visibility="Collapsed" behaviors:Motion.RevealOffsetY="-6">
+                        <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
+                            <DockPanel Margin="4">
+                                <Button x:Name="StickyFold" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Click="OnStickyFold"
+                                        ToolTip="{loc:T Chat.0321}" AutomationProperties.Name="{loc:T Chat.0321}">
+                                    <controls:HubIcon Kind="ChevronDown" Width="16" Height="16" RenderTransformOrigin="0.5,0.5">
+                                        <controls:HubIcon.RenderTransform><RotateTransform Angle="180" /></controls:HubIcon.RenderTransform>
+                                    </controls:HubIcon>
+                                </Button>
+                                <!-- 一行、同一条中线：箭头、头像、名字、正文、回复数都垂直居中，字号一致
+                                     （2026-11-08 Exia：“只需要显示一行就够了”“重新排版一下，现在高高下下的好丑”） -->
+                                <Button x:Name="StickyJump" Style="{StaticResource ThreadToggleButton}" HorizontalAlignment="Stretch" Click="OnStickyJump"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" MinHeight="30"
+                                        AutomationProperties.Name="{loc:F Chat.0656, Path=AuthorName}">
+                                    <Grid VerticalAlignment="Center" TextBlock.FontSize="13">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" MaxWidth="128" />
+                                            <ColumnDefinition Width="2*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="&#xE97A;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="2,0,8,0" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource Brush.AccentStrong}" />
+                                        <controls:Avatar Grid.Column="1" Size="22" Margin="0,0,6,0" VerticalAlignment="Center" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
+                                                         EndColor="{Binding Author.EndColor}" ImageSource="{Binding Author.AvatarImage}"
+                                                         Visibility="{Binding IsMine, Converter={StaticResource CollapsedWhen}}" />
+                                        <TextBlock Grid.Column="2" Text="{Binding AuthorName}" MaxWidth="120" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource Brush.Text}" Margin="0,0,8,0" />
+                                        <!-- BodyLine 已把换行折叠成空格（NoWrap 遇到 \n 仍会换行） -->
+                                        <TextBlock Grid.Column="3" Text="{Binding PreviewLine}" MaxWidth="380" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" FontWeight="Normal"
+                                                   FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
+                                        <TextBlock x:Name="StickyCount" DataContext="{x:Null}" Grid.Column="4" Text="{Binding CountText, StringFormat=· {0}}" FontWeight="Normal" FontSize="13" Margin="8,0,4,0"
+                                                   VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
+                                    </Grid>
+                                </Button>
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+
+                    <Grid Grid.Row="1">
+                        <Button x:Name="NewMessagesButton" Style="{StaticResource SoftButton}" VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                                Margin="0,0,0,14" Click="OnNewMessagesClick"
+                                AutomationProperties.Name="{loc:F Chat.NewMessagesJumpFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}"
+                                Background="{DynamicResource Brush.Glass.FillDense}"
+                                Visibility="{Binding ActiveUnseenCount, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}"
+                                behaviors:Motion.RevealOffsetY="12">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE74B;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,6,0" />
+                                <TextBlock Text="{loc:F Branch.0161, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Grid>
 
                 <!-- 轨迹卷帘宿主：紧贴 HeaderDivider 下缘，梯形把手常驻，点击开合、向下拖开、可调宽高并承载过滤入口。 -->
                 <Grid x:Name="TraceShadeViewport" Grid.Row="0" Grid.RowSpan="2" Panel.ZIndex="12" ClipToBounds="True"
@@ -1991,49 +2058,6 @@
                     </Grid>
                 </Grid>
 
-                <!-- 读到展开的回复里、被回复的消息已经滚出上方时，把它钉在顶部：点它回去，箭头收起回复 -->
-                <Grid x:Name="StickyRoot" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,32,0,0" Panel.ZIndex="3"
-                      MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
-                      Visibility="Collapsed" behaviors:Motion.RevealOffsetY="-6">
-                    <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
-                        <DockPanel Margin="4">
-                            <Button x:Name="StickyFold" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="30" Height="30" Click="OnStickyFold"
-                                    ToolTip="{loc:T Chat.0321}" AutomationProperties.Name="{loc:T Chat.0321}">
-                                <controls:HubIcon Kind="ChevronDown" Width="16" Height="16" RenderTransformOrigin="0.5,0.5">
-                                    <controls:HubIcon.RenderTransform><RotateTransform Angle="180" /></controls:HubIcon.RenderTransform>
-                                </controls:HubIcon>
-                            </Button>
-                            <!-- 一行、同一条中线：箭头、头像、名字、正文、回复数都垂直居中，字号一致
-                                 （2026-11-08 Exia：“只需要显示一行就够了”“重新排版一下，现在高高下下的好丑”） -->
-                            <Button x:Name="StickyJump" Style="{StaticResource ThreadToggleButton}" HorizontalAlignment="Stretch" Click="OnStickyJump"
-                                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" MinHeight="30"
-                                    AutomationProperties.Name="{loc:F Chat.0656, Path=AuthorName}">
-                                <Grid VerticalAlignment="Center" TextBlock.FontSize="13">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" MaxWidth="128" />
-                                        <ColumnDefinition Width="2*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="&#xE97A;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="2,0,8,0" VerticalAlignment="Center"
-                                               Foreground="{DynamicResource Brush.AccentStrong}" />
-                                    <controls:Avatar Grid.Column="1" Size="22" Margin="0,0,6,0" VerticalAlignment="Center" Initial="{Binding Author.Initial}" StartColor="{Binding Author.StartColor}"
-                                                     EndColor="{Binding Author.EndColor}" ImageSource="{Binding Author.AvatarImage}"
-                                                     Visibility="{Binding IsMine, Converter={StaticResource CollapsedWhen}}" />
-                                    <TextBlock Grid.Column="2" Text="{Binding AuthorName}" MaxWidth="120" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"
-                                               Foreground="{DynamicResource Brush.Text}" Margin="0,0,8,0" />
-                                    <!-- BodyLine 已把换行折叠成空格（NoWrap 遇到 \n 仍会换行） -->
-                                    <TextBlock Grid.Column="3" Text="{Binding PreviewLine}" MaxWidth="380" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" FontWeight="Normal"
-                                               FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}" />
-                                    <TextBlock x:Name="StickyCount" DataContext="{x:Null}" Grid.Column="4" Text="{Binding CountText, StringFormat=· {0}}" FontWeight="Normal" FontSize="13" Margin="8,0,4,0"
-                                               VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSubtle}" />
-                                </Grid>
-                            </Button>
-                        </DockPanel>
-                    </Border>
-                </Grid>
-
                 <!-- Opaque cover: never expose the desktop or another history while switching. -->
                 <Border x:Name="ConversationLoadingCover" Panel.ZIndex="20" Grid.RowSpan="2"
                         Background="{DynamicResource Brush.Surface.ReadingSolid}"
@@ -2058,19 +2082,6 @@
                     </StackPanel>
                 </Border>
 
-                <Grid>
-                    <Button x:Name="NewMessagesButton" Style="{StaticResource SoftButton}" VerticalAlignment="Bottom" HorizontalAlignment="Center"
-                            Margin="0,0,0,14" Click="OnNewMessagesClick"
-                            AutomationProperties.Name="{loc:F Chat.NewMessagesJumpFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}"
-                            Background="{DynamicResource Brush.Glass.FillDense}"
-                            Visibility="{Binding ActiveUnseenCount, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}"
-                            behaviors:Motion.RevealOffsetY="12">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="&#xE74B;" Style="{StaticResource Text.Icon}" FontSize="12" Margin="0,0,6,0" />
-                            <TextBlock Text="{loc:F Branch.0161, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}" />
-                        </StackPanel>
-                    </Button>
-                </Grid>
                 <!-- Transient in-chat webpage drafts: at the latest-message edge, never a sidebar or persisted message. -->
                 <previewViews:LiveWebDraftsView x:Name="WebDraftCardsPanel" Grid.Row="1" Margin="0,2,0,6"
                     HorizontalAlignment="Center" Width="{Binding (chatViews:ChatView.ColumnWidth), ElementName=Root}"

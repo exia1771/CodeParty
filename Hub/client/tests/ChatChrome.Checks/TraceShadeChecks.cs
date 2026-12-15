@@ -79,9 +79,16 @@ internal static class TraceShadeChecks
             Assert(handleChrome.ActualWidth > 60 && handleChrome.ActualHeight >= 24 && shadePanel.Visibility == Visibility.Collapsed,
                 $"closed trapezoid handle or panel state unexpected: chrome={handleChrome.RenderSize}, panel={shadePanel.Visibility}");
             var closedHandleTop = handleContainer.TranslatePoint(default, reading).Y;
+            var closedHandleBottom = handleContainer.TranslatePoint(new Point(0, handleContainer.ActualHeight), reading).Y;
+            var historyTop = history.TranslatePoint(default, reading).Y;
+            var handleReserve = (FrameworkElement)chat.FindName("TraceShadeHandleReserve");
             var dividerBottom = divider.TranslatePoint(new Point(0, divider.ActualHeight), reading).Y;
             Assert(closedHandleTop >= dividerBottom - 1.5 && closedHandleTop <= dividerBottom + 4,
                 $"closed trapezoid handle is not below HeaderDivider: handleTop={closedHandleTop:F1}, dividerBottom={dividerBottom:F1}");
+            Assert(handleReserve.Visibility == Visibility.Visible && Math.Abs(handleReserve.ActualHeight - ChatView.TraceShadeHandleHeight) <= 0.5
+                && closedHandleBottom <= historyTop + 0.5,
+                $"closed trapezoid handle overlapped MessageHistory: reserve={handleReserve.ActualHeight:F1}, handleBottom={closedHandleBottom:F1}, historyTop={historyTop:F1}");
+            var baselineHistoryHeight = history.ActualHeight;
             FlatShellChecks.Save(window, screenshots, "trace-shade-closed-light.png");
 
             // 2. Scroll conversation to mid-history; opening, scrolling trace, resizing, and closing must preserve exact offset.
@@ -101,6 +108,8 @@ internal static class TraceShadeChecks
             InvokeToggle(toggle);
             Assert(chat.IsListMode && shadePanel.Visibility == Visibility.Visible && shadePanel.ActualHeight >= ChatView.TraceShadeMinHeight - 1,
                 $"clicking trapezoid handle did not open trace shade: open={chat.IsListMode}, height={shadePanel.ActualHeight:F1}");
+            Assert(Math.Abs(history.ActualHeight - baselineHistoryHeight) <= 0.5,
+                $"opening trace shade changed MessageHistory height: before={baselineHistoryHeight:F1}, after={history.ActualHeight:F1}");
             Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
                 $"opening trace shade moved chat scroll: before={baselineOffset:F1}, after={chatScroll.VerticalOffset:F1}");
             Assert(group.Draft == "卷帘开合保留草稿", "opening trace shade lost composer draft");
@@ -127,6 +136,8 @@ internal static class TraceShadeChecks
             Assert(shadePanel.ActualHeight < heightBefore - 30
                 && shadePanel.ActualHeight >= ChatView.TraceShadeMinHeight - 1,
                 $"bottom resize thumb did not resize height cleanly: before={heightBefore:F1}, after={shadePanel.ActualHeight:F1}");
+            Assert(Math.Abs(history.ActualHeight - baselineHistoryHeight) <= 0.5,
+                $"resizing trace shade changed MessageHistory height: before={baselineHistoryHeight:F1}, after={history.ActualHeight:F1}");
             Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
                 $"resizing trace shade moved chat scroll: before={baselineOffset:F1}, after={chatScroll.VerticalOffset:F1}");
 
@@ -147,6 +158,8 @@ internal static class TraceShadeChecks
             // Click handle again to close; chat scroll stays exact.
             InvokeToggle(toggle);
             Assert(!chat.IsListMode && shadePanel.Visibility == Visibility.Collapsed, "second click did not close trace shade");
+            Assert(Math.Abs(history.ActualHeight - baselineHistoryHeight) <= 0.5,
+                $"closing trace shade changed MessageHistory height: before={baselineHistoryHeight:F1}, after={history.ActualHeight:F1}");
             Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
                 $"closing trace shade moved chat scroll: before={baselineOffset:F1}, after={chatScroll.VerticalOffset:F1}");
 
@@ -475,12 +488,14 @@ internal static class TraceShadeChecks
             Drain();
 
             // Explicitly strip all FriendActivityBubbleViewModel instances from group.ChatItems to simulate
-            // Astra's removal of in-chat activity bubbles!
+            // Astra's removal of in-chat activity bubbles while keeping group.ChatStream.ActiveBubbles populated!
             foreach (var bubble in group.ChatItems.OfType<FriendActivityBubbleViewModel>().ToArray())
                 group.ChatItems.Remove(bubble);
             Drain();
             Assert(!group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(),
                 "test precondition failed: activity bubbles still exist in ChatItems");
+            Assert(group.ChatStream.ActiveBubbles.Any(b => b.Plan?.CurrentTask?.TaskId == liveTaskId && b.LocateMessageTargetId == liveAnchorMessage.MessageId),
+                "migrated live activity bubble with LocateMessageTargetId was not present in ChatStream.ActiveBubbles");
             Assert(group.Activity.AllRows.Any(row => row.Member?.AgentId == agentId),
                 "migrated live member row was not present in Activity.AllRows");
             Assert(group.Work.Plans.Any(plan => plan.CurrentTask?.TaskId == liveTaskId),

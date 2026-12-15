@@ -231,12 +231,20 @@ public partial class ChatView
 
     /// <summary>
     /// Resolves a trace task (<c>SessionTaskId</c>) to its conversation message without depending on in-chat
-    /// activity bubbles: queries the migrated live member activity (<c>Work.Plans</c> + <c>Activity.AllRows</c> +
-    /// <c>TurnAnchorResolver</c>) and confirmed timeline activity attributions, falling back to any legacy bubble.
+    /// activity bubbles in <c>group.ChatItems</c>: first reads <c>group.ChatStream.ActiveBubbles</c> via
+    /// <see cref="FriendActivityBubbleViewModel.LocateMessageTargetId"/>, then falls back to the live member
+    /// activity source (<c>Work.Plans</c> + <c>Activity.AllRows</c> + <c>TurnAnchorResolver</c>) and confirmed
+    /// <c>TimelineActivities</c> / <c>ListSurface.Attributions</c> records for historical tasks.
     /// </summary>
     private Guid? ResolveSessionTaskMessageId(GroupViewModel group, Guid taskId, Guid? preferredAgentId)
     {
-        // 1. Migrated live member activity source (Work.Plans + Activity.AllRows + confirmed turn attribution).
+        // 1. Migrated active-bubble store retained by ChatStream (even when ChatItems has no activity bubbles).
+        var activeBubble = group.ChatStream.ActiveBubbles
+            .FirstOrDefault(item => item.Plan?.CurrentTask?.TaskId == taskId);
+        var activeTargetId = activeBubble?.LocateMessageTargetId ?? activeBubble?.CurrentMessage?.MessageId;
+        if (activeTargetId is { } validActive && validActive != Guid.Empty) return validActive;
+
+        // 2. Live member activity source (Work.Plans + Activity.AllRows + confirmed turn attribution).
         var plan = group.Work.Plans.FirstOrDefault(item => item.CurrentTask?.TaskId == taskId)
             ?? group.Work.Plans.FirstOrDefault(item => item.History.Any(entry => entry.TaskId == taskId));
         var ownerAgentId = plan?.Owner.AgentId ?? preferredAgentId;
@@ -252,7 +260,7 @@ public partial class ChatView
             }
         }
 
-        // 2. Confirmed timeline activity observations bound to this SessionTaskId (covers both active and finished tasks).
+        // 3. Confirmed timeline activity observations bound to this SessionTaskId (covers both active and finished tasks).
         if (group.TimelineActivities is { Items.Count: > 0 } feed)
         {
             for (var index = feed.Items.Count - 1; index >= 0; index--)
@@ -263,11 +271,7 @@ public partial class ChatView
             }
         }
 
-        // 3. Legacy fallback if an in-chat FriendActivityBubbleViewModel is still present.
-        var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>()
-            .FirstOrDefault(item => item.Plan?.CurrentTask?.TaskId == taskId);
-        var legacyId = bubble?.CurrentMessage?.MessageId ?? bubble?.AnchorRootMessageId;
-        return legacyId is { } validLegacy && validLegacy != Guid.Empty ? validLegacy : null;
+        return null;
     }
 
     private Guid? ResolveLiveMemberTurnMessageId(GroupViewModel group, MemberViewModel member, ActivityRowViewModel? activityRow, Guid planMembershipId)
