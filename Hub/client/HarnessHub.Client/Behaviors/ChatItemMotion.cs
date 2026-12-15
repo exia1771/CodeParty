@@ -96,6 +96,13 @@ internal static class ChatItemMotion
     internal static double? FirstGhostScrollDelta(ListBox list) =>
         Coordinators.TryGetValue(list, out var coordinator) ? coordinator.FirstGhostScrollDelta : null;
 
+    internal static bool IsAttached(ListBox list) => Coordinators.TryGetValue(list, out _);
+
+    public static void Cancel(ListBox list)
+    {
+        if (Coordinators.TryGetValue(list, out var coordinator)) coordinator.Cancel();
+    }
+
     private static ListBox? FindAncestorListBox(DependencyObject element)
     {
         for (var node = VisualParent(element); node is not null; node = VisualParent(node))
@@ -426,6 +433,8 @@ internal static class ChatItemMotion
         public int VisibleGhostCount => ghosts.Count(ghost => ghost.IsInViewport);
 
         public double? FirstGhostScrollDelta => ghosts.Count > 0 ? ghosts[0].ScrollDelta : null;
+
+        public void Cancel() => CancelAll();
 
         public void Dispose()
         {

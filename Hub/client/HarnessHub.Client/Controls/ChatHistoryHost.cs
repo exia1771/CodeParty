@@ -16,7 +16,8 @@ namespace HarnessHub.Client.Controls;
 
 /// <summary>
 /// Keeps a small number of native history trees alive without rebinding their documents to
-/// another conversation. Only the active history is attached to the window's visual tree.
+/// another conversation. Only the active history is visible; cached histories stay loaded and
+/// laid out so returning does not rebuild their native text documents or force a fresh measure.
 /// </summary>
 public sealed class ChatHistoryHost : Decorator
 {
@@ -49,6 +50,7 @@ public sealed class ChatHistoryHost : Decorator
 
     private readonly Dictionary<GroupViewModel, Entry> cache = [];
     private readonly LinkedList<GroupViewModel> recency = [];
+    private readonly Grid listHost = new();
     private INotifyCollectionChanged? observedGroups;
     private DispatcherOperation? ownerRefresh;
     private DispatcherOperation? showHistory;
@@ -63,6 +65,7 @@ public sealed class ChatHistoryHost : Decorator
 
     public ChatHistoryHost()
     {
+        Child = listHost;
         DataContextChanged += (_, _) =>
         {
             ownerRefresh?.Abort();
@@ -186,7 +189,7 @@ public sealed class ChatHistoryHost : Decorator
 
     private bool IsBindingAndLayoutReady() => IsLoaded && requestedGroup is { IsHistoryLoading: false } group &&
         ReferenceEquals(group, SelectedGroup) && cache.TryGetValue(group, out var entry) &&
-        ReferenceEquals(entry.List, ActiveList) && ReferenceEquals(Child, entry.List) &&
+        ReferenceEquals(entry.List, ActiveList) && entry.List.Visibility == Visibility.Visible &&
         IsGroupHistorySource(entry.List.ItemsSource, group) && entry.List.IsLoaded &&
         entry.List.IsMeasureValid && entry.List.IsArrangeValid &&
         !HasPreparingVisibleMessages(entry.List);
@@ -274,7 +277,7 @@ public sealed class ChatHistoryHost : Decorator
         if (revealNudge is not null || revealNudges >= 8 || !IsLoaded || requestedGroup is { IsHistoryLoading: false } == false
             || requestedGroup is not { IsHistoryLoading: false } group || !ReferenceEquals(group, SelectedGroup)
             || !cache.TryGetValue(group, out var entry) || !ReferenceEquals(entry.List, ActiveList)
-            || !ReferenceEquals(Child, entry.List) || !IsGroupHistorySource(entry.List.ItemsSource, group)
+            || entry.List.Visibility != Visibility.Visible || !IsGroupHistorySource(entry.List.ItemsSource, group)
             || !entry.List.IsLoaded || !entry.List.IsMeasureValid || !entry.List.IsArrangeValid
             || entry.List.Items.Count == 0 || !ChatScroll.FollowsEnd(entry.List) || ChatScroll.IsFollowPending(entry.List))
             return;
@@ -423,6 +426,8 @@ public sealed class ChatHistoryHost : Decorator
             ChatItemMotion.Attach(list, group, () => IsPreparing);
             var context = new HistoryContext(group, PopOutCommand);
             list.DataContext = context;
+            list.Visibility = Visibility.Hidden;
+            listHost.Children.Add(list);
             VirtualizingStackPanel.AddCleanUpVirtualizedItemHandler(list, KeepRecentBubble);
             NotifyCollectionChangedEventHandler reset = (_, change) =>
             {
@@ -483,13 +488,17 @@ public sealed class ChatHistoryHost : Decorator
         {
             return;
         }
-        Child = null;
+        foreach (var child in listHost.Children.OfType<ListBox>())
+        {
+            if (!ReferenceEquals(child, list) && child.Visibility == Visibility.Visible)
+                ChatItemMotion.Cancel(child);
+            child.Visibility = ReferenceEquals(child, list) ? Visibility.Visible : Visibility.Hidden;
+        }
         BindingOperations.ClearBinding(this, ActiveUnseenCountProperty);
         SetValue(ActiveUnseenCountProperty, 0);
         SetValue(ActiveListPropertyKey, list);
         if (list is not null)
         {
-            Child = list;
             BindingOperations.SetBinding(this, ActiveUnseenCountProperty, new Binding
             {
                 Source = list,
@@ -507,6 +516,8 @@ public sealed class ChatHistoryHost : Decorator
             SetActive(null);
             if (ReferenceEquals(requestedGroup, group)) PrepareFor(null);
         }
+        ChatItemMotion.Cancel(entry.List);
+        VirtualizingStackPanel.RemoveCleanUpVirtualizedItemHandler(entry.List, KeepRecentBubble);
         recency.Remove(entry.Recency);
         cache.Remove(group);
         ChatItemMotion.Detach(entry.List);
@@ -514,6 +525,7 @@ public sealed class ChatHistoryHost : Decorator
         BindingOperations.ClearAllBindings(entry.List);
         entry.List.ItemsSource = null;
         entry.List.DataContext = null;
+        listHost.Children.Remove(entry.List);
     }
 
     private void ClearCache()
