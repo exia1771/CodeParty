@@ -816,6 +816,21 @@ test('a turn the Harness keeps retrying explains the long "thinking"', () => {
   assert.match(describeStatus({ active: 'active', journal: refused }).text, /mcpServer\/elicitation\/request/);
 });
 
+test('the overview stops showing a retry when Codex resumes or the turn ends', () => {
+  const retry = { ts: '1', event: 'native-retrying', kind: 'limited' };
+  const status = (...entries) => describeStatus({ active: 'active', journal: summarizeJournal(
+    [retry, ...entries].map(entry => JSON.stringify(entry)).join('\n'),
+  ) }, 'zh-CN');
+  assert.match(status({ ts: '2', event: 'context-refreshed' }).text, /正在重试/);
+  assert.match(status({ ts: '2', event: 'native-prompt-ended', status: 'failed' }).text, /正在重试/);
+  assert.equal(status({ ts: '2', event: 'native-prompt-ended', status: 'completed' }).tone, 'ok');
+  assert.equal(status({ ts: '2', event: 'native-prompt-ended', status: 'interrupted' }).tone, 'ok');
+  assert.match(status({ ts: '2', event: 'event-failed', code: 'TIMEOUT' }).text, /上一轮.*没有完成/);
+  assert.match(status({ ts: '2', event: 'turn-done', status: 'failed' }).text, /上一轮.*没有完成/);
+  assert.match(status({ ts: '2', event: 'native-prompt-ended', status: 'completed' },
+    { ...retry, ts: '3' }).text, /正在重试/);
+});
+
 
 test('model price settings reach the same installed CLI with explicit free and unknown values', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'ui-price-settings-'));

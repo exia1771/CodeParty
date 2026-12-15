@@ -55,6 +55,10 @@ function trackJournal(instance, stream, env, extraSecrets = []) {
         const value = entry[name];
         if (typeof value === 'string' && /^[a-z0-9_./:-]{1,80}$/i.test(value) && redact(value) === value) fields[name] = value;
       }
+      if (['native-prompt-ended', 'turn-done'].includes(entry.event)
+        && ['completed', 'interrupted', 'failed'].includes(entry.status) && redact(entry.status) === entry.status) {
+        fields.status = entry.status;
+      }
       journal(instance, fields);
     }
   });

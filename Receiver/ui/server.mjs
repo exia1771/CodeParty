@@ -429,6 +429,17 @@ export function summarizeJournal(text) {
     } catch {
       continue;
     }
+    if (last?.event === 'native-retrying') {
+      // A native turn can finish before the Hub finishes reconciling its outputs.
+      if (entry.event === 'native-prompt-ended' && ['completed', 'interrupted'].includes(entry.status)) {
+        last = { event: 'native-retry-ended', at: entry.ts };
+        continue;
+      }
+      if (entry.event === 'event-failed' || (entry.event === 'turn-done' && entry.status === 'failed')) {
+        last = { event: 'native-error', at: entry.ts, kind: last.kind };
+        continue;
+      }
+    }
     if (!TRACKED.has(entry.event)) {
       if (HUB_CONNECTED.has(entry.event) && (!last || CONNECTING.has(last.event)))
         last = { event: 'hub-connected', at: entry.ts };
@@ -530,6 +541,7 @@ export function describeStatus({ active, sub, exitStatus, journal, mode, followi
   if (active === 'active') {
     switch (last?.event) {
       case 'hub-connected':
+      case 'native-retry-ended':
       case 'connector-started': return { tone: 'ok', text: msg('工作中', 'Working', explicitLang) };
       case 'turn-done': return {
         tone: 'ok',
