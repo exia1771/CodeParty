@@ -740,7 +740,8 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? StepShortBadge => stepShortBadge ?? stepBadge;
     public bool HasStep => !string.IsNullOrEmpty(stepBadge);
     public string? StepName => stepText;
-    public string? SecondaryStepName => stepText == activityRow?.InlineText ? null : stepText;
+    public bool IsStepSummary => HasStep && !string.IsNullOrEmpty(stepText)
+        && activityRow is { HasWorkspaceWarning: false } && stepText == activityRow.InlineText;
     public string? StepTip => HasStep
         ? Loc.T("Chat.0098") + (string.IsNullOrWhiteSpace(stepText) ? string.Empty : $"\n{stepText}")
         : null;

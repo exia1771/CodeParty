@@ -30,9 +30,19 @@ internal static partial class ConversationBranchChecks
             Assert(!Descendants<FriendActivityBubbleView>(chat).Any() && row.LiveActivity is { IsHistoricalSnapshot: false }
                 && !group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(), "activity owner must be the member list");
             Assert(panel.FindName("BackgroundTasksOpenButton") is null
-                && !Descendants<Button>(panel).Any(b => b.Name is "OverflowRemoveMember" or "OverflowRowDetail"),
-                "old all-task, removal or pop-out entry remained");
+                && !Descendants<Button>(panel).Any(b => b.Name is "OverflowRemoveMember" or "OverflowRowDetail" or "LocateInChatButton"),
+                "old all-task, removal, pop-out or chat shortcut remained");
             var metric = Metrics();
+            var step = (Button)metric.FindName("StepButton");
+            var number = (TextBlock)metric.FindName("StepNumberText");
+            var title = (TextBlock)metric.FindName("StepNameText");
+            var metrics = (WrapPanel)metric.FindName("RoundMetrics");
+            var surface = Descendants<Border>(panel).Single(b => b.Name == "MemberSurface" && b.DataContext == row);
+            var wash = Descendants<Border>(panel).Single(b => b.Name == "OverflowWash" && b.DataContext == row);
+            var summary = Descendants<TextBlock>(panel).Single(t => t.Name == "OverflowActivityText" && t.DataContext == row);
+            var other = Descendants<FriendActivityBubbleView>(panel).Single(v =>
+                v.DataContext is FriendActivityBubbleViewModel activity && activity.Member == fixture.Bob);
+            Assert(!((Button)other.FindName("StepButton")).IsVisible, "member without a plan reserved a step row");
             var tiles = Descendants<OverviewTileLayout>(fixture.Window).Single(t => t.IsAncestorOf(panel));
             var start = tiles.BeginInteraction(OverviewTileRole.Friends);
             foreach (var width in new[] { 320, 420, 680 })
@@ -41,6 +51,18 @@ internal static partial class ConversationBranchChecks
                 fixture.Window.UpdateLayout();
                 Assert(Math.Abs(panel.ActualWidth - width) <= 1, $"member tile resize missed {width}, got {panel.ActualWidth}");
                 Phase1MainWindowFixture.Drain();
+                Rect Bounds(FrameworkElement element) =>
+                    element.TransformToAncestor(panel).TransformBounds(new Rect(element.RenderSize));
+                Assert(surface.Background is SolidColorBrush light && light.Color == Colors.White
+                    && Bounds(wash).Left == Bounds(surface).Left && wash.ActualWidth <= 100
+                    && wash.OpacityMask is LinearGradientBrush fade && fade.GradientStops.Last().Color.A == 0,
+                    $"member tint extended beyond the avatar at {width}");
+                Assert(step.IsVisible && number.IsVisible && title.IsVisible && title.ActualWidth > 0
+                    && number.Text == row.LiveActivity!.StepShortBadge && !string.IsNullOrEmpty(title.Text)
+                    && title.Text == row.LiveActivity.StepName && Bounds(number).Right <= Bounds(title).Left
+                    && Bounds(number).Top < Bounds(title).Bottom && Bounds(title).Top < Bounds(number).Bottom
+                    && Bounds(title).Right <= panel.ActualWidth && Bounds(step).Bottom <= Bounds(metrics).Top
+                    && (!summary.IsVisible || summary.Text != title.Text), $"step label missing, duplicated or misplaced at {width}");
                 var badges = new[] { "LiveCacheHitMetric", "ElapsedMetric", "LiveThroughputMetric" }
                     .Select(name => (Border)metric.FindName(name)).ToArray();
                 foreach (var badge in badges)
@@ -59,11 +81,13 @@ internal static partial class ConversationBranchChecks
             Invoke((Button)metric.FindName("ToolsCountButton"));
             WaitFor(() => chat.ActivityFlyoutModel is { IsActivityMode: true }, "current tools");
             chat.CloseActivityFlyout(false);
-            Invoke((Button)metric.FindName("StepButton"));
+            Invoke(step);
             WaitFor(() => chat.ActivityFlyoutModel is { IsPlanMode: true }, "current plan");
             chat.CloseActivityFlyout(false);
             fixture.SetTheme(HarnessHub.Client.Appearance.ThemeChoice.Dark);
             Phase1MainWindowFixture.Drain();
+            Assert(surface.Background is SolidColorBrush dark && dark.Color != Colors.White,
+                "member surface ignored dark theme");
             Phase1MainWindowFixture.SaveElement(panel, output, "member-live-dark.png");
             var pending = Descendants<Button>(panel).Single(b => b.Name == "PendingButton" && b.IsVisible);
             Invoke(pending);

@@ -133,12 +133,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         IsVisibleChanged += (_, _) => OnViewVisibilityChanged();
     }
 
-    private void OnLocateInChatClick(object sender, RoutedEventArgs args)
-    {
-        if (sender is Button { DataContext: ActivityRowViewModel { LiveActivity.LocateMessageTargetId: { } id } })
-            LocateMessage(id);
-    }
-
     private void LocateMessage(Guid messageId)
     {
         if (Chat is null || EffectiveHost is not IChatHost host || host.SelectedGroup != EffectiveGroup) return;

@@ -76,7 +76,6 @@ public partial class FriendActivityBubbleView : UserControl
     {
         if (!args.WidthChanged) return;
         ContextSlot.Visibility = args.NewSize.Width >= 340 ? Visibility.Visible : Visibility.Collapsed;
-        StepNameText.Visibility = args.NewSize.Width >= 500 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OnPendingClick(object sender, RoutedEventArgs args)

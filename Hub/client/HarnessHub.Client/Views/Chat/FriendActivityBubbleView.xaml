@@ -100,111 +100,117 @@
         </Style>
     </UserControl.Resources>
 
-    <WrapPanel x:Name="RoundMetrics" SizeChanged="OnMetricsSizeChanged">
-        <Border x:Name="LiveCacheHitMetric" Style="{StaticResource Metric}"
-                Background="{DynamicResource Brush.InfoSoft}" TextElement.Foreground="{DynamicResource Brush.Info}"
-                ToolTip="{loc:T Chat.Activity.CacheHitLabel}" AutomationProperties.Name="{Binding LiveCacheHitAccessibleText}"
-                Cursor="Hand" MouseLeftButtonUp="OnCacheHitClick"
-                Visibility="{Binding HasLiveCacheHit, Converter={StaticResource VisibleWhen}}">
-            <StackPanel Orientation="Horizontal">
-                <controls:HubIcon Kind="Cache" Style="{StaticResource MetricIcon}" />
-                <TextBlock Text="{Binding LiveCacheHitText}" Style="{StaticResource MetricValueCompact}" />
-            </StackPanel>
-        </Border>
-        <Border x:Name="ElapsedMetric" Style="{StaticResource Metric}" ToolTip="{Binding ElapsedTip}"
-                Cursor="Hand" MouseLeftButtonUp="OnElapsedClick"
-                Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}">
-            <StackPanel Orientation="Horizontal">
-                <controls:HubIcon Kind="Clock" Style="{StaticResource MetricIcon}" />
-                <TextBlock Text="{Binding ElapsedText}" Style="{StaticResource MetricValueCompact}" />
-            </StackPanel>
-        </Border>
-        <Border x:Name="LiveThroughputMetric" Style="{StaticResource SpeedMetric}"
-                ToolTip="{loc:T Chat.Activity.SpeedLabel}" AutomationProperties.Name="{Binding LiveThroughputToolTip}"
-                Cursor="Hand" MouseLeftButtonUp="OnThroughputClick"
-                Visibility="{Binding ShowsSpeedMetric, Converter={StaticResource VisibleWhen}}">
-            <StackPanel Orientation="Horizontal">
-                <controls:HubIcon x:Name="ModelSpeedIcon" Kind="{Binding ModelSpeedIcon}"
-                                  AutomationProperties.Name="{Binding ModelSpeedName}">
-                    <controls:HubIcon.Style>
-                        <Style TargetType="controls:HubIcon" BasedOn="{StaticResource MetricIcon}">
-                            <Style.Triggers>
-                                <!-- 没有速率数字时只显示图标本身，不留右侧间距
-                                     （2026-12-13 用户：“闪电图标如果不显示数字，那么应该只显示图标自己，而不会有多出来的空白间距”）。 -->
-                                <DataTrigger Binding="{Binding LiveThroughputText}" Value="{x:Null}">
-                                    <Setter Property="Margin" Value="0" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </controls:HubIcon.Style>
-                </controls:HubIcon>
-                <TextBlock Text="{Binding LiveThroughputText}" Style="{StaticResource MetricValueCompact}" />
-            </StackPanel>
-        </Border>
-        <Button x:Name="PendingButton" Style="{StaticResource CountChipBtn}" Click="OnPendingClick"
-                ToolTip="{loc:T Member.0059}" AutomationProperties.Name="{loc:T Member.0059}"
-                Background="{DynamicResource Brush.WarningSoft}" Foreground="{DynamicResource Brush.Warning}"
-                Visibility="{Binding HasPendingInteractions, Converter={StaticResource VisibleWhen}}">
-            <StackPanel Orientation="Horizontal">
-                <controls:HubIcon Kind="{Binding PendingKindIcon}" Style="{StaticResource MetricIcon}" />
-                <TextBlock Text="{Binding PendingCount}" VerticalAlignment="Center" />
-            </StackPanel>
-        </Button>
+    <StackPanel>
         <Button x:Name="StepButton" Style="{StaticResource CountChipBtn}" Click="OnStepClick"
+                HorizontalAlignment="Left" Padding="0" Background="Transparent"
                 ToolTip="{Binding StepBadge}" AutomationProperties.Name="{Binding StepAccessibleName}"
-                Background="{DynamicResource Brush.AccentSoft}" Foreground="{DynamicResource Brush.AccentStrong}"
                 Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}">
             <DockPanel>
-                <TextBlock Text="{Binding StepShortBadge}" />
-                <TextBlock x:Name="StepNameText" Text="{Binding SecondaryStepName}" TextTrimming="CharacterEllipsis"
-                           MaxWidth="180" FontWeight="Normal" Margin="6,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" />
+                <Border CornerRadius="6" Padding="5,2" Background="{DynamicResource Brush.AccentSoft}">
+                    <TextBlock x:Name="StepNumberText" Text="{Binding StepShortBadge}"
+                               Foreground="{DynamicResource Brush.AccentStrong}" />
+                </Border>
+                <TextBlock x:Name="StepNameText" Text="{Binding StepName}" TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center" Margin="7,0,4,0" FontWeight="Normal"
+                           Foreground="{DynamicResource Brush.Text}" />
             </DockPanel>
         </Button>
-        <Button x:Name="ToolsCountButton" Style="{StaticResource CountChipBtn}"
-                Click="OnToolsClick"
-                ToolTip="{Binding ToolsToolTip}"
-                AutomationProperties.Name="{Binding ToolsAccessibleName}"
-                Visibility="{Binding HasTools, Converter={StaticResource VisibleWhen}}">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <controls:HubIcon Kind="Terminal" Style="{StaticResource MetricIcon}" />
-                <TextBlock Text="{Binding RealToolCount}" Style="{StaticResource MetricValue}" />
-            </StackPanel>
-        </Button>
-
-        <Button x:Name="SubagentsCountButton" Style="{StaticResource CountChipBtn}"
-                Background="{DynamicResource Brush.Timeline.SubagentSoft}"
-                Foreground="{DynamicResource Brush.Timeline.Subagent}"
-                Click="OnSubagentsClick"
-                ToolTip="{Binding SubagentsToolTip}"
-                AutomationProperties.Name="{Binding SubagentsAccessibleName}"
-                Visibility="{Binding HasSubagents, Converter={StaticResource VisibleWhen}}">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <controls:HubIcon Kind="People" Style="{StaticResource MetricIcon}" />
-                <TextBlock Text="{Binding RealSubagentCount}" Style="{StaticResource MetricValue}" />
-            </StackPanel>
-        </Button>
-        <Grid x:Name="ContextSlot">
-            <Border x:Name="LiveContextMetric" Style="{StaticResource Metric}"
+        <WrapPanel x:Name="RoundMetrics" SizeChanged="OnMetricsSizeChanged">
+            <Border x:Name="LiveCacheHitMetric" Style="{StaticResource Metric}"
                     Background="{DynamicResource Brush.InfoSoft}" TextElement.Foreground="{DynamicResource Brush.Info}"
-                    ToolTip="{loc:T Chat.Activity.ContextLabel}" AutomationProperties.Name="{Binding LiveContextAccessibleText}"
-                    Cursor="Hand" MouseLeftButtonUp="OnContextClick"
-                    Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}">
+                    ToolTip="{loc:T Chat.Activity.CacheHitLabel}" AutomationProperties.Name="{Binding LiveCacheHitAccessibleText}"
+                    Cursor="Hand" MouseLeftButtonUp="OnCacheHitClick"
+                    Visibility="{Binding HasLiveCacheHit, Converter={StaticResource VisibleWhen}}">
                 <StackPanel Orientation="Horizontal">
-                    <controls:HubIcon Kind="Token" Style="{StaticResource MetricIcon}" />
-                    <TextBlock Text="{Binding LiveContextText}" Style="{StaticResource MetricValue}" />
+                    <controls:HubIcon Kind="Cache" Style="{StaticResource MetricIcon}" />
+                    <TextBlock Text="{Binding LiveCacheHitText}" Style="{StaticResource MetricValueCompact}" />
                 </StackPanel>
             </Border>
-        </Grid>
-        <Border x:Name="PendingModelSwitchBadge" CornerRadius="5" Padding="6,1" Margin="0,0,6,0"
-                VerticalAlignment="Center" Background="{DynamicResource Brush.Timeline.SkillSoft}"
-                ToolTip="{loc:T Chat.Activity.ModelSwitchLabel}" Cursor="Hand" MouseLeftButtonUp="OnPendingModelSwitchClick"
-                Visibility="{Binding HasPendingModelSwitch, Converter={StaticResource VisibleWhen}}">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Ellipse Width="5.5" Height="5.5" Margin="0,0,4,0" VerticalAlignment="Center"
-                         Fill="{DynamicResource Brush.Connection.PendingModelSwitch}" />
-                <TextBlock Text="{loc:T Chat.Activity.ModelSwitchPending}" FontSize="10.5" FontWeight="SemiBold"
-                           Foreground="{DynamicResource Brush.Timeline.Skill}" />
-            </StackPanel>
-        </Border>
-    </WrapPanel>
+            <Border x:Name="ElapsedMetric" Style="{StaticResource Metric}" ToolTip="{Binding ElapsedTip}"
+                    Cursor="Hand" MouseLeftButtonUp="OnElapsedClick"
+                    Visibility="{Binding HasElapsed, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal">
+                    <controls:HubIcon Kind="Clock" Style="{StaticResource MetricIcon}" />
+                    <TextBlock Text="{Binding ElapsedText}" Style="{StaticResource MetricValueCompact}" />
+                </StackPanel>
+            </Border>
+            <Border x:Name="LiveThroughputMetric" Style="{StaticResource SpeedMetric}"
+                    ToolTip="{loc:T Chat.Activity.SpeedLabel}" AutomationProperties.Name="{Binding LiveThroughputToolTip}"
+                    Cursor="Hand" MouseLeftButtonUp="OnThroughputClick"
+                    Visibility="{Binding ShowsSpeedMetric, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal">
+                    <controls:HubIcon x:Name="ModelSpeedIcon" Kind="{Binding ModelSpeedIcon}"
+                                      AutomationProperties.Name="{Binding ModelSpeedName}">
+                        <controls:HubIcon.Style>
+                            <Style TargetType="controls:HubIcon" BasedOn="{StaticResource MetricIcon}">
+                                <Style.Triggers>
+                                    <!-- 没有速率数字时只显示图标本身，不留右侧间距
+                                         （2026-12-13 用户：“闪电图标如果不显示数字，那么应该只显示图标自己，而不会有多出来的空白间距”）。 -->
+                                    <DataTrigger Binding="{Binding LiveThroughputText}" Value="{x:Null}">
+                                        <Setter Property="Margin" Value="0" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </controls:HubIcon.Style>
+                    </controls:HubIcon>
+                    <TextBlock Text="{Binding LiveThroughputText}" Style="{StaticResource MetricValueCompact}" />
+                </StackPanel>
+            </Border>
+            <Button x:Name="PendingButton" Style="{StaticResource CountChipBtn}" Click="OnPendingClick"
+                    ToolTip="{loc:T Member.0059}" AutomationProperties.Name="{loc:T Member.0059}"
+                    Background="{DynamicResource Brush.WarningSoft}" Foreground="{DynamicResource Brush.Warning}"
+                    Visibility="{Binding HasPendingInteractions, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal">
+                    <controls:HubIcon Kind="{Binding PendingKindIcon}" Style="{StaticResource MetricIcon}" />
+                    <TextBlock Text="{Binding PendingCount}" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="ToolsCountButton" Style="{StaticResource CountChipBtn}"
+                    Click="OnToolsClick"
+                    ToolTip="{Binding ToolsToolTip}"
+                    AutomationProperties.Name="{Binding ToolsAccessibleName}"
+                    Visibility="{Binding HasTools, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <controls:HubIcon Kind="Terminal" Style="{StaticResource MetricIcon}" />
+                    <TextBlock Text="{Binding RealToolCount}" Style="{StaticResource MetricValue}" />
+                </StackPanel>
+            </Button>
+
+            <Button x:Name="SubagentsCountButton" Style="{StaticResource CountChipBtn}"
+                    Background="{DynamicResource Brush.Timeline.SubagentSoft}"
+                    Foreground="{DynamicResource Brush.Timeline.Subagent}"
+                    Click="OnSubagentsClick"
+                    ToolTip="{Binding SubagentsToolTip}"
+                    AutomationProperties.Name="{Binding SubagentsAccessibleName}"
+                    Visibility="{Binding HasSubagents, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <controls:HubIcon Kind="People" Style="{StaticResource MetricIcon}" />
+                    <TextBlock Text="{Binding RealSubagentCount}" Style="{StaticResource MetricValue}" />
+                </StackPanel>
+            </Button>
+            <Grid x:Name="ContextSlot">
+                <Border x:Name="LiveContextMetric" Style="{StaticResource Metric}"
+                        Background="{DynamicResource Brush.InfoSoft}" TextElement.Foreground="{DynamicResource Brush.Info}"
+                        ToolTip="{loc:T Chat.Activity.ContextLabel}" AutomationProperties.Name="{Binding LiveContextAccessibleText}"
+                        Cursor="Hand" MouseLeftButtonUp="OnContextClick"
+                        Visibility="{Binding HasLiveContext, Converter={StaticResource VisibleWhen}}">
+                    <StackPanel Orientation="Horizontal">
+                        <controls:HubIcon Kind="Token" Style="{StaticResource MetricIcon}" />
+                        <TextBlock Text="{Binding LiveContextText}" Style="{StaticResource MetricValue}" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+            <Border x:Name="PendingModelSwitchBadge" CornerRadius="5" Padding="6,1" Margin="0,0,6,0"
+                    VerticalAlignment="Center" Background="{DynamicResource Brush.Timeline.SkillSoft}"
+                    ToolTip="{loc:T Chat.Activity.ModelSwitchLabel}" Cursor="Hand" MouseLeftButtonUp="OnPendingModelSwitchClick"
+                    Visibility="{Binding HasPendingModelSwitch, Converter={StaticResource VisibleWhen}}">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse Width="5.5" Height="5.5" Margin="0,0,4,0" VerticalAlignment="Center"
+                             Fill="{DynamicResource Brush.Connection.PendingModelSwitch}" />
+                    <TextBlock Text="{loc:T Chat.Activity.ModelSwitchPending}" FontSize="10.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Timeline.Skill}" />
+                </StackPanel>
+            </Border>
+        </WrapPanel>
+    </StackPanel>
 </UserControl>
