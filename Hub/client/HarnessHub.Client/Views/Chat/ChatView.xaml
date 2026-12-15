@@ -15,6 +15,7 @@
              x:Name="Root">
     <UserControl.Resources>
         <views:HalfCornerRadiusConverter x:Key="HalfCornerRadius" />
+        <views:FriendBubbleTintConverter x:Key="FriendBubbleTint" />
 
         <!-- 会话和轨迹共用下划线页签 -->
         <Style x:Key="PresentationTab" TargetType="ToggleButton">
@@ -628,10 +629,19 @@
                     <Border x:Name="Bubble" HorizontalAlignment="Left" CornerRadius="4,16,16,16" BorderThickness="1"
                             Visibility="{Binding HasBubbleContent, Converter={StaticResource VisibleWhen}}"
                             MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
-                            Background="{DynamicResource Brush.Bubble.Other}" BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}"
+                            BorderBrush="{DynamicResource Brush.Bubble.OtherBorder}"
+                            behaviors:FriendBubbleTint.BaseBrush="{DynamicResource Brush.Bubble.Other}"
+                            behaviors:FriendBubbleTint.ThemeKey="{DynamicResource Color.Glass.Sheen}"
                             ContextMenu="{StaticResource BubbleMenu}"
                             Tag="{Binding DataContext.SelectedGroup, RelativeSource={RelativeSource AncestorType=ListBox}}"
                             FocusVisualStyle="{x:Null}" AutomationProperties.Name="{Binding AccessibleText}">
+                        <Border.Background>
+                            <MultiBinding Converter="{StaticResource FriendBubbleTint}">
+                                <Binding Path="Author" />
+                                <Binding Path="(behaviors:FriendBubbleTint.BaseBrush)" RelativeSource="{RelativeSource Self}" />
+                                <Binding Path="(behaviors:FriendBubbleTint.ThemeKey)" RelativeSource="{RelativeSource Self}" />
+                            </MultiBinding>
+                        </Border.Background>
                         <Grid>
                             <!-- 仅在好友提及用户时显示 3px 左侧强调竖条 -->
                             <Border x:Name="MentionBar" Width="3" HorizontalAlignment="Left" Margin="0,12,0,12" CornerRadius="1.5"
@@ -2454,7 +2464,7 @@
                                                                 <Trigger Property="IsPressed" Value="True">
                                                                     <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
                                                                 </Trigger>
-                                                                <DataTrigger Binding="{Binding ModelPickerWindow.IsVisible, ElementName=Root, FallbackValue=False}" Value="True">
+                                                                <DataTrigger Binding="{Binding IsModelPickerOpen, ElementName=Root, FallbackValue=False}" Value="True">
                                                                     <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                                                                     <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
                                                                 </DataTrigger>
@@ -2535,6 +2545,11 @@
             <Popup x:Name="ActivityFlyout" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None"
                    Closed="OnActivityFlyoutClosed">
                 <chatViews:ActivityFlyoutView x:Name="ActivityFlyoutContent" />
+            </Popup>
+
+            <!-- 模型与思考级别选择 Popup：从现有模型按钮 / 头像菜单 / 成员菜单打开，点击外部或宿主失焦即关闭 -->
+            <Popup x:Name="ModelPickerPopup" Placement="Custom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None">
+                <chatViews:ModelPickerPopupView x:Name="ModelPickerPopupContent" />
             </Popup>
 
             <!-- 搜索遮罩从标题栏下方开始，保留面板按钮以便直接切换或关闭。 -->

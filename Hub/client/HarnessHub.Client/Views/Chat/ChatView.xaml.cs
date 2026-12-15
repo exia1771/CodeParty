@@ -622,6 +622,8 @@ public partial class ChatView : UserControl
     {
         composerSendCommand = new LocalCommand(SendFromComposer, () => ObservedGroup?.SendCommand.CanExecute(null) == true);
         InitializeComponent();
+        modelPickerHost = new ModelPickerPopupHost(ModelPickerPopup, ModelPickerPopupContent);
+        modelPickerHost.Closed += () => IsModelPickerOpen = false;
         InitializeWebDraftObservation();
         // Esc in the composer (or on its cancel-reply button) drops a pending 回复 (bubbling, so the @ picker gets Esc first).
         KeyDown += (_, args) =>
@@ -705,7 +707,7 @@ public partial class ChatView : UserControl
 
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || ListFilterPopup.IsOpen || ActivityFlyout.IsOpen || ModelPickerWindow?.IsActive == true)
+            if (!IsLoaded || !IsVisible || SearchPalette.IsOpen || ListFilterPopup.IsOpen || ActivityFlyout.IsOpen || ModelPickerPopup.IsOpen)
             {
                 return;
             }
@@ -1859,41 +1861,30 @@ public partial class ChatView : UserControl
         }
     }
 
-    private static readonly DependencyPropertyKey ModelPickerWindowPropertyKey = DependencyProperty.RegisterReadOnly(
-        nameof(ModelPickerWindow), typeof(ModelPickerWindow), typeof(ChatView), new PropertyMetadata(null));
+    public static readonly DependencyProperty IsModelPickerOpenProperty = DependencyProperty.Register(
+        nameof(IsModelPickerOpen), typeof(bool), typeof(ChatView), new PropertyMetadata(false));
 
-    /// <summary>The open non-modal model picker window for this chat view; null while closed.</summary>
-    public ModelPickerWindow? ModelPickerWindow
+    /// <summary>True while the in-chat model picker popup is open; drives the composer model chip highlight.</summary>
+    public bool IsModelPickerOpen
     {
-        get => (ModelPickerWindow?)GetValue(ModelPickerWindowPropertyKey.DependencyProperty);
-        private set => SetValue(ModelPickerWindowPropertyKey, value);
+        get => (bool)GetValue(IsModelPickerOpenProperty);
+        private set => SetValue(IsModelPickerOpenProperty, value);
     }
 
+    private readonly ModelPickerPopupHost modelPickerHost;
+
+    internal ModelPickerPopupHost ModelPickerHost => modelPickerHost;
+
     /// <summary>The open composer model picker view (also used by checks); null while closed.</summary>
-    public ModelPickerPopupView? ModelPickerView => ModelPickerWindow is { IsVisible: true } window ? window.PickerContent : null;
+    public ModelPickerPopupView? ModelPickerView => modelPickerHost.PickerView;
 
     /// <summary>The open composer model picker view model (also used by checks); null while closed.</summary>
-    public ModelPickerPopupViewModel? ModelPickerPopupModel => ModelPickerWindow is { IsVisible: true } window ? window.ViewModel : null;
+    public ModelPickerPopupViewModel? ModelPickerPopupModel => modelPickerHost.ViewModel;
 
     private void OnModelButtonClick(object sender, RoutedEventArgs args)
     {
-        var owner = Window.GetWindow(this);
-        var open = ModelPickerWindow ?? (owner is not null && ObservedGroup is { } group ? ModelPickerWindow.FindOpen(owner, group) : null);
-        if (open is not null && !ReferenceEquals(open, ModelPickerWindow))
-        {
-            ModelPickerWindow = open;
-            open.Closed += OnModelPickerWindowClosed;
-        }
-        if (ModelPickerWindow is { WindowState: WindowState.Minimized } minimized)
-        {
-            OwnedWindowFocus.ActivateAndFocus(minimized, owner, minimized.PickerContent.FocusDefault);
-            return;
-        }
-        if (ModelPickerWindow is { IsVisible: true })
-        {
-            CloseModelPickerPopup(restoreFocus: true);
-            return;
-        }
+        if (modelPickerHost.ConsumeAnchorCloseSuppression()) return;
+        if (ModelPickerPopup.IsOpen) { CloseModelPickerPopup(restoreFocus: true); return; }
         OpenModelPickerPopup();
     }
 
@@ -1902,46 +1893,17 @@ public partial class ChatView : UserControl
         if (ObservedGroup is not { HasModelPicker: true } group) return null;
         if (Window.GetWindow(this) is not { } owner) return null;
         member = member is not null ? group.ResolveCurrentMember(member) : null;
-        var existing = ModelPickerWindow ?? ModelPickerWindow.FindOpen(owner, group);
-        if (existing is not null && !ReferenceEquals(existing, ModelPickerWindow))
-        {
-            ModelPickerWindow = existing;
-            existing.Closed += OnModelPickerWindowClosed;
-        }
-        if (ModelPickerWindow is { IsVisible: true } current && (member is not null || current.WindowState == WindowState.Minimized))
-        {
-            if (member is not null) current.SelectMember(member);
-            OwnedWindowFocus.ActivateAndFocus(current, owner, current.PickerContent.FocusDefault);
-            return current.ViewModel;
-        }
         ListFilterPopup.IsOpen = false;
         CloseActivityFlyout(restoreFocus: false);
-        CloseModelPickerPopup(restoreFocus: false);
-
-        var window = new ModelPickerWindow(owner, group, ModelButton);
-        if (member is not null) window.SelectMember(member);
-        ModelPickerWindow = window;
-        window.Closed += OnModelPickerWindowClosed;
-        window.Show();
-        OwnedWindowFocus.ActivateAndFocus(window, owner, window.PickerContent.FocusDefault);
-        return window.ViewModel;
+        var model = modelPickerHost.Open(owner, group, ModelButton, member, anchorToggles: true);
+        IsModelPickerOpen = modelPickerHost.IsOpen;
+        return model;
     }
 
     public void CloseModelPickerPopup(bool restoreFocus)
     {
-        if (ModelPickerWindow is not { } window) return;
-        window.Closed -= OnModelPickerWindowClosed;
-        ModelPickerWindow = null;
-        if (window.IsLoaded || window.IsVisible) window.Close();
-        if (restoreFocus && Window.GetWindow(this)?.IsActive == true && ModelButton is { IsVisible: true }) ModelButton.Focus();
-    }
-
-    private void OnModelPickerWindowClosed(object? sender, EventArgs args)
-    {
-        if (sender is not ModelPickerWindow window) return;
-        window.Closed -= OnModelPickerWindowClosed;
-        if (ReferenceEquals(window, ModelPickerWindow)) ModelPickerWindow = null;
-        if (Window.GetWindow(this)?.IsActive == true && IsVisible && ModelButton is { IsVisible: true }) ModelButton.Focus();
+        modelPickerHost.Close(restoreFocus);
+        IsModelPickerOpen = modelPickerHost.IsOpen;
     }
 
     private ActivityFlyoutViewModel? flyoutModel;
