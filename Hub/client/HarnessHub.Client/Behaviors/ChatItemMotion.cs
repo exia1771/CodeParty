@@ -93,6 +93,9 @@ internal static class ChatItemMotion
     internal static int VisibleGhostCount(ListBox list) =>
         Coordinators.TryGetValue(list, out var coordinator) ? coordinator.VisibleGhostCount : 0;
 
+    internal static double? FirstGhostScrollDelta(ListBox list) =>
+        Coordinators.TryGetValue(list, out var coordinator) ? coordinator.FirstGhostScrollDelta : null;
+
     private static ListBox? FindAncestorListBox(DependencyObject element)
     {
         for (var node = VisualParent(element); node is not null; node = VisualParent(node))
@@ -239,9 +242,11 @@ internal static class ChatItemMotion
         private void OnViewerScrollChanged(object sender, ScrollChangedEventArgs args)
         {
             if (ghosts.Count == 0) return;
-            var source = args.OriginalSource as ScrollViewer ?? viewer ?? FindViewer(list);
-            if (source is null) return;
-            var offset = source.VerticalOffset;
+            viewer ??= FindViewer(list);
+            // Only the chat list's own scroll viewport moves the exit ghosts; nested message
+            // bodies, code viewers and activity trajectories raise their own bubbling ScrollChanged.
+            if (viewer is null || !ReferenceEquals(args.OriginalSource, viewer)) return;
+            var offset = viewer.VerticalOffset;
             foreach (var ghost in ghosts.ToArray()) ghost.UpdateScrollOffset(offset);
         }
 
@@ -420,6 +425,8 @@ internal static class ChatItemMotion
 
         public int VisibleGhostCount => ghosts.Count(ghost => ghost.IsInViewport);
 
+        public double? FirstGhostScrollDelta => ghosts.Count > 0 ? ghosts[0].ScrollDelta : null;
+
         public void Dispose()
         {
             if (disposed) return;
@@ -532,6 +539,8 @@ internal static class ChatItemMotion
                 return !visible.IsEmpty && visible.Width > 1 && visible.Height > 1;
             }
         }
+
+        public double ScrollDelta => scrollDelta;
 
         public void Stop()
         {

@@ -29,6 +29,7 @@ internal static class BubbleTransitionChecks
             CheckEntranceHistoryReuseAndContinuity(probe);
             CheckActivityExitAndHandback(probe);
             MeasureMultiExitsAndScrollResidue(probe);
+            CheckInnerScrollDoesNotMoveOuterGhost();
             CheckReducedMotionAndCancel(probe);
             Console.WriteLine($"PASS: bubble transitions (enter/exit/hand-back, {Motion.BubbleEnter.TotalMilliseconds:0}/{Motion.BubbleExit.TotalMilliseconds:0}/{Motion.BubbleHandBack.TotalMilliseconds:0} ms render-only, reduced motion, history/virtualization/switch reuse, offscreen arrival expiry, scroll/input stability; system ClientAreaAnimation={SystemParameters.ClientAreaAnimation})");
         }
@@ -567,6 +568,102 @@ internal static class BubbleTransitionChecks
             + $"capture_total_ms={captures.Sum(c => c.TotalMilliseconds):0.00}, capture_max_ms={(captures.Count == 0 ? 0 : captures.Max(c => c.TotalMilliseconds)):0.00}, "
             + $"batch_ms={batch.TotalMilliseconds:0.0}, frames={frames.Count}, frame_avg_ms={average:0.0}, frame_p95_ms={p95:0.0}, frame_max_ms={max:0.0} "
             + "(synthetic WPF window, not a real desktop/GPU frame-rate claim)");
+    }
+
+    private static void CheckInnerScrollDoesNotMoveOuterGhost()
+    {
+        var now = DateTimeOffset.Now;
+        var historyFriend = WorkPanelChecks.Friend("历史气泡好友", Colors.CadetBlue, Colors.SteelBlue);
+        var liveFriend = WorkPanelChecks.Friend("退场气泡好友", Colors.SeaGreen, Colors.Teal);
+        var group = new GroupViewModel("合成内层滚动", "", [Colors.CadetBlue, Colors.SeaGreen], [historyFriend, liveFriend], new Channel());
+        var store = group.DefaultTurnAnchorResolver;
+        for (var i = 0; i < 45; i++)
+            group.Append(new MessageItemViewModel(null, $"外列表填充 {i:00}", now.AddSeconds(i - 80)) { MessageId = Guid.NewGuid() });
+        var prompt = new MessageItemViewModel(null, "历史气泡锚点", now.AddSeconds(2)) { MessageId = Guid.NewGuid() };
+        group.Append(prompt);
+        var historyAction = "history-" + Guid.NewGuid().ToString("N");
+        for (var i = 0; i < 26; i++)
+        {
+            var reply = new MessageItemViewModel(historyFriend, $"历史轨迹 {i:00} 内容用于撑开横向轨迹条。", now.AddMilliseconds(2100 + i * 50))
+            {
+                MessageId = Guid.NewGuid()
+            };
+            group.Append(reply);
+            store.SetMessageAttribution(null, reply.MessageId!.Value, historyFriend.MembershipId!.Value, historyFriend.AgentId!.Value,
+                historyAction, prompt.MessageId, prompt.MessageId);
+        }
+        ReportFriend(historyFriend, historyAction, working: true, startedAt: now.AddSeconds(2));
+        ReportFriend(liveFriend, action: null, working: true, startedAt: now.AddSeconds(2));
+
+        var view = new ChatView { DataContext = new ChatFixture(group) };
+        var window = Show(view, 760, 860);
+        try
+        {
+            var history = (ChatHistoryHost)view.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            var list = history.ActiveList!;
+            var viewer = Descendants<ScrollViewer>(list).First();
+            ChatScroll.ScrollToEnd(list);
+            PumpFor(60);
+            var historyBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>()
+                .FirstOrDefault(bubble => bubble.ActionId == historyAction);
+            var liveBubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>()
+                .FirstOrDefault(bubble => ReferenceEquals(bubble.Member, liveFriend));
+            Assert(historyBubble is not null && liveBubble is not null, "synthetic history/live bubbles were not projected");
+            var historyView = Descendants<FriendActivityBubbleView>(list)
+                .FirstOrDefault(item => ReferenceEquals(item.DataContext, historyBubble));
+            Assert(historyView is not null && Descendants<FriendActivityBubbleView>(list).Any(item => ReferenceEquals(item.DataContext, liveBubble)),
+                "synthetic history/live bubbles were not realized");
+            var historyViewport = historyView!.FindName("HistoryViewport") as ScrollViewer;
+            Assert(historyViewport is not null && !ReferenceEquals(historyViewport, viewer)
+                && historyViewport.ScrollableWidth > 20,
+                $"synthetic inner history viewport is not scrollable (width={historyViewport?.ScrollableWidth:0.0})");
+            var innerViewport = historyViewport!;
+            Assert(viewer.VerticalOffset > 50, $"synthetic outer list did not scroll away from origin (offset={viewer.VerticalOffset:0.0})");
+
+            ReportFriend(liveFriend, action: null, working: false, startedAt: null);
+            Assert(GhostCount(list) > 0, "exiting live bubble did not create an outer ghost");
+            // Let the list's own bottom-follow settle after the row removal before probing nested events.
+            PumpFor(20);
+            Assert(GhostCount(list) > 0, "exit ghost disappeared before inner-scroll assertion");
+            var initialDelta = ChatItemMotion.FirstGhostScrollDelta(list);
+            Assert(initialDelta is not null, "new exit ghost did not expose an outer scroll delta");
+            var before = initialDelta!.Value;
+            var outerBefore = viewer.VerticalOffset;
+            Assert(outerBefore > 50, $"synthetic outer list did not stay scrolled after row removal (offset={outerBefore:0.0})");
+
+            // Scrolling an inner activity trajectory raises a bubbling ScrollChanged with vertical offset 0;
+            // it must not move the outer list's exit ghost.
+            innerViewport.ScrollToHorizontalOffset(innerViewport.ScrollableWidth - 1);
+            innerViewport.UpdateLayout();
+            PumpFor(10);
+            Assert(GhostCount(list) > 0, "exit ghost disappeared before inner-scroll assertion");
+            Assert(Math.Abs(viewer.VerticalOffset - outerBefore) < 0.5,
+                "inner activity scroll unexpectedly moved the outer chat viewport");
+            var afterInner = ChatItemMotion.FirstGhostScrollDelta(list);
+            Assert(afterInner is not null && Math.Abs(afterInner.Value - before) < 0.01,
+                $"inner activity scroll moved outer exit ghost delta from {before:0.0} to {afterInner:0.0}");
+
+            // The chat list's own vertical viewport still updates the ghost offset.
+            var outerScrollFrom = viewer.VerticalOffset;
+            viewer.ScrollToVerticalOffset(Math.Max(0, outerScrollFrom - 30));
+            list.UpdateLayout();
+            PumpFor(15);
+            if (GhostCount(list) > 0)
+            {
+                var outerDelta = ChatItemMotion.FirstGhostScrollDelta(list);
+                var expected = before + (outerScrollFrom - viewer.VerticalOffset);
+                Assert(outerDelta is not null && Math.Abs(outerDelta.Value - expected) < 1,
+                    $"outer chat scroll did not track exit ghost delta (expected {expected:0.0}, actual {outerDelta:0.0})");
+            }
+            PumpFor(170);
+            Assert(GhostCount(list) == 0, "exit ghost outlived its duration after inner scroll check");
+        }
+        finally
+        {
+            window.Close();
+            Drain();
+        }
     }
 
     private sealed class MotionProbe : IDisposable
