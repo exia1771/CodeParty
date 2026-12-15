@@ -373,7 +373,7 @@ test('execution rechecks the installed version after waiting instead of trusting
     runner: async () => ({ ok: true }),
   });
   const install = await m.inspect({ harness: 'claude', executable: f.executable, npmPrefix: f.root, candidateVersion: '1.3.0' });
-  const request = m.request({
+  const result = await m.request({
     installId: install.install_id, toVersion: '1.3.0', requestId: 'manual-change', execute: true,
     running: { busy: true, instances: 1 }, waitForIdle: true, wait: false,
     runningProvider: async () => {
@@ -381,10 +381,8 @@ test('execution rechecks the installed version after waiting instead of trusting
       return { busy: false, instances: 0, confirmed_idle: true };
     },
   });
-  await new Promise(resolve => setTimeout(resolve, 30));
   version = '1.2.4';
   release();
-  const result = await request;
   const job = await m.waitFor(result.job.job_id);
   assert.equal(job.state, 'blocked');
   assert.equal(job.error.code, 'VERSION_CONFLICT');
