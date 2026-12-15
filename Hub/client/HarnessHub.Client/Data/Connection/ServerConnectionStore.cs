@@ -97,6 +97,30 @@ public sealed class ServerConnectionStore(string clientDirectory)
 
     public const string ClientIdFileName = "client-id";
     public const string EnrollmentKeyFileName = "enrollment-key";
+    public const int MaxTokenFileBytes = 4096;
+
+    public enum TokenFileReadStatus
+    {
+        Ok,
+        Missing,
+        Unreadable,
+        InvalidFormat
+    }
+
+    public sealed record TokenFileReadResult(TokenFileReadStatus Status, string? Token = null);
+
+    public enum InjectedTokenSourceStatus
+    {
+        None,
+        InvalidServerUrl,
+        Available
+    }
+
+    public sealed record InjectedTokenSource(
+        InjectedTokenSourceStatus Status,
+        string? BoundServerUrl = null,
+        string? TokenFilePath = null,
+        bool HasExplicitServerUrl = false);
 
     private string? enrollmentKey;
 
@@ -212,7 +236,14 @@ public sealed class ServerConnectionStore(string clientDirectory)
             return saved;
         }
 
-        var url = ServerEndpoint.NormalizeUrl(Environment.GetEnvironmentVariable(ServerUrlVariable));
+        var rawUrl = Environment.GetEnvironmentVariable(ServerUrlVariable);
+        var hasExplicitUrl = !string.IsNullOrWhiteSpace(rawUrl);
+        var url = ServerEndpoint.NormalizeUrl(rawUrl);
+        if (hasExplicitUrl && url is null)
+        {
+            return null;
+        }
+
         var token = ReadTokenFile(Environment.GetEnvironmentVariable(TokenFileVariable));
         if (url is null && token is null)
         {
@@ -220,6 +251,94 @@ public sealed class ServerConnectionStore(string clientDirectory)
         }
 
         return new ServerEndpoint(url ?? ServerEndpoint.DefaultServerUrl, token ?? string.Empty);
+    }
+
+    /// <summary>
+    /// Inspects launch environment variables (<c>HARNESSHUB_DESKTOP_TOKEN_FILE</c> and optional <c>HARNESSHUB_SERVER_URL</c>)
+    /// without probing any server data directory. An explicit URL binds auto-fill to that normalized address; when only the
+    /// token file is configured, auto-fill is restricted to <see cref="ServerEndpoint.DefaultServerUrl"/>.
+    /// </summary>
+    public static InjectedTokenSource InspectInjectedTokenSource()
+    {
+        var tokenFile = Environment.GetEnvironmentVariable(TokenFileVariable)?.Trim();
+        if (string.IsNullOrEmpty(tokenFile))
+        {
+            return new InjectedTokenSource(InjectedTokenSourceStatus.None);
+        }
+
+        var rawUrl = Environment.GetEnvironmentVariable(ServerUrlVariable);
+        if (!string.IsNullOrWhiteSpace(rawUrl))
+        {
+            var normalized = ServerEndpoint.NormalizeUrl(rawUrl);
+            if (normalized is null)
+            {
+                return new InjectedTokenSource(InjectedTokenSourceStatus.InvalidServerUrl, TokenFilePath: tokenFile, HasExplicitServerUrl: true);
+            }
+
+            var uri = new Uri(normalized, UriKind.Absolute);
+            var canonical = $"{uri.Scheme}://{uri.Authority}";
+            return new InjectedTokenSource(InjectedTokenSourceStatus.Available, canonical, tokenFile, HasExplicitServerUrl: true);
+        }
+
+        return new InjectedTokenSource(InjectedTokenSourceStatus.Available, ServerEndpoint.DefaultServerUrl, tokenFile, HasExplicitServerUrl: false);
+    }
+
+    /// <summary>
+    /// Safely reads a bounded, single-line authorization token file (e.g. <c>desktop-access-token</c>).
+    /// Never logs or echoes token contents in errors.
+    /// </summary>
+    public static TokenFileReadResult ReadAuthorizedTokenFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return new TokenFileReadResult(TokenFileReadStatus.Missing);
+        }
+
+        try
+        {
+            var trimmedPath = path.Trim();
+            if (!File.Exists(trimmedPath))
+            {
+                return new TokenFileReadResult(TokenFileReadStatus.Missing);
+            }
+
+            var info = new FileInfo(trimmedPath);
+            if (info.Length == 0 || info.Length > MaxTokenFileBytes)
+            {
+                return new TokenFileReadResult(TokenFileReadStatus.InvalidFormat);
+            }
+
+            var raw = File.ReadAllText(trimmedPath, Encoding.UTF8);
+            var token = raw.Trim().TrimStart('\uFEFF');
+            if (!IsValidTokenText(token))
+            {
+                return new TokenFileReadResult(TokenFileReadStatus.InvalidFormat);
+            }
+
+            return new TokenFileReadResult(TokenFileReadStatus.Ok, token);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return new TokenFileReadResult(TokenFileReadStatus.Unreadable);
+        }
+    }
+
+    private static bool IsValidTokenText(string token)
+    {
+        if (token.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var ch in token)
+        {
+            if (ch < 0x21 || ch > 0x7E)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public async Task SaveAsync(ServerEndpoint endpoint)
@@ -328,22 +447,6 @@ public sealed class ServerConnectionStore(string clientDirectory)
         }
     }
 
-    private static string? ReadTokenFile(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return null;
-        }
-
-        try
-        {
-            var token = File.ReadAllText(path).Trim();
-            return token.Length > 0 ? token : null;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            // The service's token file is ACL-restricted outside development; the user pastes it instead.
-            return null;
-        }
-    }
+    private static string? ReadTokenFile(string? path) =>
+        ReadAuthorizedTokenFile(path) is { Status: TokenFileReadStatus.Ok, Token: { } token } ? token : null;
 }

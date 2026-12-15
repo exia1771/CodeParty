@@ -1045,7 +1045,13 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ContentPresenter VerticalAlignment="Center" Margin="0,0,14,0" />
+                        <ContentPresenter VerticalAlignment="Center" Margin="0,0,14,0">
+                            <ContentPresenter.Resources>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextWrapping" Value="Wrap" />
+                                </Style>
+                            </ContentPresenter.Resources>
+                        </ContentPresenter>
                         <Grid Grid.Column="1" Width="40" Height="22" VerticalAlignment="Center">
                             <Border x:Name="Track" CornerRadius="11" Background="{DynamicResource Brush.Meter.Track}"
                                     BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}" />

@@ -508,7 +508,7 @@ public sealed class SettingsNavFilter : ObservableObject
         new(SettingsCategory.DecisionProviders, "Provider", "Provider", DecisionGroup, ["Google", "API Key", "密钥", "provider", "key"]),
         new(SettingsCategory.DecisionPresets, "预设", "Presets", DecisionGroup, ["规则", "preset", "rule"]),
         new(SettingsCategory.Proxy, "代理", "Proxy", null, ["HTTP", "直连", "proxy", "direct"]),
-        new(SettingsCategory.Server, "连接服务", "Server", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接", "server", "connection", "tenant", "reconnect"]),
+        new(SettingsCategory.Server, "连接服务", "Server", null, ["服务器地址", "令牌", "token", "租户", "设备", "重新连接", "初始化", "server", "connection", "tenant", "reconnect", "initialize"]),
         new(SettingsCategory.KeyVaultWebsite, "网站账号", "Website accounts", KeyVaultGroup, ["Key Vault", "网站", "账号", "密码", "website", "account", "password", "login"]),
         new(SettingsCategory.KeyVaultCredentials, "其他凭据", "Other credentials", KeyVaultGroup, ["Key Vault", "凭据", "密钥", "Vault", "secret", "credential", "token", "api key"]),
         new(SettingsCategory.Memory, "Memory", "Memory", null, ["记忆", "memory", "开关", "范围", "receiver", "global", "friend", "conversation"]),

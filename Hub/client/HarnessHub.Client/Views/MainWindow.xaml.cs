@@ -90,6 +90,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             isClosed = true;
+            Motion.ReducedMotionChanged -= OnReducedMotionChanged;
             AppLocalization.Current.LanguageChanged -= OnLanguageChanged;
             viewModel.InviteRequested -= OnInviteRequested;
             OverviewPane.TileLayoutStore = null;
@@ -122,6 +123,7 @@ public partial class MainWindow : Window
         IsVisibleChanged += (_, _) => UpdateBackground();
         Activated += (_, _) => UpdateAmbient();
         Deactivated += (_, _) => UpdateAmbient();
+        Motion.ReducedMotionChanged += OnReducedMotionChanged;
         PreviewKeyDown += OnPreviewKeyDown;
         GotKeyboardFocus += OnGotKeyboardFocus;
         viewModel.PropertyChanged += OnViewModelChanged;
@@ -459,6 +461,7 @@ public partial class MainWindow : Window
             }
         }
         Apply("Menu", settings.MenuFont);
+        resources["Size.MenuSub"] = Math.Max(11.0, settings.MenuFont.Size - 1.0);
         Apply("ChatBody", settings.ChatFont);
         Apply("TimelineBody", settings.TimelineFont);
         resources["Size.TimelineName"] = settings.TimelineFont.Size + 2;
@@ -1003,10 +1006,22 @@ public partial class MainWindow : Window
 
     private void UpdateBackground() => viewModel.SetBackground(!IsVisible || WindowState == WindowState.Minimized);
 
-    /// <summary>The background only drifts when it can be seen and nobody asked for less motion.</summary>
+    private void OnReducedMotionChanged()
+    {
+        if (isClosed) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            if (!Dispatcher.HasShutdownStarted) _ = Dispatcher.BeginInvoke(UpdateAmbient);
+            return;
+        }
+
+        UpdateAmbient();
+    }
+
+    /// <summary>The background only drifts when it can actually be seen (active main window with see-through glass) and motion is not reduced.</summary>
     private void UpdateAmbient() => Backdrop.SetAmbient(
         viewModel.Settings.IsAmbientMotion && IsActive && WindowState != WindowState.Minimized
-        && appearance.MaterialActive && !Motion.IsReduced);
+        && appearance.SeeThroughActive && !Motion.IsReduced);
 
     /// <summary>
     /// 搜索聊天记录 (2026-11-10): Ctrl+F anywhere in the window — rail, chat or right panel — opens the chat's search palette.

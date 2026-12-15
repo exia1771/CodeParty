@@ -42,12 +42,18 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
-        <!-- 二级分组标题：纯标签，常展开、不可点击、无展开 / 收起箭头 -->
+        <!-- 二级分组标题：一级纯标签，与普通一级项保持同级层次，常展开、不可点击、无展开 / 收起箭头 -->
         <Style x:Key="NavGroupHeader" TargetType="StackPanel">
             <Setter Property="Orientation" Value="Horizontal" />
-            <Setter Property="Margin" Value="10,10,10,3" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.TextSubtle}" />
+            <Setter Property="Margin" Value="10,10,10,4" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="TextElement.FontFamily" Value="{DynamicResource Font.Menu}" />
             <Setter Property="TextElement.FontSize" Value="{DynamicResource Size.Menu}" />
+            <Setter Property="TextElement.FontWeight" Value="SemiBold" />
+        </Style>
+        <Style x:Key="NavGroupIcon" TargetType="TextBlock" BasedOn="{StaticResource NavIcon}">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="FontWeight" Value="Normal" />
         </Style>
         <!-- 左栏搜索框：柔和下沉圆角底，左侧留出放大镜，右侧留出清除按钮（FormTextBox 的 Padding 会在外框与文字宿主各算一次，故取一半） -->
         <Style x:Key="NavSearchBox" TargetType="TextBox" BasedOn="{StaticResource FormTextBox}">
@@ -191,6 +197,17 @@
             <Setter Property="CornerRadius" Value="0,0,11,11" />
             <Setter Property="Padding" Value="18,6,18,8" />
         </Style>
+        <Style x:Key="SettingPrimaryTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="15.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="SettingSwitch" TargetType="CheckBox" BasedOn="{StaticResource ToggleSwitch}">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="14.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
         <Style x:Key="RowLabel" TargetType="TextBlock">
             <Setter Property="FontSize" Value="14" />
             <Setter Property="FontWeight" Value="Normal" />
@@ -202,6 +219,65 @@
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextSubtle}" />
             <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="Margin" Value="0,2,0,0" />
+        </Style>
+        <!-- 设置页紧凑单行输入框：与 Secondary.ComboBox 保持一致的 34px 高度与 8px 圆角，避免外框与 PART_ContentHost 双重计算 Padding -->
+        <Style x:Key="SettingsTextBox" TargetType="TextBox">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Frame" CornerRadius="8" Background="{DynamicResource Brush.Surface.Card}"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" MinHeight="{TemplateBinding MinHeight}">
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                <Setter TargetName="Frame" Property="BorderThickness" Value="1.5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SettingsPasswordBox" TargetType="PasswordBox">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource Brush.AccentStrong}" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="PasswordBox">
+                        <Border x:Name="Frame" CornerRadius="8" Background="{DynamicResource Brush.Surface.Card}"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" MinHeight="{TemplateBinding MinHeight}">
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                <Setter TargetName="Frame" Property="BorderThickness" Value="1.5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </Window.Resources>
 
@@ -248,9 +324,9 @@
                             </RadioButton>
 
                             <!-- 扩展：常展开的二级分组（MCP / Skill） -->
-                            <StackPanel x:Name="ExtensionsSubItems" Visibility="{Binding Nav[ExtensionsGroup], Converter={StaticResource VisibleWhen}}">
+                            <StackPanel x:Name="ExtensionsSubItems" Margin="0,0,0,4" Visibility="{Binding Nav[ExtensionsGroup], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Style="{StaticResource NavGroupHeader}">
-                                    <TextBlock Style="{StaticResource NavIcon}" Text="&#xE74C;" /><TextBlock Text="{loc:T Settings.0316}" VerticalAlignment="Center" />
+                                    <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE74C;" /><TextBlock Text="{loc:T Settings.0316}" VerticalAlignment="Center" />
                                 </StackPanel>
                                 <RadioButton x:Name="McpCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsExtensionsCategory}"
                                              Content="MCP" AutomationProperties.Name="{loc:T Settings.0317}" Visibility="{Binding Nav[Extensions], Converter={StaticResource VisibleWhen}}" />
@@ -259,9 +335,9 @@
                             </StackPanel>
 
                             <!-- Decision API：常展开的二级分组（Provider / 预设）；只在 实验室 开启后显示 -->
-                            <StackPanel x:Name="DecisionSubItems" Visibility="{Binding Nav[DecisionGroup], Converter={StaticResource VisibleWhen}}">
+                            <StackPanel x:Name="DecisionSubItems" Margin="0,0,0,4" Visibility="{Binding Nav[DecisionGroup], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Style="{StaticResource NavGroupHeader}">
-                                    <TextBlock Style="{StaticResource NavIcon}" Text="&#xE9D5;" /><TextBlock Text="Decision API" VerticalAlignment="Center" />
+                                    <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE9D5;" /><TextBlock Text="Decision API" VerticalAlignment="Center" />
                                 </StackPanel>
                                 <RadioButton x:Name="DecisionProvidersCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category" IsChecked="{Binding IsDecisionProvidersCategory}"
                                              Content="Provider" AutomationProperties.Name="Decision API：Provider" Visibility="{Binding Nav[DecisionProviders], Converter={StaticResource VisibleWhen}}" />
@@ -278,9 +354,9 @@
                                 <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE968;" /><TextBlock Text="{loc:T Settings.0321}" VerticalAlignment="Center" /></StackPanel>
                             </RadioButton>
                             <!-- Key Vault：常驻展开的二级分组（网站账号 / 其他凭据） -->
-                            <StackPanel x:Name="KeyVaultSubItems" Visibility="{Binding Nav[KeyVaultGroup], Converter={StaticResource VisibleWhen}}">
+                            <StackPanel x:Name="KeyVaultSubItems" Margin="0,0,0,4" Visibility="{Binding Nav[KeyVaultGroup], Converter={StaticResource VisibleWhen}}">
                                 <StackPanel Style="{StaticResource NavGroupHeader}">
-                                    <TextBlock Style="{StaticResource NavIcon}" Text="&#xE72E;" /><TextBlock Text="{loc:T Settings.0569}" VerticalAlignment="Center" />
+                                    <TextBlock Style="{StaticResource NavGroupIcon}" Text="&#xE72E;" /><TextBlock Text="{loc:T Settings.0569}" VerticalAlignment="Center" />
                                 </StackPanel>
                                 <RadioButton x:Name="KeyVaultWebsiteCategory" Style="{StaticResource Secondary.NavSubItem}" GroupName="Category"
                                              Content="{loc:T KeyVault.Website.Title}" AutomationProperties.Name="{loc:T KeyVault.Website.Title}"
@@ -927,140 +1003,203 @@
                             </Border>
                         </StackPanel>
 
-                        <!-- 连接服务（2026-11-08 Exia 决定拆分服务端与客户端） -->
-                        <StackPanel DataContext="{Binding Server}" behaviors:Motion.RevealOffsetY="6"
+                        <!-- 连接服务：沿用 CardFlush 分行卡片，整合状态、地址、唯一连接方式、授权令牌（含新设备初始化）、测试/保存与本机身份 -->
+                        <StackPanel x:Name="ServerPanel" DataContext="{Binding Server}" behaviors:Motion.RevealOffsetY="6"
                                     Visibility="{Binding DataContext.AllSettings.IsServerCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
 
-                            <!-- 当前状态：图标 + 文字，不只靠颜色 -->
-                            <Border Style="{StaticResource Group}" DataContext="{Binding Connection}">
-                                <StackPanel>
-                                    <DockPanel>
-                                        <Button DockPanel.Dock="Right" Content="{loc:T Chat.0654}" Style="{StaticResource CardSecondaryButton}"
-                                                Command="{Binding DataContext.Server.ReconnectCommand, ElementName=Root}" AutomationProperties.Name="{loc:T Chat.0655}" />
-                                        <Button DockPanel.Dock="Right" Content="{loc:T Chat.0650}" Style="{StaticResource CardPrimaryButton}" Margin="0,0,8,0"
-                                                Visibility="{Binding IsIncompatible, Converter={StaticResource VisibleWhen}}"
-                                                Command="{Binding DataContext.OpenUpdateSettingsCommand, ElementName=Root}"
-                                                AutomationProperties.Name="{loc:T Chat.0651}" />
-                                        <TextBlock x:Name="ServerStateIcon" FontSize="15" VerticalAlignment="Center" Margin="0,0,10,0" Focusable="False" IsHitTestVisible="False">
-                                            <TextBlock.Style>
-                                                <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
-                                                    <Setter Property="Text" Value="&#xE783;" />
-                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding IsConnected}" Value="True">
-                                                            <Setter Property="Text" Value="&#xE73E;" />
-                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
-                                                        </DataTrigger>
-                                                        <DataTrigger Binding="{Binding IsRetrying}" Value="True">
-                                                            <Setter Property="Text" Value="&#xE72C;" />
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </TextBlock.Style>
-                                        </TextBlock>
-                                        <TextBlock x:Name="ServerStateText" Text="{Binding StatusText}" Style="{StaticResource Text.Body}" TextWrapping="Wrap" VerticalAlignment="Center"
-                                                   behaviors:LiveRegion.IsLive="True" AutomationProperties.Name="{loc:F Settings.0406, Path=StatusText}" />
-                                    </DockPanel>
-                                    <TextBlock Text="{Binding ServerVersionText}" Style="{StaticResource Text.Caption}" Margin="0,6,0,0"
-                                               Visibility="{Binding ServerVersionText, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBlock x:Name="ServerRouteText" Text="{Binding RouteText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,6,0,0"
-                                               Visibility="{Binding RouteText, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBlock x:Name="ServerErrorDetail" Text="{Binding ErrorDetail}" Style="{StaticResource FieldError}" TextWrapping="Wrap"
-                                               Visibility="{Binding ErrorDetail, Converter={StaticResource VisibleWhen}}" />
-                                </StackPanel>
-                            </Border>
-
-                            <!-- 本机身份与租户 -->
-                            <Border Style="{StaticResource Group}">
-                                <StackPanel>
-                                    <TextBlock Text="{loc:T Settings.0407}" Style="{StaticResource Secondary.FieldLabel}" />
-                                    <Grid Margin="0,4,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
-                                        </Grid.RowDefinitions>
-                                        <TextBlock Text="{loc:T Settings.0408}" Style="{StaticResource Text.Caption}" Margin="0,0,14,4" VerticalAlignment="Center" />
-                                        <TextBox x:Name="ClientIdText" Grid.Column="1" Text="{Binding ClientIdText, Mode=OneWay}" IsReadOnly="True" BorderThickness="0"
-                                                 Background="Transparent" Foreground="{DynamicResource Brush.Text}" FontFamily="{StaticResource Font.Code}" Margin="0,0,0,4"
-                                                 AutomationProperties.Name="{loc:T Settings.0409}" />
-                                        <TextBlock Grid.Row="1" Text="{loc:T Settings.0410}" Style="{StaticResource Text.Caption}" Margin="0,0,14,0" VerticalAlignment="Center" />
-                                        <TextBox x:Name="TenantIdText" Grid.Row="1" Grid.Column="1" Text="{Binding TenantText, Mode=OneWay}" IsReadOnly="True" BorderThickness="0"
-                                                 Background="Transparent" Foreground="{DynamicResource Brush.Text}" FontFamily="{StaticResource Font.Code}"
-                                                 AutomationProperties.Name="{loc:T Settings.0411}" />
-                                    </Grid>
-                                    <TextBlock Text="{Binding TenantNote}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,8,0,0" />
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource Group}">
-                                <StackPanel>
-                                    <TextBlock Text="{loc:T Settings.0412}" Style="{StaticResource Secondary.FieldLabel}" />
-                                    <TextBox x:Name="ServerUrlBox" Style="{StaticResource FormTextBox}" Margin="0,4,0,0"
-                                             Text="{Binding UrlDraft, UpdateSourceTrigger=PropertyChanged}" MaxLength="300"
-                                             AutomationProperties.Name="{loc:T Settings.0412}" AutomationProperties.HelpText="{loc:T Settings.0414}" />
-
-                                    <!-- 2026-11-26：客户端代理移到「代理」页，这里只显示当前方式（含代理页未保存的修改）并提供跳转 -->
-                                    <TextBlock Text="{loc:T Settings.0382}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,16,0,0" />
-                                    <DockPanel Margin="0,6,0,0">
-                                        <Button x:Name="EditClientProxy" DockPanel.Dock="Right" Content="{loc:T Settings.0415}" Style="{StaticResource CardSecondaryButton}" VerticalAlignment="Center"
-                                                Command="{Binding DataContext.AllSettings.OpenProxyCommand, ElementName=Root}"
-                                                AutomationProperties.Name="{loc:T Settings.0415}" AutomationProperties.HelpText="{loc:T Settings.0416}" />
-                                        <StackPanel VerticalAlignment="Center">
-                                            <TextBlock x:Name="ClientProxySummary" Text="{Binding ProxySummaryText}" Style="{StaticResource Text.Body}" TextWrapping="Wrap"
-                                                       AutomationProperties.Name="{loc:F Settings.0417, Path=ProxySummaryText}" />
-                                            <TextBlock x:Name="ClientProxyUnsaved" Text="{loc:T Settings.0418}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                                       Visibility="{Binding HasUnsavedProxyChange, Converter={StaticResource VisibleWhen}}" />
-                                        </StackPanel>
-                                    </DockPanel>
-
-                                    <TextBlock Text="{loc:T Settings.0419}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,16,0,0" />
-                                    <PasswordBox x:Name="ServerTokenBox" Style="{StaticResource FormPasswordBox}" Margin="0,4,0,0"
-                                                 AutomationProperties.Name="{loc:T Settings.0420}" AutomationProperties.HelpText="{Binding TokenHint}" />
-
-                                    <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
-                                        <Button x:Name="TestServer" Content="{loc:T Settings.0392}" Style="{StaticResource CardSecondaryButton}" MinWidth="96"
-                                                Command="{Binding TestCommand}" AutomationProperties.Name="{loc:T Settings.0392}" />
-                                        <Button x:Name="SaveServer" Content="{loc:T Settings.0421}" Style="{StaticResource CardPrimaryButton}" MinWidth="110" Margin="10,0,0,0"
-                                                Command="{Binding SaveCommand}" AutomationProperties.Name="{loc:T Settings.0421}" />
-                                        <TextBlock Text="{loc:T Common.Processing}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="12,0,0,0"
-                                                   Visibility="{Binding IsBusy, Converter={StaticResource VisibleWhen}}" />
+                            <!-- 卡片 1：当前连接状态（图标 + 文字，不只靠颜色；不再重复显示连接方式） -->
+                            <Border x:Name="ServerStatusCard" Style="{StaticResource CardFlush}" DataContext="{Binding Connection}">
+                                <Border Style="{StaticResource CardFirstRow}">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                <Button x:Name="ServerIncompatibleUpdateButton" Content="{loc:T Chat.0650}" Style="{StaticResource CardPrimaryButton}" Margin="0,0,8,0"
+                                                        Visibility="{Binding IsIncompatible, Converter={StaticResource VisibleWhen}}"
+                                                        Command="{Binding DataContext.OpenUpdateSettingsCommand, ElementName=Root}"
+                                                        AutomationProperties.Name="{loc:T Chat.0651}" />
+                                                <Button x:Name="ReconnectServerButton" Content="{loc:T Chat.0654}" Style="{StaticResource CardSecondaryButton}"
+                                                        Command="{Binding DataContext.Server.ReconnectCommand, ElementName=Root}"
+                                                        AutomationProperties.Name="{loc:T Chat.0655}" />
+                                            </StackPanel>
+                                            <DockPanel VerticalAlignment="Center">
+                                                <Border DockPanel.Dock="Left" Width="34" Height="34" CornerRadius="8" Margin="0,0,12,0" VerticalAlignment="Center"
+                                                        Background="{DynamicResource Brush.Surface.Sunken}">
+                                                    <TextBlock x:Name="ServerStateIcon" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" Focusable="False" IsHitTestVisible="False">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Icon}">
+                                                                <Setter Property="Text" Value="&#xE783;" />
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                                                        <Setter Property="Text" Value="&#xE73E;" />
+                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsRetrying}" Value="True">
+                                                                        <Setter Property="Text" Value="&#xE72C;" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </Border>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock x:Name="ServerStateText" Text="{Binding StatusText}" Style="{StaticResource SettingPrimaryTitle}"
+                                                               behaviors:LiveRegion.IsLive="True" AutomationProperties.Name="{loc:F Settings.0406, Path=StatusText}" />
+                                                    <TextBlock x:Name="ServerVersionText" Text="{Binding ServerVersionText}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
+                                                               Visibility="{Binding ServerVersionText, Converter={StaticResource VisibleWhen}}" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </DockPanel>
+                                        <TextBlock x:Name="ServerErrorDetail" Text="{Binding ErrorDetail}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                                   Visibility="{Binding ErrorDetail, Converter={StaticResource VisibleWhen}}" />
                                     </StackPanel>
-                                    <TextBlock x:Name="ServerTestResult" behaviors:LiveRegion.IsLive="True" Text="{Binding TestResult}" TextWrapping="Wrap" Margin="2,8,0,0"
-                                               Visibility="{Binding TestResult, Converter={StaticResource VisibleWhen}}">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
-                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding TestSucceeded}" Value="True">
-                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                    <TextBlock x:Name="ServerError" behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}"
-                                               Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                                </Border>
+                            </Border>
+
+                            <!-- 卡片 2：连接配置流程（地址 → 连接方式/代理 → 授权令牌与初始化 → 测试与保存） -->
+                            <Border x:Name="ServerConfigCard" Style="{StaticResource CardFlush}">
+                                <StackPanel>
+                                    <!-- 服务器地址 -->
+                                    <Border Style="{StaticResource CardFirstRow}">
+                                        <StackPanel>
+                                            <TextBlock Text="{loc:T Settings.0412}" Style="{StaticResource SettingPrimaryTitle}" />
+                                            <TextBlock Text="{loc:T Settings.0413}" Style="{StaticResource RowSub}" Margin="0,2,0,8" />
+                                            <TextBox x:Name="ServerUrlBox" Style="{StaticResource SettingsTextBox}"
+                                                     Text="{Binding UrlDraft, UpdateSourceTrigger=PropertyChanged}" MaxLength="300"
+                                                     AutomationProperties.Name="{loc:T Settings.0412}" AutomationProperties.HelpText="{loc:T Settings.0414}" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 连接方式（整合为唯一展示入口，跳转「代理」页修改并共享同一份草稿） -->
+                                    <Border Style="{StaticResource CardRow}">
+                                        <DockPanel>
+                                            <Button x:Name="EditClientProxy" DockPanel.Dock="Right" Content="{loc:T Settings.0415}" Style="{StaticResource CardSecondaryButton}"
+                                                    VerticalAlignment="Center" Margin="12,0,0,0"
+                                                    Command="{Binding DataContext.AllSettings.OpenProxyCommand, ElementName=Root}"
+                                                    AutomationProperties.Name="{loc:T Settings.0415}" AutomationProperties.HelpText="{loc:T Settings.0416}" />
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="{loc:T Settings.0382}" Style="{StaticResource SettingPrimaryTitle}" />
+                                                <TextBlock x:Name="ClientProxySummary" Text="{Binding ProxySummaryText}" Style="{StaticResource Text.Body}" FontSize="13.5"
+                                                           TextWrapping="Wrap" Margin="0,3,0,0"
+                                                           AutomationProperties.Name="{loc:F Settings.0417, Path=ProxySummaryText}" />
+                                                <TextBlock x:Name="ServerProxyBypassNote" Text="{loc:T Settings.0390}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
+                                                           Visibility="{Binding ShowProxyBypassNote, Converter={StaticResource VisibleWhen}}" />
+                                                <TextBlock x:Name="ClientProxyUnsaved" Text="{loc:T Settings.0418}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
+                                                           Foreground="{DynamicResource Brush.Warning}"
+                                                           Visibility="{Binding HasUnsavedProxyChange, Converter={StaticResource VisibleWhen}}" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+
+                                    <!-- 授权令牌 + 新设备初始化 -->
+                                    <Border Style="{StaticResource CardRow}">
+                                        <StackPanel>
+                                            <DockPanel Margin="0,0,0,8">
+                                                <Button x:Name="InitializeServerToken" DockPanel.Dock="Right" Content="{loc:T Settings.Server.Initialize}" Style="{StaticResource CardSecondaryButton}"
+                                                        VerticalAlignment="Center" Margin="12,0,0,0"
+                                                        Command="{Binding InitializeCommand}" ToolTip="{Binding InitializeHelpText}"
+                                                        AutomationProperties.Name="{loc:T Settings.Server.Initialize}"
+                                                        AutomationProperties.HelpText="{Binding InitializeHelpText}" />
+                                                <TextBlock Text="{loc:T Settings.0419}" Style="{StaticResource SettingPrimaryTitle}" VerticalAlignment="Center" />
+                                            </DockPanel>
+                                            <PasswordBox x:Name="ServerTokenBox" Style="{StaticResource SettingsPasswordBox}"
+                                                         AutomationProperties.Name="{loc:T Settings.0420}" AutomationProperties.HelpText="{Binding TokenHint}" />
+                                            <TextBlock x:Name="ServerTokenHint" Text="{Binding TokenHint}" Style="{StaticResource RowSub}" Margin="0,6,0,0" />
+                                            <TextBlock x:Name="ServerInitNotice" behaviors:LiveRegion.IsLive="True" Text="{Binding InitNotice}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                       Visibility="{Binding InitNotice, Converter={StaticResource VisibleWhen}}">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding InitSucceeded}" Value="True">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 底部操作栏：测试连接 + 保存并连接 + 即时结果 -->
+                                    <Border Style="{StaticResource CardNest}" Padding="18,12">
+                                        <StackPanel>
+                                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button x:Name="TestServer" Content="{loc:T Settings.0392}" Style="{StaticResource CardSecondaryButton}" MinWidth="92" Margin="0,0,8,0"
+                                                        Command="{Binding TestCommand}" AutomationProperties.Name="{loc:T Settings.0392}" />
+                                                <Button x:Name="SaveServer" Content="{loc:T Settings.0421}" Style="{StaticResource CardPrimaryButton}" MinWidth="108"
+                                                        Command="{Binding SaveCommand}" AutomationProperties.Name="{loc:T Settings.0421}" />
+                                                <TextBlock Text="{loc:T Common.Processing}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="12,0,0,0"
+                                                           Visibility="{Binding IsBusy, Converter={StaticResource VisibleWhen}}" />
+                                            </WrapPanel>
+                                            <TextBlock x:Name="ServerTestResult" behaviors:LiveRegion.IsLive="True" Text="{Binding TestResult}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                                       Visibility="{Binding TestResult, Converter={StaticResource VisibleWhen}}">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding TestSucceeded}" Value="True">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <TextBlock x:Name="ServerError" behaviors:LiveRegion.IsLive="True" Text="{Binding Error}" Style="{StaticResource FieldError}" Margin="0,8,0,0"
+                                                       Visibility="{Binding Error, Converter={StaticResource VisibleWhen}}" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 卡片 3：本机身份与租户（独立设备只读信息，不打断上方配置流程） -->
+                            <Border x:Name="ServerIdentityCard" Style="{StaticResource CardFlush}">
+                                <StackPanel>
+                                    <Border Style="{StaticResource CardFirstRow}" Padding="18,12">
+                                        <StackPanel>
+                                            <TextBlock Text="{loc:T Settings.0407}" Style="{StaticResource SettingPrimaryTitle}" />
+                                            <TextBlock Text="{Binding TenantNote}" Style="{StaticResource RowSub}" Margin="0,3,0,0" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource CardNest}" Padding="18,10">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Text="{loc:T Settings.0408}" Style="{StaticResource Text.Caption}" Margin="0,0,14,6" VerticalAlignment="Center" />
+                                            <TextBox x:Name="ClientIdText" Grid.Column="1" Text="{Binding ClientIdText, Mode=OneWay}" IsReadOnly="True" BorderThickness="0"
+                                                     Background="Transparent" Foreground="{DynamicResource Brush.Text}" FontFamily="{StaticResource Font.Code}" FontSize="12.5"
+                                                     TextWrapping="Wrap" Margin="0,0,0,6"
+                                                     AutomationProperties.Name="{loc:T Settings.0409}" />
+                                            <TextBlock Grid.Row="1" Text="{loc:T Settings.0410}" Style="{StaticResource Text.Caption}" Margin="0,0,14,0" VerticalAlignment="Center" />
+                                            <TextBox x:Name="TenantIdText" Grid.Row="1" Grid.Column="1" Text="{Binding TenantText, Mode=OneWay}" IsReadOnly="True" BorderThickness="0"
+                                                     Background="Transparent" Foreground="{DynamicResource Brush.Text}" FontFamily="{StaticResource Font.Code}" FontSize="12.5"
+                                                     TextWrapping="Wrap"
+                                                     AutomationProperties.Name="{loc:T Settings.0411}" />
+                                        </Grid>
+                                    </Border>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
 
-                        <!-- 外观：主题与语言、分层字体、界面效果分圆角卡片排布，去掉冗余状态与冗长悬停提示 -->
+                        <!-- 外观：主题与语言、分层字体、界面效果分圆角卡片排布；仅对不易从外观直接辨认的选项保留简短说明 -->
                         <StackPanel Visibility="{Binding IsAppearance, Converter={StaticResource VisibleWhen}}" behaviors:Motion.RevealOffsetY="6">
                             <Border Style="{StaticResource CardFlush}">
                                 <StackPanel DataContext="{Binding Settings}">
                                     <Border x:Name="AppearanceThemeRow" Style="{StaticResource CardFirstRow}">
                                         <StackPanel>
-                                            <TextBlock Text="{loc:T Settings.0422}" Style="{StaticResource RowLabel}" Margin="0,0,0,10" />
+                                            <TextBlock x:Name="ThemeSectionTitle" Text="{loc:T Settings.0422}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,0,10" />
                                             <settings:ThemeSelector />
                                         </StackPanel>
                                     </Border>
                                     <Border x:Name="AppearanceLanguageRow" Style="{StaticResource CardRow}">
                                         <StackPanel>
-                                            <TextBlock Text="{loc:T Language.SectionTitle}" Style="{StaticResource RowLabel}" Margin="0,0,0,10" />
+                                            <TextBlock x:Name="LanguageSectionTitle" Text="{loc:T Language.SectionTitle}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,0,10" />
                                             <Border x:Name="LanguageSelectorGroup" Style="{StaticResource SettingsSegmentGroup}" MinWidth="348" Width="348" HorizontalAlignment="Left">
                                                 <UniformGrid Columns="3">
                                                     <RadioButton x:Name="LanguageSystemOption" Style="{StaticResource SettingsSegment}" GroupName="DisplayLanguage"
@@ -1080,7 +1219,7 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- 字体：菜单、会话正文、轨迹正文各自独立圆角卡片，上层放名称/字号/重置，下层沿用浅底缩进子区分行排布中英文字体 -->
+                            <!-- 字体：菜单、会话正文、轨迹正文各自独立圆角卡片，上层主标题加粗放大并与字号/重置区拉开层次，下层浅底缩进子区排布中英文字体 -->
                             <ItemsControl x:Name="FontOptions" ItemsSource="{Binding Settings.TextFonts}" Focusable="False">
                                 <ItemsControl.Resources>
                                     <DataTemplate x:Key="FontName">
@@ -1105,17 +1244,17 @@
                                                     <DockPanel>
                                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                                             <TextBox x:Name="FontPixels" Width="54" MinHeight="30" Padding="4,0" VerticalContentAlignment="Center"
-                                                                     TextAlignment="Center" FontSize="13.5" Style="{StaticResource FormTextBox}"
+                                                                     TextAlignment="Center" FontSize="13" Style="{StaticResource FormTextBox}"
                                                                      Text="{Binding Size, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                                      LostKeyboardFocus="OnFontSizeLostFocus" AutomationProperties.Name="{Binding SizeLabel}" />
-                                                            <TextBlock Text="px" FontSize="12.5" Foreground="{DynamicResource Brush.TextSubtle}"
+                                                            <TextBlock Text="px" FontSize="12" Foreground="{DynamicResource Brush.TextSubtle}"
                                                                        VerticalAlignment="Center" Margin="6,0,6,0" />
                                                             <Button Style="{StaticResource IconButton}" Width="28" Height="28"
                                                                     Command="{Binding ResetSize}" AutomationProperties.Name="{Binding ResetLabel}" ToolTip="{Binding ResetLabel}">
                                                                 <controls:HubIcon Kind="Refresh" Width="14" Height="14" />
                                                             </Button>
                                                         </StackPanel>
-                                                        <TextBlock x:Name="AreaLabel" Text="{Binding Label}" Style="{StaticResource RowLabel}"
+                                                        <TextBlock x:Name="AreaLabel" Text="{Binding Label}" Style="{StaticResource SettingPrimaryTitle}"
                                                                    VerticalAlignment="Center" Margin="0,0,12,0" />
                                                     </DockPanel>
                                                 </Border>
@@ -1128,7 +1267,7 @@
                                                                     <ColumnDefinition Width="*" MinWidth="12" />
                                                                     <ColumnDefinition Width="100*" MaxWidth="248" />
                                                                 </Grid.ColumnDefinitions>
-                                                                <TextBlock Grid.Column="0" Text="{loc:T Settings.ChineseFont}" FontSize="13.5"
+                                                                <TextBlock x:Name="ChineseFontLabel" Grid.Column="0" Text="{loc:T Settings.ChineseFont}" FontSize="13" FontWeight="Normal"
                                                                            Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                                                                 <ComboBox x:Name="ChineseFamilyPicker" Grid.Column="2" Style="{StaticResource FontPicker}"
                                                                           HorizontalAlignment="Stretch"
@@ -1140,7 +1279,7 @@
                                                                     <ColumnDefinition Width="*" MinWidth="12" />
                                                                     <ColumnDefinition Width="100*" MaxWidth="248" />
                                                                 </Grid.ColumnDefinitions>
-                                                                <TextBlock Grid.Column="0" Text="{loc:T Settings.EnglishFont}" FontSize="13.5"
+                                                                <TextBlock x:Name="EnglishFontLabel" Grid.Column="0" Text="{loc:T Settings.EnglishFont}" FontSize="13" FontWeight="Normal"
                                                                            Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                                                                 <ComboBox x:Name="FamilyPicker" Grid.Column="2" Style="{StaticResource FontPicker}"
                                                                           HorizontalAlignment="Stretch"
@@ -1158,23 +1297,35 @@
                             <Border Style="{StaticResource CardFlush}">
                                 <StackPanel DataContext="{Binding Settings}">
                                     <Border Style="{StaticResource CardFirstRow}">
-                                        <CheckBox Style="{StaticResource ToggleSwitch}" Padding="0" Content="{loc:T Settings.0423}" IsChecked="{Binding IsMaterialEnabled}"
-                                                  AutomationProperties.Name="{loc:T Settings.0423}" />
+                                        <StackPanel>
+                                            <CheckBox x:Name="GlassMaterialToggle" Style="{StaticResource SettingSwitch}" Content="{loc:T Settings.0423}" IsChecked="{Binding IsMaterialEnabled}"
+                                                      AutomationProperties.Name="{loc:T Settings.0423}" />
+                                            <TextBlock x:Name="GlassMaterialHint" Text="{loc:T Settings.Appearance.MaterialHint}" Style="{StaticResource RowSub}" Margin="0,4,54,0" />
+                                        </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource CardRow}">
-                                        <CheckBox Style="{StaticResource ToggleSwitch}" Padding="0" Content="{loc:T Settings.0424}" IsChecked="{Binding IsSeeThroughGlass}"
-                                                  AutomationProperties.Name="{loc:T Settings.0424}" />
+                                        <StackPanel>
+                                            <CheckBox x:Name="SeeThroughGlassToggle" Style="{StaticResource SettingSwitch}" Content="{loc:T Settings.0424}" IsChecked="{Binding IsSeeThroughGlass}"
+                                                      AutomationProperties.Name="{loc:T Settings.0424}" />
+                                            <TextBlock x:Name="SeeThroughGlassHint" Text="{loc:T Settings.Appearance.SeeThroughHint}" Style="{StaticResource RowSub}" Margin="0,4,54,0" />
+                                        </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource CardRow}">
-                                        <CheckBox Style="{StaticResource ToggleSwitch}" Padding="0" Content="{loc:T Settings.0427}" IsChecked="{Binding IsReducedMotion}"
-                                                  AutomationProperties.Name="{loc:T Settings.0427}" />
+                                        <StackPanel>
+                                            <CheckBox x:Name="ReducedMotionToggle" Style="{StaticResource SettingSwitch}" Content="{loc:T Settings.0427}" IsChecked="{Binding IsReducedMotion}"
+                                                      AutomationProperties.Name="{loc:T Settings.0427}" />
+                                            <TextBlock x:Name="ReducedMotionHint" Text="{loc:T Settings.Appearance.ReducedMotionHint}" Style="{StaticResource RowSub}" Margin="0,4,54,0" />
+                                        </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource CardRow}">
-                                        <CheckBox Style="{StaticResource ToggleSwitch}" Padding="0" Content="{loc:T Settings.0429}" IsChecked="{Binding IsAmbientMotion}"
-                                                  AutomationProperties.Name="{loc:T Settings.0429}" />
+                                        <StackPanel>
+                                            <CheckBox x:Name="AmbientMotionToggle" Style="{StaticResource SettingSwitch}" Content="{loc:T Settings.0429}" IsChecked="{Binding IsAmbientMotion}"
+                                                      AutomationProperties.Name="{loc:T Settings.0429}" />
+                                            <TextBlock x:Name="AmbientMotionHint" Text="{loc:T Settings.Appearance.AmbientMotionHint}" Style="{StaticResource RowSub}" Margin="0,4,54,0" />
+                                        </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource CardRow}">
-                                        <CheckBox Style="{StaticResource ToggleSwitch}" Padding="0" Content="{loc:T Settings.0431}" IsChecked="{Binding ShowFriendActivity}"
+                                        <CheckBox x:Name="FriendActivityToggle" Style="{StaticResource SettingSwitch}" Content="{loc:T Settings.0431}" IsChecked="{Binding ShowFriendActivity}"
                                                   AutomationProperties.Name="{loc:T Settings.0431}" />
                                     </Border>
                                 </StackPanel>
@@ -1434,7 +1585,7 @@
                             <Border Style="{StaticResource Group}" Margin="0,0,0,14">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,10">
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                                        <StackPanel x:Name="UpdateHeaderActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="14,0,0,0">
                                             <Button x:Name="OpenReleasePageButton" Content="{loc:T Settings.0563}" Style="{StaticResource CardSecondaryButton}" Margin="0,0,8,0"
                                                     Command="{Binding OpenReleasePageCommand}"
                                                     AutomationProperties.Name="{loc:T Settings.0564}" />
@@ -1443,8 +1594,8 @@
                                                     AutomationProperties.Name="{loc:T Chat.0650}"
                                                     AutomationProperties.HelpText="{Binding CheckButtonToolTip}" />
                                         </StackPanel>
-                                        <StackPanel Margin="0,0,14,0">
-                                            <TextBlock x:Name="CurrentVersionText" Text="{Binding CurrentVersionText}" FontSize="14.5" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}" />
+                                        <StackPanel>
+                                            <TextBlock x:Name="CurrentVersionText" Text="{Binding CurrentVersionText}" FontSize="14.5" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" />
                                             <TextBlock Text="{Binding InstallSourceText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,3,0,0" />
                                             <TextBlock x:Name="UpdateTargetText" Text="{Binding ServerTargetText}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                         </StackPanel>
@@ -1456,8 +1607,8 @@
 
                                     <Border Style="{StaticResource Secondary.HairlineDivider}" Margin="0,12,0,10" />
 
-                                    <DockPanel Margin="0,0,0,10">
-                                        <Border DockPanel.Dock="Right" Style="{StaticResource SettingsSegmentGroup}" Width="312" VerticalAlignment="Center" Margin="14,0,0,0">
+                                    <DockPanel x:Name="UpdateSourceRow" Margin="0,0,0,10">
+                                        <Border x:Name="UpdateSourceSegment" DockPanel.Dock="Right" Style="{StaticResource SettingsSegmentGroup}" Width="312" VerticalAlignment="Center" Margin="14,0,0,0">
                                             <UniformGrid Columns="2">
                                                 <RadioButton x:Name="UpdateSourceGitHub" Style="{StaticResource SettingsSegment}" GroupName="UpdateSourceMode" Content="{loc:T Update.0100}"
                                                              IsChecked="{Binding IsGitHubReleasesSource}"
@@ -1469,7 +1620,7 @@
                                                              AutomationProperties.HelpText="{loc:T Settings.0562}" />
                                             </UniformGrid>
                                         </Border>
-                                        <TextBlock Text="{loc:T Settings.0560}" Style="{StaticResource RowLabel}"
+                                        <TextBlock x:Name="UpdateSourceLabel" Text="{loc:T Settings.0560}" Style="{StaticResource RowLabel}"
                                                    VerticalAlignment="Center" />
                                     </DockPanel>
 
@@ -1514,18 +1665,56 @@
                             <Border x:Name="AvailableUpdateCard" Style="{StaticResource Group}" Margin="0,0,0,14"
                                     Visibility="{Binding ShowUpdateCard, Converter={StaticResource VisibleWhen}}">
                                 <StackPanel>
-                                    <DockPanel Margin="0,0,0,4">
-                                        <TextBlock DockPanel.Dock="Right" Text="{Binding ChannelText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="LatestVersionHeader" Text="{Binding LatestVersionText}" FontSize="15" FontWeight="Medium" Foreground="{DynamicResource Brush.Text}" />
+                                    <!-- 主要更新操作与下载进度置于更新说明上方首屏，避免长说明把下载/安装按钮挤出视口 -->
+                                    <DockPanel Margin="0,0,0,6">
+                                        <WrapPanel x:Name="UpdateActionRow" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0"
+                                                   Visibility="{Binding IsInstalling, Converter={StaticResource CollapsedWhen}}">
+                                            <Button x:Name="RedownloadUpdateButton" Content="{loc:T Settings.0464}" Style="{StaticResource GhostButton}"
+                                                    Command="{Binding RedownloadCommand}" Margin="0,0,8,0"
+                                                    Visibility="{Binding CanRedownload, Converter={StaticResource VisibleWhen}}"
+                                                    AutomationProperties.Name="{loc:T Settings.0465}" />
+                                            <Button x:Name="DownloadUpdateButton" Content="{Binding DownloadButtonText}" Style="{StaticResource CardPrimaryButton}"
+                                                    Command="{Binding DownloadCommand}"
+                                                    Visibility="{Binding CanDownload, Converter={StaticResource VisibleWhen}}"
+                                                    AutomationProperties.Name="{loc:T Update.0074}" />
+                                            <Button x:Name="CancelDownloadButton" Content="{loc:T Settings.0463}" Style="{StaticResource CardSecondaryButton}"
+                                                    Command="{Binding CancelDownloadCommand}"
+                                                    Visibility="{Binding IsDownloading, Converter={StaticResource VisibleWhen}}"
+                                                    AutomationProperties.Name="{loc:T Settings.0463}" />
+                                            <Button x:Name="InstallUpdateButton" Content="{Binding InstallActionText}" Style="{StaticResource CardPrimaryButton}"
+                                                    Command="{Binding InstallCommand}" IsEnabled="{Binding CanInstall}"
+                                                    Visibility="{Binding IsReadyToInstall, Converter={StaticResource VisibleWhen}}"
+                                                    AutomationProperties.Name="{loc:T Update.0066}" />
+                                        </WrapPanel>
+                                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock x:Name="LatestVersionHeader" Text="{Binding LatestVersionText}" Style="{StaticResource SettingPrimaryTitle}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding ChannelText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                                        </WrapPanel>
                                     </DockPanel>
 
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                        <TextBlock Text="{Binding ReleasedAtText}" Style="{StaticResource Text.Caption}" Margin="0,0,14,0" />
-                                        <TextBlock Text="{Binding PackageFileName}" Style="{StaticResource Text.Caption}" Margin="0,0,14,0" />
-                                        <TextBlock Text="{Binding PackageSizeText}" Style="{StaticResource Text.Caption}" />
+                                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                        <TextBlock Text="{Binding ReleasedAtText}" Style="{StaticResource Text.Caption}" Margin="0,0,14,2" />
+                                        <TextBlock Text="{Binding PackageFileName}" Style="{StaticResource Text.Caption}" Margin="0,0,14,2" />
+                                        <TextBlock Text="{Binding PackageSizeText}" Style="{StaticResource Text.Caption}" Margin="0,0,0,2" />
+                                    </WrapPanel>
+
+                                    <StackPanel x:Name="UpdateDownloadProgress" Margin="0,0,0,10" Visibility="{Binding IsDownloading, Converter={StaticResource VisibleWhen}}">
+                                        <ProgressBar Style="{StaticResource Meter}" Value="{Binding DownloadProgress, Mode=OneWay}" Height="6" Margin="0,0,0,6" />
+                                        <TextBlock Text="{Binding DownloadProgressText}" Style="{StaticResource Text.Caption}" />
                                     </StackPanel>
 
-                                    <Border Style="{StaticResource Secondary.InsetPanel}" Margin="0,0,0,12">
+                                    <TextBlock x:Name="InstallHintText" Text="{Binding InstallHintText}"
+                                               Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
+                                               Visibility="{Binding IsReadyToInstall, Converter={StaticResource VisibleWhen}}" />
+                                    <TextBlock x:Name="InstallingStatusText" Text="{loc:T Settings.0466}" Style="{StaticResource Text.Caption}" Margin="0,0,0,10"
+                                               Visibility="{Binding IsInstalling, Converter={StaticResource VisibleWhen}}" />
+
+                                    <Border Style="{StaticResource Secondary.CalloutInfo}" Margin="0,0,0,12"
+                                            Visibility="{Binding IsPortableBuild, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock x:Name="PortableMigrationBanner" Text="{Binding PortableMigrationNotice}" Style="{StaticResource Text.Body}" FontSize="12" TextWrapping="Wrap" />
+                                    </Border>
+
+                                    <Border x:Name="ReleaseNotesContainer" Style="{StaticResource Secondary.InsetPanel}">
                                         <StackPanel>
                                             <TextBlock Text="{loc:T Settings.0462}" Style="{StaticResource Secondary.FieldLabel}" Margin="0,0,0,4" />
                                             <controls:SelectableMessage x:Name="ReleaseNotesText" HorizontalAlignment="Stretch"
@@ -1534,41 +1723,6 @@
                                                                         AutomationProperties.Name="{loc:T Settings.0462}" />
                                         </StackPanel>
                                     </Border>
-
-                                    <StackPanel Margin="0,0,0,12" Visibility="{Binding IsDownloading, Converter={StaticResource VisibleWhen}}">
-                                        <ProgressBar Style="{StaticResource Meter}" Value="{Binding DownloadProgress, Mode=OneWay}" Height="6" Margin="0,0,0,6" />
-                                        <TextBlock Text="{Binding DownloadProgressText}" Style="{StaticResource Text.Caption}" />
-                                    </StackPanel>
-
-                                    <Border Style="{StaticResource Secondary.CalloutInfo}" Margin="0,0,0,12"
-                                            Visibility="{Binding IsPortableBuild, Converter={StaticResource VisibleWhen}}">
-                                        <TextBlock x:Name="PortableMigrationBanner" Text="{Binding PortableMigrationNotice}" Style="{StaticResource Text.Body}" FontSize="12" TextWrapping="Wrap" />
-                                    </Border>
-
-                                    <StackPanel Orientation="Horizontal">
-                                        <Button x:Name="DownloadUpdateButton" Content="{Binding DownloadButtonText}" Style="{StaticResource CardPrimaryButton}"
-                                                Command="{Binding DownloadCommand}" Margin="0,0,8,0"
-                                                Visibility="{Binding CanDownload, Converter={StaticResource VisibleWhen}}"
-                                                AutomationProperties.Name="{loc:T Update.0074}" />
-                                        <Button x:Name="CancelDownloadButton" Content="{loc:T Settings.0463}" Style="{StaticResource CardSecondaryButton}"
-                                                Command="{Binding CancelDownloadCommand}" Margin="0,0,8,0"
-                                                Visibility="{Binding IsDownloading, Converter={StaticResource VisibleWhen}}"
-                                                AutomationProperties.Name="{loc:T Settings.0463}" />
-                                        <Button x:Name="InstallUpdateButton" Content="{Binding InstallActionText}" Style="{StaticResource CardPrimaryButton}"
-                                                Command="{Binding InstallCommand}" IsEnabled="{Binding CanInstall}" Margin="0,0,8,0"
-                                                Visibility="{Binding IsReadyToInstall, Converter={StaticResource VisibleWhen}}"
-                                                AutomationProperties.Name="{loc:T Update.0066}" />
-                                        <Button x:Name="RedownloadUpdateButton" Content="{loc:T Settings.0464}" Style="{StaticResource GhostButton}"
-                                                Command="{Binding RedownloadCommand}"
-                                                Visibility="{Binding CanRedownload, Converter={StaticResource VisibleWhen}}"
-                                                AutomationProperties.Name="{loc:T Settings.0465}" />
-                                    </StackPanel>
-
-                                    <TextBlock Text="{Binding InstallHintText}"
-                                               Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,10,0,0"
-                                               Visibility="{Binding IsReadyToInstall, Converter={StaticResource VisibleWhen}}" />
-                                    <TextBlock Text="{loc:T Settings.0466}" Style="{StaticResource Text.Caption}" Margin="0,8,0,0"
-                                               Visibility="{Binding IsInstalling, Converter={StaticResource VisibleWhen}}" />
                                 </StackPanel>
                             </Border>
                         </StackPanel>

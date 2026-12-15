@@ -59,6 +59,7 @@ internal static class ClientUpdateChecks
             TryDeleteDirectory(portableTestDirectory);
         }
         CheckWpfUiAndThemes(screenshots);
+        CheckAboveTheFoldAndUpdateStates(screenshots);
         Console.WriteLine("PASS: client update channels, GitHub Releases isolation/redirects, manifest security, Range download, PowerShell helper and WPF bindings");
     }
 
@@ -1182,6 +1183,258 @@ internal static class ClientUpdateChecks
                     appearance.Apply(ThemeChoice.Light, false, false);
                     allSettings.Close();
                     shellWindow.Close();
+                    RunAsync(() => connection.DisposeAsync().AsTask());
+                }
+            }
+            finally
+            {
+                RunAsync(() => server.DisposeAsync().AsTask());
+            }
+        }
+        finally
+        {
+            AppLocalization.Current.SetSystemCultureForTesting(originalSystemCulture);
+            AppLocalization.Current.Apply(originalLanguage);
+            TryDeleteDirectory(root);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that when an update is available with long multi-section release notes, the primary action buttons
+    /// (Download / Cancel / Resume / Redownload / Install) and download progress stay above the release notes in the
+    /// initial viewport (no scrolling required) across wide and narrow windows, and validates no-update, downloading,
+    /// cancel/resume, failure-retry and restart-install states.
+    /// </summary>
+    private static void CheckAboveTheFoldAndUpdateStates(string? screenshots)
+    {
+        var root = CreateTempDirectory("wpf-above-fold");
+        var originalLanguage = AppLocalization.Current.Choice;
+        var originalSystemCulture = AppLocalization.Current.SystemCulture;
+        try
+        {
+            AppLocalization.Current.SetSystemCultureForTesting(CultureInfo.GetCultureInfo("zh-CN"));
+            AppLocalization.Current.Apply(LanguageChoice.ZhCn);
+
+            var payload = new byte[192 * 1024];
+            new Random(99).NextBytes(payload);
+            var payloadSha = Convert.ToHexStringLower(SHA256.HashData(payload));
+            var uiTenantId = Guid.NewGuid();
+            var longNotesBuilder = new StringBuilder();
+            longNotesBuilder.AppendLine("# Code Party 1.0.2");
+            longNotesBuilder.AppendLine();
+            longNotesBuilder.AppendLine("本版本包含大量更新条目，用于验证超长更新说明下下载更新入口始终位于首屏。");
+            longNotesBuilder.AppendLine();
+            longNotesBuilder.AppendLine("## 更新内容");
+            for (var i = 1; i <= 36; i++)
+            {
+                longNotesBuilder.AppendLine($"- 第 {i:00} 项改进：优化全部设置交互、连接初始化流程与应用更新首屏可见性，支持中英文、浅深色和窄窗布局。");
+            }
+            var longNotes = longNotesBuilder.ToString();
+
+            var manifestMode = "up-to-date";
+            var downloadMode = "hold";
+            var firstChunkDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var portableLatest = CreateManifest("1.0.2", "HarnessHub-Portable-1.0.2-win-x64.zip",
+                UpdatePackage.RoutePrefix + "HarnessHub-Portable-1.0.2-win-x64.zip", payloadSha, payload.Length, releaseNotes: longNotes) with
+            {
+                Package = new UpdatePackage
+                {
+                    FileName = "HarnessHub-Portable-1.0.2-win-x64.zip",
+                    DownloadPath = UpdatePackage.RoutePrefix + "HarnessHub-Portable-1.0.2-win-x64.zip",
+                    Sha256 = payloadSha,
+                    SizeBytes = payload.Length,
+                    ContentType = "application/zip",
+                    Install = new UpdateInstall { Kind = UpdateInstall.PortableKind, RestartApplication = true }
+                }
+            };
+            var portableUpToDate = portableLatest with
+            {
+                Version = "0.0.0",
+                Package = portableLatest.Package! with
+                {
+                    FileName = "HarnessHub-Portable-0.0.0-win-x64.zip",
+                    DownloadPath = UpdatePackage.RoutePrefix + "HarnessHub-Portable-0.0.0-win-x64.zip"
+                }
+            };
+
+            var server = LoopbackServer.StartAsync(async ctx =>
+            {
+                if (ctx.Path == "/desktop/v1/connection")
+                {
+                    await ctx.WriteJsonAsync(200, BuildProbeResult(ContractInfo.Version, includeUpdates: true, uiTenantId));
+                    return;
+                }
+
+                if (ctx.Path == UpdateManifest.PortablePath)
+                {
+                    await ctx.WriteJsonAsync(200, manifestMode == "up-to-date" ? portableUpToDate : portableLatest);
+                    return;
+                }
+
+                if (ctx.Path == UpdatePackage.RoutePrefix + "HarnessHub-Portable-1.0.2-win-x64.zip")
+                {
+                    if (downloadMode == "fail")
+                    {
+                        await ctx.WriteBytesAsync(500, "text/plain", Encoding.UTF8.GetBytes("synthetic failure"));
+                        return;
+                    }
+
+                    if (downloadMode == "hold")
+                    {
+                        await ctx.WritePartialThenHoldAsync(payload, 32 * 1024, firstChunkDelivered);
+                        return;
+                    }
+
+                    var start = 0;
+                    if (ctx.Headers.TryGetValue("range", out var rangeHeader)
+                        && rangeHeader.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var dash = rangeHeader.IndexOf('-', 6);
+                        if (dash > 6 && int.TryParse(rangeHeader[6..dash], out var parsedStart) && parsedStart > 0 && parsedStart < payload.Length)
+                        {
+                            start = parsedStart;
+                        }
+                    }
+
+                    if (start > 0)
+                    {
+                        await ctx.WriteRangeAsync(payload, start);
+                        return;
+                    }
+
+                    await ctx.WriteBytesAsync(200, "application/zip", payload);
+                    return;
+                }
+
+                await ctx.WriteBytesAsync(404, "text/plain", []);
+            }).GetAwaiter().GetResult();
+
+            try
+            {
+                var clientDir = Path.Combine(root, "client");
+                RunAsync(() => new LanguagePreferencesStore(clientDir).SaveAsync(LanguageChoice.ZhCn));
+                UpdateStorage.SavePreferences(clientDir, new UpdatePreferences { AutoCheck = false, Source = UpdateSourceMode.HubServer });
+                var store = new ServerConnectionStore(clientDir);
+                RunAsync(() => store.SaveAsync(new ServerEndpoint(server.BaseUrl, "hht." + uiTenantId.ToString("N") + ".abcdefghijklmnopqrstuvwxyz01234567", uiTenantId, "LocalTest")));
+
+                var launcher = new FakeLauncher();
+                var connection = new ServerConnection(store, Dispatcher.CurrentDispatcher);
+                var model = new MainWindowViewModel(connection, new AvatarStore(clientDir), updateLauncher: launcher);
+                model.Settings.IsReducedMotion = true;
+                model.Settings.Theme = ThemeChoice.Light;
+                model.Update.SetExitHandler(() => launcher.ExitRequested = true);
+
+                var allSettings = new AllSettingsWindow(model, _ => { })
+                {
+                    Width = 920,
+                    Height = 660,
+                    ShowActivated = false,
+                    ShowInTaskbar = false
+                };
+                var appearance = new AppearanceManager(allSettings);
+                appearance.Apply(ThemeChoice.Light, false, false);
+                model.OpenUpdateSettings();
+                allSettings.Show();
+                Drain();
+
+                try
+                {
+                    var scroll = (ScrollViewer)allSettings.FindName("ContentScroll");
+                    var card = (Border)allSettings.FindName("AvailableUpdateCard");
+                    var downloadBtn = (Button)allSettings.FindName("DownloadUpdateButton");
+                    var cancelBtn = (Button)allSettings.FindName("CancelDownloadButton");
+                    var installBtn = (Button)allSettings.FindName("InstallUpdateButton");
+                    var redownloadBtn = (Button)allSettings.FindName("RedownloadUpdateButton");
+                    var progressPanel = (FrameworkElement)allSettings.FindName("UpdateDownloadProgress");
+                    var notesContainer = (Border)allSettings.FindName("ReleaseNotesContainer");
+                    var notes = (SelectableMessage)allSettings.FindName("ReleaseNotesText");
+
+                    void AssertAboveNotesAndInViewport(FrameworkElement target, string label)
+                    {
+                        scroll.ScrollToTop();
+                        allSettings.UpdateLayout();
+                        Drain();
+                        Assert(target.IsVisible && notesContainer.IsVisible, $"{label}: control or release notes not visible");
+                        var targetBounds = target.TransformToAncestor(scroll).TransformBounds(new Rect(target.RenderSize));
+                        var notesBounds = notesContainer.TransformToAncestor(scroll).TransformBounds(new Rect(notesContainer.RenderSize));
+                        Assert(targetBounds.Bottom <= notesBounds.Top + 1.0,
+                            $"{label}: expected above release notes (target.Bottom={targetBounds.Bottom:F1}, notes.Top={notesBounds.Top:F1})");
+                        Assert(targetBounds.Top >= 0 && targetBounds.Bottom <= scroll.ViewportHeight + 1.0,
+                            $"{label}: not visible in initial viewport without scrolling (top={targetBounds.Top:F1}, bottom={targetBounds.Bottom:F1}, viewport={scroll.ViewportHeight:F1})");
+                    }
+
+                    // 1. No update (UpToDate): AvailableUpdateCard and DownloadUpdateButton stay hidden.
+                    WaitTask(model.Update.CheckAsync());
+                    Drain();
+                    Assert(model.Update.IsUpToDate && !card.IsVisible && !downloadBtn.IsVisible,
+                        "up-to-date state should hide AvailableUpdateCard and DownloadUpdateButton");
+
+                    // 2. Available update with long release notes: DownloadUpdateButton is above release notes in first screen!
+                    manifestMode = "available";
+                    WaitTask(model.Update.CheckAsync());
+                    Drain();
+                    for (var attempt = 0; attempt < 5 && RichText.GetIsPreparing(notes); attempt++) Drain();
+                    allSettings.UpdateLayout();
+                    Drain();
+                    Assert(notesContainer.ActualHeight > 500, $"expected tall long release notes (got {notesContainer.ActualHeight:F1})");
+                    AssertAboveNotesAndInViewport(downloadBtn, "long-notes-wide-920x660");
+                    Save(allSettings, screenshots, "client-update-long-notes-light.png");
+
+                    // Narrow & minimum height window (560x480): DownloadUpdateButton still visible above notes without scrolling!
+                    allSettings.Width = 560;
+                    allSettings.Height = 480;
+                    allSettings.UpdateLayout();
+                    Drain();
+                    AssertAboveNotesAndInViewport(downloadBtn, "long-notes-narrow-560x480");
+                    Save(allSettings, screenshots, "client-update-long-notes-narrow560.png");
+
+                    allSettings.Width = 920;
+                    allSettings.Height = 660;
+                    allSettings.UpdateLayout();
+                    Drain();
+
+                    // 3. Downloading state: CancelDownloadButton + progress bar visible above release notes in first screen!
+                    var downloadTask = model.Update.DownloadAsync();
+                    WaitTask(firstChunkDelivered.Task);
+                    Drain();
+                    Assert(model.Update.IsDownloading && !downloadBtn.IsVisible, "download did not enter Downloading state");
+                    AssertAboveNotesAndInViewport(cancelBtn, "downloading-cancel-button");
+                    AssertAboveNotesAndInViewport(progressPanel, "downloading-progress-bar");
+                    Save(allSettings, screenshots, "client-update-downloading-light.png");
+
+                    // 4. Cancel mid-download -> partial resume ("继续下载") + "重新下载" visible above release notes!
+                    model.Update.CancelDownloadCommand.Execute(null);
+                    WaitTask(downloadTask);
+                    Drain();
+                    Assert(!model.Update.IsDownloading && model.Update.HasPartialDownload && model.Update.CanDownload && model.Update.CanRedownload,
+                        "cancelling mid-download did not preserve partial resume state");
+                    Assert(Equals(downloadBtn.Content, "继续下载") && redownloadBtn.IsVisible,
+                        $"expected 继续下载 + 重新下载 after cancel (got '{downloadBtn.Content}')");
+                    AssertAboveNotesAndInViewport(downloadBtn, "cancelled-resume-button");
+                    AssertAboveNotesAndInViewport(redownloadBtn, "cancelled-redownload-button");
+
+                    // 5. Download failure -> error callout shown, DownloadUpdateButton stays above release notes for retry!
+                    downloadMode = "fail";
+                    WaitTask(model.Update.DownloadAsync());
+                    Drain();
+                    Assert(model.Update.HasError && model.Update.CanDownload && card.IsVisible,
+                        "download failure did not keep AvailableUpdateCard and retry button accessible");
+                    AssertAboveNotesAndInViewport(downloadBtn, "failed-retry-button");
+
+                    // 6. Retry succeeds (resuming or completing) -> ReadyToInstall -> InstallUpdateButton above release notes -> install!
+                    downloadMode = "ok";
+                    WaitTask(model.Update.DownloadAsync());
+                    Drain();
+                    Assert(model.Update.IsReadyToInstall && installBtn.IsVisible, "retry download did not reach ReadyToInstall");
+                    AssertAboveNotesAndInViewport(installBtn, "ready-install-button");
+                    WaitTask(model.Update.InstallAsync());
+                    Drain();
+                    Assert(launcher.Called && launcher.ExitRequested, "restart-install flow did not invoke launcher and exit");
+                }
+                finally
+                {
+                    appearance.Apply(ThemeChoice.Light, false, false);
+                    allSettings.Close();
                     RunAsync(() => connection.DisposeAsync().AsTask());
                 }
             }

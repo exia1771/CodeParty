@@ -65,6 +65,7 @@ internal static class ServerConnectionChecks
             CheckTransportFailures(Path.Combine(directory, "proxy-transport"));
             CheckEventStreamFailures(Path.Combine(directory, "event-stream"));
             CheckTestCancellation(Path.Combine(directory, "proxy-cancel"));
+            CheckTrustedInitialization(Path.Combine(directory, "trusted-init"));
         }
         finally
         {
@@ -891,6 +892,188 @@ internal static class ServerConnectionChecks
         {
             Wait(connection.DisposeAsync().AsTask());
             silent.Stop();
+        }
+    }
+
+    /// <summary>
+    /// 初始化 button (Scheme A): fills only the draft token from HARNESSHUB_DESKTOP_TOKEN_FILE bound to its normalized
+    /// target URL (or default loopback endpoint when URL is omitted), or lets ordinary portable runs pick an authorized
+    /// local token file. Preserves existing tenant credentials, URL and user input on mismatch/cancel/error; never probes
+    /// server data directories, never auto-enrolls, and never echoes tokens in notices or errors.
+    /// </summary>
+    private static void CheckTrustedInitialization(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var validTokenFile = Path.Combine(directory, "synthetic-desktop-access-token");
+        File.WriteAllText(validTokenFile, "  " + InitToken + "\r\n");
+
+        var tenant = Guid.NewGuid();
+        var tenantToken = TenantToken(tenant, "init-enrolled-secret");
+        using var server = new FakeDesktopServer(tenantToken, Guid.NewGuid());
+        var enrollments = 0;
+        TenantEnroller fakeEnroll = (initial, clientId, name, key, _) =>
+        {
+            enrollments++;
+            if (initial.AccessToken != InitToken)
+            {
+                throw new HarnessHubBusinessException(BusinessErrorCodes.DesktopUnauthorized, "synthetic");
+            }
+
+            return Task.FromResult(new TenantEnrollment(tenant, tenantToken, clientId, "合成初始化设备"));
+        };
+
+        var clientDir = Path.Combine(directory, "client-configured");
+        var connection = new ServerConnection(new ServerConnectionStore(clientDir), Dispatcher.CurrentDispatcher, fakeEnroll);
+        try
+        {
+            var page = new ServerConnectionViewModel(connection);
+            var filledEvents = new List<string>();
+            page.TokenFilled += filledEvents.Add;
+
+            // 1. Explicit HARNESSHUB_SERVER_URL + HARNESSHUB_DESKTOP_TOKEN_FILE: binds to normalized URL.
+            Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, server.Url.ToUpperInvariant() + "/");
+            Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, validTokenFile);
+            try
+            {
+                page.UrlDraft = server.Url + "/";
+                page.InitializeCommand.Execute(null);
+                Assert(page.TokenDraft == InitToken && filledEvents.Count == 1 && filledEvents[0] == InitToken,
+                    "configured source matching normalized URL did not fill draft token");
+                Assert(page.InitSucceeded && page.InitNotice is { Length: > 0 } && !page.InitNotice.Contains(InitToken, StringComparison.Ordinal),
+                    "initialization notice missing or echoed the token");
+                Assert(page.Error is null && enrollments == 0 && !File.Exists(Path.Combine(clientDir, ServerConnectionStore.FileName)),
+                    "初始化 must only fill draft, never auto-enroll or save");
+
+                // Test and Save & Connect continue through existing enrollment & DPAPI save paths.
+                page.TestCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "test after configured init completes");
+                Assert(page.TestSucceeded && enrollments == 0, "测试连接 after 初始化 must validate without enrolling");
+
+                page.SaveCommand.Execute(null);
+                PumpUntil(() => connection.IsConnected && !page.IsBusy, "save after configured init enrolls and connects");
+                Assert(enrollments == 1 && connection.TenantId == tenant && page.HasSavedToken && page.TokenDraft.Length == 0,
+                    "保存并连接 after 初始化 did not enroll and clear draft");
+
+                // 2. Existing enrolled tenant: clicking 初始化 fills draft ONLY and leaves saved tenant untouched.
+                page.InitializeCommand.Execute(null);
+                Assert(page.TokenDraft == InitToken && page.InitSucceeded && page.InitNotice?.Contains("保持不变", StringComparison.Ordinal) == true,
+                    "existing tenant init did not fill draft with preservation notice");
+                Assert(connection.IsConnected && connection.TenantId == tenant && connection.Endpoint?.AccessToken == tenantToken,
+                    "初始化 modified existing saved tenant credentials");
+                var savedBeforeAbandon = new ServerConnectionStore(clientDir).Load();
+                Assert(savedBeforeAbandon?.AccessToken == tenantToken && savedBeforeAbandon.TenantId == tenant,
+                    "初始化 overwrote DPAPI saved connection.json");
+
+                // 3. Target address changed (custom loopback port & remote https): skips auto-fill and preserves user input.
+                page.UrlDraft = "http://127.0.0.1:6543";
+                page.TokenDraft = "user-typed-keep";
+                page.InitializeCommand.Execute(null);
+                Assert(page.TokenDraft == "user-typed-keep" && page.UrlDraft == "http://127.0.0.1:6543",
+                    "target mismatch overwrote user input");
+                Assert(!page.InitSucceeded && page.InitNotice is { } localMismatch && localMismatch.Contains(server.Url, StringComparison.Ordinal),
+                    "local target mismatch did not explain bound server URL");
+
+                page.UrlDraft = "https://hub.example.test";
+                page.TokenDraft = "user-remote-keep";
+                page.InitializeCommand.Execute(null);
+                Assert(page.TokenDraft == "user-remote-keep" && !page.InitSucceeded && page.InitNotice?.Contains("远端服务", StringComparison.Ordinal) == true,
+                    "remote target mismatch did not block auto-fill or preserve user input");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, null);
+                Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
+            }
+
+            // 4. Token file ONLY (no HARNESSHUB_SERVER_URL): restricted strictly to default local endpoint http://127.0.0.1:5617.
+            Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, validTokenFile);
+            try
+            {
+                page.UrlDraft = "http://127.0.0.1:6002";
+                page.TokenDraft = "custom-port-keep";
+                page.InitializeCommand.Execute(null);
+                Assert(page.TokenDraft == "custom-port-keep" && !page.InitSucceeded
+                    && page.InitNotice?.Contains(ServerEndpoint.DefaultServerUrl, StringComparison.Ordinal) == true,
+                    "token-file-only env var leaked into a custom loopback port");
+
+                page.UrlDraft = ServerEndpoint.DefaultServerUrl + "/";
+                page.InitializeCommand.Execute(null);
+                Assert(page.TokenDraft == InitToken && page.InitSucceeded,
+                    "token-file-only env var failed to fill default local endpoint");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
+            }
+
+            // 5. Invalid HARNESSHUB_SERVER_URL + token file: Load() returns null and 初始化 skips auto-fill.
+            Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, "http://hub.example.test");
+            Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, validTokenFile);
+            try
+            {
+                Assert(new ServerConnectionStore(Path.Combine(directory, "client-bad-env")).Load() is null,
+                    "invalid HARNESSHUB_SERVER_URL must not silently bind token file to default localhost");
+                page.UrlDraft = ServerEndpoint.DefaultServerUrl;
+                page.TokenDraft = "keep-invalid-env";
+                page.InitializeCommand.Execute(null);
+                Assert(page.TokenDraft == "keep-invalid-env" && !page.InitSucceeded && page.InitNotice is { Length: > 0 },
+                    "invalid HARNESSHUB_SERVER_URL did not refuse auto-fill safely");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, null);
+                Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
+            }
+
+            // 6. Ordinary portable mode (no env vars): local loopback uses authorized file picker; remote stays manual-only.
+            var pickerCalls = 0;
+            string? nextPick = validTokenFile;
+            page.TokenFilePicker = () => { pickerCalls++; return nextPick; };
+
+            page.UrlDraft = "https://remote.example.test";
+            page.TokenDraft = "remote-manual-keep";
+            page.InitializeCommand.Execute(null);
+            Assert(pickerCalls == 0 && page.TokenDraft == "remote-manual-keep" && !page.InitSucceeded
+                && page.InitNotice?.Contains("远端服务", StringComparison.Ordinal) == true,
+                "remote server without injected source must not open local file picker");
+
+            page.UrlDraft = ServerEndpoint.DefaultServerUrl;
+            page.TokenDraft = string.Empty;
+            page.InitializeCommand.Execute(null);
+            Assert(pickerCalls == 1 && page.TokenDraft == InitToken && page.InitSucceeded
+                && !page.InitNotice!.Contains(InitToken, StringComparison.Ordinal),
+                "portable file picker did not fill valid synthetic token cleanly");
+            Assert(connection.Endpoint?.AccessToken == tenantToken && connection.TenantId == tenant,
+                "portable file picker altered existing saved tenant credentials");
+
+            // Cancel picker preserves user input.
+            nextPick = null;
+            page.TokenDraft = "keep-after-cancel";
+            page.InitializeCommand.Execute(null);
+            Assert(pickerCalls == 2 && page.TokenDraft == "keep-after-cancel" && !page.InitSucceeded && page.Error is null,
+                "cancelling token file picker cleared user input or reported an error");
+
+            // Invalid/oversized/multiline/missing files fail clearly without overwriting user input or echoing content.
+            var multilineFile = Path.Combine(directory, "bad-multiline.txt");
+            File.WriteAllText(multilineFile, "secret-line-1\nsecret-line-2");
+            var oversizedFile = Path.Combine(directory, "bad-oversized.txt");
+            File.WriteAllText(oversizedFile, new string('a', ServerConnectionStore.MaxTokenFileBytes + 16));
+            var missingFile = Path.Combine(directory, "does-not-exist-token");
+            foreach (var badPath in new[] { multilineFile, oversizedFile, missingFile })
+            {
+                nextPick = badPath;
+                page.TokenDraft = "keep-after-bad-file";
+                page.InitializeCommand.Execute(null);
+                Assert(page.TokenDraft == "keep-after-bad-file" && page.Error is { Length: > 0 }
+                    && !page.Error.Contains("secret-line-1", StringComparison.Ordinal),
+                    $"invalid token file '{Path.GetFileName(badPath)}' overwrote input or echoed content");
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, null);
+            Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
+            Wait(connection.DisposeAsync().AsTask());
         }
     }
 
