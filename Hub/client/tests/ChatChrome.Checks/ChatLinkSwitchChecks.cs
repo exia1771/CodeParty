@@ -48,7 +48,7 @@ internal static class ChatLinkSwitchChecks
                 {
                     var history = (ChatHistoryHost)view.FindName("MessageHistory");
                     await Until(() => !history.IsPreparing);
-                    var body = Descendants<SelectableMessage>(view).Single(control => control.Name == "BodyText");
+                    var body = Descendants<SelectableMessage>(history.ActiveList!).Single(control => control.Name == "BodyText");
                     var paragraph = (Paragraph)body.Document.Blocks.FirstBlock;
                     await Until(() => paragraph.Inlines.OfType<Hyperlink>().Count() == 2);
                     window.UpdateLayout();
@@ -63,7 +63,7 @@ internal static class ChatLinkSwitchChecks
                         await Until(() => !history.IsPreparing);
                         await Task.Delay(50);
                         window.UpdateLayout();
-                        var current = Descendants<SelectableMessage>(view).Single(control => control.Name == "BodyText");
+                        var current = Descendants<SelectableMessage>(history.ActiveList!).Single(control => control.Name == "BodyText");
                         Assert(ReferenceEquals(current, body) && ReferenceEquals(current.Document, document), "link switch discarded its native document");
                         var after = Coordinates(paragraph);
                         Assert(after.Length == before.Length && new TextRange(paragraph.ContentStart, paragraph.ContentEnd).Text == text,
