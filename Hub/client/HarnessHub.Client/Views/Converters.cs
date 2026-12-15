@@ -1,7 +1,10 @@
 using System.Globalization;
+using System.Collections.Concurrent;
+using System.Text;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Media;
+using HarnessHub.Client.ViewModels.Members;
 
 namespace HarnessHub.Client.Views;
 
@@ -67,6 +70,133 @@ public sealed class TintConverter : IValueConverter
 
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
         throw new NotSupportedException();
+}
+
+/// <summary>
+/// Stable pale friend tint for a message bubble. The hue comes from the author's stable identity
+/// (agent id, then membership id, then name), mixed into the current theme's bubble base:
+/// light themes get a very pale pastel, dark themes a low-contrast tint that keeps text, links and
+/// selection readable. High contrast falls back to the system bubble brush.
+/// Values: author, current bubble base brush, palette sentinel color.
+/// </summary>
+public sealed class FriendBubbleTintConverter : IMultiValueConverter
+{
+    private static readonly ConcurrentDictionary<(uint Hue100, uint BaseArgb), Brush> Cache = new();
+
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
+    {
+        var baseBrush = values.Length > 1 ? values[1] as Brush : null;
+        if (baseBrush is not SolidColorBrush solid)
+            return baseBrush ?? Brushes.Transparent;
+
+        var baseColor = solid.Color;
+        var highContrast = SystemParameters.HighContrast
+            || (values.Length > 2 && values[2] is Color { A: 0 });
+        if (highContrast || values.Length == 0 || values[0] is null)
+            return baseBrush;
+
+        var hash = StableHash(values[0]);
+        var hue = ResolveHue(values[0], hash);
+        var baseArgb = ((uint)baseColor.A << 24) | ((uint)baseColor.R << 16) | ((uint)baseColor.G << 8) | baseColor.B;
+        var hueKey = (uint)Math.Round(hue * 100) % 36000u;
+        return Cache.GetOrAdd((hueKey, baseArgb), key => CreateTint(key.Hue100 / 100.0, baseColor));
+    }
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+
+    private static Brush CreateTint(double hue, Color baseColor)
+    {
+        var darkBase = (0.2126 * baseColor.R + 0.7152 * baseColor.G + 0.0722 * baseColor.B) / 255.0 < 0.5;
+        // Light: pale pastel with strong text/link contrast. Dark: a deeper, low-luminance tint whose
+        // selected-text contrast still stays at or above 4.5:1 with the existing accent selection brush.
+        var rgb = Hsl(hue, darkBase ? 0.25 : 0.35, darkBase ? 0.16 : 0.93);
+        var tint = Color.FromArgb(baseColor.A, rgb.R, rgb.G, rgb.B);
+        var brush = new SolidColorBrush(tint);
+        brush.Freeze();
+        return brush;
+    }
+
+    private static double ResolveHue(object author, uint hash)
+    {
+        if (author is MemberViewModel member && TryHue(member.StartColor, out var baseHue))
+        {
+            // Keep the bubble close to the friend's stable avatar hue while the identity jitter keeps two
+            // friends that share an avatar palette entry visually distinct.
+            var jitter = hash % 7200 / 7200.0 * 90.0 - 45.0;
+            return (baseHue + jitter + 360.0) % 360.0;
+        }
+        return hash % 36000 / 100.0;
+    }
+
+    private static bool TryHue(Color color, out double hue)
+    {
+        var max = Math.Max(color.R, Math.Max(color.G, color.B));
+        var min = Math.Min(color.R, Math.Min(color.G, color.B));
+        var delta = max - min;
+        hue = 0;
+        if (color.A == 0 || delta <= 0) return false;
+        if (max == color.R) hue = 60.0 * (((color.G - color.B) / (double)delta) % 6);
+        else if (max == color.G) hue = 60.0 * (((color.B - color.R) / (double)delta) + 2);
+        else hue = 60.0 * (((color.R - color.G) / (double)delta) + 4);
+        if (hue < 0) hue += 360;
+        return true;
+    }
+
+    private static Color Hsl(double hue, double saturation, double lightness)
+    {
+        var chroma = (1 - Math.Abs(2 * lightness - 1)) * saturation;
+        var h = hue / 60.0;
+        var x = chroma * (1 - Math.Abs(h % 2 - 1));
+        var (r, g, b) = h switch
+        {
+            < 1 => (chroma, x, 0d),
+            < 2 => (x, chroma, 0d),
+            < 3 => (0d, chroma, x),
+            < 4 => (0d, x, chroma),
+            < 5 => (x, 0d, chroma),
+            _ => (chroma, 0d, x)
+        };
+        var m = lightness - chroma / 2;
+        return Color.FromRgb((byte)Math.Round((r + m) * 255), (byte)Math.Round((g + m) * 255), (byte)Math.Round((b + m) * 255));
+    }
+
+    private static uint StableHash(object author)
+    {
+        byte[] bytes;
+        if (author is MemberViewModel member)
+        {
+            if (member.AgentId is { } agentId && agentId != Guid.Empty)
+                bytes = agentId.ToByteArray();
+            else if (member.MembershipId is { } membershipId && membershipId != Guid.Empty)
+                bytes = membershipId.ToByteArray();
+            else
+                bytes = Encoding.UTF8.GetBytes(member.Name ?? string.Empty);
+        }
+        else
+        {
+            var text = author switch
+            {
+                Guid guid => guid.ToString(),
+                string value => value,
+                _ => author.GetType().FullName + ":" + author
+            };
+            bytes = Encoding.UTF8.GetBytes(text);
+        }
+
+        uint hash = 2166136261;
+        foreach (var value in bytes)
+        {
+            hash ^= value;
+            hash *= 16777619;
+        }
+        hash ^= hash >> 16;
+        hash *= 0x7feb352d;
+        hash ^= hash >> 15;
+        hash *= 0x846ca68b;
+        hash ^= hash >> 16;
+        return hash;
+    }
 }
 
 /// <summary>
