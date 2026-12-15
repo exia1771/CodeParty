@@ -664,7 +664,7 @@
                                                                     Visibility="{Binding HasDisplayBody, Converter={StaticResource VisibleWhen}}" />
                                     </StackPanel>
                                     <ToggleButton x:Name="BodyToggle" Style="{StaticResource MessageBodyDisclosure}"
-                                                  Tag="{Binding ElementName=BodyText}" Loaded="OnMessageBodyToggleLoaded"
+                                                  behaviors:MessageBodyFold.Body="{Binding ElementName=BodyText}"
                                                   IsChecked="{Binding IsBodyExpanded, Mode=TwoWay}" />
                                     <ContentControl Content="{Binding BubbleAttachments}" ContentTemplate="{StaticResource AttachmentGalleryTemplate}"
                                                     HorizontalContentAlignment="Stretch"

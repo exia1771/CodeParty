@@ -26,13 +26,6 @@ namespace HarnessHub.Client.Views.Chat;
 
 public partial class ChatView : UserControl
 {
-    private void OnMessageBodyToggleLoaded(object sender, RoutedEventArgs args)
-    {
-        if (sender is not ToggleButton { Tag: SelectableMessage { Parent: StackPanel viewport } body } toggle) return;
-        toggle.Loaded -= OnMessageBodyToggleLoaded;
-        MessageBodyFold.Attach(body, viewport, toggle);
-    }
-
     /// <summary>
     /// Keyboard path for the avatar runtime card (2026-11-08): tabbing to the avatar opens the same ToolTip the pointer
     /// uses, Esc closes it, and Enter / Space still reach the Button command untouched.
