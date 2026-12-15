@@ -604,10 +604,12 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         {
             if (ResolveTargetAccount(parameter) is { IsPendingApproval: true } account) _ = ApproveAccountAsync(account);
         }, parameter => ResolveTargetAccount(parameter) is { IsPendingApproval: true } && !busy);
-        ObserveLanguage(
-            nameof(UnavailableText),
-            nameof(SelectedDeviceBindingsSummary));
-        AppLocalization.Current.PropertyChanged += OnLocalizationChanged;
+        ObserveLanguage<KeyVaultWebsiteViewModel>(static self =>
+        {
+            self.RefreshLocalizedGroups();
+            self.OnPropertyChanged(nameof(UnavailableText));
+            self.OnPropertyChanged(nameof(SelectedDeviceBindingsSummary));
+        });
     }
 
     public Func<ConfirmRequest, Task<bool>>? ConfirmDelete { get; set; }
@@ -1075,7 +1077,7 @@ public sealed class KeyVaultWebsiteViewModel : ObservableObject
         Groups.FirstOrDefault(group => group.Accounts.Any(item => item.AccountId == account.AccountId))
         ?? Groups.FirstOrDefault(group => string.Equals(group.PrimaryOrigin, account.SiteOrigin, StringComparison.OrdinalIgnoreCase));
 
-    private void OnLocalizationChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    private void RefreshLocalizedGroups()
     {
         if (Groups.Count == 0) return;
         var selectedAccountId = SelectedAccount?.AccountId;
