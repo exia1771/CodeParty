@@ -169,7 +169,7 @@ internal static class DecisionChecks
             Drain();
             var actions = tools.Children.OfType<ButtonBase>().Where(b => b.IsVisible).Select(b => b.Name);
             Assert(tools.ActualHeight == browser.ActualHeight && actions.SequenceEqual(
-                ["MembersAndTasksButton", "ExtensionsButton", "BrowserPreviewButton", "ListFilterButton"]),
+                ["MembersAndTasksButton", "ExtensionsButton", "BrowserPreviewButton"]),
                 $"English minimum width should keep the pinned group actions on one row, got {tools.RenderSize}, {string.Join(", ", actions)}");
             FlatShellChecks.AssertHeaderHitTargets(window, chat);
             Save(window, screenshots, "popout-actions-en.png");
@@ -178,17 +178,19 @@ internal static class DecisionChecks
             filter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Drain();
             var popup = (Popup)chat.FindName("ListFilterPopup");
-            Assert(popup.IsOpen
-                && filter.TranslatePoint(default, chat.Header).X + popup.HorizontalOffset >= 0,
-                "wrapped filter fell outside the pop-out");
+            var filterCard = (FrameworkElement)popup.Child;
+            var cardLeft = filterCard.PointToScreen(default).X;
+            var windowLeft = window.PointToScreen(default).X;
+            Assert(popup.IsOpen && cardLeft >= windowLeft - 1,
+                $"trace handle filter fell outside the pop-out: cardLeft={cardLeft:F1}, windowLeft={windowLeft:F1}");
             popup.IsOpen = false;
-            FlatShellChecks.AssertCenteredTabs(chat, stacked: true);
+            FlatShellChecks.AssertTraceHandleBelowDivider(chat);
             window.Width = 700;
             Drain();
-            FlatShellChecks.AssertCenteredTabs(chat, stacked: false);
+            FlatShellChecks.AssertTraceHandleBelowDivider(chat);
             window.Width = 906;
             Drain();
-            FlatShellChecks.AssertCenteredTabs(chat, stacked: false);
+            FlatShellChecks.AssertTraceHandleBelowDivider(chat);
         }
         finally
         {

@@ -382,6 +382,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--trace-shade-only"))
+            {
+                TraceShadeChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--extensions-only"))
             {
                 ConversationExtensionChecks.Run(output);
@@ -699,6 +705,7 @@ internal static class Program
             RailAvatarChecks.Run(output);
             CheckActivityOnlyThoughts(output);
             FlatShellChecks.Run(output);
+            TraceShadeChecks.Run(output);
             MentionAttentionChecks.Run();
             ChatWindowEditChecks.Run(output);
             WindowComposerChecks.Run(output);

@@ -1817,10 +1817,10 @@ internal static class ChatRedesignPhase1Checks
                 group.ReplyTarget = root;
                 Drain();
 
-                var listTab = (ToggleButton)view.FindName("ListTab");
-                var bubbleTab = (ToggleButton)view.FindName("BubbleTab");
-                Assert(Equals(bubbleTab.Content, "会话") && Equals(listTab.Content, "轨迹"),
-                    $"unexpected header tab labels: '{bubbleTab.Content}' / '{listTab.Content}'");
+                var traceLabel = (TextBlock)view.FindName("TraceShadeLabel");
+                Assert(view.FindName("PresentationTabs") is null && view.FindName("BubbleTab") is null && view.FindName("ListTab") is null
+                    && Equals(traceLabel.Text, "轨迹"),
+                    $"unexpected trace handle label or lingering tabs: '{traceLabel.Text}'");
 
                 view.SetListMode(true);
                 Drain();
@@ -2869,7 +2869,7 @@ internal static class ChatRedesignPhase1Checks
             .Where(view => view.DataContext is FriendActivityBubbleViewModel b && b.Member == fixture.Alice).ToList();
         var historical = views.Single(view => ((FriendActivityBubbleViewModel)view.DataContext).IsHistoricalSnapshot);
         var live = views.Single(view => !((FriendActivityBubbleViewModel)view.DataContext).IsHistoricalSnapshot);
-        FlatShellChecks.AssertCenteredTabs(chat, stacked: false);
+        FlatShellChecks.AssertTraceHandleBelowDivider(chat);
         AssertFooterAlignment(live);
         fixture.CaptureWindow(output, "chat-light.png");
         InvokeButton((Button)historical.FindName("StepButton"));
@@ -2922,8 +2922,7 @@ internal static class ChatRedesignPhase1Checks
         {
             AppLocalization.Current.Apply(LanguageChoice.EnUs);
             Drain();
-            Assert(Equals(((ToggleButton)chat.FindName("BubbleTab")).Content, "Conversation")
-                && Equals(((ToggleButton)chat.FindName("ListTab")).Content, "Timeline")
+            Assert(Equals(((TextBlock)chat.FindName("TraceShadeLabel")).Text, "Timeline")
                 && ((TextBlock)chat.FindName("ComposerPlaceholder")).Text == "Write a message, @ to mention a friend"
                 && Equals(jump.ToolTip, "Jump to message in conversation")
                 && System.Windows.Automation.AutomationProperties.GetName(jump) == "Jump to message in conversation"
@@ -3767,7 +3766,7 @@ internal static class ChatRedesignPhase1Checks
             && narrowTurn.IsVisible && narrowTurn.IsEnabled && narrowStep.ActualWidth < narrow.ActualWidth,
             "narrow step and turn action were clipped or lost the full task tip");
         CheckSpeedIcon(narrow, "LightningFast");
-        FlatShellChecks.AssertCenteredTabs(chat, stacked: true);
+        FlatShellChecks.AssertTraceHandleBelowDivider(chat);
         AssertFooterAlignment(narrow);
         fixture.CaptureWindow(output, "chat-dark.png");
 

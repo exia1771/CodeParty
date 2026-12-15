@@ -1,0 +1,648 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Controls;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.ViewModels;
+using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Overview.Work;
+using HarnessHub.Client.Views.Chat;
+using HarnessHub.Contracts.Admin;
+using HarnessHub.Contracts.Receivers;
+using HarnessHub.Contracts.Sessions;
+
+internal static class TraceShadeChecks
+{
+    internal static void Run(string? screenshots)
+    {
+        var previousStore = ShellLayoutStore.Shared;
+        var tempDir = Path.Combine(Path.GetTempPath(), "HarnessHub-trace-shade-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var store = new ShellLayoutStore(tempDir);
+        ShellLayoutStore.Shared = store;
+        var previousReduced = Motion.IsReduced;
+        Motion.SetUserReduced(true);
+        try
+        {
+            CheckHandleToggleDragResizeAndScroll(store, screenshots);
+            CheckNarrowWindowAndFilterPopup(screenshots);
+            CheckTaskTraceLocateWithoutActivityBubbles();
+            Console.WriteLine("PASS: trace roll-down shade handle, drag, resize, narrow window, filter, scroll preservation, and task-trace locate verified");
+        }
+        finally
+        {
+            Motion.SetUserReduced(previousReduced);
+            ShellLayoutStore.Shared = previousStore;
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void CheckHandleToggleDragResizeAndScroll(ShellLayoutStore store, string? screenshots)
+    {
+        var group = CreateSyntheticConversation(messageCount: 60, out var member, out var projectId, out var branchId, out var targetMessage);
+        using var feed = new TimelineActivitiesViewModel(new ServiceGateway(() => null, null), projectId, () => branchId);
+        group.SetTimelineActivities(feed);
+        var host = new ChatFixture(group);
+        var chat = new ChatView { DataContext = host };
+        var window = CreateWindow(chat, 1120, 760);
+        try
+        {
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            Drain();
+
+            // 1. Dual tabs removed; trapezoid handle flush beneath HeaderDivider, horizontally centered.
+            Assert(chat.FindName("PresentationTabs") is null
+                && chat.FindName("BubbleTab") is null
+                && chat.FindName("ListTab") is null,
+                "legacy dual tabs were not removed from ChatView");
+            var headerTools = (Panel)chat.FindName("HeaderTools");
+            var handleContainer = (FrameworkElement)chat.FindName("TraceShadeHandleContainer");
+            var handleChrome = (TrapezoidChrome)chat.FindName("TraceShadeHandleChrome");
+            var toggle = (ToggleButton)chat.FindName("TraceShadeToggle");
+            var filter = (ToggleButton)chat.FindName("ListFilterButton");
+            var shadePanel = (Grid)chat.FindName("TraceShadePanel");
+            var listSurface = (ChatListView)chat.FindName("ListSurface");
+            var reading = (FrameworkElement)chat.FindName("ReadingArea");
+            var divider = (FrameworkElement)chat.FindName("HeaderDivider");
+
+            Assert(!headerTools.Children.Contains(filter) && handleContainer.IsAncestorOf(filter) && handleContainer.IsAncestorOf(toggle),
+                "ListFilterButton was not moved onto the trapezoid handle");
+            Assert(handleChrome.ActualWidth > 60 && handleChrome.ActualHeight >= 24 && shadePanel.Visibility == Visibility.Collapsed,
+                $"closed trapezoid handle or panel state unexpected: chrome={handleChrome.RenderSize}, panel={shadePanel.Visibility}");
+            var closedHandleTop = handleContainer.TranslatePoint(default, reading).Y;
+            var closedHandleBottom = handleContainer.TranslatePoint(new Point(0, handleContainer.ActualHeight), reading).Y;
+            var historyTop = history.TranslatePoint(default, reading).Y;
+            var handleReserve = (FrameworkElement)chat.FindName("TraceShadeHandleReserve");
+            var dividerBottom = divider.TranslatePoint(new Point(0, divider.ActualHeight), reading).Y;
+            Assert(closedHandleTop >= dividerBottom - 1.5 && closedHandleTop <= dividerBottom + 4,
+                $"closed trapezoid handle is not below HeaderDivider: handleTop={closedHandleTop:F1}, dividerBottom={dividerBottom:F1}");
+            Assert(handleReserve.Visibility == Visibility.Visible && Math.Abs(handleReserve.ActualHeight - ChatView.TraceShadeHandleHeight) <= 0.5
+                && closedHandleBottom <= historyTop + 0.5,
+                $"closed trapezoid handle overlapped MessageHistory: reserve={handleReserve.ActualHeight:F1}, handleBottom={closedHandleBottom:F1}, historyTop={historyTop:F1}");
+            var baselineHistoryHeight = history.ActualHeight;
+            FlatShellChecks.Save(window, screenshots, "trace-shade-closed-light.png");
+
+            // 2. Scroll conversation to mid-history; opening, scrolling trace, resizing, and closing must preserve exact offset.
+            var activeList = history.ActiveList ?? throw new InvalidOperationException("ActiveList not ready");
+            var chatScroll = Descendants<ScrollViewer>(activeList).First();
+            Assert(chatScroll.ScrollableHeight > 200, $"expected scrollable chat history, got {chatScroll.ScrollableHeight:F1}");
+            var savedChatOffset = Math.Round(chatScroll.ScrollableHeight * 0.42);
+            chatScroll.ScrollToVerticalOffset(savedChatOffset);
+            Drain();
+            var baselineOffset = chatScroll.VerticalOffset;
+            Assert(baselineOffset > 200 && baselineOffset < chatScroll.ScrollableHeight - 200,
+                $"could not position chat scroll to mid-history: expected~{savedChatOffset:F1}, actual={baselineOffset:F1}, scrollable={chatScroll.ScrollableHeight:F1}");
+
+            group.Draft = "卷帘开合保留草稿";
+
+            // 3. Click open & close via real ToggleButton UIA pattern.
+            InvokeToggle(toggle);
+            Assert(chat.IsListMode && shadePanel.Visibility == Visibility.Visible && shadePanel.ActualHeight >= ChatView.TraceShadeMinHeight - 1,
+                $"clicking trapezoid handle did not open trace shade: open={chat.IsListMode}, height={shadePanel.ActualHeight:F1}");
+            Assert(Math.Abs(history.ActualHeight - baselineHistoryHeight) <= 0.5,
+                $"opening trace shade changed MessageHistory height: before={baselineHistoryHeight:F1}, after={history.ActualHeight:F1}");
+            Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
+                $"opening trace shade moved chat scroll: before={baselineOffset:F1}, after={chatScroll.VerticalOffset:F1}");
+            Assert(group.Draft == "卷帘开合保留草稿", "opening trace shade lost composer draft");
+            FlatShellChecks.Save(window, screenshots, "trace-shade-open-light.png");
+
+            // Scroll inside trace list and verify chat scroll remains untouched.
+            var traceRows = (ListBox)listSurface.FindName("Rows");
+            var traceScroll = Descendants<ScrollViewer>(traceRows).First();
+            traceScroll.ScrollToTop();
+            Drain();
+            Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
+                $"scrolling inside trace shade moved chat scroll: before={baselineOffset:F1}, after={chatScroll.VerticalOffset:F1}");
+
+            // 4. Resize width and height via resize thumbs; verify column width updates & persistence.
+            var widthBefore = shadePanel.ActualWidth;
+            var heightBefore = shadePanel.ActualHeight;
+            var rightThumb = (Thumb)chat.FindName("TraceShadeResizeRight");
+            var bottomThumb = (Thumb)chat.FindName("TraceShadeResizeBottom");
+            DragThumb(rightThumb, horizontal: -60, vertical: 0);
+            Assert(shadePanel.ActualWidth < widthBefore - 40
+                && ChatView.GetColumnWidth(listSurface) <= shadePanel.ActualWidth - 4,
+                $"right resize thumb did not narrow shade cleanly: before={widthBefore:F1}, after={shadePanel.ActualWidth:F1}, col={ChatView.GetColumnWidth(listSurface):F1}");
+            DragThumb(bottomThumb, horizontal: 0, vertical: -70);
+            Assert(shadePanel.ActualHeight < heightBefore - 30
+                && shadePanel.ActualHeight >= ChatView.TraceShadeMinHeight - 1,
+                $"bottom resize thumb did not resize height cleanly: before={heightBefore:F1}, after={shadePanel.ActualHeight:F1}");
+            Assert(Math.Abs(history.ActualHeight - baselineHistoryHeight) <= 0.5,
+                $"resizing trace shade changed MessageHistory height: before={baselineHistoryHeight:F1}, after={history.ActualHeight:F1}");
+            Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
+                $"resizing trace shade moved chat scroll: before={baselineOffset:F1}, after={chatScroll.VerticalOffset:F1}");
+
+            store.WaitForPendingSavesAsync().GetAwaiter().GetResult();
+            var persisted = store.TraceShadeSize;
+            Assert(persisted.Width is > 0 && persisted.Height is > 0,
+                $"resized shade dimensions were not persisted: width={persisted.Width}, height={persisted.Height}");
+
+            // Double-click bottom thumb resets dimensions to defaults.
+            bottomThumb.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = Control.MouseDoubleClickEvent
+            });
+            Drain();
+            Assert(chat.TraceShadeWidth is null && chat.TraceShadeHeight is null,
+                "double-clicking resize thumb did not reset trace shade dimensions");
+
+            // Click handle again to close; chat scroll stays exact.
+            InvokeToggle(toggle);
+            Assert(!chat.IsListMode && shadePanel.Visibility == Visibility.Collapsed, "second click did not close trace shade");
+            Assert(Math.Abs(history.ActualHeight - baselineHistoryHeight) <= 0.5,
+                $"closing trace shade changed MessageHistory height: before={baselineHistoryHeight:F1}, after={history.ActualHeight:F1}");
+            Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
+                $"closing trace shade moved chat scroll: before={baselineOffset:F1}, after={chatScroll.VerticalOffset:F1}");
+
+            // 5. Downward pull drag from closed: short pull rolls back; full downward pull opens and records height.
+            chat.BeginTraceShadeDrag(wasOpen: false, startHeight: 0);
+            chat.UpdateTraceShadeDrag(30);
+            Drain();
+            Assert(shadePanel.Visibility == Visibility.Visible && Math.Abs(shadePanel.ActualHeight - 30) <= 2,
+                $"live downward drag did not preview shade height: height={shadePanel.ActualHeight:F1}");
+            chat.EndTraceShadeDrag(commit: true);
+            Drain();
+            Assert(!chat.IsListMode && shadePanel.Visibility == Visibility.Collapsed,
+                "short downward drag below threshold did not roll back closed");
+
+            chat.BeginTraceShadeDrag(wasOpen: false, startHeight: 0);
+            chat.UpdateTraceShadeDrag(280);
+            Drain();
+            chat.EndTraceShadeDrag(commit: true);
+            Drain();
+            Assert(chat.IsListMode && shadePanel.Visibility == Visibility.Visible && Math.Abs(shadePanel.ActualHeight - 280) <= 2,
+                $"full downward drag did not open shade at pulled height: open={chat.IsListMode}, height={shadePanel.ActualHeight:F1}");
+
+            // Upward pull drag while open rolls shade shut.
+            chat.BeginTraceShadeDrag(wasOpen: true, startHeight: shadePanel.ActualHeight);
+            chat.UpdateTraceShadeDrag(32);
+            Drain();
+            chat.EndTraceShadeDrag(commit: true);
+            Drain();
+            Assert(!chat.IsListMode && shadePanel.Visibility == Visibility.Collapsed,
+                "upward drag above close threshold did not close trace shade");
+            Assert(Math.Abs(chatScroll.VerticalOffset - baselineOffset) <= 0.5,
+                $"drag open/close moved chat scroll: before={baselineOffset:F1}, after={chatScroll.VerticalOffset:F1}");
+
+            // 6. Clicking filter button on closed handle auto-opens shade & opens ListFilterPopup attached to filter button.
+            var popup = (Popup)chat.FindName("ListFilterPopup");
+            filter.IsChecked = true;
+            filter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Drain();
+            Assert(chat.IsListMode && popup.IsOpen && popup.PlacementTarget == filter,
+                $"clicking handle filter while closed did not open shade and filter popup: list={chat.IsListMode}, popup={popup.IsOpen}");
+            FlatShellChecks.Save(window, screenshots, "trace-shade-filter-open.png");
+
+            // Escape closes popup first without closing shade; second Escape on open shade closes shade.
+            filter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(filter), 0, Key.Escape)
+            {
+                RoutedEvent = Keyboard.PreviewKeyDownEvent
+            });
+            Drain();
+            Assert(!popup.IsOpen && chat.IsListMode, "Escape did not close filter popup while keeping shade open");
+
+            handleContainer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(handleContainer), 0, Key.Escape)
+            {
+                RoutedEvent = Keyboard.KeyDownEvent
+            });
+            Drain();
+            Assert(!chat.IsListMode, "Escape on open trace shade did not roll shade shut");
+
+            // 7. NavigateToList opens shade and reveals target message; NavigateFromList closes shade and locates message.
+            chat.NavigateToList(new ChatNavigationTarget(MessageId: targetMessage.MessageId));
+            Drain();
+            Assert(chat.IsListMode && listSurface.VisibleRows.Contains(targetMessage) && targetMessage.IsListExpanded,
+                "NavigateToList did not open shade and reveal target message");
+
+            var locateTask = chat.NavigateFromListAsync(new ChatNavigationTarget(MessageId: targetMessage.MessageId));
+            Phase1MainWindowFixture.PumpTask(locateTask);
+            Drain();
+            Assert(!chat.IsListMode, "NavigateFromListAsync did not close trace shade");
+        }
+        finally
+        {
+            window.Close();
+            Drain();
+        }
+    }
+
+    private static void CheckNarrowWindowAndFilterPopup(string? screenshots)
+    {
+        var group = CreateSyntheticConversation(messageCount: 24, out _, out var projectId, out var branchId, out _);
+        using var feed = new TimelineActivitiesViewModel(new ServiceGateway(() => null, null), projectId, () => branchId);
+        group.SetTimelineActivities(feed);
+        var host = new ChatFixture(group);
+        var chat = new ChatView { DataContext = host };
+        var window = CreateWindow(chat, 480, 620);
+        try
+        {
+            window.Left = SystemParameters.WorkArea.Left + 32;
+            window.Top = SystemParameters.WorkArea.Top + 32;
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            Drain();
+
+            // Even if the user had a wide preferred width, narrow viewport clamps strictly inside ReadingArea.
+            chat.ResizeTraceShade(width: 980, height: 900, persist: false);
+            chat.SetListMode(true);
+            Drain();
+
+            var reading = (FrameworkElement)chat.FindName("ReadingArea");
+            var shadePanel = (Grid)chat.FindName("TraceShadePanel");
+            var handle = (FrameworkElement)chat.FindName("TraceShadeHandleContainer");
+            var listSurface = (ChatListView)chat.FindName("ListSurface");
+            var filter = (ToggleButton)chat.FindName("ListFilterButton");
+            var popup = (Popup)chat.FindName("ListFilterPopup");
+
+            Assert(shadePanel.ActualWidth <= reading.ActualWidth - 4 + 1,
+                $"narrow shade overflowed ReadingArea width: shade={shadePanel.ActualWidth:F1}, reading={reading.ActualWidth:F1}");
+            Assert(ChatView.GetColumnWidth(listSurface) <= shadePanel.ActualWidth - 4,
+                $"narrow trace list column overflowed shade card: col={ChatView.GetColumnWidth(listSurface):F1}, shade={shadePanel.ActualWidth:F1}");
+            var handleBottom = handle.TranslatePoint(new Point(0, handle.ActualHeight), reading).Y;
+            Assert(handleBottom <= reading.ActualHeight + 1,
+                $"narrow shade pushed trapezoid handle out of ReadingArea: handleBottom={handleBottom:F1}, readingHeight={reading.ActualHeight:F1}");
+
+            filter.IsChecked = true;
+            filter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Drain();
+            Assert(popup.IsOpen, "narrow handle filter popup did not open");
+            var card = (FrameworkElement)popup.Child;
+            var cardLeft = card.PointToScreen(default).X;
+            var cardRight = card.PointToScreen(new Point(card.ActualWidth, 0)).X;
+            var winLeft = window.PointToScreen(default).X;
+            var winRight = window.PointToScreen(new Point(window.ActualWidth, 0)).X;
+            Assert(cardLeft >= winLeft - 2 && cardRight <= winRight + 2,
+                $"narrow filter popup overflowed window bounds: card=[{cardLeft:F1},{cardRight:F1}], win=[{winLeft:F1},{winRight:F1}]");
+            FlatShellChecks.Save(window, screenshots, "trace-shade-narrow-480.png");
+            popup.IsOpen = false;
+            Drain();
+        }
+        finally
+        {
+            window.Close();
+            Drain();
+        }
+    }
+
+    /// <summary>
+    /// Verifies 龙娘's cross-feature requirement: locating from a task trace (<c>SessionTaskId</c>) resolves the
+    /// conversation message via the migrated live activity source (<c>Work.Plans</c> + <c>Activity.AllRows</c> +
+    /// confirmed attribution) even when <c>group.ChatItems</c> contains zero <c>FriendActivityBubbleViewModel</c>s.
+    /// </summary>
+    private static void CheckTaskTraceLocateWithoutActivityBubbles()
+    {
+        var projectId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+
+        var member = new MemberViewModel("Astra", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Working, "", [])
+        {
+            AgentId = agentId,
+            MembershipId = membershipId
+        };
+        var group = new GroupViewModel("任务轨迹定位校验", "", [Colors.CadetBlue, Colors.SteelBlue], [member], new SyntheticChannel())
+        {
+            ProjectId = projectId
+        };
+
+        var messages = new List<MessageItemViewModel>();
+        for (var i = 0; i < 36; i++)
+        {
+            var isMine = i % 2 == 0;
+            var item = new MessageItemViewModel(
+                isMine ? null : member,
+                $"合成定位验证消息 #{i + 1}：核对任务轨迹无活动气泡时仍能定位到真实会话消息。",
+                now.AddMinutes(-40 + i))
+            {
+                MessageId = Guid.NewGuid()
+            };
+            group.AppendTimeline(item, item.CreatedAt);
+            messages.Add(item);
+        }
+
+        // Target message #4 is well above the bottom viewport so scrolling to it moves VerticalOffset noticeably.
+        var liveAnchorMessage = messages[4];
+        var historicalAnchorMessage = messages[10];
+        var liveTaskId = Guid.NewGuid();
+        var historicalTaskId = Guid.NewGuid();
+        var liveActionId = "act:live-task-locate:1";
+        var historicalActionId = "act:hist-task-locate:1";
+
+        // Publish live member turn + Work.Plans (the migrated real-time activity source used by All Members).
+        var liveStatusView = new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live,
+            InstallationId = Guid.NewGuid(),
+            ReceiverInstanceId = Guid.NewGuid(),
+            InstanceStartedAt = now.AddMinutes(-10),
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(5),
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = now.AddSeconds(-15),
+            ActiveTurn = new ReceiverActiveTurn
+            {
+                ExecutionId = Guid.NewGuid(),
+                ActionId = liveActionId,
+                StartedAt = now.AddSeconds(-15)
+            }
+        };
+        member.UpdateReceiver(ReceiverStatusViewModel.From(liveStatusView, true, now));
+
+        var owner = new WorkOwner(agentId, member.Name, member.Initial, member.StartColor, member.EndColor, member.AvatarImage, true);
+        group.Work.Apply(
+            new ReceiverWorkListView
+            {
+                ProjectId = projectId,
+                Items =
+                [
+                    new ReceiverWorkView
+                    {
+                        AgentId = agentId,
+                        AgentName = member.Name,
+                        MembershipId = membershipId,
+                        BranchId = Guid.Empty,
+                        SessionKey = "sess-live",
+                        Revision = 1,
+                        ReceivedAt = now,
+                        Current = true,
+                        Snapshot = new ReceiverWorkSnapshot
+                        {
+                            UpdatedAt = now,
+                            PlanUpdatedAt = now,
+                            Plan = [new ReceiverWorkPlanEntry { Id = "step-1", Text = "迁移成员行活动", Status = ReceiverWorkPlanStatuses.InProgress }],
+                            Steps = [],
+                            Files = []
+                        }
+                    }
+                ]
+            },
+            new Dictionary<Guid, WorkOwner> { [agentId] = owner },
+            new SessionTaskListView
+            {
+                ProjectId = projectId,
+                BranchId = Guid.Empty,
+                Items =
+                [
+                    new SessionTaskView
+                    {
+                        TaskId = liveTaskId,
+                        MembershipId = membershipId,
+                        AgentId = agentId,
+                        AgentName = member.Name,
+                        BranchId = Guid.Empty,
+                        Title = "迁移成员实时活动到全部成员",
+                        Status = SessionTaskStatuses.Active,
+                        Origin = SessionTaskOrigins.Declared,
+                        Summary = "正在推进成员行实时活动",
+                        StartedAt = now.AddSeconds(-15),
+                        UpdatedAt = now,
+                        StepsTotal = 3,
+                        StepsCompleted = 1,
+                        PreviousSession = false
+                    },
+                    new SessionTaskView
+                    {
+                        TaskId = historicalTaskId,
+                        MembershipId = membershipId,
+                        AgentId = agentId,
+                        AgentName = member.Name,
+                        BranchId = Guid.Empty,
+                        Title = "已完成的旧阶段任务",
+                        Status = SessionTaskStatuses.Completed,
+                        Origin = SessionTaskOrigins.Declared,
+                        Summary = "旧阶段完成",
+                        StartedAt = now.AddMinutes(-20),
+                        EndedAt = now.AddMinutes(-12),
+                        UpdatedAt = now.AddMinutes(-12),
+                        StepsTotal = 2,
+                        StepsCompleted = 2,
+                        PreviousSession = false
+                    }
+                ]
+            });
+
+        group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(
+            ProjectId: projectId,
+            BranchId: Guid.Empty,
+            Turns:
+            [
+                new ActivityTurnAttribution(membershipId, agentId, liveActionId, Guid.NewGuid(), liveAnchorMessage.MessageId, liveAnchorMessage.MessageId)
+            ],
+            Messages: [],
+            Activities:
+            [
+                new ActivityItemAttribution("hist-act-1",
+                    new ActivityTurnAttribution(membershipId, agentId, historicalActionId, Guid.NewGuid(), historicalAnchorMessage.MessageId, historicalAnchorMessage.MessageId))
+            ],
+            BackgroundTasks: []));
+
+        using var feed = new TimelineActivitiesViewModel(new ServiceGateway(() => null, null), projectId, () => Guid.Empty);
+        feed.ApplyPage(new TimelineActivityPage(
+            projectId,
+            Guid.Empty,
+            [
+                new TimelineActivityView
+                {
+                    Sequence = 1,
+                    ActivityId = "hist-act-1",
+                    BranchId = Guid.Empty,
+                    MembershipId = membershipId,
+                    AgentId = agentId,
+                    SessionKey = "sess-live",
+                    SessionTaskId = historicalTaskId,
+                    Kind = "tool",
+                    Subtype = "read",
+                    Summary = "读取旧阶段文件",
+                    Status = ReceiverWorkItemStatuses.Completed,
+                    StartedAt = now.AddMinutes(-18),
+                    EndedAt = now.AddMinutes(-17),
+                    ObservedAt = now.AddMinutes(-17),
+                    TimeSource = "receiver_observed"
+                }
+            ],
+            HasMore: false,
+            LatestSequence: 1,
+            NextSequence: null,
+            Coverage: "partial"));
+        group.SetTimelineActivities(feed);
+
+        var host = new ChatFixture(group);
+        var chat = new ChatView { DataContext = host };
+        var window = CreateWindow(chat, 1000, 640);
+        try
+        {
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            Drain();
+
+            // Explicitly strip all FriendActivityBubbleViewModel instances from group.ChatItems to simulate
+            // Astra's removal of in-chat activity bubbles while keeping group.ChatStream.ActiveBubbles populated!
+            foreach (var bubble in group.ChatItems.OfType<FriendActivityBubbleViewModel>().ToArray())
+                group.ChatItems.Remove(bubble);
+            Drain();
+            Assert(!group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(),
+                "test precondition failed: activity bubbles still exist in ChatItems");
+            Assert(group.ChatStream.ActiveBubbles.Any(b => b.Plan?.CurrentTask?.TaskId == liveTaskId && b.LocateMessageTargetId == liveAnchorMessage.MessageId),
+                "migrated live activity bubble with LocateMessageTargetId was not present in ChatStream.ActiveBubbles");
+            Assert(group.Activity.AllRows.Any(row => row.Member?.AgentId == agentId),
+                "migrated live member row was not present in Activity.AllRows");
+            Assert(group.Work.Plans.Any(plan => plan.CurrentTask?.TaskId == liveTaskId),
+                "live task was not present in Work.Plans");
+
+            var activeList = history.ActiveList ?? throw new InvalidOperationException("ActiveList not ready");
+            var chatScroll = Descendants<ScrollViewer>(activeList).First();
+            chatScroll.ScrollToEnd();
+            Drain();
+            var bottomOffset = chatScroll.VerticalOffset;
+            Assert(bottomOffset > 150, $"expected chat scrolled near bottom, got {bottomOffset:F1}");
+
+            // Open shade and trigger live task locate directly via ChatListView.RequestLocateInChat(phaseRow).
+            chat.SetListMode(true);
+            Drain();
+            var listSurface = (ChatListView)chat.FindName("ListSurface");
+            var livePhaseRow = listSurface.VisibleRows.OfType<ChatListPhaseRowViewModel>().FirstOrDefault(p => p.TaskId == liveTaskId)
+                ?? throw new InvalidOperationException("live ChatListPhaseRowViewModel not found in trace shade");
+            listSurface.RequestLocateInChat(livePhaseRow);
+            Drain();
+            PumpUntil(() => !chat.IsListMode && chatScroll.VerticalOffset < bottomOffset - 80, timeoutMs: 2500);
+            Assert(!chat.IsListMode && chatScroll.VerticalOffset < bottomOffset - 80,
+                $"live task-trace locate without activity bubbles did not jump to target message: open={chat.IsListMode}, before={bottomOffset:F1}, after={chatScroll.VerticalOffset:F1}");
+
+            // Also verify completed historical task locate via SessionTaskId -> TimelineActivities attribution!
+            chatScroll.ScrollToEnd();
+            Drain();
+            var bottomBeforeHistorical = chatScroll.VerticalOffset;
+            chat.SetListMode(true);
+            Drain();
+            var historicalLocate = chat.NavigateFromListAsync(new ChatNavigationTarget(SessionTaskId: historicalTaskId));
+            Phase1MainWindowFixture.PumpTask(historicalLocate);
+            Drain();
+            PumpUntil(() => !chat.IsListMode && chatScroll.VerticalOffset < bottomBeforeHistorical - 80, timeoutMs: 2500);
+            Assert(!chat.IsListMode && chatScroll.VerticalOffset < bottomBeforeHistorical - 80,
+                $"historical task-trace locate without activity bubbles did not jump to target message: open={chat.IsListMode}, before={bottomBeforeHistorical:F1}, after={chatScroll.VerticalOffset:F1}");
+        }
+        finally
+        {
+            window.Close();
+            Drain();
+        }
+    }
+
+    private static GroupViewModel CreateSyntheticConversation(int messageCount, out MemberViewModel member,
+        out Guid projectId, out Guid branchId, out MessageItemViewModel targetMessage)
+    {
+        projectId = Guid.NewGuid();
+        branchId = Guid.Empty;
+        member = new MemberViewModel("哈基米", "developer", Colors.Teal, Colors.SeaGreen, Presence.Idle, "", [])
+        {
+            AgentId = Guid.NewGuid(),
+            MembershipId = Guid.NewGuid()
+        };
+        var group = new GroupViewModel("轨迹卷帘合成会话", "", [Colors.Teal, Colors.SeaGreen], [member], new SyntheticChannel())
+        {
+            ProjectId = projectId
+        };
+        var now = DateTimeOffset.UtcNow;
+        targetMessage = null!;
+        for (var i = 0; i < messageCount; i++)
+        {
+            var isMine = i % 2 == 0;
+            var msg = new MessageItemViewModel(
+                isMine ? null : member,
+                $"第 {i + 1} 条合成会话消息：用于验证轨迹卷帘开合、滚动位置保持与定位跳转。",
+                now.AddMinutes(-messageCount + i))
+            {
+                MessageId = Guid.NewGuid()
+            };
+            group.AppendTimeline(msg, msg.CreatedAt);
+            if (i == messageCount - 6) targetMessage = msg;
+        }
+        return group;
+    }
+
+    private static Window CreateWindow(ChatView chat, double width, double height)
+    {
+        var window = new Window
+        {
+            Content = chat,
+            Width = width,
+            Height = height,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "Synthetic trace shade check"
+        };
+        window.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        window.Show();
+        Drain();
+        return window;
+    }
+
+    private static void InvokeToggle(ToggleButton toggle)
+    {
+        var peer = new ToggleButtonAutomationPeer(toggle);
+        ((IToggleProvider)peer.GetPattern(PatternInterface.Toggle)!).Toggle();
+        Drain();
+    }
+
+    private static void DragThumb(Thumb thumb, double horizontal, double vertical)
+    {
+        thumb.RaiseEvent(new DragStartedEventArgs(0, 0));
+        thumb.RaiseEvent(new DragDeltaEventArgs(horizontal, vertical));
+        thumb.RaiseEvent(new DragCompletedEventArgs(horizontal, vertical, false));
+        Drain();
+    }
+
+    private static void PumpUntil(Func<bool> condition, int timeoutMs)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            Drain();
+            Thread.Sleep(15);
+        }
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T typed) yield return typed;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
+    private static void Drain()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new DispatcherOperationCallback(_ =>
+        {
+            frame.Continue = false;
+            return null;
+        }), null);
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private sealed class SyntheticChannel : IMessageChannel
+    {
+        public Task<SendOutcome> SendAsync(MessageItemViewModel message) =>
+            Task.FromResult(new SendOutcome(SendState.Received));
+    }
+}
