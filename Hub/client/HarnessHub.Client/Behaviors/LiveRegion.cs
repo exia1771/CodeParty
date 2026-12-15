@@ -33,6 +33,12 @@ public static class LiveRegion
 
     public static void SetIsAssertive(DependencyObject element, bool value) => element.SetValue(IsAssertiveProperty, value);
 
+    private static readonly DependencyProperty IsSubscribedProperty = DependencyProperty.RegisterAttached(
+        "IsSubscribed",
+        typeof(bool),
+        typeof(LiveRegion),
+        new PropertyMetadata(false));
+
     private static readonly DependencyPropertyDescriptor TextDescriptor =
         DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
 
@@ -46,15 +52,62 @@ public static class LiveRegion
             return;
         }
 
+        text.Loaded -= OnLoaded;
+        text.Unloaded -= OnUnloaded;
+
         if (eventArgs.NewValue is true)
         {
             AutomationProperties.SetLiveSetting(text, GetIsAssertive(text) ? AutomationLiveSetting.Assertive : AutomationLiveSetting.Polite);
-            (text is TextBox ? TextBoxDescriptor : TextDescriptor).AddValueChanged(text, OnTextChanged);
+            text.Loaded += OnLoaded;
+            text.Unloaded += OnUnloaded;
+            if (text.IsLoaded)
+            {
+                Subscribe(text);
+            }
         }
         else
         {
-            (text is TextBox ? TextBoxDescriptor : TextDescriptor).RemoveValueChanged(text, OnTextChanged);
+            Unsubscribe(text);
         }
+    }
+
+    private static void OnLoaded(object sender, RoutedEventArgs eventArgs)
+    {
+        if (sender is FrameworkElement text && GetIsLive(text))
+        {
+            Subscribe(text);
+        }
+    }
+
+    private static void OnUnloaded(object sender, RoutedEventArgs eventArgs)
+    {
+        if (sender is FrameworkElement text)
+        {
+            Unsubscribe(text);
+        }
+    }
+
+    private static void Subscribe(FrameworkElement text)
+    {
+        if ((bool)text.GetValue(IsSubscribedProperty))
+        {
+            return;
+        }
+
+        AutomationProperties.SetLiveSetting(text, GetIsAssertive(text) ? AutomationLiveSetting.Assertive : AutomationLiveSetting.Polite);
+        (text is TextBox ? TextBoxDescriptor : TextDescriptor).AddValueChanged(text, OnTextChanged);
+        text.SetValue(IsSubscribedProperty, true);
+    }
+
+    private static void Unsubscribe(FrameworkElement text)
+    {
+        if (!(bool)text.GetValue(IsSubscribedProperty))
+        {
+            return;
+        }
+
+        (text is TextBox ? TextBoxDescriptor : TextDescriptor).RemoveValueChanged(text, OnTextChanged);
+        text.ClearValue(IsSubscribedProperty);
     }
 
     private static void OnTextChanged(object? sender, EventArgs eventArgs)

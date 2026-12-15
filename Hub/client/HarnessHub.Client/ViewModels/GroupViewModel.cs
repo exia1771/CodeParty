@@ -89,6 +89,8 @@ public sealed partial class GroupViewModel : ObservableObject
     private (string Author, string Body, DateTimeOffset At)? latestElsewhere;
     private readonly TimeProvider clock;
 
+    internal TimeProvider Clock => clock;
+
     public GroupViewModel(
         string name,
         string topic,

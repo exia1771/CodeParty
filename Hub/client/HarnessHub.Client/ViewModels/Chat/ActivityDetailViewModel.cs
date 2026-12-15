@@ -94,7 +94,20 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
     private void Refresh()
     {
         if (disposed) return;
-        var now = DateTimeOffset.UtcNow;
+        var prevIsThinking = IsThinking;
+        var prevIsRetrying = IsRetrying;
+        var prevStateText = StateText;
+        var prevElapsedText = ElapsedText;
+        var prevStepBadge = StepBadge;
+        var prevStepText = StepText;
+        var prevPlanText = PlanText;
+        var prevWorkspaceFailure = WorkspaceFailure;
+        var prevTurn = Turn;
+        var prevCanToggle = CanToggle;
+        var prevTurnTip = TurnTip;
+        var prevTurnError = TurnError;
+
+        var now = group.Clock.GetUtcNow();
         var entry = group.Thinking.Entries.FirstOrDefault(item => item.AgentId == AgentId);
         IsThinking = entry is not null;
         IsRetrying = entry?.Retrying == true;
@@ -114,7 +127,29 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
         WorkspaceFailure = group.WorkspaceFailures.FirstOrDefault(item =>
             item.Member.AgentId == AgentId
             || (Member.MembershipId is { } mid && mid != Guid.Empty && item.MembershipId == mid));
-        OnPropertyChanged(string.Empty);
+
+        var nonElapsedChanged = prevIsThinking != IsThinking
+            || prevIsRetrying != IsRetrying
+            || prevStateText != StateText
+            || prevStepBadge != StepBadge
+            || prevStepText != StepText
+            || prevPlanText != PlanText
+            || !ReferenceEquals(prevWorkspaceFailure, WorkspaceFailure)
+            || prevTurn != Turn
+            || prevCanToggle != CanToggle
+            || prevTurnTip != TurnTip
+            || prevTurnError != TurnError;
+        if (nonElapsedChanged)
+        {
+            OnPropertyChanged(string.Empty);
+        }
+        else if (prevElapsedText != ElapsedText)
+        {
+            OnPropertyChanged(nameof(ElapsedText));
+            if ((prevElapsedText.Length > 0) != HasElapsed)
+                OnPropertyChanged(nameof(HasElapsed));
+        }
+
         Mirror(now);
     }
 
@@ -147,6 +182,8 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
 
     private void RefreshStop()
     {
+        var prevTurn = Turn;
+        var prevCanToggle = CanToggle;
         var membership = Member.MembershipId;
         var target = membership is { } id ? controls?.TargetFor(id) : null;
         (Turn, CanToggle) = membership is { } member && controls is { } turn ? turn.TurnFor(member) : (MemberTurnAction.None, false);
@@ -160,7 +197,8 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
             _ => IsThinking ? Loc.F("Chat.0096", Name) : Loc.F("Chat.0097", Name)
         };
         TurnError = controls?.ErrorFor(membership);
-        System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+        if (prevTurn != Turn || prevCanToggle != CanToggle)
+            System.Windows.Input.CommandManager.InvalidateRequerySuggested();
     }
 
     /// <summary>Same read, this friend only; an unchanged read is not re-projected (cards, rows and scroll stay).</summary>

@@ -496,6 +496,7 @@ internal static class Program
             {
                 ReceiverTurnControlsChecks.Run(output);
             TurnProgressChecks.Run();
+            ActivityTimerPerfChecks.Run();
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
@@ -601,6 +602,19 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--activity-timer-perf-only"))
+            {
+                var repeat = 1;
+                foreach (var arg in args)
+                {
+                    if (arg.StartsWith("--repeat=", StringComparison.OrdinalIgnoreCase)
+                        && int.TryParse(arg["--repeat=".Length..], out var parsed))
+                        repeat = Math.Max(1, parsed);
+                }
+                ActivityTimerPerfChecks.Run(repeat);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--mention-attention-only"))
             {
                 MentionAttentionChecks.Run();
@@ -640,6 +654,7 @@ internal static class Program
             RemoteLatencyChecks.Run();
             ReceiverTurnControlsChecks.Run(output);
             TurnProgressChecks.Run();
+            ActivityTimerPerfChecks.Run();
             CheckThread(output);
             MarkdownChatChecks.Run(output);
             ReplyQuoteChecks.Run();
