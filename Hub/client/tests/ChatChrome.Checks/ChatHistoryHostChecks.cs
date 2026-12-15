@@ -19,6 +19,7 @@ internal static class ChatHistoryHostChecks
     public static void Run()
     {
         CheckSendingReceiverGrouping();
+        CheckHiddenCacheCleanupAndArrivals();
         CheckDeferredSelectionResetRace();
         var groups = new ObservableCollection<GroupViewModel>(Enumerable.Range(0, 4).Select(CreateGroup));
         var command = new RelayCommand(() => { });
@@ -93,6 +94,145 @@ internal static class ChatHistoryHostChecks
         {
             window.Close();
         }
+    }
+
+    private static void CheckHiddenCacheCleanupAndArrivals()
+    {
+        var groups = new ObservableCollection<GroupViewModel>(
+            Enumerable.Range(40, 5).Select(index => CreateScrollableGroup(index, 28)));
+        var command = new RelayCommand(() => { });
+        var host = new ChatHistoryHost
+        {
+            AvailableGroups = groups,
+            SelectedGroup = groups[0],
+            PopOutCommand = command,
+            HistoryTemplate = (DataTemplate)XamlReader.Parse("""
+                <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                              xmlns:behaviors="clr-namespace:HarnessHub.Client.Behaviors;assembly=HarnessHub.Client">
+                    <ListBox Style="{DynamicResource ChatList}" behaviors:ChatScroll.IsEnabled="True"
+                             ItemsSource="{Binding SelectedGroup.TimelineItems}" />
+                </DataTemplate>
+                """),
+        };
+        host.Resources[new DataTemplateKey(typeof(MessageItemViewModel))] = (DataTemplate)XamlReader.Parse("""
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                          xmlns:controls="clr-namespace:HarnessHub.Client.Controls;assembly=HarnessHub.Client">
+                <controls:SelectableMessage Text="{Binding Body}" />
+            </DataTemplate>
+            """);
+        var window = new Window { Content = host, Width = 520, Height = 340, ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            window.Show();
+            WaitUntil(host, () => !host.IsPreparing && host.ActiveList is { IsLoaded: true } active
+                && ReferenceEquals(active.ItemsSource, groups[0].TimelineItems), "initial hidden-cache group");
+            var first = host.ActiveList!;
+            Assert(first.Visibility == Visibility.Visible && ChatItemMotion.IsAttached(first),
+                "active history was not visible and motion-attached");
+
+            host.SelectedGroup = groups[1];
+            WaitUntil(host, () => !host.IsPreparing && host.ActiveList is { IsLoaded: true } active
+                && ReferenceEquals(active.ItemsSource, groups[1].TimelineItems), "second group with cached first");
+            var second = host.ActiveList!;
+            Assert(first.Visibility == Visibility.Hidden && second.Visibility == Visibility.Visible,
+                "hidden cache kept the old history visible or hid the active history");
+            Assert(ChatItemMotion.IsAttached(first) && ChatItemMotion.IsAttached(second),
+                "cached hidden history did not stay attached to its motion coordinator");
+            Assert(ReferenceEquals(first.ItemsSource, groups[0].TimelineItems),
+                "hidden history rebound its source while inactive");
+
+            // At-bottom arrival while hidden: return must land on the new message and have no unseen.
+            ChatScroll.ScrollToEnd(first);
+            Drain(host);
+            const string bottomArrival = "arrived while hidden at bottom 40";
+            groups[0].Append(new MessageItemViewModel(null, bottomArrival, DateTimeOffset.UtcNow));
+            Drain(host);
+            Assert(ChatScroll.GetUnseenCount(first) == 0, "hidden at-bottom arrival incremented unseen");
+            host.SelectedGroup = groups[0];
+            WaitUntil(host, () => !host.IsPreparing && host.ActiveList is { IsLoaded: true } active
+                && ReferenceEquals(active.ItemsSource, groups[0].TimelineItems), "return to bottom-arrival group");
+            Drain(host);
+            first = host.ActiveList!;
+            var firstViewer = Find<ScrollViewer>(first)!;
+            Assert(firstViewer.ScrollableHeight - firstViewer.VerticalOffset <= 1.5,
+                "returned history did not follow the hidden at-bottom arrival");
+            Assert(FindAll<SelectableMessage>(first).Any(message => message.Text == bottomArrival),
+                "returned history did not show the hidden at-bottom arrival");
+            Assert(ChatScroll.GetUnseenCount(first) == 0, "returned at-bottom history retained unseen");
+            WaitUntil(host, () => !ChatScroll.IsFollowPending(first), "at-bottom follow settle");
+
+            // Scrolled-up arrival while hidden: the hidden list tracks unseen, and returning still
+            // follows to the newest content and clears the stale unread projection.
+            firstViewer = Find<ScrollViewer>(first)!;
+            var bottomOffset = firstViewer.VerticalOffset;
+            firstViewer.ScrollToVerticalOffset(Math.Max(0, bottomOffset - 240));
+            Drain(host);
+            Assert(firstViewer.VerticalOffset < bottomOffset - 50,
+                "synthetic history could not scroll away from the bottom before leaving");
+            Assert(!ChatScroll.FollowsEnd(first), "scrolled-up history still reported following end");
+            host.SelectedGroup = groups[1];
+            WaitUntil(host, () => !host.IsPreparing && host.ActiveList is { IsLoaded: true } active
+                && ReferenceEquals(active.ItemsSource, groups[1].TimelineItems), "leave scrolled-up group");
+            const string scrolledArrival = "arrived while hidden scrolled up 40";
+            groups[0].Append(new MessageItemViewModel(null, scrolledArrival, DateTimeOffset.UtcNow));
+            Drain(host);
+            Assert(ChatScroll.GetUnseenCount(first) > 0, "hidden scrolled-up arrival did not update unseen");
+            host.SelectedGroup = groups[0];
+            WaitUntil(host, () => !host.IsPreparing && host.ActiveList is { IsLoaded: true } active
+                && ReferenceEquals(active.ItemsSource, groups[0].TimelineItems), "return to scrolled-arrival group");
+            Drain(host);
+            first = host.ActiveList!;
+            firstViewer = Find<ScrollViewer>(first)!;
+            Assert(firstViewer.ScrollableHeight - firstViewer.VerticalOffset <= 1.5,
+                "returned scrolled-up history did not follow to the newest content");
+            Assert(FindAll<SelectableMessage>(first).Any(message => message.Text == scrolledArrival),
+                "returned history did not show the scrolled-up hidden arrival");
+            Assert(ChatScroll.GetUnseenCount(first) == 0, "returned history kept the stale unseen count");
+
+            // LRU eviction releases listeners, bindings, native source and visual placement.
+            host.SelectedGroup = groups[2];
+            WaitUntil(host, () => !host.IsPreparing && host.ActiveList is { IsLoaded: true } active
+                && ReferenceEquals(active.ItemsSource, groups[2].TimelineItems), "third cached group");
+            host.SelectedGroup = groups[3];
+            WaitUntil(host, () => !host.IsPreparing && host.ActiveList is { IsLoaded: true } active
+                && ReferenceEquals(active.ItemsSource, groups[3].TimelineItems), "evicting cached group");
+            Assert(host.CachedListCount == ChatHistoryHost.CacheCapacity && FindAll<ListBox>(host).Count() == host.CachedListCount,
+                "evicted history stayed in the host visual tree");
+            Assert(second.ItemsSource is null && second.DataContext is null && !second.IsLoaded && !ChatItemMotion.IsAttached(second),
+                "evicted history retained listeners, source, owner or visual state");
+            Assert(FindAll<ListBox>(host).Count(list => list.Visibility == Visibility.Visible) == 1
+                && host.ActiveList?.Visibility == Visibility.Visible,
+                "visual cache did not keep exactly the active history visible");
+
+            // High-frequency repeated switching must converge on the final selection every time.
+            var final = groups[4];
+            for (var repeat = 0; repeat < 30; repeat++)
+            {
+                for (var step = 0; step < groups.Count; step++)
+                {
+                    host.SelectedGroup = groups[(repeat + step * 3) % groups.Count];
+                    if (step % 3 == 0) host.Dispatcher.Invoke(() => { }, DispatcherPriority.Input);
+                }
+            }
+            host.SelectedGroup = final;
+            WaitUntil(host, () => !host.IsPreparing && host.ActiveList is { IsLoaded: true } active
+                && ReferenceEquals(active.ItemsSource, final.TimelineItems), "rapid final group");
+            Drain(host);
+            var finalList = host.ActiveList!;
+            var expectedBody = final.TimelineItems.OfType<MessageItemViewModel>().Last().Body;
+            var finalViewer = Find<ScrollViewer>(finalList)!;
+            Assert(finalList.Visibility == Visibility.Visible
+                && FindAll<ListBox>(host).All(list => ReferenceEquals(list, finalList) || list.Visibility == Visibility.Hidden),
+                "rapid switching exposed a stale history");
+            Assert(FindAll<SelectableMessage>(finalList).Any(message => message.Text == expectedBody)
+                && finalViewer.ScrollableHeight - finalViewer.VerticalOffset <= 1.5,
+                "rapid switching did not converge on the final conversation content and bottom");
+            Assert(host.CachedListCount == ChatHistoryHost.CacheCapacity
+                && FindAll<ListBox>(host).Count() == host.CachedListCount,
+                "rapid switching leaked or overran cached histories");
+            Console.WriteLine("PASS: hidden cache listeners, arrival follow/unseen, LRU release and rapid-switch convergence");
+        }
+        finally { window.Close(); }
     }
 
     /// <summary>
@@ -216,6 +356,14 @@ internal static class ChatHistoryHostChecks
         return group;
     }
 
+    private static GroupViewModel CreateScrollableGroup(int index, int count)
+    {
+        var group = new GroupViewModel($"synthetic scroll history {index}", "hidden cache regression", [Colors.SlateBlue], [], new Channel());
+        for (var item = 0; item < count; item++)
+            group.Append(new MessageItemViewModel(null, $"synthetic hidden cache message {index} #{item}", DateTimeOffset.UtcNow.AddSeconds(item)));
+        return group;
+    }
+
     private static void Drain(FrameworkElement element)
     {
         for (var pass = 0; pass < 3; pass++)
@@ -234,6 +382,18 @@ internal static class ChatHistoryHostChecks
             if (Find<T>(child) is { } nested) return nested;
         }
         return null;
+    }
+
+    private static List<T> FindAll<T>(DependencyObject element) where T : DependencyObject
+    {
+        var matches = new List<T>();
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+        {
+            var child = VisualTreeHelper.GetChild(element, index);
+            if (child is T match) matches.Add(match);
+            matches.AddRange(FindAll<T>(child));
+        }
+        return matches;
     }
 
     private static void Assert(bool condition, string message)

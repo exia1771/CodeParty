@@ -889,7 +889,10 @@ public sealed partial class ProjectConnection : IDisposable
             {
                 var message = ordered[index];
                 group.AppendTimeline(ToRoot(message), message.CreatedAt);
-                if ((index + 1) % TimelineChunkSize == 0 && index + 1 < ordered.Count)
+                // While the opaque switch cover is up, finish the page before the next layout:
+                // yielding mid-build lets WPF measure and render a half-filled list under the cover,
+                // then reflow the same rows again after the remaining page arrives.
+                if (!group.IsHistoryLoading && (index + 1) % TimelineChunkSize == 0 && index + 1 < ordered.Count)
                 {
                     await Dispatcher.Yield(DispatcherPriority.Background);
                     if (!Current()) return Interrupted();
