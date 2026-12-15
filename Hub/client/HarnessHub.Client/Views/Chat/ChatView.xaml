@@ -2459,7 +2459,7 @@
                                                                 <Trigger Property="IsPressed" Value="True">
                                                                     <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.Pressed}" />
                                                                 </Trigger>
-                                                                <DataTrigger Binding="{Binding ModelPickerWindow.IsVisible, ElementName=Root, FallbackValue=False}" Value="True">
+                                                                <DataTrigger Binding="{Binding IsModelPickerOpen, ElementName=Root, FallbackValue=False}" Value="True">
                                                                     <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
                                                                     <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Brush.AccentStrong}" />
                                                                 </DataTrigger>
@@ -2540,6 +2540,11 @@
             <Popup x:Name="ActivityFlyout" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None"
                    Closed="OnActivityFlyoutClosed">
                 <chatViews:ActivityFlyoutView x:Name="ActivityFlyoutContent" />
+            </Popup>
+
+            <!-- 模型与思考级别选择 Popup：从现有模型按钮 / 头像菜单 / 成员菜单打开，点击外部或宿主失焦即关闭 -->
+            <Popup x:Name="ModelPickerPopup" Placement="Custom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None">
+                <chatViews:ModelPickerPopupView x:Name="ModelPickerPopupContent" />
             </Popup>
 
             <!-- 搜索遮罩从标题栏下方开始，保留面板按钮以便直接切换或关闭。 -->

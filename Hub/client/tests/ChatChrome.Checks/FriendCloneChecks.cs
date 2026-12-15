@@ -760,12 +760,11 @@ internal static class FriendCloneChecks
                     .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 avatarMenu.IsOpen = false;
                 Drain();
-                WaitFor(() => window.OwnedWindows.OfType<ModelPickerWindow>().Any(w => w.IsVisible), "model picker from chat avatar");
-                var avatarPickerWin = window.OwnedWindows.OfType<ModelPickerWindow>().Single(w => w.IsVisible);
-                Assert(avatarPickerWin.ViewModel?.SelectedMember?.Member.AgentId == clone.AgentId
-                    && avatarPickerWin.ViewModel?.SelectedMember?.Picker.MembershipId == clone.MembershipId,
+                WaitFor(() => chat.ModelPickerView is not null, "model picker from chat avatar");
+                Assert(chat.ModelPickerPopupModel?.SelectedMember?.Member.AgentId == clone.AgentId
+                    && chat.ModelPickerPopupModel?.SelectedMember?.Picker.MembershipId == clone.MembershipId,
                     "chat avatar model picker did not select the branch clone");
-                avatarPickerWin.Close();
+                chat.CloseModelPickerPopup(restoreFocus: false);
                 Drain();
 
                 OpenAndRead(listTarget, out listMenu);
@@ -773,12 +772,12 @@ internal static class FriendCloneChecks
                     .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 listMenu.IsOpen = false;
                 Drain();
-                WaitFor(() => window.OwnedWindows.OfType<ModelPickerWindow>().Any(w => w.IsVisible), "model picker from member list");
-                var listPickerWin = window.OwnedWindows.OfType<ModelPickerWindow>().Single(w => w.IsVisible);
-                Assert(listPickerWin.ViewModel?.SelectedMember?.Member.AgentId == clone.AgentId
-                    && listPickerWin.ViewModel?.SelectedMember?.Picker.MembershipId == clone.MembershipId,
+                WaitFor(() => ModelPickerPopupHost.FindOpen(window, group) is not null, "model picker from member list");
+                var listPickerHost = ModelPickerPopupHost.FindOpen(window, group)!;
+                Assert(listPickerHost.ViewModel?.SelectedMember?.Member.AgentId == clone.AgentId
+                    && listPickerHost.ViewModel?.SelectedMember?.Picker.MembershipId == clone.MembershipId,
                     "member list model picker did not select the branch clone");
-                listPickerWin.Close();
+                listPickerHost.Close(restoreFocus: false);
                 Drain();
 
                 // Departed friend and same-name non-member avatars must never alias onto the current branch clone.

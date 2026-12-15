@@ -241,7 +241,7 @@ public static class MemberMenu
             else if (ResolveChatView(menu.PlacementTarget) is { } chat && chat.IsObserving(group))
                 chat.OpenModelPickerPopup(resolved);
             else if (menu.PlacementTarget is FrameworkElement target && Window.GetWindow(target) is { } owner)
-                Chat.ModelPickerWindow.OpenForMember(owner, group, resolved, target);
+                Chat.ModelPickerPopupHost.OpenForMember(owner, group, resolved, target);
         };
         menu.Items.Add(entry);
     }

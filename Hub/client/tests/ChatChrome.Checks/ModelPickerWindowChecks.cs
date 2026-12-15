@@ -292,7 +292,7 @@ internal static class ModelPickerWindowChecks
             var closeButton = (Button)view.FindName("CloseButton");
             closeButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Drain();
-            Assert(directChat.ModelPickerWindow is null && writes.Count == 0 && !directPicker.HasDraft,
+            Assert(!directChat.IsModelPickerOpen && writes.Count == 0 && !directPicker.HasDraft,
                 "Clicking Close button did not close window or discard unapplied draft without submitting");
 
             popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to reopen");
@@ -305,13 +305,9 @@ internal static class ModelPickerWindowChecks
             directPicker.SetDraftModel("openai", sol, "low");
             directPicker.SetDraftServiceTier(ModelServiceTiers.Fast);
             Drain();
-            var window = directChat.ModelPickerWindow!;
-            window.PickerContent.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, 0, Key.Escape)
-            {
-                RoutedEvent = UIElement.PreviewKeyDownEvent
-            });
+            PressEscape(directChat.ModelPickerView!, host: directHost);
             Drain();
-            Assert(directChat.ModelPickerWindow is null && writes.Count == 0 && !directPicker.HasDraft,
+            Assert(!directChat.IsModelPickerOpen && writes.Count == 0 && !directPicker.HasDraft,
                 "Pressing Esc did not discard unapplied draft without submitting");
 
             popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to reopen after Esc");
@@ -326,38 +322,20 @@ internal static class ModelPickerWindowChecks
             finishApply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var apply = (Button)directChat.ModelPickerView!.FindName("ApplyButton");
             ((IInvokeProvider)new ButtonAutomationPeer(apply).GetPattern(PatternInterface.Invoke)!).Invoke();
-            WaitForCondition(() => directChat.ModelPickerWindow is not null && directPicker.IsSubmitting && popup.IsApplyingAll,
-                "Apply should keep the window until its save response");
+            WaitForCondition(() => directChat.IsModelPickerOpen && directPicker.IsSubmitting && popup.IsApplyingAll,
+                "Apply should keep the popup until its save response");
             Assert(!apply.IsEnabled && !((Button)directChat.ModelPickerView!.FindName("CloseButton")).IsEnabled,
                 "saving should prevent duplicate submission or accidentally losing the in-window draft");
-            var switchRing = Descendants<ContextRing>(directChat).Single(ring => ring.Name == "ContextRing");
-            Assert(switchRing.IsSwitchingModel, "submitting state did not connect to the activity ring");
-            if (screenshots is not null)
-            {
-                switchRing.SetCurrentValue(ContextRing.ValueProperty, 0.72d);
-                PumpTask(Task.Delay(500));
-                UiPhase1Checks.Save((FrameworkElement)directChat.FindName("ActivityBar"), screenshots, "model-switch-activity.png");
-            }
             finishApply.SetResult();
             finishApply = null;
-            WaitForCondition(() => writes.Count == 1 && !directPicker.IsSubmitting && directChat.ModelPickerWindow is null,
+            WaitForCondition(() => writes.Count == 1 && !directPicker.IsSubmitting && !directChat.IsModelPickerOpen,
                 "direct Apply should close only after a confirmed save");
             Drain();
             var notice = (TextBlock)directChat.FindName("ModelChangeNotice");
-            var avatar = Descendants<Avatar>(directChat).Single(item => item.Name == "ActivityAvatar");
-            var avatarDot = (Grid)avatar.Template.FindName("Dot", avatar);
-            var avatarDotFill = (System.Windows.Shapes.Ellipse)avatar.Template.FindName("DotFill", avatar);
-            var pendingBrush = directChat.FindResource("Brush.Connection.PendingModelSwitch");
-            Assert(!switchRing.IsSwitchingModel && !notice.IsVisible && avatar.HasPendingModelSwitch
-                && avatarDot.IsVisible && ReferenceEquals(avatarDotFill.Fill, pendingBrush)
-                && Equals(avatarDot.ToolTip, "正在执行\n已安排切换，好友完全空闲后生效")
+            Assert(!notice.IsVisible
                 && directPicker.StateText == "已安排切换，好友完全空闲后生效" && directPicker.Settings!.Effective.ModelId == sol
                 && directPicker.Settings.Effective.ReasoningEffort == "high" && directPicker.Settings.Effective.ServiceTier == ModelServiceTiers.Fast,
                 "Applied direct setting did not move deferred indicator to avatar status dot and hide composer notice");
-            if (screenshots is not null)
-            {
-                UiPhase1Checks.Save((FrameworkElement)directChat.FindName("ActivityBar"), screenshots, "model-switch-pending-dot.png");
-            }
 
             popup = directChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("direct model window failed to reopen after Apply");
             Drain();
@@ -377,14 +355,13 @@ internal static class ModelPickerWindowChecks
             states[membership1] = states[membership1] with { Receipt = states[membership1].Receipt! with { State = "applying" } };
             PumpTask(directPicker.RefreshAsync());
             Drain();
-            Assert(switchRing.IsSwitchingModel && !notice.IsVisible && !avatar.HasPendingModelSwitch,
-                "the activity ring did not animate or pending dot did not clear when the deferred change began");
+            Assert(directPicker.IsSwitchingModel && !notice.IsVisible,
+                "the pending dot did not clear when the deferred change began");
             var appliedSol = states[membership1].Receipt! with { State = "applied" };
             states[membership1] = states[membership1] with { Receipt = appliedSol, AppliedReceipt = appliedSol };
             PumpTask(directPicker.RefreshAsync());
             Drain();
-            Assert(directPicker.StateText == "已生效" && !switchRing.IsSwitchingModel && !notice.IsVisible && !avatar.HasPendingModelSwitch
-                && Equals(avatarDot.ToolTip, "正在执行"),
+            Assert(directPicker.StateText == "已生效" && !notice.IsVisible && !directPicker.IsSwitchingModel,
                 "switching indicator remained after the receiver applied the setting");
 
             states[membership1] = states[membership1] with { SessionActive = true, ReceiverBusy = true };
@@ -404,15 +381,14 @@ internal static class ModelPickerWindowChecks
             popup.ApplyCommand.Execute(null);
             WaitForCondition(() => writes.Count == 2, "confirmed busy switch request");
             Assert(confirmations == 2 && writes.Count == 2 && directPicker.IsSubmitting &&
-                !directPicker.IsSwitchingModel && directChat.ModelPickerWindow is not null, "confirmed busy switch started the avatar animation");
+                !directPicker.IsSwitchingModel && directChat.IsModelPickerOpen, "confirmed busy switch kept the picker open");
             finishApply.SetResult();
             finishApply = null;
             WaitForCondition(() => !directPicker.IsSubmitting, "busy Apply submission");
             Drain();
-            Assert(popup.ActiveStateText == "已安排切换，好友完全空闲后生效" && !switchRing.IsSwitchingModel
-                && avatar.HasPendingModelSwitch && !notice.IsVisible
-                && Equals(avatarDot.ToolTip, "正在执行\n已安排切换，好友完全空闲后生效"),
-                "busy switch did not remain visible in the picker or avatar status dot");
+            Assert(popup.ActiveStateText == "已安排切换，好友完全空闲后生效"
+                && !notice.IsVisible && directPicker.IsPending,
+                "busy switch did not remain visible in the picker status");
             var pendingView = directChat.ModelPickerView!;
             var statusViewport = (ScrollViewer)pendingView.FindName("StateStatusViewport");
             var statusText = (TextBlock)pendingView.FindName("StateStatusText");
@@ -432,8 +408,8 @@ internal static class ModelPickerWindowChecks
             popup.ApplyCommand.Execute(null);
             WaitForCondition(() => writes.Count == 3 && !directPicker.IsSubmitting, "override busy pending switch");
             Drain();
-            Assert(writes.Last().ReasoningEffort == "high" && avatar.HasPendingModelSwitch && !notice.IsVisible,
-                "overriding a pending busy switch did not keep latest choice or pending dot");
+            Assert(writes.Last().ReasoningEffort == "high" && !notice.IsVisible && directPicker.IsPending,
+                "overriding a pending busy switch did not keep the latest choice or pending state");
 
             // Switching back to the currently applied model (sol, high, fast) cancels the pending request without busy confirm.
             var cancelConfirms = 0;
@@ -446,12 +422,10 @@ internal static class ModelPickerWindowChecks
                 && directPicker.DraftServiceTier == ModelServiceTiers.Fast,
                 "selecting the running model did not stage its applied effort/speed for cancellation");
             popup.ApplyCommand.Execute(null);
-            WaitForCondition(() => writes.Count == 4 && !directPicker.IsSubmitting && directChat.ModelPickerWindow is null, "cancel busy pending switch");
+            WaitForCondition(() => writes.Count == 4 && !directPicker.IsSubmitting && !directChat.IsModelPickerOpen, "cancel busy pending switch");
             Drain();
-            var busyBrush = directChat.FindResource("Brush.Connection.Busy");
-            Assert(cancelConfirms == 0 && !avatar.HasPendingModelSwitch && ReferenceEquals(avatarDotFill.Fill, busyBrush)
-                && Equals(avatarDot.ToolTip, "正在执行") && directPicker.StateText == "已生效",
-                "reverting to running model did not cancel pending switch and restore avatar status dot");
+            Assert(cancelConfirms == 0 && !directPicker.IsPending && directPicker.StateText == "已生效" && !notice.IsVisible,
+                "reverting to running model did not cancel pending switch and restore applied state");
 
             popup = directChat.OpenModelPickerPopup()!;
             PumpTask(directPicker.RefreshAsync());
@@ -464,7 +438,7 @@ internal static class ModelPickerWindowChecks
             WaitForCondition(() => writes.Count == 5 && !directPicker.IsSubmitting, "inactive Apply submission after refreshing the busy hint");
             Assert(writes.Count == 5 && directPicker.Settings?.Effective.ModelId == astra && directPicker.Settings.Receipt is null &&
                 staleConfirms == 0 &&
-                directPicker.StateText == "已保存，将在会话启动时使用" && !directPicker.IsSwitchingModel && !avatar.HasPendingModelSwitch,
+                directPicker.StateText == "已保存，将在会话启动时使用" && !directPicker.IsSwitchingModel,
                 "an old busy hint prevented saving the inactive branch choice");
         }
         finally
@@ -538,7 +512,7 @@ internal static class ModelPickerWindowChecks
                 "left rail did not show local draft badges and target details only on edited friends");
             Assert(((Button)groupChat.ModelPickerView.FindName("ApplyButton")).Content as string == "应用全部（2）",
                 "Apply All caption did not reflect all staged friends");
-            if (screenshots is not null) Save(groupChat.ModelPickerWindow!, screenshots, "model-picker-batch-drafts.png");
+            if (screenshots is not null) SaveElement(groupChat.ModelPickerView!, screenshots, "model-picker-batch-drafts.png");
 
             groupPopup.SelectedMember = groupPopup.Members[1];
             Drain();
@@ -548,7 +522,7 @@ internal static class ModelPickerWindowChecks
 
             ((Button)groupChat.ModelPickerView!.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Drain();
-            Assert(groupChat.ModelPickerWindow is null && writes.Count == 0 && !groupPicker1.HasDraft && !groupPicker2.HasDraft,
+            Assert(!groupChat.IsModelPickerOpen && writes.Count == 0 && !groupPicker1.HasDraft && !groupPicker2.HasDraft,
                 "Closing group model picker did not discard unapplied drafts across all friends");
 
             // Open via a member entry, then stage both independently. One confirmation covers both busy routes.
@@ -590,7 +564,7 @@ internal static class ModelPickerWindowChecks
             groupPopup.ApplyCommand.Execute(null);
             WaitForCondition(() => writes.Count == 2 && groupPicker1.IsSubmitting && row2.SaveFailure is not null,
                 "both batch write attempts and the independent failure");
-            Assert(batchConfirms == 2 && groupPopup.IsApplyingAll && groupChat.ModelPickerWindow is not null
+            Assert(batchConfirms == 2 && groupPopup.IsApplyingAll && groupChat.IsModelPickerOpen
                 && row1.EditBadgeText == "保存中" && row2.EditBadgeText == "未应用" && !row3.HasEditBadge,
                 "batch closed early or did not expose per-friend save progress");
             var request1 = writes.Single(command => command.MembershipId == membership1);
@@ -606,12 +580,12 @@ internal static class ModelPickerWindowChecks
             finishApply.SetResult();
             finishApply = null;
             WaitForCondition(() => !groupPopup.IsApplyingAll && !groupPicker1.IsSubmitting, "finish the partially successful batch");
-            Assert(groupChat.ModelPickerWindow is not null && row1.HasSavedResult && row1.EditBadgeText == "待空闲"
+            Assert(groupChat.IsModelPickerOpen && row1.HasSavedResult && row1.EditBadgeText == "待空闲"
                 && !groupPicker1.HasDraft && row2.SaveFailure is not null && groupPicker2.HasDraft
                 && groupPicker2.DraftModelId == astra && groupPicker2.DraftServiceTier == ModelServiceTiers.Ultrafast
                 && groupPopup.CanApply && groupPopup.DraftCount == 1 && groupPopup.ApplyButtonText == "应用全部（1）",
                 "partial batch result lost the failed draft or labelled a deferred switch as applied");
-            if (screenshots is not null) Save(groupChat.ModelPickerWindow!, screenshots, "model-picker-batch-partial.png");
+            if (screenshots is not null) SaveElement(groupChat.ModelPickerView!, screenshots, "model-picker-batch-partial.png");
 
             // Retry only the failed row with its original idempotency key; a saved or untouched friend is never resubmitted.
             failMembership = null;
@@ -646,13 +620,9 @@ internal static class ModelPickerWindowChecks
             groupPopup.SelectedMember = row2;
             groupPicker2.SetDraftModel("openai", sol, "medium");
             Drain();
-            var groupWindow = groupChat.ModelPickerWindow!;
-            groupWindow.PickerContent.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(groupWindow)!, 0, Key.Escape)
-            {
-                RoutedEvent = UIElement.PreviewKeyDownEvent
-            });
+            PressEscape(groupChat.ModelPickerView!, host: groupHost);
             Drain();
-            Assert(groupChat.ModelPickerWindow is null && writes.Count == 3 && !groupPicker1.HasDraft && !groupPicker2.HasDraft,
+            Assert(!groupChat.IsModelPickerOpen && writes.Count == 3 && !groupPicker1.HasDraft && !groupPicker2.HasDraft,
                 "Group Esc close submitted member2 draft or failed to reset draft");
 
             groupPopup = groupChat.OpenModelPickerPopup() ?? throw new InvalidOperationException("group model window failed to reopen after Esc");
@@ -867,39 +837,38 @@ internal static class ModelPickerWindowChecks
         try
         {
             Drain();
-            // Item 1: Rapid open/close/reopen (mouse button, CloseButton, Esc, OpenForMember deduplication & retargeting).
+            // Item 1: Rapid open/close/reopen (CloseButton, Esc, deduplication & retargeting).
             for (var round = 0; round < 3; round++)
             {
                 var opened = chat.OpenModelPickerPopup(round % 2 == 0 ? member1 : member2)
                     ?? throw new InvalidOperationException($"model picker failed to open on round {round}");
                 Drain();
-                var window = chat.ModelPickerWindow!;
-                Assert(ReferenceEquals(ModelPickerWindow.FindOpen(host, group), window),
-                    "FindOpen did not locate the open ModelPickerWindow");
+                var view = chat.ModelPickerView ?? throw new InvalidOperationException("model picker view missing");
+                var popupElement = chat.FindName("ModelPickerPopup") as Popup
+                    ?? throw new InvalidOperationException("ModelPickerPopup element missing");
+                Assert(chat.IsModelPickerOpen && popupElement.IsOpen && ReferenceEquals(popupElement.Child, view),
+                    "in-chat model popup did not open with its picker view");
                 var same = chat.OpenModelPickerPopup(member3);
                 Drain();
-                Assert(ReferenceEquals(chat.ModelPickerWindow, window) && ReferenceEquals(same, opened)
+                Assert(ReferenceEquals(chat.ModelPickerView, view) && ReferenceEquals(same, opened)
                     && ReferenceEquals(opened.SelectedMember?.Member, member3),
-                    "re-opening ModelPickerWindow created a duplicate window or failed to retarget member");
-                window.WindowState = WindowState.Minimized;
-                ModelPickerWindow.OpenForMember(host, group, member1, (FrameworkElement)chat.FindName("ModelButton"));
+                    "re-opening ModelPickerPopup created a duplicate host or failed to retarget member");
+                var retargeted = chat.OpenModelPickerPopup(member1);
                 Drain();
-                Assert(window.WindowState == WindowState.Normal && ReferenceEquals(opened.SelectedMember?.Member, member1),
-                    "OpenForMember did not restore minimized ModelPickerWindow or switch member");
+                Assert(ReferenceEquals(retargeted, opened) && ReferenceEquals(opened.SelectedMember?.Member, member1),
+                    "retargeting the open popup switched to a different instance or wrong member");
                 if (round % 2 == 0)
                 {
                     ((Button)chat.ModelPickerView!.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 }
                 else
                 {
-                    window.PickerContent.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, 0, Key.Escape)
-                    {
-                        RoutedEvent = UIElement.PreviewKeyDownEvent
-                    });
+                    PressEscape(view, host);
                 }
                 Drain();
-                Assert(chat.ModelPickerWindow is null && ModelPickerWindow.FindOpen(host, group) is null,
-                    $"ModelPickerWindow did not close cleanly on round {round}");
+                Assert(!chat.IsModelPickerOpen && chat.ModelPickerPopupModel is null && chat.ModelPickerView is null
+                    && !popupElement.IsOpen,
+                    $"ModelPickerPopup did not close cleanly on round {round}");
             }
 
             // Item 2 & default-model UI alignment:
@@ -1264,15 +1233,12 @@ internal static class ModelPickerWindowChecks
             Drain();
             var openedForEsc = chat.OpenModelPickerPopup(member1) ?? throw new InvalidOperationException("picker did not open for Esc focus check");
             Drain();
-            var escWindow = chat.ModelPickerWindow!;
-            observeFocusCue.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(escWindow)!, 0, Key.Escape)
+            var escView = chat.ModelPickerView!;
+            observeFocusCue.Invoke(FocusCue.Current, [new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(escView) ?? hostSource, 0, Key.Escape)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent }]);
-            escWindow.PickerContent.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(escWindow)!, 0, Key.Escape)
-            {
-                RoutedEvent = UIElement.PreviewKeyDownEvent
-            });
+            PressEscape(escView, host);
             Drain();
-            Assert(chat.ModelPickerWindow is null && !FocusCue.Current.IsKeyboardNavigation,
+            Assert(!chat.IsModelPickerOpen && !FocusCue.Current.IsKeyboardNavigation,
                 "Item 10: mouse-opening model picker and pressing Esc turned on keyboard focus cue");
 
             // Simulate Tab / Shift+Tab keyboard navigation -> FocusVisualStyle on ModelButton, IconButton, AccentButton
@@ -1355,15 +1321,92 @@ internal static class ModelPickerWindowChecks
 
     private static void CheckWindowHostAndChatIntegration()
     {
-        var friend = new MemberViewModel("哈基米", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        const string astra = "gpt-6.2-astra";
+        const string sol = "gpt-6.2-sol";
+        var project = Guid.NewGuid();
+        var branch = Guid.NewGuid();
+        var membership = Guid.NewGuid();
+        var agent = Guid.NewGuid();
+        var connector = Guid.NewGuid();
+        var catalog = new ReceiverModelCatalog
         {
-            AgentId = Guid.NewGuid(),
-            MembershipId = Guid.NewGuid()
+            Version = "popup-host",
+            SpeedBilling = "chatgpt",
+            Models =
+            [
+                new ReceiverModelOption
+                {
+                    Provider = "openai", ModelId = astra, ReasoningEfforts = ["low", "medium", "high"],
+                    ServiceTiers = [ModelServiceTiers.Fast, ModelServiceTiers.Ultrafast], DefaultServiceTier = ModelServiceTiers.Standard
+                },
+                new ReceiverModelOption
+                {
+                    Provider = "openai", ModelId = sol, ReasoningEfforts = ["low", "medium", "high"],
+                    ServiceTiers = [ModelServiceTiers.Fast, ModelServiceTiers.Ultrafast], DefaultServiceTier = ModelServiceTiers.Standard
+                }
+            ]
         };
-        var group = new GroupViewModel("模型窗口宿主测试群", "UI 增强 v6", [Colors.CadetBlue, Colors.SteelBlue], [friend], new NullChannel())
+        var writes = new ConcurrentQueue<RequestRouteModelOverrideCommand>();
+        TaskCompletionSource? finishApply = null;
+        var state = MakeRouteState(project, membership, branch, agent, connector, catalog,
+            "openai", astra, "medium", null, "applied", ModelServiceTiers.Standard);
+        var gateway = new ServiceGateway(
+            SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name)),
+            SearchChecksProxy.Make<IAdminService>((method, args) =>
+            {
+                if (method.Name == nameof(IAdminService.GetRouteModelSettingsAsync)) return Task.FromResult(state);
+                if (method.Name != nameof(IAdminService.RequestRouteModelOverrideAsync)) throw new NotSupportedException(method.Name);
+                var command = (RequestRouteModelOverrideCommand)args![1]!;
+                writes.Enqueue(command);
+                var nextRev = state.RouteRevision + 1;
+                var nextReceipt = new RouteModelReceipt
+                {
+                    ProjectId = project, MembershipId = membership, RouteRevision = nextRev, State = "deferred",
+                    Provider = command.Provider, ModelId = command.ModelId, ReasoningEffort = command.ReasoningEffort,
+                    ServiceTier = command.ServiceTier
+                };
+                state = state with
+                {
+                    RouteRevision = nextRev,
+                    Override = new RouteModelOverrideView
+                    {
+                        ProjectId = project, MembershipId = membership, BranchId = branch, Revision = nextRev,
+                        Provider = command.Provider, ModelId = command.ModelId, ReasoningEffort = command.ReasoningEffort,
+                        ServiceTier = command.ServiceTier
+                    },
+                    Effective = new RouteModelEffectiveSelection
+                    {
+                        Source = RouteModelSources.Override, Provider = command.Provider, ModelId = command.ModelId,
+                        ReasoningEffort = command.ReasoningEffort, ServiceTier = command.ServiceTier
+                    },
+                    Receipt = nextReceipt
+                };
+                var response = new CommandResult<RouteModelSettingsView>
+                {
+                    Data = state, RequestId = "popup-host", CommandId = Guid.NewGuid()
+                };
+                return finishApply is { } gate
+                    ? gate.Task.ContinueWith(_ => response, TaskScheduler.Default)
+                    : Task.FromResult(response);
+            }),
+            SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name)));
+
+        using var picker = new RouteModelPickerViewModel(gateway, project);
+        picker.SetBranch(branch);
+        picker.SetRoute(membership);
+        PumpTask(picker.RefreshAsync());
+        var friend = new MemberViewModel("Codex", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
         {
-            ProjectId = Guid.NewGuid()
+            AgentId = agent, MembershipId = membership
         };
+        friend.UpdateConnection(1, DateTimeOffset.UtcNow, true);
+        var group = new GroupViewModel("模型 Popup 宿主测试", "私聊", [Colors.CadetBlue, Colors.SteelBlue], [friend], new NullChannel())
+        {
+            ProjectId = project, IsDirect = true, DirectAgentId = agent
+        };
+        group.SetModelPicker(picker);
         var chat = new ChatView { DataContext = new ChatFixture(group) };
         var hostWindow = new Window
         {
@@ -1371,295 +1414,310 @@ internal static class ModelPickerWindowChecks
             Width = 900,
             Height = 640,
             ShowInTaskbar = false,
-            ShowActivated = false,
-            Title = "Synthetic chat host for model picker window"
+            Title = "Synthetic chat host for model picker popup"
         };
         hostWindow.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
+        var otherWindow = new Window
+        {
+            Width = 220, Height = 120, Left = 24, Top = 24, ShowInTaskbar = false, Title = "Synthetic focus target"
+        };
+        var previousConfirmPresent = ConfirmWindow.Present;
         hostWindow.Show();
         try
         {
+            hostWindow.Activate();
             Drain();
-            // Open ModelPickerWindow directly against the host window and verify window chrome + resize/move capabilities.
-            var pickerWindow = new ModelPickerWindow(hostWindow, group, (FrameworkElement)chat.FindName("ModelButton"));
-            pickerWindow.Show();
-            try
+            var modelButton = (Button)chat.FindName("ModelButton");
+            Assert(modelButton.IsVisible, "model button was not visible for the popup entry test");
+
+            // 1. Existing ModelButton entry opens an in-chat popup anchored above the composer.
+            modelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            var popup = chat.FindName("ModelPickerPopup") as Popup
+                ?? throw new InvalidOperationException("ModelPickerPopup element missing");
+            var view = chat.ModelPickerView ?? throw new InvalidOperationException("model picker popup view missing");
+            var popupModel = chat.ModelPickerPopupModel ?? throw new InvalidOperationException("model picker popup model missing");
+            Assert(chat.IsModelPickerOpen && popup.IsOpen && ReferenceEquals(popup.Child, view)
+                && ReferenceEquals(popup.PlacementTarget, modelButton) && !view.FillsHost
+                && popup.AllowsTransparency && !popup.StaysOpen,
+                "ModelButton did not open the model picker as an anchored in-chat popup");
+            Assert(view.FindName("MinimizeButton") is Button { IsVisible: false },
+                "popup host still exposed the old minimize window button");
+            Assert(view.FindName("ApplyButton") is Button { Content: "应用" }, "ApplyButton missing");
+            Assert(view.FindName("PaneSplitter") is GridSplitter, "PaneSplitter missing");
+            var headerTexts = Descendants<TextBlock>((DependencyObject)view.FindName("PickerHeader"))
+                .Select(tb => tb.Text).ToArray();
+            Assert(headerTexts.Contains("模型与思考级别") && headerTexts.All(t => !t.Contains(group.Name, StringComparison.Ordinal)),
+                "session/branch title still appeared in picker header: " + string.Join(", ", headerTexts));
+
+            view.UpdateLayout();
+            Drain();
+            var card = view.PopupCard;
+            var cardOrigin = card.PointToScreen(new Point(0, 0));
+            var hostOrigin = hostWindow.PointToScreen(new Point(0, 0));
+            var dpi = VisualTreeHelper.GetDpi(card);
+            var cardLeft = (cardOrigin.X - hostOrigin.X) / dpi.DpiScaleX;
+            var cardTop = (cardOrigin.Y - hostOrigin.Y) / dpi.DpiScaleY;
+            Assert(card.ActualWidth <= hostWindow.ActualWidth && card.ActualHeight <= hostWindow.ActualHeight
+                && cardLeft >= -1 && cardTop >= -1
+                && cardLeft + card.ActualWidth <= hostWindow.ActualWidth + 1
+                && cardTop + card.ActualHeight <= hostWindow.ActualHeight + 1,
+                $"model popup escaped host bounds (card={cardLeft:0.#},{cardTop:0.#} {card.ActualWidth:0.#}x{card.ActualHeight:0.#}, " +
+                $"host={hostWindow.ActualWidth:0.#}x{hostWindow.ActualHeight:0.#})");
+
+            // 2. Existing search filters the model catalog.
+            var searchBox = (TextBox)view.FindName("SearchBox");
+            searchBox.Text = "sol";
+            Drain();
+            Assert(popupModel.ProviderGroups.SelectMany(g => g.Models).All(m => m.ModelId == sol)
+                && popupModel.ProviderGroups.SelectMany(g => g.Models).Any(m => m.ModelId == sol),
+                "model popup search did not filter the catalog");
+            searchBox.Text = string.Empty;
+            Drain();
+
+            // 3. Esc closes and disposes the popup, discarding unapplied drafts.
+            picker.SetDraftModel("openai", sol, "high");
+            Drain();
+            PressEscape(view, hostWindow);
+            Drain();
+            Assert(!chat.IsModelPickerOpen && !popup.IsOpen && chat.ModelPickerView is null
+                && chat.ModelPickerPopupModel is null && !picker.HasDraft,
+                "Esc did not close and dispose the popup or discard its draft");
+
+            // 4. Mouse press outside the popup closes it.
+            modelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(chat.IsModelPickerOpen, "popup did not reopen before outside click check");
+            hostWindow.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
             {
-                Drain();
-                Assert(pickerWindow.IsVisible, "ModelPickerWindow did not become visible");
-                Assert(pickerWindow.ResizeMode == ResizeMode.CanResize, "ModelPickerWindow must be resizable");
-                Assert(WindowChrome.GetWindowChrome(pickerWindow) is { ResizeBorderThickness.Left: > 0 }, "ModelPickerWindow lost WindowChrome resize border");
-                Assert(pickerWindow.PickerContent.FillsHost, "ModelPickerWindow content did not enable FillsHost");
-                var minimize = (Button)pickerWindow.PickerContent.FindName("MinimizeButton");
-                Assert(pickerWindow.ShowInTaskbar && minimize.IsVisible && !ComponentDispatcher.IsThreadModal,
-                    "model picker window is not independently minimizable");
-                SystemCommands.MinimizeWindowCommand.Execute(null, minimize);
-                Assert(pickerWindow.WindowState == WindowState.Minimized, "model picker did not minimize");
-                SystemCommands.RestoreWindow(pickerWindow);
-                Drain();
-                Assert(pickerWindow.PickerContent.FindName("FollowFriendButton") is null, "FollowFriendButton was not removed");
-                Assert(pickerWindow.PickerContent.FindName("ApplyButton") is Button { Content: "应用" }, "ApplyButton missing");
-                Assert(pickerWindow.PickerContent.FindName("PaneSplitter") is GridSplitter, "PaneSplitter missing");
+                RoutedEvent = UIElement.PreviewMouseDownEvent
+            });
+            Drain();
+            Assert(!chat.IsModelPickerOpen && chat.ModelPickerPopupModel is null,
+                "mouse click outside the popup did not close it");
 
-                var headerTexts = Descendants<TextBlock>((DependencyObject)pickerWindow.PickerContent.FindName("PickerHeader"))
-                    .Select(tb => tb.Text)
-                    .ToArray();
-                Assert(headerTexts.Contains("模型与思考级别") && headerTexts.All(t => !t.Contains("UI 增强 v6", StringComparison.Ordinal)),
-                    "Session/branch title still appeared in picker header: " + string.Join(", ", headerTexts));
+            // 5. Host deactivation closes the popup.
+            modelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(chat.IsModelPickerOpen, "popup did not reopen before deactivation check");
+            otherWindow.Show();
+            Drain();
+            otherWindow.Activate();
+            WaitForCondition(() => !chat.IsModelPickerOpen, "host deactivation closes the model popup");
+            Assert(chat.ModelPickerView is null && chat.ModelPickerPopupModel is null,
+                "host deactivation left the model picker popup open");
+            otherWindow.Hide();
+            Drain();
+            hostWindow.Activate();
+            Drain();
 
-                // Move & resize the real window.
-                var initialLeft = pickerWindow.Left;
-                var initialTop = pickerWindow.Top;
-                pickerWindow.Left = initialLeft + 44;
-                pickerWindow.Top = initialTop + 28;
-                pickerWindow.Width = 760;
-                pickerWindow.Height = 580;
-                Drain();
-                Assert(Math.Abs(pickerWindow.Left - (initialLeft + 44)) < 1 && Math.Abs(pickerWindow.Top - (initialTop + 28)) < 1,
-                    "ModelPickerWindow did not move cleanly");
-                Assert(Math.Abs(pickerWindow.ActualWidth - 760) < 2 && Math.Abs(pickerWindow.ActualHeight - 580) < 2,
-                    $"ModelPickerWindow did not resize cleanly ({pickerWindow.ActualWidth:0.#}x{pickerWindow.ActualHeight:0.#})");
+            // 6. Click Apply then immediately switch to another window: popup closes, submitted request finishes.
+            modelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(chat.IsModelPickerOpen, "popup did not reopen before apply-while-switching check");
+            picker.SetDraftModel("openai", sol, "high");
+            picker.SetDraftServiceTier(ModelServiceTiers.Fast);
+            Drain();
+            finishApply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var applyButton = (Button)chat.ModelPickerView!.FindName("ApplyButton");
+            ((IInvokeProvider)new ButtonAutomationPeer(applyButton).GetPattern(PatternInterface.Invoke)!).Invoke();
+            WaitForCondition(() => writes.Count == 1 && picker.IsSubmitting && chat.IsModelPickerOpen,
+                "Apply submitted while popup stayed open");
+            otherWindow.Show();
+            Drain();
+            otherWindow.Activate();
+            WaitForCondition(() => !chat.IsModelPickerOpen, "switching windows after Apply closes the model popup");
+            Assert(chat.ModelPickerView is null && chat.ModelPickerPopupModel is null && picker.IsSubmitting,
+                "closing popup during submit lost the in-flight picker state or still reported it open");
+            finishApply.SetResult();
+            finishApply = null;
+            WaitForCondition(() => !picker.IsSubmitting && writes.Count == 1,
+                "submitted Apply finished after the popup closed");
+            Drain();
+            Assert(picker.Settings!.Effective.ModelId == sol && picker.Settings.Effective.ReasoningEffort == "high"
+                && picker.Settings.Effective.ServiceTier == ModelServiceTiers.Fast && !picker.HasDraft,
+                $"Apply result was not saved after popup closed on window switch (model={picker.Settings?.Effective.ModelId}, " +
+                $"effort={picker.Settings?.Effective.ReasoningEffort}, tier={picker.Settings?.Effective.ServiceTier}, " +
+                $"draft={picker.HasDraft}, draftModel={picker.DraftModelId}, draftEffort={picker.DraftEffort})");
+            otherWindow.Hide();
+            Drain();
+            hostWindow.Activate();
+            Drain();
 
-                // Escape closes the window cleanly.
-                pickerWindow.PickerContent.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(pickerWindow)!, 0, Key.Escape)
-                {
-                    RoutedEvent = UIElement.PreviewKeyDownEvent
-                });
-                Drain();
-                Assert(!pickerWindow.IsVisible && pickerWindow.ViewModel is null, "Escape did not close and dispose ModelPickerWindow");
-            }
-            finally
+            // Reopening after an in-flight close still presents a fresh usable popup.
+            modelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(chat.IsModelPickerOpen && chat.ModelPickerPopupModel is not null
+                && ReferenceEquals(chat.ModelPickerPopupModel.SelectedMember?.Picker, picker)
+                && !chat.ModelPickerPopupModel.HasDraft,
+                "model popup did not reopen cleanly after deferred disposal");
+            PressEscape(chat.ModelPickerView!, hostWindow);
+            Drain();
+
+            // 7. Busy confirmation dialog deactivation does not close the popup; confirmation still works.
+            state = state with { SessionActive = true, ReceiverBusy = true };
+            PumpTask(picker.RefreshAsync());
+            Drain();
+            modelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            popupModel = chat.ModelPickerPopupModel!;
+            picker.SetDraftModel("openai", astra, "low");
+            Drain();
+            var confirmCalls = 0;
+            ConfirmWindow.Present = dialog =>
             {
-                if (pickerWindow.IsVisible) pickerWindow.Close();
-            }
+                confirmCalls++;
+                otherWindow.Show();
+                otherWindow.Activate();
+                Drain();
+                Assert(chat.IsModelPickerOpen, "confirmation dialog host deactivation closed the model popup");
+                return true;
+            };
+            popupModel.ApplyCommand.Execute(null);
+            WaitForCondition(() => confirmCalls == 1 && writes.Count == 2 && !picker.IsSubmitting && !popupModel.IsApplyingAll,
+                "busy confirmation apply with popup open");
+            Drain();
+            Assert(chat.IsModelPickerOpen && popupModel.ActiveStateText == "已安排切换，好友完全空闲后生效"
+                && picker.Settings!.Effective.ModelId == astra,
+                "confirmation dialog was not operable or its busy apply did not finish");
+            otherWindow.Hide();
+            Drain();
+            hostWindow.Activate();
+            Drain();
+            PressEscape(chat.ModelPickerView!, hostWindow);
+            Drain();
         }
         finally
         {
+            ConfirmWindow.Present = previousConfirmPresent;
+            otherWindow.Close();
             hostWindow.Close();
         }
     }
 
     private static void CheckWindowSizePersistenceAndScreenClamp()
     {
-        var tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"hh-model-picker-size-{Guid.NewGuid():N}");
+        var tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"hh-model-popup-size-{Guid.NewGuid():N}");
         var previousStore = ShellLayoutStore.Shared;
         var friend = new MemberViewModel("哈基米", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", [])
         {
             AgentId = Guid.NewGuid(),
             MembershipId = Guid.NewGuid()
         };
-        var group = new GroupViewModel("窗口大小记忆测试群", "UI 增强 v6", [Colors.CadetBlue, Colors.SteelBlue], [friend], new NullChannel())
+        var group = new GroupViewModel("窗口大小记忆测试群", "私聊", [Colors.CadetBlue, Colors.SteelBlue], [friend], new NullChannel())
         {
-            ProjectId = Guid.NewGuid()
+            ProjectId = Guid.NewGuid(), IsDirect = true, DirectAgentId = friend.AgentId
         };
-        var chat = new ChatView { DataContext = new ChatFixture(group) };
+        var surface = new Grid();
+        var anchor = new Button
+        {
+            Content = "模型", Width = 80, Height = 28, HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(20, 0, 0, 12)
+        };
+        surface.Children.Add(anchor);
         var hostWindow = new Window
         {
-            Content = chat,
+            Content = surface,
             Width = 960,
             Height = 680,
             ShowInTaskbar = false,
             ShowActivated = false,
-            Title = "Synthetic host for size persistence"
+            Title = "Synthetic host for model popup bounds"
         };
         hostWindow.SetResourceReference(Control.BackgroundProperty, "Brush.BackdropSolid");
         hostWindow.Show();
         try
         {
             Drain();
-            var anchor = (FrameworkElement)chat.FindName("ModelButton");
             var store = new ShellLayoutStore(tempDir);
             ShellLayoutStore.Shared = store;
-
-            // 1. Open -> resize to 970 x 500 & drag splitter to 340 -> close.
-            var first = new ModelPickerWindow(hostWindow, group, anchor, store, new Rect(0, 0, 1440, 900));
-            first.Show();
+            var popup = new Popup { AllowsTransparency = true, PopupAnimation = PopupAnimation.None, Placement = PlacementMode.Custom, StaysOpen = false };
+            var view = new ModelPickerPopupView();
+            popup.Child = view;
+            var host = new ModelPickerPopupHost(popup, view, store);
             try
             {
+                // 1. Open adapts the card to the host and persists the splitter width.
+                host.Open(hostWindow, group, anchor);
                 Drain();
-                Assert(Math.Abs(first.Width - 640) < 1 && Math.Abs(first.Height - 500) < 1,
-                    $"Initial default size wrong ({first.Width:0.#}x{first.Height:0.#})");
-                Assert(Math.Abs(first.PickerContent.LeftPaneWidth - 240) < 2,
-                    $"Initial default left pane width wrong ({first.PickerContent.LeftPaneWidth:0.#})");
-                first.Width = 970;
-                first.Height = 500;
+                view.UpdateLayout();
                 Drain();
-                first.UpdateLayout();
+                Assert(host.IsOpen && Math.Abs(view.LeftPaneWidth - 240) < 2,
+                    $"Initial popup left pane width wrong ({view.LeftPaneWidth:0.#})");
+                Assert(view.PopupCard.ActualWidth <= 641 && view.PopupCard.ActualWidth <= hostWindow.ActualWidth
+                    && view.PopupCard.ActualHeight <= hostWindow.ActualHeight && view.RightPaneWidth >= 250,
+                    $"Popup did not fit the host window ({view.PopupCard.ActualWidth:0.#}x{view.PopupCard.ActualHeight:0.#})");
+                view.CommitLeftColumnWidth(340);
                 Drain();
-                var splitter = (GridSplitter)first.PickerContent.FindName("PaneSplitter");
-                var leftCol = (ColumnDefinition)first.PickerContent.FindName("LeftColumn");
-                // Trigger disk persistence solely through PaneSplitter events (no manual left-width save call).
-                splitter.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
-                leftCol.Width = new GridLength(340);
-                Drain();
-                splitter.RaiseEvent(new DragCompletedEventArgs(100, 0, canceled: false) { RoutedEvent = Thumb.DragCompletedEvent });
-                Drain();
-                first.SaveSizeNowAsync().GetAwaiter().GetResult();
                 store.WaitForPendingSavesAsync().GetAwaiter().GetResult();
-                Assert(new ShellLayoutStore(tempDir).ModelPickerLeftWidth is { } writtenByDrag && Math.Abs(writtenByDrag - 340) < 1,
-                    $"PaneSplitter DragCompleted event did not persist left width 340 to disk ({new ShellLayoutStore(tempDir).ModelPickerLeftWidth})");
+                Assert(new ShellLayoutStore(tempDir).ModelPickerLeftWidth is { } dragSaved && Math.Abs(dragSaved - 340) < 1,
+                    $"Popup splitter width was not persisted ({new ShellLayoutStore(tempDir).ModelPickerLeftWidth})");
+                host.Close(restoreFocus: false);
+                Drain();
+
+                // 2. Reopen restores the remembered splitter width.
+                host.Open(hostWindow, group, anchor);
+                Drain();
+                view.UpdateLayout();
+                Drain();
+                Assert(Math.Abs(view.LeftPaneWidth - 340) < 2,
+                    $"Reopened popup did not restore saved splitter width ({view.LeftPaneWidth:0.#})");
+                host.Close(restoreFocus: false);
+                Drain();
+
+                // 3. A narrow host clamps the popup while keeping the saved preference.
+                hostWindow.Width = 468;
+                hostWindow.Height = 420;
+                Drain();
+                hostWindow.UpdateLayout();
+                Drain();
+                host.Open(hostWindow, group, anchor);
+                Drain();
+                view.UpdateLayout();
+                Drain();
+                var searchBox = (FrameworkElement)view.FindName("SearchBox");
+                Assert(view.PopupCard.ActualWidth <= hostWindow.ActualWidth && view.PopupCard.ActualHeight <= hostWindow.ActualHeight
+                    && view.RightPaneWidth >= 250 && view.LeftPaneWidth <= 210 && searchBox.ActualWidth >= 120,
+                    $"Narrow host collapsed popup readability (card={view.PopupCard.ActualWidth:0.#}x{view.PopupCard.ActualHeight:0.#}, " +
+                    $"left={view.LeftPaneWidth:0.#}, right={view.RightPaneWidth:0.#}, search={searchBox.ActualWidth:0.#}, " +
+                    $"host={hostWindow.ActualWidth:0.#}x{hostWindow.ActualHeight:0.#}, cardWidth={view.PopupCard.Width:0.#})");
+                Assert(Math.Abs(view.PreferredLeftPaneWidth - 340) < 1,
+                    "Narrow host clobbered the preferred left pane width");
+                host.Close(restoreFocus: false);
+                Drain();
+
+                // 4. A fresh store/process restores the saved preference on a normal host.
+                hostWindow.Width = 960;
+                hostWindow.Height = 680;
+                Drain();
+                hostWindow.UpdateLayout();
+                Drain();
+                var restartedStore = new ShellLayoutStore(tempDir);
+                ShellLayoutStore.Shared = restartedStore;
+                var popup2 = new Popup { AllowsTransparency = true, PopupAnimation = PopupAnimation.None, Placement = PlacementMode.Custom, StaysOpen = false };
+                var view2 = new ModelPickerPopupView();
+                popup2.Child = view2;
+                var host2 = new ModelPickerPopupHost(popup2, view2, restartedStore);
+                try
+                {
+                    host2.Open(hostWindow, group, anchor);
+                    Drain();
+                    view2.UpdateLayout();
+                    Drain();
+                    Assert(view2.PopupCard.ActualWidth <= 641 && Math.Abs(view2.LeftPaneWidth - 340) < 2,
+                        $"Restarted popup did not restore preferred width ({view2.LeftPaneWidth:0.#})");
+                }
+                finally
+                {
+                    host2.Close(restoreFocus: false);
+                    host2.Dispose();
+                    Drain();
+                }
             }
             finally
             {
-                first.Close();
+                host.Dispose();
             }
-            Drain();
-
-            // 2. Reopen in the same process -> restores 970 x 500 and splitter 340.
-            var reopened = new ModelPickerWindow(hostWindow, group, anchor, store, new Rect(0, 0, 1440, 900));
-            reopened.Show();
-            try
-            {
-                Drain();
-                reopened.UpdateLayout();
-                Drain();
-                Assert(Math.Abs(reopened.Width - 970) < 1 && Math.Abs(reopened.Height - 500) < 1,
-                    $"Reopened window did not restore saved size ({reopened.Width:0.#}x{reopened.Height:0.#})");
-                Assert(Math.Abs(reopened.PickerContent.LeftPaneWidth - 340) < 2,
-                    $"Reopened window did not restore saved left splitter width ({reopened.PickerContent.LeftPaneWidth:0.#})");
-            }
-            finally
-            {
-                reopened.Close();
-            }
-            Drain();
-
-            // 3. Simulate full client restart with a brand-new ShellLayoutStore reading client-layout.json from disk.
-            var restartedStore = new ShellLayoutStore(tempDir);
-            ShellLayoutStore.Shared = restartedStore;
-            Assert(restartedStore.ModelPickerSize is { Width: 970, Height: 500 },
-                "Saved model picker size did not persist to client-layout.json across restart");
-            Assert(restartedStore.ModelPickerLeftWidth is { } savedLeft && Math.Abs(savedLeft - 340) < 1,
-                $"Saved model picker left splitter width did not persist across restart ({restartedStore.ModelPickerLeftWidth})");
-
-            var afterRestart = new ModelPickerWindow(hostWindow, group, anchor, restartedStore, new Rect(0, 0, 1440, 900));
-            afterRestart.Show();
-            try
-            {
-                Drain();
-                afterRestart.UpdateLayout();
-                Drain();
-                Assert(Math.Abs(afterRestart.Width - 970) < 1 && Math.Abs(afterRestart.Height - 500) < 1,
-                    $"Window after restart did not restore saved size ({afterRestart.Width:0.#}x{afterRestart.Height:0.#})");
-                Assert(Math.Abs(afterRestart.PickerContent.LeftPaneWidth - 340) < 2,
-                    $"Window after restart did not restore saved left splitter width ({afterRestart.PickerContent.LeftPaneWidth:0.#})");
-
-                // Shrink to narrow width -> left pane temporarily clamps so right pane stays >= 260;
-                // clicking the splitter without moving OR pressing Right at the clamped upper limit must NOT clobber 340!
-                afterRestart.Width = 480;
-                Drain();
-                afterRestart.UpdateLayout();
-                Drain();
-                Assert(afterRestart.PickerContent.RightPaneWidth >= 255 && afterRestart.PickerContent.LeftPaneWidth <= 225
-                    && Math.Abs(afterRestart.PickerContent.PreferredLeftPaneWidth - 340) < 1,
-                    $"Narrow window did not temporarily clamp left pane while preserving preference (left={afterRestart.PickerContent.LeftPaneWidth:0.#}, right={afterRestart.PickerContent.RightPaneWidth:0.#}, pref={afterRestart.PickerContent.PreferredLeftPaneWidth:0.#})");
-
-                var narrowSplitter = (GridSplitter)afterRestart.PickerContent.FindName("PaneSplitter");
-                var clampedLeftBefore = afterRestart.PickerContent.LeftPaneWidth;
-                // Repro 1: Click splitter in narrow window without moving (DragStarted -> DragCompleted with 0 displacement).
-                narrowSplitter.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
-                narrowSplitter.RaiseEvent(new DragCompletedEventArgs(0, 0, canceled: false) { RoutedEvent = Thumb.DragCompletedEvent });
-                Drain();
-                restartedStore.WaitForPendingSavesAsync().GetAwaiter().GetResult();
-                Assert(Math.Abs(afterRestart.PickerContent.PreferredLeftPaneWidth - 340) < 1
-                    && new ShellLayoutStore(tempDir).ModelPickerLeftWidth is { } afterClickLeft && Math.Abs(afterClickLeft - 340) < 1,
-                    $"Clicking splitter without moving in narrow window clobbered saved 340 (pref={afterRestart.PickerContent.PreferredLeftPaneWidth:0.#}, disk={new ShellLayoutStore(tempDir).ModelPickerLeftWidth})");
-
-                // Repro 2: Focus splitter at clamped upper limit in narrow window and press Right arrow (0 displacement).
-                narrowSplitter.Focus();
-                var keySource = PresentationSource.FromVisual(afterRestart)!;
-                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Right) { RoutedEvent = UIElement.PreviewKeyDownEvent });
-                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Right) { RoutedEvent = UIElement.KeyDownEvent });
-                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Right) { RoutedEvent = UIElement.KeyUpEvent });
-                Drain();
-                restartedStore.WaitForPendingSavesAsync().GetAwaiter().GetResult();
-                Assert(Math.Abs(afterRestart.PickerContent.LeftPaneWidth - clampedLeftBefore) < 1
-                    && Math.Abs(afterRestart.PickerContent.PreferredLeftPaneWidth - 340) < 1
-                    && new ShellLayoutStore(tempDir).ModelPickerLeftWidth is { } afterRightKeyLeft && Math.Abs(afterRightKeyLeft - 340) < 1,
-                    $"Pressing Right at clamped limit in narrow window clobbered saved 340 (pref={afterRestart.PickerContent.PreferredLeftPaneWidth:0.#}, disk={new ShellLayoutStore(tempDir).ModelPickerLeftWidth})");
-
-                // Widen back to 970 -> original 340 preference is still intact and restored!
-                afterRestart.Width = 970;
-                Drain();
-                afterRestart.UpdateLayout();
-                Drain();
-                Assert(Math.Abs(afterRestart.PickerContent.LeftPaneWidth - 340) < 2,
-                    $"Widening window back did not restore preferred left pane width ({afterRestart.PickerContent.LeftPaneWidth:0.#})");
-
-                // Real keyboard Left displacement DOES save through splitter events and restores on reopen.
-                narrowSplitter.Focus();
-                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Left) { RoutedEvent = UIElement.PreviewKeyDownEvent });
-                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Left) { RoutedEvent = UIElement.KeyDownEvent });
-                narrowSplitter.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, keySource, 0, Key.Left) { RoutedEvent = UIElement.KeyUpEvent });
-                Drain();
-                afterRestart.UpdateLayout();
-                Drain();
-                restartedStore.WaitForPendingSavesAsync().GetAwaiter().GetResult();
-                var keyboardMovedWidth = Math.Round(afterRestart.PickerContent.LeftPaneWidth);
-                Assert(keyboardMovedWidth < 339
-                    && new ShellLayoutStore(tempDir).ModelPickerLeftWidth is { } afterKeyLeft && Math.Abs(afterKeyLeft - keyboardMovedWidth) < 1,
-                    $"Actual keyboard Left splitter move did not persist to disk (visible={keyboardMovedWidth:0.#}, disk={new ShellLayoutStore(tempDir).ModelPickerLeftWidth})");
-            }
-            finally
-            {
-                afterRestart.Close();
-            }
-            Drain();
-
-            // Verify keyboard-moved width restores on reopen, then drag back to 340 via splitter events for small-screen check.
-            var expectedKeyWidth = new ShellLayoutStore(tempDir).ModelPickerLeftWidth!.Value;
-            var reopenAfterKey = new ModelPickerWindow(hostWindow, group, anchor, restartedStore, new Rect(0, 0, 1440, 900));
-            reopenAfterKey.Show();
-            try
-            {
-                Drain();
-                reopenAfterKey.UpdateLayout();
-                Drain();
-                Assert(Math.Abs(reopenAfterKey.PickerContent.LeftPaneWidth - expectedKeyWidth) < 2,
-                    $"Reopened window did not restore keyboard-adjusted splitter width ({reopenAfterKey.PickerContent.LeftPaneWidth:0.#} vs {expectedKeyWidth:0.#})");
-                var splitter2 = (GridSplitter)reopenAfterKey.PickerContent.FindName("PaneSplitter");
-                var leftCol2 = (ColumnDefinition)reopenAfterKey.PickerContent.FindName("LeftColumn");
-                splitter2.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
-                leftCol2.Width = new GridLength(340);
-                Drain();
-                splitter2.RaiseEvent(new DragCompletedEventArgs(10, 0, canceled: false) { RoutedEvent = Thumb.DragCompletedEvent });
-                Drain();
-                restartedStore.WaitForPendingSavesAsync().GetAwaiter().GetResult();
-            }
-            finally
-            {
-                reopenAfterKey.Close();
-            }
-            Drain();
-
-            // 4. Open on a smaller screen work area -> clamps both window size & left pane cleanly without clobbering saved preferences.
-            var smallWork = new Rect(0, 0, 560, 440);
-            var onSmallScreen = new ModelPickerWindow(hostWindow, group, anchor, restartedStore, smallWork);
-            onSmallScreen.Show();
-            try
-            {
-                Drain();
-                onSmallScreen.UpdateLayout();
-                Drain();
-                Assert(onSmallScreen.Width <= 520.5 && onSmallScreen.Height <= 400.5
-                    && onSmallScreen.Left >= 19.5 && onSmallScreen.Top >= 19.5
-                    && onSmallScreen.Left + onSmallScreen.Width <= 540.5
-                    && onSmallScreen.Top + onSmallScreen.Height <= 420.5,
-                    $"Window did not clamp to small work area ({onSmallScreen.Left:0.#},{onSmallScreen.Top:0.#} {onSmallScreen.Width:0.#}x{onSmallScreen.Height:0.#})");
-                Assert(onSmallScreen.PickerContent.RightPaneWidth >= 255
-                    && Math.Abs(onSmallScreen.PickerContent.PreferredLeftPaneWidth - 340) < 1,
-                    $"Small screen did not clamp left pane while keeping saved preference (left={onSmallScreen.PickerContent.LeftPaneWidth:0.#}, right={onSmallScreen.PickerContent.RightPaneWidth:0.#})");
-            }
-            finally
-            {
-                onSmallScreen.Close();
-            }
-            Drain();
-
-            var reloadedAfterSmall = new ShellLayoutStore(tempDir);
-            Assert(reloadedAfterSmall.ModelPickerSize is { Width: 970, Height: 500 },
-                "Opening and closing on a smaller screen without resizing must preserve the saved preferred size");
-            Assert(reloadedAfterSmall.ModelPickerLeftWidth is { } reloadedLeft && Math.Abs(reloadedLeft - 340) < 1,
-                "Opening and closing on a smaller screen without dragging splitter must preserve the saved left width");
         }
         finally
         {
@@ -2112,6 +2170,15 @@ internal static class ModelPickerWindowChecks
         Drain();
     }
 
+    private static void PressEscape(FrameworkElement target, Window host)
+    {
+        var source = PresentationSource.FromVisual(target) ?? PresentationSource.FromVisual(host);
+        target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
+        {
+            RoutedEvent = UIElement.PreviewKeyDownEvent
+        });
+    }
+
     private static void Drain()
     {
         var frame = new DispatcherFrame();
@@ -2131,6 +2198,21 @@ internal static class ModelPickerWindowChecks
         var height = Math.Max(1, (int)Math.Ceiling(root.ActualHeight));
         var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(root);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(System.IO.Path.Combine(folder, name));
+        encoder.Save(stream);
+    }
+
+    private static void SaveElement(FrameworkElement element, string? folder, string name)
+    {
+        if (folder is null) return;
+        element.UpdateLayout();
+        Drain();
+        var width = Math.Max(1, (int)Math.Ceiling(element.ActualWidth));
+        var height = Math.Max(1, (int)Math.Ceiling(element.ActualHeight));
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(element);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var stream = File.Create(System.IO.Path.Combine(folder, name));

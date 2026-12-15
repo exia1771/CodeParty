@@ -2314,7 +2314,7 @@ internal static partial class ConversationBranchChecks
             popupModel.ApplyCommand.Execute(null);
             WaitFor(() => requests.Count == before + 1 && !picker.IsSubmitting, "apply draft command");
             Assert(requests.Last() is { ModelId: "synthetic-pro", ReasoningEffort: "high" }, "Apply did not commit the staged model and effort");
-            Assert(!picker.HasDraft && chat.ModelPickerWindow is null, "Apply left the picker open or the draft staged");
+            Assert(!picker.HasDraft && !chat.IsModelPickerOpen, "Apply left the picker open or the draft staged");
             Drain();
 
             // Offline: no picking (and thus no draft/apply); clearing still available at the picker level (avatar menu).
@@ -2372,8 +2372,8 @@ internal static partial class ConversationBranchChecks
             var send = (Button)chat.FindName("SendButton");
             Assert(send.IsVisible && send.TranslatePoint(new Point(), window).X + send.ActualWidth <= window.ActualWidth
                 && modelButton.IsVisible && modelButton.TranslatePoint(new Point(), window).X + modelButton.ActualWidth <= send.TranslatePoint(new Point(), window).X
-                && chat.ModelPickerWindow is { IsVisible: true },
-                "narrow composer clipped controls or closed the independent model picker window");
+                && chat.IsModelPickerOpen,
+                "narrow composer clipped controls or closed the model picker popup");
             Save(window, screenshots, "model-pill-narrow.png");
 
             // Keyboard Esc closes popup and restores focus to ModelButton; re-clicking opens fresh state cleanly.
@@ -2462,9 +2462,9 @@ internal static partial class ConversationBranchChecks
             var apply = (Button)popupContent.FindName("ApplyButton");
             var appliedPicker = popup.ActivePicker!;
             ((IInvokeProvider)new ButtonAutomationPeer(apply).GetPattern(PatternInterface.Invoke)!).Invoke();
-            WaitFor(() => chat.ModelPickerWindow is not null && appliedPicker.EffortText == "medium" && hub.RouteModelRequests.Count == 1
+            WaitFor(() => chat.IsModelPickerOpen && appliedPicker.EffortText == "medium" && hub.RouteModelRequests.Count == 1
                 && !popup.IsApplyingAll,
-                "Apply All submitted the effort draft and kept the group result window open");
+                "Apply All submitted the effort draft and kept the group result popup open");
             WaitFor(() => !appliedPicker.IsSubmitting && appliedPicker.StateText == "已保存，将在会话启动时使用",
                 "an unopened branch shows saved even when the older server omits session_active");
             Assert(!appliedPicker.IsSwitchingModel && !appliedPicker.IsPending && appliedPicker.Settings is { SessionActive: null, Receipt: null }

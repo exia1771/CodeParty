@@ -130,7 +130,6 @@ internal static class ModelSpeedChecks
             var buttonIcon = (HubIcon)button.Content;
             var badge = FindSpeedIcon(view, "FriendSpeedIcon") ?? throw new InvalidOperationException("Friend speed icon missing");
             ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
-            var activityBadge = FindSpeedIcon(chat, "ModelSpeedIcon") ?? throw new InvalidOperationException("Activity speed icon missing");
             var overflowBadge = FindSpeedIcon(overflow, "OverflowModelSpeed") ?? throw new InvalidOperationException("Overflow speed icon missing");
             Assert(row.Children[0] is TextBlock { Text: "思考级别" } && ReferenceEquals(row.Children[1], button)
                 && button.IsVisible && button.Focusable && AutomationProperties.GetName(button).Contains("Standard"),
@@ -142,7 +141,7 @@ internal static class ModelSpeedChecks
             var description = (TextBlock)tooltipContent.Children[1];
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Assert(title.Text == "Standard" && description.Text.Contains("1x usage")
-                && buttonIcon.Kind == "Lightning" && !badge.IsVisible && !activityBadge.IsVisible && !overflowBadge.IsVisible,
+                && buttonIcon.Kind == "Lightning" && !badge.IsVisible && !overflowBadge.IsVisible,
                 "Standard should show the outline selector icon and no friend speed badges");
 
             Assert(picker.ServiceTierChoices.Select(choice => choice.Value).SequenceEqual(
@@ -150,7 +149,7 @@ internal static class ModelSpeedChecks
             await InvokeSpeedAsync();
             Assert(writes == 0 && model.CanApply && picker.DraftServiceTier == ModelServiceTiers.Fast
                 && picker.ConfirmedServiceTier == ModelServiceTiers.Standard && !badge.IsVisible
-                && !activityBadge.IsVisible && !overflowBadge.IsVisible && buttonIcon.Kind == "LightningFast"
+                && !overflowBadge.IsVisible && buttonIcon.Kind == "LightningFast"
                 && title.Text == "Fast" && description.Text.Contains("1.5x speed, 2x usage"), "Fast cycle should update only preview and its tooltip");
             await InvokeSpeedAsync();
             Assert(title.Text == "Ultrafast" && description.Text.Contains("4.5x speed, 6x usage") && description.Text.Contains("2027-02-28")
@@ -168,7 +167,7 @@ internal static class ModelSpeedChecks
             await UntilAsync(() => submitted is not null && !picker.IsSubmitting);
             Assert(writes == 1 && submitted is { Provider: "openai", ModelId: astra, ReasoningEffort: "high",
                     ServiceTier: ModelServiceTiers.Fast } && submitted.BranchId == branch
-                && picker.ConfirmedServiceTier is null && !badge.IsVisible && !activityBadge.IsVisible
+                && picker.ConfirmedServiceTier is null && !badge.IsVisible
                 && !overflowBadge.IsVisible && picker.StateText.Contains("空闲"),
                 "Apply must submit one branch-scoped intent and wait for the busy receiver");
 
@@ -181,9 +180,8 @@ internal static class ModelSpeedChecks
             Assert(picker.ConfirmedServiceTier == ModelServiceTiers.Fast && badge is { IsVisible: true, Kind: "LightningFast" }
                 && model.SelectedMember!.AccessibleName.Contains("Fast"),
                 "matching applied receipt must confirm Fast");
-            Assert(activityBadge is { IsVisible: true, Kind: "LightningFast" } &&
-                overflowBadge is { IsVisible: true, Kind: "LightningFast" } &&
-                AutomationProperties.GetName(activityBadge) == "Fast",
+            Assert(overflowBadge is { IsVisible: true, Kind: "LightningFast" } &&
+                AutomationProperties.GetName(overflowBadge) == "Fast",
                 "confirmed Fast should appear in the message metrics and activity overflow");
             ModelPickerWindowChecks.Save(window, screenshots, "model-speed-fast.png");
 
@@ -194,8 +192,8 @@ internal static class ModelSpeedChecks
             };
             await picker.RefreshAsync();
             Assert(badge is { IsVisible: true, Kind: "LightningUltrafast" }, "a confirmed Ultrafast receipt needs the double bolt");
-            Assert(activityBadge.Kind == "LightningUltrafast" && overflowBadge.Kind == "LightningUltrafast",
-                "Ultrafast should update both activity badges");
+            Assert(overflowBadge.Kind == "LightningUltrafast",
+                "Ultrafast should update the activity badge");
             ModelPickerWindowChecks.Save(window, screenshots, "model-speed-ultrafast.png");
 
             picker.SetDraftModel("mirror", astra, "medium");
@@ -227,12 +225,12 @@ internal static class ModelSpeedChecks
                 Receipt = state.Receipt! with { ServiceTier = null }
             };
             await picker.RefreshAsync();
-            Assert(activityBadge is { IsVisible: true, Kind: "LightningFast" } &&
-                overflowBadge is { IsVisible: true, Kind: "LightningFast" }, "the receiver's inherited Fast mode should show the badge");
+            Assert(overflowBadge is { IsVisible: true, Kind: "LightningFast" },
+                "the receiver's inherited Fast mode should show the badge");
 
             state = state with { Online = false };
             await picker.RefreshAsync();
-            Assert(!activityBadge.IsVisible && !overflowBadge.IsVisible, "an offline receiver must clear the activity badges");
+            Assert(!overflowBadge.IsVisible, "an offline receiver must clear the activity badge");
 
             // A new branch inherits the cached receiver default, not the previous branch's
             // explicit model or receipt. Its speed control must work before any session exists.
@@ -279,7 +277,7 @@ internal static class ModelSpeedChecks
                 && buttonIcon.Kind == "Lightning" && title.Text == "Standard"
                 && model.ActiveStateText == "会话尚未启动" && model.EffortSteps.Single(step => step.IsCurrent).Value == "high"
                 && !model.HasDraft && !model.CanApply && picker.ConfirmedServiceTier is null
-                && !badge.IsVisible && !activityBadge.IsVisible && !overflowBadge.IsVisible,
+                && !badge.IsVisible && !overflowBadge.IsVisible,
                 "the first-session preview must expose speed without creating or confirming an override");
             ModelPickerWindowChecks.Save(window, screenshots, "model-speed-first-session.png");
 
@@ -325,7 +323,7 @@ internal static class ModelSpeedChecks
             await UntilAsync(() => writes == 2 && !model.IsApplyingAll && !picker.IsSubmitting);
             Assert(submitted is { Provider: null, ModelId: sol, ReasoningEffort: "high", ServiceTier: ModelServiceTiers.Fast }
                 && submitted.BranchId == branch && !model.HasDraft && picker.ConfirmedServiceTier is null
-                && !badge.IsVisible && !activityBadge.IsVisible && !overflowBadge.IsVisible
+                && !badge.IsVisible && !overflowBadge.IsVisible
                 && model.ActiveStateText.Contains("会话启动时使用"),
                 "Apply before the first input must save the branch speed intent without claiming it is applied");
 

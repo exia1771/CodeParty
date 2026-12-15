@@ -15,9 +15,9 @@ using HarnessHub.Client.ViewModels.Chat;
 namespace HarnessHub.Client.Views.Chat;
 
 /// <summary>
-/// Unified friend/provider/model/effort selection view hosted in <see cref="ModelPickerWindow"/>.
+/// Unified friend/provider/model/effort selection view hosted in <see cref="ModelPickerPopupHost"/>.
 /// Uses the same dynamic palette tokens as the friend detail surface so light, dark, and high-contrast stay aligned.
-/// Supports header dragging, internal left/right pane resizing, stable right-pane scrolling, and a smooth
+/// Supports internal left/right pane resizing, stable right-pane scrolling, and a smooth
 /// single-selection effort thumb transition.
 /// </summary>
 public partial class ModelPickerPopupView : UserControl
@@ -112,15 +112,14 @@ public partial class ModelPickerPopupView : UserControl
 
     public void FocusDefault()
     {
-        if (!IsVisible || Window.GetWindow(this) is not { IsVisible: true }) return;
+        if (!IsVisible) return;
         if (!SearchBox.IsLoaded)
         {
             RoutedEventHandler? onLoaded = null;
             onLoaded = (_, _) =>
             {
                 SearchBox.Loaded -= onLoaded;
-                if (IsVisible && Window.GetWindow(this) is { IsVisible: true, IsActive: true })
-                    SearchBox.Focus();
+                if (IsVisible) SearchBox.Focus();
             };
             SearchBox.Loaded += onLoaded;
             return;
@@ -131,8 +130,10 @@ public partial class ModelPickerPopupView : UserControl
     public void ApplyHostBounds(double hostWidth, double hostHeight)
     {
         if (FillsHost) return;
-        var cardWidth = hostWidth > 0 ? Math.Min(640, Math.Max(460, hostWidth - 28)) : 640;
-        var cardHeight = hostHeight > 0 ? Math.Min(500, Math.Max(360, hostHeight - 96)) : 500;
+        var cardWidth = hostWidth > 0 ? Math.Min(640, Math.Max(300, hostWidth - 32)) : 640;
+        var cardHeight = hostHeight > 0
+            ? Math.Min(500, Math.Max(240, Math.Min(hostHeight - 32, Math.Max(360, hostHeight - 96))))
+            : 500;
         CardRoot.Width = cardWidth;
         CardRoot.Height = cardHeight;
         ApplyPreferredLeftColumnWidth(cardWidth);
@@ -175,8 +176,9 @@ public partial class ModelPickerPopupView : UserControl
         }
 
         CardRoot.Margin = new Thickness(12);
-        CardRoot.Width = 640;
-        CardRoot.Height = 500;
+        // Keep host-applied bounds when the popup opens/reloads; fall back to the wide default before any host sizing.
+        if (double.IsNaN(CardRoot.Width) || CardRoot.Width <= 0) CardRoot.Width = 640;
+        if (double.IsNaN(CardRoot.Height) || CardRoot.Height <= 0) CardRoot.Height = 500;
         CardRoot.MaxHeight = double.PositiveInfinity;
         CardRoot.HorizontalAlignment = HorizontalAlignment.Left;
         CardRoot.VerticalAlignment = VerticalAlignment.Top;
@@ -494,7 +496,7 @@ public partial class ModelPickerPopupView : UserControl
 
     private void OnHeaderMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.ChangedButton != MouseButton.Left || e.ClickCount != 1
+        if (!FillsHost || e.ChangedButton != MouseButton.Left || e.ClickCount != 1
             || FindAncestor<ButtonBase>(e.OriginalSource as DependencyObject) is not null)
         {
             return;
