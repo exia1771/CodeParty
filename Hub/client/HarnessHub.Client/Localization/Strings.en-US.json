@@ -4845,6 +4845,7 @@
   "Settings.Appearance.ReducedMotionHint": "Turns off UI transitions and drift animations; also follows Windows animation settings.",
   "Settings.Appearance.AmbientMotionHint": "Gently drifts soft glow behind the main window only while translucent glass is active and the window is focused; pauses when unfocused, minimized, or with reduced motion, and uses steady CPU.",
   "Settings.Server.Initialize": "Initialize",
+  "Settings.Server.NotConfigured": "Not connected",
   "Settings.Server.InitializeHelpConfigured": "Fill draft from the configured local token source ({0}); populates the input box only without registering yet.",
   "Settings.Server.InitializeHelpPickFile": "Choose an authorized local token file (such as desktop-access-token) to fill the draft, or paste manually.",
   "Settings.Server.InitializeHelpRemote": "Remote servers do not use local token sources; obtain the token from the remote server and paste it manually.",

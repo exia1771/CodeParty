@@ -43,10 +43,19 @@ public sealed class ServerConnectionViewModel : ObservableObject
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => !IsBusy);
         ReconnectCommand = new RelayCommand(() => _ = connection.ReconnectAsync(), () => !IsBusy && HasSavedToken && !HasProxyProblem);
         InitializeCommand = new RelayCommand(() => _ = InitializeFromTrustedSourceAsync(), () => !IsBusy);
-        ObserveLanguage(nameof(ProxySummaryText), nameof(TokenHint), nameof(TenantText), nameof(TenantNote), nameof(InitializeHelpText), nameof(InitNotice));
+        ObserveLanguage(nameof(PageStatusText), nameof(ProxySummaryText), nameof(TokenHint), nameof(TenantText), nameof(TenantNote), nameof(InitializeHelpText), nameof(InitNotice));
     }
 
     public ServerConnection Connection => connection;
+
+    /// <summary>
+    /// Concise status heading for the 连接服务 page itself: when unconfigured with no failure reason, avoids repeating
+    /// the "go to 全部设置 → 连接服务" navigation hint while preserving every real connection or enrollment error verbatim.
+    /// </summary>
+    public string PageStatusText =>
+        connection.State == ServerConnectionState.NotConfigured && string.IsNullOrEmpty(connection.LastError)
+            ? Loc.T("Settings.Server.NotConfigured")
+            : connection.StatusText;
 
     public ICommand TestCommand { get; }
     public ICommand SaveCommand { get; }
@@ -647,6 +656,11 @@ public sealed class ServerConnectionViewModel : ObservableObject
 
     private void OnConnectionChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
+        if (eventArgs.PropertyName is nameof(ServerConnection.State) or nameof(ServerConnection.StatusText) or nameof(ServerConnection.LastError))
+        {
+            OnPropertyChanged(nameof(PageStatusText));
+        }
+
         if (eventArgs.PropertyName == nameof(ServerConnection.Endpoint))
         {
             OnPropertyChanged(nameof(HasUnsavedProxyChange));

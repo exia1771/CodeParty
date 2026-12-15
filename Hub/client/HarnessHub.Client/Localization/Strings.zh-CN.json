@@ -4845,6 +4845,7 @@
   "Settings.Appearance.ReducedMotionHint": "关闭界面过渡与漂移动效，同时遵循 Windows 动画设置。",
   "Settings.Appearance.AmbientMotionHint": "在主窗口背景缓缓漂移柔光，仅在开启透视玻璃且主窗口聚焦时生效；失焦、最小化或减少动态效果时暂停，开启会持续占用少量 CPU。",
   "Settings.Server.Initialize": "初始化",
+  "Settings.Server.NotConfigured": "未连接服务",
   "Settings.Server.InitializeHelpConfigured": "从已配置的本地令牌来源（{0}）自动填入草稿；仅填输入框，不立即注册。",
   "Settings.Server.InitializeHelpPickFile": "选择已获授权的本机令牌文件（如 desktop-access-token）并填入草稿；也可直接手动粘贴。",
   "Settings.Server.InitializeHelpRemote": "远端服务不读取本地令牌来源；请从远端服务端获取授权令牌并手动粘贴。",

@@ -155,8 +155,12 @@ internal static class ServerConnectionChecks
             Assert(main.AllSettings.IsServerCategory && main.IsAllSettingsOpen, "an unconfigured start opens 全部设置 → 连接服务");
             main.Shutdown();
 
-            // Page validation never sends anything.
+            // Page validation never sends anything; page status text stays concise without redundant navigation.
             var page = new ServerConnectionViewModel(connection) { UrlDraft = "http://hub.example.test" };
+            Assert(page.PageStatusText == "未连接服务" && !page.PageStatusText.Contains("全部设置", StringComparison.Ordinal),
+                $"unconfigured page status text should be concise '未连接服务' (got '{page.PageStatusText}')");
+            Assert(connection.StatusText.Contains("全部设置", StringComparison.Ordinal),
+                "connection.StatusText for main window should keep navigation guidance");
             page.TestCommand.Execute(null);
             Assert(page.Error is { } urlError && urlError.Contains("https", StringComparison.Ordinal), "a remote http address is refused on the page");
             page.UrlDraft = "http://127.0.0.1:6010";
@@ -239,6 +243,7 @@ internal static class ServerConnectionChecks
             Wait(connection.ReconnectAsync());
             PumpUntil(() => connection.State == ServerConnectionState.Unauthorized, "rotated token is refused");
             Assert(connection.NeedsAttention && !connection.IsRetrying && connection.StatusText.Contains("租户令牌", StringComparison.Ordinal), "unauthorized needs attention and is not retried");
+            Assert(page.PageStatusText == connection.StatusText, "PageStatusText must preserve real Unauthorized failure reason");
             var probes = serverB.ProbeCount;
             Pump(TimeSpan.FromSeconds(3));
             Assert(serverB.ProbeCount == probes, "an unauthorized connection does not keep probing");
@@ -573,6 +578,8 @@ internal static class ServerConnectionChecks
 
             var page = new ServerConnectionViewModel(connection);
             page.Open();
+            Assert(page.PageStatusText == connection.StatusText && page.PageStatusText.Contains("不会改为直连", StringComparison.Ordinal),
+                "PageStatusText must preserve real ConnectionBlocked failure reason");
             Assert(page.ProxyModeDraft is null && !page.IsDirectProxy && !page.IsHttpProxy && page.HasProxyProblem, "an unknown saved mode selects neither method");
             Assert(page.Error == ServerConnectionStore.ProxyProblemText && !page.ReconnectCommand.CanExecute(null), "the page explains the problem and 重新连接 is unavailable");
             page.SaveCommand.Execute(null);

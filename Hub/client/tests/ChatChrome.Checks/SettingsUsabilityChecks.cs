@@ -277,8 +277,14 @@ internal static class SettingsUsabilityChecks
                 Drain();
 
                 // 1. No duplicated connection-mode text in status card; single canonical mode in config card.
+                // Unconfigured status card uses concise "未连接服务" without repeating "请在 全部设置 → 连接服务 里填写".
                 Assert(window.FindName("ServerRouteText") is null,
                     "duplicate ServerRouteText still exists in ServerStatusCard");
+                var stateText = (TextBlock)window.FindName("ServerStateText");
+                Assert(stateText.Text == "未连接服务" && !stateText.Text.Contains("全部设置", StringComparison.Ordinal),
+                    $"ServerStateText should be concise '未连接服务' when unconfigured (got '{stateText.Text}')");
+                Assert(connection.StatusText.Contains("全部设置", StringComparison.Ordinal),
+                    "MainWindow ServerConnection.StatusText should retain navigation hint when unconfigured");
                 var urlBox = (TextBox)window.FindName("ServerUrlBox");
                 var tokenBox = (PasswordBox)window.FindName("ServerTokenBox");
                 var proxySummary = (TextBlock)window.FindName("ClientProxySummary");
@@ -328,6 +334,8 @@ internal static class SettingsUsabilityChecks
                 window.UpdateLayout();
                 Drain();
                 Assert(Equals(initButton.Content, "Initialize"), $"English Initialize button label mismatch: '{initButton.Content}'");
+                Assert(stateText.Text == "Not connected" && !stateText.Text.Contains("All Settings", StringComparison.Ordinal),
+                    $"English ServerStateText should be concise 'Not connected' (got '{stateText.Text}')");
                 Assert(initNotice.IsVisible && !CjkRegex.IsMatch(initNotice.Text),
                     $"ServerInitNotice did not switch live to English: '{initNotice.Text}'");
                 Save(window, screenshots, "usability-server-en-light.png");

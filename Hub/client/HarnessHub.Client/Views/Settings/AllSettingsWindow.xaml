@@ -1007,18 +1007,18 @@
                         <StackPanel x:Name="ServerPanel" DataContext="{Binding Server}" behaviors:Motion.RevealOffsetY="6"
                                     Visibility="{Binding DataContext.AllSettings.IsServerCategory, ElementName=Root, Converter={StaticResource VisibleWhen}}">
 
-                            <!-- 卡片 1：当前连接状态（图标 + 文字，不只靠颜色；不再重复显示连接方式） -->
-                            <Border x:Name="ServerStatusCard" Style="{StaticResource CardFlush}" DataContext="{Binding Connection}">
+                            <!-- 卡片 1：当前连接状态（图标 + 文字，不只靠颜色；不再重复显示连接方式；未配置时省去重复导航句） -->
+                            <Border x:Name="ServerStatusCard" Style="{StaticResource CardFlush}">
                                 <Border Style="{StaticResource CardFirstRow}">
                                     <StackPanel>
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                                                 <Button x:Name="ServerIncompatibleUpdateButton" Content="{loc:T Chat.0650}" Style="{StaticResource CardPrimaryButton}" Margin="0,0,8,0"
-                                                        Visibility="{Binding IsIncompatible, Converter={StaticResource VisibleWhen}}"
+                                                        Visibility="{Binding Connection.IsIncompatible, Converter={StaticResource VisibleWhen}}"
                                                         Command="{Binding DataContext.OpenUpdateSettingsCommand, ElementName=Root}"
                                                         AutomationProperties.Name="{loc:T Chat.0651}" />
                                                 <Button x:Name="ReconnectServerButton" Content="{loc:T Chat.0654}" Style="{StaticResource CardSecondaryButton}"
-                                                        Command="{Binding DataContext.Server.ReconnectCommand, ElementName=Root}"
+                                                        Command="{Binding ReconnectCommand}"
                                                         AutomationProperties.Name="{loc:T Chat.0655}" />
                                             </StackPanel>
                                             <DockPanel VerticalAlignment="Center">
@@ -1030,11 +1030,11 @@
                                                                 <Setter Property="Text" Value="&#xE783;" />
                                                                 <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
                                                                 <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                                                    <DataTrigger Binding="{Binding Connection.IsConnected}" Value="True">
                                                                         <Setter Property="Text" Value="&#xE73E;" />
                                                                         <Setter Property="Foreground" Value="{DynamicResource Brush.Work.Done}" />
                                                                     </DataTrigger>
-                                                                    <DataTrigger Binding="{Binding IsRetrying}" Value="True">
+                                                                    <DataTrigger Binding="{Binding Connection.IsRetrying}" Value="True">
                                                                         <Setter Property="Text" Value="&#xE72C;" />
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
@@ -1043,15 +1043,15 @@
                                                     </TextBlock>
                                                 </Border>
                                                 <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock x:Name="ServerStateText" Text="{Binding StatusText}" Style="{StaticResource SettingPrimaryTitle}"
-                                                               behaviors:LiveRegion.IsLive="True" AutomationProperties.Name="{loc:F Settings.0406, Path=StatusText}" />
-                                                    <TextBlock x:Name="ServerVersionText" Text="{Binding ServerVersionText}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
-                                                               Visibility="{Binding ServerVersionText, Converter={StaticResource VisibleWhen}}" />
+                                                    <TextBlock x:Name="ServerStateText" Text="{Binding PageStatusText}" Style="{StaticResource SettingPrimaryTitle}"
+                                                               behaviors:LiveRegion.IsLive="True" AutomationProperties.Name="{loc:F Settings.0406, Path=PageStatusText}" />
+                                                    <TextBlock x:Name="ServerVersionText" Text="{Binding Connection.ServerVersionText}" Style="{StaticResource RowSub}" Margin="0,2,0,0"
+                                                               Visibility="{Binding Connection.ServerVersionText, Converter={StaticResource VisibleWhen}}" />
                                                 </StackPanel>
                                             </DockPanel>
                                         </DockPanel>
-                                        <TextBlock x:Name="ServerErrorDetail" Text="{Binding ErrorDetail}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,8,0,0"
-                                                   Visibility="{Binding ErrorDetail, Converter={StaticResource VisibleWhen}}" />
+                                        <TextBlock x:Name="ServerErrorDetail" Text="{Binding Connection.ErrorDetail}" Style="{StaticResource FieldError}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                                   Visibility="{Binding Connection.ErrorDetail, Converter={StaticResource VisibleWhen}}" />
                                     </StackPanel>
                                 </Border>
                             </Border>
