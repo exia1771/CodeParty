@@ -184,6 +184,8 @@ public sealed partial class GroupViewModel
             if (!items.Contains(stale))
                 stale.CancelActiveRecovery();
         }
+        if (WorkspaceFailures.Count == 0 && items.Count == 0) return;
+
         WorkspaceFailures.Clear();
         foreach (var item in items) WorkspaceFailures.Add(item);
         OnPropertyChanged(nameof(HasWorkspaceFailures));

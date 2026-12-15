@@ -34,6 +34,7 @@ internal static class FriendReceiversChecks
 {
     public static void Run(string? screenshots)
     {
+        CheckEmptyWorkspaceFailureRefresh();
         CheckListAndReceiverProfileMetadata();
         CheckPairingWindowIssueCopyAndRefresh();
         CheckCredentialScopeAcrossGeneration();
@@ -50,6 +51,38 @@ internal static class FriendReceiversChecks
         CheckEditFriendDialogIntegration();
         CheckDefaultReceiverAndDeleteReceiver();
         Console.WriteLine("PASS: pairing token window, receiver profiles, resizable dialogs, rail preservation, create-group per-row directories, remote directory picker and locked receiver read-only view");
+    }
+
+    private static void CheckEmptyWorkspaceFailureRefresh()
+    {
+        var membership = Guid.NewGuid();
+        var member = new MemberViewModel("Synthetic", "dev", Colors.Teal, Colors.SteelBlue, Presence.Idle, "", [])
+            { AgentId = Guid.NewGuid(), MembershipId = membership };
+        var group = new GroupViewModel("Synthetic", "", [Colors.Teal, Colors.SteelBlue], [member], new StubChannel())
+            { ProjectId = Guid.NewGuid() };
+        var publications = 0;
+        var statusChanges = 0;
+        group.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(GroupViewModel.HasWorkspaceFailures)) statusChanges++;
+        };
+        var collectionChanges = 0;
+        group.WorkspaceFailuresChanged += () => publications++;
+        group.WorkspaceFailures.CollectionChanged += (_, _) => collectionChanges++;
+
+        for (var i = 0; i < 24; i++) group.RefreshWorkspaceFailures();
+        Assert(publications == 0 && statusChanges == 0 && collectionChanges == 0,
+            $"empty workspace refresh published {publications} times with {collectionChanges} collection changes");
+
+        group.RecordPreflightWorkspaceSelection(membership, null, "Synthetic failure");
+        Assert(publications == 1 && statusChanges == 1 && group.WorkspaceFailures.Single().MembershipId == membership,
+            "workspace failure did not appear");
+        group.ClearPreflightWorkspaceFailure(membership, null);
+        Assert(publications == 2 && statusChanges == 2 && !group.HasWorkspaceFailures, "workspace recovery did not clear the failure");
+        var recovered = collectionChanges;
+        group.RefreshWorkspaceFailures();
+        Assert(publications == 2 && statusChanges == 2 && collectionChanges == recovered, "empty refresh repeated the recovery");
+        Console.WriteLine("PASS: empty workspace refresh, failure and recovery notifications");
     }
 
     private static void CheckListAndReceiverProfileMetadata()
