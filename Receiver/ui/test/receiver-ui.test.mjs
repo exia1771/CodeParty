@@ -175,7 +175,7 @@ test('editor tabs share inline save failures, pending-restart state and program 
   assert.match(programs, /latestDownloadBySource\(allDownloads\(\)\)/);
   assert.match(programs, /key: 'download:' \+ download\.request_id/);
   assert.match(programs, /key: 'job:' \+ job\.job_id/);
-  assert.match(programs, /row\.optional \|\| row\.source \|\| \(!row\.card && !row\.managed\)/);
+  assert.match(programs, /return Boolean\(row\.optional \|\| \(!row\.card && !row\.managed\)\)/);
   assert.match(programs, /下载属于来源操作/);
   assert.match(mock, /managed_installs: \[/);
   assert.match(mock, /Codex\/1\.0\.0\/codex\.exe/);
