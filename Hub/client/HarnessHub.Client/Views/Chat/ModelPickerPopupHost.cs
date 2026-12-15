@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
@@ -417,13 +418,30 @@ public sealed class ModelPickerPopupHost : IDisposable
         model.Dispose();
     }
 
-    private static bool IsWithin(DependencyObject? ancestor, DependencyObject? source)
+    internal static bool IsWithin(DependencyObject? ancestor, DependencyObject? source)
     {
         if (ancestor is null || source is null) return false;
-        for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current))
+        for (var current = source; current is not null; current = GetTreeParent(current))
         {
             if (ReferenceEquals(current, ancestor)) return true;
         }
         return false;
+    }
+
+    private static DependencyObject? GetTreeParent(DependencyObject node)
+    {
+        if (node is Visual or Visual3D)
+        {
+            return VisualTreeHelper.GetParent(node) ?? LogicalTreeHelper.GetParent(node);
+        }
+        if (node is FrameworkContentElement content && content.Parent is { } contentParent)
+        {
+            return contentParent;
+        }
+        if (node is ContentElement element && ContentOperations.GetParent(element) is { } documentParent)
+        {
+            return documentParent;
+        }
+        return LogicalTreeHelper.GetParent(node);
     }
 }

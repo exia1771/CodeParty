@@ -6,6 +6,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -1407,6 +1408,12 @@ internal static class ModelPickerWindowChecks
             ProjectId = project, IsDirect = true, DirectAgentId = agent
         };
         group.SetModelPicker(picker);
+        var linkMessage = new MessageItemViewModel(friend,
+            "打开 Popup 后点击正文 [示例链接](https://example.test/popup-link) 以及普通文字。", DateTimeOffset.UtcNow)
+        {
+            MessageId = Guid.NewGuid()
+        };
+        group.Append(linkMessage);
         var chat = new ChatView { DataContext = new ChatFixture(group) };
         var hostWindow = new Window
         {
@@ -1495,6 +1502,57 @@ internal static class ModelPickerWindowChecks
             Drain();
             Assert(!chat.IsModelPickerOpen && chat.ModelPickerPopupModel is null,
                 "mouse click outside the popup did not close it");
+
+            // 4b. Clicking body text or a markdown link (Run/Hyperlink original source) closes the popup
+            //     without throwing or swallowing the normal body click.
+            modelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(chat.IsModelPickerOpen, "popup did not reopen before body link click check");
+            var history = (ChatHistoryHost)chat.FindName("MessageHistory");
+            ChatSwitchCoverChecks.WaitReady(history);
+            var messageList = history.ActiveList!;
+            messageList.ScrollIntoView(linkMessage);
+            messageList.UpdateLayout();
+            Drain();
+            var messageRow = messageList.ItemContainerGenerator.ContainerFromItem(linkMessage) as DependencyObject
+                ?? throw new InvalidOperationException("friend message row was not realized for popup link check");
+            var body = Descendants<SelectableMessage>(messageRow).First(item => item.Name == "BodyText");
+            Hyperlink? hyperlink = null;
+            WaitForCondition(() => (hyperlink = FindFirstHyperlink(body.Document)) is not null, "message hyperlink render");
+            var linkRun = FindFirstRun(hyperlink!.Inlines)
+                ?? throw new InvalidOperationException("message hyperlink has no Run");
+            Assert(!ModelPickerPopupHost.IsWithin(modelButton, hyperlink)
+                && !ModelPickerPopupHost.IsWithin(modelButton, linkRun),
+                "IsWithin reported a body link/Run as inside the model button");
+            Assert(ModelPickerPopupHost.IsWithin(body, hyperlink) && ModelPickerPopupHost.IsWithin(body, linkRun),
+                "IsWithin content-tree walk did not reach the message body host");
+            var bodyClicks = 0;
+            body.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler((_, _) => bodyClicks++), true);
+            var linkClick = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = Mouse.PreviewMouseDownEvent
+            };
+            hyperlink.RaiseEvent(linkClick);
+            Drain();
+            Assert(!chat.IsModelPickerOpen && chat.ModelPickerView is null && chat.ModelPickerPopupModel is null,
+                "clicking a body hyperlink did not close the model popup");
+            Assert(bodyClicks == 1 && !linkClick.Handled,
+                $"body link click did not continue normally after closing the popup (seen={bodyClicks}, handled={linkClick.Handled})");
+
+            modelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Assert(chat.IsModelPickerOpen, "popup did not reopen before plain Run click check");
+            var plainRun = body.Document.Blocks.OfType<Paragraph>().First().Inlines.OfType<Run>()
+                .FirstOrDefault(run => !string.IsNullOrEmpty(run.Text))
+                ?? throw new InvalidOperationException("message body has no plain Run");
+            var plainClick = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = Mouse.PreviewMouseDownEvent
+            };
+            plainRun.RaiseEvent(plainClick);
+            Drain();
+            Assert(!chat.IsModelPickerOpen && bodyClicks == 2 && !plainClick.Handled,
+                $"clicking a plain body Run did not close the popup or continue normally (seen={bodyClicks}, handled={plainClick.Handled})");
 
             // 5. Host deactivation closes the popup.
             modelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -2177,6 +2235,35 @@ internal static class ModelPickerWindowChecks
         {
             RoutedEvent = UIElement.PreviewKeyDownEvent
         });
+    }
+
+    private static Hyperlink? FindFirstHyperlink(FlowDocument document)
+    {
+        foreach (var paragraph in document.Blocks.OfType<Paragraph>())
+        {
+            if (FindHyperlink(paragraph.Inlines) is { } link) return link;
+        }
+        return null;
+
+        static Hyperlink? FindHyperlink(InlineCollection inlines)
+        {
+            foreach (var inline in inlines)
+            {
+                if (inline is Hyperlink hyperlink) return hyperlink;
+                if (inline is Span span && FindHyperlink(span.Inlines) is { } nested) return nested;
+            }
+            return null;
+        }
+    }
+
+    private static Run? FindFirstRun(InlineCollection inlines)
+    {
+        foreach (var inline in inlines)
+        {
+            if (inline is Run run) return run;
+            if (inline is Span span && FindFirstRun(span.Inlines) is { } nested) return nested;
+        }
+        return null;
     }
 
     private static void Drain()
