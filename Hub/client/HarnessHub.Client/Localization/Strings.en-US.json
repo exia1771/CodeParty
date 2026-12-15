@@ -4863,5 +4863,8 @@
   "Conn.Init.PickCancelled": "No token file selected. Current input and saved credentials were kept; you can also paste a token manually.",
   "Conn.Init.FileUnreadable": "Cannot read the selected token file (missing or access denied). Existing input was kept; verify permissions or paste the token manually.",
   "Conn.Init.FileInvalid": "The selected file does not contain a valid single-line token (empty, too large, or invalid characters). Existing input was kept; pick desktop-access-token or paste manually.",
-  "Conn.Init.NoLocalSource": "No local token source is configured. Copy desktop-access-token from the server data directory and paste it into the token box above."
+  "Conn.Init.NoLocalSource": "No local token source is configured. Copy desktop-access-token from the server data directory and paste it into the token box above.",
+  "Conn.Init.ClearedOnAddressChange": "Server address changed, so the auto-filled token for the previous address was cleared. Enter or initialize an access token for the target service.",
+  "Conn.Init.TokenRequiredForNewAddress": "Server address changed. Enter an access token for the new address (saved credentials for the previous service are not reused).",
+  "Conn.Init.TokenHintAddressChanged": "Server address changed. Enter an access token for the new address (saved credentials for the previous service will not be reused)."
 }

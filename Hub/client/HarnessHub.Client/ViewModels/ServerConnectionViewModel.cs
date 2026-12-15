@@ -20,6 +20,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
     private readonly ServerConnection connection;
     private string urlDraft;
     private string tokenDraft = string.Empty;
+    private string? initializedForUrl;
     private DesktopProxyMode? proxyModeDraft;
     private string proxyAddressDraft = string.Empty;
     private bool isBusy;
@@ -64,15 +65,35 @@ public sealed class ServerConnectionViewModel : ObservableObject
         {
             if (SetProperty(ref urlDraft, value))
             {
+                var clearedInitializedToken = false;
+                if (initializedForUrl is not null)
+                {
+                    var normalized = ServerEndpoint.NormalizeUrl(value);
+                    if (normalized is null
+                        || !string.Equals(normalized, initializedForUrl, StringComparison.OrdinalIgnoreCase))
+                    {
+                        initializedForUrl = null;
+                        tokenDraft = string.Empty;
+                        OnPropertyChanged(nameof(TokenDraft));
+                        TokenCleared?.Invoke();
+                        clearedInitializedToken = true;
+                    }
+                }
+
                 OnPropertyChanged(nameof(ShowProxyBypassNote));
                 OnPropertyChanged(nameof(ProxyTargetText));
                 OnPropertyChanged(nameof(InitializeHelpText));
+                OnPropertyChanged(nameof(TokenHint));
                 DraftChanged();
+                if (clearedInitializedToken)
+                {
+                    SetInitNotice(false, "Conn.Init.ClearedOnAddressChange");
+                }
             }
         }
     }
 
-    /// <summary>Set by the PasswordBox; empty means "keep the saved token".</summary>
+    /// <summary>Set by the PasswordBox; empty means "keep the saved token" only while the address still matches the saved endpoint.</summary>
     public string TokenDraft
     {
         get => tokenDraft;
@@ -80,6 +101,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
         {
             if (SetProperty(ref tokenDraft, value ?? string.Empty))
             {
+                initializedForUrl = null;
                 DraftChanged();
             }
         }
@@ -184,9 +206,17 @@ public sealed class ServerConnectionViewModel : ObservableObject
     /// <summary>The saved proxy setting is unusable; the connection is held until a method is chosen and saved again.</summary>
     public bool HasProxyProblem => connection.Endpoint is { HasProxyProblem: true };
 
-    public string TokenHint => HasSavedToken
-        ? Loc.T("Conn.0096")
-        : Loc.T("Conn.0097");
+    public string TokenHint => !HasSavedToken
+        ? Loc.T("Conn.0097")
+        : MatchesSavedAddress(ServerEndpoint.NormalizeUrl(UrlDraft))
+            ? Loc.T("Conn.0096")
+            : Loc.T("Conn.Init.TokenHintAddressChanged");
+
+    private bool MatchesSavedAddress(string? normalizedUrl) =>
+        normalizedUrl is not null
+        && connection.Endpoint?.ServerUrl is { } savedUrl
+        && ServerEndpoint.NormalizeUrl(savedUrl) is { } normalizedSaved
+        && string.Equals(normalizedUrl, normalizedSaved, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Contextual help text describing what clicking 初始化 will do for the current address and launch configuration.</summary>
     public string InitializeHelpText
@@ -335,15 +365,27 @@ public sealed class ServerConnectionViewModel : ObservableObject
                 return null;
         }
 
+        if (initializedForUrl is not null
+            && !string.Equals(url, initializedForUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            initializedForUrl = null;
+            tokenDraft = string.Empty;
+            OnPropertyChanged(nameof(TokenDraft));
+            TokenCleared?.Invoke();
+        }
+
         var token = TokenDraft.Trim();
-        if (token.Length == 0)
+        var matchesSavedAddress = MatchesSavedAddress(url);
+        if (token.Length == 0 && matchesSavedAddress)
         {
             token = connection.Endpoint?.AccessToken ?? string.Empty;
         }
 
         if (token.Length == 0)
         {
-            Error = Loc.T("Conn.0103");
+            Error = HasSavedToken && !matchesSavedAddress
+                ? Loc.T("Conn.Init.TokenRequiredForNewAddress")
+                : Loc.T("Conn.0103");
             return null;
         }
 
@@ -398,6 +440,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
         try
         {
             await connection.SaveAndConnectAsync(next);
+            initializedForUrl = null;
             TokenDraft = string.Empty;
             TokenCleared?.Invoke();
             OnPropertyChanged(nameof(HasSavedToken));
@@ -464,7 +507,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
             switch (read.Status)
             {
                 case ServerConnectionStore.TokenFileReadStatus.Ok:
-                    ApplyInitializedToken(read.Token!, HasSavedToken
+                    ApplyInitializedToken(read.Token!, normalizedUrl, HasSavedToken
                         ? "Conn.Init.FilledFromSourceExisting"
                         : "Conn.Init.FilledFromSource");
                     return;
@@ -501,7 +544,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
         switch (picked.Status)
         {
             case ServerConnectionStore.TokenFileReadStatus.Ok:
-                ApplyInitializedToken(picked.Token!, HasSavedToken
+                ApplyInitializedToken(picked.Token!, normalizedUrl, HasSavedToken
                     ? "Conn.Init.FilledFromFileExisting"
                     : "Conn.Init.FilledFromFile");
                 return;
@@ -514,12 +557,13 @@ public sealed class ServerConnectionViewModel : ObservableObject
         }
     }
 
-    private void ApplyInitializedToken(string token, string noticeKey)
+    private void ApplyInitializedToken(string token, string normalizedUrl, string noticeKey)
     {
         testCancellation?.Cancel();
         TestResult = null;
         TestSucceeded = false;
         Error = null;
+        initializedForUrl = normalizedUrl;
         tokenDraft = token;
         OnPropertyChanged(nameof(TokenDraft));
         TokenFilled?.Invoke(token);

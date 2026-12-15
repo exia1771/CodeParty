@@ -330,6 +330,14 @@ internal static class SettingsUsabilityChecks
                 Assert(initNotice.IsVisible && !CjkRegex.IsMatch(initNotice.Text),
                     $"ServerInitNotice did not switch live to English: '{initNotice.Text}'");
                 Save(window, screenshots, "usability-server-en-light.png");
+
+                // Changing ServerUrlBox away from the initialized address must clear the real PasswordBox & TokenDraft.
+                urlBox.Text = "http://127.0.0.1:6543";
+                Drain();
+                Assert(tokenBox.Password.Length == 0 && model.AllSettings.Server!.TokenDraft.Length == 0,
+                    "changing ServerUrlBox away from initialized address did not clear ServerTokenBox");
+                Assert(initNotice.IsVisible && !CjkRegex.IsMatch(initNotice.Text),
+                    $"cleared-on-address-change notice missing or not localized: '{initNotice.Text}'");
             }
             finally
             {

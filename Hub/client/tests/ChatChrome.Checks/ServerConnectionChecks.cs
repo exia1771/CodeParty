@@ -66,6 +66,7 @@ internal static class ServerConnectionChecks
             CheckEventStreamFailures(Path.Combine(directory, "event-stream"));
             CheckTestCancellation(Path.Combine(directory, "proxy-cancel"));
             CheckTrustedInitialization(Path.Combine(directory, "trusted-init"));
+            CheckAddressChangeCredentialGuard(Path.Combine(directory, "address-change-guard"));
         }
         finally
         {
@@ -1074,6 +1075,191 @@ internal static class ServerConnectionChecks
             Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, null);
             Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
             Wait(connection.DisposeAsync().AsTask());
+        }
+    }
+
+    /// <summary>
+    /// Changing ServerUrlDraft from A to B after initializing A (or while holding saved credentials for A) must never
+    /// send A's initialized token or A's saved tenant token to B on 测试连接 or 保存并连接. Covers both a blank new
+    /// device and an already-enrolled tenant device.
+    /// </summary>
+    private static void CheckAddressChangeCredentialGuard(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var tokenFileA = Path.Combine(directory, "server-a-token");
+        File.WriteAllText(tokenFileA, InitToken + "\r\n");
+
+        var tenantA = Guid.NewGuid();
+        var tenantTokenA = TenantToken(tenantA, "guard-tenant-a-secret");
+        using var serverA = new FakeDesktopServer(tenantTokenA, Guid.NewGuid());
+        using var serverB = new FakeDesktopServer(TokenB, Guid.NewGuid());
+
+        var enrollCalls = new List<(string Url, string Token)>();
+        TenantEnroller fakeEnroll = (initial, clientId, _, _, _) =>
+        {
+            lock (enrollCalls) enrollCalls.Add((initial.ServerUrl, initial.AccessToken));
+            if (string.Equals(initial.ServerUrl, serverA.Url, StringComparison.OrdinalIgnoreCase) && initial.AccessToken == InitToken)
+            {
+                return Task.FromResult(new TenantEnrollment(tenantA, tenantTokenA, clientId, "合成设备A"));
+            }
+
+            throw new HarnessHubBusinessException(BusinessErrorCodes.DesktopUnauthorized, "synthetic");
+        };
+
+        // Case 1: Blank new device — initialize for A (injected source & portable picker), then switch address to B and Test/Save.
+        var blankDir = Path.Combine(directory, "blank-device");
+        var blankConn = new ServerConnection(new ServerConnectionStore(blankDir), Dispatcher.CurrentDispatcher, fakeEnroll);
+        try
+        {
+            var page = new ServerConnectionViewModel(blankConn);
+            var clearedCount = 0;
+            page.TokenCleared += () => clearedCount++;
+
+            // 1a. Configured injected source for A -> change to B -> Test & Save send nothing to B.
+            Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, serverA.Url);
+            Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, tokenFileA);
+            try
+            {
+                page.UrlDraft = serverA.Url;
+                page.InitializeCommand.Execute(null);
+                Assert(page.TokenDraft == InitToken && page.InitSucceeded && clearedCount == 0,
+                    "blank device configured init for A did not populate draft");
+
+                // Trailing slash keeps the same normalized target A without wiping the initialized token.
+                page.UrlDraft = serverA.Url + "/";
+                Assert(page.TokenDraft == InitToken && clearedCount == 0,
+                    "trailing slash on the same address A unexpectedly cleared initialized token");
+
+                // Changing address to B clears A's auto-filled token immediately.
+                page.UrlDraft = serverB.Url;
+                Assert(page.TokenDraft.Length == 0 && clearedCount == 1
+                    && page.InitNotice is { Length: > 0 } && !page.InitNotice.Contains(InitToken, StringComparison.Ordinal),
+                    "changing address A->B on blank device did not clear A's initialized token cleanly");
+
+                page.TestCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "blank device test on B finishes");
+                Assert(page.Error is { Length: > 0 } && !page.TestSucceeded
+                    && serverB.ProbeCount == 0 && serverB.BootstrapCount == 0 && serverB.EnrollCount == 0,
+                    "blank device 测试连接 after A->B leaked A's credential to B");
+
+                page.SaveCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "blank device save on B finishes");
+                Assert(page.Error is { Length: > 0 } && enrollCalls.Count == 0
+                    && serverB.ProbeCount == 0 && serverB.BootstrapCount == 0 && serverB.EnrollCount == 0
+                    && !File.Exists(Path.Combine(blankDir, ServerConnectionStore.FileName)),
+                    "blank device 保存并连接 after A->B leaked A's credential or saved state");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, null);
+                Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
+            }
+
+            // 1b. Portable file picker for A -> change to B -> cleared and refused on Test & Save.
+            page.TokenFilePicker = () => tokenFileA;
+            page.UrlDraft = serverA.Url;
+            page.InitializeCommand.Execute(null);
+            Assert(page.TokenDraft == InitToken && page.InitSucceeded, "blank portable picker init for A failed");
+            page.UrlDraft = serverB.Url;
+            Assert(page.TokenDraft.Length == 0 && clearedCount == 2,
+                "changing address A->B after portable file picker did not clear initialized token");
+            page.TestCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "blank portable test on B finishes");
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "blank portable save on B finishes");
+            Assert(page.Error is { Length: > 0 } && enrollCalls.Count == 0
+                && serverB.ProbeCount == 0 && serverB.BootstrapCount == 0,
+                "blank portable A->B sent a request to B");
+        }
+        finally
+        {
+            Wait(blankConn.DisposeAsync().AsTask());
+        }
+
+        // Case 2: Existing enrolled tenant on A — initialize A then change to B (and empty draft A->B) must never leak A's
+        // initialized token OR A's saved tenant token to B on Test or Save, while keeping same-address reuse intact.
+        var existingDir = Path.Combine(directory, "existing-tenant");
+        var existingConn = new ServerConnection(new ServerConnectionStore(existingDir), Dispatcher.CurrentDispatcher, fakeEnroll);
+        try
+        {
+            var page = new ServerConnectionViewModel(existingConn);
+            var clearedCount = 0;
+            page.TokenCleared += () => clearedCount++;
+
+            // Enroll & connect to A first.
+            page.UrlDraft = serverA.Url;
+            page.TokenDraft = InitToken;
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => existingConn.IsConnected && !page.IsBusy, "existing tenant enrolls and connects to A");
+            Assert(enrollCalls.Count == 1 && existingConn.TenantId == tenantA && existingConn.Endpoint?.AccessToken == tenantTokenA,
+                "precondition: existing tenant did not connect to A");
+            var clearsAfterSave = clearedCount;
+
+            // Same saved address (with trailing slash) + empty draft still reuses saved tenant token A.
+            page.UrlDraft = serverA.Url + "/";
+            page.TestCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "same-address test with empty draft finishes");
+            Assert(page.TestSucceeded && page.Error is null,
+                "same saved address with empty token draft stopped reusing saved tenant token");
+
+            // 2a. Initialize A -> change address to B -> Test & Save must NOT fall back to A's saved tenant token!
+            Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, serverA.Url);
+            Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, tokenFileA);
+            try
+            {
+                page.UrlDraft = serverA.Url;
+                page.InitializeCommand.Execute(null);
+                Assert(page.TokenDraft == InitToken && page.InitSucceeded, "existing tenant init for A failed");
+
+                page.UrlDraft = serverB.Url;
+                Assert(page.TokenDraft.Length == 0 && clearedCount == clearsAfterSave + 1,
+                    "existing tenant A->B did not clear A's initialized token");
+                Assert(page.TokenHint.Contains("不会沿用", StringComparison.Ordinal),
+                    $"TokenHint did not warn that saved credential is not reused on address change: '{page.TokenHint}'");
+
+                page.TestCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "existing tenant test on B finishes");
+                Assert(page.Error is { } testErr && testErr.Contains("不会沿用", StringComparison.Ordinal)
+                    && !testErr.Contains(tenantTokenA, StringComparison.Ordinal) && !testErr.Contains(InitToken, StringComparison.Ordinal)
+                    && serverB.ProbeCount == 0 && serverB.BootstrapCount == 0 && serverB.EnrollCount == 0,
+                    "existing tenant 测试连接 after A->B leaked A's saved or initialized credential to B");
+
+                page.SaveCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "existing tenant save on B finishes");
+                Assert(page.Error is { } saveErr && saveErr.Contains("不会沿用", StringComparison.Ordinal)
+                    && enrollCalls.Count == 1 && serverB.ProbeCount == 0 && serverB.BootstrapCount == 0 && serverB.EnrollCount == 0,
+                    "existing tenant 保存并连接 after A->B leaked A's credential to B");
+                Assert(existingConn.IsConnected && existingConn.TenantId == tenantA && existingConn.Endpoint?.AccessToken == tenantTokenA,
+                    "refused A->B mutated live connection to A");
+                var persisted = new ServerConnectionStore(existingDir).Load();
+                Assert(persisted?.ServerUrl == serverA.Url && persisted.AccessToken == tenantTokenA && persisted.TenantId == tenantA,
+                    "refused A->B mutated persisted DPAPI credentials for A");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(ServerConnectionStore.ServerUrlVariable, null);
+                Environment.SetEnvironmentVariable(ServerConnectionStore.TokenFileVariable, null);
+            }
+
+            // 2b. Empty draft directly switched from saved A to B (without clicking 初始化) also refuses fallback to A's token.
+            page.Open();
+            Assert(page.UrlDraft == serverA.Url && page.TokenDraft.Length == 0, "Open did not restore saved address A");
+            page.UrlDraft = serverB.Url;
+            page.TestCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "direct empty-draft test A->B finishes");
+            Assert(page.Error is { } directTestErr && directTestErr.Contains("不会沿用", StringComparison.Ordinal)
+                && serverB.ProbeCount == 0 && serverB.BootstrapCount == 0,
+                "empty draft A->B TestCommand reused A's saved token");
+            page.SaveCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "direct empty-draft save A->B finishes");
+            Assert(page.Error is { } directSaveErr && directSaveErr.Contains("不会沿用", StringComparison.Ordinal)
+                && enrollCalls.Count == 1 && serverB.ProbeCount == 0 && serverB.BootstrapCount == 0
+                && existingConn.IsConnected && existingConn.TenantId == tenantA,
+                "empty draft A->B SaveCommand reused A's saved token or disturbed A");
+        }
+        finally
+        {
+            Wait(existingConn.DisposeAsync().AsTask());
         }
     }
 

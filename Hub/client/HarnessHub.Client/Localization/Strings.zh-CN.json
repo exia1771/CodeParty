@@ -4863,5 +4863,8 @@
   "Conn.Init.PickCancelled": "未选择令牌文件，当前输入与已保存凭据已保留；你也可以直接手动粘贴令牌。",
   "Conn.Init.FileUnreadable": "无法读取所选令牌文件（文件不存在或无读取权限），当前输入已保留；请确认已获授权或手动粘贴令牌。",
   "Conn.Init.FileInvalid": "所选文件内容不是有效的单行令牌（空文件、超长或包含非法字符），当前输入已保留；请选择 desktop-access-token 文件或手动粘贴。",
-  "Conn.Init.NoLocalSource": "当前未配置本地令牌来源；请从服务端数据目录复制 desktop-access-token 内容并粘贴到上方令牌输入框。"
+  "Conn.Init.NoLocalSource": "当前未配置本地令牌来源；请从服务端数据目录复制 desktop-access-token 内容并粘贴到上方令牌输入框。",
+  "Conn.Init.ClearedOnAddressChange": "服务地址已变更，已清空原地址自动填入的令牌；请为目标服务重新填写或初始化授权令牌。",
+  "Conn.Init.TokenRequiredForNewAddress": "服务地址已变更，请填写新地址的授权令牌（不会沿用原服务的已保存凭据）。",
+  "Conn.Init.TokenHintAddressChanged": "已更改服务地址，请填写新地址的授权令牌（不会沿用原服务的已保存凭据）。"
 }
