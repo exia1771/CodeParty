@@ -351,25 +351,39 @@ test('the npm-generated CLI entry runs from an arbitrary cwd', { skip: !existsSy
 });
 
 test('the npm-generated CLI starts the loopback console and serves static assets', { skip: !existsSync(installedBin) }, async () => {
-  const port = 5900 + Math.floor(Math.random() * 90);
-  const home = path.join(temporary, 'up-home');
+  const home = path.join(temporary, 'up home');
   mkdirSync(home, { recursive: true });
-  const child = spawnGlobalBin(['up'], {
-    ...cleanEnv, HOME: home, USERPROFILE: home, HUB_URL: 'http://127.0.0.1:5617', UI_PORT: String(port), HARNESSHUB_LANG: 'en',
+  const child = spawnGlobalBin(['up', '--root', home, '--port', '0', '--no-open'], {
+    ...cleanEnv, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home,
+    HUB_URL: 'http://127.0.0.1:5617', HARNESSHUB_LANG: 'en',
   });
+  let stdout = '';
+  let stderr = '';
+  let failure = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  child.once('error', error => { failure = error.message; });
+  child.once('close', (code, signal) => { failure ||= signal ?? `exit code ${code}`; });
+
   try {
+    let url;
     let page = '';
-    for (let attempt = 0; attempt < 150; attempt += 1) {
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/`);
-        if (response.ok) { page = await response.text(); break; }
-      } catch { /* not listening yet */ }
+    const deadline = Date.now() + 15000;
+    while (!failure && Date.now() < deadline) {
+      url ??= /^Code Party Receiver console: (http:\/\/127\.0\.0\.1:\d+\/)/m.exec(stdout)?.[1];
+      if (url) {
+        try {
+          const response = await fetch(url, { signal: AbortSignal.timeout(1000) });
+          if (response.ok) { page = await response.text(); break; }
+        } catch { /* retry within the startup deadline */ }
+      }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    assert.match(page, /<!doctype html>/i, 'CLI up did not serve the console');
+    const diagnostics = [failure, stderr.trim()].filter(Boolean).join('\n');
+    assert.match(page, /<!doctype html>/i, `CLI up did not serve the console${diagnostics ? `\n${diagnostics}` : ''}`);
     const asset = /(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/.exec(page)?.[1];
     assert.ok(asset, 'console page did not reference a built asset');
-    const assetResponse = await fetch(`http://127.0.0.1:${port}${asset}`);
+    const assetResponse = await fetch(new URL(asset, url));
     assert.equal(assetResponse.status, 200);
     assert.ok((await assetResponse.text()).length > 0);
   } finally {

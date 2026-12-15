@@ -105,4 +105,8 @@ test('Windows resolve-program follows an npm shim to its declared package entry'
   const fromDirectory = await managerCommand(f.directory, ['codex-app-server', 'resolve-program', f.directory]);
   assert.equal(fromDirectory.code, 0, fromDirectory.output);
   assert.equal(fromDirectory.output.toLowerCase(), entry.toLowerCase());
+
+  await writeFile(shim, '@rem This is not an npm shim.\r\n');
+  const unrecognized = await managerCommand(f.directory, ['codex-app-server', 'resolve-program', shim]);
+  assert.notEqual(unrecognized.code, 0, unrecognized.output);
 });
