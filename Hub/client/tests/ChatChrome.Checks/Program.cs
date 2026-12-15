@@ -256,6 +256,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--settings-usability-only"))
+            {
+                SettingsUsabilityChecks.Run(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--approval-only"))
             {
                 InteractionApprovalChecks.Run(output);
@@ -661,6 +667,7 @@ internal static class Program
             LocalizationChecks.Run(output);
             UiStateChecks.Run();
             ClientUpdateChecks.Run(output);
+            SettingsUsabilityChecks.Run(output);
             Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
             Console.WriteLine("PASS: group notification toggle, direct status updates, private/group thinking visibility, full-row rail hit targets, UIA actions and thoughts confined to activity");
             return 0;

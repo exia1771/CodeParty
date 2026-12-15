@@ -37,6 +37,9 @@ public partial class Backdrop : UserControl
     /// <summary>Glow strength; dark themes need a little less so text stays calm.</summary>
     public byte Intensity { get; set; } = 0x8C;
 
+    /// <summary>Whether the ambient drift animations are currently running.</summary>
+    public bool IsAmbientRunning => ambientRunning;
+
     public void Refresh() => Apply(Palette, animate: false);
 
     /// <summary>

@@ -20,12 +20,17 @@ public sealed class ServerConnectionViewModel : ObservableObject
     private readonly ServerConnection connection;
     private string urlDraft;
     private string tokenDraft = string.Empty;
+    private string? initializedForUrl;
     private DesktopProxyMode? proxyModeDraft;
     private string proxyAddressDraft = string.Empty;
     private bool isBusy;
     private string? testResult;
     private bool testSucceeded;
+    private string? initNoticeKey;
+    private string? initNoticeArg;
+    private bool initSucceeded;
     private string? error;
+    private long draftVersion;
     private CancellationTokenSource? testCancellation;
 
     public ServerConnectionViewModel(ServerConnection connection)
@@ -37,14 +42,37 @@ public sealed class ServerConnectionViewModel : ObservableObject
         TestCommand = new RelayCommand(() => _ = TestAsync(), () => !IsBusy);
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => !IsBusy);
         ReconnectCommand = new RelayCommand(() => _ = connection.ReconnectAsync(), () => !IsBusy && HasSavedToken && !HasProxyProblem);
-        ObserveLanguage(nameof(ProxySummaryText), nameof(TokenHint), nameof(TenantText), nameof(TenantNote));
+        InitializeCommand = new RelayCommand(() => _ = InitializeFromTrustedSourceAsync(), () => !IsBusy);
+        ObserveLanguage(nameof(PageStatusText), nameof(ProxySummaryText), nameof(TokenHint), nameof(TenantText), nameof(TenantNote), nameof(InitializeHelpText), nameof(InitNotice));
     }
 
     public ServerConnection Connection => connection;
 
+    /// <summary>
+    /// Concise status heading for the 连接服务 page itself: when unconfigured with no failure reason, avoids repeating
+    /// the "go to 全部设置 → 连接服务" navigation hint while preserving every real connection or enrollment error verbatim.
+    /// </summary>
+    public string PageStatusText =>
+        connection.State == ServerConnectionState.NotConfigured && string.IsNullOrEmpty(connection.LastError)
+            ? Loc.T("Settings.Server.NotConfigured")
+            : connection.StatusText;
+
     public ICommand TestCommand { get; }
     public ICommand SaveCommand { get; }
     public ICommand ReconnectCommand { get; }
+    public ICommand InitializeCommand { get; }
+
+    /// <summary>
+    /// Optional user-driven file selector wired by the view when no injected launch token source exists
+    /// (e.g. portable builds connecting to a local server). Returns the chosen file path or null when cancelled.
+    /// </summary>
+    public Func<string?>? TokenFilePicker { get; set; }
+
+    /// <summary>
+    /// Internal test hook overriding the background file read; defaults to <see cref="Task.Run"/> calling
+    /// <see cref="ServerConnectionStore.ReadAuthorizedTokenFile"/> off the UI thread.
+    /// </summary>
+    internal Func<string?, Task<ServerConnectionStore.TokenFileReadResult>>? TokenFileReader { get; set; }
 
     public string UrlDraft
     {
@@ -53,14 +81,35 @@ public sealed class ServerConnectionViewModel : ObservableObject
         {
             if (SetProperty(ref urlDraft, value))
             {
+                var clearedInitializedToken = false;
+                if (initializedForUrl is not null)
+                {
+                    var normalized = ServerEndpoint.NormalizeUrl(value);
+                    if (normalized is null
+                        || !string.Equals(normalized, initializedForUrl, StringComparison.OrdinalIgnoreCase))
+                    {
+                        initializedForUrl = null;
+                        tokenDraft = string.Empty;
+                        OnPropertyChanged(nameof(TokenDraft));
+                        TokenCleared?.Invoke();
+                        clearedInitializedToken = true;
+                    }
+                }
+
                 OnPropertyChanged(nameof(ShowProxyBypassNote));
                 OnPropertyChanged(nameof(ProxyTargetText));
+                OnPropertyChanged(nameof(InitializeHelpText));
+                OnPropertyChanged(nameof(TokenHint));
                 DraftChanged();
+                if (clearedInitializedToken)
+                {
+                    SetInitNotice(false, "Conn.Init.ClearedOnAddressChange");
+                }
             }
         }
     }
 
-    /// <summary>Set by the PasswordBox; empty means "keep the saved token".</summary>
+    /// <summary>Set by the PasswordBox; empty means "keep the saved token" only while the address still matches the saved endpoint.</summary>
     public string TokenDraft
     {
         get => tokenDraft;
@@ -68,6 +117,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
         {
             if (SetProperty(ref tokenDraft, value ?? string.Empty))
             {
+                initializedForUrl = null;
                 DraftChanged();
             }
         }
@@ -172,9 +222,58 @@ public sealed class ServerConnectionViewModel : ObservableObject
     /// <summary>The saved proxy setting is unusable; the connection is held until a method is chosen and saved again.</summary>
     public bool HasProxyProblem => connection.Endpoint is { HasProxyProblem: true };
 
-    public string TokenHint => HasSavedToken
-        ? Loc.T("Conn.0096")
-        : Loc.T("Conn.0097");
+    public string TokenHint => !HasSavedToken
+        ? Loc.T("Conn.0097")
+        : MatchesSavedAddress(ServerEndpoint.NormalizeUrl(UrlDraft))
+            ? Loc.T("Conn.0096")
+            : Loc.T("Conn.Init.TokenHintAddressChanged");
+
+    private bool MatchesSavedAddress(string? normalizedUrl) =>
+        normalizedUrl is not null
+        && connection.Endpoint?.ServerUrl is { } savedUrl
+        && ServerEndpoint.NormalizeUrl(savedUrl) is { } normalizedSaved
+        && string.Equals(normalizedUrl, normalizedSaved, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Contextual help text describing what clicking 初始化 will do for the current address and launch configuration.</summary>
+    public string InitializeHelpText
+    {
+        get
+        {
+            var normalized = ServerEndpoint.NormalizeUrl(UrlDraft);
+            var injected = ServerConnectionStore.InspectInjectedTokenSource();
+            if (injected.Status == ServerConnectionStore.InjectedTokenSourceStatus.Available
+                && normalized is not null
+                && string.Equals(normalized, injected.BoundServerUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                return Loc.F("Settings.Server.InitializeHelpConfigured", injected.BoundServerUrl!);
+            }
+
+            if (normalized is not null && !ServerEndpoint.IsLoopbackServer(normalized))
+            {
+                return Loc.T("Settings.Server.InitializeHelpRemote");
+            }
+
+            return Loc.T("Settings.Server.InitializeHelpPickFile");
+        }
+    }
+
+    public string? InitNotice => initNoticeKey is null
+        ? null
+        : initNoticeArg is null ? Loc.T(initNoticeKey) : Loc.F(initNoticeKey, initNoticeArg);
+
+    public bool InitSucceeded
+    {
+        get => initSucceeded;
+        private set => SetProperty(ref initSucceeded, value);
+    }
+
+    private void SetInitNotice(bool succeeded, string? key, string? arg = null)
+    {
+        initNoticeKey = key;
+        initNoticeArg = arg;
+        InitSucceeded = succeeded;
+        OnPropertyChanged(nameof(InitNotice));
+    }
 
     /// <summary>This computer's persistent identity; shown so the user can tell computers apart on the service.</summary>
     public string ClientIdText => connection.ClientId.ToString("D");
@@ -223,6 +322,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
             return;
         }
 
+        draftVersion++;
         UrlDraft = connection.Endpoint?.ServerUrl ?? ServerEndpoint.DefaultServerUrl;
         var (mode, address) = SavedProxy(connection.Endpoint);
         ProxyModeDraft = mode;
@@ -232,10 +332,15 @@ public sealed class ServerConnectionViewModel : ObservableObject
         OnPropertyChanged(nameof(HasSavedToken));
         OnPropertyChanged(nameof(HasProxyProblem));
         OnPropertyChanged(nameof(TokenHint));
+        OnPropertyChanged(nameof(InitializeHelpText));
     }
 
-    /// <summary>The page closed: a running test is abandoned quietly (a cancel is not a service failure).</summary>
-    public void Close() => testCancellation?.Cancel();
+    /// <summary>The page closed: a running test or background token read is abandoned quietly (not a service failure).</summary>
+    public void Close()
+    {
+        draftVersion++;
+        testCancellation?.Cancel();
+    }
 
     /// <summary>
     /// The saved method and address for the drafts. An unknown saved mode leaves no choice selected; an invalid saved
@@ -281,15 +386,27 @@ public sealed class ServerConnectionViewModel : ObservableObject
                 return null;
         }
 
+        if (initializedForUrl is not null
+            && !string.Equals(url, initializedForUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            initializedForUrl = null;
+            tokenDraft = string.Empty;
+            OnPropertyChanged(nameof(TokenDraft));
+            TokenCleared?.Invoke();
+        }
+
         var token = TokenDraft.Trim();
-        if (token.Length == 0)
+        var matchesSavedAddress = MatchesSavedAddress(url);
+        if (token.Length == 0 && matchesSavedAddress)
         {
             token = connection.Endpoint?.AccessToken ?? string.Empty;
         }
 
         if (token.Length == 0)
         {
-            Error = Loc.T("Conn.0103");
+            Error = HasSavedToken && !matchesSavedAddress
+                ? Loc.T("Conn.Init.TokenRequiredForNewAddress")
+                : Loc.T("Conn.0103");
             return null;
         }
 
@@ -344,6 +461,8 @@ public sealed class ServerConnectionViewModel : ObservableObject
         try
         {
             await connection.SaveAndConnectAsync(next);
+            draftVersion++;
+            initializedForUrl = null;
             TokenDraft = string.Empty;
             TokenCleared?.Invoke();
             OnPropertyChanged(nameof(HasSavedToken));
@@ -371,12 +490,158 @@ public sealed class ServerConnectionViewModel : ObservableObject
         OnPropertyChanged(nameof(HasUnsavedProxyChange));
     }
 
+    private bool HasManualTokenDraft => !string.IsNullOrWhiteSpace(tokenDraft) && initializedForUrl is null;
+
+    /// <summary>
+    /// Fills the token draft from an explicit trusted launch source (<c>HARNESSHUB_DESKTOP_TOKEN_FILE</c>, bound to its
+    /// normalized target URL or default loopback endpoint) or, for ordinary portable runs targeting a local loopback server
+    /// without an injected source, lets the user pick an authorized token file. Preserves any manually typed token draft,
+    /// reads files off the UI thread, re-verifies the draft version and normalized target URL before backfilling, and never
+    /// probes server data directories, auto-enrolls, or overwrites saved tenant credentials.
+    /// </summary>
+    private async Task InitializeFromTrustedSourceAsync()
+    {
+        ClearResult();
+        if (ServerEndpoint.NormalizeUrl(UrlDraft) is not { } normalizedUrl)
+        {
+            Error = Loc.T("Conn.0100");
+            return;
+        }
+
+        var injected = ServerConnectionStore.InspectInjectedTokenSource();
+        if (injected.Status == ServerConnectionStore.InjectedTokenSourceStatus.InvalidServerUrl)
+        {
+            SetInitNotice(false, "Conn.Init.InvalidInjectedUrl");
+            return;
+        }
+
+        var capturedVersion = draftVersion;
+        string? filePath;
+        bool fromInjectedSource;
+        if (injected.Status == ServerConnectionStore.InjectedTokenSourceStatus.Available)
+        {
+            if (!string.Equals(normalizedUrl, injected.BoundServerUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                SetInitNotice(
+                    false,
+                    ServerEndpoint.IsLoopbackServer(normalizedUrl)
+                        ? "Conn.Init.TargetMismatchLocal"
+                        : "Conn.Init.TargetMismatchRemote",
+                    injected.BoundServerUrl!);
+                return;
+            }
+
+            if (HasManualTokenDraft)
+            {
+                SetInitNotice(false, "Conn.Init.ManualDraftPreserved");
+                return;
+            }
+
+            filePath = injected.TokenFilePath;
+            fromInjectedSource = true;
+        }
+        else
+        {
+            // No injected launch source (ordinary portable build / Start-Client.ps1).
+            if (!ServerEndpoint.IsLoopbackServer(normalizedUrl))
+            {
+                SetInitNotice(false, "Conn.Init.RemoteManualRequired");
+                return;
+            }
+
+            if (HasManualTokenDraft)
+            {
+                SetInitNotice(false, "Conn.Init.ManualDraftPreserved");
+                return;
+            }
+
+            if (TokenFilePicker is null)
+            {
+                SetInitNotice(false, "Conn.Init.NoLocalSource");
+                return;
+            }
+
+            var selectedPath = TokenFilePicker();
+            if (draftVersion != capturedVersion
+                || !string.Equals(ServerEndpoint.NormalizeUrl(UrlDraft), normalizedUrl, StringComparison.OrdinalIgnoreCase)
+                || HasManualTokenDraft)
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(selectedPath))
+            {
+                SetInitNotice(false, "Conn.Init.PickCancelled");
+                return;
+            }
+
+            filePath = selectedPath;
+            fromInjectedSource = false;
+        }
+
+        IsBusy = true;
+        ServerConnectionStore.TokenFileReadResult read;
+        try
+        {
+            read = TokenFileReader is { } customReader
+                ? await customReader(filePath)
+                : await Task.Run(() => ServerConnectionStore.ReadAuthorizedTokenFile(filePath));
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+
+        if (draftVersion != capturedVersion
+            || !string.Equals(ServerEndpoint.NormalizeUrl(UrlDraft), normalizedUrl, StringComparison.OrdinalIgnoreCase)
+            || HasManualTokenDraft)
+        {
+            return;
+        }
+
+        switch (read.Status)
+        {
+            case ServerConnectionStore.TokenFileReadStatus.Ok:
+                ApplyInitializedToken(
+                    read.Token!,
+                    normalizedUrl,
+                    fromInjectedSource
+                        ? (HasSavedToken ? "Conn.Init.FilledFromSourceExisting" : "Conn.Init.FilledFromSource")
+                        : (HasSavedToken ? "Conn.Init.FilledFromFileExisting" : "Conn.Init.FilledFromFile"));
+                return;
+            case ServerConnectionStore.TokenFileReadStatus.InvalidFormat:
+                Error = Loc.T(fromInjectedSource ? "Conn.Init.ConfiguredInvalidFormat" : "Conn.Init.FileInvalid");
+                return;
+            default:
+                Error = Loc.T(fromInjectedSource ? "Conn.Init.ConfiguredMissingOrUnreadable" : "Conn.Init.FileUnreadable");
+                return;
+        }
+    }
+
+    private void ApplyInitializedToken(string token, string normalizedUrl, string noticeKey)
+    {
+        draftVersion++;
+        testCancellation?.Cancel();
+        TestResult = null;
+        TestSucceeded = false;
+        Error = null;
+        initializedForUrl = normalizedUrl;
+        tokenDraft = token;
+        OnPropertyChanged(nameof(TokenDraft));
+        TokenFilled?.Invoke(token);
+        SetInitNotice(true, noticeKey);
+    }
+
     /// <summary>Asks the view to clear the PasswordBox after a successful save.</summary>
     public event Action? TokenCleared;
 
-    /// <summary>Any edit makes an earlier (or still running) 测试连接 result stale: drop it and abandon the test.</summary>
+    /// <summary>Asks the view to populate the PasswordBox when 初始化 reads an authorized token file.</summary>
+    public event Action<string>? TokenFilled;
+
+    /// <summary>Any edit makes an earlier (or still running) 测试连接 result or background token read stale: drop it and abandon.</summary>
     private void DraftChanged()
     {
+        draftVersion++;
         testCancellation?.Cancel();
         ClearResult();
     }
@@ -385,11 +650,17 @@ public sealed class ServerConnectionViewModel : ObservableObject
     {
         TestResult = null;
         TestSucceeded = false;
+        SetInitNotice(false, null);
         Error = null;
     }
 
     private void OnConnectionChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
+        if (eventArgs.PropertyName is nameof(ServerConnection.State) or nameof(ServerConnection.StatusText) or nameof(ServerConnection.LastError))
+        {
+            OnPropertyChanged(nameof(PageStatusText));
+        }
+
         if (eventArgs.PropertyName == nameof(ServerConnection.Endpoint))
         {
             OnPropertyChanged(nameof(HasUnsavedProxyChange));

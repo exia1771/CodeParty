@@ -200,16 +200,56 @@ public partial class AllSettingsWindow : Window
             }
         };
 
-        // The token is typed into a PasswordBox: it is copied to the view model on change and never bound
-        // or displayed; after a successful save the box is cleared.
+        // The token is typed into a PasswordBox (or filled into it by 初始化 from an authorized token file):
+        // it stays inside the credential control and view-model draft, is never displayed or logged, and is cleared on save/close.
         if (viewModel.AllSettings.Server is { } connection)
         {
-            ServerTokenBox.PasswordChanged += (_, _) => connection.TokenDraft = ServerTokenBox.Password;
-            void ClearToken() => ServerTokenBox.Clear();
+            var syncingTokenBox = false;
+            ServerTokenBox.PasswordChanged += (_, _) =>
+            {
+                if (!syncingTokenBox) connection.TokenDraft = ServerTokenBox.Password;
+            };
+            void ClearToken()
+            {
+                syncingTokenBox = true;
+                try { ServerTokenBox.Clear(); }
+                finally { syncingTokenBox = false; }
+            }
+            void FillToken(string token)
+            {
+                syncingTokenBox = true;
+                try { ServerTokenBox.Password = token; }
+                finally { syncingTokenBox = false; }
+            }
+            string? PickAuthorizedTokenFile()
+            {
+                var dialog = new Microsoft.Win32.OpenFileDialog
+                {
+                    Title = Loc.T("Settings.Server.PickTokenFileTitle"),
+                    Filter = Loc.T("Settings.Server.PickTokenFileFilter"),
+                    CheckFileExists = true,
+                    Multiselect = false,
+                    DereferenceLinks = true
+                };
+                return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+            }
+            Func<string?> picker = PickAuthorizedTokenFile;
+            var previousPicker = connection.TokenFilePicker;
+            if (previousPicker is null)
+            {
+                connection.TokenFilePicker = picker;
+            }
             connection.TokenCleared += ClearToken;
+            connection.TokenFilled += FillToken;
             Closed += (_, _) =>
             {
                 connection.TokenCleared -= ClearToken;
+                connection.TokenFilled -= FillToken;
+                if (ReferenceEquals(connection.TokenFilePicker, picker))
+                {
+                    connection.TokenFilePicker = previousPicker;
+                }
+                ClearToken();
                 connection.TokenDraft = string.Empty;
             };
         }
@@ -361,6 +401,12 @@ public partial class AllSettingsWindow : Window
         AppearanceThemeRow.Padding = selectorRowPadding;
         AppearanceLanguageRow.Padding = selectorRowPadding;
         FontOptions.Tag = narrow;
+        System.Windows.Controls.DockPanel.SetDock(UpdateHeaderActions, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);
+        UpdateHeaderActions.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(14, 0, 0, 0);
+        System.Windows.Controls.DockPanel.SetDock(UpdateSourceSegment, narrow ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right);
+        UpdateSourceSegment.Width = narrow ? double.NaN : 312;
+        UpdateSourceSegment.HorizontalAlignment = narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+        UpdateSourceSegment.Margin = narrow ? new Thickness(0, 6, 0, 0) : new Thickness(14, 0, 0, 0);
         MemoryPanel.ApplyResponsivePadding(narrow);
     }
 }
