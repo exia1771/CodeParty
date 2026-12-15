@@ -190,7 +190,9 @@ public sealed class ChatStreamProjection : IDisposable
         // An approval can instead join an existing run without changing the timeline.
         if (ReferenceEquals(sender, group.Items) && args.Action == NotifyCollectionChangedAction.Add
             && args.NewItems is [MessageItemViewModel] && args.NewStartingIndex == group.Items.Count - 1) return;
-        Rebuild();
+        Rebuild(messageAppended: ReferenceEquals(sender, group.TimelineItems)
+            && args.Action == NotifyCollectionChangedAction.Add && args.NewItems is [MessageItemViewModel { IsReply: false }]
+            && args.NewStartingIndex == group.TimelineItems.Count - 1);
     }
 
     private void OnHistoryPrependCompleted()
@@ -353,7 +355,7 @@ public sealed class ChatStreamProjection : IDisposable
             Rebuild();
     }
 
-    private void Rebuild()
+    private void Rebuild(bool messageAppended = false)
     {
         if (disposed) return;
         if (rebuilding)
@@ -372,7 +374,8 @@ public sealed class ChatStreamProjection : IDisposable
                 pendingRebuild = false;
                 var isHistoryPrepend = pendingHistoryPrepend || group.IsPrependingHistory;
                 pendingHistoryPrepend = false;
-                RebuildCore(suppress || group.IsHistoryLoading || isHistoryPrepend, isHistoryPrepend);
+                RebuildCore(suppress || group.IsHistoryLoading || isHistoryPrepend, isHistoryPrepend, messageAppended);
+                messageAppended = false; // A reentrant refresh can have a different source.
                 suppress |= group.IsHistoryLoading || isHistoryPrepend;
             }
             while (pendingRebuild && !disposed);
@@ -383,7 +386,7 @@ public sealed class ChatStreamProjection : IDisposable
         }
     }
 
-    private void RebuildCore(bool suppress, bool isHistoryPrepend = false)
+    private void RebuildCore(bool suppress, bool isHistoryPrepend, bool messageAppended)
     {
         suppressAnimations = suppress;
         var currentBranch = CurrentBranchId();
@@ -415,7 +418,7 @@ public sealed class ChatStreamProjection : IDisposable
             }
         }
 
-        RefreshMemberActivities(messageIndex);
+        RefreshMemberActivities(messageIndex, messageAppended && !suppress);
         ArrangeConversations(threadByReply, isHistoryPrepend);
     }
 
@@ -430,7 +433,7 @@ public sealed class ChatStreamProjection : IDisposable
             && (group.TurnAnchorResolver.ResolveBackgroundTaskAttribution(group, task, index)?.ActionId is not { } action
                 ? task.IsLiveRunning : action == activity.ActionId)).ToArray();
     }
-    private void RefreshMemberActivities(Dictionary<Guid, MessageItemViewModel> messageIndex)
+    private void RefreshMemberActivities(Dictionary<Guid, MessageItemViewModel> messageIndex, bool messageAppended)
     {
         var resolver = group.TurnAnchorResolver;
         var activeKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -453,7 +456,13 @@ public sealed class ChatStreamProjection : IDisposable
             var attr = resolver.ResolveAnchor(group, member, [], cards, row, messageIndex);
             var key = $"live:{row.Key}:{attr.ActionId ?? "working"}";
             activeKeys.Add(key);
-            if (!bubblesByKey.TryGetValue(key, out var activity))
+            bubblesByKey.TryGetValue(key, out var activity);
+            // The appended message can itself resolve a previously unloaded anchor.
+            var sameTurn = messageAppended && activity is not null && activity.Member == member
+                && row.LiveActivity == activity && activity.ActivityRow == row && activity.ActionId == attr.ActionId
+                && activity.AnchorRootMessageId == attr.AnchorRootMessageId && activity.TriggerMessageId == attr.SourceMessageId
+                && activity.UnloadedAnchorMessageId == attr.UnloadedAnchorMessageId;
+            if (activity is null)
                 bubblesByKey[key] = activity = new FriendActivityBubbleViewModel(group, member, row.Key, key);
             else if (!ReferenceEquals(activity.Member, member))
                 activity.RebindMember(member);
@@ -493,6 +502,11 @@ public sealed class ChatStreamProjection : IDisposable
                 plan = activity.ResolveRoundPlan(plan, planAction);
             }
             var tasks = SubagentsFor(activity, messageIndex);
+            if (sameTurn && cards.Length == 0 && !activity.HasPendingInteractions
+                && activity.Plan == plan && ReferenceEquals(activity.DurableSnapshot, snapshot)
+                && activity.BackgroundTasks.SequenceEqual(tasks) && activity.HasSameToolActivity(tools))
+                continue;
+
             activity.UpdateState([], [], cards, row, plan, tasks, false, messageIndex, snapshot, tools,
                 deferDisplayNotification: true);
             row.LiveActivity = activity;

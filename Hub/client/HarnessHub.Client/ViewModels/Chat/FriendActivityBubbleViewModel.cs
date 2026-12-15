@@ -910,6 +910,10 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         }
     }
 
+    // The tool list omits plan rows, which can supply the activity preview.
+    internal bool HasSameToolActivity(IReadOnlyList<TimelineActivityView> incoming) =>
+        latestTimelineActivity is not { Kind: "plan" } && attributedTimelineActivities.SequenceEqual(incoming);
+
     internal void PublishDisplay() => RaiseAllDisplayProperties();
 
     /// <summary>
