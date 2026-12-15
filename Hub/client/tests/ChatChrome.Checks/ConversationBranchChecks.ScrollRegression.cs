@@ -92,9 +92,8 @@ internal static partial class ConversationBranchChecks
             win.Show();
             var host = (ChatHistoryHost)view.FindName("MessageHistory")!;
             var composer = (TextBox)view.FindName("Composer")!;
-            var toggle = (Button)view.FindName("ThreadToggle")!;
             var sticky = (Grid)view.FindName("StickyRoot")!;
-            WaitUntilPassive(() => !host.IsPreparing, 4000, "scroll regression host ready");
+            ChatSwitchCoverChecks.WaitReady(host);
             var list = host.ActiveList!;
             var viewer = Descendants<ScrollViewer>(list).First();
 
@@ -143,8 +142,6 @@ internal static partial class ConversationBranchChecks
             WaitUntilPassive(() => root.IsThreadFolded, 1000, "thread did not fold before scrolled-away test");
             ScrollToRootRow(list, viewer, root);
             WaitUntilPassive(() => viewer.ScrollableHeight - viewer.VerticalOffset <= 1, 2000, "list not at bottom before scrolled-away send");
-            var offset0 = viewer.VerticalOffset;
-            if (offset0 < 200) failures.Add($"test setup has too little scrollback room (offset0={offset0:F1})");
 
             var gateB = new TaskCompletionSource<SendOutcome>();
             channel.NextGate = gateB.Task;
@@ -155,12 +152,13 @@ internal static partial class ConversationBranchChecks
             var replyB = thread.Replies.OfType<MessageItemViewModel>().Last();
             Assert(root.IsThreadFolded, "folded reply B unfolded before confirmation");
 
+            // Virtualization revises the estimated extent as earlier rows are
+            // realized. Measure departure from the live end instead of comparing
+            // absolute offsets from two different extent estimates.
             WheelUp(viewer, repeats: 8);
-            WaitUntilPassive(() => offset0 - viewer.VerticalOffset >= 120, 1200,
-                $"reader scroll before late ack did not take effect (offset0={offset0:F1}, offset={viewer.VerticalOffset:F1}, scrollable={viewer.ScrollableHeight:F1}, viewers={string.Join(",", Descendants<ScrollViewer>(list).Select(v => $"{v.Name}:{v.ScrollableHeight:F0}/{v.VerticalOffset:F0}"))})");
+            WaitUntilPassive(() => viewer.ScrollableHeight - viewer.VerticalOffset >= 120 && !ChatScroll.FollowsEnd(list),
+                1200, "reader did not leave the bottom before the delayed receipt");
             var offset1 = viewer.VerticalOffset;
-            if (offset0 - offset1 < 120)
-                failures.Add($"reader scroll was too small to be a real departure ({offset0:F1}->{offset1:F1})");
 
             gateB.SetResult(new SendOutcome(SendState.Received, Guid.NewGuid()));
             WaitUntilPassive(() => replyB.SendState == SendState.Received, 3000, "late ack did not settle reply B");
@@ -413,9 +411,11 @@ internal static partial class ConversationBranchChecks
 
     private static Button? FindThreadToggle(ListBox list, MessageItemViewModel root)
     {
-        if (list.ItemContainerGenerator.ContainerFromItem(root) is not FrameworkElement container) return null;
-        return Descendants<Button>(container).FirstOrDefault(button =>
-            ReferenceEquals(button.DataContext, root) && AutomationProperties.GetName(button) == root.ThreadToggleText);
+        var bar = list.Items.OfType<FlatThreadBarViewModel>().Single(item => item.Root == root);
+        list.ScrollIntoView(bar);
+        list.UpdateLayout();
+        if (list.ItemContainerGenerator.ContainerFromItem(bar) is not FrameworkElement container) return null;
+        return Descendants<Button>(container).SingleOrDefault(button => button.Name == "FlatThreadToggleButton");
     }
 
     private static Visibility RepliesVisibility(ListBox list, MessageItemViewModel root)

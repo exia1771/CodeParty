@@ -31,7 +31,7 @@ internal static class ConversationLocationChecks
     private static async Task CheckAsync(string? output)
     {
         var group = Group();
-        var host = new ChatFixture(group);
+        var host = new UiPhase1Checks.NavigatorHost(group);
         var chat = new ChatView { DataContext = host };
         var content = new Grid();
         content.Children.Add(chat);
@@ -46,8 +46,36 @@ internal static class ConversationLocationChecks
             await Until(() => !history.IsPreparing && history.ActiveList?.IsLoaded == true);
             var list = history.ActiveList!;
             var target = group.Items.OfType<MessageItemViewModel>().ElementAt(3);
+            var viewer = Find<ScrollViewer>(list).First();
+            var lastReply = list.Items.IndexOf(group.Thread!.Replies.Last());
+            Assert(viewer.ScrollableHeight - viewer.VerticalOffset <= 1 && list.ItemContainerGenerator.ContainerFromItem(target) is null
+                && lastReply >= 0 && lastReply < list.Items.IndexOf(target),
+                "cold navigation needs an unrealized tall message after an expanded thread");
+            host.Navigate = (id, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                Assert(id == target.MessageId, "jump requested the wrong message");
+                return Task.FromResult(new MessageNavigationTarget(group, target, null));
+            };
+            await chat.JumpToMessageAsync(group, target.MessageId!.Value);
+            var firstRow = list.ItemContainerGenerator.ContainerFromItem(target) as FrameworkElement;
+            Assert(host.NavigationCalls == 1 && Marker(list) is not null && firstRow is not null
+                && firstRow.IsVisible && firstRow.ActualHeight > 0
+                && Math.Abs(firstRow.TranslatePoint(default, viewer).Y - 24) <= 1,
+                $"cold jump: host calls={host.NavigationCalls} marker={Marker(list) is not null} height={firstRow?.ActualHeight} viewport={viewer.ViewportHeight} top={firstRow?.TranslatePoint(default, viewer).Y}");
+
+            // The completed jump must release the container. Repeat without a
+            // marker, this time with the long message expanded beyond the viewport.
+            target.IsBodyExpanded = true;
+            await Layout();
+            ChatScroll.ScrollToEnd(list);
+            await Until(() => viewer.ScrollableHeight - viewer.VerticalOffset <= 1
+                && list.ItemContainerGenerator.ContainerFromItem(target) is null);
             await ChatScroll.ScrollToElementAsync(list, target, null, CancellationToken.None, () => true, markLocation: false);
             await Layout();
+            Assert(list.ItemContainerGenerator.ContainerFromItem(target) is FrameworkElement tall
+                && tall.ActualHeight > viewer.ViewportHeight && Math.Abs(tall.TranslatePoint(default, viewer).Y - 24) <= 1,
+                "expanded long message was not aligned to the requested inset");
             Assert(Marker(list) is null, "a reveal requested without a location mark still tinted the message");
             await ChatScroll.ScrollToItemAsync(list, target, CancellationToken.None, () => true);
             await Layout();
@@ -57,7 +85,6 @@ internal static class ConversationLocationChecks
             var originalSize = container.RenderSize;
             var body = Find<SelectableMessage>(container).First();
             // Focus from a click/double-click requests the whole tall RichTextBox. Its middle must stay put.
-            var viewer = Find<ScrollViewer>(list).First();
             viewer.ScrollToVerticalOffset(viewer.VerticalOffset + 260);
             await Layout();
             var middleOffset = viewer.VerticalOffset;
@@ -219,7 +246,8 @@ internal static class ConversationLocationChecks
                 return group.ChatItems.IndexOf(owner) >= 0
                     && group.ChatItems.IndexOf(owner) < group.ChatItems.IndexOf(cardReply)
                     && messages.Where(m => m.ParentMessageId == card.MessageId).SequenceEqual(cardThread.Replies)
-                    && messages.SequenceEqual(messages.OrderBy(m => m.ChatTime))
+                    && group.ChatItems.Skip(group.ChatItems.IndexOf(owner) + 1).Take(cardThread.Replies.Count)
+                        .SequenceEqual(cardThread.Replies)
                     && !group.ChatItems.OfType<FlatThreadBarViewModel>().Any(bar => bar.Root.MessageId == card.MessageId);
             }
             Assert(HasOrderedCardReplies(card),

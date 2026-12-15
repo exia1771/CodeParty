@@ -207,6 +207,7 @@ public static class ChatScroll
             cancellationToken.ThrowIfCancellationRequested();
             if (!isCurrent() || state?.IsRevealCurrent(operation) == false)
                 throw new OperationCanceledException(cancellationToken);
+            if (state is not null) state.RevealTarget = item;
             var glided = false;
             if (smooth && FindDescendant<ScrollViewer>(list) is { } initialViewer
                 && list.ItemContainerGenerator.ContainerFromItem(item) is not FrameworkElement)
@@ -338,6 +339,7 @@ public static class ChatScroll
         public int NavigationVersion { get; private set; }
         public void NoteReaderNavigation() => NavigationVersion++;
         public object? LocalAppend { private get; set; }
+        public object? RevealTarget { private get; set; }
 
 
         public ScrollState(ItemsControl list)
@@ -351,7 +353,10 @@ public static class ChatScroll
             // realized so their measured rich-text heights survive the pre-render settle.
             VirtualizingStackPanel.AddCleanUpVirtualizedItemHandler(list, (_, args) =>
             {
-                if (args.UIElement == expansionContainer && args.Value is FriendActivityBubbleViewModel) args.Cancel = true;
+                // Whole-row BringIntoView is suppressed during precise navigation.
+                // Keep its offscreen row until we can measure and align the target.
+                if (revealing && ReferenceEquals(args.Value, RevealTarget)) args.Cancel = true;
+                else if (args.UIElement == expansionContainer && args.Value is FriendActivityBubbleViewModel) args.Cancel = true;
                 else if (held && args.Value is not null && heldAnchorItems.Contains(args.Value)) args.Cancel = true;
             });
             list.PreviewMouseWheel += OnMouseWheel;
@@ -381,6 +386,7 @@ public static class ChatScroll
         {
             if (current != operation) return;
             revealing = false;
+            RevealTarget = null;
             revealCanceled = null;
             atBottom = IsAtBottomOffset();
             CheckUnseenVisibility(atBottom);
@@ -481,6 +487,7 @@ public static class ChatScroll
             held = false;
             heldAnchorItems.Clear();
             revealing = false;
+            RevealTarget = null;
             StopHoldingExpansion();
             canceled?.Invoke();
         }
@@ -1222,7 +1229,7 @@ public static class ChatScroll
                 return;
             }
 
-            var hasChatChild = eventArgs.NewItems.Cast<object>().Any(item => item is MessageItemViewModel { IsChatChild: true });
+            var hasChatChild = eventArgs.NewItems.Cast<object>().Any(item => item is ChatItemViewModel { IsChatChild: true });
             var isPrepending = list.ItemsSource is IScrollAnchorPolicy { IsPrependingHistory: true };
             var appended = !hasChatChild && !isPrepending
                 && (eventArgs.NewStartingIndex < 0
@@ -1230,9 +1237,8 @@ public static class ChatScroll
                     || IsTailBeforeTrailingActivity(eventArgs.NewStartingIndex, eventArgs.NewItems.Count));
             if (!appended)
             {
-                // Expanded replies are interleaved by server time. A late one can
-                // land above or below the reader, so preserve the visible row
-                // without assuming that the whole extent change occurred above.
+                // A reply joins its own thread, which can be above or below
+                // the reader. Retain the visible row without guessing the offset.
                 if (hasChatChild)
                 {
                     Hold(insertedAt: null);

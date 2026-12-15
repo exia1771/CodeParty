@@ -400,7 +400,7 @@ public sealed class ChatStreamProjection : IDisposable
 
         // The same index resolves live turn anchors and native thread parentage.
         var messageIndex = new Dictionary<Guid, MessageItemViewModel>();
-        var threadByReply = new Dictionary<MessageItemViewModel, ThreadViewModel>(ReferenceEqualityComparer.Instance);
+        var threadByReply = new Dictionary<ChatItemViewModel, ThreadViewModel>(ReferenceEqualityComparer.Instance);
         foreach (var item in group.Items.OfType<MessageItemViewModel>())
         {
             if (item.MessageId is { } id) messageIndex[id] = item;
@@ -411,10 +411,10 @@ public sealed class ChatStreamProjection : IDisposable
             {
                 messageIndex.TryAdd(rootId, thread.Root);
             }
-            foreach (var reply in thread.Replies.OfType<MessageItemViewModel>())
+            foreach (var reply in thread.Replies)
             {
                 threadByReply.TryAdd(reply, thread);
-                if (reply.MessageId is { } replyId) messageIndex[replyId] = reply;
+                if (reply is MessageItemViewModel { MessageId: { } replyId } message) messageIndex[replyId] = message;
             }
         }
 
@@ -520,90 +520,19 @@ public sealed class ChatStreamProjection : IDisposable
         }
     }
 
-    private bool IsExpanded(MessageItemViewModel root) =>
-        root.IsThreadExpanded || threadBarsByRoot.GetValueOrDefault(root)?.IsExpanded == true;
-
     private void ArrangeConversations(
-        Dictionary<MessageItemViewModel, ThreadViewModel> threads,
-        bool isHistoryPrepend = false)
+        Dictionary<ChatItemViewModel, ThreadViewModel> threads,
+        bool isHistoryPrepend)
     {
-        // Only the native thread determines parentage. A steering receipt can
-        // refer to a reply inside that thread, or even to an unrelated topic.
         var previousParents = displayParents;
         displayParents = [];
         expandedThreads.Clear();
-        var children = new Dictionary<MessageItemViewModel, List<MessageItemViewModel>>();
-        var grouped = new HashSet<ChatItemViewModel>();
+        var children = new Dictionary<MessageItemViewModel, List<ChatItemViewModel>>();
         foreach (var (reply, thread) in threads)
         {
-            if (reply.MessageId is { } id && !displayParents.TryAdd(id, thread.Root)) continue;
+            if (reply is MessageItemViewModel { MessageId: { } id } && !displayParents.TryAdd(id, thread.Root)) continue;
             if (!children.TryGetValue(thread.Root, out var list)) children[thread.Root] = list = [];
             list.Add(reply);
-        }
-
-        var sideSources = group.Branches?.SideQuestions.Select(item => item.SideQuestionSourceMessageId).Where(id => id.HasValue).ToHashSet();
-        var next = new List<ChatItemViewModel>();
-        var usedRoots = new HashSet<MessageItemViewModel>();
-        var visible = new List<ChatItemViewModel>(group.TimelineItems.Count);
-        // Determine visibility from the reply tree first. The tree does not dictate
-        // placement: a reply to an earlier root can arrive after several later roots.
-        void CollectThread(MessageItemViewModel root)
-        {
-            children.TryGetValue(root, out var replies);
-            var hasSideQuestions = sideSources?.Contains(root.MessageId) == true;
-            var hasReplies = replies is not null || root.ShowsThreadArea;
-            if (!hasReplies && !hasSideQuestions) return;
-            if (!usedRoots.Add(root)) return;
-            var ordered = replies?.OrderBy(m => m.ChatTime).ToArray() ?? [];
-            // A card already renders its own thread toggle. Only the replies need virtualized rows.
-            if (root.InlineThread is { TimelineRoot: not MessageItemViewModel })
-            {
-                if (!root.IsThreadExpanded)
-                {
-                    foreach (var reply in ordered) reply.IsNew = false;
-                    return;
-                }
-            }
-            else
-            {
-                if (!threadBarsByRoot.TryGetValue(root, out var bar))
-                    threadBarsByRoot[root] = bar = new FlatThreadBarViewModel(root);
-                bar.Refresh(ordered, hasReplies, hasSideQuestions);
-                if (!bar.IsExpanded)
-                {
-                    foreach (var reply in ordered) reply.IsNew = false;
-                    return;
-                }
-            }
-            if (root.InlineThread is { } open)
-                foreach (var item in open.Replies.Where(item => item.IsChatCard))
-                {
-                    grouped.Add(item);
-                    item.IsChatChild = true;
-                    visible.Add(item);
-                }
-            foreach (var reply in ordered)
-            {
-                reply.IsChatChild = true;
-                reply.ChatRoot = root;
-                visible.Add(reply);
-                if (sideSources?.Contains(reply.MessageId) == true) CollectThread(reply);
-            }
-        }
-
-        foreach (var row in group.TimelineItems)
-        {
-            if (row is MessageItemViewModel { IsReply: true } || row is HistoryEdgeViewModel { IsThreadEdge: true }) continue;
-            if (grouped.Contains(row)) continue;
-            row.IsChatChild = false;
-            visible.Add(row);
-            if (row is MessageItemViewModel root)
-            {
-                root.ChatRoot = null;
-                CollectThread(root);
-            }
-            if (row.CardThreadRoots is { } cardRoots)
-                foreach (var cardRoot in cardRoots) CollectThread(cardRoot);
         }
 
         static DateTimeOffset TimeOf(ChatItemViewModel row) => row switch
@@ -615,48 +544,71 @@ public sealed class ChatStreamProjection : IDisposable
             _ => GroupViewModel.CreatedAtOf(row) ?? DateTimeOffset.MaxValue
         };
 
-        var spans = new Dictionary<MessageItemViewModel, (int Start, int End)>();
-        void EmitHeader(MessageItemViewModel root, int index)
-        {
-            if (!usedRoots.Contains(root)) return;
-            if (root.InlineThread is not { TimelineRoot: not MessageItemViewModel })
-                next.Add(threadBarsByRoot[root]);
-            if (!IsExpanded(root)) return;
-            spans[root] = (index, index);
-            if (root.InlineThread is { } open)
-                next.AddRange(open.Replies.Where(item => item is not MessageItemViewModel && !item.IsChatCard));
-        }
-
-        // A reply to an earlier root can arrive after several later roots.
-        IEnumerable<ChatItemViewModel> chronological = visible;
+        // TimelineItems already contains open thread slices. Sort only the top-level
+        // rows here, then insert each slice once, directly below its own header.
+        var roots = new List<ChatItemViewModel>(group.TimelineItems.Count);
         var lastTime = DateTimeOffset.MinValue;
-        foreach (var item in visible)
+        var needsSort = false;
+        foreach (var row in group.TimelineItems)
         {
-            var time = TimeOf(item);
-            if (time < lastTime)
-            {
-                chronological = visible.OrderBy(TimeOf);
-                break;
-            }
+            if (row is MessageItemViewModel { IsReply: true } or HistoryEdgeViewModel { IsThreadEdge: true }
+                || threads.ContainsKey(row)) continue;
+            roots.Add(row);
+            var time = TimeOf(row);
+            needsSort |= time < lastTime;
             lastTime = time;
         }
-        foreach (var row in chronological)
+
+        var sideSources = group.Branches?.SideQuestions.Select(item => item.SideQuestionSourceMessageId).Where(id => id.HasValue).ToHashSet();
+        var next = new List<ChatItemViewModel>(group.TimelineItems.Count);
+        var usedRoots = new HashSet<MessageItemViewModel>();
+
+        void EmitRow(ChatItemViewModel row, MessageItemViewModel? parent)
         {
+            row.IsChatChild = parent is not null && (row is MessageItemViewModel || row.IsChatCard);
             if (row is MessageItemViewModel message)
             {
+                message.ChatRoot = parent;
                 var previous = next.LastOrDefault() as MessageItemViewModel;
-                message.IsGroupStart = previous?.ChatRoot != message.ChatRoot || GroupViewModel.StartsGroup(previous, message);
+                message.IsGroupStart = previous?.ChatRoot != parent || GroupViewModel.StartsGroup(previous, message);
             }
+            var index = next.Count;
             next.Add(row);
-            var rowIndex = next.Count - 1;
-            if (row is MessageItemViewModel root) EmitHeader(root, rowIndex);
+            if (row is MessageItemViewModel root && (parent is null || sideSources?.Contains(root.MessageId) == true))
+                EmitThread(root, index);
             if (row.CardThreadRoots is { } cardRoots)
-                foreach (var cardRoot in cardRoots) EmitHeader(cardRoot, rowIndex);
-            if (row is MessageItemViewModel { ChatRoot: { } parent } && spans.TryGetValue(parent, out var span))
-                spans[parent] = (span.Start, next.Count - 1);
+                foreach (var cardRoot in cardRoots) EmitThread(cardRoot, index);
         }
-        foreach (var (root, span) in spans)
-            if (span.End > span.Start) expandedThreads.Add((root, span.Start, span.End));
+
+        void EmitThread(MessageItemViewModel root, int rootIndex)
+        {
+            children.TryGetValue(root, out var replies);
+            var hasSideQuestions = sideSources?.Contains(root.MessageId) == true;
+            var hasReplies = replies is not null || root.ShowsThreadArea;
+            if ((!hasReplies && !hasSideQuestions) || !usedRoots.Add(root)) return;
+
+            // Stable ordering keeps simultaneous replies in their original thread order.
+            var ordered = replies?.OrderBy(TimeOf).ToArray() ?? [];
+            var expanded = root.IsThreadExpanded;
+            if (root.InlineThread is not { TimelineRoot: not MessageItemViewModel })
+            {
+                if (!threadBarsByRoot.TryGetValue(root, out var bar))
+                    threadBarsByRoot[root] = bar = new FlatThreadBarViewModel(root);
+                bar.Refresh(ordered.OfType<MessageItemViewModel>().ToArray(), hasReplies, hasSideQuestions);
+                next.Add(bar);
+                expanded = bar.IsExpanded;
+            }
+            if (!expanded)
+            {
+                foreach (var reply in ordered) reply.IsNew = false;
+                return;
+            }
+            foreach (var reply in ordered) EmitRow(reply, root);
+            if (ordered.Length > 0) expandedThreads.Add((root, rootIndex, next.Count - 1));
+        }
+
+        IEnumerable<ChatItemViewModel> orderedRoots = needsSort ? roots.OrderBy(TimeOf) : roots;
+        foreach (var row in orderedRoots) EmitRow(row, null);
         foreach (var stale in threadBarsByRoot.Keys.Where(r => !usedRoots.Contains(r) && !children.ContainsKey(r)).ToArray())
             threadBarsByRoot.Remove(stale);
         SyncCollection(next, isHistoryPrepend);
@@ -694,6 +646,7 @@ public sealed class ChatStreamProjection : IDisposable
                 items.RemoveAt(i);
             }
 
+            var heldReplyMove = false;
             for (var index = 0; index < next.Count; index++)
             {
                 var nextItem = next[index];
@@ -701,6 +654,13 @@ public sealed class ChatStreamProjection : IDisposable
                 var existing = items.IndexOf(nextItem);
                 if (existing > index)
                 {
+                    // A confirmed timestamp can move a reply across the viewport.
+                    // Capture the reader before the first container is recycled.
+                    if (!heldReplyMove && nextItem.IsChatChild)
+                    {
+                        items.RequestPreserveViewport();
+                        heldReplyMove = true;
+                    }
                     items.Move(existing, index);
                     continue;
                 }

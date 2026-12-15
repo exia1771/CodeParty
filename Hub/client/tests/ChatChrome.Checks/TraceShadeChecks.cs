@@ -4,6 +4,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -487,11 +488,6 @@ internal static class TraceShadeChecks
             ChatSwitchCoverChecks.WaitReady(history);
             Drain();
 
-            // Explicitly strip all FriendActivityBubbleViewModel instances from group.ChatItems to simulate
-            // Astra's removal of in-chat activity bubbles while keeping group.ChatStream.ActiveBubbles populated!
-            foreach (var bubble in group.ChatItems.OfType<FriendActivityBubbleViewModel>().ToArray())
-                group.ChatItems.Remove(bubble);
-            Drain();
             Assert(!group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(),
                 "test precondition failed: activity bubbles still exist in ChatItems");
             Assert(group.ChatStream.ActiveBubbles.Any(b => b.Plan?.CurrentTask?.TaskId == liveTaskId && b.LocateMessageTargetId == liveAnchorMessage.MessageId),
@@ -508,6 +504,13 @@ internal static class TraceShadeChecks
             var bottomOffset = chatScroll.VerticalOffset;
             Assert(bottomOffset > 150, $"expected chat scrolled near bottom, got {bottomOffset:F1}");
 
+            // Wait for the precise reveal to finish before resetting for the next jump.
+            // The first scroll delta can still be an intermediate animation frame.
+            bool Located(MessageItemViewModel message) => !chat.IsListMode
+                && activeList.ItemContainerGenerator.ContainerFromItem(message) is FrameworkElement { IsVisible: true } row
+                && Math.Abs(row.TranslatePoint(default, chatScroll).Y - 24) <= 1
+                && AdornerLayer.GetAdornerLayer(activeList)?.GetAdorners(activeList)?.Any(a => a.GetType().Name == "LocationAdorner") == true;
+
             // Open shade and trigger live task locate directly via ChatListView.RequestLocateInChat(phaseRow).
             chat.SetListMode(true);
             Drain();
@@ -516,8 +519,8 @@ internal static class TraceShadeChecks
                 ?? throw new InvalidOperationException("live ChatListPhaseRowViewModel not found in trace shade");
             listSurface.RequestLocateInChat(livePhaseRow);
             Drain();
-            PumpUntil(() => !chat.IsListMode && chatScroll.VerticalOffset < bottomOffset - 80, timeoutMs: 2500);
-            Assert(!chat.IsListMode && chatScroll.VerticalOffset < bottomOffset - 80,
+            PumpUntil(() => Located(liveAnchorMessage), timeoutMs: 2500);
+            Assert(Located(liveAnchorMessage) && chatScroll.VerticalOffset < bottomOffset - 80,
                 $"live task-trace locate without activity bubbles did not jump to target message: open={chat.IsListMode}, before={bottomOffset:F1}, after={chatScroll.VerticalOffset:F1}");
 
             // Also verify completed historical task locate via SessionTaskId -> TimelineActivities attribution!
@@ -529,8 +532,7 @@ internal static class TraceShadeChecks
             var historicalLocate = chat.NavigateFromListAsync(new ChatNavigationTarget(SessionTaskId: historicalTaskId));
             Phase1MainWindowFixture.PumpTask(historicalLocate);
             Drain();
-            PumpUntil(() => !chat.IsListMode && chatScroll.VerticalOffset < bottomBeforeHistorical - 80, timeoutMs: 2500);
-            Assert(!chat.IsListMode && chatScroll.VerticalOffset < bottomBeforeHistorical - 80,
+            Assert(Located(historicalAnchorMessage) && chatScroll.VerticalOffset < bottomBeforeHistorical - 80,
                 $"historical task-trace locate without activity bubbles did not jump to target message: open={chat.IsListMode}, before={bottomBeforeHistorical:F1}, after={chatScroll.VerticalOffset:F1}");
         }
         finally
