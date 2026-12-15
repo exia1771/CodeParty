@@ -80,6 +80,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--thread-blocks-only"))
+            {
+                UserThreadChecks.CheckThreadBlocks(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--user-threads-only"))
             {
                 UserThreadChecks.Run(output);
