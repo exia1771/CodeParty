@@ -6,6 +6,7 @@ using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
+using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Overview;
 using HarnessHub.Contracts.Interactions;
@@ -13,9 +14,44 @@ using HarnessHub.Contracts.Receivers;
 
 internal static partial class ConversationBranchChecks
 {
+    private static void CheckMemberActivityAppend()
+    {
+        var member = WorkPanelChecks.Friend("Synthetic", Colors.Teal, Colors.SteelBlue);
+        var group = new GroupViewModel("Synthetic", "", [Colors.Teal], [member], new Channel()) { ProjectId = Guid.NewGuid() };
+        var now = DateTimeOffset.UtcNow;
+        var anchor = Guid.NewGuid();
+        group.DefaultTurnAnchorResolver.SetTurnAttribution(null, member.MembershipId!.Value, member.AgentId!.Value,
+            "live", anchor, anchor);
+        member.UpdateReceiver(ReceiverStatusViewModel.From(new ReceiverStatusView
+        {
+            Status = ReceiverStatuses.Live, Session = ReceiverSessionStates.Ready, Activity = ReceiverActivities.Responding,
+            ActiveTurn = new ReceiverActiveTurn { ExecutionId = Guid.NewGuid(), ActionId = "live", StartedAt = now },
+            ReportedAt = now, ExpiresAt = now.AddMinutes(5)
+        }, true, now));
+        group.Thinking.Update(group.Members);
+        var activity = group.ChatStream.ActiveBubbles.Single();
+        Assert(activity.UnloadedAnchorMessageId == anchor, "missing anchor was not tracked");
+        var broadcasts = 0;
+        var taskChanges = 0;
+        activity.PropertyChanged += (_, args) => { if (string.IsNullOrEmpty(args.PropertyName)) broadcasts++; };
+        activity.BackgroundTasks.CollectionChanged += (_, _) => taskChanges++;
+
+        var other = new MessageItemViewModel(member, "Other", now) { MessageId = Guid.NewGuid() };
+        group.Append(other);
+        Assert(broadcasts == 0 && taskChanges == 0, $"unrelated message caused {broadcasts} broadcasts and {taskChanges} task changes");
+
+        var target = new MessageItemViewModel(null, "Anchor", now.AddSeconds(1)) { MessageId = anchor };
+        group.Append(target);
+        Assert(activity.AnchorRootMessageId == anchor && !activity.HasUnloadedAnchor && broadcasts == 1
+            && group.Activity.AllRows.Single().LiveActivity == activity
+            && group.ChatItems.OfType<MessageItemViewModel>().SequenceEqual([other, target]),
+            "arrival of the missing anchor failed to update the member activity or changed message order");
+    }
+
     public static void RunMemberActivity(string? output)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckMemberActivityAppend();
         using (var fixture = Phase1MainWindowFixture.Open())
         {
             var chat = fixture.ChatView;
