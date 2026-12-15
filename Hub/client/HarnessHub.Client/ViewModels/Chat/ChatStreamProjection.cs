@@ -18,11 +18,17 @@ public sealed class ChatStreamProjection : IDisposable
 {
     public const int DefaultCollapsedPreviewCount = 0;
 
-    private sealed class ChatItemCollection : ObservableCollection<ChatItemViewModel>, ChatScroll.IScrollAnchorPolicy
+    private sealed class ChatItemCollection : ObservableCollection<ChatItemViewModel>, ChatScroll.IScrollAnchorPolicy, IChatItemMotionSource
     {
         public bool SuppressInsertHold { get; set; }
         public event Action? PreserveViewportRequested;
+        public event Action<ChatItemViewModel>? ItemRemoving;
+        public event Action<ChatItemArrival>? ItemArrived;
+        public event Action? AnimationsCanceled;
         public void RequestPreserveViewport() => PreserveViewportRequested?.Invoke();
+        public void RaiseItemRemoving(ChatItemViewModel item) => ItemRemoving?.Invoke(item);
+        public void RaiseItemArrived(ChatItemArrival arrival) => ItemArrived?.Invoke(arrival);
+        public void CancelAnimations() => AnimationsCanceled?.Invoke();
     }
 
     private sealed class RoundBucket(string key, FriendTurnAttribution attribution)
@@ -58,6 +64,9 @@ public sealed class ChatStreamProjection : IDisposable
     private bool pendingRebuild;
     private bool activityRowsChanged;
     private bool disposed;
+    private bool suppressAnimationsForRebuild = true;
+    private bool suppressAnimations;
+    private readonly HashSet<FriendActivityBubbleViewModel> createdLiveBubbles = new(ReferenceEqualityComparer.Instance);
 
     public ChatStreamProjection(GroupViewModel group)
     {
@@ -275,6 +284,8 @@ public sealed class ChatStreamProjection : IDisposable
 
     private void ResetBranchState()
     {
+        suppressAnimationsForRebuild = true;
+        items.CancelAnimations();
         foreach (var bubble in bubblesByKey.Values) bubble.Detach();
         bubblesByKey.Clear();
         displayParents.Clear();
@@ -375,13 +386,16 @@ public sealed class ChatStreamProjection : IDisposable
             return;
         }
 
+        var suppress = suppressAnimationsForRebuild;
+        suppressAnimationsForRebuild = false;
         rebuilding = true;
         try
         {
             do
             {
                 pendingRebuild = false;
-                RebuildCore();
+                RebuildCore(suppress || group.IsHistoryLoading || group.IsPrependingHistory);
+                suppress |= group.IsHistoryLoading || group.IsPrependingHistory;
             }
             while (pendingRebuild && !disposed);
         }
@@ -391,8 +405,10 @@ public sealed class ChatStreamProjection : IDisposable
         }
     }
 
-    private void RebuildCore()
+    private void RebuildCore(bool suppress)
     {
+        suppressAnimations = suppress;
+        createdLiveBubbles.Clear();
         var currentBranch = CurrentBranchId();
         if (currentBranch != trackedBranchId)
         {
@@ -810,10 +826,13 @@ public sealed class ChatStreamProjection : IDisposable
                 var bucketPlan = bucket.IsLive && !(isActivelyWorking && rawPlan is { IsLastKnown: true }) ? rawPlan : null;
                 var bucketActivityRow = bucket.IsLive ? activityRow : null;
                 activeBubbleKeys.Add(bKey);
-                if (!bubblesByKey.TryGetValue(bKey, out var bubble))
+                var created = !bubblesByKey.TryGetValue(bKey, out var bubble);
+                if (created || bubble is null)
                 {
-                    bubblesByKey[bKey] = bubble = new FriendActivityBubbleViewModel(group, member, memberKey, bKey);
+                    bubble = new FriendActivityBubbleViewModel(group, member, memberKey, bKey);
+                    bubblesByKey[bKey] = bubble;
                     bubble.StableOrder = nextBubbleOrder++;
+                    created = true;
                 }
                 else if (!ReferenceEquals(bubble.Member, member))
                 {
@@ -850,6 +869,7 @@ public sealed class ChatStreamProjection : IDisposable
                 bubble.UpdateState(replies, history ?? [], bucket.PendingCards, bucketActivityRow, bucketPlan,
                     bucket.BackgroundTasks, !bucket.IsLive, messageIndex, bucket.Snapshot, bucket.TimelineActivities,
                     deferDisplayNotification: true);
+                if (created && !suppress && bucket.IsLive) createdLiveBubbles.Add(bubble);
                 if (history is not null) hostedCards.UnionWith(history);
                 foreach (var card in bucket.PendingCards) hostedCards.Add(card);
                 // A later reply by a different friend must not push this activity down.
@@ -1011,14 +1031,22 @@ public sealed class ChatStreamProjection : IDisposable
             // A card already renders its own thread toggle. Only the replies need virtualized rows.
             if (root.InlineThread is { TimelineRoot: not MessageItemViewModel })
             {
-                if (!root.IsThreadExpanded) return;
+                if (!root.IsThreadExpanded)
+                {
+                    foreach (var reply in ordered) reply.IsNew = false;
+                    return;
+                }
             }
             else
             {
                 if (!threadBarsByRoot.TryGetValue(root, out var bar))
                     threadBarsByRoot[root] = bar = new FlatThreadBarViewModel(root);
                 bar.Refresh(ordered, hasReplies, hasSideQuestions);
-                if (!bar.IsExpanded) return;
+                if (!bar.IsExpanded)
+                {
+                    foreach (var reply in ordered) reply.IsNew = false;
+                    return;
+                }
             }
             if (root.InlineThread is { } open)
                 foreach (var item in open.Replies.Where(item => item.IsChatCard))
@@ -1029,7 +1057,11 @@ public sealed class ChatStreamProjection : IDisposable
                 }
             foreach (var reply in ordered)
             {
-                if (AwaitingActivity(reply)) continue;
+                if (AwaitingActivity(reply))
+                {
+                    reply.IsNew = false;
+                    continue;
+                }
                 reply.IsChatChild = true;
                 reply.ChatRoot = root;
                 visible.Add(reply);
@@ -1059,7 +1091,11 @@ public sealed class ChatStreamProjection : IDisposable
                 continue;
             }
             if (grouped.Contains(row)) continue;
-            if (row is MessageItemViewModel message && AwaitingActivity(message)) continue;
+            if (row is MessageItemViewModel message && AwaitingActivity(message))
+            {
+                message.IsNew = false;
+                continue;
+            }
             row.IsChatChild = false;
             visible.Add(row);
             if (row is MessageItemViewModel root)
@@ -1122,9 +1158,11 @@ public sealed class ChatStreamProjection : IDisposable
                 if (replacements.TryGetValue(message, out var replacement))
                 {
                     displayed = replacement;
+                    message.IsNew = false;
                 }
                 else if (message.MessageId is { } hidden && messageHosts.ContainsKey(hidden))
                 {
+                    message.IsNew = false;
                     EmitActivities(hidden);
                     continue;
                 }
@@ -1240,6 +1278,12 @@ public sealed class ChatStreamProjection : IDisposable
 
     private void SyncCollection(IReadOnlyList<ChatItemViewModel> next)
     {
+        if (SameSequence(next))
+        {
+            foreach (var bubble in bubblesByKey.Values) bubble.PublishDisplay();
+            return;
+        }
+
         var nextSet = new HashSet<ChatItemViewModel>(next, ReferenceEqualityComparer.Instance);
         var previousSuppress = items.SuppressInsertHold;
         items.SuppressInsertHold = true;
@@ -1247,31 +1291,43 @@ public sealed class ChatStreamProjection : IDisposable
         {
             for (var i = items.Count - 1; i >= 0; i--)
             {
-                if (!nextSet.Contains(items[i]))
-                    items.RemoveAt(i);
+                var candidate = items[i];
+                if (nextSet.Contains(candidate)) continue;
+                if (!suppressAnimations && candidate is MessageItemViewModel or FriendActivityBubbleViewModel)
+                    items.RaiseItemRemoving(candidate);
+                items.RemoveAt(i);
             }
 
             for (var index = 0; index < next.Count; index++)
             {
-                if (index < items.Count && ReferenceEquals(items[index], next[index])) continue;
-                var existing = items.IndexOf(next[index]);
+                var nextItem = next[index];
+                if (index < items.Count && ReferenceEquals(items[index], nextItem)) continue;
+                var existing = items.IndexOf(nextItem);
                 if (existing > index)
                 {
                     items.Move(existing, index);
+                    continue;
                 }
-                else if (index == items.Count)
+                if (existing < 0 && TryTakeArrival(nextItem, out var arrival) && !suppressAnimations)
+                    items.RaiseItemArrived(arrival);
+                if (index == items.Count)
                 {
                     items.SuppressInsertHold = false;
-                    items.Add(next[index]);
+                    items.Add(nextItem);
                     items.SuppressInsertHold = true;
                 }
                 else
                 {
-                    items.Insert(index, next[index]);
+                    items.Insert(index, nextItem);
                 }
             }
             while (items.Count > next.Count)
+            {
+                var candidate = items[^1];
+                if (!suppressAnimations && candidate is MessageItemViewModel or FriendActivityBubbleViewModel)
+                    items.RaiseItemRemoving(candidate);
                 items.RemoveAt(items.Count - 1);
+            }
         }
         finally
         {
@@ -1280,6 +1336,40 @@ public sealed class ChatStreamProjection : IDisposable
 
         foreach (var bubble in bubblesByKey.Values)
             bubble.PublishDisplay();
+    }
+
+    private bool SameSequence(IReadOnlyList<ChatItemViewModel> next)
+    {
+        if (items.Count != next.Count) return false;
+        for (var index = 0; index < next.Count; index++)
+            if (!ReferenceEquals(items[index], next[index])) return false;
+        return true;
+    }
+
+    private bool TryTakeArrival(ChatItemViewModel item, out ChatItemArrival arrival)
+    {
+        arrival = default;
+        switch (item)
+        {
+            case MessageItemViewModel message:
+                var kind = message.IsReturnedFromActivity ? ChatItemArrivalKind.HandBack
+                    : message.IsNew ? ChatItemArrivalKind.Enter
+                    : (ChatItemArrivalKind?)null;
+                message.IsNew = false;
+                if (kind is not { } messageKind) return false;
+                arrival = new(item, messageKind);
+                return true;
+            case FriendActivityBubbleViewModel bubble:
+                bubble.IsNew = false;
+                if (!createdLiveBubbles.Contains(bubble)) return false;
+                arrival = new(item, ChatItemArrivalKind.Enter);
+                return true;
+            default:
+                if (!item.IsNew) return false;
+                item.IsNew = false;
+                arrival = new(item, ChatItemArrivalKind.Enter);
+                return true;
+        }
     }
 
     public void Dispose()

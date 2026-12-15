@@ -1849,6 +1849,9 @@ public sealed partial class GroupViewModel : ObservableObject
         _ => null
     };
 
+    /// <summary>True while an older page is being inserted above the current history.</summary>
+    internal bool IsPrependingHistory { get; private set; }
+
     /// <summary>
     /// Inserts older history (oldest first) right after <paramref name="afterIndex"/>, keeping day labels
     /// unique at the junction and regrouping the first message that used to be on top.
@@ -1860,40 +1863,48 @@ public sealed partial class GroupViewModel : ObservableObject
             return;
         }
 
-        var insertAt = afterIndex + 1;
-        var junction = insertAt < Items.Count ? Items[insertAt] : null;
-        DateTime? previousDate = null;
-        ChatItemViewModel? previousItem = null;
-        foreach (var (item, at) in older)
+        IsPrependingHistory = true;
+        try
         {
-            var date = at.ToLocalTime().Date;
-            if (previousDate != date)
+            var insertAt = afterIndex + 1;
+            var junction = insertAt < Items.Count ? Items[insertAt] : null;
+            DateTime? previousDate = null;
+            ChatItemViewModel? previousItem = null;
+            foreach (var (item, at) in older)
             {
-                Items.Insert(insertAt++, new DayDividerViewModel(date));
-                previousDate = date;
-                previousItem = null;
+                var date = at.ToLocalTime().Date;
+                if (previousDate != date)
+                {
+                    Items.Insert(insertAt++, new DayDividerViewModel(date));
+                    previousDate = date;
+                    previousItem = null;
+                }
+
+                if (item is MessageItemViewModel message)
+                {
+                    message.IsGroupStart = StartsGroup(previousItem, message);
+                }
+
+                Items.Insert(insertAt++, item);
+                previousItem = item;
             }
 
-            if (item is MessageItemViewModel message)
+            // The old top started with its own day label; drop it when the inserted block ends on the same day.
+            if (junction is DayDividerViewModel divider && divider.Date == previousDate)
             {
-                message.IsGroupStart = StartsGroup(previousItem, message);
+                Items.Remove(divider);
+                if (insertAt < Items.Count && Items[insertAt] is MessageItemViewModel first)
+                {
+                    first.IsGroupStart = StartsGroup(previousItem, first);
+                }
             }
 
-            Items.Insert(insertAt++, item);
-            previousItem = item;
+            lastItemDate ??= previousDate;
         }
-
-        // The old top started with its own day label; drop it when the inserted block ends on the same day.
-        if (junction is DayDividerViewModel divider && divider.Date == previousDate)
+        finally
         {
-            Items.Remove(divider);
-            if (insertAt < Items.Count && Items[insertAt] is MessageItemViewModel first)
-            {
-                first.IsGroupStart = StartsGroup(previousItem, first);
-            }
+            IsPrependingHistory = false;
         }
-
-        lastItemDate ??= previousDate;
     }
 
     /// <summary>The day turned: "今天" becomes "昨天" and so on, in labels and in the group list's time.</summary>

@@ -2132,33 +2132,9 @@ public partial class ChatView : UserControl
         ActivityLayout?.SetAvailableWidth(ActivityWidth);
     }
 
-    private void OnChatItemLoaded(object sender, RoutedEventArgs eventArgs) => PlayEntrance((FrameworkElement)sender);
+    private void OnChatItemLoaded(object sender, RoutedEventArgs eventArgs) => ChatItemMotion.HandleLoaded((FrameworkElement)sender);
 
-    private void OnChatItemUnloaded(object sender, RoutedEventArgs eventArgs) => Motion.ResetEntrance((FrameworkElement)sender);
+    private void OnChatItemUnloaded(object sender, RoutedEventArgs eventArgs) => ChatItemMotion.HandleUnloaded((FrameworkElement)sender);
 
-    private void OnChatItemDataContextChanged(object sender, DependencyPropertyChangedEventArgs eventArgs)
-    {
-        var element = (FrameworkElement)sender;
-        Motion.ResetEntrance(element);
-        if (element.IsLoaded)
-        {
-            PlayEntrance(element);
-        }
-    }
-
-    private static void PlayEntrance(FrameworkElement element)
-    {
-        // Recycled containers re-bind instead of reloading; either way each item animates once.
-        if (element.DataContext is not ChatItemViewModel item) return;
-        if (item.ConsumeReturnedFromActivity())
-        {
-            Motion.EnterHandBack(element);
-            return;
-        }
-        if (item.IsNew)
-        {
-            item.IsNew = false;
-            Motion.Enter(element, offsetY: 14);
-        }
-    }
+    private void OnChatItemDataContextChanged(object sender, DependencyPropertyChangedEventArgs eventArgs) => ChatItemMotion.HandleDataContextChanged((FrameworkElement)sender);
 }

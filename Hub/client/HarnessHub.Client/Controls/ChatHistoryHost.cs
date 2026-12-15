@@ -420,6 +420,7 @@ public sealed class ChatHistoryHost : Decorator
             {
                 throw new InvalidOperationException("The chat history template must contain a ListBox.");
             }
+            ChatItemMotion.Attach(list, group, () => IsPreparing);
             var context = new HistoryContext(group, PopOutCommand);
             list.DataContext = context;
             VirtualizingStackPanel.AddCleanUpVirtualizedItemHandler(list, KeepRecentBubble);
@@ -508,6 +509,7 @@ public sealed class ChatHistoryHost : Decorator
         }
         recency.Remove(entry.Recency);
         cache.Remove(group);
+        ChatItemMotion.Detach(entry.List);
         ((INotifyCollectionChanged)entry.List.Items).CollectionChanged -= entry.Reset;
         BindingOperations.ClearAllBindings(entry.List);
         entry.List.ItemsSource = null;

@@ -17,6 +17,9 @@ public static class Motion
     public static readonly TimeSpan Feedback = TimeSpan.FromMilliseconds(120);
     public static readonly TimeSpan Expand = TimeSpan.FromMilliseconds(220);
     public static readonly TimeSpan Ambient = TimeSpan.FromMilliseconds(700);
+    public static readonly TimeSpan BubbleEnter = TimeSpan.FromMilliseconds(190);
+    public static readonly TimeSpan BubbleExit = TimeSpan.FromMilliseconds(150);
+    public static readonly TimeSpan BubbleHandBack = TimeSpan.FromMilliseconds(160);
 
     private static bool userReduced;
 
@@ -131,6 +134,12 @@ public static class Motion
             return;
         }
 
+        var generation = SetupEntrance(element, offsetX, offsetY, fromOpacity);
+        StartEntrance(element, generation, span, offsetX, offsetY, fromOpacity);
+    }
+
+    private static int SetupEntrance(UIElement element, double offsetX, double offsetY, double fromOpacity)
+    {
         var generation = NextEntranceGeneration(element);
         var translate = EnsureTranslate(element);
         // Drop the clocks of a previous run first; otherwise their held end values hide the
@@ -141,7 +150,13 @@ public static class Motion
         element.Opacity = fromOpacity;
         translate.X = offsetX;
         translate.Y = offsetY;
+        return generation;
+    }
 
+    private static void StartEntrance(UIElement element, int generation, TimeSpan span,
+        double offsetX, double offsetY, double fromOpacity)
+    {
+        var translate = EnsureTranslate(element);
         var opacityAnimation = new DoubleAnimation(fromOpacity, 1, new Duration(span)) { EasingFunction = EaseOut };
         opacityAnimation.Completed += (_, _) =>
         {
@@ -183,12 +198,65 @@ public static class Motion
     }
 
     internal static event Action<UIElement>? HandBackEntered;
+    internal static event Action<UIElement, TimeSpan>? BubbleMotionStarted;
 
     /// <summary>Short, layout-neutral settle transition when an activity bubble hands back an ordinary message row.</summary>
     public static void EnterHandBack(UIElement element)
     {
-        Enter(element, offsetX: 0, offsetY: 4, duration: Feedback, fromOpacity: 0.35);
-        if (!IsReduced) HandBackEntered?.Invoke(element);
+        if (IsReduced)
+        {
+            ResetEntrance(element);
+            return;
+        }
+
+        Enter(element, offsetX: 0, offsetY: 6, duration: BubbleHandBack, fromOpacity: 0.25);
+        HandBackEntered?.Invoke(element);
+        var generation = (int)element.GetValue(EntranceGenerationProperty);
+        EventHandler? refresh = null;
+        refresh = (_, _) =>
+        {
+            if (refresh is not null) CompositionTarget.Rendering -= refresh;
+            if (IsReduced)
+            {
+                ResetEntrance(element);
+                return;
+            }
+            if ((int)element.GetValue(EntranceGenerationProperty) != generation) return;
+            // Re-anchor the clock on the first rendered frame so a heavy reflow cannot swallow the settle.
+            var next = SetupEntrance(element, 0, 6, 0.25);
+            StartEntrance(element, next, BubbleHandBack, 0, 6, 0.25);
+            BubbleMotionStarted?.Invoke(element, BubbleHandBack);
+        };
+        CompositionTarget.Rendering += refresh;
+    }
+
+    /// <summary>Short, render-only entrance for a newly arrived chat bubble. Layout and scroll extent stay untouched.</summary>
+    public static void EnterBubble(UIElement element)
+    {
+        if (IsReduced)
+        {
+            ResetEntrance(element);
+            return;
+        }
+
+        const double offsetY = 10;
+        var generation = SetupEntrance(element, 0, offsetY, 0);
+        EventHandler? start = null;
+        start = (_, _) =>
+        {
+            if (start is not null) CompositionTarget.Rendering -= start;
+            if (IsReduced)
+            {
+                ResetEntrance(element);
+                return;
+            }
+            if ((int)element.GetValue(EntranceGenerationProperty) != generation) return;
+            StartEntrance(element, generation, BubbleEnter, 0, offsetY, 0);
+            BubbleMotionStarted?.Invoke(element, BubbleEnter);
+        };
+        // Start the clock at the first rendered frame instead of during a potentially long
+        // layout pass, so the intended short duration is actually visible.
+        CompositionTarget.Rendering += start;
     }
 
     /// <summary>Clears any active or held entrance animation clocks so recycled or unloaded rows snap cleanly to rest.</summary>
