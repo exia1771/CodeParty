@@ -384,219 +384,6 @@ public partial class ChatView : UserControl
     public ICommand ComposerSendCommand => composerSendCommand;
     public static RoutedCommand RetryMessageCommand { get; } = new(nameof(RetryMessageCommand), typeof(ChatView));
 
-    /// <summary>Bubble is the existing presentation and the default; list is the compact candidate.</summary>
-    public static readonly DependencyProperty IsListModeProperty = DependencyProperty.Register(
-        nameof(IsListMode), typeof(bool), typeof(ChatView), new PropertyMetadata(false, OnIsListModeChanged));
-
-    public bool IsListMode
-    {
-        get => (bool)GetValue(IsListModeProperty);
-        set => SetValue(IsListModeProperty, value);
-    }
-
-    public void SetListMode(bool list) => IsListMode = list;
-
-    private static void OnIsListModeChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) =>
-        ((ChatView)owner).ApplyListMode();
-
-    private void OnBubbleTabClick(object sender, RoutedEventArgs args)
-    {
-        BubbleTab.IsChecked = true;
-        SetListMode(false);
-    }
-
-    private void OnListTabClick(object sender, RoutedEventArgs args)
-    {
-        ListTab.IsChecked = true;
-        SetListMode(true);
-    }
-
-    /// <summary>Raised when chat requests focusing a stable entity in list mode (used on Chat/List integration).</summary>
-    public event Action<ChatNavigationTarget>? ListNavigationRequested;
-
-    /// <summary>Most recent cross-tab target requested from chat to list (also verifiable in checks).</summary>
-    public ChatNavigationTarget? LastListNavigationTarget { get; private set; }
-
-    /// <summary>Switches to list mode and reveals the target by stable identity (never transient display objects).</summary>
-    public void NavigateToList(ChatNavigationTarget target)
-    {
-        LastListNavigationTarget = target;
-        SetListMode(true);
-        ListNavigationRequested?.Invoke(target);
-        if (!target.HasStableIdentity) return;
-
-        var request = new ChatListLocateRequest(
-            MessageId: target.MessageId,
-            InteractionId: target.InteractionId,
-            ActivityId: target.ActivityId,
-            SessionTaskId: target.SessionTaskId,
-            AgentId: target.AgentId);
-
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
-        {
-            if (!IsListMode) return;
-            _ = ListSurface.NavigateOrLoadAsync(request);
-        });
-    }
-
-    /// <summary>Switches from list mode back to chat mode and locates a stable message/card target.</summary>
-    public async Task NavigateFromListAsync(ChatNavigationTarget target, CancellationToken cancellationToken = default)
-    {
-        SetListMode(false);
-        if (ObservedGroup is not { } group) return;
-
-        var messageId = target.MessageId;
-        if (messageId is null && target.InteractionId is { } interactionId)
-        {
-            messageId = group.TimelineItems.OfType<InteractionCardViewModel>()
-                .FirstOrDefault(card => card.InteractionId == interactionId)?.MessageId
-                ?? group.TimelineItems.OfType<ApprovalRunViewModel>()
-                    .SelectMany(run => run.Cards)
-                    .FirstOrDefault(card => card.InteractionId == interactionId)?.MessageId;
-        }
-        if (messageId is null && target.SessionTaskId is { } taskId)
-        {
-            var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>()
-                .FirstOrDefault(b => b.Plan?.CurrentTask?.TaskId == taskId);
-            messageId = bubble?.CurrentMessage?.MessageId ?? bubble?.AnchorRootMessageId;
-        }
-
-        if (messageId is { } resolvedId)
-        {
-            await JumpToMessageByIdSafeAsync(resolvedId, cancellationToken);
-        }
-    }
-
-    private void OnListLocateInChatRequested(ChatListLocateRequest request)
-    {
-        if (request.IsEmpty) return;
-        var target = new ChatNavigationTarget(
-            BranchId: ObservedGroup?.Branches?.ViewedBranchId,
-            MessageId: request.MessageId,
-            InteractionId: request.InteractionId,
-            ActivityId: request.ActivityId,
-            SessionTaskId: request.SessionTaskId,
-            AgentId: request.AgentId);
-        _ = NavigateFromListAsync(target);
-    }
-
-    private void OnListOpenOffPagePendingRequested(ChatListLocateRequest request) =>
-        _ = OpenOffPagePendingAsync(request);
-
-    private async Task OpenOffPagePendingAsync(ChatListLocateRequest request)
-    {
-        if (ObservedGroup is not { } group) return;
-
-        if (!request.IsEmpty)
-        {
-            var existing = ListSurface.NavigateTo(request, clearFiltersWhenHidden: false);
-            if (existing == ChatListLocateResult.Revealed) return;
-            if (existing == ChatListLocateResult.HiddenByFilter
-                && ListSurface.NavigateTo(request, clearFiltersWhenHidden: true) == ChatListLocateResult.Revealed)
-                return;
-        }
-
-        var branchId = group.Branches?.ViewedBranchId;
-        ListSurface.SetOffPagePendingOpening(true);
-        try
-        {
-            var loaded = false;
-            if (request.MessageId is { } messageId && DataContext is IChatHost owner)
-            {
-                try
-                {
-                    await owner.NavigateToMessageAsync(messageId, CancellationToken.None);
-                    loaded = true;
-                }
-                catch (InvalidOperationException) { }
-                catch (NotSupportedException) { }
-            }
-
-            if (!loaded && ReferenceEquals(ObservedGroup, group) && group.Branches?.ViewedBranchId == branchId)
-            {
-                var edge = group.TimelineItems.OfType<HistoryEdgeViewModel>().FirstOrDefault(item => item.HasMore);
-                if (edge?.LoadCommand.CanExecute(null) == true)
-                {
-                    edge.LoadCommand.Execute(null);
-                    var deadline = DateTime.UtcNow.AddSeconds(5);
-                    while (edge.IsLoading && DateTime.UtcNow < deadline && ReferenceEquals(ObservedGroup, group))
-                        await Task.Delay(25);
-                    await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-                }
-            }
-
-            if (!ReferenceEquals(ObservedGroup, group) || group.Branches?.ViewedBranchId != branchId) return;
-
-            if (!request.IsEmpty)
-            {
-                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-                var result = ListSurface.NavigateTo(request, clearFiltersWhenHidden: false);
-                if (result == ChatListLocateResult.HiddenByFilter)
-                    result = ListSurface.NavigateTo(request, clearFiltersWhenHidden: true);
-                if (result == ChatListLocateResult.Revealed)
-                {
-                    ListSurface.SetOffPagePendingOpening(false);
-                    return;
-                }
-                ListSurface.SetOffPagePendingOpening(false, Loc.T("Chat.List.OffPagePendingLoadFailed"));
-                return;
-            }
-
-            ListSurface.SetOffPagePendingOpening(false);
-        }
-        catch (OperationCanceledException)
-        {
-            ListSurface.SetOffPagePendingOpening(false);
-        }
-        catch (Exception)
-        {
-            ListSurface.SetOffPagePendingOpening(false, Loc.T("Chat.List.OffPagePendingLoadFailed"));
-        }
-    }
-
-    private void ApplyListMode()
-    {
-        if (BubbleTab is null || ListTab is null) return;
-        BubbleTab.IsChecked = !IsListMode;
-        ListTab.IsChecked = IsListMode;
-        ListFilterPopup.IsOpen = false;
-        CloseActivityFlyout(restoreFocus: false);
-        if (IsListMode)
-        {
-            navigation?.Cancel();
-            ClearLocateFeedback();
-            ConversationLocationHighlight.Clear(this);
-            StickyRoot.Visibility = Visibility.Collapsed;
-            ListSurface.Activate();
-        }
-        else Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateStickyRoot);
-    }
-
-    private void OnListFilterClick(object sender, RoutedEventArgs args)
-    {
-        if (ListFilterButton.IsChecked != true || ListSurface.Filter is null)
-        {
-            ListFilterPopup.IsOpen = false;
-            return;
-        }
-        SearchPalette.Close(restoreFocus: false);
-        (DataContext as IChatHost)?.HideMembersTile();
-        ListFilterPopup.IsOpen = true;
-        if (ListFilterPopup.IsOpen && ListFilterButton.IsKeyboardFocused && InputManager.Current.MostRecentInputDevice is KeyboardDevice)
-            ListFilterPanel.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
-    }
-
-    private void OnListFilterKeyDown(object sender, KeyEventArgs args)
-    {
-        if (args.Key != Key.Escape || !ListFilterPopup.IsOpen) return;
-        args.Handled = true;
-        ListFilterButton.IsChecked = false;
-        ListFilterPopup.IsOpen = false;
-        ListFilterButton.Focus();
-    }
-
-    private void OnListFilterPopupClosed(object? sender, EventArgs args) => ListFilterButton.IsChecked = false;
-
     static ChatView()
     {
         ChatScroll.IsMessageItem = item => item is ChatItemViewModel
@@ -627,13 +414,7 @@ public partial class ChatView : UserControl
                 args.Handled = true;
             }
         };
-        // Align the measured card to the trigger even if the toolbar wraps onto another line.
-        ListFilterPopup.CustomPopupPlacementCallback = static (card, button, _) =>
-        [
-            new(new Point(button.Width - card.Width, button.Height), PopupPrimaryAxis.Horizontal),
-            new(new Point(0, button.Height), PopupPrimaryAxis.Horizontal),
-            new(new Point(button.Width - card.Width, -card.Height), PopupPrimaryAxis.Horizontal)
-        ];
+        InitializeTraceShade();
         SetBinding(ObservedGroupProperty, new Binding(nameof(IChatHost.SelectedGroup)));
         SetBinding(HostShowsFriendActivityProperty, new Binding("Settings.ShowFriendActivity") { FallbackValue = true });
         MessageHistory.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => UpdateStickyRoot()));
@@ -729,8 +510,6 @@ public partial class ChatView : UserControl
             args.Handled = true;
             OpenBackgroundTasksPanelEntry(args.Task, args.AgentId);
         }));
-        ListSurface.LocateInChatRequested += OnListLocateInChatRequested;
-        ListSurface.OpenOffPagePendingRequested += OnListOpenOffPagePendingRequested;
         IsVisibleChanged += (_, _) => UpdateActivityShown();
         BindHistoryInventory();
     }
@@ -1194,9 +973,9 @@ public partial class ChatView : UserControl
         }
     }
 
-    private double StickyTopInset() => StickyRoot.Visibility == Visibility.Visible ? StickyRoot.ActualHeight + 12 : 24;
+    private double StickyTopInset() => StickyRoot.Visibility == Visibility.Visible ? StickyRoot.Margin.Top + StickyRoot.ActualHeight + 8 : 34;
 
-    private double ReplyTopInset() => StickyRoot.Visibility == Visibility.Visible ? Math.Max(56, StickyRoot.ActualHeight + 12) : 56;
+    private double ReplyTopInset() => StickyRoot.Visibility == Visibility.Visible ? Math.Max(56, StickyRoot.Margin.Top + StickyRoot.ActualHeight + 8) : 56;
 
     internal Task NavigateReplyCueAsync(Guid messageId) => OnJumpRequestedAsync(messageId, CancellationToken.None);
 

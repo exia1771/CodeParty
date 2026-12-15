@@ -82,6 +82,7 @@ public partial class ChatView
             Navigator.IsHitTestVisible = showsNavigator;
         }
         UpdateActivityCapacity();
+        UpdateTraceShadeLayout();
     }
 
     /// <summary>The draft always occupies its own full-width row; tools stay below it.</summary>

@@ -26,7 +26,9 @@ public sealed class ShellLayoutStore(string dataDirectory)
         [property: JsonPropertyName("activity_flyout_height")] double? ActivityFlyoutHeight = null,
         [property: JsonPropertyName("model_picker_width")] double? ModelPickerWidth = null,
         [property: JsonPropertyName("model_picker_height")] double? ModelPickerHeight = null,
-        [property: JsonPropertyName("model_picker_left_width")] double? ModelPickerLeftWidth = null);
+        [property: JsonPropertyName("model_picker_left_width")] double? ModelPickerLeftWidth = null,
+        [property: JsonPropertyName("trace_shade_width")] double? TraceShadeWidth = null,
+        [property: JsonPropertyName("trace_shade_height")] double? TraceShadeHeight = null);
 
     /// <summary>A window's normal (restored) bounds in device-independent pixels, and whether it was maximized.</summary>
     public sealed record WindowBounds(
@@ -86,6 +88,14 @@ public sealed class ShellLayoutStore(string dataDirectory)
 
     public Task SaveModelPickerLeftWidthAsync(double width) => UpdateAsync(preferences =>
         preferences with { ModelPickerLeftWidth = width });
+
+    /// <summary>The trace roll-down shade's user-resized width/height, shared across openings and restarts.</summary>
+    public (double? Width, double? Height) TraceShadeSize =>
+        (Current.TraceShadeWidth is > 0 and var width && double.IsFinite(width) ? width : null,
+         Current.TraceShadeHeight is > 0 and var height && double.IsFinite(height) ? height : null);
+
+    public Task SaveTraceShadeSizeAsync(double? width, double? height) => UpdateAsync(preferences =>
+        preferences with { TraceShadeWidth = width, TraceShadeHeight = height });
 
     public Task SaveActivityWindowAsync(Guid agentId, WindowBounds bounds) => UpdateAsync(preferences =>
     {

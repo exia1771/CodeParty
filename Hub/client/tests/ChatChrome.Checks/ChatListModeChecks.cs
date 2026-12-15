@@ -360,10 +360,12 @@ internal static class ChatListModeChecks
             var history = (ChatHistoryHost)view.FindName("MessageHistory");
             ChatSwitchCoverChecks.WaitReady(history);
             var filterButton = (ToggleButton)view.FindName("ListFilterButton");
-            Assert(filterButton.Visibility == Visibility.Collapsed, "filter button was visible before list mode");
+            var handleContainer = (FrameworkElement)view.FindName("TraceShadeHandleContainer");
+            Assert(handleContainer.IsAncestorOf(filterButton) && filterButton.Visibility == Visibility.Visible,
+                "filter button was not mounted on the trapezoid handle");
             view.SetListMode(true);
             Pause(350);
-            Assert(filterButton.Visibility == Visibility.Visible, "filter button did not appear with list mode");
+            Assert(filterButton.Visibility == Visibility.Visible, "filter button did not stay visible with trace shade open");
 
             var surface = (ChatListView)view.FindName("ListSurface");
             void UseActivityFeed(TimelineActivitiesViewModel next)
@@ -375,7 +377,8 @@ internal static class ChatListModeChecks
             }
             var list = (ListBox)surface.FindName("Rows");
             Assert(view.IsListMode, "list mode was not selected");
-            Assert(surface.IsVisible && history.Visibility == Visibility.Collapsed, "switching to list did not swap the surfaces");
+            Assert(surface.IsVisible && history.Visibility == Visibility.Visible,
+                "opening trace shade did not reveal list surface while keeping chat history mounted underneath");
             IEnumerable<object> Unpacked() => list.Items.Cast<object>().SelectMany(row =>
                 row is ChatListActivityGroupViewModel run ? run.Items : new[] { row });
             DependencyObject Realize(object item)

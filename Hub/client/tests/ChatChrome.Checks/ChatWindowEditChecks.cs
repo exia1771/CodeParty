@@ -118,8 +118,12 @@ internal static class ChatWindowEditChecks
         ApplicationCommands.Find.Execute(null, chat);
         Drain();
         Assert(!panel.IsShown && palette.IsOpen, "search left the members panel open");
+        Click(members);
+        Assert(!palette.IsOpen && panel.IsShown, "members left search open");
+        Click(members);
+        Assert(!panel.IsShown, "second members click did not close the panel");
         Click(filter);
-        Assert(!palette.IsOpen && popup.IsOpen, "filter left search open");
+        Assert(popup.IsOpen, "filter did not reopen");
         Click(members);
         Assert(!popup.IsOpen && panel.IsShown, "members left the filter open");
         Click(members);

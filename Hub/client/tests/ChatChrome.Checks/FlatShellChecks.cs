@@ -276,13 +276,13 @@ internal static class FlatShellChecks
         }
 
         Assert(Math.Abs(window.ActualWidth - window.MinWidth) < 1, "pop-out did not reach minimum width");
-        var tabs = (Panel)chat.FindName("PresentationTabs");
         var tools = (Panel)chat.FindName("HeaderTools");
+        var handle = (FrameworkElement)chat.FindName("TraceShadeHandleContainer");
+        var toggle = (ToggleButton)chat.FindName("TraceShadeToggle");
         var filter = (ToggleButton)chat.FindName("ListFilterButton");
-        var timeline = (ToggleButton)chat.FindName("ListTab");
-        var conversation = (ToggleButton)chat.FindName("BubbleTab");
-        Assert(!filter.IsVisible && tabs.Children.Count == 2 && tools.Children.Contains(filter),
-            "timeline filter is shown on the conversation tab or misplaced");
+        Assert(chat.FindName("PresentationTabs") is null && chat.FindName("BubbleTab") is null && chat.FindName("ListTab") is null
+            && !tools.Children.Contains(filter) && handle.IsAncestorOf(filter) && handle.IsAncestorOf(toggle) && filter.IsVisible,
+            "dual tabs were not removed or trace filter is not mounted on the trapezoid handle");
         AssertHeaderHitTargets(window, chat);
         Save(window, screenshots, "popout-conversation.png");
         var members = (Button)chat.FindName("MembersAndTasksButton");
@@ -293,11 +293,10 @@ internal static class FlatShellChecks
             "member panel did not reuse the pop-out's own group and activity layout");
         Invoke(members);
         Assert(!panel.IsVisible && !window.ViewModel.IsMembersTileVisible, "repeating Members did not close its panel");
-        Click(timeline);
-        Click(timeline);
-        Assert(chat.IsListMode && timeline.IsChecked == true && filter.IsVisible
-            && Descendants<ToggleButton>(chat.Header).Count(b => AutomationProperties.GetName(b) == "筛选") == 1,
-            "timeline tab lost selection or duplicated its filter");
+        Click(toggle);
+        Assert(chat.IsListMode && toggle.IsChecked == true && filter.IsVisible
+            && Descendants<ToggleButton>(chat).Count(b => b.Name == "ListFilterButton") == 1,
+            "trace shade handle did not open timeline or duplicated its filter");
         AssertHeaderHitTargets(window, chat);
         Save(window, screenshots, "popout-timeline.png");
         Click(filter);
@@ -307,8 +306,8 @@ internal static class FlatShellChecks
             "the only filter did not bind to this window’s timeline");
         popup.IsOpen = false;
         Drain();
-        Click(conversation);
-        Assert(!chat.IsListMode && conversation.IsChecked == true && !filter.IsVisible, "conversation tab retained timeline controls");
+        Click(toggle);
+        Assert(!chat.IsListMode && toggle.IsChecked == false && filter.IsVisible, "trace shade handle did not close cleanly");
     }
 
     internal static void AssertCompactHeading(ChatView chat)
@@ -323,24 +322,35 @@ internal static class FlatShellChecks
             && Math.Abs(center.X - 28) <= 1 && Math.Abs(center.Y - bottom / 2) <= 0.51,
             $"left title is not centered between the header top and divider: title={center}, divider={bottom}");
         var titleRect = new Rect(title.TranslatePoint(default, chat.Header), title.RenderSize);
-        foreach (var name in new[] { "PresentationTabs", "HeaderTools" })
-        {
-            var strip = (FrameworkElement)chat.FindName(name);
-            Assert(!titleRect.IntersectsWith(new Rect(strip.TranslatePoint(default, chat.Header), strip.RenderSize)),
-                $"title overlaps {name}");
-        }
+        var tools = (FrameworkElement)chat.FindName("HeaderTools");
+        Assert(!titleRect.IntersectsWith(new Rect(tools.TranslatePoint(default, chat.Header), tools.RenderSize)),
+            "title overlaps HeaderTools");
     }
 
-    internal static void AssertCenteredTabs(ChatView chat, bool stacked)
+    internal static void AssertTraceHandleBelowDivider(ChatView chat)
     {
         AssertCompactHeading(chat);
-        var tabs = (FrameworkElement)chat.FindName("PresentationTabs");
-        var tools = (FrameworkElement)chat.FindName("HeaderTools");
-        var center = tabs.TranslatePoint(new Point(tabs.ActualWidth / 2, 0), chat.Header);
-        var toolsBottom = tools.TranslatePoint(new Point(0, tools.ActualHeight), chat.Header);
-        Assert(Math.Abs(center.X - chat.Header.ActualWidth / 2) <= 0.51
-            && (stacked ? toolsBottom.Y <= center.Y : toolsBottom.Y > center.Y && toolsBottom.X > center.X + tabs.ActualWidth / 2),
-            $"tabs are not centered clear of actions: center={center}, actions={toolsBottom}, stacked={stacked}");
+        Assert(chat.FindName("PresentationTabs") is null && chat.FindName("BubbleTab") is null && chat.FindName("ListTab") is null,
+            "legacy presentation tabs still exist");
+        var divider = (FrameworkElement)chat.FindName("HeaderDivider");
+        var reading = (FrameworkElement)chat.FindName("ReadingArea");
+        var handle = (FrameworkElement)chat.FindName("TraceShadeHandleContainer");
+        Assert(handle.IsVisible && handle.ActualWidth > 0 && handle.ActualHeight > 0, "trace shade handle is not visible");
+        var handleTop = handle.TranslatePoint(default, reading).Y;
+        var dividerBottom = divider.TranslatePoint(new Point(0, divider.ActualHeight), reading).Y;
+        var handleCenterX = handle.TranslatePoint(new Point(handle.ActualWidth / 2, 0), reading).X;
+        Assert(Math.Abs(handleCenterX - reading.ActualWidth / 2) <= 1.5,
+            $"trace handle is not centered under divider: centerX={handleCenterX:F1}, readingWidth={reading.ActualWidth:F1}");
+        if (!chat.IsListMode)
+        {
+            Assert(handleTop >= dividerBottom - 1.5 && handleTop <= dividerBottom + 4,
+                $"closed trace handle is not flush beneath HeaderDivider: handleTop={handleTop:F1}, dividerBottom={dividerBottom:F1}");
+        }
+        else
+        {
+            Assert(handleTop > dividerBottom + 40,
+                $"open trace handle did not drop beneath the shade panel: handleTop={handleTop:F1}, dividerBottom={dividerBottom:F1}");
+        }
     }
 
     private static int NativeHit(Window window, Point point)
@@ -353,7 +363,7 @@ internal static class FlatShellChecks
     internal static void AssertHeaderHitTargets(Window window, ChatView chat)
     {
         AssertTitleDragSurface(window, chat);
-        AssertCenteredTabs(chat, stacked: true);
+        AssertTraceHandleBelowDivider(chat);
         var caption = (FrameworkElement)window.FindName("CaptionButtons");
         AssertCaptionClear(window, caption, chat.Header, "minimum-width header");
         var heading = (FrameworkElement)chat.FindName("ConversationHeading");

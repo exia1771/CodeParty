@@ -16,36 +16,86 @@
     <UserControl.Resources>
         <views:HalfCornerRadiusConverter x:Key="HalfCornerRadius" />
 
-        <!-- 会话和轨迹共用下划线页签 -->
-        <Style x:Key="PresentationTab" TargetType="ToggleButton">
+        <!-- 轨迹卷帘梯形把手主开关：点击开合、向下拖开 / 向上拖关 -->
+        <Style x:Key="TraceShadeHandleToggle" TargetType="ToggleButton">
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
             <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
-            <Setter Property="FontSize" Value="13.5" />
-            <Setter Property="Padding" Value="2,6,2,9" />
-            <Setter Property="Margin" Value="0,0,22,0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="14,0,8,0" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
                         <Grid Background="Transparent">
+                            <Border x:Name="Face" Margin="8,3,1,3" CornerRadius="6" Background="{TemplateBinding Background}" />
                             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            <Border x:Name="Underline" Height="2.5" VerticalAlignment="Bottom" CornerRadius="1.25"
-                                    Background="{DynamicResource Brush.Accent}" Opacity="0" />
                         </Grid>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
-                                <Setter Property="FontWeight" Value="SemiBold" />
-                                <Setter TargetName="Underline" Property="Opacity" Value="1" />
-                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
                                 <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+
+        <!-- 把手上的紧凑过滤按钮 -->
+        <Style x:Key="TraceShadeFilterButton" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Face" CornerRadius="6" Background="{TemplateBinding Background}"
+                                BorderBrush="Transparent" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.Pressed}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.AccentStrong}" />
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Brush.SelectedOutline}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 轨迹卷帘边缘缩放条（左右调宽、底边调高、底角同步缩放；双击重置默认） -->
+        <Style x:Key="TraceShadeResizeThumb" TargetType="Thumb">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border Background="Transparent" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <EventSetter Event="DragStarted" Handler="OnTraceShadeResizeStarted" />
+            <EventSetter Event="DragDelta" Handler="OnTraceShadeResizeDelta" />
+            <EventSetter Event="DragCompleted" Handler="OnTraceShadeResizeCompleted" />
+            <EventSetter Event="MouseDoubleClick" Handler="OnTraceShadeResizeDoubleClick" />
         </Style>
 
         <Style x:Key="ComposerReferenceBackground" TargetType="Border">
@@ -1638,11 +1688,11 @@
                 <ColumnDefinition x:Name="RightSlot" Width="0" />
             </Grid.ColumnDefinitions>
 
-            <!-- 标题在整个页头中垂直居中。操作区避让窗口按钮，页签始终水平居中。 -->
+            <!-- 标题在整个页头中垂直居中，操作区避让窗口按钮；轨迹入口已迁至分割线下的梯形把手。 -->
             <Border x:Name="HeaderBar" Grid.ColumnSpan="2" Padding="12,0,12,0" Background="{DynamicResource Brush.Chat.Base}"
                     behaviors:WindowDrag.IsEnabled="True" Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
                 <StackPanel Background="Transparent">
-                    <!-- Keep the native resize edge above the title. Only the action and tab strips opt into chrome input. -->
+                    <!-- Keep the native resize edge above the title. Only the action strip opts into chrome input. -->
                     <chatViews:ChatHeaderPanel x:Name="TitleRow" Background="Transparent" WindowChrome.IsHitTestVisibleInChrome="False">
                         <StackPanel x:Name="ConversationHeading" Margin="16,0,0,0" VerticalAlignment="Center" Background="Transparent">
                             <StackPanel.ContextMenu>
@@ -1652,12 +1702,6 @@
                                        HorizontalAlignment="Left" FontFamily="{StaticResource Font.Display}" FontSize="16" FontWeight="SemiBold"
                                        Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis"
                                        ToolTip="{Binding SelectedGroup.HeaderTitle}" />
-                        </StackPanel>
-                        <StackPanel x:Name="PresentationTabs" Orientation="Horizontal" VerticalAlignment="Bottom" WindowChrome.IsHitTestVisibleInChrome="True">
-                            <ToggleButton x:Name="BubbleTab" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.Header.TabChat}"
-                                          IsChecked="True" Click="OnBubbleTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabChat}" />
-                            <ToggleButton x:Name="ListTab" Margin="0" Style="{StaticResource PresentationTab}" Content="{loc:T Chat.Header.TabList}"
-                                          Click="OnListTabClick" AutomationProperties.Name="{loc:T Chat.Header.TabList}" />
                         </StackPanel>
                         <WrapPanel x:Name="HeaderTools" Margin="0,0,0,4" WindowChrome.IsHitTestVisibleInChrome="True">
                             <Button x:Name="MembersAndTasksButton" Style="{StaticResource IconButton}" Width="34" Height="34"
@@ -1701,45 +1745,8 @@
                                     AutomationProperties.Name="{loc:T Chat.0641}" Visibility="Collapsed">
                                 <controls:HubIcon Kind="Globe" Width="16" Height="16" />
                             </Button>
-                            <ToggleButton x:Name="ListFilterButton" PreviewKeyDown="OnListFilterKeyDown" Style="{StaticResource IconToggleButton}" Width="34" Height="34"
-                                          Click="OnListFilterClick" ToolTip="{loc:T Chat.List.Filter}" AutomationProperties.Name="{loc:T Chat.List.Filter}"
-                                          Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource VisibleWhen}}">
-                                <Grid>
-                                    <controls:HubIcon Kind="Settings" Width="16" Height="16" />
-                                    <Ellipse x:Name="ListFilterIndicator" Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-1,-1,0">
-                                        <Ellipse.Style>
-                                            <Style TargetType="Ellipse">
-                                                <Setter Property="Visibility" Value="Collapsed" />
-                                                <Setter Property="Fill" Value="{DynamicResource Brush.Accent}" />
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding Filter.HasFilters, ElementName=ListSurface}" Value="True">
-                                                        <Setter Property="Visibility" Value="Visible" />
-                                                    </DataTrigger>
-                                                    <DataTrigger Binding="{Binding Filter.HasPending, ElementName=ListSurface}" Value="True">
-                                                        <Setter Property="Fill" Value="{DynamicResource Brush.Warning}" />
-                                                        <Setter Property="Visibility" Value="Visible" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Ellipse.Style>
-                                    </Ellipse>
-                                </Grid>
-                            </ToggleButton>
                         </WrapPanel>
                     </chatViews:ChatHeaderPanel>
-                    <!-- 列表筛选弹窗：唯一入口，内部直接托管列表组合筛选面板 ChatListFilterPanel -->
-                    <Popup x:Name="ListFilterPopup" PlacementTarget="{Binding ElementName=ListFilterButton}" Placement="Custom"
-                           StaysOpen="False" AllowsTransparency="True" PopupAnimation="None"
-                           Closed="OnListFilterPopupClosed">
-                        <controls:GlassCard HasShadow="True" Width="Auto" MinWidth="328" Padding="14,12,14,10"
-                                            PreviewKeyDown="OnListFilterKeyDown" KeyboardNavigation.TabNavigation="Cycle"
-                                            DataContext="{Binding Filter, ElementName=ListSurface}">
-                            <ScrollViewer MaxHeight="640" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                                <chatViews:ChatListFilterPanel x:Name="ListFilterPanel" Filter="{Binding Filter, ElementName=ListSurface}"
-                                                               DataContext="{Binding DataContext.Settings, ElementName=ListSurface}" />
-                            </ScrollViewer>
-                        </controls:GlassCard>
-                    </Popup>
                 </StackPanel>
             </Border>
             <StackPanel Grid.Row="1" Grid.ColumnSpan="2">
@@ -1804,7 +1811,7 @@
                     </StackPanel>
                 </StackPanel>
 
-                <StackPanel VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,10,0,0" Panel.ZIndex="3">
+                <StackPanel VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,32,0,0" Panel.ZIndex="3">
                     <!-- 服务连接断开 / 令牌失效：已显示的群保留，提示状态并可去设置或重连；图标 + 文字，不只靠颜色 -->
                     <Border x:Name="ServerConnectionBanner" Padding="14,6,6,6" CornerRadius="10" Margin="0,0,0,6"
                             Background="{DynamicResource Brush.WarningSoft}" behaviors:Motion.RevealOffsetY="-8">
@@ -1847,26 +1854,145 @@
                     </Border>
                 </StackPanel>
                 <!-- 聊天区右键（2026-11-10 一期 R10）：清除聊天记录 / 清除本会话所有好友的上下文（全部重开）/ 弹出当前窗口；
-                     右键消息本身仍是消息菜单（回复、复制…），只有空白处和没有菜单的条目落到这里 -->
+                     右键消息本身仍是消息菜单（回复、复制…），只有空白处和没有菜单的条目落到这里。卷帘打开时会话保持挂载与原滚动位置。 -->
                 <controls:ChatHistoryHost x:Name="MessageHistory" SelectedGroup="{Binding SelectedGroup}"
                                           HistoryTemplate="{StaticResource ChatHistoryTemplate}"
                                           PopOutCommand="{Binding PopOutCommand}"
-                                          Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource CollapsedWhen}}"
                                           ContextMenuOpening="OnChatMenuOpening">
                     <controls:ChatHistoryHost.ContextMenu>
                         <ContextMenu x:Name="ChatMenu" />
                     </controls:ChatHistoryHost.ContextMenu>
                 </controls:ChatHistoryHost>
-                <!-- 列表模式复用同一个 SelectedGroup 的真实时间线；气泡树保持存活，切回时不重新加载。 -->
-                <chatViews:ChatListView x:Name="ListSurface" Group="{Binding SelectedGroup}" RenderCount="{Binding Settings.TimelineRenderCount}" Panel.ZIndex="2"
-                                        Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                 <!-- 右侧留白显示我的消息及涉及我的消息标记。 -->
                 <chatViews:ChatNavigator x:Name="Navigator" Margin="0,6,4,10" Panel.ZIndex="4"
-                                         Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource CollapsedWhen}}"
                                          List="{Binding ActiveList, ElementName=MessageHistory}" Group="{Binding SelectedGroup}" />
 
+                <!-- 轨迹卷帘宿主：紧贴 HeaderDivider 下缘，梯形把手常驻，点击开合、向下拖开、可调宽高并承载过滤入口。 -->
+                <Grid x:Name="TraceShadeViewport" Grid.Row="0" Grid.RowSpan="2" Panel.ZIndex="12" ClipToBounds="True"
+                      Visibility="{Binding HasGroup, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}">
+                    <Grid x:Name="TraceShadeHost" VerticalAlignment="Top" HorizontalAlignment="Center"
+                          KeyDown="OnTraceShadeHostKeyDown">
+                        <Grid.RenderTransform>
+                            <TranslateTransform x:Name="TraceShadeSlide" Y="0" />
+                        </Grid.RenderTransform>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- 卷帘主体：收起时折叠不占点击；展开时浮于会话上方，不改变下方会话滚动位置。 -->
+                        <Grid x:Name="TraceShadePanel" Grid.Row="0" Visibility="Collapsed" Height="0">
+                            <Border x:Name="TraceShadeShadow" CornerRadius="0,0,14,14"
+                                    Background="{DynamicResource Brush.Surface.ReadingSolid}"
+                                    Effect="{DynamicResource Effect.Floating}" IsHitTestVisible="False" />
+                            <Border x:Name="TraceShadeCard" CornerRadius="0,0,14,14" ClipToBounds="True"
+                                    Background="{DynamicResource Brush.Surface.ReadingSolid}"
+                                    BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1,0,1,1">
+                                <Grid x:Name="TraceShadeContentHost" Margin="10,0,10,4">
+                                    <chatViews:ChatListView x:Name="ListSurface" Group="{Binding SelectedGroup}"
+                                                            RenderCount="{Binding Settings.TimelineRenderCount}" Visibility="Collapsed" />
+                                </Grid>
+                            </Border>
+                            <!-- 左右调宽、底边调高、底角同步缩放 -->
+                            <Grid x:Name="TraceShadeResizeEdges" Panel.ZIndex="3">
+                                <Thumb x:Name="TraceShadeResizeLeft" Tag="Left" Width="8" Margin="-4,0,0,12"
+                                       HorizontalAlignment="Left" Cursor="SizeWE" Style="{StaticResource TraceShadeResizeThumb}"
+                                       AutomationProperties.Name="{loc:T Chat.TraceShade.ResizeWidth}" />
+                                <Thumb x:Name="TraceShadeResizeRight" Tag="Right" Width="8" Margin="0,0,-4,12"
+                                       HorizontalAlignment="Right" Cursor="SizeWE" Style="{StaticResource TraceShadeResizeThumb}"
+                                       AutomationProperties.Name="{loc:T Chat.TraceShade.ResizeWidth}" />
+                                <Thumb x:Name="TraceShadeResizeBottom" Tag="Bottom" Height="8" Margin="12,0,12,-4"
+                                       VerticalAlignment="Bottom" Cursor="SizeNS" Style="{StaticResource TraceShadeResizeThumb}"
+                                       AutomationProperties.Name="{loc:T Chat.TraceShade.ResizeHeight}" />
+                                <Thumb x:Name="TraceShadeResizeBottomLeft" Tag="BottomLeft" Width="14" Height="14" Margin="-4,0,0,-4"
+                                       HorizontalAlignment="Left" VerticalAlignment="Bottom" Cursor="SizeNESW" Style="{StaticResource TraceShadeResizeThumb}"
+                                       AutomationProperties.Name="{loc:T Chat.TraceShade.ResizeSize}" />
+                                <Thumb x:Name="TraceShadeResizeBottomRight" Tag="BottomRight" Width="14" Height="14" Margin="0,0,-4,-4"
+                                       HorizontalAlignment="Right" VerticalAlignment="Bottom" Cursor="SizeNWSE" Style="{StaticResource TraceShadeResizeThumb}"
+                                       AutomationProperties.Name="{loc:T Chat.TraceShade.ResizeSize}" />
+                            </Grid>
+                        </Grid>
+
+                        <!-- 梯形把手：收起时紧贴分割线下缘，展开时随卷帘底边移动 -->
+                        <Grid x:Name="TraceShadeHandleContainer" Grid.Row="1" HorizontalAlignment="Center" Panel.ZIndex="4">
+                            <controls:TrapezoidChrome x:Name="TraceShadeHandleShadow" Height="28" Slope="12" CornerRadius="7"
+                                                      Background="{DynamicResource Brush.Surface.Card}"
+                                                      BorderThickness="0" Effect="{DynamicResource Effect.Raised}"
+                                                      IsHitTestVisible="False" />
+                            <controls:TrapezoidChrome x:Name="TraceShadeHandleChrome" Height="28" Slope="12" CornerRadius="7"
+                                                      Background="{DynamicResource Brush.Surface.Card}"
+                                                      BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <ToggleButton x:Name="TraceShadeToggle" Style="{StaticResource TraceShadeHandleToggle}"
+                                                  Checked="OnTraceShadeToggleChecked"
+                                                  Unchecked="OnTraceShadeToggleUnchecked"
+                                                  PreviewMouseLeftButtonDown="OnTraceShadeHandleMouseDown"
+                                                  PreviewMouseMove="OnTraceShadeHandleMouseMove"
+                                                  PreviewMouseLeftButtonUp="OnTraceShadeHandleMouseUp"
+                                                  LostMouseCapture="OnTraceShadeHandleLostCapture"
+                                                  AutomationProperties.Name="{loc:T Chat.Header.TabList}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <controls:HubIcon x:Name="TraceShadeChevron" Kind="ChevronDown" Width="12" Height="12"
+                                                              Margin="0,0,5,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                                <controls:HubIcon.RenderTransform>
+                                                    <RotateTransform x:Name="TraceShadeChevronRotate" Angle="0" />
+                                                </controls:HubIcon.RenderTransform>
+                                            </controls:HubIcon>
+                                            <TextBlock x:Name="TraceShadeLabel" Text="{loc:T Chat.Header.TabList}"
+                                                       FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </ToggleButton>
+                                    <Rectangle Width="1" Height="12" Margin="2,0,3,0" VerticalAlignment="Center"
+                                               Fill="{DynamicResource Brush.Border}" IsHitTestVisible="False" />
+                                    <ToggleButton x:Name="ListFilterButton" Style="{StaticResource TraceShadeFilterButton}"
+                                                  Width="24" Height="22" Margin="0,0,12,0"
+                                                  PreviewKeyDown="OnListFilterKeyDown"
+                                                  Click="OnListFilterClick"
+                                                  ToolTip="{loc:T Chat.List.Filter}"
+                                                  AutomationProperties.Name="{loc:T Chat.List.Filter}">
+                                        <Grid>
+                                            <controls:HubIcon Kind="Settings" Width="13" Height="13" />
+                                            <Ellipse x:Name="ListFilterIndicator" Width="6" Height="6" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,1,0">
+                                                <Ellipse.Style>
+                                                    <Style TargetType="Ellipse">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Setter Property="Fill" Value="{DynamicResource Brush.Accent}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Filter.HasFilters, ElementName=ListSurface}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding Filter.HasPending, ElementName=ListSurface}" Value="True">
+                                                                <Setter Property="Fill" Value="{DynamicResource Brush.Warning}" />
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Ellipse.Style>
+                                            </Ellipse>
+                                        </Grid>
+                                    </ToggleButton>
+                                </StackPanel>
+                            </controls:TrapezoidChrome>
+
+                            <!-- 轨迹筛选弹窗：唯一入口，锚定在把手过滤按钮，托管 ChatListFilterPanel -->
+                            <Popup x:Name="ListFilterPopup" PlacementTarget="{Binding ElementName=ListFilterButton}" Placement="Custom"
+                                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="None"
+                                   Closed="OnListFilterPopupClosed">
+                                <controls:GlassCard HasShadow="True" Width="Auto" MinWidth="328" Padding="14,12,14,10"
+                                                    PreviewKeyDown="OnListFilterKeyDown" KeyboardNavigation.TabNavigation="Cycle"
+                                                    DataContext="{Binding Filter, ElementName=ListSurface}">
+                                    <ScrollViewer MaxHeight="640" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                                        <chatViews:ChatListFilterPanel x:Name="ListFilterPanel" Filter="{Binding Filter, ElementName=ListSurface}"
+                                                                       DataContext="{Binding DataContext.Settings, ElementName=ListSurface}" />
+                                    </ScrollViewer>
+                                </controls:GlassCard>
+                            </Popup>
+                        </Grid>
+                    </Grid>
+                </Grid>
+
                 <!-- 读到展开的回复里、被回复的消息已经滚出上方时，把它钉在顶部：点它回去，箭头收起回复 -->
-                <Grid x:Name="StickyRoot" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,8,0,0" Panel.ZIndex="3"
+                <Grid x:Name="StickyRoot" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,32,0,0" Panel.ZIndex="3"
                       MaxWidth="{Binding (chatViews:ChatView.ColumnWidth), RelativeSource={RelativeSource Self}}"
                       Visibility="Collapsed" behaviors:Motion.RevealOffsetY="-6">
                     <Border CornerRadius="12" Background="{DynamicResource Brush.Surface.Card}" BorderBrush="{DynamicResource Brush.BorderStrong}" BorderThickness="1">
@@ -1909,7 +2035,7 @@
                 </Grid>
 
                 <!-- Opaque cover: never expose the desktop or another history while switching. -->
-                <Border x:Name="ConversationLoadingCover" Panel.ZIndex="4" Grid.RowSpan="2"
+                <Border x:Name="ConversationLoadingCover" Panel.ZIndex="20" Grid.RowSpan="2"
                         Background="{DynamicResource Brush.Surface.ReadingSolid}"
                         Visibility="{Binding IsPreparing, ElementName=MessageHistory, Converter={StaticResource VisibleWhen}}"
                         AutomationProperties.Name="{loc:T Chat.0657}" Focusable="False">
@@ -1932,7 +2058,7 @@
                     </StackPanel>
                 </Border>
 
-                <Grid Visibility="{Binding IsListMode, ElementName=Root, Converter={StaticResource CollapsedWhen}}">
+                <Grid>
                     <Button x:Name="NewMessagesButton" Style="{StaticResource SoftButton}" VerticalAlignment="Bottom" HorizontalAlignment="Center"
                             Margin="0,0,0,14" Click="OnNewMessagesClick"
                             AutomationProperties.Name="{loc:F Chat.NewMessagesJumpFormat, Arg={Binding ActiveUnseenCount, ElementName=MessageHistory}}"
