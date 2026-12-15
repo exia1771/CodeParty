@@ -53,27 +53,27 @@ async function listed(extra, options) {
 
 test('explicit-CLI mode removes the four tools only after its endpoint is live', async () => {
   const full = await listed({});
-  assert.equal(full.tools.length, 21);
   assert.equal(full.sessionFileExists, false, 'old mode does not initialize an endpoint');
   for (const name of explicit) assert.ok(full.tools.some(tool => tool.name === name), name);
   const hidden = await listed({ explicitWebCli: true });
-  assert.equal(hidden.tools.length, 17);
+  assert.deepEqual(hidden.tools, full.tools.filter(tool => !explicit.includes(tool.name)));
   assert.equal(hidden.sessionFileExists, true);
-  for (const name of explicit) assert.ok(!hidden.tools.some(tool => tool.name === name), name);
   assert.ok(hidden.tools.some(tool => tool.name === 'memory_save'));
   assert.ok(hidden.tools.some(tool => tool.name === 'attachments_send'));
 });
 
-test('an old binding without the switch keeps all 21 definitions and no endpoint', async () => {
+test('an old binding without the switch keeps all tool definitions and no endpoint', async () => {
+  const full = await listed({});
   const old = await listed({ explicitWebCli: false });
-  assert.equal(old.tools.length, 21);
+  assert.deepEqual(old.tools, full.tools);
   assert.equal(old.sessionFileExists, false);
   assert.ok(old.tools.some(tool => tool.name === 'web_artifact_publish'));
 });
 
-test('an endpoint failure keeps all 21 definitions and reports why', async () => {
+test('an endpoint failure keeps all tool definitions and reports why', async () => {
+  const full = await listed({});
   const failed = await listed({ explicitWebCli: true }, { workspaceKind: 'file' });
-  assert.equal(failed.tools.length, 21);
+  assert.deepEqual(failed.tools, full.tools);
   assert.equal(failed.sessionFileExists, false);
   assert.ok(failed.tools.some(tool => tool.name === 'web_artifact_publish'));
   assert.match(failed.diagnostics, /web-cli-unavailable/);
