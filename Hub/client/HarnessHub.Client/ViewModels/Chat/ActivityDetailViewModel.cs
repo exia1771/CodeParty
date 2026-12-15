@@ -52,7 +52,7 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
     public string? WorkspaceFailureTitle => WorkspaceFailure?.ShortStatusText;
     public string? WorkspaceFailureDetail => WorkspaceFailure?.Detail;
     public string WorkspaceRecoveryLabel => WorkspaceFailure?.PrimaryActionLabel ?? Loc.T("Chat.0799");
-    public string Name => Member.Name;
+    public string Name { get; private set; } = string.Empty;
     /// <summary>The window title says what the header says: 正在执行 only while the friend is shown as thinking.</summary>
     public string Title => string.IsNullOrEmpty(TitleState) ? Name : $"{Name} · {TitleState}";
     public string TitleState { get; private set; } = string.Empty;
@@ -94,6 +94,7 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
     private void Refresh()
     {
         if (disposed) return;
+        var prevName = Name;
         var prevIsThinking = IsThinking;
         var prevIsRetrying = IsRetrying;
         var prevStateText = StateText;
@@ -109,6 +110,7 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
 
         var now = group.Clock.GetUtcNow();
         var entry = group.Thinking.Entries.FirstOrDefault(item => item.AgentId == AgentId);
+        Name = Member.Name;
         IsThinking = entry is not null;
         IsRetrying = entry?.Retrying == true;
         StateText = Member.CompactStatusLine;
@@ -137,17 +139,28 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
             || !ReferenceEquals(prevWorkspaceFailure, WorkspaceFailure)
             || prevTurn != Turn
             || prevCanToggle != CanToggle
-            || prevTurnTip != TurnTip
             || prevTurnError != TurnError;
         if (nonElapsedChanged)
         {
             OnPropertyChanged(string.Empty);
         }
-        else if (prevElapsedText != ElapsedText)
+        else
         {
-            OnPropertyChanged(nameof(ElapsedText));
-            if ((prevElapsedText.Length > 0) != HasElapsed)
-                OnPropertyChanged(nameof(HasElapsed));
+            if (prevName != Name)
+            {
+                OnPropertyChanged(nameof(Name));
+                OnPropertyChanged(nameof(Title));
+            }
+            if (prevTurnTip != TurnTip)
+            {
+                OnPropertyChanged(nameof(TurnTip));
+            }
+            if (prevElapsedText != ElapsedText)
+            {
+                OnPropertyChanged(nameof(ElapsedText));
+                if ((prevElapsedText.Length > 0) != HasElapsed)
+                    OnPropertyChanged(nameof(HasElapsed));
+            }
         }
 
         Mirror(now);
@@ -155,7 +168,13 @@ public sealed class ActivityDetailViewModel : ObservableObject, IDisposable
 
     private void OnMemberChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(MemberViewModel.CompactStatusLine) or null or "") Refresh();
+        if (args.PropertyName is nameof(MemberViewModel.CompactStatusLine)
+            or nameof(MemberViewModel.Name)
+            or nameof(MemberViewModel.MembershipId)
+            or null or "")
+        {
+            Refresh();
+        }
     }
 
     private void OnGroupChanged(object? sender, PropertyChangedEventArgs args)

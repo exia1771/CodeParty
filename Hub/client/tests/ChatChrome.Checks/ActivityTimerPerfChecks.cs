@@ -12,12 +12,18 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Behaviors;
+using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.Views;
 using HarnessHub.Client.Views.Chat;
+using HarnessHub.Contracts;
+using HarnessHub.Contracts.Commands;
+using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Interactions;
+using HarnessHub.Contracts.Queries;
 using HarnessHub.Contracts.Receivers;
 
 internal static class ActivityTimerPerfChecks
@@ -31,10 +37,11 @@ internal static class ActivityTimerPerfChecks
             VerifyElapsedVisibilityTransitions(round);
             VerifyDependentVisibilityTransition();
             VerifyLayoutDetailEntriesAndConverter();
+            VerifyDetailMemberRenameDuringStoppingAndTimers();
             VerifyLiveRegionLifecycleAndReload();
         }
 
-        Console.WriteLine($"PASS: pure timer notifications targeted (0 empty broadcasts, 0 command refreshes), layout/detail/converter stable, and LiveRegion unsubscribes on unload and re-subscribes without stacking on reload ({repeat} round(s))");
+        Console.WriteLine($"PASS: pure timer notifications targeted (0 empty broadcasts, 0 command refreshes), detail member rename updates title/header in Stopping state, layout/converter stable, and LiveRegion suppresses hidden history lists while keeping visible two-pass alerts ({repeat} round(s))");
     }
 
     private static void VerifyRealTimerSteadyTicks(int round)
@@ -365,6 +372,244 @@ internal static class ActivityTimerPerfChecks
         // 3. Reload (Loaded -> Unloaded -> Loaded) and IsLive toggles must keep active announcement without stacking handlers (both TextBlock and TextBox).
         VerifyReloadLifecycle(useTextBox: false);
         VerifyReloadLifecycle(useTextBox: true);
+
+        // 4. Hidden-but-Loaded history lists/rows must suppress LiveRegion announcements and resume on return,
+        //    without dropping visible two-pass alerts whose Text updates before Visibility switches from Collapsed.
+        VerifyLiveRegionHiddenHistoryAndVisibleTwoPass();
+    }
+
+    private static void VerifyDetailMemberRenameDuringStoppingAndTimers()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var now = clock.GetUtcNow();
+        var projectId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var connectorId = Guid.NewGuid();
+        var instanceId = Guid.NewGuid();
+        var executionId = Guid.NewGuid();
+        const string actionId = "detail-rename-stopping-action";
+        const long generation = 3;
+
+        var friend = new MemberViewModel("旧好友名", "developer", Colors.Teal, Colors.SteelBlue, Presence.Idle, "", [])
+        {
+            AgentId = agentId,
+            MembershipId = membershipId,
+            ParticipationConnectorId = connectorId
+        };
+
+        ReceiverTurnStopView? stalledStop = null;
+        var admin = SearchChecksProxy.Make<IAdminService>((method, args) =>
+        {
+            if (method.Name != nameof(IAdminService.RequestReceiverTurnStopAsync))
+                throw new NotSupportedException(method.Name);
+            var cmd = (RequestReceiverTurnStopCommand)args![1]!;
+            stalledStop = new ReceiverTurnStopView
+            {
+                RequestId = Guid.NewGuid(),
+                MembershipId = cmd.MembershipId,
+                ConnectorId = cmd.ExpectedConnectorId,
+                ReceiverInstanceId = cmd.ExpectedReceiverInstanceId,
+                Generation = cmd.ExpectedGeneration,
+                ExecutionId = cmd.ExpectedExecutionId,
+                ActionId = cmd.ExpectedActionId,
+                State = "requested",
+                RequestedAt = now
+            };
+            return Task.FromResult(new CommandResult<ReceiverTurnStopView>
+            {
+                RequestId = "synthetic-stalled-stop",
+                CommandId = Guid.NewGuid(),
+                Data = stalledStop
+            });
+        });
+        var query = SearchChecksProxy.Make<IQueryService>((method, _) => throw new NotSupportedException(method.Name));
+        var commands = SearchChecksProxy.Make<ICommandService>((method, _) => throw new NotSupportedException(method.Name));
+        var events = SearchChecksProxy.Make<IEventStreamService>((method, _) => throw new NotSupportedException(method.Name));
+        var gateway = new ServiceGateway(query, commands, admin, events);
+
+        var activeTurn = new ReceiverActiveTurn
+        {
+            ExecutionId = executionId,
+            ActionId = actionId,
+            StartedAt = now.AddSeconds(-15),
+            NativeProgressAt = now.AddSeconds(-12)
+        };
+        ReceiverStatusView MakeStatusView() => new()
+        {
+            Status = ReceiverStatuses.Live,
+            Session = ReceiverSessionStates.Ready,
+            Activity = ReceiverActivities.Responding,
+            ActivitySince = activeTurn.StartedAt,
+            ActiveTurn = activeTurn,
+            ReceiverInstanceId = instanceId,
+            TurnStop = stalledStop,
+            Workspace = new ReceiverWorkspaceReport { Generation = generation, RequestId = membershipId, State = "ready" },
+            ReportedAt = now,
+            ExpiresAt = now.AddMinutes(10),
+            Capabilities = new Dictionary<string, ReceiverCapability>
+            {
+                [ReceiverCapabilityKeys.TurnControls] = new() { State = ReceiverCapabilityStates.Supported }
+            }
+        };
+        MemberView MakeMemberView() => new()
+        {
+            AgentId = agentId,
+            MembershipId = membershipId,
+            ParticipationConnectorId = connectorId,
+            Name = friend.Name,
+            Role = friend.Role,
+            Responsibilities = friend.Responsibilities ?? string.Empty,
+            Permissions = friend.PermissionKeys,
+            Archived = false,
+            Version = friend.Version ?? 1,
+            ActiveRunCount = 0,
+            Workspace = new ReceiverWorkspaceView
+            {
+                Generation = generation,
+                RequestId = membershipId,
+                HistoryAfterEventSeq = 0,
+                State = "ready",
+                Applied = new ReceiverWorkspaceReport { Generation = generation, RequestId = membershipId, State = "ready" }
+            },
+            Receiver = MakeStatusView()
+        };
+        ReceiverTurnTargetView MakeTargetView() => new()
+        {
+            ProjectId = projectId,
+            ProjectName = "详情改名回归群",
+            AgentId = agentId,
+            AgentName = friend.Name,
+            MembershipId = membershipId,
+            ConnectorId = connectorId,
+            ReceiverInstanceId = instanceId,
+            Generation = generation,
+            ActiveTurn = activeTurn,
+            TurnStop = stalledStop,
+            CanStop = stalledStop is null
+        };
+
+        friend.UpdateReceiver(ReceiverStatusViewModel.From(MakeStatusView(), true, now));
+        var group = new GroupViewModel("详情改名回归", "", [Colors.Teal], [friend], new Channel(), clock)
+        {
+            ProjectId = projectId
+        };
+        group.Thinking.Update([friend]);
+        group.Thinking.SetPaused(true);
+
+        using var controls = new ReceiverTurnControlsViewModel(gateway, projectId);
+        void SyncControls() => controls.ApplySnapshot([MakeTargetView()], [MakeMemberView()]);
+        controls.Refresh = () => { SyncControls(); return Task.CompletedTask; };
+        group.SetTurnControls(controls);
+        SyncControls();
+
+        using var detail = new ActivityDetailViewModel(group, friend);
+        var boundNameBlock = new TextBlock();
+        boundNameBlock.SetBinding(TextBlock.TextProperty, new Binding(nameof(ActivityDetailViewModel.Name)) { Source = detail, Mode = BindingMode.OneWay });
+        var boundTipBlock = new TextBlock();
+        boundTipBlock.SetBinding(TextBlock.ToolTipProperty, new Binding(nameof(ActivityDetailViewModel.TurnTip)) { Source = detail, Mode = BindingMode.OneWay });
+        var window = new Window
+        {
+            Width = 320,
+            Height = 160,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            DataContext = detail,
+            Content = new StackPanel { Children = { boundNameBlock, boundTipBlock } }
+        };
+        window.SetBinding(Window.TitleProperty, new Binding(nameof(ActivityDetailViewModel.Title)) { Source = detail, Mode = BindingMode.OneWay });
+
+        var detailEmpty = 0;
+        var detailProps = new List<string>();
+        detail.PropertyChanged += (_, args) =>
+        {
+            if (string.IsNullOrEmpty(args.PropertyName)) detailEmpty++;
+            else detailProps.Add(args.PropertyName);
+        };
+
+        try
+        {
+            window.Show();
+            Flush(DispatcherPriority.Loaded);
+            Assert(detail.Turn == MemberTurnAction.Stop && detail.Name == "旧好友名" && boundNameBlock.Text == "旧好友名",
+                $"initial detail state wrong: Turn={detail.Turn}, Name={detail.Name}, Bound={boundNameBlock.Text}");
+
+            // Trigger Pause and keep receipt stalled in "requested" -> Turn == Stopping (TurnTip no longer includes Name).
+            detail.TurnCommand.Execute(null);
+            WaitUntil(() => detail.Turn == MemberTurnAction.Stopping, 2000, "ActivityDetailViewModel entering Stopping");
+            Flush(DispatcherPriority.DataBind);
+            Assert(!detail.TurnTip.Contains("旧好友名", StringComparison.Ordinal),
+                $"Stopping TurnTip unexpectedly included Name: '{detail.TurnTip}'");
+
+            detailEmpty = 0;
+            detailProps.Clear();
+
+            // 1. Pure timer tick while Stopping must emit only ElapsedText and 0 full broadcasts.
+            clock.Advance(TimeSpan.FromSeconds(1));
+            group.Thinking.RefreshClock();
+            Flush(DispatcherPriority.DataBind);
+            Assert(detailEmpty == 0 && detailProps.SequenceEqual([nameof(ActivityDetailViewModel.ElapsedText)]),
+                $"Stopping pure timer tick emitted unexpected notifications: empty={detailEmpty}, props=[{string.Join(", ", detailProps)}]");
+
+            // 2. Rename while Stopping must emit targeted Name + Title notifications and keep 0 full broadcasts.
+            detailEmpty = 0;
+            detailProps.Clear();
+            friend.UpdateProfile("改名后Stopping", friend.Role, friend.RoleKey ?? string.Empty, friend.Responsibilities, friend.PermissionKeys,
+                (friend.Version ?? 1) + 1, friend.MembershipId, friend.ParticipationConnectorId, friend.ParticipationState,
+                friend.ParticipationContextVersion, friend.ParticipationUpdatedAt);
+            Flush(DispatcherPriority.DataBind);
+
+            Assert(detail.Turn == MemberTurnAction.Stopping, "member rename changed Stopping turn state");
+            Assert(detailEmpty == 0, $"member rename during Stopping emitted {detailEmpty} full broadcast(s)");
+            Assert(detailProps.Contains(nameof(ActivityDetailViewModel.Name))
+                && detailProps.Contains(nameof(ActivityDetailViewModel.Title)),
+                $"member rename during Stopping missed Name/Title notification: [{string.Join(", ", detailProps)}]");
+            Assert(detail.Name == "改名后Stopping"
+                && boundNameBlock.Text == "改名后Stopping"
+                && detail.Title.StartsWith("改名后Stopping", StringComparison.Ordinal)
+                && window.Title == detail.Title,
+                $"detail header/window title stayed stale after rename during Stopping: vmName='{detail.Name}', boundName='{boundNameBlock.Text}', winTitle='{window.Title}'");
+
+            // 3. Subsequent pure timer tick still emits only ElapsedText and 0 empty broadcasts.
+            detailEmpty = 0;
+            detailProps.Clear();
+            clock.Advance(TimeSpan.FromSeconds(1));
+            group.Thinking.RefreshClock();
+            Flush(DispatcherPriority.DataBind);
+            Assert(detailEmpty == 0 && detailProps.SequenceEqual([nameof(ActivityDetailViewModel.ElapsedText)]),
+                $"post-rename Stopping timer tick emitted unexpected notifications: empty={detailEmpty}, props=[{string.Join(", ", detailProps)}]");
+
+            // 4. Rename while Stop state must also update Name, Title, and TurnTip without empty broadcast.
+            stalledStop = null;
+            using var stopControls = new ReceiverTurnControlsViewModel(gateway, projectId);
+            group.SetTurnControls(stopControls);
+            stopControls.ApplySnapshot([MakeTargetView()], [MakeMemberView()]);
+            Flush(DispatcherPriority.DataBind);
+            Assert(detail.Turn == MemberTurnAction.Stop, $"expected Stop state after resetting controls, got {detail.Turn}");
+
+            detailEmpty = 0;
+            detailProps.Clear();
+            friend.UpdateProfile("改名后Stop", friend.Role, friend.RoleKey ?? string.Empty, friend.Responsibilities, friend.PermissionKeys,
+                (friend.Version ?? 1) + 1, friend.MembershipId, friend.ParticipationConnectorId, friend.ParticipationState,
+                friend.ParticipationContextVersion, friend.ParticipationUpdatedAt);
+            Flush(DispatcherPriority.DataBind);
+            Assert(detailEmpty == 0, $"member rename during Stop emitted {detailEmpty} full broadcast(s)");
+            Assert(detailProps.Contains(nameof(ActivityDetailViewModel.Name))
+                && detailProps.Contains(nameof(ActivityDetailViewModel.Title))
+                && detailProps.Contains(nameof(ActivityDetailViewModel.TurnTip)),
+                $"member rename during Stop missed Name/Title/TurnTip notifications: [{string.Join(", ", detailProps)}]");
+            Assert(detail.TurnTip.Contains("改名后Stop", StringComparison.Ordinal)
+                && Equals(boundTipBlock.ToolTip, detail.TurnTip)
+                && window.Title == detail.Title
+                && boundNameBlock.Text == "改名后Stop",
+                $"TurnTip or bindings did not update after rename in Stop state: tip='{detail.TurnTip}', bound='{boundTipBlock.ToolTip}'");
+        }
+        finally
+        {
+            window.Close();
+            group.Thinking.Reset();
+            Flush(DispatcherPriority.ApplicationIdle);
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -529,12 +774,20 @@ internal static class ActivityTimerPerfChecks
             else ((TextBlock)control).Text = value;
         }
 
+        var announcedCount = 0;
+        void OnAnnounced(FrameworkElement element)
+        {
+            if (ReferenceEquals(element, control)) announcedCount++;
+        }
+        LiveRegion.AnnouncedForTesting += OnAnnounced;
+
         // Before Loaded: PropertyDescriptor handler must not be attached yet.
         AutomationProperties.SetLiveSetting(control, AutomationLiveSetting.Polite);
         SetText("before-load");
         Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Polite
-            && UIElementAutomationPeer.FromElement(control) is null,
-            $"LiveRegion ({kind}) reacted before initial Loaded");
+            && UIElementAutomationPeer.FromElement(control) is null
+            && announcedCount == 0,
+            $"LiveRegion ({kind}) reacted before initial Loaded (announced={announcedCount})");
 
         var panel = new StackPanel();
         panel.Children.Add(control);
@@ -556,13 +809,14 @@ internal static class ActivityTimerPerfChecks
 
             AutomationProperties.SetLiveSetting(control, AutomationLiveSetting.Polite);
             SetText(string.Empty);
-            Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Polite,
-                $"LiveRegion ({kind}) reacted to empty text");
+            Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Polite && announcedCount == 0,
+                $"LiveRegion ({kind}) reacted to empty text (announced={announcedCount})");
 
             SetText("first-notice");
             Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Assertive
-                && UIElementAutomationPeer.FromElement(control) is not null,
-                $"LiveRegion ({kind}) did not announce non-empty change on initial load");
+                && UIElementAutomationPeer.FromElement(control) is not null
+                && announcedCount == 1,
+                $"LiveRegion ({kind}) expected 1 initial announcement, got {announcedCount}");
 
             // Unloaded must detach ValueChanged so text edits while detached do not fire OnTextChanged.
             window.Content = null;
@@ -571,10 +825,10 @@ internal static class ActivityTimerPerfChecks
 
             AutomationProperties.SetLiveSetting(control, AutomationLiveSetting.Polite);
             SetText("while-unloaded");
-            Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Polite,
-                $"LiveRegion ({kind}) remained subscribed while Unloaded");
+            Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Polite && announcedCount == 1,
+                $"LiveRegion ({kind}) remained subscribed while Unloaded (announced={announcedCount})");
 
-            // Reload must re-subscribe cleanly so subsequent changes announce.
+            // Reload must re-subscribe cleanly so subsequent changes announce once (not twice).
             window.Content = panel;
             Flush(DispatcherPriority.Loaded);
             Assert(control.IsLoaded && AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Assertive,
@@ -582,15 +836,15 @@ internal static class ActivityTimerPerfChecks
 
             AutomationProperties.SetLiveSetting(control, AutomationLiveSetting.Polite);
             SetText("second-notice");
-            Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Assertive,
-                $"LiveRegion ({kind}) did not announce after reload");
+            Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Assertive && announcedCount == 2,
+                $"LiveRegion ({kind}) expected 1 announcement on reload (total 2), got {announcedCount}");
 
-            // Toggle IsLive false -> true while loaded, unload, then reload; must stay clean with 1 handler.
+            // Toggle IsLive false -> true while loaded, unload, then reload; must announce once without handler stacking.
             LiveRegion.SetIsLive(control, false);
             AutomationProperties.SetLiveSetting(control, AutomationLiveSetting.Polite);
             SetText("while-disabled");
-            Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Polite,
-                $"LiveRegion ({kind}) reacted while IsLive=false");
+            Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Polite && announcedCount == 2,
+                $"LiveRegion ({kind}) reacted while IsLive=false (announced={announcedCount})");
 
             LiveRegion.SetIsLive(control, true);
             Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Assertive,
@@ -602,14 +856,132 @@ internal static class ActivityTimerPerfChecks
             Flush(DispatcherPriority.Loaded);
             AutomationProperties.SetLiveSetting(control, AutomationLiveSetting.Polite);
             SetText("third-notice");
-            Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Assertive,
-                $"LiveRegion ({kind}) did not announce after toggle + reload");
+            Assert(AutomationProperties.GetLiveSetting(control) == AutomationLiveSetting.Assertive && announcedCount == 3,
+                $"LiveRegion ({kind}) expected 1 announcement after toggle+reload (total 3), got {announcedCount}");
 
             return new WeakReference(control);
         }
         finally
         {
+            LiveRegion.AnnouncedForTesting -= OnAnnounced;
             panel.Children.Clear();
+            window.Content = null;
+            window.Close();
+            Flush(DispatcherPriority.ApplicationIdle);
+        }
+    }
+
+    private static void VerifyLiveRegionHiddenHistoryAndVisibleTwoPass()
+    {
+        var announced = new List<FrameworkElement>();
+        void OnAnnounced(FrameworkElement element) => announced.Add(element);
+        LiveRegion.AnnouncedForTesting += OnAnnounced;
+
+        // Visible two-pass alerts: Text updates while Visibility == Collapsed before Visibility switches to Visible.
+        var selfCollapsedAlert = new TextBlock { Visibility = Visibility.Collapsed };
+        LiveRegion.SetIsLive(selfCollapsedAlert, true);
+        var wrappedAlertText = new TextBlock();
+        LiveRegion.SetIsLive(wrappedAlertText, true);
+        var collapsedWrapper = new DockPanel { Visibility = Visibility.Collapsed };
+        collapsedWrapper.Children.Add(wrappedAlertText);
+
+        // Cached history lists matching afacb58 (Grid host keeping inactive ListBoxes Loaded with Visibility.Hidden).
+        var listA = new ListBox();
+        var listB = new ListBox { Visibility = Visibility.Hidden };
+        var rowAStatus = new TextBlock();
+        var rowAError = new TextBlock();
+        LiveRegion.SetIsLive(rowAStatus, true);
+        LiveRegion.SetIsLive(rowAError, true);
+        var rowA = new StackPanel();
+        rowA.Children.Add(rowAStatus);
+        rowA.Children.Add(rowAError);
+        listA.Items.Add(rowA);
+
+        var rowBStatus = new TextBlock();
+        LiveRegion.SetIsLive(rowBStatus, true);
+        listB.Items.Add(rowBStatus);
+
+        var historyHostGrid = new Grid();
+        historyHostGrid.Children.Add(listA);
+        historyHostGrid.Children.Add(listB);
+
+        var root = new StackPanel();
+        root.Children.Add(selfCollapsedAlert);
+        root.Children.Add(collapsedWrapper);
+        root.Children.Add(historyHostGrid);
+
+        var window = new Window
+        {
+            Width = 420,
+            Height = 320,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            Title = "LiveRegion hidden history and visible two-pass probe",
+            Content = root
+        };
+        try
+        {
+            window.Show();
+            Flush(DispatcherPriority.Loaded);
+            Assert(listA.IsLoaded && listB.IsLoaded && rowAStatus.IsLoaded && rowBStatus.IsLoaded,
+                "expected both visible and hidden history controls to stay Loaded");
+
+            // 1. Visible page two-pass updates (Text first while Collapsed) must NOT miss initial announcements.
+            announced.Clear();
+            selfCollapsedAlert.Text = "可见页首次折叠提示";
+            wrappedAlertText.Text = "外层折叠面板首次错误";
+            Assert(announced.Count == 2 && ReferenceEquals(announced[0], selfCollapsedAlert) && ReferenceEquals(announced[1], wrappedAlertText),
+                $"visible two-pass Collapsed alert missed initial announcement (count={announced.Count})");
+            selfCollapsedAlert.Visibility = Visibility.Visible;
+            collapsedWrapper.Visibility = Visibility.Visible;
+
+            // 2. Active history list A announces while Visible; hidden cached list B suppresses while Hidden.
+            announced.Clear();
+            rowAStatus.Text = "等待审批";
+            rowBStatus.Text = "后台会话静默消息";
+            Assert(announced.Count == 1 && ReferenceEquals(announced[0], rowAStatus),
+                $"expected only visible listA to announce, got {announced.Count}");
+
+            // 3. Switch A -> B: A stays Loaded with Visibility = Hidden; approval/operation/error changes on A must suppress.
+            listA.Visibility = Visibility.Hidden;
+            listB.Visibility = Visibility.Visible;
+            Flush(DispatcherPriority.Loaded);
+            Assert(listA.IsLoaded && rowAStatus.IsLoaded && listA.Visibility == Visibility.Hidden && listB.Visibility == Visibility.Visible,
+                "hidden history swap did not keep listA Loaded+Hidden");
+
+            announced.Clear();
+            rowAStatus.Text = "已回答 · 已批准";
+            rowAError.Text = "操作失败：权限过期";
+            rowBStatus.Text = "当前会话B最新状态";
+            Assert(announced.Count == 1 && ReferenceEquals(announced[0], rowBStatus),
+                $"hidden listA leaked announcement or visible listB failed (count={announced.Count})");
+
+            // 4. Hidden-but-Loaded synthetic row suppresses while Hidden and resumes when Visible.
+            listB.Visibility = Visibility.Hidden;
+            listA.Visibility = Visibility.Visible;
+            rowA.Visibility = Visibility.Hidden;
+            Flush(DispatcherPriority.Loaded);
+            Assert(rowAStatus.IsLoaded && rowA.Visibility == Visibility.Hidden,
+                "synthetic row did not stay Loaded+Hidden");
+
+            announced.Clear();
+            rowAStatus.Text = "隐藏合成行内部状态变更";
+            rowAError.Text = "隐藏合成行错误变更";
+            Assert(announced.Count == 0, $"hidden-but-Loaded synthetic row announced {announced.Count} time(s)");
+
+            rowA.Visibility = Visibility.Visible;
+            Flush(DispatcherPriority.Loaded);
+
+            // 5. Returning to cached listA (Visible) must restore LiveRegion announcements.
+            announced.Clear();
+            rowAStatus.Text = "返回会话A后的新状态";
+            rowAError.Text = "返回会话A后的新错误";
+            Assert(announced.Count == 2 && ReferenceEquals(announced[0], rowAStatus) && ReferenceEquals(announced[1], rowAError),
+                $"returning to cached listA did not restore announcements (count={announced.Count})");
+        }
+        finally
+        {
+            LiveRegion.AnnouncedForTesting -= OnAnnounced;
             window.Content = null;
             window.Close();
             Flush(DispatcherPriority.ApplicationIdle);

@@ -3,6 +3,8 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Media3D;
 
 namespace HarnessHub.Client.Behaviors;
 
@@ -44,6 +46,8 @@ public static class LiveRegion
 
     private static readonly DependencyPropertyDescriptor TextBoxDescriptor =
         DependencyPropertyDescriptor.FromProperty(TextBox.TextProperty, typeof(TextBox));
+
+    internal static event Action<FrameworkElement>? AnnouncedForTesting;
 
     private static void OnIsLiveChanged(DependencyObject element, DependencyPropertyChangedEventArgs eventArgs)
     {
@@ -112,7 +116,10 @@ public static class LiveRegion
 
     private static void OnTextChanged(object? sender, EventArgs eventArgs)
     {
-        if (sender is not FrameworkElement text || !(sender is TextBlock { Text.Length: > 0 } or TextBox { Text.Length: > 0 }))
+        if (sender is not FrameworkElement text
+            || !(sender is TextBlock { Text.Length: > 0 } or TextBox { Text.Length: > 0 })
+            || !text.IsLoaded
+            || IsInHiddenSubtree(text))
         {
             return;
         }
@@ -120,6 +127,31 @@ public static class LiveRegion
         // The setting may have been flipped to assertive after the element was attached.
         AutomationProperties.SetLiveSetting(text, GetIsAssertive(text) ? AutomationLiveSetting.Assertive : AutomationLiveSetting.Polite);
         var peer = UIElementAutomationPeer.FromElement(text) ?? UIElementAutomationPeer.CreatePeerForElement(text);
-        peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        if (peer is not null)
+        {
+            peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+            AnnouncedForTesting?.Invoke(text);
+        }
     }
+
+    // Check only Visibility.Hidden up the ancestor chain: switched-away cached history lists keep Loaded with
+    // Visibility.Hidden, whereas visible-page alerts often use Visibility.Collapsed that binds after Text.
+    private static bool IsInHiddenSubtree(DependencyObject element)
+    {
+        for (DependencyObject? current = element; current is not null; current = VisualParent(current))
+        {
+            if (current is UIElement ui && ui.Visibility == Visibility.Hidden)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static DependencyObject? VisualParent(DependencyObject element) => element switch
+    {
+        Visual or Visual3D => VisualTreeHelper.GetParent(element),
+        _ => LogicalTreeHelper.GetParent(element)
+    };
 }
