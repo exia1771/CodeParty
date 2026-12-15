@@ -82,6 +82,7 @@ public sealed class OverviewTileLayout : Panel
     private OverviewTilePlan plan;
     private OverviewTileLayoutStore? store;
     private double lastFolderRowHeight = 46d;
+    private double? defaultFriendsDesiredHeight;
     private Rect defaultAvoidRect = Rect.Empty;
     private readonly Dictionary<OverviewTileRole, OverviewTileLayoutStore.TilePlacement> savedPlacements = [];
     private readonly Dictionary<OverviewTileRole, Rect> activeOverrides = [];
@@ -198,8 +199,11 @@ public sealed class OverviewTileLayout : Panel
             next = new Rect(next.X, startRect.Y, next.Width, startRect.Height);
         }
 
-        activeOverrides[role] = next;
-        InvalidateMeasure();
+        if (!activeOverrides.TryGetValue(role, out var previous) || previous != next)
+        {
+            activeOverrides[role] = next;
+            InvalidateMeasure();
+        }
         return next;
     }
 
@@ -392,8 +396,20 @@ public sealed class OverviewTileLayout : Panel
         var folderRowHeight = MeasureFolderRowHeight(combined, defaultWidth);
         if (folderRowHeight > 0) lastFolderRowHeight = folderRowHeight;
 
-        friends?.Measure(new Size(defaultWidth, double.PositiveInfinity));
-        var friendsDesired = friends?.DesiredSize.Height ?? 0;
+        // A bounded members-only overlay already has a fixed viewport. When both tiles are visible,
+        // keep the sibling's default height budget from before the drag until the interaction ends.
+        var needsNaturalFriendsHeight = !boundedHeight || combined is not null;
+        if (friends is null)
+        {
+            defaultFriendsDesiredHeight = null;
+        }
+        else if (needsNaturalFriendsHeight && (!boundedHeight || defaultFriendsDesiredHeight is null
+                 || !activeOverrides.ContainsKey(OverviewTileRole.Friends)))
+        {
+            friends.Measure(new Size(defaultWidth, double.PositiveInfinity));
+            defaultFriendsDesiredHeight = friends.DesiredSize.Height;
+        }
+        var friendsDesired = needsNaturalFriendsHeight ? defaultFriendsDesiredHeight.GetValueOrDefault() : 0;
 
         bool filesCollapsed;
         if (!boundedHeight)

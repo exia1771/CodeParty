@@ -4,6 +4,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
+using HarnessHub.Client.Localization;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
@@ -14,6 +15,47 @@ using HarnessHub.Contracts.Receivers;
 
 internal static partial class ConversationBranchChecks
 {
+    private static void CheckFriendsResizeMeasure()
+    {
+        var host = new Size(960, 680);
+        foreach (var workspaceVisible in new[] { false, true })
+        {
+            var layout = new OverviewTileLayout();
+            if (workspaceVisible) layout.Children.Add(new Border { Height = 50 });
+            var friends = new FriendsMeasureProbe();
+            OverviewTileLayout.SetRole(friends, OverviewTileRole.Friends);
+            layout.Children.Add(friends);
+            layout.Measure(host);
+            layout.Arrange(new Rect(host));
+            var original = layout.BeginInteraction(OverviewTileRole.Friends);
+            var workspace = layout.GetTileRect(OverviewTileRole.WorkspaceFiles);
+
+            for (var step = 1; step <= 5; step++)
+            {
+                friends.MeasuredSizes.Clear();
+                var resized = layout.PreviewResize(OverviewTileRole.Friends, original, TileResizeEdge.Left, -step * 8, 0);
+                layout.Measure(host);
+                layout.Arrange(new Rect(host));
+                Assert(friends.MeasuredSizes.SequenceEqual([resized.Size])
+                    && layout.GetTileRect(OverviewTileRole.WorkspaceFiles) == workspace,
+                    $"resize measured friends more than once or moved the workspace tile (workspace shown: {workspaceVisible})");
+                layout.PreviewResize(OverviewTileRole.Friends, original, TileResizeEdge.Left, -step * 8, 0);
+                Assert(layout.IsMeasureValid, "an unchanged resize invalidated the overlay");
+            }
+        }
+    }
+
+    private sealed class FriendsMeasureProbe : FrameworkElement
+    {
+        public List<Size> MeasuredSizes { get; } = [];
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            MeasuredSizes.Add(availableSize);
+            return new Size(Math.Min(200, availableSize.Width), Math.Min(360, availableSize.Height));
+        }
+    }
+
     private static void CheckMemberActivityAppend()
     {
         var member = WorkPanelChecks.Friend("Synthetic", Colors.Teal, Colors.SteelBlue);
@@ -51,6 +93,7 @@ internal static partial class ConversationBranchChecks
     public static void RunMemberActivity(string? output)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckFriendsResizeMeasure();
         CheckMemberActivityAppend();
         using (var fixture = Phase1MainWindowFixture.Open())
         {
@@ -80,6 +123,40 @@ internal static partial class ConversationBranchChecks
                 v.DataContext is FriendActivityBubbleViewModel activity && activity.Member == fixture.Bob);
             Assert(!((Button)other.FindName("StepButton")).IsVisible, "member without a plan reserved a step row");
             var tiles = Descendants<OverviewTileLayout>(fixture.Window).Single(t => t.IsAncestorOf(panel));
+            var who = Descendants<Button>(panel).Single(b => b.Name == "OverflowWho" && b.DataContext == row);
+            var avatar = Descendants<Avatar>(who).Single();
+            var name = Descendants<TextBlock>(panel).Single(t => t.Name == "OverflowName" && t.DataContext == row);
+            var turn = Descendants<Button>(panel).Single(b => b.Name == "OverflowRowTurn" && b.DataContext == row);
+            var runtimeTip = (ToolTip)who.ToolTip;
+            runtimeTip.PlacementTarget = who;
+            runtimeTip.IsOpen = true;
+            try
+            {
+                WaitFor(() => ReferenceEquals(runtimeTip.Content, fixture.Alice.RuntimeCard)
+                    && Descendants<FrameworkElement>(runtimeTip).Any(e => e.Name == "RuntimeCardRoot"), "member avatar runtime hover card");
+            }
+            finally
+            {
+                runtimeTip.IsOpen = false;
+                runtimeTip.ClearValue(ToolTip.PlacementTargetProperty);
+            }
+            var menuAnchor = Descendants<DockPanel>(panel).Single(rowPanel => rowPanel.DataContext == row && rowPanel.ContextMenu is not null);
+            var menu = menuAnchor.ContextMenu;
+            menu.PlacementTarget = menuAnchor;
+            menu.IsOpen = true;
+            try
+            {
+                WaitFor(() => menu.Items.Count > 0, "open member context menu");
+                var headers = menu.Items.OfType<MenuItem>().Select(item => item.Header).ToArray();
+                Assert(headers.Contains(Loc.T("Member.0564")) && !headers.Contains(Loc.T("Chat.Activity.JumpToBubble"))
+                    && !headers.Contains(Loc.T("Chat.0345")) && !headers.Contains(Loc.T("Preview.0266")),
+                    "member context menu did not keep details and omit the three conversation shortcuts");
+            }
+            finally
+            {
+                menu.IsOpen = false;
+                menu.ClearValue(ContextMenu.PlacementTargetProperty);
+            }
             var start = tiles.BeginInteraction(OverviewTileRole.Friends);
             foreach (var width in new[] { 320, 420, 680 })
             {
@@ -96,9 +173,14 @@ internal static partial class ConversationBranchChecks
                 Assert(step.IsVisible && number.IsVisible && title.IsVisible && title.ActualWidth > 0
                     && number.Text == row.LiveActivity!.StepShortBadge && !string.IsNullOrEmpty(title.Text)
                     && title.Text == row.LiveActivity.StepName && Bounds(number).Right <= Bounds(title).Left
+                    && number.FontSize == 14 && title.FontSize == 14
+                    && Equals(step.Background, step.FindResource("Brush.AccentSoft"))
                     && Bounds(number).Top < Bounds(title).Bottom && Bounds(title).Top < Bounds(number).Bottom
-                    && Bounds(title).Right <= panel.ActualWidth && Bounds(step).Bottom <= Bounds(metrics).Top
+                    && Bounds(title).Right <= Bounds(step).Right && Bounds(step).Bottom <= Bounds(metrics).Top
                     && (!summary.IsVisible || summary.Text != title.Text), $"step label missing, duplicated or misplaced at {width}");
+                Assert(avatar.Size == 40 && name.FontSize == 14 && turn.IsVisible && turn.ActualHeight == 38
+                    && Math.Abs(Bounds(turn).Top + turn.ActualHeight / 2 - (Bounds(surface).Top + surface.ActualHeight / 2)) <= 1,
+                    $"member avatar, name or turn button did not keep its size and alignment at {width}");
                 var badges = new[] { "LiveCacheHitMetric", "ElapsedMetric", "LiveThroughputMetric" }
                     .Select(name => (Border)metric.FindName(name)).ToArray();
                 foreach (var badge in badges)

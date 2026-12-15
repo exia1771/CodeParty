@@ -102,17 +102,15 @@
 
     <StackPanel>
         <Button x:Name="StepButton" Style="{StaticResource CountChipBtn}" Click="OnStepClick"
-                HorizontalAlignment="Left" Padding="0" Background="Transparent"
+                HorizontalAlignment="Left" Height="28" Padding="6,0" FontSize="14"
+                Background="{DynamicResource Brush.AccentSoft}" Foreground="{DynamicResource Brush.AccentStrong}"
                 ToolTip="{Binding StepBadge}" AutomationProperties.Name="{Binding StepAccessibleName}"
                 Visibility="{Binding HasStep, Converter={StaticResource VisibleWhen}}">
             <DockPanel>
-                <Border CornerRadius="6" Padding="5,2" Background="{DynamicResource Brush.AccentSoft}">
-                    <TextBlock x:Name="StepNumberText" Text="{Binding StepShortBadge}"
-                               Foreground="{DynamicResource Brush.AccentStrong}" />
-                </Border>
+                <TextBlock x:Name="StepNumberText" DockPanel.Dock="Left" Text="{Binding StepShortBadge}" VerticalAlignment="Center" />
                 <TextBlock x:Name="StepNameText" Text="{Binding StepName}" TextTrimming="CharacterEllipsis"
-                           VerticalAlignment="Center" Margin="7,0,4,0" FontWeight="Normal"
-                           Foreground="{DynamicResource Brush.Text}" />
+                           VerticalAlignment="Center" Margin="7,0,0,0" FontWeight="Normal"
+                           Visibility="{Binding StepName, Converter={StaticResource VisibleWhen}}" />
             </DockPanel>
         </Button>
         <WrapPanel x:Name="RoundMetrics" SizeChanged="OnMetricsSizeChanged">

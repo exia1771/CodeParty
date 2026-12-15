@@ -170,16 +170,7 @@ public partial class ChatView : UserControl
         if (sender is not Button button || (DataContext as IChatHost)?.SelectedGroup is not { Branches: { } branches } group) return;
         await branches.PermissionSettings.RefreshAsync();
         if (!button.IsVisible || !ReferenceEquals((DataContext as IChatHost)?.SelectedGroup?.Branches, branches)) return;
-        Action? openBrowserSites = branches.CanConfigureBrowserSites()
-            ? () =>
-            {
-                if (ObservedGroup?.Branches?.CreateBrowserSites() is { } sitesModel)
-                {
-                    Members.BrowserSitesWindow.Open(Window.GetWindow(this), sitesModel);
-                }
-            }
-            : null;
-        var menu = PermissionMenu.BuildSessionMenu(branches.PermissionSettings, PermissionMenu.CreateScope(button, group), openBrowserSites);
+        var menu = PermissionMenu.BuildSessionMenu(branches.PermissionSettings, PermissionMenu.CreateScope(button, group));
         menu.PlacementTarget = button;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
         menu.Closed += (_, _) => { if (ReferenceEquals(button.ContextMenu, menu)) button.ContextMenu = null; };

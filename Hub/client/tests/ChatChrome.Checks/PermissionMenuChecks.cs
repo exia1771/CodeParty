@@ -9,6 +9,7 @@ using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Branches;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
+using HarnessHub.Client.ViewModels.Overview;
 using HarnessHub.Client.Views.Chat;
 using HarnessHub.Client.Views.Overview;
 using HarnessHub.Contracts.Receivers;
@@ -156,10 +157,10 @@ internal static partial class ConversationBranchChecks
             hub.PermissionPolicies[hub.B1] = hub.Policy(hub.B1) with { Members = data };
             Pump(model.RefreshAsync());
 
-            Button? WorkingAvatar() => Descendants<Button>(chat).FirstOrDefault(button =>
-                button is { Name: "FriendAvatarButton", IsVisible: true,
-                    DataContext: FriendActivityBubbleViewModel { IsWorking: true, Member.Name: "小岚" } });
-            WaitFor(() => WorkingAvatar() is not null, "working bubble avatar");
+            Button? WorkingAvatar() => Descendants<Button>(overview).FirstOrDefault(button =>
+                button is { Name: "OverflowWho", IsVisible: true,
+                    DataContext: ActivityRowViewModel { Member.Name: "小岚" } });
+            WaitFor(() => WorkingAvatar() is not null, "working member avatar");
             Assert(chat.FindName("MembersDock") is null, "the retired independent member dock is still mounted");
             CheckMemberMenu(WorkingAvatar()!);
 
@@ -169,7 +170,7 @@ internal static partial class ConversationBranchChecks
                 memberMenu.PlacementTarget = target; memberMenu.IsOpen = true; Track(memberMenu); Drain();
                 var rows = memberMenu.Items.OfType<MenuItem>().ToArray();
                 var headers = string.Join(" | ", rows.Select(item => item.Header is TextBlock text ? text.Text : item.Header?.ToString() ?? "<null>"));
-                Assert(rows.Any(item => Equals(item.Header, "查看详情")) && rows.Any(item => Equals(item.Header, "模型与思考级别"))
+                Assert(rows.Any(item => Equals(item.Header, "查看详情")) && rows.Any(item => Equals(item.Header, MemberSessionAction.Title))
                     && rows.All(item => !Equals(item.Header, "权限") && !Equals(item.Header, "跟随会话设置")),
                     $"avatar retained personal permission actions or lost its existing actions: target={target.Name}, headers=[{headers}]");
                 memberMenu.IsOpen = false;

@@ -945,7 +945,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             SessionFeedback.Visibility = restarted && !string.IsNullOrEmpty(EffectiveGroup?.WorkspaceSessions?.ActionableFeedbackText)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-        }, host: EffectiveHost as IChatHost);
+        }, host: EffectiveHost as IChatHost, includeConversationShortcuts: false);
     }
 
     private void OnKeyDown(object sender, KeyEventArgs args)

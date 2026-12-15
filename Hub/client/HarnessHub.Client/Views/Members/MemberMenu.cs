@@ -19,7 +19,8 @@ namespace HarnessHub.Client.Views.Members;
 public static class MemberMenu
 {
     public static void Build(ContextMenu menu, GroupViewModel? group, MemberViewModel member, ICommand? openDetail,
-        Action<bool>? restarted = null, Action? openModelPicker = null, IChatHost? host = null, Guid? sourceMessageId = null)
+        Action<bool>? restarted = null, Action? openModelPicker = null, IChatHost? host = null, Guid? sourceMessageId = null,
+        bool includeConversationShortcuts = true)
     {
         menu.Items.Clear();
         var currentMember = group?.FindCurrentMember(member);
@@ -37,12 +38,12 @@ public static class MemberMenu
         var failure = FindWorkspaceFailure(group, resolved);
         if (group is not null)
         {
-            AddJumpToActivity(menu, group, resolved);
+            if (includeConversationShortcuts) AddJumpToActivity(menu, group, resolved);
             AddSideQuestion(menu, group, resolved, sourceMessageId);
-            AddModelPicker(menu, group, resolved, openModelPicker);
+            if (includeConversationShortcuts) AddModelPicker(menu, group, resolved, openModelPicker);
             AddReceiverPicker(menu, group, resolved, failure);
             AddWorkspaceFolderPicker(menu, group, failure);
-            AddBrowserSitesAction(menu, group, resolved);
+            if (includeConversationShortcuts) AddBrowserSitesAction(menu, group, resolved);
             AddCloneAction(menu, group, resolved);
         }
 
