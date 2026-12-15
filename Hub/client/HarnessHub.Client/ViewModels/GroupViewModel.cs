@@ -1852,6 +1852,9 @@ public sealed partial class GroupViewModel : ObservableObject
     /// <summary>True while an older page is being inserted above the current history.</summary>
     internal bool IsPrependingHistory { get; private set; }
 
+    /// <summary>Raised once after a batched <see cref="PrependTimeline"/> finishes updating <see cref="Items"/> and <see cref="TimelineItems"/>.</summary>
+    internal event Action? HistoryPrependCompleted;
+
     /// <summary>
     /// Inserts older history (oldest first) right after <paramref name="afterIndex"/>, keeping day labels
     /// unique at the junction and regrouping the first message that used to be on top.
@@ -1903,8 +1906,17 @@ public sealed partial class GroupViewModel : ObservableObject
         }
         finally
         {
-            IsPrependingHistory = false;
+            try
+            {
+                RebuildApprovalRuns();
+            }
+            finally
+            {
+                IsPrependingHistory = false;
+            }
         }
+
+        HistoryPrependCompleted?.Invoke();
     }
 
     /// <summary>The day turned: "今天" becomes "昨天" and so on, in labels and in the group list's time.</summary>

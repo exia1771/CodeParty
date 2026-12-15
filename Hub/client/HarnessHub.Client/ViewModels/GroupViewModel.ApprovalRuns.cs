@@ -12,7 +12,8 @@ public sealed partial class GroupViewModel
     private sealed class TimelineCollection : ObservableCollection<ChatItemViewModel>, ChatScroll.IScrollAnchorPolicy
     {
         public bool SuppressInsertHold { get; set; }
-        public event Action? PreserveViewportRequested { add { } remove { } }
+        public bool IsPrependingHistory { get; set; }
+        public event Action<int?>? PreserveViewportRequested { add { } remove { } }
     }
 
     private readonly TimelineCollection timelineItems = [];
@@ -233,6 +234,7 @@ public sealed partial class GroupViewModel
 
     private void OnApprovalSourceChanged(object? sender, NotifyCollectionChangedEventArgs args)
     {
+        if (IsPrependingHistory) return;
         // Ordinary append remains O(1); only the trailing approval segment needs regrouping.
         if (args.Action == NotifyCollectionChangedAction.Add && args.NewStartingIndex == Items.Count - 1 && args.NewItems?.Count == 1)
         {
@@ -328,7 +330,16 @@ public sealed partial class GroupViewModel
             }
         }
 
-        SyncApprovalProjection(next);
+        var previousPrepending = timelineItems.IsPrependingHistory;
+        timelineItems.IsPrependingHistory = IsPrependingHistory;
+        try
+        {
+            SyncApprovalProjection(next);
+        }
+        finally
+        {
+            timelineItems.IsPrependingHistory = previousPrepending;
+        }
         projectedThreadItems.Clear();
         foreach (var (key, list) in nextProjected) projectedThreadItems[key] = list;
     }

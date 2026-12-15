@@ -99,7 +99,8 @@ public static class ChatScroll
     internal interface IScrollAnchorPolicy
     {
         bool SuppressInsertHold { get; }
-        event Action? PreserveViewportRequested;
+        bool IsPrependingHistory { get; }
+        event Action<int?>? PreserveViewportRequested;
     }
 
     internal static bool FollowsEnd(ItemsControl list) =>
@@ -305,6 +306,7 @@ public static class ChatScroll
         private readonly ItemsControl list;
         private ScrollViewer? viewer;
         private const int MaxSettlePasses = 4;
+        private const int MaxAnchorSettlePasses = 8;
 
         private bool atBottom = true;
         private bool held;
@@ -318,6 +320,7 @@ public static class ChatScroll
         private EventHandler? contentSettleLayout;
         private bool inContentSettleLayout;
         private readonly Dictionary<FrameworkElement, int> renderingBodies = [];
+        private readonly HashSet<object> heldAnchorItems = new(ReferenceEqualityComparer.Instance);
         private int contentUpdateSerial;
         private Action? revealCanceled;
         private bool holdingExpansion;
@@ -344,9 +347,12 @@ public static class ChatScroll
             list.Unloaded += (_, _) => Detach();
             // Creating a thread can insert its original message and divider above the
             // held activity. Keep the row alive until its scroll offset is corrected.
+            // During a history prepend hold, also keep the currently visible anchor rows
+            // realized so their measured rich-text heights survive the pre-render settle.
             VirtualizingStackPanel.AddCleanUpVirtualizedItemHandler(list, (_, args) =>
             {
                 if (args.UIElement == expansionContainer && args.Value is FriendActivityBubbleViewModel) args.Cancel = true;
+                else if (held && args.Value is not null && heldAnchorItems.Contains(args.Value)) args.Cancel = true;
             });
             list.PreviewMouseWheel += OnMouseWheel;
             list.PreviewKeyDown += OnKeyDown;
@@ -473,6 +479,7 @@ public static class ChatScroll
             following = false;
             followSettling = false;
             held = false;
+            heldAnchorItems.Clear();
             revealing = false;
             StopHoldingExpansion();
             canceled?.Invoke();
@@ -495,8 +502,8 @@ public static class ChatScroll
             if (viewer is null || !args.TargetRect.IsEmpty || args.TargetObject is not FrameworkElement element
                 || !element.IsVisible || OwningViewer(element) != viewer) return;
             // VirtualizingPanel can request the whole item while ScrollIntoView realizes it. The
-            // current reveal will position its bounded target; this is not new keyboard input.
-            if (revealing) { args.Handled = true; return; }
+            // current reveal or history hold will position its bounded target; this is not new keyboard input.
+            if (revealing || held) { args.Handled = true; return; }
             // WPF focuses an entire RichTextBox/ListBoxItem on the first click. A partially visible tall
             // bubble must retain its current reading position. Explicit bounded navigation remains intact.
             var top = element.TranslatePoint(default, viewer).Y;
@@ -758,12 +765,19 @@ public static class ChatScroll
             var candidates = VisibleItems(insertedAt ?? -1);
             var extent = viewer.ExtentHeight;
             var offset = viewer.VerticalOffset;
+            heldAnchorItems.Clear();
+            foreach (var candidate in candidates)
+            {
+                heldAnchorItems.Add(candidate.Item);
+            }
+
             held = true;
             var current = operation;
             Schedule(current, () =>
             {
                 if (viewer is null)
                 {
+                    heldAnchorItems.Clear();
                     held = false;
                     return;
                 }
@@ -777,16 +791,17 @@ public static class ChatScroll
                 if (insertedAt is not null)
                 {
                     // Rough first step: history inserted above pushed the content down by about this much.
-                    viewer.ScrollToVerticalOffset(offset + (viewer.ExtentHeight - extent));
+                    viewer.ScrollToVerticalOffset(Math.Max(0, offset + (viewer.ExtentHeight - extent)));
                 }
 
                 // A candidate can disappear in the same change (a day label merged at the junction).
                 if (candidates.FirstOrDefault(candidate => list.Items.Contains(candidate.Item)) is { Item: not null } anchor)
                 {
-                    Settle(current, anchor.Item, anchor.Bottom, pass: 0);
+                    SettleAnchor(current, anchor.Item, anchor.Bottom);
                 }
                 else
                 {
+                    heldAnchorItems.Clear();
                     held = false;
                 }
             });
@@ -795,45 +810,56 @@ public static class ChatScroll
         /// <summary>
         /// Lines the anchor's bottom edge up with where it was. The bottom, not the top: an anchor can
         /// lose its name header when older messages from the same author join its group, and its text
-        /// must not move when that happens.
+        /// must not move when that happens. Converges inside the DataBind pass before the first rendered
+        /// frame so the reader never sees a flashed intermediate jump.
         /// </summary>
-        private void Settle(int current, object item, double bottom, int pass)
+        private void SettleAnchor(int current, object item, double bottom)
         {
             if (viewer is null)
             {
+                heldAnchorItems.Clear();
                 held = false;
                 return;
             }
 
-            viewer.UpdateLayout();
-            if (current != operation || viewer is null)
+            var realizedRetries = 0;
+            for (var pass = 0; pass <= MaxAnchorSettlePasses; pass++)
             {
-                return;
-            }
-
-            if (list.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement container && container.IsVisible)
-            {
-                var delta = container.TranslatePoint(default, viewer).Y + container.ActualHeight - bottom;
-                if (Math.Abs(delta) < 0.5 || pass >= MaxSettlePasses)
+                viewer.UpdateLayout();
+                if (current != operation || viewer is null)
                 {
-                    held = false;
                     return;
                 }
 
-                viewer.ScrollToVerticalOffset(viewer.VerticalOffset + delta);
-            }
-            else if (pass == 0 && list is ListBox listBox)
-            {
-                // The estimate overshot past the realized range: realize the anchor, then measure.
-                listBox.ScrollIntoView(item);
-            }
-            else
-            {
-                held = false;
-                return;
+                if (list.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement container
+                    && container.IsVisible && container.ActualHeight > 0)
+                {
+                    var top = container.TranslatePoint(default, viewer).Y;
+                    var delta = top + container.ActualHeight - bottom;
+                    if (Math.Abs(delta) < 0.5 || pass >= MaxAnchorSettlePasses)
+                    {
+                        break;
+                    }
+
+                    viewer.ScrollToVerticalOffset(Math.Max(0, viewer.VerticalOffset + delta));
+                }
+                else if (realizedRetries < 2 && list is ListBox listBox)
+                {
+                    // The estimate overshot past the realized range: realize the anchor, then measure.
+                    realizedRetries++;
+                    listBox.ScrollIntoView(item);
+                }
+                else
+                {
+                    break;
+                }
             }
 
-            Schedule(current, () => Settle(current, item, bottom, pass + 1));
+            if (current == operation)
+            {
+                heldAnchorItems.Clear();
+                held = false;
+            }
         }
 
         /// <summary>
@@ -925,7 +951,7 @@ public static class ChatScroll
             anchorPolicy = null;
         }
 
-        private void OnPreserveViewportRequested() => Hold(insertedAt: null);
+        private void OnPreserveViewportRequested(int? insertedAt) => Hold(insertedAt);
 
         private void OnMouseWheel(object sender, MouseWheelEventArgs eventArgs)
         {
@@ -1153,6 +1179,23 @@ public static class ChatScroll
             CheckUnseenVisibility(reachedBottom);
         }
 
+        private bool IsTailBeforeTrailingActivity(int newStartingIndex, int newCount)
+        {
+            if (newStartingIndex < 0) return false;
+            if (list.ItemsSource is IScrollAnchorPolicy { IsPrependingHistory: true }) return false;
+            var afterStart = newStartingIndex + newCount;
+            if (afterStart >= list.Items.Count) return true;
+            for (var index = afterStart; index < list.Items.Count; index++)
+            {
+                if (list.Items[index] is not FriendActivityBubbleViewModel)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs eventArgs)
         {
             if (eventArgs.Action == NotifyCollectionChangedAction.Reset)
@@ -1179,14 +1222,18 @@ public static class ChatScroll
                 return;
             }
 
-            var appended = eventArgs.NewStartingIndex < 0
-                || eventArgs.NewStartingIndex >= list.Items.Count - eventArgs.NewItems.Count;
+            var hasChatChild = eventArgs.NewItems.Cast<object>().Any(item => item is MessageItemViewModel { IsChatChild: true });
+            var isPrepending = list.ItemsSource is IScrollAnchorPolicy { IsPrependingHistory: true };
+            var appended = !hasChatChild && !isPrepending
+                && (eventArgs.NewStartingIndex < 0
+                    || eventArgs.NewStartingIndex >= list.Items.Count - eventArgs.NewItems.Count
+                    || IsTailBeforeTrailingActivity(eventArgs.NewStartingIndex, eventArgs.NewItems.Count));
             if (!appended)
             {
                 // Expanded replies are interleaved by server time. A late one can
                 // land above or below the reader, so preserve the visible row
                 // without assuming that the whole extent change occurred above.
-                if (eventArgs.NewItems is [MessageItemViewModel { IsChatChild: true }])
+                if (hasChatChild)
                 {
                     Hold(insertedAt: null);
                     return;

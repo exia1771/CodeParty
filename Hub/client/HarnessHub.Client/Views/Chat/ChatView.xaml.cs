@@ -611,7 +611,8 @@ public partial class ChatView : UserControl
             and not HistoryEdgeViewModel
             and not FlatThreadBarViewModel
             and not OldRoundActivityViewModel
-            and not MessageItemViewModel { IsReply: true };
+            and not MessageItemViewModel { IsReply: true }
+            and not FriendActivityBubbleViewModel { CurrentMessage: null, HasPendingInteractions: false };
     }
 
     private static bool IsChatItemsSource(object? itemsSource, GroupViewModel group) =>

@@ -492,6 +492,26 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            var repeatArg = args.FirstOrDefault(a => a.StartsWith("--repeat=", StringComparison.OrdinalIgnoreCase));
+            var repeatCount = repeatArg is not null && int.TryParse(repeatArg[9..], out var parsedRepeat) && parsedRepeat > 0 ? parsedRepeat : 1;
+            if (args.Contains("--scroll-semantics-prepend-only"))
+            {
+                ScrollSemanticsAcceptanceChecks.RunPrependOnly(repeatCount);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--scroll-semantics-tail-activity-only"))
+            {
+                ScrollSemanticsAcceptanceChecks.RunTailActivityOnly(repeatCount);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
+            if (args.Contains("--scroll-semantics-acceptance-only"))
+            {
+                ScrollSemanticsAcceptanceChecks.RunAll(repeatCount);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--turn-controls-only"))
             {
                 ReceiverTurnControlsChecks.Run(output);

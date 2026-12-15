@@ -21,11 +21,12 @@ public sealed class ChatStreamProjection : IDisposable
     private sealed class ChatItemCollection : ObservableCollection<ChatItemViewModel>, ChatScroll.IScrollAnchorPolicy, IChatItemMotionSource
     {
         public bool SuppressInsertHold { get; set; }
-        public event Action? PreserveViewportRequested;
+        public bool IsPrependingHistory { get; set; }
+        public event Action<int?>? PreserveViewportRequested;
         public event Action<ChatItemViewModel>? ItemRemoving;
         public event Action<ChatItemArrival>? ItemArrived;
         public event Action? AnimationsCanceled;
-        public void RequestPreserveViewport() => PreserveViewportRequested?.Invoke();
+        public void RequestPreserveViewport(int? insertedAt = null) => PreserveViewportRequested?.Invoke(insertedAt);
         public void RaiseItemRemoving(ChatItemViewModel item) => ItemRemoving?.Invoke(item);
         public void RaiseItemArrived(ChatItemArrival arrival) => ItemArrived?.Invoke(arrival);
         public void CancelAnimations() => AnimationsCanceled?.Invoke();
@@ -62,6 +63,7 @@ public sealed class ChatStreamProjection : IDisposable
     private Guid? trackedBranchId;
     private bool rebuilding;
     private bool pendingRebuild;
+    private bool pendingHistoryPrepend;
     private bool activityRowsChanged;
     private bool disposed;
     private bool suppressAnimationsForRebuild = true;
@@ -75,6 +77,7 @@ public sealed class ChatStreamProjection : IDisposable
 
         group.TimelineItems.CollectionChanged += OnSourceCollectionChanged;
         group.Items.CollectionChanged += OnSourceCollectionChanged;
+        group.HistoryPrependCompleted += OnHistoryPrependCompleted;
         group.Activity.AllRows.CollectionChanged += OnActivityRowsChanged;
         group.Activity.PropertyChanged += OnActivityChanged;
         group.Work.Changed += OnWorkChanged;
@@ -221,10 +224,17 @@ public sealed class ChatStreamProjection : IDisposable
 
     private void OnSourceCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
     {
+        if (group.IsPrependingHistory) return;
         // ApprovalRuns already mirrored ordinary appends into TimelineItems synchronously.
         // An approval can instead join an existing run without changing the timeline.
         if (ReferenceEquals(sender, group.Items) && args.Action == NotifyCollectionChangedAction.Add
             && args.NewItems is [MessageItemViewModel] && args.NewStartingIndex == group.Items.Count - 1) return;
+        Rebuild();
+    }
+
+    private void OnHistoryPrependCompleted()
+    {
+        pendingHistoryPrepend = true;
         Rebuild();
     }
 
@@ -394,8 +404,10 @@ public sealed class ChatStreamProjection : IDisposable
             do
             {
                 pendingRebuild = false;
-                RebuildCore(suppress || group.IsHistoryLoading || group.IsPrependingHistory);
-                suppress |= group.IsHistoryLoading || group.IsPrependingHistory;
+                var isHistoryPrepend = pendingHistoryPrepend || group.IsPrependingHistory;
+                pendingHistoryPrepend = false;
+                RebuildCore(suppress || group.IsHistoryLoading || isHistoryPrepend, isHistoryPrepend);
+                suppress |= group.IsHistoryLoading || isHistoryPrepend;
             }
             while (pendingRebuild && !disposed);
         }
@@ -405,7 +417,7 @@ public sealed class ChatStreamProjection : IDisposable
         }
     }
 
-    private void RebuildCore(bool suppress)
+    private void RebuildCore(bool suppress, bool isHistoryPrepend = false)
     {
         suppressAnimations = suppress;
         createdLiveBubbles.Clear();
@@ -902,7 +914,7 @@ public sealed class ChatStreamProjection : IDisposable
             bubblesByKey.Remove(staleKey);
         }
 
-        ArrangeConversations(messageIndex, threadByReply, messageAnchors, positions, hostedCards, timedBubbles);
+        ArrangeConversations(messageIndex, threadByReply, messageAnchors, positions, hostedCards, timedBubbles, isHistoryPrepend);
     }
 
     private bool IsExpanded(MessageItemViewModel root) =>
@@ -914,7 +926,8 @@ public sealed class ChatStreamProjection : IDisposable
         Dictionary<MessageItemViewModel, Guid> anchors,
         Dictionary<FriendActivityBubbleViewModel, Guid> positions,
         HashSet<InteractionCardViewModel> hostedCards,
-        List<FriendActivityBubbleViewModel> timedBubbles)
+        List<FriendActivityBubbleViewModel> timedBubbles,
+        bool isHistoryPrepend = false)
     {
         // Only the native thread determines parentage. A steering receipt can
         // refer to a reply inside that thread, or even to an unrelated topic.
@@ -1198,7 +1211,7 @@ public sealed class ChatStreamProjection : IDisposable
         {
             items.RequestPreserveViewport();
         }
-        SyncCollection(next);
+        SyncCollection(next, isHistoryPrepend);
         if (returnedMessages is { Count: > 0 })
         {
             var pending = returnedMessages;
@@ -1276,7 +1289,7 @@ public sealed class ChatStreamProjection : IDisposable
         _ => null
     };
 
-    private void SyncCollection(IReadOnlyList<ChatItemViewModel> next)
+    private void SyncCollection(IReadOnlyList<ChatItemViewModel> next, bool isHistoryPrepend)
     {
         if (SameSequence(next))
         {
@@ -1284,9 +1297,20 @@ public sealed class ChatStreamProjection : IDisposable
             return;
         }
 
+        if (isHistoryPrepend)
+        {
+            var firstDiff = 0;
+            var shared = Math.Min(items.Count, next.Count);
+            while (firstDiff < shared && ReferenceEquals(items[firstDiff], next[firstDiff])) firstDiff++;
+            // Requested before mutation: existing items at index >= firstDiff (i.e. > firstDiff - 1) are shifted down.
+            items.RequestPreserveViewport(firstDiff - 1);
+        }
+
         var nextSet = new HashSet<ChatItemViewModel>(next, ReferenceEqualityComparer.Instance);
         var previousSuppress = items.SuppressInsertHold;
+        var previousPrepending = items.IsPrependingHistory;
         items.SuppressInsertHold = true;
+        items.IsPrependingHistory = isHistoryPrepend;
         try
         {
             for (var i = items.Count - 1; i >= 0; i--)
@@ -1332,6 +1356,7 @@ public sealed class ChatStreamProjection : IDisposable
         finally
         {
             items.SuppressInsertHold = previousSuppress;
+            items.IsPrependingHistory = previousPrepending;
         }
 
         foreach (var bubble in bubblesByKey.Values)
@@ -1378,6 +1403,7 @@ public sealed class ChatStreamProjection : IDisposable
         disposed = true;
         group.TimelineItems.CollectionChanged -= OnSourceCollectionChanged;
         group.Items.CollectionChanged -= OnSourceCollectionChanged;
+        group.HistoryPrependCompleted -= OnHistoryPrependCompleted;
         group.Activity.AllRows.CollectionChanged -= OnActivityRowsChanged;
         group.Activity.PropertyChanged -= OnActivityChanged;
         group.Work.Changed -= OnWorkChanged;
