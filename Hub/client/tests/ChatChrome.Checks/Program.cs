@@ -512,6 +512,12 @@ internal static class Program
                 Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
                 return 0;
             }
+            if (args.Contains("--long-chat-pageup-only"))
+            {
+                LongChatPageUpChecks.Run(repeatCount);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--turn-controls-only"))
             {
                 ReceiverTurnControlsChecks.Run(output);
