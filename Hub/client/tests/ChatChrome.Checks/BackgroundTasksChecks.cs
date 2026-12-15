@@ -23,7 +23,7 @@ using HarnessHub.Contracts.Events;
 using HarnessHub.Contracts.Receivers;
 
 /// <summary>
-/// 后台任务 (receiver-background-tasks.md, 2026-11-05): header button + running badge + branch-scoped flyout, the poller
+/// Background tasks are reached through search. The member panel shows only live subagents.
 /// that follows the viewed branch, and the honest states (上次 / 状态未确认 / unknown never 0). All data is fixed synthetic
 /// text ("合成"); window titles say "synthetic". Nothing is read from a real receiver.
 /// </summary>
@@ -57,7 +57,7 @@ internal static class BackgroundTasksChecks
         var views = tasks.Items.Select(item => item.Row.Source).ToList();
         var helper = views.Single(view => view.Task.Id == "bg-alice-sub1");
         var command = views.Single(view => view.Task.Id == "bg-alice-cmd1");
-        views.Add(helper with { Task = helper.Task with { Id = "helper-2", Title = "布局检查", Status = "completed" } });
+        views.Add(helper with { Task = helper.Task with { Id = "helper-2", Title = "布局检查" } });
         views.Add(command with { Task = command.Task with { Id = "command-2", Title = "构建检查", Status = "completed" } });
         // Same task id on another friend's receiver.
         views.Add(command with { AgentId = bob, AgentName = fixture.Bob.Name, MembershipId = Guid.NewGuid(),
@@ -70,10 +70,13 @@ internal static class BackgroundTasksChecks
         var memberPanel = chat.MemberPanel!;
         var panel = (BackgroundTasksPanelView)memberPanel.FindName("BackgroundTasksView");
         var list = (ListBox)panel.FindName("TaskList");
-        var bubble = Descendants<FriendActivityBubbleView>(chat)
+        if (!memberPanel.IsVisible) Invoke((Button)chat.FindName("MembersAndTasksButton"));
+        WaitFor(() => memberPanel.IsVisible);
+        var bubble = Descendants<FriendActivityBubbleView>(memberPanel)
             .Single(view => view.DataContext is FriendActivityBubbleViewModel { IsHistoricalSnapshot: false } model && model.AgentId == alice);
 
-        foreach (var buttonName in new[] { "SubagentsCountButton", "BackgroundTasksCountButton" })
+        Assert(bubble.FindName("BackgroundTasksCountButton") is null, "member offered all background tasks");
+        const string buttonName = "SubagentsCountButton";
         {
             var button = (Button)bubble.FindName(buttonName);
             Invoke(button);
@@ -83,9 +86,9 @@ internal static class BackgroundTasksChecks
                 .SelectMany(source => Descendants<ContextMenu>(source.RootVisual!))
                 .Single(m => m.IsOpen && m.PlacementTarget == button);
             var entries = menu.Items.OfType<MenuItem>().ToArray();
-            Assert(entries.Length == 3 && entries.Take(2).All(entry => entry.Header is BackgroundTaskItemViewModel),
-                "expected two tasks followed by the all-tasks entry");
-            foreach (var entry in entries.Take(2))
+            Assert(entries.Length == 2 && entries.All(entry => entry.Header is BackgroundTaskItemViewModel { IsSubagent: true }),
+                "member menu should contain only the two live subagents");
+            foreach (var entry in entries)
             {
                 var task = (BackgroundTaskItemViewModel)entry.Header;
                 var labels = Descendants<TextBlock>(entry).Where(label => label.IsVisible).ToList();
@@ -96,8 +99,8 @@ internal static class BackgroundTasksChecks
             }
             if (screenshots is not null) Pause(250);
             Phase1MainWindowFixture.SaveElement(menu, screenshots, buttonName + ".png");
-            entries.Last().RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             menu.IsOpen = false;
+            memberPanel.ShowBackgroundTasks(agentId: alice, animate: false);
             WaitFor(() => memberPanel.IsShowingBackgroundTasks && panel.IsVisible);
             Assert(list.Items.Count == 5 && list.Items.Cast<BackgroundTaskItemViewModel>().All(item => item.Owner.AgentId == alice)
                 && tasks.Items.Count == 6 && tasks.Visible.Count == 6, "friend scope leaked or filtered the conversation");
@@ -105,10 +108,10 @@ internal static class BackgroundTasksChecks
             Phase1MainWindowFixture.SaveElement(memberPanel, screenshots, "tasks-one-friend.png");
             ((RadioButton)panel.FindName("FilterFinished")).IsChecked = true;
             Drain();
-            Assert(list.Items.Count == 2 && tasks.ShowsAll, "scoped status segment leaked into other windows");
+            Assert(list.Items.Count == 1 && tasks.ShowsAll, "scoped status segment leaked into other windows");
             Invoke((Button)panel.FindName("BackButton"));
             Drain();
-            Invoke((Button)memberPanel.FindName("BackgroundTasksOpenButton"));
+            memberPanel.ShowBackgroundTasks(animate: false);
             Drain();
             Assert(list.Items.Count == 6 && list.Items.Cast<BackgroundTaskItemViewModel>().Any(item => item.Owner.AgentId == bob),
                 "members entry did not restore all friends");
@@ -129,7 +132,7 @@ internal static class BackgroundTasksChecks
         tasks.Reveal(tasks.Items.Single().Key);
         Drain();
         Assert(list.Items.Count == 1 && list.Items[0] == tasks.Items.Single(), "search reveal retained the previous friend scope");
-        Console.WriteLine("PASS: both activity menus, status before name, two friends, local counts, live removal and search reveal");
+        Console.WriteLine("PASS: live subagent menu, status before name, local counts, removal and search reveal");
     }
 
     private static void CheckCommandTextScrollbars(string? screenshots)
@@ -423,13 +426,9 @@ internal static class BackgroundTasksChecks
         var (window, card) = Show(group, 364, 620, "HarnessHub synthetic background tasks");
         try
         {
-            var open = (Button)card.FindName("BackgroundTasksOpenButton");
-            var badge = (Border)card.FindName("BackgroundTasksBadge");
-            Assert(badge.IsVisible && Descendants<TextBlock>(badge).Single().Text == "2", "running badge missing or not a number");
-            Assert(new ButtonAutomationPeer(open).GetName() == "后台任务（2 个运行中）", "header button lost its accessible name");
-            Save(window.Content as FrameworkElement, screenshots, "background-button.png");
-
-            Invoke(open);
+            Assert(card.FindName("BackgroundTasksOpenButton") is null && card.FindName("BackgroundTasksBadge") is null,
+                "removed all-task entry remained visible");
+            card.ShowBackgroundTasks();
             WaitFor(() => card.IsShowingBackgroundTasks && model.IsOpen);
             var panel = (BackgroundTasksPanelView)card.FindName("BackgroundTasksView");
             var list = (ListBox)panel.FindName("TaskList");
@@ -474,7 +473,8 @@ internal static class BackgroundTasksChecks
             Drain();
             Assert(Keyboard.FocusedElement is Button { DataContext: var next } && ReferenceEquals(next, model.Visible[1]), "Down did not move to the next card");
             Escape(header);
-            WaitFor(() => !card.IsShowingBackgroundTasks && !model.IsOpen && open.IsKeyboardFocused);
+            WaitFor(() => !card.IsShowingBackgroundTasks && !model.IsOpen
+                && Keyboard.FocusedElement is Button { Name: "OverflowWho" });
 
             // Reveal from a search hit: opens in-card, switches the filter to show it, expands and focuses it.
             model.Filter = BackgroundTaskFilter.Running;
@@ -500,7 +500,7 @@ internal static class BackgroundTasksChecks
             // Narrow card width: nothing overflows sideways.
             window.Width = 280;
             Drain();
-            Invoke(open);
+            card.ShowBackgroundTasks();
             WaitFor(() => card.IsShowingBackgroundTasks);
             AssertInside(panel, list);
             Save(card, screenshots, "background-flyout-narrow.png");
@@ -512,7 +512,7 @@ internal static class BackgroundTasksChecks
             {
                 WithPalette(palette, () =>
                 {
-                    Invoke(open);
+                    card.ShowBackgroundTasks();
                     WaitFor(() => card.IsShowingBackgroundTasks);
                     Save(card, screenshots, $"background-flyout-{palette.ToLowerInvariant()}.png");
                     card.ShowMembers(restoreFocus: false, animate: false);
@@ -521,7 +521,7 @@ internal static class BackgroundTasksChecks
             }
         }
         finally { window.Close(); }
-        Console.WriteLine("PASS: background in-card panel (badge, UIA, virtualized cards, command window, copy, keyboard, Esc focus, reveal now / later, narrow, dark, high contrast)");
+        Console.WriteLine("PASS: background in-card panel (UIA, virtualized cards, command window, copy, keyboard, Esc focus, reveal now / later, narrow, dark, high contrast)");
     }
 
     private static void CheckEmptyAndStates(string? screenshots)
@@ -534,9 +534,7 @@ internal static class BackgroundTasksChecks
         var (window, card) = Show(group, 364, 560, "HarnessHub synthetic background tasks empty");
         try
         {
-            var badge = (Border)card.FindName("BackgroundTasksBadge");
-            Assert(!badge.IsVisible, "badge shown with nothing running");
-            Invoke((Button)card.FindName("BackgroundTasksOpenButton"));
+            card.ShowBackgroundTasks();
             WaitFor(() => card.IsShowingBackgroundTasks);
             var panel = (BackgroundTasksPanelView)card.FindName("BackgroundTasksView");
             Assert(Descendants<TextBlock>(panel).Any(text => text.IsVisible && text.Text == "正在读取这个会话的后台任务…"), "loading state missing");
@@ -1242,8 +1240,7 @@ internal static class BackgroundTasksChecks
         SubagentActivityWindow? subWindow = null;
         try
         {
-            var openButton = (Button)card.FindName("BackgroundTasksOpenButton");
-            Invoke(openButton);
+            card.ShowBackgroundTasks();
             WaitFor(() => card.IsShowingBackgroundTasks);
             var panel = (BackgroundTasksPanelView)card.FindName("BackgroundTasksView");
             var taskList = (ListBox)panel.FindName("TaskList");
@@ -1426,7 +1423,6 @@ internal static class BackgroundTasksChecks
             var mainChat = (ChatView)main.FindName("ChatView");
             var mainOverview = (HarnessHub.Client.Views.Overview.OverviewPanel)main.FindName("OverviewPane");
             var mainFriends = (ActivityOverflowView)mainOverview.FindName("FriendsList");
-            var mainBgOpen = (Button)mainFriends.FindName("BackgroundTasksOpenButton");
             var mainBgPanel = (BackgroundTasksPanelView)mainFriends.FindName("BackgroundTasksView");
             var mainMembersHost = (FrameworkElement)mainFriends.FindName("GroupHost");
 
@@ -1465,11 +1461,8 @@ internal static class BackgroundTasksChecks
             Drain();
             Invoke((Button)mainChat.FindName("MembersAndTasksButton"));
             Drain();
-            var mainBadge = (Border)mainFriends.FindName("BackgroundTasksBadge");
-            var badgeText = Descendants<TextBlock>(mainBadge).SingleOrDefault()?.Text;
-            Assert(mainOverview.IsVisible && mainBgOpen.IsVisible && mainFriends.IsShown
-                && mainBadge.IsVisible && badgeText == "2",
-                "「全部成员」 tile background button or live running badge is not visible when tiles are shown");
+            Assert(mainOverview.IsVisible && mainFriends.IsShown && mainFriends.FindName("BackgroundTasksOpenButton") is null,
+                "member tile should not offer all background tasks");
 
             // Attach a controlled history loader to verify live same-ID updates when main card switches back to 「全部成员」,
             // conversation-switch window closing, and 0 extra history RPCs when no window and no background page are visible.
@@ -1494,7 +1487,7 @@ internal static class BackgroundTasksChecks
 
             // 3a. Reduced motion: instant in-card switch, no slide animation.
             HarnessHub.Client.Behaviors.Motion.SetUserReduced(true);
-            Invoke(mainBgOpen);
+            mainFriends.ShowBackgroundTasks();
             Drain();
             Assert(mainFriends.IsShowingBackgroundTasks && !mainFriends.LastTransitionAnimated
                 && mainBgPanel.Visibility == Visibility.Visible && mainMembersHost.Visibility == Visibility.Collapsed
@@ -1596,7 +1589,7 @@ internal static class BackgroundTasksChecks
             HarnessHub.Client.Behaviors.Motion.SetUserReduced(false);
             if (!HarnessHub.Client.Behaviors.Motion.IsReduced)
             {
-                Invoke(mainBgOpen);
+                mainFriends.ShowBackgroundTasks();
                 Drain();
                 Assert(mainFriends.IsShowingBackgroundTasks && mainFriends.LastTransitionAnimated,
                     "slide-in transition did not animate when reduced motion was off");
@@ -1636,9 +1629,8 @@ internal static class BackgroundTasksChecks
             var popFriends = (ActivityOverflowView)popOverview.FindName("FriendsList");
             Invoke((Button)popChat.FindName("MembersAndTasksButton"));
             Drain();
-            var popBgOpen = (Button)popFriends.FindName("BackgroundTasksOpenButton");
-            Assert(popChat.FindName("BackgroundTasksSlot") is null && popBgOpen.IsVisible && popFriends.IsShown,
-                "pop-out ChatWindow did not host in-card background entry in its 「全部成员」 tile");
+            Assert(popChat.FindName("BackgroundTasksSlot") is null && popFriends.IsShown
+                && popFriends.FindName("BackgroundTasksOpenButton") is null, "pop-out retained the all-task entry");
 
             // 4a. Pop-out with tiles visible -> in-card switch on pop-out, MainWindow stays on 「全部成员」.
             var targetPopVisible = groupA.Background.Items.Single(item => item.Key.TaskId == "c1");
@@ -1748,7 +1740,6 @@ internal static class BackgroundTasksChecks
         SubagentActivityWindow? historyWindow = null;
         try
         {
-            var openButton = (Button)card.FindName("BackgroundTasksOpenButton");
             var panel = (BackgroundTasksPanelView)card.FindName("BackgroundTasksView");
             var taskList = (ListBox)panel.FindName("TaskList");
 
@@ -1767,7 +1758,7 @@ internal static class BackgroundTasksChecks
             for (var round = 0; round < 6; round++)
             {
                 var sw = Stopwatch.StartNew();
-                Invoke(openButton);
+                card.ShowBackgroundTasks();
                 WaitFor(() => card.IsShowingBackgroundTasks && Descendants<Button>(taskList).Any(b => b.Name == "Header"));
                 Drain();
                 sw.Stop();
@@ -1800,7 +1791,7 @@ internal static class BackgroundTasksChecks
             if (!HarnessHub.Client.Behaviors.Motion.IsReduced)
             {
                 var transitionWatch = Stopwatch.StartNew();
-                Invoke(openButton);
+                card.ShowBackgroundTasks();
                 Drain();
                 Assert(card.IsShowingBackgroundTasks && card.LastTransitionAnimated,
                     "long-list slide-in did not animate when reduced motion was off");

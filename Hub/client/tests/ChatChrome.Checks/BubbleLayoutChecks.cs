@@ -47,11 +47,11 @@ internal static class BubbleLayoutChecks
             var scroll = Descendants<ScrollViewer>(list).First();
             var messages = list.Items.OfType<MessageItemViewModel>().ToArray();
             var activeBubbles = list.Items.OfType<FriendActivityBubbleViewModel>().ToArray();
-            Assert(messages.Length == 5 && activeBubbles.Length == 1
+            Assert(messages.Length == 6 && activeBubbles.Length == 0
                 && messages[0].IsGroupStart && !messages[1].IsGroupStart && !messages[2].IsGroupStart
                 && messages[3].IsGroupStart && !messages[4].IsGroupStart
-                && activeBubbles[0].CurrentMessage?.Body == "换人后重新开始视觉组：头像和名字再次出现。",
-                "consecutive friend/mine grouping flags or anchored latest friend bubble are wrong");
+                && messages[5].IsGroupStart && messages[5].Author == friend,
+                "ordinary publications lost a speaker boundary or were replaced by activity");
 
             scroll.ScrollToTop();
             Pause(300);
@@ -103,10 +103,10 @@ internal static class BubbleLayoutChecks
             Console.WriteLine($"PASS: grouped bubble layout at 760/420, light/dark/high-contrast; class={firstBubble.CornerRadius}, continuation={secondBubble.CornerRadius}, body={longBody.ActualWidth:0}x{longBody.ActualHeight:0}");
         }
         finally { window.Close(); Drain(); }
-        CheckActivityRowReuse();
+        CheckFriendRowReuse();
     }
 
-    private static void CheckActivityRowReuse()
+    private static void CheckFriendRowReuse()
     {
         MemberViewModel Friend(string name) => new(name, "developer", Colors.CadetBlue, Colors.SteelBlue,
             Presence.Idle, "", []) { AgentId = Guid.NewGuid() };
@@ -127,23 +127,21 @@ internal static class BubbleLayoutChecks
             ChatSwitchCoverChecks.WaitReady(history);
             var list = history.ActiveList!;
             var viewer = Descendants<ScrollViewer>(list).First();
-            var rows = list.Items.OfType<FriendActivityBubbleViewModel>().ToArray();
+            var rows = list.Items.OfType<MessageItemViewModel>().TakeLast(2).ToArray();
             var generator = list.ItemContainerGenerator;
-            Assert(rows.Length == 2 && generator.ContainerFromItem(rows[0]) is not null, "expected both activity rows at the end");
-            var newest = (FrameworkElement)generator.ContainerFromItem(rows[1]);
-            var bubble = Descendants<FriendActivityBubbleView>(newest).Single();
+            Assert(rows.Length == 2 && rows[0].Author == a && rows[1].Author == b && rows.All(r => r.IsGroupStart),
+                "the two final authors lost their separate rows");
             viewer.ScrollToTop();
             list.UpdateLayout();
             Drain();
-            Assert(viewer.VerticalOffset < 1 && generator.ContainerFromItem(rows[0]) is null
-                && ReferenceEquals(generator.ContainerFromItem(rows[1]), newest)
-                && newest.TranslatePoint(default, viewer).Y >= viewer.ViewportHeight,
-                "scrolling to the top should keep only the newest activity row offscreen");
-
+            Assert(viewer.VerticalOffset < 1 && generator.ContainerFromItem(rows[0]) is null,
+                "scrolling to the top should virtualize the first friend's row");
             Phase1MainWindowFixture.PumpTask(ChatScroll.ScrollToItemAsync(list, rows[1], CancellationToken.None, () => true));
+            var newest = (FrameworkElement)generator.ContainerFromItem(rows[1]);
             var y = newest.TranslatePoint(default, viewer).Y;
-            Assert(y >= 0 && y < viewer.ViewportHeight && ReferenceEquals(bubble, Descendants<FriendActivityBubbleView>(newest).Single())
-                && ReferenceEquals(bubble.DataContext, rows[1]), "reveal lost the retained bubble or missed the viewport");
+            Assert(y >= 0 && y < viewer.ViewportHeight && Descendants<SelectableMessage>(newest)
+                .Any(body => body.Name == "BodyText" && body.IsVisible && body.DataContext == rows[1]),
+                "reveal missed the latest public message");
             list.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(list)!, Environment.TickCount, Key.Home)
             {
                 RoutedEvent = Keyboard.PreviewKeyDownEvent
@@ -158,9 +156,9 @@ internal static class BubbleLayoutChecks
                 $"offscreen activity stole the reader anchor or cleared unread messages ({viewer.VerticalOffset}, {ChatScroll.GetUnseenCount(list)})");
             group.ResetTimeline();
             ChatSwitchCoverChecks.WaitReady(history);
-            Assert(generator.ContainerFromItem(rows[1]) is null && !list.IsAncestorOf(bubble),
-                "reset kept a stale activity bubble attached");
-            Console.WriteLine("PASS: two activity rows, bounded offscreen reuse, reveal, unread and reset");
+            Assert(generator.ContainerFromItem(rows[1]) is null && !list.Items.Contains(rows[1]),
+                "reset kept a stale message attached");
+            Console.WriteLine("PASS: friend rows, virtualization, reveal, unread and reset");
         }
         finally { window.Close(); Drain(); }
     }

@@ -222,6 +222,14 @@ internal sealed class Phase1MainWindowFixture : IDisposable
                     WindowTokens = new WindowValue { Value = 100_000, Quality = MetricQuality.Reported },
                     Basis = ContextBasis.ExactWindow
                 },
+                Usage = new ReceiverRuntimeUsage
+                {
+                    Coverage = "self",
+                    InputTokens = new CounterValue { Value = 20000, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    CachedInputTokens = new CounterValue { Value = 12400, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    OutputTokens = new CounterValue { Value = 1200, Quality = MetricQuality.Reported, Source = "synthetic" },
+                    ReasoningOutputTokens = new CounterValue { Quality = MetricQuality.Unknown }
+                },
                 OutputThroughput = new ReceiverOutputThroughput
                 {
                     SampleId = "syn-alice-r2",

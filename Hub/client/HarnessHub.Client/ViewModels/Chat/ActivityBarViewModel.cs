@@ -609,6 +609,17 @@ public sealed class ActivityRowViewModel(string key) : ObservableObject
     private string? executionActionId;
     private DateTimeOffset? executionObservedSince;
 
+    private FriendActivityBubbleViewModel? liveActivity;
+    public FriendActivityBubbleViewModel? LiveActivity
+    {
+        get => liveActivity;
+        internal set
+        {
+            if (liveActivity == value) return;
+            liveActivity = value;
+            OnPropertyChanged(nameof(LiveActivity));
+        }
+    }
     public string Key { get; } = key;
     public MemberViewModel? Member => member;
     public bool HasMember => member is not null;

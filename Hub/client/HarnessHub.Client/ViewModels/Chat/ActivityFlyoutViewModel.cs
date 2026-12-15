@@ -64,7 +64,7 @@ public sealed class ActivityFlyoutViewModel : ObservableObject, IDisposable
     public Guid AgentId { get; }
     public string Name => Member.Name;
     public bool IsHistoricalRound => isHistoricalRound;
-    public bool CanPopOut => !isHistoricalRound && Member.AgentId is not null;
+    public bool CanPopOut => sourceBubble is null && Member.AgentId is not null;
     public ActivityFlyoutMode Mode { get; private set; }
     public bool IsPlanMode => Mode == ActivityFlyoutMode.Plan;
     public bool IsActivityMode => Mode == ActivityFlyoutMode.Activity;

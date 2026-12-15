@@ -20,64 +20,31 @@ internal static partial class ConversationBranchChecks
         var group = new GroupViewModel("合成群聊", "固定测试", [Colors.CadetBlue], [], new ProjectMessageChannel(hub.Gateway, hub.ProjectId))
             { ProjectId = hub.ProjectId };
         using var connection = new ProjectConnection(hub.Gateway, group, Dispatcher.CurrentDispatcher, _ => { });
+        hub.SetBaseActiveTurn("小岚", DateTimeOffset.UtcNow.AddSeconds(-4));
         Pump(connection.StartAsync());
         using var layout = new ActivityBarLayout(group.Activity, group);
         var owner = new Window { ShowActivated = false, ShowInTaskbar = false };
         owner.Show();
-        var present = ConfirmWindow.Present;
         try
         {
             var window = ActivityOverflowWindow.Open(owner, new ChatFixture(group), group, layout);
             var overflow = (ActivityOverflowView)window.FindName("OverflowView");
             var member = group.Members.Single(item => item.Name == "小岚");
             var agentId = member.AgentId ?? throw new InvalidOperationException("the synthetic member needs an agent ID");
-            Button? RemoveButton() => Descendants<Button>(overflow).FirstOrDefault(button => button.Name == "OverflowRemoveMember"
-                && button.DataContext is ActivityRowViewModel row && ReferenceEquals(row.Member, member));
-            WaitFor(() => RemoveButton()?.IsVisible == true, "member removal button");
-            var remove = RemoveButton()!;
-            Assert(AutomationProperties.GetName(remove) == $"将 {member.Name} 移出群聊", "the button does not name its member");
-
+            _ = group.ChatItems;
+            var row = group.Activity.AllRows.Single(r => r.Member == member);
+            WaitFor(() => row.LiveActivity is not null && Descendants<Button>(overflow).Any(b => b.Name == "OverflowWho"),
+                "running member");
+            Assert(!Descendants<Button>(overflow).Any(button => button.Name == "OverflowRemoveMember"),
+                "obsolete removal button remained in the member list");
             group.ApplyReadOnly(true, "固定只读原因");
-            WaitFor(() => !remove.IsVisible, "read-only removal hidden");
+            Assert(!group.CanRemoveMember(member), "read-only member removal enabled");
             group.ApplyReadOnly(false, null);
-            WaitFor(() => remove.IsVisible, "editable removal restored");
-
-            ConfirmWindow.Present = dialog =>
-            {
-                Assert(dialog.Owner == window && dialog.Model.Title == "移出群聊"
-                    && dialog.Model.Message.Contains(member.Name, StringComparison.Ordinal)
-                    && dialog.Model.Message.Contains(group.Name, StringComparison.Ordinal),
-                    "the confirmation lost its window, member or group");
-                return false;
-            };
-            Invoke(remove);
-            Drain();
-            Assert(group.Members.Contains(member) && hub.MemberRemovalCalls.Count == 0 && hub.MemberAccessCalls.Count == 0,
-                "cancelling removed the member or changed access");
-
             hub.FailNextMemberRemoval = true;
-            ConfirmWindow.Present = dialog =>
-            {
-                dialog.ShowActivated = false;
-                dialog.Show();
-                try
-                {
-                    dialog.Model.SubmitCommand.Execute(null);
-                    WaitFor(() => !dialog.Model.IsBusy, "failed member removal");
-                    Assert(dialog.IsVisible && !string.IsNullOrWhiteSpace(dialog.Model.Error)
-                        && group.Members.Contains(member) && hub.MemberAccessCalls.Count == 0,
-                        "a failed removal closed the dialog, hid the error or revoked access");
-                    dialog.Model.SubmitCommand.Execute(null);
-                    WaitFor(() => !dialog.IsVisible, "successful member removal");
-                    return null;
-                }
-                finally
-                {
-                    if (dialog.IsVisible) dialog.Close();
-                }
-            };
-            Invoke(remove);
-            WaitFor(() => !group.Members.Contains(member) && RemoveButton() is null, "member list refreshed after removal");
+            Pump(group.RemoveMemberAsync(member));
+            Assert(group.Members.Contains(member) && hub.MemberAccessCalls.Count == 0, "failed removal revoked access");
+            Pump(group.RemoveMemberAsync(member));
+            WaitFor(() => !group.Members.Contains(member) && row.LiveActivity is null, "removed member kept live activity");
             Assert(window.IsVisible && layout.AllMemberRows.Count == 4 && overflow.HeadingText == "全部成员（4）"
                 && hub.MemberRemovalCalls.SequenceEqual([(hub.ProjectId, agentId), (hub.ProjectId, agentId)])
                 && hub.MemberAccessCalls.SequenceEqual([(hub.ProjectId, agentId, false)]),
@@ -85,10 +52,9 @@ internal static partial class ConversationBranchChecks
         }
         finally
         {
-            ConfirmWindow.Present = present;
             owner.Close();
         }
-        Console.WriteLine("PASS: all-member window removes the selected group member with confirmation, errors and refresh");
+        Console.WriteLine("PASS: removal entry absent, removal error, retry and live row cleanup");
     }
 
     internal sealed partial class BranchHub

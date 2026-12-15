@@ -132,7 +132,8 @@ internal static class ConversationLocationChecks
             container.DataContext = target;
             await ChatScroll.ScrollToItemAsync(list, target, CancellationToken.None, () => true);
             host.SelectedGroup = Group();
-            await Until(() => !history.IsPreparing && history.ActiveList?.IsLoaded == true);
+            await Until(() => !history.IsPreparing && history.ActiveList is { IsLoaded: true } current
+                && !ReferenceEquals(current, list) && ReferenceEquals(current.ItemsSource, host.SelectedGroup.ChatItems));
             Assert(Marker(list) is null && Marker(history.ActiveList!) is null, "switching groups retained a marker");
             host.SelectedGroup = group;
             await Until(() => !history.IsPreparing && ReferenceEquals(history.ActiveList?.ItemsSource, group.ChatItems));

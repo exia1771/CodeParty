@@ -94,7 +94,7 @@ internal static class ActivityTimerPerfChecks
         group.DefaultTurnAnchorResolver.ApplyPage(new ActivityAttributionPage(projectId, Guid.Empty, attrs, [], [], []));
         Flush(DispatcherPriority.ApplicationIdle);
 
-        var bubbles = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Where(b => !b.IsHistoricalSnapshot).ToArray();
+        var bubbles = group.ChatStream.ActiveBubbles.Where(b => !b.IsHistoricalSnapshot).ToArray();
         Assert(bubbles.Length == 2, $"expected 2 live bubbles, got {bubbles.Length}");
 
         var monitors = bubbles.Select(b => new BubbleMonitor(b)).ToArray();
@@ -171,7 +171,7 @@ internal static class ActivityTimerPerfChecks
         Flush(DispatcherPriority.ApplicationIdle);
         group.Thinking.SetPaused(true);
 
-        var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().First(b => !b.IsHistoricalSnapshot);
+        var bubble = group.ChatStream.ActiveBubbles.First(b => !b.IsHistoricalSnapshot);
         var row = group.Activity.AllRows.First(r => r.Member?.AgentId == friend.AgentId);
 
         using var mon = new BubbleMonitor(bubble);

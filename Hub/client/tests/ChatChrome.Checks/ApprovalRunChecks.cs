@@ -91,7 +91,7 @@ internal static class ApprovalRunChecks
             ReportedAt = now, ExpiresAt = now.AddMinutes(5)
         }, true, now));
         group.Thinking.Update(group.Members);
-        var bubble = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single();
+        var activity = group.ChatStream.ActiveBubbles.Single();
         var cards = Enumerable.Range(0, 5).Select(i => new InteractionCardViewModel(Guid.NewGuid(), Guid.NewGuid(),
             friend, $"Synthetic approval {i}", now.AddSeconds(i + 1), (_, _) => Task.CompletedTask)).ToArray();
         void Attribute(int index) => group.DefaultTurnAnchorResolver.SetMessageAttribution(null,
@@ -103,21 +103,14 @@ internal static class ApprovalRunChecks
             group.Append(card);
         }
         var run = group.TimelineItems.OfType<ApprovalRunViewModel>().Single();
-        Assert(run.Cards.Count == 5 && group.ChatItems.OfType<ApprovalRunViewModel>().Single().Cards.SequenceEqual(cards.Skip(1))
-            && bubble.CurrentEntry is null && bubble.HistoryEntries.Single().Card == cards[0]
-            && bubble.ShowsHistoryNavigation && !group.ChatItems.Contains(cards[0]), "one answered approval replaced progress or broke a mixed run");
-        Assert(group.ChatStream.ResolveDisplayItem(cards[0].MessageId) == bubble && bubble.CurrentHistoryCard == cards[0],
-            "exact approval message did not select history");
-        Attribute(1);
-        Attribute(2);
+        Assert(group.ChatItems.OfType<ApprovalRunViewModel>().Single() == run && run.Cards.SequenceEqual(cards)
+            && !activity.HistoryEntries.Any(), "approval run escaped the timeline");
+        Assert(group.ChatStream.ResolveDisplayItem(cards[0].MessageId) == run && run.IsCardExpanded,
+            "exact approval lookup did not expand the run");
+        for (var i = 1; i < cards.Length; i++) Attribute(i);
         group.RefreshChatStream();
-        Assert(bubble.CurrentHistoryCard == cards[0] && group.ChatItems.OfType<InteractionCardViewModel>().SequenceEqual(cards.Skip(3))
-            && run.Cards.Count == 5, "late attribution reset selection or hid unrelated approvals");
-        Attribute(3);
-        Attribute(4);
-        group.RefreshChatStream();
-        Assert(bubble.TotalEntryCount == 5 && !group.ChatItems.Any(row => row is InteractionCardViewModel or ApprovalRunViewModel)
-            && group.TimelineItems.Contains(run), "fully attributed approval run remained in chat or disappeared from the timeline");
+        Assert(group.ChatItems.Contains(run) && run.Cards.SequenceEqual(cards) && !activity.HistoryEntries.Any(),
+            "late attribution hid or split the approval run");
         var chat = new ChatView { DataContext = new ChatFixture(group) };
         var window = new Window { Content = chat, Width = 640, Height = 700, ShowActivated = false, ShowInTaskbar = false };
         window.Show();
@@ -126,11 +119,8 @@ internal static class ApprovalRunChecks
             ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
             Phase1MainWindowFixture.PumpTask(chat.NavigateFromListAsync(new ChatNavigationTarget(InteractionId: cards[3].InteractionId)));
             Drain();
-            Assert(bubble.CurrentHistoryCard == cards[3] && Descendants<Border>(chat)
-                .Any(b => b.Name == "HistoryCardPanel" && b.DataContext == cards[3] && b.IsVisible),
-                "timeline navigation failed to render the recorded tool approval");
-            bubble.JumpToLatestCommand.Execute(null);
-            Assert(bubble.CurrentEntry is null && bubble.IsViewingLatest, "returning to activity selected an approval");
+            Assert(run.IsCardExpanded && Descendants<ContentPresenter>(chat)
+                .Any(c => c.DataContext == cards[3] && c.IsVisible), "trajectory jump did not show the requested approval");
         }
         finally { window.Close(); }
     }

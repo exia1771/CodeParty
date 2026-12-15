@@ -753,11 +753,6 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
-        <!-- 第一阶段：消息锚定好友活动气泡（集成历史左右翻页、优先待处理审批卡、真实步骤/进度/详情与列表定位） -->
-        <DataTemplate DataType="{x:Type chat:FriendActivityBubbleViewModel}">
-            <chatViews:FriendActivityBubbleView Loaded="OnChatItemLoaded" Unloaded="OnChatItemUnloaded" DataContextChanged="OnChatItemDataContextChanged" />
-        </DataTemplate>
-
         <!-- 第一阶段：主楼平铺回复折叠摘要条（对齐 chat-mode.html .thread：叠放头像 + 强调色计数 + 细横线 + 右侧展开切换） -->
         <DataTemplate DataType="{x:Type chat:FlatThreadBarViewModel}">
             <StackPanel Margin="60,12,0,4" HorizontalAlignment="Stretch">

@@ -112,7 +112,15 @@ public partial class ChatView : UserControl
         row.OpenPrimaryRecovery(Window.GetWindow(this), Members.MemberMenu.CaptureHostScope(this, group));
     }
 
-    internal ActivityOverflowView? MemberPanel { get; set; }
+    internal ActivityOverflowView? MemberPanel
+    {
+        get;
+        set
+        {
+            field = value;
+            if (value is not null) value.Chat = this;
+        }
+    }
 
     private void OnMembersAndTasksClick(object sender, RoutedEventArgs args)
     {
@@ -604,8 +612,7 @@ public partial class ChatView : UserControl
             and not HistoryEdgeViewModel
             and not FlatThreadBarViewModel
             and not OldRoundActivityViewModel
-            and not MessageItemViewModel { IsReply: true }
-            and not FriendActivityBubbleViewModel { CurrentMessage: null, HasPendingInteractions: false };
+            and not MessageItemViewModel { IsReply: true };
     }
 
     private static bool IsChatItemsSource(object? itemsSource, GroupViewModel group) =>
@@ -675,60 +682,6 @@ public partial class ChatView : UserControl
             SetActivityLayout(null);
         };
         ActivityFlyoutContent.CloseRequested += () => CloseActivityFlyout(restoreFocus: true);
-        ActivityFlyoutContent.PopOutRequested += () =>
-        {
-            if (flyoutModel is { CanPopOut: true, Member: { } member } && ObservedGroup is { } shown)
-            {
-                CloseActivityFlyout(restoreFocus: false);
-                ActivityDetailWindow.Open(shown, member, Window.GetWindow(this));
-            }
-        };
-        AddHandler(FriendActivityBubbleView.ViewInListRequestedEvent, new EventHandler<NavigationTargetRoutedEventArgs>((_, args) =>
-        {
-            args.Handled = true;
-            NavigateToList(args.Target);
-        }));
-        AddHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent, new EventHandler<MessageIdRoutedEventArgs>((_, args) =>
-        {
-            args.Handled = true;
-            _ = JumpToMessageByIdSafeAsync(args.MessageId);
-        }));
-        AddHandler(FriendActivityBubbleView.RecoverWorkspaceRequestedEvent, new EventHandler<WorkspaceFailureRoutedEventArgs>((_, args) =>
-        {
-            args.Handled = true;
-            RecoverWorkspaceFromFailure(args.Failure);
-        }));
-        AddHandler(FriendActivityBubbleView.OpenActivityDetailRequestedEvent, new EventHandler<MemberRoutedEventArgs>((_, args) =>
-        {
-            args.Handled = true;
-            if (ObservedGroup is { } shown)
-                ActivityDetailWindow.Open(shown, args.Member, Window.GetWindow(this));
-        }));
-        AddHandler(FriendActivityBubbleView.OpenModelPickerRequestedEvent, new EventHandler<MemberRoutedEventArgs>((_, args) =>
-        {
-            args.Handled = true;
-            OpenModelPickerPopup(args.Member);
-        }));
-        AddHandler(FriendActivityBubbleView.OpenRoundFlyoutRequestedEvent, new EventHandler<RoundFlyoutRoutedEventArgs>((_, args) =>
-        {
-            args.Handled = true;
-            ToggleBubbleActivityFlyout(args.Bubble, args.Mode, args.Anchor);
-        }));
-        AddHandler(FriendActivityBubbleView.OpenSubagentRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
-        {
-            args.Handled = true;
-            if (args.Task is { } task) OpenSubagentEntry(task);
-        }));
-        AddHandler(FriendActivityBubbleView.OpenCommandTaskRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
-        {
-            args.Handled = true;
-            if (args.Task is { } task) OpenCommandTaskEntry(task);
-        }));
-        AddHandler(FriendActivityBubbleView.OpenBackgroundTasksPanelRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
-        {
-            args.Handled = true;
-            OpenBackgroundTasksPanelEntry(args.Task, args.AgentId);
-        }));
         ListSurface.LocateInChatRequested += OnListLocateInChatRequested;
         ListSurface.OpenOffPagePendingRequested += OnListOpenOffPagePendingRequested;
         IsVisibleChanged += (_, _) => UpdateActivityShown();
@@ -1229,7 +1182,6 @@ public partial class ChatView : UserControl
                 var root = container.DataContext switch
                 {
                     MessageItemViewModel message => message.ChatRoot,
-                    FriendActivityBubbleViewModel { IsChatChild: true } bubble => bubble.HostedMessage?.ChatRoot,
                     _ => null
                 };
                 if (root is null) continue;
@@ -1671,28 +1623,16 @@ public partial class ChatView : UserControl
     {
         if (!ReferenceEquals((DataContext as IChatHost)?.SelectedGroup, group)) return null;
         var key = ActivityBarViewModel.MemberKey(member);
-        var bubbles = group.ChatItems.OfType<FriendActivityBubbleViewModel>();
-        return bubbles.LastOrDefault(bubble => bubble.MemberKey == key && !bubble.IsHistoricalSnapshot)
-            ?? bubbles.LastOrDefault(bubble => bubble.MemberKey == key);
+        return group.Activity.AllRows.FirstOrDefault(row => row.Key == key)?.LiveActivity;
     }
 
     internal async Task JumpToMemberActivityAsync(GroupViewModel group, ViewModels.Members.MemberViewModel member)
     {
-        var branch = group.Branches?.ViewedBranchId;
-        if (FindMemberActivity(group, member) is null) return;
-        ClearLocateFeedback();
-        if (IsListMode) SetListMode(false);
-        CancelComposerPosition();
-        navigation?.Cancel();
-        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-        if (group.Branches?.ViewedBranchId != branch || FindMemberActivity(group, member) is not { } bubble
-            || MessageHistory.ActiveList is not { } list || !list.Items.Contains(bubble)) return;
-
-        bool Current() => IsLoaded && !IsListMode && ReferenceEquals((DataContext as IChatHost)?.SelectedGroup, group)
-            && group.Branches?.ViewedBranchId == branch && ReferenceEquals(MessageHistory.ActiveList, list);
-        try { await ChatScroll.ScrollToItemAsync(list, bubble, CancellationToken.None, Current, smooth: true); }
-        catch (OperationCanceledException) { }
-        catch (InvalidOperationException) { if (Current()) ShowLocateFeedback(Loc.T("Chat.0001")); }
+        if (DataContext is not IChatHost host || MemberPanel is not { } panel
+            || FindMemberActivity(group, member)?.ActivityRow is not { } row) return;
+        host.ShowMembersTile();
+        panel.ShowMembers(restoreFocus: false, animate: false);
+        await Dispatcher.InvokeAsync(() => panel.FocusMember(row), DispatcherPriority.Loaded);
     }
 
     private async Task OnJumpRequestedAsync(Guid messageId, CancellationToken cancellationToken)
@@ -1761,8 +1701,7 @@ public partial class ChatView : UserControl
                         return;
                     }
                     catch (OperationCanceledException) when (StillHere() && !list.Items.Contains(row)
-                        && (group.ChatStream.DisplayParent(messageId) is not null
-                            || group.ChatStream.MessageHost(messageId) is not null))
+                        && group.ChatStream.DisplayParent(messageId) is not null)
                     {
                         // The projected row disappeared, but the user did not cancel or switch chats.
                     }
@@ -2010,10 +1949,10 @@ public partial class ChatView : UserControl
     private (string Key, ActivityFlyoutMode Mode)? flyoutKey, closedFlyoutKey;
     private DateTime flyoutClosedAt;
 
-    /// <summary>The in-place task plan / activity flyout opened from a bubble's Step or tool count button.</summary>
+    /// <summary>Plan or tools opened from a live member row.</summary>
     public ActivityFlyoutViewModel? ActivityFlyoutModel => ActivityFlyout.IsOpen ? flyoutModel : null;
 
-    private void ToggleBubbleActivityFlyout(FriendActivityBubbleViewModel bubble, ActivityFlyoutMode mode, FrameworkElement anchor)
+    internal void ToggleBubbleActivityFlyout(FriendActivityBubbleViewModel bubble, ActivityFlyoutMode mode, FrameworkElement anchor)
     {
         if (ObservedGroup is not { } group) return;
         var key = (bubble.BubbleKey, mode);
@@ -2034,6 +1973,7 @@ public partial class ChatView : UserControl
         flyoutModel = new ActivityFlyoutViewModel(group, bubble.Member, mode, bubble);
         ActivityFlyoutContent.DataContext = flyoutModel;
         flyoutAnchor = anchor;
+        anchor.IsVisibleChanged += OnActivityAnchorVisibilityChanged;
         flyoutKey = (bubble.BubbleKey, mode);
         ActivityFlyout.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         ActivityFlyout.CustomPopupPlacementCallback = null;
@@ -2046,11 +1986,18 @@ public partial class ChatView : UserControl
         Dispatcher.BeginInvoke(DispatcherPriority.Input, ActivityFlyoutContent.FocusFirst);
     }
 
+    private void OnActivityAnchorVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (args.NewValue is false) CloseActivityFlyout(restoreFocus: false);
+    }
     private void OnActivityFlyoutClosed(object? sender, EventArgs eventArgs)
     {
         flyoutClosedAt = DateTime.UtcNow;
         closedFlyoutKey = flyoutKey;
         flyoutKey = null;
+        if (flyoutAnchor is not null) flyoutAnchor.IsVisibleChanged -= OnActivityAnchorVisibilityChanged;
+        flyoutAnchor = null;
+        ActivityFlyout.PlacementTarget = null;
         ActivityFlyoutContent.DataContext = null;
         flyoutModel?.Dispose();
         flyoutModel = null;

@@ -89,9 +89,15 @@ internal static class LiveActivityCheck
         feed.ApplyPage(new(projectId, Guid.Empty, toolRows, false, toolRows.Length));
 
         var view = new ChatView { DataContext = new ChatFixture(group) };
+        var panel = new ActivityOverflowView { Host = (IChatHost)view.DataContext, Width = 400, FillsHost = true };
+        view.MemberPanel = panel;
+        var layoutHost = new DockPanel();
+        DockPanel.SetDock(panel, Dock.Right);
+        layoutHost.Children.Add(panel);
+        layoutHost.Children.Add(view);
         var window = new Window
         {
-            Width = 1020, Height = 760, Content = view, ShowActivated = false, ShowInTaskbar = false,
+            Width = 1020, Height = 760, Content = layoutHost, ShowActivated = false, ShowInTaskbar = false,
             Title = "Synthetic multi-friend input latency"
         };
         window.Show();
@@ -134,7 +140,7 @@ internal static class LiveActivityCheck
                     list.LayoutUpdated += Layout;
                     var handler = new ScrollChangedEventHandler(Scroll);
                     list.AddHandler(ScrollViewer.ScrollChangedEvent, handler);
-                    var probe = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Single(b => b.ActionId == live[0].ActionId);
+                    var probe = group.ChatStream.ActiveBubbles.Single(b => b.ActionId == live[0].ActionId);
                     for (var sample = 0; sample <= 20; sample++)
                     {
                         var at = now.AddSeconds(sample);
@@ -154,14 +160,14 @@ internal static class LiveActivityCheck
                         await Dispatcher.Yield(DispatcherPriority.Background);
                         if (sample != 0) continue;
                         layouts = scrolls = 0;
-                        var active = group.ChatItems.OfType<FriendActivityBubbleViewModel>().Where(b => !b.IsHistoricalSnapshot).ToArray();
+                        var active = group.ChatStream.ActiveBubbles.Where(b => !b.IsHistoricalSnapshot).ToArray();
                         if (active.Length != count) throw new InvalidOperationException("Unexpected active friend count.");
                     }
                     list.LayoutUpdated -= Layout;
                     list.RemoveHandler(ScrollViewer.ScrollChangedEvent, handler);
                     Console.WriteLine($"active={count} pages={delays.Count} first_bubble_refreshes={refreshes} layouts={layouts} scroll_events={scrolls} input_p95_ms={P95(delays):F2}");
                     repeatedRefresh |= refreshes > delays.Count;
-                    if (!group.ChatItems.Contains(probe) || group.ChatItems.OfType<FriendActivityBubbleViewModel>()
+                    if (!group.ChatStream.ActiveBubbles.Contains(probe) || group.ChatItems.Contains(probe) || group.ChatStream.ActiveBubbles
                         .Count(b => b.BackgroundTasks.SingleOrDefault()?.Row.Source.Task.UpdatedAt == now.AddSeconds(20)) != count)
                         throw new InvalidOperationException("Lost activity bubble or stale job state.");
                 }
@@ -250,13 +256,13 @@ internal static class LiveActivityCheck
                 }
             }
 
-            var bubbles = group.ChatItems.OfType<FriendActivityBubbleViewModel>().ToArray();
+            var bubbles = group.ChatStream.ActiveBubbles.ToArray();
             if (group.DefaultTurnAnchorResolver.GetSnapshots(group).Count != history.Length
                 || bubbles.Any(b => b.IsHistoricalSnapshot)
                 || bubbles.Where(b => !b.IsHistoricalSnapshot).Any(b => b.AttributedTimelineActivities.Single().Sequence <= 45 * friends.Length))
                 throw new InvalidOperationException("Historical or live activity state is stale.");
             if (composer.Text != "Synthetic draft " + new string('x', 45)
-                || group.ChatItems.OfType<FriendActivityBubbleViewModel>().Count(bubble => !bubble.IsHistoricalSnapshot) != friends.Length)
+                || group.ChatStream.ActiveBubbles.Count(bubble => !bubble.IsHistoricalSnapshot) != friends.Length)
                 throw new InvalidOperationException($"Unexpected draft length {composer.Text.Length} or active count {bubbles.Count(b => !b.IsHistoricalSnapshot)}.");
             double P95(List<double> values) => values.Order().ElementAt((int)Math.Ceiling(values.Count * .95) - 1);
             Console.WriteLine($"members={withMembers} member_p95_ms={P95(memberTimes):F2} render_ops={renderTimes.Count} render_p95_ms={P95(renderTimes.DefaultIfEmpty().ToList()):F2} "

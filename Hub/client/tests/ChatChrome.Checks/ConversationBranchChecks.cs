@@ -1239,14 +1239,12 @@ internal static partial class ConversationBranchChecks
         {
             ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
             var history = (ChatHistoryHost)chat.FindName("MessageHistory");
-            bool ShowsWorkingBubble() => history.ActiveList is { } list
-                && Descendants<FriendActivityBubbleView>(list).Any(view => view.IsVisible
-                    && view.DataContext is FriendActivityBubbleViewModel { IsWorking: true, Member.Name: "小岚" });
-            WaitFor(ShowsWorkingBubble, "working friend bubble in the primary branch");
+            bool ShowsMemberActivity() => group.Activity.AllRows.Any(row => row.Name == "小岚" && row.LiveActivity is { IsWorking: true });
+            WaitFor(ShowsMemberActivity, "working member in the primary branch");
             branches.RequestSwitchCommand.Execute(branches.Branches.Single(item => item.BranchId == hub.B2));
             WaitFor(() => branches.ViewedBranchId == hub.B2 && Bodies(group).SequenceEqual(hub.Messages[hub.B2].Select(message => message.Body)), "view B2");
             ChatSwitchCoverChecks.WaitReady(history);
-            Assert(!ShowsWorkingBubble() && !group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any(row => row.IsWorking)
+            Assert(!ShowsMemberActivity() && !group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any()
                 && group.Activity.AllRows.Count == 5 && group.Activity.AllRows.All(row => !row.IsWorking && !row.HasStep && !row.HasActivity),
                 "another branch retained the base session's execution progress in chat or the member panel");
             Assert(hub.SwitchCalls.Count == 0 && group.CanSend && group.Draft == "固定查看草稿" && group.BranchReferences.Count == 0
@@ -1737,8 +1735,7 @@ internal static partial class ConversationBranchChecks
             if (row.Name != "青禾")
                 Assert(row.InlineText is null, $"{phase}: online idle member '{row.Name}' had unexpected inline text '{row.InlineText}'");
         }
-        // Activity lives in chat bubbles and the member panel. Empty branches must
-        // have neither leftover bubbles nor busy controls on any of the five rows.
+        // No old controls or timer may remain attached after an empty branch opens.
         var history = (ChatHistoryHost)chat.FindName("MessageHistory");
         Assert(!group.ChatItems.OfType<FriendActivityBubbleViewModel>().Any()
             && history.ActiveList is { } list && !Descendants<FriendActivityBubbleView>(list).Any(view => view.IsVisible),
@@ -1752,11 +1749,10 @@ internal static partial class ConversationBranchChecks
                 ?? throw new InvalidOperationException($"{phase}: missing member panel row for {row.Name}");
             var avatar = Descendants<Avatar>(container).Single();
             var turn = Descendants<Button>(container).Single(button => button.Name == "OverflowRowTurn");
-            var step = Descendants<DockPanel>(container).Single(panel => panel.Name == "OverflowStep");
-            var elapsed = Descendants<TextBlock>(container).Single(text => text.Name == "OverflowElapsed");
             var detail = Descendants<TextBlock>(container).Single(text => text.Name == "OverflowActivityText");
-            Assert(avatar.IsVisible && avatar.Connection == row.AvatarConnection && !step.IsVisible && !turn.IsVisible
-                && !elapsed.IsVisible && detail.Text == (row.InlineText ?? string.Empty),
+            Assert(avatar.IsVisible && avatar.Connection == row.AvatarConnection && !turn.IsVisible
+                && row.LiveActivity is null && !Descendants<FriendActivityBubbleView>(container).Any(view => view.IsVisible)
+                && detail.Text == (row.InlineText ?? string.Empty),
                 $"{phase}: member panel showed stale activity or connection state for {row.Name}");
         }
     }

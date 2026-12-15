@@ -20,11 +20,8 @@ using HarnessHub.Client.Localization;
 namespace HarnessHub.Client.Views.Chat;
 
 /// <summary>
-/// Floating or standalone member/activity panel: displays every conversation member with live progress or honest
-/// idle/unknown status, profile navigation (<c>OverflowWho</c>), execution details, stop/continue toggle, member
-/// context menu with session restart feedback (<c>SessionFeedback</c>), group invite (<c>InviteButton</c>), and
-/// in-card slide transition between 「全部成员」 and 「后台任务」 (honoring reduced motion, member card theme,
-/// task filter, and search reveal).
+/// Shared member list for chat and pop-out hosts. The background task viewer is
+/// only attached to its data when requested through an external search result.
 /// </summary>
 public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
 {
@@ -99,6 +96,17 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     public ActivityOverflowView()
     {
         InitializeComponent();
+        AddHandler(FriendActivityBubbleView.OpenRoundFlyoutRequestedEvent, new EventHandler<RoundFlyoutRoutedEventArgs>((_, args) =>
+        {
+            if (args.Bubble.Group == EffectiveGroup)
+                Chat?.ToggleBubbleActivityFlyout(args.Bubble, args.Mode, args.Anchor);
+        }));
+        AddHandler(FriendActivityBubbleView.OpenSubagentRequestedEvent, new EventHandler<BackgroundTaskRoutedEventArgs>((_, args) =>
+        {
+            OnSubagentRequested(args.Task);
+        }));
+        AddHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent,
+            new EventHandler<MessageIdRoutedEventArgs>((_, args) => LocateMessage(args.MessageId)));
         backgroundClock = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(1) };
         backgroundClock.Tick += (_, _) => observedBackground?.Tick(DateTimeOffset.UtcNow);
         HookHeaderDrag(OverflowHeader);
@@ -123,6 +131,19 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             DetachObservers();
         };
         IsVisibleChanged += (_, _) => OnViewVisibilityChanged();
+    }
+
+    private void OnLocateInChatClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { DataContext: ActivityRowViewModel { LiveActivity.LocateMessageTargetId: { } id } })
+            LocateMessage(id);
+    }
+
+    private void LocateMessage(Guid messageId)
+    {
+        if (Chat is null || EffectiveHost is not IChatHost host || host.SelectedGroup != EffectiveGroup) return;
+        host.HideMembersTile();
+        _ = Chat.NavigateFromListAsync(new ChatNavigationTarget(MessageId: messageId));
     }
 
     private void OnLanguageChanged(object? sender, EventArgs args) => SyncContext();
@@ -265,7 +286,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     }
 
     public event Action? CloseRequested;
-    public event Action<ActivityRowViewModel>? DetailRequested;
+    internal ChatView? Chat { get; set; }
     public event Action<ActivityRowViewModel>? TurnRequested;
     public event Action<BackgroundTaskItemViewModel>? SubagentRequested;
 
@@ -276,6 +297,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
     public void ShowBackgroundTasks(bool focusFirst = true, bool animate = true, Guid? agentId = null)
     {
         if (observedBackground is not { IsAvailable: true } background) return;
+        BackgroundTasksView.DataContext = background;
         BackgroundTasksView.FilterByFriend(agentId);
         CancelPendingProfile();
         if (isShowingBackgroundTasks)
@@ -315,8 +337,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         {
             Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
             {
-                if (!isShowingBackgroundTasks && BackgroundTasksOpenButton.IsVisible)
-                    BackgroundTasksOpenButton.Focus();
+                if (!isShowingBackgroundTasks) FocusFirst();
             });
         }
     }
@@ -412,6 +433,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             outgoingTranslate.X = 0;
             outgoing.IsHitTestVisible = true;
             outgoing.Visibility = Visibility.Collapsed;
+            if (!toBackground) BackgroundTasksView.DataContext = null;
             return;
         }
 
@@ -460,6 +482,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
                 outgoingTranslate.BeginAnimation(TranslateTransform.XProperty, null);
                 outgoing.CacheMode = null;
                 outgoing.Visibility = Visibility.Collapsed;
+                if (!toBackground) BackgroundTasksView.DataContext = null;
                 outgoing.Opacity = 1;
                 outgoingTranslate.X = 0;
                 outgoing.IsHitTestVisible = true;
@@ -475,8 +498,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             outgoing.BeginAnimation(OpacityProperty, leaveFade, HandoffBehavior.SnapshotAndReplace);
         });
     }
-
-    private void OnOpenBackgroundTasksClick(object sender, RoutedEventArgs args) => ShowBackgroundTasks(focusFirst: true);
 
     private void OnSubagentRequested(BackgroundTaskItemViewModel item)
     {
@@ -572,6 +593,12 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         }
     }
 
+    internal void FocusMember(ActivityRowViewModel row)
+    {
+        if (OverflowItems.ItemContainerGenerator.ContainerFromItem(row) is not FrameworkElement container) return;
+        container.BringIntoView();
+        FindDescendant<Button>(container, button => button.Name == "OverflowWho")?.Focus();
+    }
     public void FocusFirst()
     {
         if (isShowingBackgroundTasks)
@@ -581,8 +608,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         }
 
         if (OverflowItems.Items.Count > 0 && OverflowItems.ItemContainerGenerator.ContainerFromIndex(0) is DependencyObject first
-            && (FindDescendant<Button>(first, button => button.Name == "OverflowRowDetail")
-                ?? FindDescendant<Button>(first, button => button.Name == "OverflowWho")) is { IsVisible: true } button)
+            && FindDescendant<Button>(first, button => button.Name == "OverflowWho") is { IsVisible: true } button)
         {
             button.Focus();
             return;
@@ -654,8 +680,7 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
             ShowMembers(restoreFocus: false, animate: false);
             EffectiveGroup = group;
             if (SessionFeedback is not null) SessionFeedback.Visibility = Visibility.Collapsed;
-            BindingOperations.GetBindingExpression(BackgroundTasksEntry, DataContextProperty)?.UpdateTarget();
-            BindingOperations.GetBindingExpression(BackgroundTasksView, DataContextProperty)?.UpdateTarget();
+            BackgroundTasksView.DataContext = null;
             SyncBackgroundAttachment();
         }
 
@@ -663,6 +688,8 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         // can spin in WPF's CombineSources while the popup attaches to its presentation source.
         MemberProfileCommand = ResolveOpenMemberCommand();
         CommandManager.InvalidateRequerySuggested();
+        // A standalone member host may load before the conversation list.
+        if (group is not null) _ = group.ChatStream;
 
         var rows = (IReadOnlyCollection<ActivityRowViewModel>?)(layout?.AllMemberRows ?? group?.Activity.AllRows);
         ObserveRows(rows as INotifyCollectionChanged);
@@ -881,45 +908,12 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         }
     }
 
-    private async void OnRemoveMemberClick(object sender, RoutedEventArgs args)
+    private void OnRecoverWorkspaceClick(object sender, RoutedEventArgs args)
     {
-        if (sender is not FrameworkElement { DataContext: ActivityRowViewModel { Member: { } member } }
-            || EffectiveGroup is not { } group || !group.CanRemoveMember(member)) return;
-
-        CancelPendingProfile();
-        var effect = member.IsClone ? Loc.T("Chat.0528") : Loc.T("Chat.0529");
-        await Shell.ConfirmWindow.AskAsync(Window.GetWindow(this), new ConfirmRequest(
-            Loc.T("Chat.0519"), Loc.F("Chat.0530", member.Name, group.Name, effect), Loc.T("Chat.0531"),
-            () => group.RemoveMemberAsync(member), Loc.T("Chat.0532")));
+        if (sender is FrameworkElement { DataContext: ActivityRowViewModel { WorkspaceFailure: { } failure } }
+            && EffectiveGroup is { } group)
+            failure.OpenPrimaryRecovery(HostWindow(), Members.MemberMenu.CaptureHostScope(this, group));
     }
-
-    private void OnRowDetailClick(object sender, RoutedEventArgs args)
-    {
-        CancelPendingProfile();
-        if (sender is not FrameworkElement element || element.DataContext is not ActivityRowViewModel row)
-        {
-            return;
-        }
-
-        if (row is { HasWorkspaceWarning: true, WorkspaceFailure: { } failure } && EffectiveGroup is { } effectiveGroup)
-        {
-            if (failure.OpenPrimaryRecovery(Window.GetWindow(this), Members.MemberMenu.CaptureHostScope(this, effectiveGroup)))
-            {
-                if (!KeepOpenOnNavigation) CloseRequested?.Invoke();
-                return;
-            }
-        }
-
-        if (DetailRequested is { } handler)
-        {
-            handler.Invoke(row);
-        }
-        else if (EffectiveGroup is { } group && row.Member is { AgentId: not null } member)
-        {
-            ActivityDetailWindow.Open(group, member, Window.GetWindow(this));
-        }
-    }
-
     private void OnRowTurnClick(object sender, RoutedEventArgs args)
     {
         CancelPendingProfile();
@@ -936,24 +930,6 @@ public partial class ActivityOverflowView : UserControl, IBackgroundTasksViewer
         {
             _ = group.Activity.ToggleTurnAsync(row);
         }
-    }
-
-    private void OnMemberTipOpening(object sender, ToolTipEventArgs args)
-    {
-        if (sender is not FrameworkElement { DataContext: ActivityRowViewModel { Member: { } member }, ToolTip: ToolTip tip })
-        {
-            return;
-        }
-
-        if (EffectiveGroup is not { } group || member.AgentId is not { } agentId)
-        {
-            tip.ContentTemplate = null;
-            tip.Content = member.MemberTip;
-            return;
-        }
-
-        tip.Content = OverviewPanel.BuildHoverCard(group, member, agentId);
-        tip.ContentTemplate = (DataTemplate)FindResource("MemberRuntimeCardTemplate");
     }
 
     private void OnRowMenuOpened(object sender, RoutedEventArgs args)

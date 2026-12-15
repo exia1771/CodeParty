@@ -497,43 +497,27 @@ internal static class UserThreadChecks
                     Outcome = ReceiverOutcomes.Replied, At = now.AddSeconds(5) }
             }], false, 1));
             group.RefreshChatStream();
-            var bubble = rows.OfType<FriendActivityBubbleViewModel>().Single();
-            void Verify(MessageItemViewModel selected)
+            void Verify()
             {
                 Check(rows.OfType<FlatThreadBarViewModel>().Single() == bar && bar.Root == root && bar.CountText == "4 条回复"
-                    && rows.IndexOf(bar) == rows.IndexOf(root) + 1 && bubble.CurrentMessage == selected && bubble.IsChatChild
-                    && rows.Skip(rows.IndexOf(bar) + 1).SequenceEqual([chain[0], chain[1], chain[2], bubble])
+                    && rows.IndexOf(bar) == rows.IndexOf(root) + 1
+                    && rows.Skip(rows.IndexOf(bar) + 1).SequenceEqual(chain)
                     && chain.All(m => m.ChatRoot == root && group.ChatStream.DisplayParent(m.MessageId!.Value) == root
-                        && (m == chain[3] ? group.ChatStream.MessageHost(m.MessageId.Value) == bubble
-                            : group.ChatStream.ResolveDisplayItem(m.MessageId.Value) == m))
+                        && group.ChatStream.ResolveDisplayItem(m.MessageId.Value) == m)
                     && chain.Select(m => m.QuoteJumpTargetId).SequenceEqual(new Guid?[] { ids[0], ids[1], ids[2], ids[2] }),
                     "follow-up changed its original target, created a second divider or lost its chronological position");
             }
             group.ChatStream.ExpandForNavigation(ids[4]);
-            Verify(chain[3]);
+            Verify();
             var chat = new ChatView { DataContext = new ChatFixture(group) };
             var window = new Window { Content = chat, Width = reopen ? 480 : 860, Height = 850, ShowActivated = false, ShowInTaskbar = false };
             window.Show();
             try
             {
                 ChatSwitchCoverChecks.WaitReady((ChatHistoryHost)chat.FindName("MessageHistory"));
-                FriendActivityBubbleView View() => Descendants<FriendActivityBubbleView>(chat).Single(v => v.DataContext == bubble);
-                void Click(Button button)
-                {
-                    ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
-                    Drain();
-                }
-                Guid? target = null;
-                chat.AddHandler(FriendActivityBubbleView.JumpToMessageRequestedEvent,
-                    new EventHandler<MessageIdRoutedEventArgs>((_, args) => target = args.MessageId), true);
-                Click((Button)View().FindName("BubbleQuoteButton"));
-                Check(target == ids[2], "activity quote did not navigate to the direct question");
                 var list = ((ChatHistoryHost)chat.FindName("MessageHistory")).ActiveList!;
                 ListBoxItem Row(ChatItemViewModel item) => (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(item);
-                var activityView = View();
-                var activityRow = Row(bubble);
-                var top = activityRow.TranslatePoint(default, list).Y;
-                var ordinary = chain.Take(3).Select(message =>
+                var ordinary = chain.Select(message =>
                 {
                     var row = Row(message);
                     var surface = Descendants<Border>(row).Single(b => b.Name == "Bubble");
@@ -542,35 +526,14 @@ internal static class UserThreadChecks
                 var changes = 0;
                 void CountChanges(object? sender, NotifyCollectionChangedEventArgs args) => changes++;
                 rows.CollectionChanged += CountChanges;
-                void CheckSelection(MessageItemViewModel expected)
-                {
-                    Verify(expected);
-                    Check(changes == 0 && Row(bubble) == activityRow && View() == activityView
-                        && Math.Abs(activityRow.TranslatePoint(default, list).Y - top) <= 1
-                        && activityView.FindName("BodyText") is SelectableMessage { IsVisible: true } body
-                        && body.DataContext == expected && new TextRange(body.Document.ContentStart, body.Document.ContentEnd).Text.Trim() == expected.Body,
-                        "history navigation moved the activity or failed to render the selected message");
+                group.RefreshChatStream();
+                Drain();
+                Verify();
+                Check(changes == 0, "refresh moved a public reply");
                     foreach (var (message, row, surface, radius, background, start) in ordinary)
                         Check(Row(message) == row && surface.IsVisible && surface.DataContext == message
                             && surface.CornerRadius == radius && surface.Background == background && message.IsGroupStart == start,
                             "history navigation changed an ordinary message row or its styling");
-                }
-                var first = bubble.HistoryEntries.Single(e => e.Message == chain[0]);
-                Click(Descendants<Button>(activityView).Single(btn => btn.Command == first.SelectCommand));
-                CheckSelection(chain[0]);
-                Click((Button)activityView.FindName("NextMessageButton"));
-                CheckSelection(chain[2]);
-                group.RefreshChatStream();
-                Drain();
-                CheckSelection(chain[2]);
-                Click((Button)activityView.FindName("PrevMessageButton"));
-                CheckSelection(chain[0]);
-                Phase1MainWindowFixture.SaveElement(window, output, reopen ? "flat-history-narrow.png" : "flat-history.png");
-                var latest = (Button)activityView.FindName("LatestMessageButton");
-                Check(latest.Content is HubIcon { Kind: "JumpToEnd" } && latest.IsEnabled && latest.ToolTip is string { Length: > 0 }
-                    && Equals(AutomationProperties.GetName(latest), latest.ToolTip), "missing current activity icon or hint");
-                Click(latest);
-                CheckSelection(chain[3]);
                 rows.CollectionChanged -= CountChanges;
                 root.IsThreadFolded = true;
                 Drain();
@@ -578,7 +541,7 @@ internal static class UserThreadChecks
                     "fold left ordinary replies visible");
                 root.IsThreadFolded = false;
                 Drain();
-                Verify(chain[3]);
+                Verify();
                 Phase1MainWindowFixture.SaveElement(window, output, reopen ? "flat-reopen.png" : "flat-follow-ups.png");
                 var silent = Guid.NewGuid();
                 var silentAction = ReceiverKeys.ActionId(silent);
@@ -590,19 +553,13 @@ internal static class UserThreadChecks
                 }], false, 2));
                 group.RefreshChatStream();
                 Drain();
-                bubble = rows.OfType<FriendActivityBubbleViewModel>().Single();
-                var view = View();
-                Check(chain.All(rows.Contains) && !bubble.CanReply && !bubble.ShowsBodyArea
-                    && !((TextBlock)view.FindName("LiveOnlyBodyText")).IsVisible
-                    && view.FindName("SnapshotStatusText") is TextBlock { IsVisible: true } status
-                    && status.Text == bubble.SnapshotTip
-                    && view.FindName("HistoryStatusIcon") is Border { IsVisible: true, ToolTip: "已完成 · 无公开回复" },
-                    "silent completion lost the replies, its visible status, or hid the wrong row");
+                Verify();
+                Check(!rows.OfType<FriendActivityBubbleViewModel>().Any(), "silent completion inserted a history row");
                 Phase1MainWindowFixture.SaveElement(window, output, "flat-silent.png");
             }
             finally { window.Close(); }
         }
-        Console.WriteLine("PASS: one divider for four replies, quote targets, in-place history, ordinary row styling, fold, reopen, current activity icon and silent completion.");
+        Console.WriteLine("PASS: one divider, four public replies, quote targets, row styling, fold, reopen and silent completion.");
     }
 
     private static void CheckAdjacentReplyViewport()

@@ -826,7 +826,7 @@ public sealed class DefaultFriendTurnAnchorResolver : IFriendTurnAnchorResolver
         }
     }
 
-    private static Dictionary<Guid, MessageItemViewModel> BuildMessageIndex(GroupViewModel group)
+    internal static Dictionary<Guid, MessageItemViewModel> BuildMessageIndex(GroupViewModel group)
     {
         var index = new Dictionary<Guid, MessageItemViewModel>();
         foreach (var item in group.Items)

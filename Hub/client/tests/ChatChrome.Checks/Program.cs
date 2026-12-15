@@ -50,6 +50,12 @@ internal static class Program
         PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
         try
         {
+            if (args.Contains("--member-activity-only"))
+            {
+                ConversationBranchChecks.RunMemberActivity(output);
+                Assert(errors.Messages.Count == 0, "WPF binding errors: " + string.Join(" | ", errors.Messages));
+                return 0;
+            }
             if (args.Contains("--activity-body-only"))
             {
                 ChatRedesignPhase1Checks.CheckBodyFolding(output);
@@ -768,15 +774,12 @@ internal static class Program
                 Drain();
                 Assert(member.ChatStatusText == expected, "friend receiver status disagreed: " + expected);
                 Assert(member.ChatStatusState == state, "member connection state disagrees with " + expected);
-                // Phase 1 retired the bottom ActivityBar; status and real stop/resume live on the friend's anchored activity bubble.
                 Assert(view.FindName("ActivityBar") is null, "retired bottom ActivityBar remained in ChatView");
                 var row = group.Activity.AllRows.Single(item => ReferenceEquals(item.Member, member));
-                var bubbleView = Descendants<FriendActivityBubbleView>(view).Single(item => item.DataContext is FriendActivityBubbleViewModel vm && ReferenceEquals(vm.Member, member));
-                var toggle = (Button)bubbleView.FindName("TurnActionButton");
-                Assert(row.TurnAction is null && !toggle.IsVisible,
+                Assert(row.TurnAction is null && row.LiveActivity?.HasTurn != true,
                     "private status-only fixture invented a stop/resume target");
                 var dpi = VisualTreeHelper.GetDpi(view);
-                Console.WriteLine($"PRIVATE STATUS case={statusCase}; member={expected}; pill={row.Status}; stopVisible={toggle.IsVisible}; DPI={dpi.PixelsPerInchX:F0}x{dpi.PixelsPerInchY:F0}");
+                Console.WriteLine($"PRIVATE STATUS case={statusCase}; member={expected}; pill={row.Status}; stopVisible={row.HasTurn}; DPI={dpi.PixelsPerInchX:F0}x{dpi.PixelsPerInchY:F0}");
                 Save(window, output, $"private-status-{statusCase++}.png");
             }
             Assert(view.FindName("DirectStatusLine") is null
@@ -818,8 +821,9 @@ internal static class Program
         publicGroup.Thinking.Update([member]);
         view = new ChatView { DataContext = new ChatFixture(publicGroup) };
         window = Show(view, 760, 600);
-        Assert(view.FindName("ActivityBar") is null && Descendants<FriendActivityBubbleView>(view).Any(),
-            "working friend did not render as an anchored activity bubble after ActivityBar retirement");
+        Assert(view.FindName("ActivityBar") is null && !Descendants<FriendActivityBubbleView>(view).Any()
+            && publicGroup.Activity.AllRows.Any(row => row.LiveActivity?.Member == member),
+            "working friend did not move to the member row");
         Assert(view.FindName("DirectStatusLine") is null && view.FindName("BranchHeaderLine") is null
             && view.FindName("BranchUnreadBadge") is null,
             "header kept removed direct status, retired branch line, or unread badge");

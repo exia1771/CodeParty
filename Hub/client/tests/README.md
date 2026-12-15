@@ -6,7 +6,7 @@
 
 工作面板进度：`ChatChrome.Checks -- --work-only` 验证“已完成 2/8 · 当前第 3 步”、仅保留进度环一套主进度、当前异常/运行操作优先、文件全路径 tooltip、折叠后只留当前步骤与点击浮层；截图导出 `work-panel.png`、`work-narrow.png`、`work-panel-dark.png`、`work-panel-highcontrast.png`、`work-collapsed.png`。
 
-活动条状态：`ChatChrome.Checks -- --activity-bar-only` 验证工作态文字/强调边、等待/受阻的文字+警告/危险语义、结束低强调、空闲无身份洗色/指标、紧凑 +N 打开现有全部成员窗口、固定 78 DIP 高度与 420 窄窗；截图导出 `activity-states-light/dark/highcontrast/narrow.png`、`activity-idle-light.png`、`activity-ended-light.png` 和 `activity-bar-with-plus-n.png`。
+成员实时活动使用 `ChatChrome.Checks -- --member-activity-only`，覆盖主窗成员入口、320 / 420 / 680 DIP 缩放、计划与工具、收起面板后的消息与互动卡定位、最终消息去重和切到空分支。另用 `--turn-controls-only` 核对停止与继续，`--live-activity-perf --with-members` 检查合成多好友输入响应。
 
 会话顶栏与群设置检查使用 `ChatChrome.Checks`。运行 `--chat-window-edit-only` 验证从会话列表右键打开群设置、独立窗口的成员列表和对话框焦点。运行 `--side-question-only` 验证旁问按钮紧跟成员列表、旁问窗口隐藏成员列表和编辑按钮，以及从顶栏和气泡重新打开旁问。
 

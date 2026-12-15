@@ -740,6 +740,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     public string? StepShortBadge => stepShortBadge ?? stepBadge;
     public bool HasStep => !string.IsNullOrEmpty(stepBadge);
     public string? StepName => stepText;
+    public string? SecondaryStepName => stepText == activityRow?.InlineText ? null : stepText;
     public string? StepTip => HasStep
         ? Loc.T("Chat.0098") + (string.IsNullOrWhiteSpace(stepText) ? string.Empty : $"\n{stepText}")
         : null;
@@ -847,6 +848,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             BranchId: group.Branches?.ViewedBranchId,
             MessageId: entry?.StableMessageId,
             InteractionId: entry is null ? ActivePendingInteraction?.InteractionId : entry.StableInteractionId,
+            ActivityId: attributedTimelineActivities.MaxBy(item => item.Sequence)?.ActivityId,
             SessionTaskId: durableSnapshot?.Plan?.SessionTaskId ?? Plan?.CurrentTask?.TaskId,
             AgentId: Member.AgentId);
     }
@@ -970,7 +972,10 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     {
         if (ReferenceEquals(activityRow, next)) return;
         if (activityRow is not null)
+        {
             PropertyChangedEventManager.RemoveHandler(activityRow, OnActivityRowChanged, string.Empty);
+            if (activityRow.LiveActivity == this) activityRow.LiveActivity = null;
+        }
         activityRow = next;
         lastPublishedElapsedText = ElapsedText;
         if (activityRow is not null)
@@ -980,6 +985,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     private void OnActivityRowChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(ActivityRowViewModel.LiveActivity)) return;
         if (args.PropertyName == nameof(ActivityRowViewModel.AvatarConnectionText))
         {
             OnPropertyChanged(nameof(AvatarConnectionText));
@@ -1234,17 +1240,19 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         return candidate;
     }
 
-    private void UpdatePlanActivitiesAndUsage(
-        WorkPlanViewModel? nextPlan,
-        IReadOnlyList<BackgroundTaskItemViewModel> nextBackground,
-        ChatActivitySnapshotView? snapshot,
-        IReadOnlyList<TimelineActivityView>? attributedActivities)
+    internal void RefreshSubagents(IReadOnlyList<BackgroundTaskItemViewModel> tasks)
     {
-        if (!isHistoricalSnapshot)
-            plan = nextPlan;
+        if (backgroundTasks.SequenceEqual(tasks)) return;
+        SetBackgroundTasks(tasks);
+        RebuildProcessSummary();
+        OnPropertyChanged(nameof(RealSubagentCount));
+        OnPropertyChanged(nameof(HasSubagents));
+        OnPropertyChanged(nameof(SubagentsToolTip));
+        OnPropertyChanged(nameof(SubagentsAccessibleName));
+    }
 
-        var activePlan = isHistoricalSnapshot ? frozenHistoricalPlan : plan;
-
+    private void SetBackgroundTasks(IReadOnlyList<BackgroundTaskItemViewModel> nextBackground)
+    {
         backgroundTasks.Clear();
         subagentTasks.Clear();
         backgroundCommandTasks.Clear();
@@ -1257,6 +1265,19 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
         realSubagentCount = subagentTasks.Count;
         realBackgroundCommandCount = backgroundCommandTasks.Count;
+    }
+    private void UpdatePlanActivitiesAndUsage(
+        WorkPlanViewModel? nextPlan,
+        IReadOnlyList<BackgroundTaskItemViewModel> nextBackground,
+        ChatActivitySnapshotView? snapshot,
+        IReadOnlyList<TimelineActivityView>? attributedActivities)
+    {
+        if (!isHistoricalSnapshot)
+            plan = nextPlan;
+
+        var activePlan = isHistoricalSnapshot ? frozenHistoricalPlan : plan;
+
+        SetBackgroundTasks(nextBackground);
 
         latestTimelineActivity = attributedActivities?
             .Where(activity => activity.Kind is "tool" or "plan" && activity.Subtype != "thought")

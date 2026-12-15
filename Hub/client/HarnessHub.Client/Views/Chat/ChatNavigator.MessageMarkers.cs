@@ -141,14 +141,14 @@ public partial class ChatNavigator
         var rootPositions = new Dictionary<Guid, int>();
         var targets = new List<MarkerTarget>();
         var seen = new HashSet<Guid>();
-        void AddMessage(MessageItemViewModel message, int index, bool visible)
+        void AddMessage(MessageItemViewModel message, int index)
         {
             if (message.MessageId is { } id) rootPositions.TryAdd(id, index);
             if (!message.IsMine && !MentionText.MentionsSelf(message.Body, markerGroup?.UserCallName)) return;
             if (message.MessageId is { } stored && !seen.Add(stored)) return;
             var preview = message.BodyLine;
             if (preview.Length > 60) preview = preview[..60] + "\u2026";
-            targets.Add(new MarkerTarget(message.MessageId, index, message.IsMine, preview, visible ? message : null));
+            targets.Add(new MarkerTarget(message.MessageId, index, message.IsMine, preview, message));
         }
 
         int? ParentIndex(Guid id)
@@ -168,28 +168,10 @@ public partial class ChatNavigator
             {
                 foreach (var card in run.Cards) rootPositions.TryAdd(card.MessageId, index);
             }
-            else if (item is FriendActivityBubbleViewModel bubble)
-            {
-                foreach (var entry in bubble.HistoryEntries)
-                    if (entry.Card is { } card) rootPositions.TryAdd(card.MessageId, index);
-                foreach (var pending in bubble.PendingInteractions) rootPositions.TryAdd(pending.MessageId, index);
-            }
             else if (item is InteractionCardViewModel interaction) rootPositions.TryAdd(interaction.MessageId, index);
             else if (item is DecisionCardViewModel decision) rootPositions.TryAdd(decision.MessageId, index);
             else if (item is MessageItemViewModel { IsReply: false } message)
-                AddMessage(message, index, visible: true);
-        }
-
-        // Only a message actually hosted by this activity borrows its marker
-        // position. A restored ordinary row always owns its own marker.
-        if (markerGroup is { } group)
-        {
-            for (var index = 0; index < count; index++)
-                if (list.Items[index] is FriendActivityBubbleViewModel bubble)
-                    foreach (var entry in bubble.HistoryEntries)
-                        if (entry.Message is { IsReply: false, MessageId: { } id } message
-                            && group.ChatStream.MessageHost(id) == bubble && !rootPositions.ContainsKey(id))
-                            AddMessage(message, index, visible: false);
+                AddMessage(message, index);
         }
 
         foreach (var removed in markerRoots.Where(root => !rootPositions.ContainsKey(root)).ToArray())

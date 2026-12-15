@@ -134,7 +134,7 @@ public sealed class OverviewTileLayout : Panel
         OverviewTileRole.WorkspaceFiles => hasFiles
             ? new Size(200, Math.Max(44, folderRowHeight) + 52)
             : new Size(180, Math.Max(44, folderRowHeight)),
-        OverviewTileRole.Friends => new Size(220, 120),
+        OverviewTileRole.Friends => new Size(320, 120),
         _ => new Size(180, 48)
     };
 

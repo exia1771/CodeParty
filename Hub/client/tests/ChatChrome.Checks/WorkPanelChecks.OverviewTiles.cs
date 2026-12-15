@@ -910,10 +910,9 @@ internal static partial class WorkPanelChecks
                 var list = (ActivityOverflowView)pane.FindName("FriendsList");
                 var invite = (Button)list.FindName("InviteButton");
                 var close = (Button)list.FindName("OverflowClose");
-                var backgroundBtn = (Button)list.FindName("BackgroundTasksOpenButton");
                 AssertControlHit(invite, host, $"{label}: InviteButton (+) was obscured");
                 AssertControlHit(close, host, $"{label}: OverflowClose (×) was obscured");
-                AssertControlHit(backgroundBtn, host, $"{label}: BackgroundTasks button was obscured");
+                Assert(list.FindName("BackgroundTasksOpenButton") is null, $"{label}: obsolete background button remained");
             }
 
             void AssertDragBottomMatches(

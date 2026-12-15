@@ -50,18 +50,15 @@ internal static class ReceiverTurnControlsChecks
             f.Targets = [f.Own[0], f.Foreign]; f.Apply(); await Layout();
             var y = input.TranslatePoint(new Point(), chat).Y; var height = input.ActualHeight; var readingHeight = reading.ActualHeight;
             f.Targets = [.. f.Own, f.Foreign]; f.Apply(); await Layout();
-            // Phase 1 retired the bottom ActivityBar: 6 thinkers render as anchored FriendActivityBubbles in the stream
-            // and never expand the composer or steal height from the reading area.
             Assert(Math.Abs(input.ActualHeight - height) < .1 && Math.Abs(readingHeight - reading.ActualHeight) < 1,
                 "six thinkers expanded the composer or shrank the reading space");
             Assert(chat.FindName("ActivityBar") is null, "retired bottom ActivityBar must be removed");
             Assert(!Find<Button>(chat).Any(button => Equals(button.Content, "停止思考") || Equals(button.Content, "停止请求中")), "main retained text stop controls");
             Save(window, output, "thinking-compact-six-420.png");
-            // Each active friend's anchored bubble carries the stop/continue toggle directly in its header.
             var pill = f.Group.Activity.Rows.First();
             var toggle = Toggle(chat, pill);
             Assert(pill.TurnAction == "stop" && pill.TurnEnabled && toggle.IsVisible && toggle.IsEnabled && Equals(toggle.ToolTip, pill.TurnTip)
-                && new ButtonAutomationPeer(toggle).GetName().Contains(pill.Name, StringComparison.Ordinal), "a thinking friend's anchored bubble lacks its stop toggle");
+                && new ButtonAutomationPeer(toggle).GetName().Contains(pill.Name, StringComparison.Ordinal), "a thinking friend's member row lacks its stop toggle");
             await AssertNoStatusMenuAsync(chat);
             var actor = f.Own[1]; var row = f.Controls.StatusRows.Single(item => item.Name == actor.AgentName && item.HasStop);
             f.FailNext = true; row.StopCommand.Execute(null); await Until(() => !f.Controls.IsBusy && f.Controls.Error is not null);
@@ -99,8 +96,7 @@ internal static class ReceiverTurnControlsChecks
         using var f = new Fixture(1, direct, !direct); var chat = new ChatView { DataContext = f.Host }; var window = Show(chat);
         try
         {
-            // Phase 1: the anchored FriendActivityBubble carries the stop / continue toggle directly.
-            await Layout(); Assert(chat.FindName("ActivityBar") is null && Toggle(chat).IsVisible, "a stoppable turn has no anchored bubble stop toggle");
+            await Layout(); Assert(chat.FindName("ActivityBar") is null && Toggle(chat).IsVisible, "a stoppable turn has no member row stop toggle");
             if (direct) Assert(f.Group.Members.Single().ChatStatusText == "处理中 · 原生进展未确认" && chat.FindName("DirectStatusText") is null, "private status changed or redundant header status remained");
             Assert(f.Controls.Targets.Count == 1 && f.Controls.StatusRows.All(row => !row.Name.Contains("隐藏", StringComparison.Ordinal)), "single scope leaked other task");
             Save(window, output, direct ? "thinking-private-header.png" : "thinking-task-compact.png");
@@ -249,11 +245,9 @@ internal static class ReceiverTurnControlsChecks
             group.Append(message);
         }
         await Layout();
-        var avatar = Find<Button>(chat).FirstOrDefault(button => button.Name == "Avatar" && ReferenceEquals(button.DataContext, message) && button.IsVisible)
-            ?? Find<Button>(chat).FirstOrDefault(button => button.Name == "FriendAvatarButton" && button.DataContext is FriendActivityBubbleViewModel b && ReferenceEquals(b.Member, author) && button.IsVisible);
+        var avatar = Find<Button>(chat).FirstOrDefault(button => button.Name == "Avatar" && ReferenceEquals(button.DataContext, message) && button.IsVisible);
         FrameworkElement owner = avatar as FrameworkElement
-            ?? Find<Border>(chat).FirstOrDefault(border => border.Name == "Bubble" && ReferenceEquals(border.DataContext, message))
-            ?? Find<Border>(chat).First(border => border.Name == "BubbleSurface" && border.DataContext is FriendActivityBubbleViewModel b && ReferenceEquals(b.Member, author));
+            ?? Find<Border>(chat).First(border => border.Name == "Bubble" && ReferenceEquals(border.DataContext, message));
         var menu = owner.ContextMenu ?? throw new InvalidOperationException("friend avatar / bubble lost its context menu");
         menu.PlacementTarget = owner;
         menu.IsOpen = true;
@@ -379,21 +373,21 @@ internal static class ReceiverTurnControlsChecks
     }
     private sealed class Channel : IMessageChannel { public Task<SendOutcome> SendAsync(MessageItemViewModel message) => Task.FromResult(new SendOutcome(SendState.Received)); }
     private sealed class Info : IApplicationInfoQuery { public ApplicationInfo GetApplicationInfo() => new("Synthetic", "1.0"); }
-    private static Window Show(ChatView chat) { var window = new Window { Content = chat, Width = 420, Height = 760, ShowActivated = false, ShowInTaskbar = false, Title = "Synthetic compact thinking" }; window.Show(); return window; }
-    /// <summary>The stop / continue toggle on the friend's anchored activity bubble.</summary>
-    private static Button Toggle(ChatView chat, HarnessHub.Client.ViewModels.Chat.ActivityRowViewModel? row = null)
+    private static Window Show(ChatView chat)
     {
-        var history = (ChatHistoryHost)chat.FindName("MessageHistory");
-        var list = history.ActiveList!;
-        var targetBubble = row is null
-            ? list.Items.OfType<FriendActivityBubbleViewModel>().Single(b => b.HasTurn)
-            : list.Items.OfType<FriendActivityBubbleViewModel>().Single(b => ReferenceEquals(b.Member, row.Member));
-        list.ScrollIntoView(targetBubble);
-        list.UpdateLayout();
-        var container = list.ItemContainerGenerator.ContainerFromItem(targetBubble) as DependencyObject
-            ?? throw new InvalidOperationException("anchored friend activity bubble container was not realized");
-        return Find<Button>(container).Single(button => button.Name == "TurnActionButton");
+        var panel = new ActivityOverflowView { Host = (IChatHost)chat.DataContext, FillsHost = true, Width = 340 };
+        chat.MemberPanel = panel;
+        var layout = new DockPanel();
+        DockPanel.SetDock(panel, Dock.Right);
+        layout.Children.Add(panel);
+        layout.Children.Add(chat);
+        var window = new Window { Content = layout, Width = 780, Height = 760, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        return window;
     }
+    private static Button Toggle(ChatView chat, ActivityRowViewModel? row = null) =>
+        Find<Button>(chat.MemberPanel!).Single(button => button.Name == "OverflowRowTurn"
+            && button.DataContext is ActivityRowViewModel { HasTurn: true } item && (row is null || row == item));
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke(); private static async Task Layout() { await Dispatcher.Yield(DispatcherPriority.ApplicationIdle); await Task.Delay(50); }
     private static async Task Until(Func<bool> condition) { for (var n = 0; n < 350 && !condition(); n++) await Task.Delay(20); Assert(condition(), "compact thinking UI timed out"); }
     private static void Pump(Task task) { var frame = new DispatcherFrame(); task.ContinueWith(_ => Dispatcher.CurrentDispatcher.BeginInvoke(() => frame.Continue = false), TaskScheduler.FromCurrentSynchronizationContext()); Dispatcher.PushFrame(frame); task.GetAwaiter().GetResult(); }

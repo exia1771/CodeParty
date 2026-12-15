@@ -428,7 +428,6 @@ public sealed class ChatHistoryHost : Decorator
             list.DataContext = context;
             list.Visibility = Visibility.Hidden;
             listHost.Children.Add(list);
-            VirtualizingStackPanel.AddCleanUpVirtualizedItemHandler(list, KeepRecentBubble);
             NotifyCollectionChangedEventHandler reset = (_, change) =>
             {
                 // A delayed Reset from the outgoing list can arrive while the new selection is
@@ -461,27 +460,6 @@ public sealed class ChatHistoryHost : Decorator
         }
     }
 
-    // Rebuilding the activity template on every return to recent messages is expensive.
-    // Retain at most the newest realized activity row, and only for an idle text message.
-    private static void KeepRecentBubble(object sender, CleanUpVirtualizedItemEventArgs args)
-    {
-        if (sender is not ListBox list || args.Value is not FriendActivityBubbleViewModel
-            {
-                HasLiveStatus: false, HasRunningBackgroundTasks: false,
-                CurrentMessage: { HasAttachments: false, HasCode: false, Body.Length: > 0 and <= RichText.ProgressiveFirstCharacters }
-            } || args.UIElement is not ListBoxItem row ||
-            VisualTreeHelper.GetParent(row) is not VirtualizingStackPanel panel) return;
-
-        var generator = list.ItemContainerGenerator;
-        var index = generator.IndexFromContainer(row);
-        if (index < 0) return;
-        foreach (UIElement child in panel.Children)
-            if (child is ListBoxItem { Content: FriendActivityBubbleViewModel } &&
-                generator.IndexFromContainer(child) > index) return;
-
-        args.Cancel = true;
-    }
-
     private void SetActive(ListBox? list)
     {
         if (ReferenceEquals(ActiveList, list))
@@ -491,7 +469,12 @@ public sealed class ChatHistoryHost : Decorator
         foreach (var child in listHost.Children.OfType<ListBox>())
         {
             if (!ReferenceEquals(child, list) && child.Visibility == Visibility.Visible)
+            {
+                // Cached lists stay loaded when hidden. End the outgoing location
+                // highlight before the next conversation becomes visible.
+                ConversationLocationHighlight.Clear(child);
                 ChatItemMotion.Cancel(child);
+            }
             child.Visibility = ReferenceEquals(child, list) ? Visibility.Visible : Visibility.Hidden;
         }
         BindingOperations.ClearBinding(this, ActiveUnseenCountProperty);
@@ -517,7 +500,6 @@ public sealed class ChatHistoryHost : Decorator
             if (ReferenceEquals(requestedGroup, group)) PrepareFor(null);
         }
         ChatItemMotion.Cancel(entry.List);
-        VirtualizingStackPanel.RemoveCleanUpVirtualizedItemHandler(entry.List, KeepRecentBubble);
         recency.Remove(entry.Recency);
         cache.Remove(group);
         ChatItemMotion.Detach(entry.List);
