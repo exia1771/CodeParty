@@ -209,11 +209,6 @@
                                 VerticalAlignment="Center" Command="{x:Static SystemCommands.MinimizeWindowCommand}"
                                 Content="&#xE921;" FontFamily="{DynamicResource Font.Icon}" FontSize="12" ToolTip="{loc:T Ui.0123}"
                                 AutomationProperties.Name="{loc:T Ui.0123}" Visibility="{Binding FillsHost, ElementName=Root, Converter={StaticResource VisibleWhen}}" />
-                        <Button x:Name="CloseButton" Style="{StaticResource IconButton}" Width="28" Height="28"
-                                IsEnabled="{Binding CanClose, FallbackValue=True}"
-                                VerticalAlignment="Center" Click="OnCloseClick" ToolTip="{loc:T Common.Close}" AutomationProperties.Name="{loc:T Common.Close}">
-                            <controls:HubIcon Kind="Close" Width="12" Height="12" />
-                        </Button>
                     </StackPanel>
                     <TextBlock x:Name="HeaderTitleText" Text="{Binding HeaderTitle}" FontSize="13.5" FontWeight="SemiBold"
                                Foreground="{DynamicResource Brush.Text}" VerticalAlignment="Center" />

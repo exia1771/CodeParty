@@ -332,7 +332,9 @@ public sealed class ModelPickerPopupHost : IDisposable
     {
         if (!sessionActive || args.ChangedButton != MouseButton.Left) return;
         if (confirmOutstanding > 0) return;
-        if (anchorToggles && anchor is { } toggle && IsWithin(toggle, args.OriginalSource as DependencyObject))
+        var source = args.OriginalSource as DependencyObject;
+        if (IsWithin(content, source)) return;
+        if (anchorToggles && anchor is { } toggle && IsWithin(toggle, source))
         {
             suppressNextAnchorClick = true;
             Close(restoreFocus: false);
