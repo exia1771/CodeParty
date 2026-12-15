@@ -64,11 +64,11 @@ internal static class ColorEmoji
         drawing.DrawImage(glyph.Image, new Rect(x, y, width, height));
     }
 
-    /// <summary>Cheap pre-check: surrogates (U+10000+) or the symbol blocks that hold emoji below them.</summary>
+    /// <summary>Cheap pre-check matching <see cref="IsCandidate"/>: supplementary planes, selectors/keycaps, or default-emoji symbols.</summary>
     internal static bool MayContainEmoji(string text)
     {
         foreach (var ch in text)
-            if (char.IsHighSurrogate(ch) || ch is >= ' ' and <= '㌀' || ch == '©' || ch == '®') return true;
+            if (char.IsHighSurrogate(ch) || ch is '\uFE0F' or '\u20E3' || DefaultEmojiPresentation(ch)) return true;
         return false;
     }
 

@@ -7,6 +7,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.Data;
 using HarnessHub.Client.ViewModels.Members;
 using HarnessHub.Client.ViewModels.Resources;
@@ -177,7 +178,7 @@ public static class MentionPicker
         textBox.SetValue(StateProperty, state);
         textBox.TextChanged += (_, _) =>
         {
-            state.Refresh();
+            if (state.MayHaveQuery()) state.Refresh();
             state.Highlight();
         };
         textBox.Loaded += (_, _) =>
@@ -229,6 +230,8 @@ public static class MentionPicker
         private ColorEmojiAdorner? emoji;
         private int refreshVersion;
         private int closeVersion;
+        private System.Windows.Threading.DispatcherOperation? highlightOperation;
+        private bool highlightVisible;
         private ViewModels.GroupViewModel? observedGroup;
 
         public PickerState(TextBox textBox)
@@ -295,12 +298,22 @@ public static class MentionPicker
         }
 
         /// <summary>Redraws after layout, so character positions are current.</summary>
-        public void Highlight() =>
-            textBox.Dispatcher.BeginInvoke(() =>
+        public void Highlight()
+        {
+            var text = textBox.Text;
+            var needed = text.IndexOf('@') >= 0 || ColorEmoji.MayContainEmoji(text);
+            if (!needed && !highlightVisible && highlightOperation is null) return;
+            highlightVisible = needed;
+            if (highlightOperation is { Status: System.Windows.Threading.DispatcherOperationStatus.Pending }) return;
+            highlightOperation = textBox.Dispatcher.BeginInvoke(() =>
             {
+                highlightOperation = null;
                 highlight?.InvalidateVisual();
                 emoji?.InvalidateVisual();
             }, System.Windows.Threading.DispatcherPriority.Render);
+        }
+
+        public bool MayHaveQuery() => popup.IsOpen || textBox.Text.IndexOf('@') >= 0;
 
         public bool Contains(DependencyObject element) =>
             // Hyperlinks receive keyboard focus as ContentElements, not Visuals. They are
@@ -336,6 +349,7 @@ public static class MentionPicker
 
         public void RefreshForCaret()
         {
+            if (!MayHaveQuery()) return;
             // TextChanged can arrive before the new caret position. Moving into an existing @ query
             // must discover it even while closed, but ordinary caret movement needs no candidate matching.
             if (popup.IsOpen || FindQuery() is not null) Refresh();
@@ -724,12 +738,13 @@ public static class MentionPicker
 
         public void OnCompositionChanged(object sender, TextCompositionEventArgs eventArgs)
         {
+            if (!MayHaveQuery()) return;
             // ChatInput and the TextBox finish handling this event before matching committed text.
             // Also handles an empty composition update used by IMEs to cancel a composition.
             var version = closeVersion;
             textBox.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
             {
-                if (version == closeVersion && textBox.IsLoaded && !ChatInput.GetIsComposing(textBox)) Refresh();
+                if (version == closeVersion && textBox.IsLoaded && !ChatInput.GetIsComposing(textBox) && MayHaveQuery()) Refresh();
             });
         }
 
