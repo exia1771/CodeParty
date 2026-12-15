@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HarnessHub.Client.Controls;
 using HarnessHub.Client.ViewModels;
 using HarnessHub.Client.ViewModels.Chat;
 using HarnessHub.Client.ViewModels.Members;
@@ -19,7 +20,15 @@ internal static class ComposerExperienceChecks
         CheckAttachmentRemovalFocus(screenshots);
         CheckBlockedSendFeedback(screenshots);
         CheckSecondWindowDoesNotStealFocus(screenshots);
+        CheckEmojiPrecheck();
         Console.WriteLine("PASS: narrow toolbar, per-conversation drafts, keyboard chip removal, attachment focus, blocked-send reason, and two-window focus");
+    }
+
+    private static void CheckEmojiPrecheck()
+    {
+        Assert(!ColorEmoji.MayContainEmoji("这是合成中文输出的长稿段落。\n第二行，普通中文标点。")
+            && ColorEmoji.MayContainEmoji("👍🏻") && ColorEmoji.MayContainEmoji("1️⃣") && ColorEmoji.MayContainEmoji("❤️"),
+            "colour emoji pre-check classified ordinary CJK punctuation as emoji");
     }
 
     private static void CheckNarrowGeometry(string? screenshots)
