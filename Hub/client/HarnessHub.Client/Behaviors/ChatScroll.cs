@@ -1222,7 +1222,7 @@ public static class ChatScroll
                 return;
             }
 
-            var hasChatChild = eventArgs.NewItems.Cast<object>().Any(item => item is MessageItemViewModel { IsChatChild: true });
+            var hasChatChild = eventArgs.NewItems.Cast<object>().Any(item => item is ChatItemViewModel { IsChatChild: true });
             var isPrepending = list.ItemsSource is IScrollAnchorPolicy { IsPrependingHistory: true };
             var appended = !hasChatChild && !isPrepending
                 && (eventArgs.NewStartingIndex < 0
@@ -1230,9 +1230,8 @@ public static class ChatScroll
                     || IsTailBeforeTrailingActivity(eventArgs.NewStartingIndex, eventArgs.NewItems.Count));
             if (!appended)
             {
-                // Expanded replies are interleaved by server time. A late one can
-                // land above or below the reader, so preserve the visible row
-                // without assuming that the whole extent change occurred above.
+                // A reply joins its own thread, which can be above or below
+                // the reader. Retain the visible row without guessing the offset.
                 if (hasChatChild)
                 {
                     Hold(insertedAt: null);

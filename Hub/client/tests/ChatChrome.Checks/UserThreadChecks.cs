@@ -24,6 +24,15 @@ using HarnessHub.Contracts.Receivers;
 
 internal static class UserThreadChecks
 {
+    public static void CheckThreadBlocks(string? output)
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        CheckGroupedThreads(output);
+        CheckAdjacentReplyViewport();
+        CheckFlatReplyChain(output);
+        ChatListModeChecks.CheckThreadChronology();
+    }
+
     public static void Run(string? output)
     {
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
@@ -32,7 +41,7 @@ internal static class UserThreadChecks
         CheckRecipientHistory(output);
         CheckLateRelayBody(output);
         CheckAdjacentReplyViewport();
-        CheckInterleavedThreads(output);
+        CheckGroupedThreads(output);
         ChatRedesignPhase1Checks.CheckRealAttributionLoaderAndNoFalseFallbacks();
         ChatRedesignPhase1Checks.CheckSnapshotIncrementalContinuationAndHistoryEdge();
         Console.WriteLine("PASS: attribution pages, background isolation, clear, reconnect and history edge.");
@@ -664,16 +673,17 @@ internal static class UserThreadChecks
         finally { window.Close(); }
     }
 
-    private static void CheckInterleavedThreads(string? output)
+    private static void CheckGroupedThreads(string? output)
     {
         var author = WorkPanelChecks.Friend("Riley", Colors.Teal, Colors.SteelBlue);
         var channel = new Channel();
-        var group = new GroupViewModel("Interleaved", "", [Colors.Teal], [author], channel);
+        var group = new GroupViewModel("Grouped replies", "", [Colors.Teal], [author], channel);
         var now = DateTimeOffset.Now.AddMinutes(-5);
         MessageItemViewModel Message(MemberViewModel? member, string text, int second) =>
             new(member, text, now.AddSeconds(second)) { MessageId = Guid.NewGuid() };
         var a = Message(null, "Review settings", 0);
         var b = Message(null, "Review timeline", 2);
+        for (var i = -12; i < 0; i++) group.Append(Message(null, $"Earlier topic {i}", i));
         group.Append(a);
         group.Append(b);
         var threadA = new ThreadViewModel(a, group.Name, channel, _ => []) { IsLoading = false };
@@ -691,8 +701,11 @@ internal static class UserThreadChecks
             return reply;
         }
         var first = Append(a, 1);
-        var second = Append(b, 3);
+        Append(b, 3);
         var replies = Enumerable.Range(4, 26).Select(i => Append(i % 2 == 0 ? a : b, i)).ToArray();
+        var later = Message(author, "Unrelated publication", 12);
+        group.Append(later);
+        for (var i = 0; i < 16; i++) group.Append(Message(null, $"Next topic {i}", 60 + i));
         var chat = new ChatView { DataContext = new ChatFixture(group) };
         var window = new Window { Content = chat, Width = 590, Height = 720, ShowActivated = false, ShowInTaskbar = false };
         window.Show();
@@ -725,22 +738,57 @@ internal static class UserThreadChecks
                 Click(Descendants<Button>(Container(Bar(root))).Single(btn => btn.Name == "FlatThreadToggleButton"));
                 Wait(() => Bar(root).IsExpanded, "desktop thread did not open");
             }
-            first.ServerCreatedAt = now.AddSeconds(3.5);
-            Check(rows.OfType<MessageItemViewModel>().SequenceEqual(new[] { a, b, second, first }.Concat(replies))
-                && first.ChatRoot == a && second.ChatRoot == b && group.InlineThreads.Count == 2,
-                "server confirmation did not reorder the two threads");
+            void CheckBlocks()
+            {
+                var blockA = threadA.Replies.OfType<MessageItemViewModel>().OrderBy(item => item.ChatTime).ToArray();
+                var blockB = threadB.Replies.OfType<MessageItemViewModel>().OrderBy(item => item.ChatTime).ToArray();
+                var expected = new ChatItemViewModel[] { a, Bar(a) }.Concat(blockA)
+                    .Append(b).Append(Bar(b)).Concat(blockB).Append(later).ToArray();
+                Check(rows.Skip(rows.IndexOf(a)).Take(expected.Length).SequenceEqual(expected)
+                    && blockA.All(m => m.ChatRoot == a) && blockB.All(m => m.ChatRoot == b)
+                    && rows.OfType<MessageItemViewModel>().Count(m => m.IsReply) == blockA.Length + blockB.Length
+                    && later.IsGroupStart, "a thread was split, duplicated or absorbed a neighbouring publication");
+                Check(group.TryGetExpandedChatThreadSpan(threadA, out var from, out var to)
+                    && rows[from] == a && rows[to] == blockA[^1] && rows[to + 1] == b,
+                    "expanded thread span crossed the next root");
+            }
+            CheckBlocks();
+            first.ServerCreatedAt = now.AddSeconds(5);
+            CheckBlocks();
+            Check(rows.IndexOf(first) == rows.IndexOf(replies[0]) + 1 && rows.IndexOf(first) < rows.IndexOf(b),
+                "server time correction crossed a thread boundary");
             var at = replies[10];
             var neighbour = replies[11];
-            Reveal(at);
-            Wait(() => sticky.IsVisible && sticky.DataContext == a, "thread did not pin its correct root");
+            Reveal(neighbour);
+            Wait(() => sticky.IsVisible && sticky.DataContext == b, "B did not pin");
             var y = Top(neighbour);
             var appended = Append(a, 31);
-            Wait(() => rows[^1] == appended && Math.Abs(Top(neighbour) - y) <= 1, "live reply shifted the viewport");
+            Phase1MainWindowFixture.PumpTask(Task.Delay(150));
+            Check(rows[rows.IndexOf(b) - 1] == appended && Math.Abs(Top(neighbour) - y) <= 1,
+                $"live reply to A shifted B: {y:F1} to {Top(neighbour):F1}");
+            CheckBlocks();
+            Reveal(at);
+            Wait(() => sticky.IsVisible && sticky.DataContext == a, "A did not pin");
+            y = Top(at);
             var late = Append(a, 6);
-            Wait(() => rows.IndexOf(late) < rows.IndexOf(at) && Math.Abs(Top(neighbour) - y) <= 1,
-                "late reply above the viewport shifted the reader");
+            Phase1MainWindowFixture.PumpTask(Task.Delay(150));
+            Check(rows.IndexOf(late) == rows.IndexOf(replies[2]) + 1 && rows.IndexOf(late) < rows.IndexOf(at)
+                && Math.Abs(Top(at) - y) <= 1, $"late reply shifted A: {y:F1} to {Top(at):F1}");
+            CheckBlocks();
+            late.ServerCreatedAt = now.AddSeconds(30);
+            Phase1MainWindowFixture.PumpTask(Task.Delay(150));
+            CheckBlocks();
+            Check(Math.Abs(Top(at) - y) <= 1, $"server correction shifted A: {y:F1} to {Top(at):F1}");
             Check(((TextBlock)chat.FindName("StickyCount")).Text.Contains(Bar(a).CountText), "sticky count is stale");
-            Phase1MainWindowFixture.SaveElement(window, output, "interleaved-sticky.png");
+            void ShowBoundary()
+            {
+                Phase1MainWindowFixture.PumpTask(ChatScroll.ScrollToElementAsync(
+                    list, b, null, CancellationToken.None, () => true, () => 220, markLocation: false));
+                Wait(() => sticky.IsVisible && sticky.DataContext == a && Math.Abs(Top(b) - 220) <= 1,
+                    "expected the end of A followed by the root of B");
+            }
+            ShowBoundary();
+            Phase1MainWindowFixture.SaveElement(window, output, "grouped-replies-sticky.png");
             void FoldAndTrack(MessageItemViewModel retained)
             {
                 var before = Top(retained);
@@ -763,10 +811,13 @@ internal static class UserThreadChecks
                 Check(frames.All(delta => Math.Abs(delta) <= 1) && Math.Abs(final) <= 1 && ReferenceEquals(originalRow, Container(retained)),
                     "sticky fold moved the neighbouring reply during rendering");
             }
-            FoldAndTrack(neighbour);
+            FoldAndTrack(b);
             Check(!Bar(a).IsExpanded && !rows.Contains(at) && rows.Contains(neighbour)
-                && Math.Abs(Top(neighbour) - y) <= 1, "folding A lost the visible reply to B");
-            Wait(() => sticky.IsVisible && sticky.DataContext == b, "remaining thread did not take over the sticky bar");
+                && rows[rows.IndexOf(Bar(a)) + 1] == b, "folding A affected B");
+            var hidden = Append(a, 32);
+            Check(!rows.Contains(hidden) && !Bar(a).IsExpanded, "a reply opened its folded thread");
+            Reveal(neighbour);
+            Wait(() => sticky.IsVisible && sticky.DataContext == b, "remaining thread did not pin");
             Click(Descendants<Button>(Container(neighbour)).Single(btn => btn.Name == "ChatRootLink" && btn.IsVisible));
             Wait(() => Top(b) >= -1 && Top(b) < list.ActualHeight, "reply link did not return to B");
             Reveal(neighbour);
@@ -775,14 +826,11 @@ internal static class UserThreadChecks
             Wait(() => Top(b) >= -1 && !sticky.IsVisible, "pinned root link did not return to B");
 
             a.IsThreadFolded = false;
-            var native = new MessageItemViewModel(author, "Native reply", now.AddSeconds(14.5))
-                { MessageId = Guid.NewGuid(), ParentMessageId = a.MessageId };
-            threadA.Append(native);
-            a.ReplyCount = threadA.Replies.Count;
-            Reveal(native);
-            Wait(() => sticky.IsVisible && sticky.DataContext == a, "native thread did not pin");
-            FoldAndTrack(neighbour);
-            Check(a.IsThreadFolded && !rows.Contains(native) && rows.Contains(neighbour), "native sticky fold affected B");
+            CheckBlocks();
+            Check(rows[rows.IndexOf(b) - 1] == hidden, "a folded arrival did not return to its own thread");
+            ShowBoundary();
+            FoldAndTrack(b);
+            Check(a.IsThreadFolded && !rows.Contains(hidden) && rows.Contains(neighbour), "second fold affected B");
 
             // A full viewport of B replies has no surviving neighbour. Leave enough rows
             // after the thread that simply clamping to the new end cannot pass this check.
@@ -795,7 +843,7 @@ internal static class UserThreadChecks
                 .All(row => row.DataContext is MessageItemViewModel reply && reply.ChatRoot == b), "expected only B replies in view");
             Click((Button)chat.FindName("StickyFold"));
             Wait(() => !Bar(b).IsExpanded && !sticky.IsVisible && Top(b) >= -1 && Top(b) < 60, "full-height fold did not return to B");
-            Console.WriteLine("PASS: interleaved roots, server correction, live append, root link, sticky folds with viewport retention");
+            Console.WriteLine("PASS: consecutive thread blocks, server correction, late and folded arrivals, root link and sticky folds");
         }
         finally { window.Close(); }
     }

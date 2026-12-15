@@ -219,7 +219,8 @@ internal static class ConversationLocationChecks
                 return group.ChatItems.IndexOf(owner) >= 0
                     && group.ChatItems.IndexOf(owner) < group.ChatItems.IndexOf(cardReply)
                     && messages.Where(m => m.ParentMessageId == card.MessageId).SequenceEqual(cardThread.Replies)
-                    && messages.SequenceEqual(messages.OrderBy(m => m.ChatTime))
+                    && group.ChatItems.Skip(group.ChatItems.IndexOf(owner) + 1).Take(cardThread.Replies.Count)
+                        .SequenceEqual(cardThread.Replies)
                     && !group.ChatItems.OfType<FlatThreadBarViewModel>().Any(bar => bar.Root.MessageId == card.MessageId);
             }
             Assert(HasOrderedCardReplies(card),
