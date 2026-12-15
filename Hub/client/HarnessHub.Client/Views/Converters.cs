@@ -197,6 +197,10 @@ public sealed class AvatarBrushConverter : IValueConverter
 /// </summary>
 public sealed class DigitSlotConverter : IMultiValueConverter
 {
+    private const int MaxCacheEntries = 256;
+    private static readonly object CacheGate = new();
+    private static readonly Dictionary<(string Reserved, string CultureName, FontFamily Family, double Size, FontWeight Weight), double> WidthCache = [];
+
     public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
     {
         var text = values.Length > 0 ? values[0]?.ToString() : null;
@@ -206,9 +210,23 @@ public sealed class DigitSlotConverter : IMultiValueConverter
         var family = values.Length > 1 && values[1] is FontFamily font ? font : SystemFonts.MessageFontFamily;
         var size = values.Length > 2 && values[2] is double emSize && emSize > 0 ? emSize : SystemFonts.MessageFontSize;
         var weight = values.Length > 3 && values[3] is FontWeight fontWeight ? fontWeight : FontWeights.Normal;
-        var measured = new FormattedText(Reserve(text, minimum), culture, FlowDirection.LeftToRight,
+        var resolvedCulture = culture ?? CultureInfo.InvariantCulture;
+        var reserved = Reserve(text, minimum);
+        var key = (reserved, resolvedCulture.Name, family, size, weight);
+        lock (CacheGate)
+        {
+            if (WidthCache.TryGetValue(key, out var cached)) return cached;
+        }
+
+        var measured = new FormattedText(reserved, resolvedCulture, FlowDirection.LeftToRight,
             new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal), size, Brushes.Black, 1.0);
-        return Math.Ceiling(measured.Width * 2) / 2;
+        var width = Math.Ceiling(measured.Width * 2) / 2;
+        lock (CacheGate)
+        {
+            if (WidthCache.Count >= MaxCacheEntries) WidthCache.Clear();
+            WidthCache[key] = width;
+        }
+        return width;
     }
 
     public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>

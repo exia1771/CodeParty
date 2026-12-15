@@ -234,6 +234,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
     private int realSubagentCount;
     private int realBackgroundCommandCount;
     private string processSummaryText = string.Empty;
+    private string? lastPublishedElapsedText;
 
     public FriendActivityBubbleViewModel(GroupViewModel group, MemberViewModel member, string memberKey, string? bubbleKey = null)
     {
@@ -493,8 +494,10 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     public bool ShowsPendingExpandedArea => HasPendingInteractions && (PendingRequiresFormArea || IsPendingDetailsExpanded);
 
+    private bool HasBubbleSurfaceWithoutFooter => ShowsBodyArea || HasWorkspaceWarning || IsWorking || !HasPendingInteractions;
+
     /// <summary>False when this bubble only hosts a pending approval row with no message/card, active status, plan, or footer.</summary>
-    public bool HasBubbleSurface => ShowsBodyArea || HasFooter || HasWorkspaceWarning || IsWorking || !HasPendingInteractions;
+    public bool HasBubbleSurface => HasBubbleSurfaceWithoutFooter || HasFooter;
 
     // Header & status (strictly truthful: historical snapshots never borrow live turn status or live runtime).
     public string? ConnectorOrModelText =>
@@ -785,13 +788,18 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             return string.Join("\n", lines);
         }
     }
-    public string ProcessSummaryText => processSummaryText;
-    public bool HasProcessSummary =>
+    private bool HasProcessSummaryWithoutElapsed =>
         HasTools || HasSubagents || HasBackgroundCommands || HasPlanProgress
-        || !string.IsNullOrEmpty(CurrentActivityText) || HasElapsed;
-    public bool HasFooter => HasActivitySnapshot || HasStep || HasTurn || HasUnloadedAnchor || ShowsHistoryNavigation || HasCurrentHistoryCard
+        || !string.IsNullOrEmpty(CurrentActivityText);
+
+    private bool HasFooterWithoutElapsed =>
+        HasActivitySnapshot || HasStep || HasTurn || HasUnloadedAnchor || ShowsHistoryNavigation || HasCurrentHistoryCard
         || (!HasPendingInteractions && HasLiveStatus) || HasTools || HasSubagents || HasBackgroundCommands
-        || HasElapsed || HasRuntimeMetrics || HasRecordedUsage;
+        || HasRuntimeMetrics || HasRecordedUsage;
+
+    public string ProcessSummaryText => processSummaryText;
+    public bool HasProcessSummary => HasProcessSummaryWithoutElapsed || HasElapsed;
+    public bool HasFooter => HasFooterWithoutElapsed || HasElapsed;
     private static Guid? ValidMessageId(Guid? id) => id is { } value && value != Guid.Empty ? value : null;
 
     /// <summary>
@@ -964,6 +972,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         if (activityRow is not null)
             PropertyChangedEventManager.RemoveHandler(activityRow, OnActivityRowChanged, string.Empty);
         activityRow = next;
+        lastPublishedElapsedText = ElapsedText;
         if (activityRow is not null)
             PropertyChangedEventManager.AddHandler(activityRow, OnActivityRowChanged, string.Empty);
         toggleTurnCommand.RaiseCanExecuteChanged();
@@ -976,6 +985,11 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
             OnPropertyChanged(nameof(AvatarConnectionText));
             return;
         }
+        if (args.PropertyName == nameof(ActivityRowViewModel.ElapsedText))
+        {
+            RaiseElapsedChanged();
+            return;
+        }
         // The row sets all fields before publishing a group of dependent properties.
         if (args.PropertyName is nameof(ActivityRowViewModel.HasElapsed) or nameof(ActivityRowViewModel.TipText)
             or nameof(ActivityRowViewModel.HasTurn) or nameof(ActivityRowViewModel.TurnEnabled) or nameof(ActivityRowViewModel.TurnTip))
@@ -983,6 +997,34 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
         RefreshStepState();
         RebuildProcessSummary();
         RaiseAllDisplayProperties();
+    }
+
+    private void RaiseElapsedChanged()
+    {
+        var nextElapsed = ElapsedText;
+        var prevElapsed = lastPublishedElapsedText;
+        if (string.Equals(nextElapsed, prevElapsed, StringComparison.Ordinal))
+            return;
+
+        lastPublishedElapsedText = nextElapsed;
+        OnPropertyChanged(nameof(ElapsedText));
+
+        var prevHasElapsed = !string.IsNullOrEmpty(prevElapsed);
+        var nextHasElapsed = !string.IsNullOrEmpty(nextElapsed);
+        if (prevHasElapsed == nextHasElapsed)
+            return;
+
+        OnPropertyChanged(nameof(HasElapsed));
+        if (!HasProcessSummaryWithoutElapsed)
+            OnPropertyChanged(nameof(HasProcessSummary));
+        if (!HasFooterWithoutElapsed)
+        {
+            OnPropertyChanged(nameof(HasFooter));
+            if (HasCurrentMessage && CanViewInList)
+                OnPropertyChanged(nameof(ShowInlineListAction));
+            if (!HasBubbleSurfaceWithoutFooter)
+                OnPropertyChanged(nameof(HasBubbleSurface));
+        }
     }
 
     internal void UpdateHistory(
@@ -1630,6 +1672,7 @@ public sealed class FriendActivityBubbleViewModel : ChatItemViewModel
 
     private void RaiseAllDisplayProperties()
     {
+        lastPublishedElapsedText = ElapsedText;
         RaiseNavigationCommands();
         previousPendingCommand.RaiseCanExecuteChanged();
         nextPendingCommand.RaiseCanExecuteChanged();

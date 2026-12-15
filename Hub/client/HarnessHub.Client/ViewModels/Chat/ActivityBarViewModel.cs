@@ -42,6 +42,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
     private INotifyCollectionChanged? watchedMemberCollection;
     private ReceiverTurnControlsViewModel? controls;
     private string? overflowText;
+    private string? overflowTip;
     private string accessibleText = string.Empty;
     private bool refreshing;
     private int memberUpdateDepth;
@@ -395,15 +396,22 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
 
         var overflow = Math.Max(0, AllRows.Count - Rows.Count);
         var nextOverflow = overflow > 0 ? $"+{overflow}" : null;
+        var nextOverflowTip = nextOverflow is null
+            ? null
+            : workingCount > 0
+                ? Loc.F("Chat.0069", nextOverflow[1..], AllRows.Count, workingCount)
+                : Loc.F("Chat.0070", nextOverflow[1..], AllRows.Count);
         if (nextOverflow != overflowText)
         {
             overflowText = nextOverflow;
+            overflowTip = nextOverflowTip;
             OnPropertyChanged(nameof(OverflowText));
             OnPropertyChanged(nameof(OverflowTip));
             OnPropertyChanged(nameof(HasOverflow));
         }
-        else if (HasOverflow)
+        else if (nextOverflowTip != overflowTip)
         {
+            overflowTip = nextOverflowTip;
             OnPropertyChanged(nameof(OverflowTip));
         }
 
@@ -414,6 +422,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(AccessibleText));
         }
 
+        // ChatStreamProjection uses HasRows as a post-roster-sync barrier; ActivityBarLayout caches its own XAML HasRows.
         OnPropertyChanged(nameof(HasRows));
         UpdateWatch();
     }
@@ -475,6 +484,7 @@ public sealed class ActivityBarViewModel : ObservableObject, IDisposable
         if (overflowText is not null)
         {
             overflowText = null;
+            overflowTip = null;
             OnPropertyChanged(nameof(OverflowText));
             OnPropertyChanged(nameof(OverflowTip));
             OnPropertyChanged(nameof(HasOverflow));

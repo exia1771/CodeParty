@@ -28,6 +28,7 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
     private readonly HashSet<Guid> endedByMessage = [];
     private IReadOnlyList<Candidate> candidates = [];
     private IReadOnlyList<Candidate> shown = [];
+    private IReadOnlyList<Entry> entries = [];
     private string text = string.Empty;
     private string? announcement;
     private bool paused;
@@ -49,8 +50,7 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
     public sealed record Entry(Guid AgentId, MemberViewModel Member, DateTimeOffset? Since, bool Retrying, bool ProgressConfirmed = false);
 
     /// <summary>Who is shown right now, in report order (the activity bar above the composer builds its rows from this).</summary>
-    public IReadOnlyList<Entry> Entries => shown.Select(candidate => new Entry(
-        candidate.AgentId, candidate.Member, candidate.Since, candidate.Retrying, candidate.ProgressConfirmed)).ToArray();
+    public IReadOnlyList<Entry> Entries => entries;
 
     /// <summary>After every recompute (once a second while someone is shown, and on every report).</summary>
     public event Action? EntriesChanged;
@@ -148,6 +148,7 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
         timer.Stop();
         candidates = [];
         shown = [];
+        entries = [];
         lastMessageAt.Clear();
         respondingSeenAt.Clear();
         endedByMessage.Clear();
@@ -196,6 +197,7 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
         var ended = shown.Where(old => visible.All(candidate => candidate.AgentId != old.AgentId)).ToList();
         var changed = started.Count > 0 || ended.Count > 0;
         shown = visible;
+        UpdateEntries(visible);
 
         Text = visible.Count switch
         {
@@ -251,6 +253,40 @@ public sealed class ThinkingIndicatorViewModel : ObservableObject
         {
             timer.Stop();
         }
+    }
+
+    private void UpdateEntries(IReadOnlyList<Candidate> visible)
+    {
+        if (visible.Count == 0)
+        {
+            entries = [];
+            return;
+        }
+
+        if (entries.Count == visible.Count)
+        {
+            var same = true;
+            for (var i = 0; i < visible.Count; i++)
+            {
+                var c = visible[i];
+                var e = entries[i];
+                if (e.AgentId != c.AgentId || !ReferenceEquals(e.Member, c.Member)
+                    || e.Since != c.Since || e.Retrying != c.Retrying || e.ProgressConfirmed != c.ProgressConfirmed)
+                {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return;
+        }
+
+        var next = new Entry[visible.Count];
+        for (var i = 0; i < visible.Count; i++)
+        {
+            var c = visible[i];
+            next[i] = new Entry(c.AgentId, c.Member, c.Since, c.Retrying, c.ProgressConfirmed);
+        }
+        entries = next;
     }
 
     private bool IsShown(Candidate candidate, DateTimeOffset now)

@@ -28,6 +28,12 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
     private int capacity = ActivityBarViewModel.MaxRows;
     private int columns = 1;
     private bool pillsShown = true;
+    private bool hasOverflow;
+    private string? overflowText;
+    private string? overflowTip;
+    private string? overflowHeading;
+    private bool hasHiddenWorkspaceFailures;
+    private bool hasRows;
     private bool syncing;
     private bool disposed;
 
@@ -42,7 +48,6 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         model.PropertyChanged += OnModelChanged;
         if (group is not null)
         {
-            group.Thinking.EntriesChanged += OnGroupActivityChanged;
             group.Thinking.Cleared += OnGroupActivityChanged;
             group.Work.Changed += OnWorkChanged;
             group.PropertyChanged += OnGroupPropertyChanged;
@@ -199,10 +204,10 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         SyncCollection(Rows, visible);
         SyncCollection(AllMemberRows, all);
         SyncCollection(OverflowRows, all.Skip(visible.Length).ToArray());
-        OnPropertyChanged(nameof(HasOverflow));
-        OnPropertyChanged(nameof(OverflowText));
-        OnPropertyChanged(nameof(OverflowTip));
-        OnPropertyChanged(nameof(OverflowHeading));
+        SetProperty(ref hasOverflow, HasOverflow, nameof(HasOverflow));
+        SetProperty(ref overflowText, OverflowText, nameof(OverflowText));
+        SetProperty(ref overflowTip, OverflowTip, nameof(OverflowTip));
+        SetProperty(ref overflowHeading, OverflowHeading, nameof(OverflowHeading));
 
         var shownMemberIds = pillsShown
             ? visible
@@ -215,7 +220,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
             ? []
             : group.WorkspaceFailures.Where(item => !shownMemberIds.Contains(item.MembershipId)).ToArray();
         SyncCollection(HiddenWorkspaceFailures, hiddenFailures);
-        OnPropertyChanged(nameof(HasHiddenWorkspaceFailures));
+        SetProperty(ref hasHiddenWorkspaceFailures, HasHiddenWorkspaceFailures, nameof(HasHiddenWorkspaceFailures));
 
         var nextColumns = visible.Length == 0 ? 1 : visible.Length;
         var nextBandWidth = visible.Length == 0 ? double.NaN : ComputeBandWidth(effectiveWidth);
@@ -233,7 +238,7 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
             OnPropertyChanged(nameof(BandWidth));
         }
 
-        OnPropertyChanged(nameof(HasRows));
+        SetProperty(ref hasRows, HasRows, nameof(HasRows));
     }
 
     private void WatchRows(IReadOnlyList<ActivityRowViewModel> current)
@@ -291,7 +296,6 @@ public sealed class ActivityBarLayout : ObservableObject, IDisposable
         model.PropertyChanged -= OnModelChanged;
         if (group is not null)
         {
-            group.Thinking.EntriesChanged -= OnGroupActivityChanged;
             group.Thinking.Cleared -= OnGroupActivityChanged;
             group.Work.Changed -= OnWorkChanged;
             group.PropertyChanged -= OnGroupPropertyChanged;
