@@ -143,13 +143,14 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
         // Part B: Real HTTP SSE (/api/v1/projects/{id}/events) over TestServer streaming transport -> point read.
         var httpSsePostToEventMs = new List<double>();
         var httpSsePointTotalMs = new List<double>();
-        using var sseCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var sseConnectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var sseReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/projects/{projectId}/events");
         sseReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", world.Lead.Token);
         sseReq.Headers.Add("Last-Event-ID", cursor.ToString(CultureInfo.InvariantCulture));
-        using var sseResp = await world.Lead.Client.SendAsync(sseReq, HttpCompletionOption.ResponseHeadersRead, sseCts.Token);
+        using var sseResp = await world.Lead.Client.SendAsync(sseReq, HttpCompletionOption.ResponseHeadersRead, sseConnectTimeout.Token);
         Assert.True(sseResp.IsSuccessStatusCode);
-        await using var sseBody = await sseResp.Content.ReadAsStreamAsync(sseCts.Token);
+        await using var sseBody = await sseResp.Content.ReadAsStreamAsync(sseConnectTimeout.Token);
+        sseConnectTimeout.CancelAfter(Timeout.InfiniteTimeSpan);
         using var sseReader = new StreamReader(sseBody);
 
         const int sseTrials = 10;
@@ -167,11 +168,13 @@ public sealed class MessagePipelineBaselineTests(ServerTestFixture fixture, ITes
                 });
             var committedAt = Stopwatch.GetTimestamp();
 
+            // Bound each receive independently so earlier samples cannot use up its deadline.
+            using var receiveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             Guid? receivedEntity = null;
             string? currentEventType = null;
-            while (!sseCts.IsCancellationRequested)
+            while (!receiveTimeout.IsCancellationRequested)
             {
-                var line = await sseReader.ReadLineAsync(sseCts.Token);
+                var line = await sseReader.ReadLineAsync(receiveTimeout.Token);
                 if (line is null) break;
                 if (line.StartsWith("event:", StringComparison.Ordinal))
                     currentEventType = line["event:".Length..].Trim();
