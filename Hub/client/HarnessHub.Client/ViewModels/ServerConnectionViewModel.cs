@@ -30,6 +30,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
     private string? initNoticeArg;
     private bool initSucceeded;
     private string? error;
+    private long draftVersion;
     private CancellationTokenSource? testCancellation;
 
     public ServerConnectionViewModel(ServerConnection connection)
@@ -41,7 +42,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
         TestCommand = new RelayCommand(() => _ = TestAsync(), () => !IsBusy);
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => !IsBusy);
         ReconnectCommand = new RelayCommand(() => _ = connection.ReconnectAsync(), () => !IsBusy && HasSavedToken && !HasProxyProblem);
-        InitializeCommand = new RelayCommand(InitializeFromTrustedSource, () => !IsBusy);
+        InitializeCommand = new RelayCommand(() => _ = InitializeFromTrustedSourceAsync(), () => !IsBusy);
         ObserveLanguage(nameof(ProxySummaryText), nameof(TokenHint), nameof(TenantText), nameof(TenantNote), nameof(InitializeHelpText), nameof(InitNotice));
     }
 
@@ -57,6 +58,12 @@ public sealed class ServerConnectionViewModel : ObservableObject
     /// (e.g. portable builds connecting to a local server). Returns the chosen file path or null when cancelled.
     /// </summary>
     public Func<string?>? TokenFilePicker { get; set; }
+
+    /// <summary>
+    /// Internal test hook overriding the background file read; defaults to <see cref="Task.Run"/> calling
+    /// <see cref="ServerConnectionStore.ReadAuthorizedTokenFile"/> off the UI thread.
+    /// </summary>
+    internal Func<string?, Task<ServerConnectionStore.TokenFileReadResult>>? TokenFileReader { get; set; }
 
     public string UrlDraft
     {
@@ -306,6 +313,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
             return;
         }
 
+        draftVersion++;
         UrlDraft = connection.Endpoint?.ServerUrl ?? ServerEndpoint.DefaultServerUrl;
         var (mode, address) = SavedProxy(connection.Endpoint);
         ProxyModeDraft = mode;
@@ -318,8 +326,12 @@ public sealed class ServerConnectionViewModel : ObservableObject
         OnPropertyChanged(nameof(InitializeHelpText));
     }
 
-    /// <summary>The page closed: a running test is abandoned quietly (a cancel is not a service failure).</summary>
-    public void Close() => testCancellation?.Cancel();
+    /// <summary>The page closed: a running test or background token read is abandoned quietly (not a service failure).</summary>
+    public void Close()
+    {
+        draftVersion++;
+        testCancellation?.Cancel();
+    }
 
     /// <summary>
     /// The saved method and address for the drafts. An unknown saved mode leaves no choice selected; an invalid saved
@@ -440,6 +452,7 @@ public sealed class ServerConnectionViewModel : ObservableObject
         try
         {
             await connection.SaveAndConnectAsync(next);
+            draftVersion++;
             initializedForUrl = null;
             TokenDraft = string.Empty;
             TokenCleared?.Invoke();
@@ -468,13 +481,16 @@ public sealed class ServerConnectionViewModel : ObservableObject
         OnPropertyChanged(nameof(HasUnsavedProxyChange));
     }
 
+    private bool HasManualTokenDraft => !string.IsNullOrWhiteSpace(tokenDraft) && initializedForUrl is null;
+
     /// <summary>
     /// Fills the token draft from an explicit trusted launch source (<c>HARNESSHUB_DESKTOP_TOKEN_FILE</c>, bound to its
     /// normalized target URL or default loopback endpoint) or, for ordinary portable runs targeting a local loopback server
-    /// without an injected source, lets the user pick an authorized token file. Never probes server data directories, never
-    /// auto-enrolls or overwrites saved tenant credentials, and keeps user inputs intact on cancel/mismatch/failure.
+    /// without an injected source, lets the user pick an authorized token file. Preserves any manually typed token draft,
+    /// reads files off the UI thread, re-verifies the draft version and normalized target URL before backfilling, and never
+    /// probes server data directories, auto-enrolls, or overwrites saved tenant credentials.
     /// </summary>
-    private void InitializeFromTrustedSource()
+    private async Task InitializeFromTrustedSourceAsync()
     {
         ClearResult();
         if (ServerEndpoint.NormalizeUrl(UrlDraft) is not { } normalizedUrl)
@@ -490,6 +506,9 @@ public sealed class ServerConnectionViewModel : ObservableObject
             return;
         }
 
+        var capturedVersion = draftVersion;
+        string? filePath;
+        bool fromInjectedSource;
         if (injected.Status == ServerConnectionStore.InjectedTokenSourceStatus.Available)
         {
             if (!string.Equals(normalizedUrl, injected.BoundServerUrl, StringComparison.OrdinalIgnoreCase))
@@ -503,62 +522,96 @@ public sealed class ServerConnectionViewModel : ObservableObject
                 return;
             }
 
-            var read = ServerConnectionStore.ReadAuthorizedTokenFile(injected.TokenFilePath);
-            switch (read.Status)
+            if (HasManualTokenDraft)
             {
-                case ServerConnectionStore.TokenFileReadStatus.Ok:
-                    ApplyInitializedToken(read.Token!, normalizedUrl, HasSavedToken
-                        ? "Conn.Init.FilledFromSourceExisting"
-                        : "Conn.Init.FilledFromSource");
-                    return;
-                case ServerConnectionStore.TokenFileReadStatus.InvalidFormat:
-                    Error = Loc.T("Conn.Init.ConfiguredInvalidFormat");
-                    return;
-                default:
-                    Error = Loc.T("Conn.Init.ConfiguredMissingOrUnreadable");
-                    return;
+                SetInitNotice(false, "Conn.Init.ManualDraftPreserved");
+                return;
             }
+
+            filePath = injected.TokenFilePath;
+            fromInjectedSource = true;
+        }
+        else
+        {
+            // No injected launch source (ordinary portable build / Start-Client.ps1).
+            if (!ServerEndpoint.IsLoopbackServer(normalizedUrl))
+            {
+                SetInitNotice(false, "Conn.Init.RemoteManualRequired");
+                return;
+            }
+
+            if (HasManualTokenDraft)
+            {
+                SetInitNotice(false, "Conn.Init.ManualDraftPreserved");
+                return;
+            }
+
+            if (TokenFilePicker is null)
+            {
+                SetInitNotice(false, "Conn.Init.NoLocalSource");
+                return;
+            }
+
+            var selectedPath = TokenFilePicker();
+            if (draftVersion != capturedVersion
+                || !string.Equals(ServerEndpoint.NormalizeUrl(UrlDraft), normalizedUrl, StringComparison.OrdinalIgnoreCase)
+                || HasManualTokenDraft)
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(selectedPath))
+            {
+                SetInitNotice(false, "Conn.Init.PickCancelled");
+                return;
+            }
+
+            filePath = selectedPath;
+            fromInjectedSource = false;
         }
 
-        // No injected launch source (ordinary portable build / Start-Client.ps1).
-        if (!ServerEndpoint.IsLoopbackServer(normalizedUrl))
+        IsBusy = true;
+        ServerConnectionStore.TokenFileReadResult read;
+        try
         {
-            SetInitNotice(false, "Conn.Init.RemoteManualRequired");
+            read = TokenFileReader is { } customReader
+                ? await customReader(filePath)
+                : await Task.Run(() => ServerConnectionStore.ReadAuthorizedTokenFile(filePath));
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+
+        if (draftVersion != capturedVersion
+            || !string.Equals(ServerEndpoint.NormalizeUrl(UrlDraft), normalizedUrl, StringComparison.OrdinalIgnoreCase)
+            || HasManualTokenDraft)
+        {
             return;
         }
 
-        if (TokenFilePicker is null)
-        {
-            SetInitNotice(false, "Conn.Init.NoLocalSource");
-            return;
-        }
-
-        var selectedPath = TokenFilePicker();
-        if (string.IsNullOrWhiteSpace(selectedPath))
-        {
-            SetInitNotice(false, "Conn.Init.PickCancelled");
-            return;
-        }
-
-        var picked = ServerConnectionStore.ReadAuthorizedTokenFile(selectedPath);
-        switch (picked.Status)
+        switch (read.Status)
         {
             case ServerConnectionStore.TokenFileReadStatus.Ok:
-                ApplyInitializedToken(picked.Token!, normalizedUrl, HasSavedToken
-                    ? "Conn.Init.FilledFromFileExisting"
-                    : "Conn.Init.FilledFromFile");
+                ApplyInitializedToken(
+                    read.Token!,
+                    normalizedUrl,
+                    fromInjectedSource
+                        ? (HasSavedToken ? "Conn.Init.FilledFromSourceExisting" : "Conn.Init.FilledFromSource")
+                        : (HasSavedToken ? "Conn.Init.FilledFromFileExisting" : "Conn.Init.FilledFromFile"));
                 return;
             case ServerConnectionStore.TokenFileReadStatus.InvalidFormat:
-                Error = Loc.T("Conn.Init.FileInvalid");
+                Error = Loc.T(fromInjectedSource ? "Conn.Init.ConfiguredInvalidFormat" : "Conn.Init.FileInvalid");
                 return;
             default:
-                Error = Loc.T("Conn.Init.FileUnreadable");
+                Error = Loc.T(fromInjectedSource ? "Conn.Init.ConfiguredMissingOrUnreadable" : "Conn.Init.FileUnreadable");
                 return;
         }
     }
 
     private void ApplyInitializedToken(string token, string normalizedUrl, string noticeKey)
     {
+        draftVersion++;
         testCancellation?.Cancel();
         TestResult = null;
         TestSucceeded = false;
@@ -576,9 +629,10 @@ public sealed class ServerConnectionViewModel : ObservableObject
     /// <summary>Asks the view to populate the PasswordBox when 初始化 reads an authorized token file.</summary>
     public event Action<string>? TokenFilled;
 
-    /// <summary>Any edit makes an earlier (or still running) 测试连接 result stale: drop it and abandon the test.</summary>
+    /// <summary>Any edit makes an earlier (or still running) 测试连接 result or background token read stale: drop it and abandon.</summary>
     private void DraftChanged()
     {
+        draftVersion++;
         testCancellation?.Cancel();
         ClearResult();
     }

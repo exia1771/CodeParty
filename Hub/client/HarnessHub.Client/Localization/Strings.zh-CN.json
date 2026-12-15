@@ -4866,5 +4866,6 @@
   "Conn.Init.NoLocalSource": "当前未配置本地令牌来源；请从服务端数据目录复制 desktop-access-token 内容并粘贴到上方令牌输入框。",
   "Conn.Init.ClearedOnAddressChange": "服务地址已变更，已清空原地址自动填入的令牌；请为目标服务重新填写或初始化授权令牌。",
   "Conn.Init.TokenRequiredForNewAddress": "服务地址已变更，请填写新地址的授权令牌（不会沿用原服务的已保存凭据）。",
-  "Conn.Init.TokenHintAddressChanged": "已更改服务地址，请填写新地址的授权令牌（不会沿用原服务的已保存凭据）。"
+  "Conn.Init.TokenHintAddressChanged": "已更改服务地址，请填写新地址的授权令牌（不会沿用原服务的已保存凭据）。",
+  "Conn.Init.ManualDraftPreserved": "当前输入框已有手动填写的令牌，已为你保留；如需使用「初始化」自动填入，请先清空令牌输入框。"
 }

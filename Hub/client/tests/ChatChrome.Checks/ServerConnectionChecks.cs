@@ -938,6 +938,7 @@ internal static class ServerConnectionChecks
             {
                 page.UrlDraft = server.Url + "/";
                 page.InitializeCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "configured init finishes");
                 Assert(page.TokenDraft == InitToken && filledEvents.Count == 1 && filledEvents[0] == InitToken,
                     "configured source matching normalized URL did not fill draft token");
                 Assert(page.InitSucceeded && page.InitNotice is { Length: > 0 } && !page.InitNotice.Contains(InitToken, StringComparison.Ordinal),
@@ -957,6 +958,7 @@ internal static class ServerConnectionChecks
 
                 // 2. Existing enrolled tenant: clicking 初始化 fills draft ONLY and leaves saved tenant untouched.
                 page.InitializeCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "existing tenant init finishes");
                 Assert(page.TokenDraft == InitToken && page.InitSucceeded && page.InitNotice?.Contains("保持不变", StringComparison.Ordinal) == true,
                     "existing tenant init did not fill draft with preservation notice");
                 Assert(connection.IsConnected && connection.TenantId == tenant && connection.Endpoint?.AccessToken == tenantToken,
@@ -998,7 +1000,16 @@ internal static class ServerConnectionChecks
                     "token-file-only env var leaked into a custom loopback port");
 
                 page.UrlDraft = ServerEndpoint.DefaultServerUrl + "/";
+                // Existing manual draft on matching URL must be preserved instead of overwritten.
                 page.InitializeCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "manual draft check finishes");
+                Assert(page.TokenDraft == "custom-port-keep" && !page.InitSucceeded
+                    && page.InitNotice?.Contains("手动填写", StringComparison.Ordinal) == true,
+                    "configured init overwrote an existing manual token draft");
+
+                page.TokenDraft = string.Empty;
+                page.InitializeCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "token-file-only init finishes");
                 Assert(page.TokenDraft == InitToken && page.InitSucceeded,
                     "token-file-only env var failed to fill default local endpoint");
             }
@@ -1038,23 +1049,32 @@ internal static class ServerConnectionChecks
                 && page.InitNotice?.Contains("远端服务", StringComparison.Ordinal) == true,
                 "remote server without injected source must not open local file picker");
 
+            // Existing manual draft in portable mode is preserved without opening the file picker.
             page.UrlDraft = ServerEndpoint.DefaultServerUrl;
+            page.TokenDraft = "portable-manual-keep";
+            page.InitializeCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "portable manual draft check finishes");
+            Assert(pickerCalls == 0 && page.TokenDraft == "portable-manual-keep" && !page.InitSucceeded
+                && page.InitNotice?.Contains("手动填写", StringComparison.Ordinal) == true,
+                "portable init opened picker or overwrote an existing manual draft");
+
             page.TokenDraft = string.Empty;
             page.InitializeCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "portable file picker init finishes");
             Assert(pickerCalls == 1 && page.TokenDraft == InitToken && page.InitSucceeded
                 && !page.InitNotice!.Contains(InitToken, StringComparison.Ordinal),
                 "portable file picker did not fill valid synthetic token cleanly");
             Assert(connection.Endpoint?.AccessToken == tenantToken && connection.TenantId == tenant,
                 "portable file picker altered existing saved tenant credentials");
 
-            // Cancel picker preserves user input.
+            // Cancel picker preserves current draft without reporting an error.
             nextPick = null;
-            page.TokenDraft = "keep-after-cancel";
             page.InitializeCommand.Execute(null);
-            Assert(pickerCalls == 2 && page.TokenDraft == "keep-after-cancel" && !page.InitSucceeded && page.Error is null,
-                "cancelling token file picker cleared user input or reported an error");
+            PumpUntil(() => !page.IsBusy, "portable cancel finishes");
+            Assert(pickerCalls == 2 && page.TokenDraft == InitToken && !page.InitSucceeded && page.Error is null,
+                "cancelling token file picker cleared current draft or reported an error");
 
-            // Invalid/oversized/multiline/missing files fail clearly without overwriting user input or echoing content.
+            // Invalid/oversized/multiline/missing files fail clearly without overwriting draft or echoing content.
             var multilineFile = Path.Combine(directory, "bad-multiline.txt");
             File.WriteAllText(multilineFile, "secret-line-1\nsecret-line-2");
             var oversizedFile = Path.Combine(directory, "bad-oversized.txt");
@@ -1063,11 +1083,11 @@ internal static class ServerConnectionChecks
             foreach (var badPath in new[] { multilineFile, oversizedFile, missingFile })
             {
                 nextPick = badPath;
-                page.TokenDraft = "keep-after-bad-file";
                 page.InitializeCommand.Execute(null);
-                Assert(page.TokenDraft == "keep-after-bad-file" && page.Error is { Length: > 0 }
+                PumpUntil(() => !page.IsBusy, "bad token file read finishes");
+                Assert(page.TokenDraft == InitToken && page.Error is { Length: > 0 }
                     && !page.Error.Contains("secret-line-1", StringComparison.Ordinal),
-                    $"invalid token file '{Path.GetFileName(badPath)}' overwrote input or echoed content");
+                    $"invalid token file '{Path.GetFileName(badPath)}' overwrote draft or echoed content");
             }
         }
         finally
@@ -1122,6 +1142,7 @@ internal static class ServerConnectionChecks
             {
                 page.UrlDraft = serverA.Url;
                 page.InitializeCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "blank device configured init finishes");
                 Assert(page.TokenDraft == InitToken && page.InitSucceeded && clearedCount == 0,
                     "blank device configured init for A did not populate draft");
 
@@ -1159,6 +1180,7 @@ internal static class ServerConnectionChecks
             page.TokenFilePicker = () => tokenFileA;
             page.UrlDraft = serverA.Url;
             page.InitializeCommand.Execute(null);
+            PumpUntil(() => !page.IsBusy, "blank portable picker init finishes");
             Assert(page.TokenDraft == InitToken && page.InitSucceeded, "blank portable picker init for A failed");
             page.UrlDraft = serverB.Url;
             Assert(page.TokenDraft.Length == 0 && clearedCount == 2,
@@ -1170,6 +1192,42 @@ internal static class ServerConnectionChecks
             Assert(page.Error is { Length: > 0 } && enrollCalls.Count == 0
                 && serverB.ProbeCount == 0 && serverB.BootstrapCount == 0,
                 "blank portable A->B sent a request to B");
+
+            // 1c. Async read in flight: changing address A->B, manual typing, or Close() before completion drops stale backfill.
+            var fillCount = 0;
+            page.TokenFilled += _ => fillCount++;
+            TaskCompletionSource<ServerConnectionStore.TokenFileReadResult>? pendingRead = null;
+            page.TokenFileReader = _ => (pendingRead = new TaskCompletionSource<ServerConnectionStore.TokenFileReadResult>(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+            page.UrlDraft = serverA.Url;
+            page.TokenDraft = string.Empty;
+            page.InitializeCommand.Execute(null);
+            Assert(page.IsBusy && pendingRead is not null, "async token file read did not suspend while in flight");
+            page.UrlDraft = serverB.Url;
+            pendingRead!.SetResult(new ServerConnectionStore.TokenFileReadResult(ServerConnectionStore.TokenFileReadStatus.Ok, InitToken));
+            PumpUntil(() => !page.IsBusy, "stale A->B async read completes");
+            Assert(page.TokenDraft.Length == 0 && fillCount == 0 && !page.InitSucceeded,
+                "stale async token read for A backfilled after address changed to B");
+
+            page.UrlDraft = serverA.Url;
+            page.TokenDraft = string.Empty;
+            page.InitializeCommand.Execute(null);
+            Assert(page.IsBusy && pendingRead is not null, "second async read did not suspend");
+            page.TokenDraft = "manual-typed-during-read";
+            pendingRead!.SetResult(new ServerConnectionStore.TokenFileReadResult(ServerConnectionStore.TokenFileReadStatus.Ok, InitToken));
+            PumpUntil(() => !page.IsBusy, "stale manual-edit async read completes");
+            Assert(page.TokenDraft == "manual-typed-during-read" && fillCount == 0,
+                "stale async token read overwrote token typed while file was reading");
+
+            page.TokenDraft = string.Empty;
+            page.InitializeCommand.Execute(null);
+            Assert(page.IsBusy && pendingRead is not null, "third async read did not suspend");
+            page.Close();
+            pendingRead!.SetResult(new ServerConnectionStore.TokenFileReadResult(ServerConnectionStore.TokenFileReadStatus.Ok, InitToken));
+            PumpUntil(() => !page.IsBusy, "stale closed-page async read completes");
+            Assert(page.TokenDraft.Length == 0 && fillCount == 0,
+                "stale async token read backfilled after Close()");
+            page.TokenFileReader = null;
         }
         finally
         {
@@ -1209,6 +1267,7 @@ internal static class ServerConnectionChecks
             {
                 page.UrlDraft = serverA.Url;
                 page.InitializeCommand.Execute(null);
+                PumpUntil(() => !page.IsBusy, "existing tenant init for A finishes");
                 Assert(page.TokenDraft == InitToken && page.InitSucceeded, "existing tenant init for A failed");
 
                 page.UrlDraft = serverB.Url;

@@ -294,9 +294,10 @@ internal static class SettingsUsabilityChecks
                 Assert(urlBox.ActualHeight <= 42 && tokenBox.ActualHeight <= 42,
                     $"server inputs still oversized (url={urlBox.ActualHeight:F1}, token={tokenBox.ActualHeight:F1})");
 
-                // 2. Portable file picker via real button fills PasswordBox without echoing synthetic token in any visible TextBlock.
+                // 2. Portable file picker via real button fills PasswordBox off-UI-thread without echoing synthetic token in any visible TextBlock.
                 model.AllSettings.Server!.TokenFilePicker = () => tokenFile;
                 ((IInvokeProvider)new ButtonAutomationPeer(initButton).GetPattern(PatternInterface.Invoke)!).Invoke();
+                WaitUntil(() => !model.AllSettings.Server.IsBusy);
                 Drain();
                 Assert(tokenBox.Password == SyntheticToken && model.AllSettings.Server.TokenDraft == SyntheticToken,
                     "clicking 初始化 did not populate ServerTokenBox and TokenDraft");
@@ -384,6 +385,21 @@ internal static class SettingsUsabilityChecks
         var frame = new DispatcherFrame();
         Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => frame.Continue = false);
         Dispatcher.PushFrame(frame);
+    }
+
+    private static void WaitUntil(Func<bool> predicate, int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (!predicate())
+        {
+            if (Environment.TickCount64 > deadline)
+            {
+                throw new TimeoutException("SettingsUsabilityChecks: timed out waiting for async UI state");
+            }
+
+            Drain();
+            Thread.Sleep(10);
+        }
     }
 
     private static void Save(Window window, string? folder, string name)
