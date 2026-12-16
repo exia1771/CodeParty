@@ -2153,6 +2153,11 @@ internal static class ModelPickerWindowChecks
     private static void CheckCompactLeftRailSelection()
     {
         var fixture = new SyntheticPickerViewModel();
+        fixture.Members.Insert(1, new SyntheticMember(
+            new MemberViewModel("Codex 克隆", "developer", Colors.CadetBlue, Colors.SteelBlue, Presence.Idle, "", []),
+            "gpt-6.2-sol",
+            [("openai", ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-mini", "gpt-6.2-nano"])],
+            ["low", "medium", "high", "max", "ultra"]));
         var view = new ModelPickerPopupView { FillsHost = true, DataContext = fixture };
         var window = new Window
         {
@@ -2182,13 +2187,23 @@ internal static class ModelPickerWindowChecks
             Assert(view.IsCompactLeftRail && Math.Abs(view.LeftPaneWidth - 200) < 1.5,
                 $"Left rail did not enter compact mode at 200 DIP ({view.LeftPaneWidth:0.#})");
             var memberList = (ListBox)view.FindName("MemberList");
+            var compactBaseRow = (ListBoxItem)memberList.ItemContainerGenerator.ContainerFromIndex(0);
             var compactRow = (ListBoxItem)memberList.ItemContainerGenerator.ContainerFromIndex(1);
-            Assert(compactRow is not null, "Compact left rail did not keep rows generated for selection");
-            var compactName = Descendants<TextBlock>(compactRow!).Single(tb => tb.Text == "哈基米");
+            Assert(compactBaseRow is not null && compactRow is not null, "Compact left rail did not keep rows generated for selection");
+            var compactName = Descendants<TextBlock>(compactRow!).Single(tb => tb.Text == "Codex 克隆");
             var compactChevron = Descendants<HubIcon>(compactRow!).Single(icon => icon.Kind == "ChevronRight");
+            var compactBaseAvatar = Descendants<Avatar>(compactBaseRow!).Single();
             var compactAvatar = Descendants<Avatar>(compactRow!).Single();
-            Assert(!compactName.IsVisible && !compactChevron.IsVisible && compactAvatar.IsVisible,
+            Assert(!compactName.IsVisible && !compactChevron.IsVisible && compactAvatar.IsVisible
+                && Math.Abs(compactAvatar.ActualWidth - 42) < 0.5 && Math.Abs(compactAvatar.ActualHeight - 42) < 0.5
+                && Equals(compactBaseAvatar.StartColor, compactAvatar.StartColor)
+                && Equals(compactBaseAvatar.EndColor, compactAvatar.EndColor),
                 "Compact left rail must show only avatars and hide friend text/chevron");
+            Assert(Equals(compactBaseRow!.ToolTip, "Codex") && Equals(compactRow!.ToolTip, "Codex 克隆")
+                && ToolTipService.GetShowsToolTipOnKeyboardFocus(compactBaseRow) is true
+                && ToolTipService.GetShowsToolTipOnKeyboardFocus(compactRow) is true
+                && System.Windows.Automation.AutomationProperties.GetName(compactRow) == fixture.Members[1].AccessibleName,
+                "Compact same-avatar rows did not expose distinct hover/keyboard-focus name tooltips or lost the accessible name");
             Click(compactRow!);
             Assert(ReferenceEquals(fixture.SelectedMember, fixture.Members[1]),
                 "Compact left rail could not select another friend from the avatar row");
@@ -2198,9 +2213,11 @@ internal static class ModelPickerWindowChecks
             window.UpdateLayout();
             Drain();
             var expandedRow = (ListBoxItem)memberList.ItemContainerGenerator.ContainerFromIndex(1);
-            var expandedName = Descendants<TextBlock>(expandedRow).Single(tb => tb.Text == "哈基米");
+            var expandedName = Descendants<TextBlock>(expandedRow).Single(tb => tb.Text == "Codex 克隆");
             var expandedChevron = Descendants<HubIcon>(expandedRow).Single(icon => icon.Kind == "ChevronRight");
-            Assert(!view.IsCompactLeftRail && expandedName.IsVisible && expandedChevron.IsVisible,
+            Assert(!view.IsCompactLeftRail && expandedName.IsVisible && expandedChevron.IsVisible
+                && expandedRow.ToolTip is null
+                && ToolTipService.GetShowsToolTipOnKeyboardFocus(expandedRow) is not true,
                 "Widening the left rail did not restore friend names and chevrons");
         }
         finally

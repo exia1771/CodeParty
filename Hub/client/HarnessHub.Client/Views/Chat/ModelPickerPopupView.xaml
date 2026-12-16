@@ -37,6 +37,13 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+            <Style.Triggers>
+                <!-- 头像态没有姓名文字：悬停或键盘聚焦时用简短好友名提示识别同头像好友。 -->
+                <DataTrigger Binding="{Binding IsCompactLeftRail, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                    <Setter Property="ToolTip" Value="{Binding Name}" />
+                    <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True" />
+                </DataTrigger>
+            </Style.Triggers>
         </Style>
 
         <Style x:Key="ModelChoiceRowButton" TargetType="Button">
